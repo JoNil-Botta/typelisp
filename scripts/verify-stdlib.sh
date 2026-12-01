@@ -168,6 +168,7 @@ env.tl
 eq.tl
 cpu.tl
 fs.tl
+fs_rooted.tl
 fs_rooted_linux.tl
 fs_rooted_windows.tl
 format.tl

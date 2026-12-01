@@ -732,4 +732,49 @@ cmp -s "$WORKDIR/direct.expected" "$WORKDIR/direct-run/root/direct.txt" ||
     fail "in-process assembler injected write failure wrote bytes"
 assert_mode "$WORKDIR/direct-run/root/injected-failure.txt" 600
 
+PORTABLE_SOURCE="$ROOT/tests/fixtures/fs_rooted.tl"
+echo "[fs-rooted-linux] portable creation through native and assembly routes"
+"$COMPILER" build "$PORTABLE_SOURCE" -o "$WORKDIR/portable.direct" \
+    --stdlib-root "$ROOT/stdlib" --no-prebuilt-stdlib --cfg fs-rooted-linux-test-hooks
+"$COMPILER" compile "$PORTABLE_SOURCE" -o "$WORKDIR/portable.s" \
+    --stdlib-root "$ROOT/stdlib" --no-prebuilt-stdlib --cfg fs-rooted-linux-test-hooks
+as "$WORKDIR/portable.s" -o "$WORKDIR/portable.o"
+ld "$WORKDIR/portable.o" -o "$WORKDIR/portable.assembly" -e _tl_start
+printf 'payload' > "$WORKDIR/portable.expected"
+for route in direct assembly; do
+    for scenario in directory file; do
+        tree="$WORKDIR/portable-$route-$scenario"
+        mkdir -m 700 "$tree"
+        (
+            cd "$tree"
+            "$WORKDIR/portable.$route" "$scenario" & first=$!
+            "$WORKDIR/portable.$route" "$scenario" & second=$!
+            a=0
+            b=0
+            wait "$first" || a=$?
+            wait "$second" || b=$?
+            case "$a:$b" in
+                42:43 | 43:42) ;;
+                *) fail "portable $route $scenario expected 42 and 43, got $a and $b" ;;
+            esac
+        )
+        if [ "$scenario" = file ]; then
+            cmp "$WORKDIR/portable.expected" "$tree/claim"
+            assert_mode "$tree/claim" 644
+        else
+            [ -d "$tree/claim" ] && [ ! -e "$tree/claim/child" ] ||
+                fail "portable rename did not retain the expected directory"
+            cmp "$WORKDIR/portable.expected" "$tree/claim/moved/é😀"
+            cmp "$WORKDIR/portable.expected" "$tree/claim/moved/regular"
+            assert_mode "$tree/claim/moved/é😀" 755
+            assert_mode "$tree/claim/moved/regular" 644
+            for entry in cancelled early fault length unfinished; do
+                [ -f "$tree/claim/moved/$entry" ] && [ ! -s "$tree/claim/moved/$entry" ] ||
+                    fail "portable $entry should be empty"
+            done
+            [ ! -e "$tree/claim/moved/leaf:part" ] || fail "invalid component was created"
+        fi
+    done
+done
+
 echo "[fs-rooted-linux] all checks passed"

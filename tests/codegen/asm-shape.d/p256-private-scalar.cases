@@ -1,0 +1,31 @@
+# The Memcheck probe follows scalar bits through every executed arithmetic
+# instruction, spill and indirect address in both native target schedules.
+args --stdlib-root {{root}}/stdlib --no-prebuilt-stdlib
+source tests/fixtures/p256-secret/measure.tl
+target linux-x86_64 windows-x86_64
+repeatable
+
+case p256-secret-work
+opt 1 2
+if-fn _tl_stdlib_crypto_p256_secret_stdlib_crypto_p256_secret_ladder_bang
+in fn _tl_stdlib_crypto_p256_secret_stdlib_crypto_p256_secret_ladder_bang
+else
+in fn _tl_stdlib_crypto_p256_secret_stdlib_crypto_p256_secret_multiply_bang
+end-if
+contains cmpq $256,
+count = 1 call _tl_stdlib_crypto_p256_secret_stdlib_crypto_p256_secret_complete_add_bang
+count = 1 call _tl_stdlib_crypto_p256_secret_stdlib_crypto_p256_secret_complete_double_bang
+in fn _tl_stdlib_crypto_p256_secret_stdlib_crypto_p256_secret_invert_z_bang
+contains cmpq $256,
+not-contains mont_invert
+if-fn _tl_stdlib_crypto_p256_secret_stdlib_crypto_p256_secret_generator_share
+in fn _tl_stdlib_crypto_p256_secret_stdlib_crypto_p256_secret_generator_share
+else
+in fn _tl_measure_measure
+narrow ranges:call _tl_stdlib_crypto_p256_secret_stdlib_crypto_p256_secret_generator_operation~call _tl_stdlib_crypto_stack_scrub_stdlib_crypto_stack_scrub_tree_bang
+end-if
+contains _tl_stdlib_crypto_stack_scrub_stdlib_crypto_stack_scrub_tree_bang
+in fn _tl_stdlib_crypto_p256_secret_stdlib_crypto_p256_secret_peer_x_bang
+contains _tl_stdlib_crypto_stack_scrub_stdlib_crypto_stack_scrub_tree_bang
+exec sh "{{root}}/tests/public-tools/p256-secret-flow.sh" "{{dir}}/out.s" "{{target}}" "{{dir}}"
+exit 0

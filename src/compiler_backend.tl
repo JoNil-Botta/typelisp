@@ -24433,9 +24433,8 @@
               words))))]
     [_ func]))
 
-;; Without source binding identities, conservatively exclude formals whose
-;; incoming values are reused for a different home or materialized into storage.
-;; The latter includes integer-class tuples and arrays lowered as scalars.
+;; Exclude formals whose incoming slots can be overwritten or exposed by
+;; address. Copying a scalar value out of its slot leaves the home intact.
 (define (compiler-backend-dwarf-uncertain-formals!
   [blocks : (& blocks compiler_ir_types.CompilerIrBlockList)]
   [uncertain : (&mut (__tl_dyn-array bool))]) : unit
@@ -24451,26 +24450,10 @@
                 [var : i64
                   (match ins
                     [(AddrOf _ src _) src]
-                    [(StorePtr _ (Var src) _) src]
                     [_ (compiler_ir_types.compiler-ir-instr-dst-or ins -1)])]
                 (when
                   (and (>= var 0) (< var (array-length uncertain)))
                   (set! (array-ref uncertain var) true))))]))]))
-
-(define (compiler-backend-dwarf-formal-type
-  [ty : (& compiler_ast_types.AstType)]) : i64
-  (match ty
-    [(I8) 1]
-    [(I16) 2]
-    [(I32) 3]
-    [(I64) 4]
-    [(U8) 5]
-    [(U16) 6]
-    [(U32) 7]
-    [(U64) 8]
-    [(Bool) 9]
-    [(Char) 10]
-    [_ 0]))
 
 (define (compiler-backend-dwarf-parameter-directives
   [params : (& compiler_ir_types.CompilerIrParamSeq)]
@@ -24482,11 +24465,8 @@
   (let
     [out (text_buf.empty)]
     [extent : i64 0]
-    [lambda?
-      (ci.intern-compat-state-generated-role-symbol?
-        (& (be_state.compiler-backend-state-intern backend-state))
-        function
-        (ci.intern-generated-symbol-role-lambda))]
+    [kinds
+      (be_state.compiler-backend-state-debug-formals backend-state function)]
     (for [i (iterator.range 0 params.len)]
       (match (compiler_ir_types.compiler-ir-param-seq-borrow params i)
         [(Param _ _ var)
@@ -24498,16 +24478,15 @@
         (compiler-backend-dwarf-uncertain-formals! blocks (&mut uncertain)))
       (for [i (iterator.range 0 params.len)]
         (match (compiler_ir_types.compiler-ir-param-seq-borrow params i)
-          [(Param name ty var)
+          [(Param name _ var)
             (let
-              [artificial?
-                (or
-                  (string.is-string-prefix-at name "$" 0)
-                  (and lambda? (= i 0) (string.eq name "__tl_env")))]
-              [kind (compiler-backend-dwarf-formal-type ty)]
+              [kind : i64
+                (cond
+                  [(< i (array-length kinds)) (cast (array-ref kinds i) : i64)]
+                  [(string.is-string-prefix-at name "$" 0) -1]
+                  [else 0])]
               [offset
                 (if (and
-                  (not artificial?)
                   (> kind 0)
                   (>= var 0)
                   (< var extent)
@@ -24528,11 +24507,9 @@
                   (str_cat.str-cat
                     "    .tl_dwarf_parameter "
                     (string.int->string
-                      (if artificial?
-                        -1
-                        (if (= offset 0)
-                          0
-                          kind)))
+                      (if (and (> kind 0) (= offset 0))
+                        0
+                        kind))
                     ", "
                     (string.int->string offset)
                     ", \""
@@ -25678,8 +25655,8 @@
                   (be_scalar.compiler-backend-debug-function-location
                     target
                     program-index
-                    span-index
-                    spans
+                    (& span-index)
+                    (& spans)
                     name)
                   "")
                 (be_calls.compiler-backend-emit-inline-memory-helper-function
@@ -25816,12 +25793,18 @@
                   function-state
                   be_state.compiler-backend-function-i64-frame-may-escape
                   frame-may-escape-known))]
+            [debug-position
+              (be_scalar.compiler-backend-debug-function-position
+                program-index
+                (& span-index)
+                (& spans)
+                name)]
             [dwarf-function
               (be_scalar.compiler-backend-dwarf-function-directive
                 target
                 program-index
                 (& span-index)
-                (& spans)
+                (& debug-position)
                 name)]
             [spills
               (try
@@ -26928,13 +26911,11 @@
                                   ".globl "
                                   symbol
                                   "\n"
-                                  (be_scalar.compiler-backend-debug-function-location
+                                  (be_scalar.compiler-backend-debug-location-directive
                                     target
                                     program-index
-                                    span-index
-                                    (be_state.compiler-backend-global-shared-view
-                                      spans)
-                                    name)
+                                    name
+                                    (& debug-position))
                                   dwarf-function
                                   ;; Immediately before the entry label:
                                   ;; the shrinkwrap and ordinary prologues

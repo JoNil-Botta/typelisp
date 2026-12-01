@@ -76,19 +76,40 @@ gdb -nx -q -batch -ex "break *$return_pc" -ex run -ex 'info args' \
 grep -Fx 'a = <optimized out>' "$WORK/return.txt"
 
 "$COMPILER" build "$FIXTURES/guards.tl" --debug --opt-level 0 -o "$WORK/guards"
+llvm-dwarfdump --verify "$WORK/guards" > "$WORK/guards.verify" 2>&1 || {
+    cat "$WORK/guards.verify"
+    fail "guard fixture DWARF verification failed"
+}
 readelf --debug-dump=info "$WORK/guards" > "$WORK/guards.info"
-grep -A1 'DW_AT_name .*: __tl_env$' "$WORK/guards.info" | grep -q 'DW_AT_artificial'
+awk '
+    /Abbrev Number:/ { env = 0 }
+    /DW_AT_name .*: __tl_env$/ { env = 1; names++ }
+    env && /DW_AT_artificial/ { artificial++ }
+    env && /DW_AT_location/ { located++ }
+    END { exit !(names == 2 && artificial == 1 && located == 1) }
+' "$WORK/guards.info" || fail "expected one artificial environment and one located source __tl_env parameter"
 gdb -nx -q -batch \
     -ex "break 'guards.tl::constant'" \
-    -ex "break 'guards.tl::probe'" \
     -ex 'break __tl_lambda_main_0' \
-    -ex run -ex 'info args' -ex continue -ex 'info args' -ex continue -ex 'info args' \
+    -ex 'break __tl_lambda_main_1' \
+    -ex "break 'guards.tl::probe'" \
+    -ex run -ex 'info args' \
+    -ex continue -ex 'info args' \
+    -ex continue -ex 'info args' \
+    -ex continue -ex 'info args' -ex next -ex 'info args' \
+    -ex continue \
     --args "$WORK/guards" > "$WORK/guards.txt" 2>&1
 grep -Fx '_unused = 712345' "$WORK/guards.txt"
 grep -Fx 'delta = 10' "$WORK/guards.txt"
+grep -Fx '__tl_env = <optimized out>' "$WORK/guards.txt"
+grep -Fx '__tl_env = 44' "$WORK/guards.txt"
 grep -Fx 'data = <optimized out>' "$WORK/guards.txt"
 grep -Fx 'mutable = <optimized out>' "$WORK/guards.txt"
 grep -Fx 'keep = 33' "$WORK/guards.txt"
+grep -E '^[0-9]+[[:space:]]+\(set! \(deref out\) copied\)' "$WORK/guards.txt"
+grep -E '^[0-9]+[[:space:]]+\(set! mutable ' "$WORK/guards.txt"
+[ "$(grep -cFx 'copied = 71' "$WORK/guards.txt")" -eq 2 ] || fail "GDB lost the copied scalar at the output store"
+grep -F 'exited normally' "$WORK/guards.txt" >/dev/null
 
 "$COMPILER" build tools/dwarf-inventory/main.tl --stdlib-root src --stdlib-root stdlib -o "$WORK/dwarf-inventory"
 : > "$WORK/sections/sections.tsv"

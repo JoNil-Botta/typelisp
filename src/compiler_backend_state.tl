@@ -1161,7 +1161,8 @@
   (archive-runtime bool)
   (library-object bool)
   (startup-init-symbols (__tl_dyn-array String))
-  (debug-path-remap compiler_ir_types.CompilerDebugPathRemap))
+  (debug-path-remap compiler_ir_types.CompilerDebugPathRemap)
+  (debug-formals compiler_ir_types.CompilerDebugFormals))
 
 (defstruct CompilerBackendState
   (address i64))
@@ -1246,7 +1247,8 @@
         false
         false
         (__tl_make-array String 0)
-        (compiler_ir_types.compiler-debug-path-remap-parse debug-path-remap)))
+        (compiler_ir_types.compiler-debug-path-remap-parse debug-path-remap)
+        compiler_ir_types.CompilerDebugFormals.None))
     (CompilerBackendState
       (cast
         (unsafe
@@ -1454,6 +1456,22 @@
   [enabled : bool]) : unit
   (unsafe
     (set! (deref (compiler-backend-state-ptr state)).debug-info enabled)))
+
+;; The driver installs the lowering job's table for a single emission.
+(define (compiler-backend-state-set-debug-formals!
+  [state : CompilerBackendState]
+  [formals : compiler_ir_types.CompilerDebugFormals]) : unit
+  (unsafe
+    (set! (deref (compiler-backend-state-ptr state)).debug-formals formals)))
+
+(define (compiler-backend-state-debug-formals
+  [state : CompilerBackendState]
+  [function : i64]) : (__tl_dyn-array i8)
+  (let
+    [formals : compiler_ir_types.CompilerDebugFormals
+      (unsafe
+        (deref (compiler-backend-state-view state)).debug-formals)]
+    (compiler_ir_types.compiler-debug-formals-lookup (& formals) function)))
 
 (define (compiler-backend-remap-debug-path
   [state : CompilerBackendState]

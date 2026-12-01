@@ -139,18 +139,28 @@
           [(InvalidUtf8 offset) (= offset 1)]
           [_ false])
         (return 16)))
-    (with
-      ([child
-          (rooted.create-directory
-            dir
-            (& (byte_buf.to-string long))
-            rooted.never-cancelled)
-          rooted.drop-directory])
-      (unless
-        (match (rooted.directory-status (& child)).operation
-          [(NameTooLong) true]
-          [_ false])
-        (return 17)))
+    (let
+      [long-name : String (byte_buf.to-string long)]
+      (with
+        ([child
+            (rooted.create-directory dir (& long-name) rooted.never-cancelled)
+            rooted.drop-directory])
+        (unless
+          (match (rooted.directory-status (& child)).operation
+            [(NameTooLong) true]
+            [_ false])
+          (return 17)))
+      (cfg
+        linux
+        (with
+          ([root
+              (rooted.open-root (& long-name) rooted.never-cancelled)
+              rooted.drop-directory])
+          (unless
+            (match (rooted.directory-status (& root)).operation
+              [(NameTooLong) true]
+              [_ false])
+            (return 20)))))
     (with
       ([file
           (rooted.create-file dir "leaf:part" rooted.never-cancelled)

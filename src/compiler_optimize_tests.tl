@@ -904,7 +904,7 @@
     (ir.compiler-source-spans-empty))
     [(Program inlined _) inlined]))
 
-;; The level-2 per-function pass fixpoint followed by the final if-conversion
+;; The level-2 per-function pass fixpoint followed by the final join selection
 ;; and constant-branch threading, without the rest of the production level-2
 ;; tail (optimize-function-with-level). The pass fixtures below were written
 ;; against exactly this sequence.
@@ -922,7 +922,7 @@
         (& (opt.opt-program-summaries-empty)))
         [(Result next _) next])]
     [converted : ir.CompilerIrFunction
-      (match (opt.opt-if-convert-final-pass type-segment-bases (& fixed))
+      (match (opt.opt-join-select-final-pass type-segment-bases fixed)
         [(Result next _) next])]
     (match (opt.opt-thread-const-branch-final-pass
       type-segment-bases
@@ -4831,9 +4831,9 @@
         "bce_span_probe_body__licm_false")
       (string.eq (opt.opt-unroll-copy-suffix 0) "__u0")
       (string.eq (opt.opt-unroll-copy-suffix 12) "__u12")
-      (compiler-optimize-spans-ubound-entry-copy-ok?))))
+      (compiler-optimize-spans-bounds-narrow-entry-copy-ok?))))
 
-(define (compiler-optimize-spans-ubound-entry-copy-ok?) : bool
+(define (compiler-optimize-spans-bounds-narrow-entry-copy-ok?) : bool
   (let
     [checked : i64 (opt-test-symbol "main")]
     [original : ir.CompilerIrInstr (opt-bounds-span-check "head_ok")]
@@ -4845,10 +4845,10 @@
         907
         (opt-test-span 44 12))]
     [result : ir.CompilerIrFunction
-      (opt-ubound-result "main" (opt-ubound-accepted-blocks))]
+      (opt-bn-result "main" (opt-bn-accepted-blocks))]
     [blocks : ir.CompilerIrBlockList (opt.opt-function-blocks result)]
     [join : ir.CompilerIrBlock
-      (opt-ubound-block-of blocks (opt-ubound-label "pre__ubound_join"))]
+      (opt-bn-block-of blocks (opt-bn-label "pre__bn_join"))]
     [entry-check : ir.CompilerIrInstr (opt-block-instr-at join 1)]
     [collision-blocks : ir.CompilerIrBlockList
       (irt.blocks
@@ -4858,7 +4858,7 @@
     [collision : i64
       (opt.opt-ubound-fresh-label
         (& collision-blocks)
-        (opt-ubound-label "head_ok")
+        (opt-bn-label "head_ok")
         (opt.opt-unroll-copy-suffix 0)
         0)]
     (and
@@ -7121,81 +7121,6 @@
       (Param "rhs" ty 1)
       (ir.compiler-ir-param-seq-empty))))
 
-(define (opt-divrem-cast-blocks) : ir.CompilerIrBlockList
-  (irt.blocks
-    "entry:
-       %2 = cast %1 : i64 to i64
-       %3 = gt %2, 0 : bool
-       branch %3, safe, exit
-     safe:
-       %4 = div %0, %1 : i64
-       return %4
-     exit:
-       return 0"))
-
-(define (opt-divrem-rhs-redefined-before-branch-blocks) : ir.CompilerIrBlockList
-  (irt.blocks
-    "entry:
-       %2 = ne %1, 0 : bool
-       %1 = mov 0 : i64
-       branch %2, safe, exit
-     safe:
-       %3 = div %0, %1 : i64
-       return %3
-     exit:
-       return 0"))
-
-(define (opt-divrem-rhs-redefined-in-safe-blocks) : ir.CompilerIrBlockList
-  (irt.blocks
-    "entry:
-       %2 = ne %1, 0 : bool
-       branch %2, safe, exit
-     safe:
-       %1 = mov 0 : i64
-       %3 = div %0, %1 : i64
-       return %3
-     exit:
-       return 0"))
-
-(define (opt-divrem-lhs-not-min-blocks) : ir.CompilerIrBlockList
-  (ir.compiler-ir-blocks-with-tail
-    (irt.blocks
-      "safe:
-           %4 = div %0, %1 : i64
-           return %4
-         exit:
-           return 0")
-    (irt.block
-      "entry:
-         %2 = ne %1, 0 : bool
-         branch %2, check_lhs, exit")
-    (ir.CompilerIrBlock.Block
-      (ir.compiler-ir-label "check_lhs")
-      (opt-test-instrs
-        (ir.CompilerIrInstr.BinOp
-          3
-          (Ne)
-          (Var 0)
-          (I64
-            (let
-              [ty (ast.AstType.I64)]
-              (opt.opt-signed-min ty)))
-          (Bool))
-        (irt.instr "branch %3, safe, exit")))))
-
-(define (opt-divrem-dce-blocks
-  [params : ir.CompilerIrParamSeq]
-  [blocks : ir.CompilerIrBlockList]
-  [frame : i64]) : ir.CompilerIrBlockList
-  (let
-    [safe : ir.CompilerIrBlockList
-      (opt-divrem-safety-blocks
-        (ast.ast-node-pool-reader-type-segment-bases)
-        params
-        blocks)]
-    [used : (__tl_dyn-array i64) (opt.opt-collect-blocks-uses-array frame safe)]
-    (opt.opt-dce-block-list-array (& used) (& safe))))
-
 ;; BITLEN: the rotated `while (> probe 0) probe >>= 1, bits += 1` loop, with
 ;; each ingredient of the idiom a parameter so the refusals can each break one.
 (define (opt-bitlen-test-blocks
@@ -7502,229 +7427,6 @@
           (= (opt.opt-bit-length-of 9223372036854775807 true) 63)))
       10]
     [else 42]))
-
-(define (compiler-optimize-divrem-safety-self-test) : i64
-  (let
-    [i64-params : ir.CompilerIrParamSeq (opt-divrem-test-params (I64))]
-    [u64-params : ir.CompilerIrParamSeq (opt-divrem-test-params (U64))]
-    [signed-positive : ir.CompilerIrBlockList
-      (opt-divrem-safety-blocks
-        (ast.ast-node-pool-reader-type-segment-bases)
-        i64-params
-        (irt.blocks
-          "entry:
-             %2 = gt %1, 0 : bool
-             branch %2, safe, exit
-           safe:
-             %3 = div %0, %1 : i64
-             return %3
-           exit:
-             return 0"))]
-    [signed-mod-positive : ir.CompilerIrBlockList
-      (opt-divrem-safety-blocks
-        (ast.ast-node-pool-reader-type-segment-bases)
-        i64-params
-        (irt.blocks
-          "entry:
-             %2 = ge %1, 1 : bool
-             branch %2, safe, exit
-           safe:
-             %3 = mod %0, %1 : i64
-             return %3
-           exit:
-             return 0"))]
-    [unsigned-nonzero : ir.CompilerIrBlockList
-      (opt-divrem-safety-blocks
-        (ast.ast-node-pool-reader-type-segment-bases)
-        u64-params
-        (irt.blocks
-          "entry:
-             %2 = ne %1, 0 : bool
-             branch %2, safe, exit
-           safe:
-             %3 = div %0, %1 : u64
-             return %3
-           exit:
-             return 0"))]
-    [lhs-not-min : ir.CompilerIrBlockList
-      (opt-divrem-safety-blocks
-        (ast.ast-node-pool-reader-type-segment-bases)
-        i64-params
-        (opt-divrem-lhs-not-min-blocks))]
-    [zero-reachable : ir.CompilerIrBlockList
-      (opt-divrem-safety-blocks
-        (ast.ast-node-pool-reader-type-segment-bases)
-        i64-params
-        (irt.blocks
-          "entry:
-             %2 = ne %1, -1 : bool
-             branch %2, safe, exit
-           safe:
-             %3 = div %0, %1 : i64
-             return %3
-           exit:
-             return 0"))]
-    [neg-one-reachable : ir.CompilerIrBlockList
-      (opt-divrem-safety-blocks
-        (ast.ast-node-pool-reader-type-segment-bases)
-        i64-params
-        (irt.blocks
-          "entry:
-             %2 = ne %1, 0 : bool
-             branch %2, safe, exit
-           safe:
-             %3 = div %0, %1 : i64
-             return %3
-           exit:
-             return 0"))]
-    [weak-negative-range : ir.CompilerIrBlockList
-      (opt-divrem-safety-blocks
-        (ast.ast-node-pool-reader-type-segment-bases)
-        i64-params
-        (irt.blocks
-          "entry:
-             %2 = lt %1, 0 : bool
-             branch %2, safe, exit
-           safe:
-             %3 = div %0, %1 : i64
-             return %3
-           exit:
-             return 0"))]
-    [cast-unsupported : ir.CompilerIrBlockList
-      (opt-divrem-safety-blocks
-        (ast.ast-node-pool-reader-type-segment-bases)
-        i64-params
-        (opt-divrem-cast-blocks))]
-    [rhs-redefined-before-branch : ir.CompilerIrBlockList
-      (opt-divrem-safety-blocks
-        (ast.ast-node-pool-reader-type-segment-bases)
-        i64-params
-        (opt-divrem-rhs-redefined-before-branch-blocks))]
-    [rhs-redefined-in-safe : ir.CompilerIrBlockList
-      (opt-divrem-safety-blocks
-        (ast.ast-node-pool-reader-type-segment-bases)
-        i64-params
-        (opt-divrem-rhs-redefined-in-safe-blocks))]
-    [safe-unused : ir.CompilerIrBlockList
-      (opt-divrem-dce-blocks
-        (opt.compiler-opt-global-shared-view i64-params)
-        (irt.blocks
-          "entry:
-             %2 = gt %1, 0 : bool
-             branch %2, safe, exit
-           safe:
-             %3 = div %0, %1 : i64
-             return 0
-           exit:
-             return 0")
-        4)]
-    [unproven-unused : ir.CompilerIrBlockList
-      (opt-divrem-dce-blocks
-        i64-params
-        (irt.blocks
-          "entry:
-             %2 = div %0, %1 : i64
-             return 0")
-        4)]
-    (unless
-      (=
-        (opt-count-binop-op-blocks
-          (ir.compiler-ir-block-list-view signed-positive)
-          (SafeDiv))
-        1)
-      (return 1))
-    (unless
-      (=
-        (opt-count-binop-op-blocks
-          (ir.compiler-ir-block-list-view signed-positive)
-          (Div))
-        0)
-      (return 2))
-    (unless
-      (=
-        (opt-count-binop-op-blocks
-          (ir.compiler-ir-block-list-view signed-mod-positive)
-          (SafeMod))
-        1)
-      (return 3))
-    (unless
-      (=
-        (opt-count-binop-op-blocks
-          (ir.compiler-ir-block-list-view unsigned-nonzero)
-          (SafeDiv))
-        1)
-      (return 4))
-    (unless
-      (=
-        (opt-count-binop-op-blocks
-          (ir.compiler-ir-block-list-view lhs-not-min)
-          (SafeDiv))
-        1)
-      (return 5))
-    (unless
-      (=
-        (opt-count-binop-op-blocks
-          (ir.compiler-ir-block-list-view zero-reachable)
-          (Div))
-        1)
-      (return 6))
-    (unless
-      (=
-        (opt-count-binop-op-blocks
-          (ir.compiler-ir-block-list-view neg-one-reachable)
-          (Div))
-        1)
-      (return 7))
-    (unless
-      (=
-        (opt-count-binop-op-blocks
-          (ir.compiler-ir-block-list-view weak-negative-range)
-          (Div))
-        1)
-      (return 8))
-    (unless
-      (=
-        (opt-count-binop-op-blocks
-          (ir.compiler-ir-block-list-view cast-unsupported)
-          (Div))
-        1)
-      (return 9))
-    (unless
-      (=
-        (opt-count-binop-op-blocks
-          (ir.compiler-ir-block-list-view rhs-redefined-before-branch)
-          (Div))
-        1)
-      (return 10))
-    (unless
-      (=
-        (opt-count-binop-op-blocks
-          (ir.compiler-ir-block-list-view rhs-redefined-in-safe)
-          (Div))
-        1)
-      (return 11))
-    (unless
-      (=
-        (opt-count-binop-op-blocks
-          (ir.compiler-ir-block-list-view safe-unused)
-          (SafeDiv))
-        0)
-      (return 12))
-    (unless
-      (=
-        (opt-count-binop-op-blocks
-          (ir.compiler-ir-block-list-view safe-unused)
-          (Div))
-        0)
-      (return 13))
-    (unless
-      (=
-        (opt-count-binop-op-blocks
-          (ir.compiler-ir-block-list-view unproven-unused)
-          (Div))
-        1)
-      (return 14))
-    42))
 
 ;; `[BinOp v2 = v0 + v1, BinOp v3 = v0 + v1]` with non-constant operands: CSE
 ;; rewrites the second into `Mov v3 = v2` (two arithmetic instrs -> one).
@@ -61915,11 +61617,23 @@ done:
       Ordinary
       false)))
 
+;; The snapshot rewrite and then the function-scope entry loads, as the
+;; `global_snapshot` stage runs them.
+(define (opt-gc-entry-loads
+  [summaries : opt.OptProgramSummaries]
+  [func : ir.CompilerIrFunction]) : ir.CompilerIrFunction
+  (let
+    [snapshot : ir.CompilerIrFunction
+      (opt.opt-global-snapshot-entry-function
+        (opt.compiler-opt-global-shared-view summaries)
+        func)]
+    (opt.opt-global-entry-loads (& summaries) snapshot)))
+
 (define (opt-gc-test-pressure-run [symbols : OptGcTestSymbols] [live-ins : i64]) : ir.CompilerIrFunction
   (let
     [func : ir.CompilerIrFunction
       (opt-gc-test-pressure-function symbols live-ins)]
-    (opt.opt-global-cell-function
+    (opt-gc-entry-loads
       (opt-gc-test-summaries
         symbols
         (opt-gc-test-functions2
@@ -61967,14 +61681,14 @@ done:
       (opt-gc-test-reader-function symbols false 1)]
     ;; N0: an absent direct callee can re-enter a global-writing callback
     [out-extern : ir.CompilerIrFunction
-      (opt.opt-global-cell-function
+      (opt-gc-entry-loads
         (opt-gc-test-summaries symbols (opt-gc-test-functions1 reader))
         (opt.compiler-opt-global-shared-view reader))]
     [blocks-extern : ir.CompilerIrBlockList
       (opt.opt-function-blocks out-extern)]
     ;; P2: it is present, and sets a cell this reader never reads
     [out-other : ir.CompilerIrFunction
-      (opt.opt-global-cell-function
+      (opt-gc-entry-loads
         (opt-gc-test-summaries
           symbols
           (opt-gc-test-functions2
@@ -61983,7 +61697,7 @@ done:
         (opt.compiler-opt-global-shared-view reader))]
     ;; N1: it sets `gc_k`
     [out-k : ir.CompilerIrFunction
-      (opt.opt-global-cell-function
+      (opt-gc-entry-loads
         (opt-gc-test-summaries
           symbols
           (opt-gc-test-functions2
@@ -61992,7 +61706,7 @@ done:
         (opt.compiler-opt-global-shared-view reader))]
     ;; N2: it calls something that sets `gc_k`
     [out-trans : ir.CompilerIrFunction
-      (opt.opt-global-cell-function
+      (opt-gc-entry-loads
         (opt-gc-test-summaries
           symbols
           (opt-gc-test-functions3
@@ -62006,7 +61720,7 @@ done:
     [flat-reader : ir.CompilerIrFunction
       (opt-gc-test-reader-function symbols false 4)]
     [out-flat : ir.CompilerIrFunction
-      (opt.opt-global-cell-function
+      (opt-gc-entry-loads
         (opt-gc-test-summaries
           symbols
           (opt-gc-test-functions2
@@ -62024,7 +61738,7 @@ done:
     [indirect-reader : ir.CompilerIrFunction
       (opt-gc-test-reader-function symbols false 3)]
     [out-indirect : ir.CompilerIrFunction
-      (opt.opt-global-cell-function
+      (opt-gc-entry-loads
         (opt-gc-test-summaries symbols (opt-gc-test-functions1 indirect-reader))
         indirect-reader)]
     [blocks-indirect : ir.CompilerIrBlockList
@@ -62084,7 +61798,7 @@ done:
     [summaries-a : opt.OptProgramSummaries
       (opt-gc-test-summaries symbols (opt-gc-test-functions1 reader-a))]
     [out-a : ir.CompilerIrFunction
-      (opt.opt-global-cell-function
+      (opt-gc-entry-loads
         (opt.compiler-opt-global-shared-view summaries-a)
         reader-a)]
     ;; fixture B: the function stores gc_k itself -> gc_k stays direct (a)
@@ -62092,8 +61806,7 @@ done:
       (opt-gc-test-reader-function symbols true 0)]
     [summaries-b : opt.OptProgramSummaries
       (opt-gc-test-summaries symbols (opt-gc-test-functions1 reader-b))]
-    [out-b : ir.CompilerIrFunction
-      (opt.opt-global-cell-function summaries-b reader-b)]
+    [out-b : ir.CompilerIrFunction (opt-gc-entry-loads summaries-b reader-b)]
     [blocks-b : ir.CompilerIrBlockList (opt.opt-function-blocks out-b)]
     ;; fixture C: an INDIRECT call may land on any function of the program, so
     ;; it may write any cell and (c) excludes the WHOLE function, as does an
@@ -62103,8 +61816,7 @@ done:
       (opt-gc-test-reader-function symbols false 3)]
     [summaries-c : opt.OptProgramSummaries
       (opt-gc-test-summaries symbols (opt-gc-test-functions1 reader-c))]
-    [out-c : ir.CompilerIrFunction
-      (opt.opt-global-cell-function summaries-c reader-c)]
+    [out-c : ir.CompilerIrFunction (opt-gc-entry-loads summaries-c reader-c)]
     [blocks-c : ir.CompilerIrBlockList (opt.opt-function-blocks out-c)]
     ;; fixture D: gc_arr's address is taken in another function -> gc_arr
     ;; stays direct (b), gc_k still hoists
@@ -62115,7 +61827,7 @@ done:
         symbols
         (opt-gc-test-functions2 reader-d (opt-gc-test-other-function symbols)))]
     [out-d : ir.CompilerIrFunction
-      (opt.opt-global-cell-function
+      (opt-gc-entry-loads
         (opt.compiler-opt-global-shared-view summaries-d)
         reader-d)]
     [blocks-d : ir.CompilerIrBlockList (opt.opt-function-blocks out-d)]
@@ -62127,26 +61839,23 @@ done:
       (opt-gc-test-summaries
         symbols
         (opt-gc-test-functions2 reader-e (opt-gc-test-writer-function symbols)))]
-    [out-e : ir.CompilerIrFunction
-      (opt.opt-global-cell-function summaries-e reader-e)]
+    [out-e : ir.CompilerIrFunction (opt-gc-entry-loads summaries-e reader-e)]
     ;; fixture G: the only call is the NON-RETURNING oob-abort helper -> (c)
     ;; admits the function and both word cells hoist, exactly as in A
     [reader-g : ir.CompilerIrFunction
       (opt-gc-test-reader-function symbols false 2)]
     [summaries-g : opt.OptProgramSummaries
       (opt-gc-test-summaries symbols (opt-gc-test-functions1 reader-g))]
-    [out-g : ir.CompilerIrFunction
-      (opt.opt-global-cell-function summaries-g reader-g)]
+    [out-g : ir.CompilerIrFunction (opt-gc-entry-loads summaries-g reader-g)]
     ;; fixture H: a single-reference cell is refused on profitability
     [reader-h : ir.CompilerIrFunction (opt-gc-test-single-ref-function symbols)]
     [summaries-h : opt.OptProgramSummaries
       (opt-gc-test-summaries symbols (opt-gc-test-functions1 reader-h))]
-    [out-h : ir.CompilerIrFunction
-      (opt.opt-global-cell-function summaries-h reader-h)]
+    [out-h : ir.CompilerIrFunction (opt-gc-entry-loads summaries-h reader-h)]
     [blocks-h : ir.CompilerIrBlockList (opt.opt-function-blocks out-h)]
     ;; fixture F: idempotence -- a second run over A's output adds nothing
     [out-f : ir.CompilerIrFunction
-      (opt.opt-global-cell-function
+      (opt-gc-entry-loads
         (opt.compiler-opt-global-shared-view summaries-a)
         (opt.compiler-opt-global-shared-view out-a))]
     [blocks-f : ir.CompilerIrBlockList (opt.opt-function-blocks out-f)]
@@ -65090,15 +64799,8 @@ done:
 ;;
 ;; Condition (a) is not "this function stores G" but "this function has a store
 ;; of G that a later read can observe". These four fixtures pin every clause of
-;; that predicate. Each negative was checked load-bearing by mutating the
-;; implementation and confirming THIS test is what fails:
-;;   * `opt-global-cell-store-scan-back`'s same-block `contains?` forced false
-;;     -> code 10 (G2 wrongly hoists); G3/G4 still pass.
-;;   * `opt-global-cell-observable-stores-reach-block`'s `reach` replaced by an
-;;     empty map -> code 20 (G3 wrongly hoists).
-;;   * `opt-global-cell-reach-push-succs!` restricted to successors with a
-;;     HIGHER block id (a lexical-forward-only walk) -> code 30 (G4 wrongly
-;;     hoists) while G3 still passes, so the two clauses are independent.
+;; that predicate (opt-global-observed-stores): a read after the store in its
+;; block, a read in a block it reaches, and a read in its own loop.
 ;;
 ;;   G1 positive : loop bound reads @gc_k, the RETURNING loop-exit block set!s
 ;;                 gc_k after the loop -- no read can observe it, so gc_k
@@ -65190,7 +64892,7 @@ done:
 (define (opt-gc-obs-run [symbols : OptGcTestSymbols] [mode : i64]) : ir.CompilerIrFunction
   (let
     [func : ir.CompilerIrFunction (opt-gc-obs-function symbols mode)]
-    (opt.opt-global-cell-function
+    (opt-gc-entry-loads
       (opt-gc-test-summaries symbols (opt-gc-test-functions1 func))
       func)))
 
@@ -68203,7 +67905,7 @@ done:
   (let
     [input (irt.func body)]
     [output
-      (opt.opt-global-cell-function
+      (opt.opt-global-snapshot-entry-function
         (opt.opt-program-summaries-empty-for priced?)
         (ir.clone-compiler-ir-function (& input)))]
     (opt.opt-function-eq
@@ -68272,7 +67974,9 @@ done:
              return %5
          }")]
     [after
-      (opt.opt-global-cell-function (opt.opt-program-summaries-empty) before)]
+      (opt.opt-global-snapshot-entry-function
+        (opt.opt-program-summaries-empty)
+        before)]
     [expected
       (irt.func
         "function @guard() -> i64 vars 16 {
@@ -68345,7 +68049,9 @@ done:
         [input (irt.func (string.copy (& case.before)))]
         [expected (irt.func (string.copy (& case.after)))]
         [actual
-          (opt.opt-global-cell-function (opt.opt-program-summaries-empty) input)]
+          (opt.opt-global-snapshot-entry-function
+            (opt.opt-program-summaries-empty)
+            input)]
         (test.assert-true
           (opt.opt-function-eq
             (ast.ast-node-pool-reader-type-segment-bases)
@@ -68834,11 +68540,6 @@ return 0" true)
             (opt.opt-global-mod-ref-any?
               (opt.opt-load-call-table-row (& empty) (& none) mark))
             (not matching?))
-          (string.copy label))
-        (test.assert-true
-          (=
-            (opt.opt-guard-dedup-call-clean? (& empty) (& none) mark)
-            matching?)
           (string.copy label))
         (test.assert-true
           (=
@@ -71261,7 +70962,7 @@ return 0" true)
     [call-entry-hoisted : ir.CompilerIrBlockList
       (let
         [func
-          (opt.opt-global-cell-function
+          (opt-gc-entry-loads
             call-summaries
             (opt.compiler-opt-global-shared-view call-fixture))]
         (opt.opt-function-blocks func))]
@@ -75400,17 +75101,17 @@ done:
 ;;          branch go, head, exit
 ;;   exit:  out = phi [0, entry], [next, latch]
 ;;          return out
-(define (opt-ubound-test-params) : ir.CompilerIrParamSeq
+(define (opt-bn-test-params) : ir.CompilerIrParamSeq
   (irt.params "n=%0:i64, buf=%1:i64"))
 
-(define (opt-ubound-label [name : String]) : i64
+(define (opt-bn-label [name : String]) : i64
   (ir.compiler-ir-label (& name)))
 
 ;; `entry`: the rotation guard. `guard?` false drops it, which is the refusal
 ;; case where nothing proves `n > seed >= 0` at the preheader.
-(define (opt-ubound-entry-block [guard? : bool] [seed : i64]) : ir.CompilerIrBlock
+(define (opt-bn-entry-block [guard? : bool] [seed : i64]) : ir.CompilerIrBlock
   (Block
-    (opt-ubound-label "entry")
+    (opt-bn-label "entry")
     (if guard?
       (opt-test-instrs
         (ir.CompilerIrInstr.BinOp 2 (Lt) (I64 seed) (Var 0) (I64))
@@ -75420,9 +75121,9 @@ done:
 
 ;; `pre`: the length load. `slot?` false makes the length an opaque parameter
 ;; instead, which is the refusal case where `len >= 0` is not established.
-(define (opt-ubound-pre-block [slot? : bool]) : ir.CompilerIrBlock
+(define (opt-bn-pre-block [slot? : bool]) : ir.CompilerIrBlock
   (Block
-    (opt-ubound-label "pre")
+    (opt-bn-label "pre")
     (if slot?
       (irt.instrs
         "%3 = gep %1, 1 : i64
@@ -75434,24 +75135,24 @@ done:
 ;; `head`: the checked phi. `first?` false pushes an ordinary instruction ahead
 ;; of the check, which is the refusal case where an effect could be observed
 ;; between the header's entry and the abort the exit edge inherits.
-(define (opt-ubound-head-block [seed : i64] [first? : bool]) : ir.CompilerIrBlock
+(define (opt-bn-head-block [seed : i64] [first? : bool]) : ir.CompilerIrBlock
   (Block
-    (opt-ubound-label "head")
+    (opt-bn-label "head")
     (opt-test-instrs-with-tail
-      (opt-ubound-head-tail seed first?)
+      (opt-bn-head-tail seed first?)
       (ir.CompilerIrInstr.Phi
         5
         (ir.compiler-ir-phi-input-seq-prepend
           (I64 seed)
-          (opt-ubound-label "pre")
+          (opt-bn-label "pre")
           (&
             (ir.compiler-ir-phi-input-seq-prepend
               (Var 9)
-              (opt-ubound-label "latch")
+              (opt-bn-label "latch")
               (& (ir.compiler-ir-phi-input-seq-empty)))))
         (I64)))))
 
-(define (opt-ubound-head-tail [seed : i64] [first? : bool]) : ir.CompilerIrInstrSeq
+(define (opt-bn-head-tail [seed : i64] [first? : bool]) : ir.CompilerIrInstrSeq
   (let
     [checked : ir.CompilerIrInstrSeq
       (irt.instrs
@@ -75464,19 +75165,19 @@ done:
         checked
         (ir.CompilerIrInstr.Mov 11 (I64 seed) (I64))))))
 
-(define (opt-ubound-arm-block [label : String] [dst : i64] [step : i64]) : ir.CompilerIrBlock
+(define (opt-bn-arm-block [label : String] [dst : i64] [step : i64]) : ir.CompilerIrBlock
   (Block
-    (opt-ubound-label label)
+    (opt-bn-label label)
     (opt-test-instrs
       (ir.CompilerIrInstr.BinOp dst (Add) (Var 5) (I64 step) (I64))
-      (ir.CompilerIrInstr.Jump (opt-ubound-label "latch")))))
+      (ir.CompilerIrInstr.Jump (opt-bn-label "latch")))))
 
 ;; `latch`: the merged advance and the loop test. `sole-use?` false gives the
 ;; compare a second reader, which is the refusal case where retyping it in
 ;; place would change another reader's meaning.
-(define (opt-ubound-latch-block [sole-use? : bool]) : ir.CompilerIrBlock
+(define (opt-bn-latch-block [sole-use? : bool]) : ir.CompilerIrBlock
   (Block
-    (opt-ubound-label "latch")
+    (opt-bn-label "latch")
     (opt-test-instrs-with-tail
       (if sole-use?
         (irt.instrs "branch %10, head, exit")
@@ -75486,66 +75187,66 @@ done:
       (irt.instr "%9 = phi [%7, arm_a], [%8, arm_b] : i64")
       (irt.instr "%10 = lt %9, %0 : i64"))))
 
-(define (opt-ubound-exit-block) : ir.CompilerIrBlock
+(define (opt-bn-exit-block) : ir.CompilerIrBlock
   (irt.block
     "exit:
        %12 = phi [0, entry], [%9, latch] : i64
        return %12"))
 
-(define (opt-ubound-blocks
+(define (opt-bn-blocks
   [guard? : bool]
   [slot? : bool]
   [first? : bool]
   [sole-use? : bool]
   [seed : i64]) : ir.CompilerIrBlockList
   (ir.compiler-ir-blocks
-    (opt-ubound-entry-block guard? seed)
-    (opt-ubound-pre-block slot?)
-    (opt-ubound-head-block seed first?)
-    (opt-ubound-arm-block "arm_a" 7 1)
-    (opt-ubound-arm-block "arm_b" 8 5)
-    (opt-ubound-latch-block sole-use?)
-    (opt-ubound-exit-block)))
+    (opt-bn-entry-block guard? seed)
+    (opt-bn-pre-block slot?)
+    (opt-bn-head-block seed first?)
+    (opt-bn-arm-block "arm_a" 7 1)
+    (opt-bn-arm-block "arm_b" 8 5)
+    (opt-bn-latch-block sole-use?)
+    (opt-bn-exit-block)))
 
-(define (opt-ubound-function [name : String] [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrFunction
+(define (opt-bn-function [name : String] [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrFunction
   (Function
     (opt-test-symbol name)
-    (opt-ubound-test-params)
+    (opt-bn-test-params)
     (I64)
     13
     blocks
     Ordinary
     false))
 
-(define (opt-ubound-run [name : String] [blocks : ir.CompilerIrBlockList]) : opt.OptFunctionPassResult
-  (opt.opt-ubound-function-pass 0 (opt-ubound-function name blocks)))
+(define (opt-bn-run [name : String] [blocks : ir.CompilerIrBlockList]) : opt.OptFunctionPassResult
+  (opt.opt-bounds-narrow-function-pass 0 (opt-bn-function name blocks)))
 
-(define (opt-ubound-changed? [name : String] [blocks : ir.CompilerIrBlockList]) : bool
-  (match (opt-ubound-run name blocks)
+(define (opt-bn-changed? [name : String] [blocks : ir.CompilerIrBlockList]) : bool
+  (match (opt-bn-run name blocks)
     [(Result _ changed) changed]))
 
-(define (opt-ubound-result [name : String] [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrFunction
-  (match (opt-ubound-run name blocks)
+(define (opt-bn-result [name : String] [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrFunction
+  (match (opt-bn-run name blocks)
     [(Result f _) f]))
 
-(define (opt-ubound-accepted-blocks) : ir.CompilerIrBlockList
-  (opt-ubound-blocks true true true true 0))
+(define (opt-bn-accepted-blocks) : ir.CompilerIrBlockList
+  (opt-bn-blocks true true true true 0))
 
 ;; Does `label` start with the phi prefix and then the instruction kind the
 ;; rewrite is supposed to leave first?
-(define (opt-ubound-block-of
+(define (opt-bn-block-of
   [blocks : (& blocks ir.CompilerIrBlockList)]
   [label : i64]) : ir.CompilerIrBlock
   (match (opt.opt-cfg-find-block blocks label)
     [(Some block) block]
     [(No) (Block label (ir.compiler-ir-instr-seq-empty))]))
 
-(define (opt-ubound-has-check?
+(define (opt-bn-has-check?
   [blocks : (& blocks ir.CompilerIrBlockList)]
   [label : i64]
   [index : i64]) : bool
   (let
-    [block : ir.CompilerIrBlock (opt-ubound-block-of blocks label)]
+    [block : ir.CompilerIrBlock (opt-bn-block-of blocks label)]
     (and
       (> (opt-block-instr-count block) index)
       (match (opt-block-instr-at block index)
@@ -75553,12 +75254,11 @@ done:
         [_ false]))))
 
 ;; Is the latch's compare the UNSIGNED one, against `bound-var`?
-(define (opt-ubound-latch-unsigned?
+(define (opt-bn-latch-unsigned?
   [blocks : (& blocks ir.CompilerIrBlockList)]
   [bound-var : i64]) : bool
   (let
-    [block : ir.CompilerIrBlock
-      (opt-ubound-block-of blocks (opt-ubound-label "latch"))]
+    [block : ir.CompilerIrBlock (opt-bn-block-of blocks (opt-bn-label "latch"))]
     [count : i64 (opt-block-instr-count block)]
     (and
       (>= count 2)
@@ -75573,12 +75273,12 @@ done:
         [_ false]))))
 
 ;; Every phi input label in `label`'s block, as a membership test.
-(define (opt-ubound-phi-has-label?
+(define (opt-bn-phi-has-label?
   [blocks : (& blocks ir.CompilerIrBlockList)]
   [label : i64]
   [pred : i64]) : bool
   (let
-    [block : ir.CompilerIrBlock (opt-ubound-block-of blocks label)]
+    [block : ir.CompilerIrBlock (opt-bn-block-of blocks label)]
     (and
       (> (opt-block-instr-count block) 0)
       (match (opt-block-instr-at block 0)
@@ -75587,118 +75287,110 @@ done:
         [_ false]))))
 
 ;; Returns 42 only when every arm of the narrowing contract holds.
-(define (compiler-optimize-ubound-self-test) : i64
+(define (compiler-optimize-bounds-narrow-self-test) : i64
   (let
     [result : ir.CompilerIrFunction
-      (opt-ubound-result "ubound_accept" (opt-ubound-accepted-blocks))]
+      (opt-bn-result "ubound_accept" (opt-bn-accepted-blocks))]
     [blocks : ir.CompilerIrBlockList (opt.opt-function-blocks result)]
-    [join : i64 (opt-ubound-label "pre__ubound_join")]
-    [lo : i64 (opt-ubound-label "pre__ubound_lo")]
-    [chk : i64 (opt-ubound-label "latch__ubound_exit")]
-    [trap : i64 (opt-ubound-label "latch__ubound_trap")]
+    [join : i64 (opt-bn-label "pre__bn_join")]
+    [lo : i64 (opt-bn-label "pre__bn_lo")]
+    [chk : i64 (opt-bn-label "latch__bn_exit")]
+    [trap : i64 (opt-bn-label "latch__bn_trap")]
     ;; Three fresh vars: the smaller-bound compare, the narrowed bound, the
     ;; exit re-test.
     (unless (= (opt.opt-function-frame result) 16) (return 1))
     ;; The header's check is gone: the phi prefix is followed straight by the
     ;; body's first ordinary instruction.
-    (unless
-      (not (opt-ubound-has-check? blocks (opt-ubound-label "head") 1))
-      (return 2))
+    (unless (not (opt-bn-has-check? blocks (opt-bn-label "head") 1)) (return 2))
     ;; The narrowed bound is a phi of the two bounds, and the seed's check
     ;; rides the preheader edge behind it.
-    (unless (opt-ubound-has-check? blocks join 1) (return 3))
-    (unless (opt-ubound-phi-has-label? blocks join lo) (return 4))
-    (unless
-      (opt-ubound-phi-has-label? blocks join (opt-ubound-label "pre"))
-      (return 5))
+    (unless (opt-bn-has-check? blocks join 1) (return 3))
+    (unless (opt-bn-phi-has-label? blocks join lo) (return 4))
+    (unless (opt-bn-phi-has-label? blocks join (opt-bn-label "pre")) (return 5))
     ;; The header now arrives from the join block, not the preheader.
     (unless
-      (opt-ubound-phi-has-label? blocks (opt-ubound-label "head") join)
+      (opt-bn-phi-has-label? blocks (opt-bn-label "head") join)
       (return 6))
     (unless
       (not
-        (opt-ubound-phi-has-label?
+        (opt-bn-phi-has-label?
           blocks
-          (opt-ubound-label "head")
-          (opt-ubound-label "pre")))
+          (opt-bn-label "head")
+          (opt-bn-label "pre")))
       (return 7))
     ;; The loop test is unsigned against the narrowed bound (var 14 = frame+1).
-    (unless (opt-ubound-latch-unsigned? blocks 14) (return 8))
+    (unless (opt-bn-latch-unsigned? blocks 14) (return 8))
     ;; The exit edge re-tests the signed condition and keeps the original
     ;; abort on its true side.
-    (unless (opt-ubound-has-check? blocks trap 0) (return 9))
+    (unless (opt-bn-has-check? blocks trap 0) (return 9))
     (unless
       (opt-block-list-has-label? (ir.compiler-ir-block-list-view blocks) chk)
       (return 10))
     ;; The exit block's phi now names both blocks that sit on the old edge.
     (unless
-      (opt-ubound-phi-has-label? blocks (opt-ubound-label "exit") chk)
+      (opt-bn-phi-has-label? blocks (opt-bn-label "exit") chk)
       (return 11))
     (unless
-      (opt-ubound-phi-has-label? blocks (opt-ubound-label "exit") trap)
+      (opt-bn-phi-has-label? blocks (opt-bn-label "exit") trap)
       (return 12))
     (unless
       (not
-        (opt-ubound-phi-has-label?
+        (opt-bn-phi-has-label?
           blocks
-          (opt-ubound-label "exit")
-          (opt-ubound-label "latch")))
+          (opt-bn-label "exit")
+          (opt-bn-label "latch")))
       (return 13))
     ;; Idempotence: the header it leaves behind carries no check, and the
     ;; join block it introduced is entered on a FALSE edge and checks a
     ;; literal, so a second round finds nothing.
     (unless
       (not
-        (match (opt.opt-ubound-function-pass 0 result)
+        (match (opt.opt-bounds-narrow-function-pass 0 result)
           [(Result _ changed) changed]))
       (return 14))
     42))
 
 ;; Returns 42 only when each neighbour of the admitted shape is refused.
-(define (compiler-optimize-ubound-refusal-self-test) : i64
+(define (compiler-optimize-bounds-narrow-refusal-self-test) : i64
   ;; The admitted shape, for contrast.
   (unless
-    (opt-ubound-changed? "ubound_ref_base" (opt-ubound-accepted-blocks))
+    (opt-bn-changed? "ubound_ref_base" (opt-bn-accepted-blocks))
     (return 1))
   ;; No dominating `seed < n` at the preheader: `min(n, len)` could then be
   ;; negative, and a negative bound reads as a huge UNSIGNED one.
   (unless
     (not
-      (opt-ubound-changed?
+      (opt-bn-changed?
         "ubound_ref_guard"
-        (opt-ubound-blocks false true true true 0)))
+        (opt-bn-blocks false true true true 0)))
     (return 2))
   ;; An opaque length: nothing establishes `len >= 0`, and a negative length
   ;; makes the unsigned check pass where the narrowed test would exit.
   (unless
     (not
-      (opt-ubound-changed?
-        "ubound_ref_len"
-        (opt-ubound-blocks true false true true 0)))
+      (opt-bn-changed? "ubound_ref_len" (opt-bn-blocks true false true true 0)))
     (return 3))
   ;; An instruction ahead of the check: the abort the exit edge inherits
   ;; would then move across it.
   (unless
     (not
-      (opt-ubound-changed?
+      (opt-bn-changed?
         "ubound_ref_first"
-        (opt-ubound-blocks true true false true 0)))
+        (opt-bn-blocks true true false true 0)))
     (return 4))
   ;; A second reader of the loop compare: retyping it in place would change
   ;; what that reader sees.
   (unless
     (not
-      (opt-ubound-changed?
-        "ubound_ref_use"
-        (opt-ubound-blocks true true true false 0)))
+      (opt-bn-changed? "ubound_ref_use" (opt-bn-blocks true true true false 0)))
     (return 5))
   ;; A negative seed is not nonnegative, so the preheader's own check would
   ;; not stand in for the header's.
   (unless
     (not
-      (opt-ubound-changed?
+      (opt-bn-changed?
         "ubound_ref_seed"
-        (opt-ubound-blocks true true true true (- 0 1))))
+        (opt-bn-blocks true true true true (- 0 1))))
     (return 6))
   42)
 
@@ -75706,47 +75398,47 @@ done:
 ;; a phi with a third input. Both are outside the two-edge shape the rewrite
 ;; reasons about; recognition walks each list once and refuses, so the search
 ;; terminates on a web no counter analysis would.
-(define (opt-ubound-tangled-head-block) : ir.CompilerIrBlock
+(define (opt-bn-tangled-head-block) : ir.CompilerIrBlock
   (Block
-    (opt-ubound-label "head")
+    (opt-bn-label "head")
     (opt-test-instrs-with-tail
-      (opt-ubound-head-tail 0 true)
+      (opt-bn-head-tail 0 true)
       (irt.instr "%5 = phi [%11, pre], [%9, latch] : i64")
       (irt.instr "%11 = phi [%5, pre], [%5, latch] : i64"))))
 
-(define (opt-ubound-wide-head-block) : ir.CompilerIrBlock
+(define (opt-bn-wide-head-block) : ir.CompilerIrBlock
   (Block
-    (opt-ubound-label "head")
+    (opt-bn-label "head")
     (opt-test-instrs-with-tail
-      (opt-ubound-head-tail 0 true)
+      (opt-bn-head-tail 0 true)
       (irt.instr "%5 = phi [0, pre], [%9, latch], [0, arm_a] : i64"))))
 
-(define (opt-ubound-with-head [head : ir.CompilerIrBlock]) : ir.CompilerIrBlockList
+(define (opt-bn-with-head [head : ir.CompilerIrBlock]) : ir.CompilerIrBlockList
   (ir.compiler-ir-blocks
-    (opt-ubound-entry-block true 0)
-    (opt-ubound-pre-block true)
+    (opt-bn-entry-block true 0)
+    (opt-bn-pre-block true)
     head
-    (opt-ubound-arm-block "arm_a" 7 1)
-    (opt-ubound-arm-block "arm_b" 8 5)
-    (opt-ubound-latch-block true)
-    (opt-ubound-exit-block)))
+    (opt-bn-arm-block "arm_a" 7 1)
+    (opt-bn-arm-block "arm_b" 8 5)
+    (opt-bn-latch-block true)
+    (opt-bn-exit-block)))
 
-(define (compiler-optimize-ubound-tangled-self-test) : i64
+(define (compiler-optimize-bounds-narrow-tangled-self-test) : i64
   (unless
     (not
-      (opt-ubound-changed?
+      (opt-bn-changed?
         "ubound_tangled"
-        (opt-ubound-with-head (opt-ubound-tangled-head-block))))
+        (opt-bn-with-head (opt-bn-tangled-head-block))))
     (return 1))
   (unless
     (not
-      (opt-ubound-changed?
+      (opt-bn-changed?
         "ubound_wide"
-        (opt-ubound-with-head (opt-ubound-wide-head-block))))
+        (opt-bn-with-head (opt-bn-wide-head-block))))
     (return 2))
   42)
 
-(defenum OptUboundSelfLoopCase
+(defenum OptBnSelfLoopCase
   (Normal)
   (TwoPhis)
   (Minimal)
@@ -75759,7 +75451,7 @@ done:
 
 ;; Minimal has no body instruction between its check and compare: retaining
 ;; the old prefix while replacing the latch would accidentally keep the check.
-(define (opt-ubound-self-loop-function [kind : OptUboundSelfLoopCase]) : ir.CompilerIrFunction
+(define (opt-bn-self-loop-function [kind : OptBnSelfLoopCase]) : ir.CompilerIrFunction
   (let
     [seed : String
       (match kind
@@ -75801,20 +75493,20 @@ done:
           [_ ""])
         "%12 = phi [0, entry], [%9, head] : i64\nreturn %12\n}"))))
 
-(define (compiler-optimize-ubound-self-loop-self-test) : i64
+(define (compiler-optimize-bounds-narrow-self-loop-self-test) : i64
   (for [case-id (iterator.range 0 4)]
     (let
-      [kind : OptUboundSelfLoopCase
+      [kind : OptBnSelfLoopCase
         (match case-id
           [0 (Normal)]
           [1 (TwoPhis)]
           [2 (Minimal)]
           [_ (CallBody)])]
-      [before : ir.CompilerIrFunction (opt-ubound-self-loop-function kind)]
+      [before : ir.CompilerIrFunction (opt-bn-self-loop-function kind)]
       (unless
         (opt.opt-verify-ok? (& (opt.opt-verify-function (& before))))
         (return 1))
-      (match (opt.opt-ubound-function-pass 0 before)
+      (match (opt.opt-bounds-narrow-function-pass 0 before)
         [(Result result changed)
           (unless changed (return 2))
           (unless (= (opt.opt-function-frame result) 16) (return 3))
@@ -75823,12 +75515,12 @@ done:
             (return 4))
           (let
             [blocks : ir.CompilerIrBlockList (opt.opt-function-blocks result)]
-            [head : i64 (opt-ubound-label "head")]
-            [join : i64 (opt-ubound-label "pre__ubound_join")]
-            [chk : i64 (opt-ubound-label "head__ubound_exit")]
-            [trap : i64 (opt-ubound-label "head__ubound_trap")]
-            [block : ir.CompilerIrBlock (opt-ubound-block-of blocks head)]
-            [trap-block : ir.CompilerIrBlock (opt-ubound-block-of blocks trap)]
+            [head : i64 (opt-bn-label "head")]
+            [join : i64 (opt-bn-label "pre__bn_join")]
+            [chk : i64 (opt-bn-label "head__bn_exit")]
+            [trap : i64 (opt-bn-label "head__bn_trap")]
+            [block : ir.CompilerIrBlock (opt-bn-block-of blocks head)]
+            [trap-block : ir.CompilerIrBlock (opt-bn-block-of blocks trap)]
             [count : i64 (opt-block-instr-count block)]
             [phi-count : i64
               (match kind
@@ -75845,7 +75537,7 @@ done:
                       (not
                         (opt.opt-bool-branch-phi-input-has-label?
                           inputs
-                          (opt-ubound-label "pre"))))
+                          (opt-bn-label "pre"))))
                     (return 6))]
                 [_ unit]))
             (when
@@ -75872,48 +75564,38 @@ done:
               (return 7))
             (unless
               (and
-                (opt-ubound-has-check? blocks join 1)
-                (opt-ubound-has-check? blocks trap 0)
+                (opt-bn-has-check? blocks join 1)
+                (opt-bn-has-check? blocks trap 0)
                 (match (opt-block-instr-at trap-block 0)
                   [(BoundsCheck (Var back) (Var len) ok)
-                    (and
-                      (= back 9)
-                      (= len 4)
-                      (= ok (opt-ubound-label "self_ok")))]
+                    (and (= back 9) (= len 4) (= ok (opt-bn-label "self_ok")))]
                   [_ false])
-                (opt-ubound-phi-has-label? blocks (opt-ubound-label "exit") chk)
-                (opt-ubound-phi-has-label?
-                  blocks
-                  (opt-ubound-label "exit")
-                  trap)
-                (not
-                  (opt-ubound-phi-has-label?
-                    blocks
-                    (opt-ubound-label "exit")
-                    head)))
+                (opt-bn-phi-has-label? blocks (opt-bn-label "exit") chk)
+                (opt-bn-phi-has-label? blocks (opt-bn-label "exit") trap)
+                (not (opt-bn-phi-has-label? blocks (opt-bn-label "exit") head)))
               (return 8))
             (when
-              (match (opt.opt-ubound-function-pass 0 result)
+              (match (opt.opt-bounds-narrow-function-pass 0 result)
                 [(Result _ again) again])
               (return 9)))])))
   42)
 
-(define (compiler-optimize-ubound-self-loop-refusal-self-test) : i64
+(define (compiler-optimize-bounds-narrow-self-loop-refusal-self-test) : i64
   (for [case-id (iterator.range 0 5)]
     (let
-      [kind : OptUboundSelfLoopCase
+      [kind : OptBnSelfLoopCase
         (match case-id
           [0 (NoGuard)]
           [1 (OpaqueLength)]
           [2 (PriorEffect)]
           [3 (SharedCompare)]
           [_ (NegativeSeed)])]
-      [function : ir.CompilerIrFunction (opt-ubound-self-loop-function kind)]
+      [function : ir.CompilerIrFunction (opt-bn-self-loop-function kind)]
       (unless
         (opt.opt-verify-ok? (& (opt.opt-verify-function (& function))))
         (return (+ 10 case-id)))
       (when
-        (match (opt.opt-ubound-function-pass 0 function)
+        (match (opt.opt-bounds-narrow-function-pass 0 function)
           [(Result _ changed) changed])
         (return (+ 1 case-id)))))
   42)
@@ -76863,17 +76545,6 @@ done:
     42
     "a byte-index and a word-index gep of one buffer with one index var are two locations: neither a load nor a store through one reaches a load through the other, while a same-scale reread still hits"))
 
-;; --- T1-2: compare-of-sentinel-phi fold (phi_cmp_fold) ----------------------
-;;
-;; Every fixture below is the checked-accessor join in miniature: one
-;; predecessor carries a real value into the merge, the others carry the
-;; sentinel literal, and the merge compares the joined value against a literal
-;; and branches on it. Only the surroundings change, which is what decides
-;; whether the fold fires, which edges thread, and how the successors' phis are
-;; repaired.
-(define (opt-pcf-params) : ir.CompilerIrParamSeq
-  (irt.params "cond=%0:bool, n=%1:i64"))
-
 (define (opt-pcf-branch [on-true : String] [on-false : String]) : ir.CompilerIrInstr
   (Branch
     (Var 0)
@@ -76886,141 +76557,8 @@ done:
 (define (opt-pcf-return [value : bool]) : ir.CompilerIrInstr
   (Return (Some (Bool value))))
 
-;; The value the "real" arm carries into the merge: var 3, a copy of param 1.
-(define (opt-pcf-arm-value) : ir.CompilerIrInstr
-  (Mov 3 (Var 1) (I64)))
-
-(define (opt-pcf-compare [op : ir.CompilerIrBinOp] [literal : i64]) : ir.CompilerIrInstr
-  (BinOp 5 op (Var 4) (I64 literal) (I64)))
-
-(define (opt-pcf-merge-branch) : ir.CompilerIrInstr
-  (irt.instr "branch %5, yes, no"))
-
 (define (opt-pcf-block [label : String] [instrs : ir.CompilerIrInstrSeq]) : ir.CompilerIrBlock
   (Block (ir.compiler-ir-label (& label)) instrs))
-
-;; entry -> {arm, sent} -> merge, with the merge holding the sentinel phi, its
-;; compare and the branch. `op`/`literal` name the compare; `yes-instrs` is the
-;; true successor's body, which test (d) uses to plant a second reader of the
-;; phi.
-(define (opt-pcf-blocks
-  [op : ir.CompilerIrBinOp]
-  [literal : i64]
-  [yes-instrs : ir.CompilerIrInstrSeq]) : ir.CompilerIrBlockList
-  (ir.compiler-ir-blocks-with-tail
-    (irt.blocks "no:
-                 return false")
-    (opt-pcf-block "entry" (opt-test-instrs (opt-pcf-branch "arm" "sent")))
-    (opt-pcf-block
-      "arm"
-      (opt-test-instrs (opt-pcf-arm-value) (opt-pcf-jump "merge")))
-    (opt-pcf-block "sent" (opt-test-instrs (opt-pcf-jump "merge")))
-    (opt-pcf-block
-      "merge"
-      (opt-test-instrs
-        (irt.instr "%4 = phi [%3, arm], [-1, sent] : i64")
-        (opt-pcf-compare op literal)
-        (opt-pcf-merge-branch)))
-    (opt-pcf-block "yes" yes-instrs)))
-
-;; (a)/(e): the plain shape, with the true successor doing nothing of its own.
-(define (opt-pcf-blocks-plain [op : ir.CompilerIrBinOp] [literal : i64]) : ir.CompilerIrBlockList
-  (opt-pcf-blocks op literal (opt-test-instrs (opt-pcf-return true))))
-
-;; (d): `yes` reads the phi as well, so the phi has a use beyond the compare.
-(define (opt-pcf-blocks-second-use) : ir.CompilerIrBlockList
-  (opt-pcf-blocks
-    (Eq)
-    37
-    (opt-test-instrs
-      (ir.CompilerIrInstr.BinOp 6 (Add) (Var 4) (I64 1) (I64))
-      (opt-pcf-return true))))
-
-;; (b): three predecessors -- the variable arm plus two literals whose verdicts
-;; disagree, so one threads to `yes` and the other to `no`.
-(define (opt-pcf-blocks-two-literals) : ir.CompilerIrBlockList
-  (ir.compiler-ir-blocks-with-tail
-    (irt.blocks
-      "yes:
-                   return true
-                 no:
-                   return false")
-    (opt-pcf-block "entry" (opt-test-instrs (opt-pcf-branch "arm" "pick")))
-    (opt-pcf-block "pick" (opt-test-instrs (opt-pcf-branch "hit" "miss")))
-    (opt-pcf-block
-      "arm"
-      (opt-test-instrs (opt-pcf-arm-value) (opt-pcf-jump "merge")))
-    (opt-pcf-block "hit" (opt-test-instrs (opt-pcf-jump "merge")))
-    (opt-pcf-block "miss" (opt-test-instrs (opt-pcf-jump "merge")))
-    (opt-pcf-block
-      "merge"
-      (opt-test-instrs
-        (irt.instr "%4 = phi [%3, arm], [37, hit], [-1, miss] : i64")
-        (opt-pcf-compare (Eq) 37)
-        (opt-pcf-merge-branch)))))
-
-;; (c): the merge IS a loop header -- its variable input arrives on the latch's
-;; back edge, which is the refusal JumpThreading spells out.
-(define (opt-pcf-blocks-loop-header) : ir.CompilerIrBlockList
-  (ir.compiler-ir-blocks-with-tail
-    (irt.blocks "no:
-             return false")
-    (opt-pcf-block "entry" (opt-test-instrs (opt-pcf-jump "merge")))
-    (irt.block
-      "merge:
-           %4 = phi [-1, entry], [%3, latch] : i64
-           %5 = eq %4, 37 : i64
-           branch %5, latch, no")
-    (opt-pcf-block
-      "latch"
-      (opt-test-instrs (opt-pcf-arm-value) (opt-pcf-jump "merge")))))
-
-;; (f): the true successor already carries a phi keyed on the merge, so the
-;; edge the literal predecessor takes over has to inherit that input under its
-;; own label.
-(define (opt-pcf-blocks-successor-phi) : ir.CompilerIrBlockList
-  (ir.compiler-ir-blocks-with-tail
-    (irt.blocks
-      "yes:
-               %6 = phi [11, merge] : i64
-               return true
-             no:
-               return false")
-    (opt-pcf-block "entry" (opt-test-instrs (opt-pcf-branch "arm" "sent")))
-    (opt-pcf-block
-      "arm"
-      (opt-test-instrs (opt-pcf-arm-value) (opt-pcf-jump "merge")))
-    (opt-pcf-block "sent" (opt-test-instrs (opt-pcf-jump "merge")))
-    (opt-pcf-block
-      "merge"
-      (opt-test-instrs
-        (irt.instr "%4 = phi [%3, arm], [37, sent] : i64")
-        (opt-pcf-compare (Eq) 37)
-        (opt-pcf-merge-branch)))))
-
-(define (opt-pcf-run [name : String] [blocks : ir.CompilerIrBlockList]) : opt.OptFunctionPassResult
-  (match (opt.opt-phi-cmp-fold-function-with-context-result
-    (ast.ast-node-pool-reader-type-segment-bases)
-    (& (opt.opt-cfg-context-build (opt.compiler-opt-global-shared-view blocks)))
-    false
-    (&
-      (Function
-        (opt-test-symbol name)
-        (opt-pcf-params)
-        (Bool)
-        16
-        blocks
-        Ordinary
-        false)))
-    [(Result next _ changed?) (Result next changed?)]))
-
-(define (opt-pcf-changed? [name : String] [blocks : ir.CompilerIrBlockList]) : bool
-  (match (opt-pcf-run name blocks)
-    [(Result _ changed) changed]))
-
-(define (opt-pcf-result [name : String] [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrBlockList
-  (match (opt-pcf-run name blocks)
-    [(Result f _) (opt.opt-function-blocks f)]))
 
 (define (opt-pcf-block-of
   [blocks : (& blocks ir.CompilerIrBlockList)]
@@ -77057,32 +76595,6 @@ done:
   [target : String]) : bool
   (= (opt-pcf-jump-target blocks label) (ir.compiler-ir-label (& target))))
 
-;; Is instruction `index` of `label` the moved compare `dst = op src, literal`?
-(define (opt-pcf-moved-compare?
-  [blocks : (& blocks ir.CompilerIrBlockList)]
-  [label : String]
-  [index : i64]
-  [dst : i64]
-  [op : ir.CompilerIrBinOp]
-  [src : i64]
-  [literal : i64]) : bool
-  (let
-    [block : ir.CompilerIrBlock (opt-pcf-block-of blocks label)]
-    (if (<= (opt-block-instr-count block) index)
-      false
-      (match (opt-block-instr-at block index)
-        [(BinOp found-dst found-op lhs rhs _)
-          (and
-            (= found-dst dst)
-            (opt.opt-binop-eq (& found-op) (& op))
-            (match lhs
-              [(Var var) (= var src)]
-              [_ false])
-            (match rhs
-              [(I64 value) (= value literal)]
-              [_ false]))]
-        [_ false]))))
-
 (define (opt-pcf-phi-inputs
   [blocks : (& blocks ir.CompilerIrBlockList)]
   [label : String]
@@ -77094,25 +76606,6 @@ done:
       (match (opt-block-instr-at block index)
         [(Phi _ inputs _) inputs]
         [_ (ir.compiler-ir-phi-input-seq-empty)]))))
-
-(define (opt-pcf-phi-bool?
-  [blocks : (& blocks ir.CompilerIrBlockList)]
-  [label : String]
-  [index : i64]
-  [dst : i64]) : bool
-  (let
-    [block : ir.CompilerIrBlock (opt-pcf-block-of blocks label)]
-    (if (<= (opt-block-instr-count block) index)
-      false
-      (match (opt-block-instr-at block index)
-        [(Phi found-dst _ ty)
-          (and
-            (= found-dst dst)
-            (opt.opt-type-eq
-              (ast.ast-node-pool-reader-type-segment-bases)
-              ty
-              (& (Bool))))]
-        [_ false]))))
 
 (define (opt-pcf-input-count [inputs : ir.CompilerIrPhiInputSeq]) : i64
   (let
@@ -77140,305 +76633,14 @@ done:
         [_ false])]
     [(No) false]))
 
-(define (opt-pcf-input-is-i64?
-  [inputs : ir.CompilerIrPhiInputSeq]
-  [label : String]
-  [literal : i64]) : bool
-  (match (opt.opt-thread-phi-input-value
-    inputs
-    (ir.compiler-ir-label (& label)))
-    [(Some value)
-      (match value
-        [(I64 found) (= found literal)]
-        [_ false])]
-    [(No) false]))
-
-;; Returns 42 only when every fold, every refusal and every repair holds.
-(define (compiler-optimize-phi-cmp-fold-self-test) : i64
-  (let
-    [plain : ir.CompilerIrBlockList
-      (opt-pcf-result "pcf_plain" (opt-pcf-blocks-plain (Eq) 37))]
-    [two : ir.CompilerIrBlockList
-      (opt-pcf-result "pcf_two" (opt-pcf-blocks-two-literals))]
-    [ge : ir.CompilerIrBlockList
-      (opt-pcf-result "pcf_ge" (opt-pcf-blocks-plain (Ge) 48))]
-    [succ : ir.CompilerIrBlockList
-      (opt-pcf-result "pcf_succ" (opt-pcf-blocks-successor-phi))]
-    (cond
-      ;; (a) `eq %p, 37` with a `-1` sentinel edge: the sentinel predecessor
-      ;; threads to the false target, the compare moves to the end of the
-      ;; variable arm (taking over the dead phi's destination), and the merge is
-      ;; left as a single-predecessor bool phi feeding its branch.
-      [(not
-          (opt-pcf-changed? "pcf_plain_changed" (opt-pcf-blocks-plain (Eq) 37)))
-        1]
-      [(not (opt-pcf-jumps-to? plain "sent" "no")) 2]
-      [(not (= (opt-pcf-count plain "arm") 3)) 3]
-      [(not (opt-pcf-moved-compare? plain "arm" 1 4 (Eq) 3 37)) 4]
-      [(not (= (opt-pcf-count plain "merge") 2)) 5]
-      [(not (opt-pcf-phi-bool? plain "merge" 0 5)) 6]
-      [(not (= (opt-pcf-input-count (opt-pcf-phi-inputs plain "merge" 0)) 1)) 7]
-      [(not
-          (opt-pcf-input-is-var? (opt-pcf-phi-inputs plain "merge" 0) "arm" 4))
-        8]
-      ;; (b) two literal predecessors whose verdicts disagree thread to the true
-      ;; and the false target respectively.
-      [(not (opt-pcf-jumps-to? two "hit" "yes")) 9]
-      [(not (opt-pcf-jumps-to? two "miss" "no")) 10]
-      [(not (= (opt-pcf-input-count (opt-pcf-phi-inputs two "merge" 0)) 1)) 11]
-      [(not (opt-pcf-input-is-var? (opt-pcf-phi-inputs two "merge" 0) "arm" 4))
-        12]
-      ;; (c) a loop-header phi (its variable input arrives on a back edge) is
-      ;; refused outright.
-      [(opt-pcf-changed? "pcf_loop" (opt-pcf-blocks-loop-header)) 13]
-      ;; (d) a second reader of the phi is refused outright.
-      [(opt-pcf-changed? "pcf_second_use" (opt-pcf-blocks-second-use)) 14]
-      ;; (e) the `ge` form folds the same way: `-1 >= 48` is false, so the
-      ;; sentinel edge threads to the false target.
-      [(not (opt-pcf-jumps-to? ge "sent" "no")) 15]
-      [(not (opt-pcf-moved-compare? ge "arm" 1 4 (Ge) 3 48)) 16]
-      ;; (f) the true successor's phi is keyed on the merge, so the threaded
-      ;; predecessor inherits that input under its own label while the merge's
-      ;; own (still live) edge keeps its.
-      [(not (opt-pcf-jumps-to? succ "sent" "yes")) 17]
-      [(not (= (opt-pcf-input-count (opt-pcf-phi-inputs succ "yes" 0)) 2)) 18]
-      [(not (opt-pcf-input-is-i64? (opt-pcf-phi-inputs succ "yes" 0) "sent" 11))
-        19]
-      [(not
-          (opt-pcf-input-is-i64? (opt-pcf-phi-inputs succ "yes" 0) "merge" 11))
-        20]
-      [else 42])))
-
-(test
-  phi-cmp-fold-sentinel-join
-  (test.assert-i64-eq
-    (compiler-optimize-phi-cmp-fold-self-test)
-    42
-    "a sentinel phi compared against a literal threads its literal edges to the branch targets, moves the compare onto the variable edge and leaves a bool phi; loop-header phis, back edges and second readers are refused, and successor phis keyed on the merge are re-keyed onto the threaded predecessor"))
-
-;; --- T1-2b: jump-separated merges, compare chains, and the block merge ------
-;;
-;; The T1-2 fixtures above all put the phi, the compare and the branch in ONE
-;; block. These put the compare somewhere else: one block further on (the
-;; jump-separated merge lowering leaves behind), or in a run of two of them (the
-;; `(and (>= b 48) (<= b 57))` classifier, which reads the join twice). The last
-;; group drives the block merge on its own.
-(define (opt-pcc-compare [dst : i64] [op : ir.CompilerIrBinOp] [literal : i64]) : ir.CompilerIrInstr
-  (BinOp dst op (Var 4) (I64 literal) (I64)))
-
-;; The same link with a VARIABLE on the right: no verdict folds for it, which is
-;; refusal (c).
-(define (opt-pcc-compare-var [dst : i64] [op : ir.CompilerIrBinOp]) : ir.CompilerIrInstr
-  (BinOp dst op (Var 4) (Var 1) (I64)))
-
 (define (opt-pcc-branch [cond-var : i64] [on-true : String] [on-false : String]) : ir.CompilerIrInstr
   (Branch
     (Var cond-var)
     (ir.compiler-ir-label (& on-true))
     (ir.compiler-ir-label (& on-false))))
 
-(define (opt-pcc-mov [dst : i64] [src : i64]) : ir.CompilerIrInstr
-  (Mov dst (Var src) (I64)))
-
-;; (a) entry -> {arm, sent} -> merge -> c1: the merge holds nothing but the phi
-;; and falls into the block that compares it.
-(define (opt-pcc-blocks-forward) : ir.CompilerIrBlockList
-  (ir.compiler-ir-blocks-with-tail
-    (irt.blocks
-      "sent:
-           jump merge
-         merge:
-           %4 = phi [%3, arm], [-1, sent] : i64
-           jump c1
-         c1:
-           %5 = eq %4, 37 : i64
-           branch %5, yes, no
-         yes:
-           return true
-         no:
-           return false")
-    (opt-pcf-block "entry" (opt-test-instrs (opt-pcf-branch "arm" "sent")))
-    (opt-pcf-block
-      "arm"
-      (opt-test-instrs (opt-pcf-arm-value) (opt-pcf-jump "merge")))))
-
-;; (b)/(c)/(d) the digit classifier: three predecessors carry `%3`, `-1` and
-;; `50` into a merge that falls into `c1 = [ge %4, 48]`, which falls into
-;; `c2 = [<second>]`. `-1` is decided by the first link alone; `50` needs both.
-(define (opt-pcc-blocks-chain
-  [second : ir.CompilerIrInstr]
-  [yes-instrs : ir.CompilerIrInstrSeq]) : ir.CompilerIrBlockList
-  (ir.compiler-ir-blocks-with-tail
-    (irt.blocks "no:
-                         return false")
-    (opt-pcf-block "entry" (opt-test-instrs (opt-pcf-branch "arm" "pick")))
-    (opt-pcf-block "pick" (opt-test-instrs (opt-pcf-branch "sent" "fifty")))
-    (opt-pcf-block
-      "arm"
-      (opt-test-instrs (opt-pcf-arm-value) (opt-pcf-jump "merge")))
-    (opt-pcf-block "sent" (opt-test-instrs (opt-pcf-jump "merge")))
-    (opt-pcf-block "fifty" (opt-test-instrs (opt-pcf-jump "merge")))
-    (irt.block
-      "merge:
-                   %4 = phi [%3, arm], [-1, sent], [50, fifty] : i64
-                   jump c1")
-    (irt.block
-      "c1:
-                     %5 = ge %4, 48 : i64
-                     branch %5, c2, no")
-    (opt-pcf-block "c2" (opt-test-instrs second (opt-pcc-branch 6 "yes" "no")))
-    (opt-pcf-block "yes" yes-instrs)))
-
-(define (opt-pcc-blocks-chain-plain) : ir.CompilerIrBlockList
-  (opt-pcc-blocks-chain
-    (opt-pcc-compare 6 (Le) 57)
-    (opt-test-instrs (opt-pcf-return true))))
-
 (define (opt-pcc-mov-literal [dst : i64] [literal : i64]) : ir.CompilerIrInstr
   (Mov dst (I64 literal) (I64)))
-
-;; (g) T1-2c: the same two-link chain as it stands in the FIRST pipeline round,
-;; with the inliner's literal-argument copies still ahead of each compare
-;; (`%7 = mov 48 ; ge %4, 48` and `%8 = mov 57 ; le %4, 57`). Nothing reads the
-;; copies, so the links are the links they were. With `live?` the `yes` exit
-;; reads `%7`, the copy is not dead, and the run must refuse as before.
-(define (opt-pcc-blocks-chain-dead-movs [live? : bool]) : ir.CompilerIrBlockList
-  (ir.compiler-ir-blocks-with-tail
-    (irt.blocks "no:
-                         return false")
-    (opt-pcf-block "entry" (opt-test-instrs (opt-pcf-branch "arm" "pick")))
-    (opt-pcf-block "pick" (opt-test-instrs (opt-pcf-branch "sent" "fifty")))
-    (opt-pcf-block
-      "arm"
-      (opt-test-instrs (opt-pcf-arm-value) (opt-pcf-jump "merge")))
-    (opt-pcf-block "sent" (opt-test-instrs (opt-pcf-jump "merge")))
-    (opt-pcf-block "fifty" (opt-test-instrs (opt-pcf-jump "merge")))
-    (irt.block
-      "merge:
-                   %4 = phi [%3, arm], [-1, sent], [50, fifty] : i64
-                   jump c1")
-    (irt.block
-      "c1:
-                     %7 = mov 48 : i64
-                     %5 = ge %4, 48 : i64
-                     branch %5, c2, no")
-    (irt.block
-      "c2:
-                       %8 = mov 57 : i64
-                       %6 = le %4, 57 : i64
-                       branch %6, yes, no")
-    (opt-pcf-block
-      "yes"
-      (if live?
-        (irt.instrs "%9 = mov %7 : i64
-                           return true")
-        (opt-test-instrs (opt-pcf-return true))))))
-
-;; (e) the merge is a loop header: its variable input arrives from the latch, on
-;; an edge that retreats in reverse postorder.
-(define (opt-pcc-blocks-retreating) : ir.CompilerIrBlockList
-  (ir.compiler-ir-blocks-with-tail
-    (irt.blocks "no:
-                 return false")
-    (opt-pcf-block "entry" (opt-test-instrs (opt-pcf-jump "merge")))
-    (irt.block
-      "merge:
-           %4 = phi [-1, entry], [%3, latch] : i64
-           jump c1")
-    (irt.block
-      "c1:
-             %5 = ge %4, 48 : i64
-             branch %5, c2, no")
-    (irt.block
-      "c2:
-               %6 = le %4, 57 : i64
-               branch %6, latch, no")
-    (opt-pcf-block
-      "latch"
-      (opt-test-instrs (opt-pcf-arm-value) (opt-pcf-jump "merge")))))
-
-;; (f) `p` ends in `jump b`, `b` is reached from nowhere else, and `yes` phis on
-;; the block `b` is about to stop being.
-(define (opt-pcm-blocks-pair) : ir.CompilerIrBlockList
-  (ir.compiler-ir-blocks-with-tail
-    (irt.blocks
-      "b:
-           %5 = eq %3, 37 : i64
-           branch %5, yes, no
-         other:
-           jump yes
-         yes:
-           %6 = phi [11, b], [22, other] : i64
-           return true
-         no:
-           return false")
-    (opt-pcf-block "entry" (opt-test-instrs (opt-pcf-branch "p" "other")))
-    (opt-pcf-block "p" (opt-test-instrs (opt-pcf-arm-value) (opt-pcf-jump "b")))))
-
-;; (f) the whole run `a -> m -> n`, with `m` holding the one-input phi the
-;; `cfg` cleanup leaves behind: it becomes a mov inside `a`.
-(define (opt-pcm-blocks-run) : ir.CompilerIrBlockList
-  (ir.compiler-ir-blocks-with-tail
-    (irt.blocks
-      "m:
-           %4 = phi [%3, a] : i64
-           jump n
-         n:
-           %5 = eq %4, 37 : i64
-           branch %5, yes, no
-         other:
-           jump no
-         yes:
-           return true
-         no:
-           return false")
-    (opt-pcf-block "entry" (opt-test-instrs (opt-pcf-branch "a" "other")))
-    (opt-pcf-block "a" (opt-test-instrs (opt-pcf-arm-value) (opt-pcf-jump "m")))))
-
-;; (f) `h` is a loop header: `body` is its second predecessor, so nothing may be
-;; concatenated onto its preheader.
-(define (opt-pcm-blocks-loop-header) : ir.CompilerIrBlockList
-  (ir.compiler-ir-blocks-with-tail
-    (irt.blocks
-      "h:
-           %5 = lt %3, 37 : i64
-           branch %5, body, exit
-         body:
-           %7 = mov %1 : i64
-           jump h
-         exit:
-           return true")
-    (opt-pcf-block "entry" (opt-test-instrs (opt-pcf-branch "p" "exit")))
-    (opt-pcf-block "p" (opt-test-instrs (opt-pcf-arm-value) (opt-pcf-jump "h")))))
-
-;; (f) `b` has one predecessor but a phi that still names two: malformed, and
-;; refused rather than folded to whichever input came first.
-(define (opt-pcm-blocks-two-input-phi) : ir.CompilerIrBlockList
-  (ir.compiler-ir-blocks-with-tail
-    (irt.blocks
-      "other:
-           return false
-         b:
-           %4 = phi [%3, p], [%1, other] : i64
-           %5 = eq %4, 37 : i64
-           branch %5, yes, no
-         yes:
-           return true
-         no:
-           return false")
-    (opt-pcf-block "entry" (opt-test-instrs (opt-pcf-branch "p" "other")))
-    (opt-pcf-block "p" (opt-test-instrs (opt-pcf-arm-value) (opt-pcf-jump "b")))))
-
-(define (opt-pcm-run [blocks : ir.CompilerIrBlockList]) : opt.OptBlockListPassResult
-  (opt.opt-cfg-merge-blocks blocks 16 true (opt.opt-cfg-merge-blocks-fuel)))
-
-(define (opt-pcm-changed? [blocks : ir.CompilerIrBlockList]) : bool
-  (match (opt-pcm-run blocks)
-    [(Result _ changed) changed]))
-
-(define (opt-pcm-result [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrBlockList
-  (match (opt-pcm-run blocks)
-    [(Result next _) next]))
 
 (define (opt-pcm-has-block?
   [blocks : (& blocks ir.CompilerIrBlockList)]
@@ -77699,108 +76901,6 @@ done:
           (opt-pcf-jumps-to? blocks "merge" "head")
           "the probe preserves the original merge terminator")])))
 
-;; Returns 42 only when every fold, every refusal and every repair holds.
-(define (compiler-optimize-phi-cmp-fold-chain-self-test) : i64
-  (let
-    [fwd : ir.CompilerIrBlockList
-      (opt-pcf-result "pcc_forward" (opt-pcc-blocks-forward))]
-    [chain : ir.CompilerIrBlockList
-      (opt-pcf-result "pcc_chain" (opt-pcc-blocks-chain-plain))]
-    [pair : ir.CompilerIrBlockList (opt-pcm-result (opt-pcm-blocks-pair))]
-    [run : ir.CompilerIrBlockList (opt-pcm-result (opt-pcm-blocks-run))]
-    [dead : ir.CompilerIrBlockList
-      (opt-pcf-result "pcc_dead_movs" (opt-pcc-blocks-chain-dead-movs false))]
-    (cond
-      ;; (a) `[phi; jump]` followed by `[eq %p, 37; branch]`: the sentinel edge
-      ;; threads to the false target and the merge keeps its variable input.
-      ;; Nothing moves -- the compare stays in `c1`, the merge stays two
-      ;; instructions long.
-      [(not (opt-pcf-changed? "pcc_forward_changed" (opt-pcc-blocks-forward)))
-        1]
-      [(not (opt-pcf-jumps-to? fwd "sent" "no")) 2]
-      [(not (= (opt-pcf-input-count (opt-pcf-phi-inputs fwd "merge" 0)) 1)) 3]
-      [(not (opt-pcf-input-is-var? (opt-pcf-phi-inputs fwd "merge" 0) "arm" 3))
-        4]
-      [(not (= (opt-pcf-count fwd "merge") 2)) 5]
-      [(not (= (opt-pcf-count fwd "c1") 2)) 6]
-      ;; (b) the two-link chain. `-1` is decided by `ge %p, 48` alone and exits
-      ;; to `no`; `50` passes that link, is decided by `le %p, 57` and exits to
-      ;; `yes`; the variable edge keeps the whole chain, which is left standing.
-      [(not (opt-pcf-jumps-to? chain "sent" "no")) 7]
-      [(not (opt-pcf-jumps-to? chain "fifty" "yes")) 8]
-      [(not (opt-pcf-jumps-to? chain "arm" "merge")) 9]
-      [(not (= (opt-pcf-input-count (opt-pcf-phi-inputs chain "merge" 0)) 1))
-        10]
-      [(not
-          (opt-pcf-input-is-var? (opt-pcf-phi-inputs chain "merge" 0) "arm" 3))
-        11]
-      [(not (= (opt-pcf-count chain "c1") 2)) 12]
-      [(not (= (opt-pcf-count chain "c2") 2)) 13]
-      ;; (c) the second link compares against a variable, so no literal has a
-      ;; verdict there and the phi has a reader the chain does not cover.
-      [(opt-pcf-changed?
-          "pcc_undecided"
-          (opt-pcc-blocks-chain
-            (opt-pcc-compare-var 6 (Le))
-            (opt-test-instrs (opt-pcf-return true))))
-        14]
-      ;; (d) a reader of the join outside the chain.
-      [(opt-pcf-changed?
-          "pcc_outside_reader"
-          (opt-pcc-blocks-chain
-            (opt-pcc-compare 6 (Le) 57)
-            (opt-test-instrs (opt-pcc-mov 7 4) (opt-pcf-return true))))
-        15]
-      ;; (e) the merge is a loop header: its variable input retreats in RPO.
-      [(opt-pcf-changed? "pcc_retreating" (opt-pcc-blocks-retreating)) 16]
-      ;; (f) `b` is concatenated onto `p`, and `yes`, which phied on `b`, is
-      ;; re-keyed onto `p` without gaining or losing an input.
-      [(not (opt-pcm-changed? (opt-pcm-blocks-pair))) 17]
-      [(opt-pcm-has-block? pair "b") 18]
-      [(not (= (opt-pcf-count pair "p") 3)) 19]
-      [(not (opt-pcf-moved-compare? pair "p" 1 5 (Eq) 3 37)) 20]
-      [(not (= (opt-pcf-input-count (opt-pcf-phi-inputs pair "yes" 0)) 2)) 21]
-      [(not (opt-pcf-input-is-i64? (opt-pcf-phi-inputs pair "yes" 0) "p" 11))
-        22]
-      [(not
-          (opt-pcf-input-is-i64? (opt-pcf-phi-inputs pair "yes" 0) "other" 22))
-        23]
-      ;; (f) the whole run collapses in one round, and `m`'s one-input phi
-      ;; becomes the mov that the copy propagator downstream deletes.
-      [(not (opt-pcm-changed? (opt-pcm-blocks-run))) 24]
-      [(opt-pcm-has-block? run "m") 25]
-      [(opt-pcm-has-block? run "n") 26]
-      [(not (= (opt-pcf-count run "a") 4)) 27]
-      [(not (opt-pcf-moved-compare? run "a" 2 5 (Eq) 4 37)) 28]
-      ;; (f) a loop header keeps its own block, and so does the preheader that
-      ;; would otherwise have absorbed it.
-      [(opt-pcm-changed? (opt-pcm-blocks-loop-header)) 29]
-      ;; (f) a block whose phi still names two predecessors is refused.
-      [(opt-pcm-changed? (opt-pcm-blocks-two-input-phi)) 30]
-      ;; (g) T1-2c: a dead literal copy ahead of each link is looked past. The
-      ;; run threads exactly as (b) did and the copies stay where they are for
-      ;; dce; a copy the `yes` exit reads is not dead and refuses the run.
-      [(not
-          (opt-pcf-changed?
-            "pcc_dead_movs_changed"
-            (opt-pcc-blocks-chain-dead-movs false)))
-        31]
-      [(not (opt-pcf-jumps-to? dead "sent" "no")) 32]
-      [(not (opt-pcf-jumps-to? dead "fifty" "yes")) 33]
-      [(not (= (opt-pcf-input-count (opt-pcf-phi-inputs dead "merge" 0)) 1)) 34]
-      [(not (= (opt-pcf-count dead "c1") 3)) 35]
-      [(not (= (opt-pcf-count dead "c2") 3)) 36]
-      [(opt-pcf-changed? "pcc_live_mov" (opt-pcc-blocks-chain-dead-movs true))
-        37]
-      [else 42])))
-
-(test
-  phi-cmp-fold-chain-and-block-merge
-  (test.assert-i64-eq
-    (compiler-optimize-phi-cmp-fold-chain-self-test)
-    42
-    "a sentinel phi whose compare sits one block on, or in a run of compares, threads each literal edge to the target its whole run decides and leaves the compares in place; undecided verdicts, readers outside the run and retreating edges are refused; and the cfg stage concatenates a block into its unique predecessor, re-keying the successors' phis"))
-
 ;; --- #8555: the cfg stage's two loop-shape merges ---------------------------
 ;;
 ;; Both run only when the stage is asked for them (`loops?`, which the pipeline
@@ -77945,6 +77045,175 @@ done:
     (compiler-optimize-cfg-loop-merge-self-test)
     42
     "the cfg stage merges a straight-line loop whose blocks between header and latch hold only register arithmetic back into one block, and a split-off top test into its header, only when asked for the loop shapes; a call between header and latch keeps the loop as it is"))
+
+;; --- cfg stage: a block concatenated into its unique predecessor ------------
+;;
+;; `p` ends in `jump b` and is `b`'s only predecessor, so the cfg stage folds
+;; `b` into `p` and re-keys the successors' phis from `b` onto `p`. A loop header
+;; and a block whose phi still names two predecessors stay where they are.
+;; The value the "real" arm carries into the merge: var 3, a copy of param 1.
+(define (opt-pcf-arm-value) : ir.CompilerIrInstr
+  (Mov 3 (Var 1) (I64)))
+
+;; Is instruction `index` of `label` the moved compare `dst = op src, literal`?
+(define (opt-pcf-moved-compare?
+  [blocks : (& blocks ir.CompilerIrBlockList)]
+  [label : String]
+  [index : i64]
+  [dst : i64]
+  [op : ir.CompilerIrBinOp]
+  [src : i64]
+  [literal : i64]) : bool
+  (let
+    [block : ir.CompilerIrBlock (opt-pcf-block-of blocks label)]
+    (if (<= (opt-block-instr-count block) index)
+      false
+      (match (opt-block-instr-at block index)
+        [(BinOp found-dst found-op lhs rhs _)
+          (and
+            (= found-dst dst)
+            (opt.opt-binop-eq (& found-op) (& op))
+            (match lhs
+              [(Var var) (= var src)]
+              [_ false])
+            (match rhs
+              [(I64 value) (= value literal)]
+              [_ false]))]
+        [_ false]))))
+
+(define (opt-pcf-input-is-i64?
+  [inputs : ir.CompilerIrPhiInputSeq]
+  [label : String]
+  [literal : i64]) : bool
+  (match (opt.opt-thread-phi-input-value
+    inputs
+    (ir.compiler-ir-label (& label)))
+    [(Some value)
+      (match value
+        [(I64 found) (= found literal)]
+        [_ false])]
+    [(No) false]))
+
+;; `p` ends in `jump b`, `b` is reached from nowhere else, and `yes` phis on
+;; the block `b` is about to stop being.
+(define (opt-pcm-blocks-pair) : ir.CompilerIrBlockList
+  (ir.compiler-ir-blocks-with-tail
+    (irt.blocks
+      "b:
+           %5 = eq %3, 37 : i64
+           branch %5, yes, no
+         other:
+           jump yes
+         yes:
+           %6 = phi [11, b], [22, other] : i64
+           return true
+         no:
+           return false")
+    (opt-pcf-block "entry" (opt-test-instrs (opt-pcf-branch "p" "other")))
+    (opt-pcf-block "p" (opt-test-instrs (opt-pcf-arm-value) (opt-pcf-jump "b")))))
+
+;; The whole run `a -> m -> n`, with `m` holding the one-input phi the `cfg`
+;; cleanup leaves behind: it becomes a mov inside `a`.
+(define (opt-pcm-blocks-run) : ir.CompilerIrBlockList
+  (ir.compiler-ir-blocks-with-tail
+    (irt.blocks
+      "m:
+           %4 = phi [%3, a] : i64
+           jump n
+         n:
+           %5 = eq %4, 37 : i64
+           branch %5, yes, no
+         other:
+           jump no
+         yes:
+           return true
+         no:
+           return false")
+    (opt-pcf-block "entry" (opt-test-instrs (opt-pcf-branch "a" "other")))
+    (opt-pcf-block "a" (opt-test-instrs (opt-pcf-arm-value) (opt-pcf-jump "m")))))
+
+;; `h` is a loop header: `body` is its second predecessor, so nothing may be
+;; concatenated onto its preheader.
+(define (opt-pcm-blocks-loop-header) : ir.CompilerIrBlockList
+  (ir.compiler-ir-blocks-with-tail
+    (irt.blocks
+      "h:
+           %5 = lt %3, 37 : i64
+           branch %5, body, exit
+         body:
+           %7 = mov %1 : i64
+           jump h
+         exit:
+           return true")
+    (opt-pcf-block "entry" (opt-test-instrs (opt-pcf-branch "p" "exit")))
+    (opt-pcf-block "p" (opt-test-instrs (opt-pcf-arm-value) (opt-pcf-jump "h")))))
+
+;; `b` has one predecessor but a phi that still names two: malformed, and
+;; refused rather than folded to whichever input came first.
+(define (opt-pcm-blocks-two-input-phi) : ir.CompilerIrBlockList
+  (ir.compiler-ir-blocks-with-tail
+    (irt.blocks
+      "other:
+           return false
+         b:
+           %4 = phi [%3, p], [%1, other] : i64
+           %5 = eq %4, 37 : i64
+           branch %5, yes, no
+         yes:
+           return true
+         no:
+           return false")
+    (opt-pcf-block "entry" (opt-test-instrs (opt-pcf-branch "p" "other")))
+    (opt-pcf-block "p" (opt-test-instrs (opt-pcf-arm-value) (opt-pcf-jump "b")))))
+
+(define (opt-pcm-run [blocks : ir.CompilerIrBlockList]) : opt.OptBlockListPassResult
+  (opt.opt-cfg-merge-blocks blocks 16 true (opt.opt-cfg-merge-blocks-fuel)))
+
+(define (opt-pcm-changed? [blocks : ir.CompilerIrBlockList]) : bool
+  (match (opt-pcm-run blocks)
+    [(Result _ changed) changed]))
+
+(define (opt-pcm-result [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrBlockList
+  (match (opt-pcm-run blocks)
+    [(Result next _) next]))
+
+;; Returns 42 only when every merge and every refusal holds.
+(define (compiler-optimize-cfg-merge-blocks-self-test) : i64
+  (let
+    [pair : ir.CompilerIrBlockList (opt-pcm-result (opt-pcm-blocks-pair))]
+    [run : ir.CompilerIrBlockList (opt-pcm-result (opt-pcm-blocks-run))]
+    (cond
+      ;; `b` is concatenated onto `p`, and `yes`, which phied on `b`, is
+      ;; re-keyed onto `p` without gaining or losing an input.
+      [(not (opt-pcm-changed? (opt-pcm-blocks-pair))) 1]
+      [(opt-pcm-has-block? pair "b") 2]
+      [(not (= (opt-pcf-count pair "p") 3)) 3]
+      [(not (opt-pcf-moved-compare? pair "p" 1 5 (Eq) 3 37)) 4]
+      [(not (= (opt-pcf-input-count (opt-pcf-phi-inputs pair "yes" 0)) 2)) 5]
+      [(not (opt-pcf-input-is-i64? (opt-pcf-phi-inputs pair "yes" 0) "p" 11)) 6]
+      [(not
+          (opt-pcf-input-is-i64? (opt-pcf-phi-inputs pair "yes" 0) "other" 22))
+        7]
+      ;; The whole run collapses in one round, and `m`'s one-input phi becomes
+      ;; the mov that the copy propagator downstream deletes.
+      [(not (opt-pcm-changed? (opt-pcm-blocks-run))) 8]
+      [(opt-pcm-has-block? run "m") 9]
+      [(opt-pcm-has-block? run "n") 10]
+      [(not (= (opt-pcf-count run "a") 4)) 11]
+      [(not (opt-pcf-moved-compare? run "a" 2 5 (Eq) 4 37)) 12]
+      ;; A loop header keeps its own block, and so does the preheader that
+      ;; would otherwise have absorbed it.
+      [(opt-pcm-changed? (opt-pcm-blocks-loop-header)) 13]
+      ;; A block whose phi still names two predecessors is refused.
+      [(opt-pcm-changed? (opt-pcm-blocks-two-input-phi)) 14]
+      [else 42])))
+
+(test
+  cfg-merge-blocks-unique-predecessor
+  (test.assert-i64-eq
+    (compiler-optimize-cfg-merge-blocks-self-test)
+    42
+    "the cfg stage concatenates a block into its unique predecessor, re-keying the successors' phis; a loop header and a block whose phi names two predecessors are refused"))
 
 ;; --- GVN-RA: reassociation onto an available sibling ------------------------
 ;;
@@ -78257,7 +77526,7 @@ done:
 ;; (d) A branch-feeding signed `lt x, len` whose operands the lattice proves
 ;; non-negative -- `x` from the dominating guard, `len` because a `bounds_check`
 ;; uses it as its length -- is LEFT UNCHANGED. The unsigned spelling would
-;; compute the same bool, but `ubound` and `lftr` below match loop shapes on the
+;; compute the same bool, but `bounds_narrow` and `lftr` below match loop shapes on the
 ;; signed one, so the pass does not touch it; the compare with an unconstrained
 ;; operand is untouched for the plainer reason that nothing is proved about it.
 ;; (e) After the check passes, its length is nonnegative, so `len >= 0` is constant.
@@ -79502,9 +78771,9 @@ done:
     "the ABCD cycle rule retires an explicit stack's header check from the push's own check and the pop edge's guard, a reversed copy's decreasing index from the cursor that filled it, and a byte scanner's index from a signed test plus an inductive sign; a stepped input whose check does not dominate its edge, an unclassified seed, an unguarded decrement and an unfenced step are all refused"))
 
 ;; ---------------------------------------------------------------------------
-;; T2-3: if-conversion over triangles, literal arms and bool casts.
+;; T2-3: join selection over triangles, literal arms and bool casts.
 ;;
-;; The final `if_convert` pass replaces a two-way branch whose arms only carry a
+;; The final join selection (`opt-join-select-final-pass`) replaces a two-way branch whose arms only carry a
 ;; value into the join with one instruction at the end of the source block. Two
 ;; joins qualify -- the four-block diamond and the triangle whose "false" arm is
 ;; the source's own edge -- and neither is read off the block layout any more:
@@ -79517,8 +78786,9 @@ done:
 ;; `phi [1, taken], [0, untaken]` IS the condition zero-extended and lowers to a
 ;; single `movzbq`. The reversed pair spells `not c`: when `c` is the comparison
 ;; the source branched on, read by nothing else, the pass flips its predicate
-;; and emits that same cast, so the negation costs one `setcc` instead of a
-;; materialised bool plus `xor $1`. Anything else stays a `Select`. Arms holding
+;; and emits that same cast, so the negation costs one `setcc`; an integer pair
+;; over any other condition keeps its branch. Two vars become a `Select` only
+;; in the contiguous diamond under a header phi. Arms holding
 ;; INSTRUCTIONS are still refused: the pass never moves work above the branch,
 ;; so it never speculates.
 (define (opt-ifc-instr-kind [instr : (& ir.CompilerIrInstr)]) : i64
@@ -79563,10 +78833,10 @@ done:
   (irt.params "x=%0:i64, y=%1:i64"))
 
 (define (opt-ifc-run [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrBlockList
-  (match (opt-if-convert-function
+  (match (opt-join-select-function
     (ast.ast-node-pool-reader-type-segment-bases)
     (Function
-      (opt-test-symbol "if_convert_fixture")
+      (opt-test-symbol "join_select_fixture")
       (opt-ifc-params)
       (I64)
       32
@@ -79739,7 +79009,7 @@ done:
        return %13"))
 
 ;; Returns 42 only when every conversion and every refusal holds.
-(define (compiler-optimize-if-convert-self-test) : i64
+(define (compiler-optimize-join-select-self-test) : i64
   (let
     [ones : ir.CompilerIrBlockList (opt-ifc-run (opt-ifc-diamond-blocks false))]
     [zeros : ir.CompilerIrBlockList (opt-ifc-run (opt-ifc-diamond-blocks true))]
@@ -79799,10 +79069,10 @@ done:
       [(not (= (opt-ifc-count (ir.compiler-ir-block-list-view vars) 2) 0)) 24]
       [(not (= (opt-ifc-count (ir.compiler-ir-block-list-view vars) 1) 0)) 25]
       [(not (= (opt-ifc-count (ir.compiler-ir-block-list-view vars) 3) 1)) 26]
-      ;; (g) a comparison the join also reads keeps its predicate: the
-      ;; materialised bool and its `xor $1` are still there, and the source's
-      ;; own comparison is still the untouched `lt`.
-      [(not (= (opt-ifc-count (ir.compiler-ir-block-list-view read-again) 4) 1))
+      ;; (g) a comparison the join also reads keeps its predicate, so the
+      ;; reversed integer pair keeps its branch: the phi is still there, and
+      ;; the source's own comparison is still the untouched `lt`.
+      [(not (= (opt-ifc-count (ir.compiler-ir-block-list-view read-again) 3) 1))
         27]
       [(not (= (opt-ifc-count (ir.compiler-ir-block-list-view read-again) 6) 1))
         28]
@@ -79811,11 +79081,11 @@ done:
       [else 42])))
 
 (test
-  if-convert-triangles-literals-and-bool-casts
+  join-select-triangles-literals-and-bool-casts
   (test.assert-i64-eq
-    (compiler-optimize-if-convert-self-test)
+    (compiler-optimize-join-select-self-test)
     42
-    "if-conversion finds the arms and the merge through the CFG index rather than the block layout, folds the triangle as well as the diamond, and spells a literal 1/0 join as a bool zero-extension, with the reversed pair flipping a single-use comparison's predicate instead of paying an xor; computed vars still fold to a select, a comparison the join also reads is never flipped, and an arm holding an instruction is still refused"))
+    "join selection finds the arms and the merge through the CFG index rather than the block layout, folds the triangle as well as the diamond, and spells a literal 1/0 join as a bool zero-extension, with the reversed pair flipping a single-use comparison's predicate; computed vars still fold to a select in the lowered-if diamond, a comparison the join also reads is never flipped, and an arm holding an instruction is still refused"))
 
 ;; --- T2-2: load-CSE precision (MF-1 keys, MF-4 call filtering, MF-5 cells) ---
 ;;
@@ -81250,7 +80520,7 @@ done:
 ;;      the property that makes it SAFE whatever else is true of it, since a
 ;;      refused guard just keeps the checked slow clone.
 ;;   2. Under the guard's own precondition -- a non-negative container length,
-;;      which is what `opt-ubound-len-nonneg?` proves before the form is used,
+;;      which is what `opt-bn-len-nonneg?` proves before the form is used,
 ;;      and `count >= 1`, which the finisher's once-only `0 <= seed < bound`
 ;;      gives -- the two forms decide IDENTICALLY. That is the equivalence.
 ;;   3. Everything the normal form accepts really is in range.
@@ -81568,254 +80838,7 @@ done:
     42
     "a unit family against a container length versions through two unsigned compares and one subtraction whether or not it spans an offset range, and the signed chain is kept when the length's non-negativity is not proved and when two families share one base"))
 
-;; --- GS-1: guard-first dominator sinking ------------------------------------
-;;
-;; Fixtures use two parameters (`cond` = v0, `value` = v1) and a 32-slot frame.
-;; `@gs_g` is the global every admitted fixture derives from: the pass only sinks
-;; a value rooted at a global, because a parameter-rooted chain trades the move
-;; for the base pointer's live range (see opt-guard-sink-note-ptr!).
-(define (opt-guard-sink-test-function
-  [name : String]
-  [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrFunction
-  (Function
-    (opt-test-symbol name)
-    (irt.params "cond=%0:bool, value=%1:i64")
-    (I64)
-    32
-    blocks
-    Ordinary
-    false))
-
-;; A summary whose two per-global tables are BUILT, so `Cell`/`Storage` reads are
-;; answered by name instead of by the absent-table fallback. `callee` is given the
-;; write set `mask` over the one indexed global.
-(define (opt-guard-sink-test-summary [global : i64] [callee : i64] [mask : i64]) : opt.OptGlobalCellSummary
-  (let
-    [cell-index : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 4)]
-    [cell-writes : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 4)]
-    [obj-index : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 4)]
-    [obj-writes : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 4)]
-    [empty : opt.OptGlobalCellSummary (opt.opt-global-cell-summary-empty)]
-    (opt_i64_i64_map.insert-ref! (&mut cell-index) global 0)
-    (opt_i64_i64_map.insert-ref! (&mut obj-index) global 0)
-    (opt_i64_i64_map.insert-ref! (&mut cell-writes) callee mask)
-    (opt_i64_i64_map.insert-ref! (&mut obj-writes) callee mask)
-    (opt.OptGlobalCellSummary
-      empty.addr-taken
-      empty.type-index
-      empty.types
-      empty.word-cell
-      (opt.OptGlobalModRef true cell-index cell-writes)
-      empty.nonneg
-      empty.len-eq
-      empty.len-eq-clean
-      empty.arg-global
-      (opt.OptGlobalModRef true obj-index obj-writes)
-      empty.call-memory)))
-
-(define (opt-guard-sink-run
-  [name : String]
-  [cells : (& cells opt.OptGlobalCellSummary)]
-  [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrBlockList
-  (let
-    [cells : opt.OptGlobalCellSummary
-      (owned_view.compiler-owned-reference-shared-view cells)]
-    [inner : ir.CompilerIrFunction (opt-guard-sink-test-function name blocks)]
-    ;; A raw pass fixture is off-pipeline: it installs the set for its own body.
-    [_addr-taken : unit
-      (opt.opt-function-addr-taken-install!
-        (opt.opt-function-frame inner)
-        (& (opt.opt-function-blocks inner)))]
-    [func
-      (match (opt.opt-guard-sink-function-with-context-result
-        (& cells)
-        (opt.opt-cfg-context-build (opt.opt-function-blocks inner))
-        inner)
-        [(Result f _) f])]
-    (opt.opt-function-blocks func)))
-
-(test
-  guard-sink-keeps-global-read-before-destination-write
-  (let
-    [cells : opt.OptGlobalCellSummary
-      (opt-guard-sink-test-summary
-        (opt-test-symbol "gs_g")
-        (opt-test-symbol "gs_writer")
-        1)]
-    [name : String "guard_sink_destination_write"]
-    [optimized : ir.CompilerIrBlockList
-      (opt-guard-sink-run
-        (string.copy (& name))
-        (& cells)
-        (irt.blocks
-          "entry:
-             %2 = mov @gs_g : i64
-             %3 = ge %1, 0 : i64
-             branch %3, use, done
-           use:
-             %8 = call gs_writer() : i64
-             %4 = add %2, 1 : i64
-             return %4
-           done:
-             return 0"))]
-    [actual (opt-guard-sink-test-function (string.copy (& name)) optimized)]
-    [expected
-      (opt-guard-sink-test-function
-        name
-        (irt.blocks
-          "entry:
-             %3 = ge %1, 0 : i64
-             branch %3, use, done
-           use:
-             %2 = mov @gs_g : i64
-             %8 = call gs_writer() : i64
-             %4 = add %2, 1 : i64
-             return %4
-           done:
-             return 0"))]
-    (test.assert-true
-      (opt.opt-function-eq
-        (ast.ast-node-pool-reader-type-segment-bases)
-        (& actual)
-        (& expected))
-      "sink into the guarded arm without crossing its call that writes the cell")))
-
-;; A global-rooted `gep; load` chain derived in the entry block and read only
-;; inside the loop. The rotated loop's landing block `pre` is the deepest
-;; dominator of the read whose loop depth is still the entry block's, so the
-;; load moves there and the address chain follows it in the next round.
-(define (opt-guard-sink-loop-blocks [global : i64]) : ir.CompilerIrBlockList
-  (ir.compiler-ir-blocks-with-tail
-    (irt.blocks
-      "pre:
-         jump body
-       body:
-         %5 = phi [%1, pre], [%6, body] : i64
-         %6 = add %5, %3 : i64
-         %7 = lt %6, 100 : i64
-         branch %7, body, done
-       done:
-         return 0")
-    (ir.CompilerIrBlock.Block
-      (ir.compiler-ir-label "entry")
-      (opt-test-instrs
-        (ir.CompilerIrInstr.Gep 2 (Global global) (Var 1) (U8))
-        (ir.CompilerIrInstr.Load 3 (Var 2) (I64))
-        (irt.instr "%4 = ge %1, 0 : i64")
-        (irt.instr "branch %4, pre, done")))))
-
-;; The same loop WITHOUT the depth-0 landing block: every dominator of the read
-;; below the entry block is inside the loop, so there is nowhere to put it.
-(define (opt-guard-sink-no-preheader-blocks [global : i64]) : ir.CompilerIrBlockList
-  (ir.compiler-ir-blocks-with-tail
-    (irt.blocks
-      "body:
-         %5 = phi [%1, entry], [%6, body] : i64
-         %6 = add %5, %3 : i64
-         %7 = lt %6, 100 : i64
-         branch %7, body, done
-       done:
-         return 0")
-    (ir.CompilerIrBlock.Block
-      (ir.compiler-ir-label "entry")
-      (opt-test-instrs
-        (ir.CompilerIrInstr.Gep 2 (Global global) (Var 1) (U8))
-        (ir.CompilerIrInstr.Load 3 (Var 2) (I64))
-        (irt.instr "%4 = ge %1, 0 : i64")
-        (irt.instr "branch %4, body, done")))))
-
-;; `Mov @g` is a cell read, and its one reader sits under the guard's true arm.
-;; With `call?` the guard block also holds a call whose mod-ref row names the
-;; global, which is the barrier that refuses the same move.
-(define (opt-guard-sink-cell-blocks
-  [global : i64]
-  [callee : i64]
-  [call? : bool]) : ir.CompilerIrBlockList
-  (ir.compiler-ir-blocks-with-tail
-    (irt.blocks
-      "use:
-         %4 = add %2, 1 : i64
-         return %4
-       done:
-         return 0")
-    (ir.CompilerIrBlock.Block
-      (ir.compiler-ir-label "entry")
-      (if call?
-        (opt-test-instrs
-          (ir.CompilerIrInstr.Mov 2 (Global global) (I64))
-          (ir.CompilerIrInstr.Call 8 callee (Nil) (I64))
-          (irt.instr "%3 = ge %8, 0 : i64")
-          (irt.instr "branch %3, use, done"))
-        (opt-test-instrs
-          (ir.CompilerIrInstr.Mov 2 (Global global) (I64))
-          (irt.instr "%3 = ge %1, 0 : i64")
-          (irt.instr "branch %3, use, done"))))))
-
-;; A global-rooted gep whose index names an address-taken var reads that var's
-;; storage (#8913), which the store through v3 rewrites before the guard: the
-;; gep stays above the store. With `taken` naming another var the same gep
-;; sinks under the guard.
-(define (opt-guard-sink-addr-taken-blocks [global : i64] [taken : i64]) : ir.CompilerIrBlockList
-  (ir.compiler-ir-blocks-with-tail
-    (irt.blocks
-      "use:
-         %7 = load %6 : i64
-         return %7
-       done:
-         return 0")
-    (ir.CompilerIrBlock.Block
-      (ir.compiler-ir-label "entry")
-      (opt-test-instrs
-        (irt.instr "%2 = add %1, 1 : i64")
-        (irt.instr "%4 = add %1, 2 : i64")
-        (ir.CompilerIrInstr.AddrOf 3 taken 0)
-        (ir.CompilerIrInstr.Gep 6 (Global global) (Var 2) (U8))
-        (irt.instr "store_ptr %3, 3 : i64")
-        (irt.instr "%5 = ge %1, 0 : i64")
-        (irt.instr "branch %5, use, done")))))
-
-;; v2 addresses a word of the global and is itself address-taken: the callee
-;; handed v3 may rewrite v2 without writing the global, so the load through v2
-;; stays above the call. With `taken` naming another var the same load sinks.
-(define (opt-guard-sink-addr-taken-load-blocks
-  [global : i64]
-  [callee : i64]
-  [taken : i64]) : ir.CompilerIrBlockList
-  (ir.compiler-ir-blocks-with-tail
-    (irt.blocks "use:
-         return %4
-       done:
-         return 0")
-    (ir.CompilerIrBlock.Block
-      (ir.compiler-ir-label "entry")
-      (opt-test-instrs
-        (ir.CompilerIrInstr.Gep 2 (Global global) (I64 8) (U8))
-        (irt.instr "%7 = add %1, 2 : i64")
-        (ir.CompilerIrInstr.AddrOf 3 taken 0)
-        (irt.instr "%4 = load %2 : i64")
-        (ir.CompilerIrInstr.Call 5 callee (One (Var 3)) (Unit))
-        (irt.instr "%6 = ge %1, 0 : i64")
-        (irt.instr "branch %6, use, done")))))
-
-;; Both arms of the guard feed the same merge phi, so the nearest common
-;; dominator of the read's POSITIONS is the defining block itself.
-(define (opt-guard-sink-merge-blocks [global : i64]) : ir.CompilerIrBlockList
-  (ir.compiler-ir-blocks-with-tail
-    (irt.blocks
-      "a:
-         jump m
-       b:
-         jump m
-       m:
-         %4 = phi [%3, a], [%3, b] : i64
-         return %4")
-    (ir.CompilerIrBlock.Block
-      (ir.compiler-ir-label "entry")
-      (opt-test-instrs
-        (ir.CompilerIrInstr.Gep 2 (Global global) (Var 1) (U8))
-        (ir.CompilerIrInstr.Load 3 (Var 2) (I64))
-        (irt.instr "branch %0, a, b")))))
-
+;; --- GS-1: uniform-phi substitution ---------------------------------------
 ;; A multi-exit loop whose header carries the constant phi `flag_exit` leaves
 ;; behind, read at the join of the two exit paths, and whose preheader derives
 ;; the global-rooted load the body is the only reader of. With `feed?` false the
@@ -81890,189 +80913,30 @@ done:
   [name : String]
   [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrBlockList
   (let
-    [func
+    [func : ir.CompilerIrFunction
       (opt.opt-uniform-phi-rotate-gated
-        (& (opt-guard-sink-test-function name blocks)))]
+        (&
+          (Function
+            (opt-test-symbol name)
+            (irt.params "cond=%0:bool, value=%1:i64")
+            (I64)
+            32
+            blocks
+            Ordinary
+            false)))]
     (opt.opt-function-blocks func)))
 
-(define (compiler-optimize-guard-sink-self-test) : i64
+(define (compiler-optimize-gs-uniform-phi-self-test) : i64
   (let
     [global : i64 (opt-test-symbol "gs_g")]
-    [callee : i64 (opt-test-symbol "gs_writer")]
-    [clean : opt.OptGlobalCellSummary
-      (opt-guard-sink-test-summary global callee 0)]
-    [dirty : opt.OptGlobalCellSummary
-      (opt-guard-sink-test-summary global callee 1)]
-    [loop : ir.CompilerIrBlockList
-      (opt-guard-sink-run
-        "guard_sink_loop"
-        clean
-        (opt-guard-sink-loop-blocks global))]
-    [no-preheader : ir.CompilerIrBlockList
-      (opt-guard-sink-run
-        "guard_sink_no_preheader"
-        clean
-        (opt-guard-sink-no-preheader-blocks global))]
-    [cell : ir.CompilerIrBlockList
-      (opt-guard-sink-run
-        "guard_sink_cell"
-        clean
-        (opt-guard-sink-cell-blocks global callee false))]
-    [cell-barrier : ir.CompilerIrBlockList
-      (opt-guard-sink-run
-        "guard_sink_cell_barrier"
-        dirty
-        (opt-guard-sink-cell-blocks global callee true))]
-    [no-summary : ir.CompilerIrBlockList
-      (let
-        [cells (opt.opt-global-cell-summary-empty)]
-        (opt-guard-sink-run
-          "guard_sink_no_summary"
-          cells
-          (opt-guard-sink-cell-blocks global callee false)))]
-    [remat-function : ir.CompilerIrFunction
-      (let
-        [input : ir.CompilerIrFunction
-          (opt-guard-sink-test-function
-            "guard_sink_remat"
-            (opt-guard-sink-remat-blocks global callee true))]
-        (match (opt.opt-guard-sink-function-with-context-result
-          (& clean)
-          (opt.opt-cfg-context-build (opt.opt-function-blocks input))
-          input)
-          [(Result f _) f]))]
-    [remat : ir.CompilerIrBlockList (opt.opt-function-blocks remat-function)]
-    [no-frame : ir.CompilerIrBlockList
-      (opt-guard-sink-run
-        "guard_sink_remat_no_frame"
-        clean
-        (opt-guard-sink-remat-blocks global callee false))]
-    [merge : ir.CompilerIrBlockList
-      (opt-guard-sink-run
-        "guard_sink_merge"
-        clean
-        (opt-guard-sink-merge-blocks global))]
-    [addr-taken : ir.CompilerIrBlockList
-      (opt-guard-sink-run
-        "guard_sink_addr_taken"
-        clean
-        (opt-guard-sink-addr-taken-blocks global 2))]
-    [addr-other : ir.CompilerIrBlockList
-      (opt-guard-sink-run
-        "guard_sink_addr_other"
-        clean
-        (opt-guard-sink-addr-taken-blocks global 4))]
-    [load-taken : ir.CompilerIrBlockList
-      (opt-guard-sink-run
-        "guard_sink_addr_taken_load"
-        clean
-        (opt-guard-sink-addr-taken-load-blocks global callee 2))]
-    [load-other : ir.CompilerIrBlockList
-      (opt-guard-sink-run
-        "guard_sink_addr_other_load"
-        clean
-        (opt-guard-sink-addr-taken-load-blocks global callee 7))]
     [rotated : ir.CompilerIrBlockList
       (opt-gs-uniform-phi-run
-        "guard_sink_uniform_phi"
+        "gs_uniform_phi"
         (opt-gs-uniform-phi-loop-blocks global true))]
     [unrotated : ir.CompilerIrBlockList
       (opt-gs-uniform-phi-run
-        "guard_sink_uniform_phi_counted"
+        "gs_uniform_phi_counted"
         (opt-gs-uniform-phi-loop-blocks global false))]
-    ;; The load reaches the landing block, and its address chain follows it.
-    (unless
-      (=
-        (opt-successor-sink-def-label
-          (ir.compiler-ir-block-list-view loop)
-          3
-          (ir.compiler-ir-label-none))
-        (ir.compiler-ir-label "pre"))
-      (return 1))
-    (unless
-      (=
-        (opt-successor-sink-def-label
-          (ir.compiler-ir-block-list-view loop)
-          2
-          (ir.compiler-ir-label-none))
-        (ir.compiler-ir-label "pre"))
-      (return 2))
-    ;; No depth-0 dominator below the entry block: nowhere to sink to.
-    (unless
-      (=
-        (opt-successor-sink-def-label
-          (ir.compiler-ir-block-list-view no-preheader)
-          3
-          (ir.compiler-ir-label-none))
-        (ir.compiler-ir-label "entry"))
-      (return 3))
-    ;; A cell read moves under the guard when the tables say nothing writes it.
-    (unless
-      (=
-        (opt-successor-sink-def-label
-          (ir.compiler-ir-block-list-view cell)
-          2
-          (ir.compiler-ir-label-none))
-        (ir.compiler-ir-label "use"))
-      (return 4))
-    ;; A call whose mod-ref row names the global is a barrier.
-    (unless
-      (=
-        (opt-successor-sink-def-label
-          (ir.compiler-ir-block-list-view cell-barrier)
-          2
-          (ir.compiler-ir-label-none))
-        (ir.compiler-ir-label "entry"))
-      (return 5))
-    ;; Without the tables a cell read has no proof at all.
-    (unless
-      (=
-        (opt-successor-sink-def-label
-          (ir.compiler-ir-block-list-view no-summary)
-          2
-          (ir.compiler-ir-label-none))
-        (ir.compiler-ir-label "entry"))
-      (return 6))
-    ;; Both edges of the merge phi read it, so the nearest common dominator of
-    ;; the positions is the defining block.
-    (unless
-      (=
-        (opt-successor-sink-def-label
-          (ir.compiler-ir-block-list-view merge)
-          3
-          (ir.compiler-ir-label-none))
-        (ir.compiler-ir-label "entry"))
-      (return 7))
-    ;; The guard's own read is cloned into the calling arm: the entry copy
-    ;; stays where the comparison needs it and a fresh var carries the value
-    ;; into the guarded region.
-    (unless
-      (=
-        (opt-successor-sink-def-label
-          (ir.compiler-ir-block-list-view remat)
-          2
-          (ir.compiler-ir-label-none))
-        (ir.compiler-ir-label "entry"))
-      (return 11))
-    (unless
-      (=
-        (opt-successor-sink-def-label
-          (ir.compiler-ir-block-list-view remat)
-          32
-          (ir.compiler-ir-label-none))
-        (ir.compiler-ir-label "use"))
-      (return 12))
-    (unless (= (opt.opt-function-frame remat-function) 33) (return 13))
-    ;; With no call in the guarded region there is no frame to place and the
-    ;; clone would be a pure cost.
-    (unless
-      (=
-        (opt-successor-sink-def-label
-          (ir.compiler-ir-block-list-view no-frame)
-          32
-          (ir.compiler-ir-label-none))
-        (ir.compiler-ir-label-none))
-      (return 14))
     ;; The constant header phi is gone and the loop rotated.
     (unless
       (=
@@ -82099,439 +80963,14 @@ done:
             (ir.compiler-ir-label-none))
           (ir.compiler-ir-label-none)))
       (return 10))
-    ;; An address-taken index keeps the gep above the store; another var's
-    ;; address leaves it free to sink under the guard.
-    (unless
-      (=
-        (opt-successor-sink-def-label
-          (ir.compiler-ir-block-list-view addr-taken)
-          6
-          (ir.compiler-ir-label-none))
-        (ir.compiler-ir-label "entry"))
-      (return 15))
-    (unless
-      (=
-        (opt-successor-sink-def-label
-          (ir.compiler-ir-block-list-view addr-other)
-          6
-          (ir.compiler-ir-label-none))
-        (ir.compiler-ir-label "use"))
-      (return 16))
-    ;; A load through an address-taken pointer stays above the call that may
-    ;; rewrite the pointer; the same load through a plain pointer still sinks.
-    (unless
-      (=
-        (opt-successor-sink-def-label
-          (ir.compiler-ir-block-list-view load-taken)
-          4
-          (ir.compiler-ir-label-none))
-        (ir.compiler-ir-label "entry"))
-      (return 17))
-    (unless
-      (=
-        (opt-successor-sink-def-label
-          (ir.compiler-ir-block-list-view load-other)
-          4
-          (ir.compiler-ir-label-none))
-        (ir.compiler-ir-label "use"))
-      (return 18))
     42))
 
 (test
-  guard-first-dominator-sinking
+  gs-uniform-phi-unlocks-rotation
   (test.assert-i64-eq
-    (compiler-optimize-guard-sink-self-test)
+    (compiler-optimize-gs-uniform-phi-self-test)
     42
-    "Guard-first sinking moves global-rooted reads below an early-exit guard, refuses them without a landing block, across a writing call, without the mod-ref tables and at a merge, and the uniform-phi substitution unlocks the rotation only when the preheader feeds the loop"))
-
-(define (opt-guard-sink-destination-blocks) : ir.CompilerIrBlockList
-  (irt.blocks
-    "entry:
-       %2 = mov @gs_g : i64
-       %6 = mov @gs_g : i64
-       branch %0, use, done
-     use:
-       %4 = phi [%1, entry] : i64
-       %5 = call gs_writer() : i64
-       %7 = add %2, %5 : i64
-       %8 = add %6, %7 : i64
-       %9 = add %4, %8 : i64
-       return %9
-     done:
-       return 0"))
-
-(test
-  guard-sink-reads-precede-destination-writes
-  (let
-    [global (opt-test-symbol "gs_g")]
-    [writer (opt-test-symbol "gs_writer")]
-    [writes (opt-guard-sink-test-summary global writer 1)]
-    [blocks
-      (opt-guard-sink-run
-        "guard_sink_destination_write"
-        writes
-        (opt-guard-sink-destination-blocks))]
-    [clean (opt-guard-sink-test-summary global writer 0)]
-    [late
-      (opt-guard-sink-run
-        "guard_sink_clean_destination"
-        clean
-        (opt-guard-sink-destination-blocks))]
-    [chain
-      (opt-guard-sink-run
-        "guard_sink_destination_chain"
-        writes
-        (opt-guard-sink-loop-blocks global))]
-    (test.assert-true
-      (match (ir.compiler-ir-block-list-view blocks)
-        [(slice _ use & _)
-          (and
-            (match (opt-block-instr-at use 0)
-              [(Phi 4 _ _) true]
-              [_ false])
-            (match (opt-block-instr-at use 1)
-              [(Mov 2 (Global _) _) true]
-              [_ false])
-            (match (opt-block-instr-at use 2)
-              [(Mov 6 (Global _) _) true]
-              [_ false])
-            (match (opt-block-instr-at use 3)
-              [(Call 5 _ _ _) true]
-              [_ false]))]
-        [_ false])
-      "Both snapshots move below the phi and stay before the writing call")
-    (test.assert-true
-      (match (ir.compiler-ir-block-list-view late)
-        [(slice _ use & _)
-          (and
-            (match (opt-block-instr-at use 1)
-              [(Call 5 _ _ _) true]
-              [_ false])
-            (match (opt-block-instr-at use 2)
-              [(Mov 2 (Global _) _) true]
-              [_ false])
-            (match (opt-block-instr-at use 4)
-              [(Mov 6 (Global _) _) true]
-              [_ false]))]
-        [_ false])
-      "A proven read-only call keeps safe late placement available")
-    (test.assert-true
-      (match (ir.compiler-ir-block-list-view chain)
-        [(slice _ pre & _)
-          (and
-            (match (opt-block-instr-at pre 0)
-              [(Gep 2 _ _ _) true]
-              [_ false])
-            (match (opt-block-instr-at pre 1)
-              [(Load 3 (Var 2) _) true]
-              [_ false]))]
-        [_ false])
-      "A moved load stays below its address computation")))
-
-;; --- IT-2: below-the-fixpoint guard dedup ------------------------------------
-;;
-;; Three params: a branch condition, an array handle (so the descriptor words
-;; the PRE moves have a header base), and a length.
-(define (opt-guard-dedup-params) : ir.CompilerIrParamSeq
-  (irt.params "cond=%0:bool, arr=%1:(__tl_dyn-array i64), n=%2:i64"))
-
-(define (opt-guard-dedup-fn [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrFunction
-  (Function
-    (opt-test-symbol "guard_dedup_fixture")
-    (opt-guard-dedup-params)
-    (I64)
-    32
-    blocks
-    Ordinary
-    false))
-
-;; Summaries carrying one call-memory row, so the region test can be shown
-;; admitting a callee proven to write nothing and refusing one that writes.
-(define (opt-guard-dedup-summaries [name : i64] [known? : bool] [summary : i64]) : opt.OptProgramSummaries
-  (let
-    [call-memory : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 8)]
-    (if known?
-      (opt_i64_i64_map.insert-ref!
-        (&mut call-memory)
-        (ir.compiler-ir-symbol-id name)
-        summary)
-      unit)
-    (opt.OptProgramSummaries
-      false
-      false
-      (profile_state.compiler-profile-state-new)
-      (opt_i64_i64_map.with-capacity 8)
-      call-memory
-      (opt_i64_i64_map.with-capacity 8)
-      (opt_i64_i64_map.with-capacity 8)
-      (opt.opt-global-cell-summary-empty)
-      (ir.compiler-ir-representation-index-empty)
-      (opt_i64_i64_map.with-capacity 8)
-      (opt_i64_i64_map.with-capacity 8))))
-
-(define (opt-guard-dedup-run
-  [summaries : opt.OptProgramSummaries]
-  [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrBlockList
-  (match (opt.opt-guard-dedup-final-sweep
-    (ast.ast-node-pool-reader-type-segment-bases)
-    summaries
-    (opt-guard-dedup-fn blocks))
-    [(Function _ _ _ _ out _ _) out]))
-
-;; Branches whose condition is already a literal: what retirement leaves for
-;; `opt-cfg-fold-branch` below to turn into a jump.
-(define (opt-guard-dedup-count-literal-seq [instrs : ir.CompilerIrInstrSeq]) : i64
-  (let
-    [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
-    [found : i64 0]
-    (for [index (iterator.range 0 count)]
-      (match (ir.compiler-ir-instr-seq-borrow instrs index)
-        [(Branch value _ _)
-          (match value
-            [(Bool _) (+= found 1)]
-            [_ unit])]
-        [_ unit]))
-    found))
-
-(define (opt-guard-dedup-count-literal
-  [blocks : (& blocks (Slice ir.CompilerIrBlock))]) : i64
-  (match blocks
-    [(slice) 0]
-    [(slice block & rest)
-      (+
-        (match (owned_view.compiler-owned-reference-shared-view block)
-          [(Block _ instrs) (opt-guard-dedup-count-literal-seq instrs)])
-        (opt-guard-dedup-count-literal rest))]))
-
-;; The instruction that sits between the moved pair and the re-derivation the
-;; CSE wants to retire: nothing (0), a store (1), a call with no summary row
-;; (2), and a call whose row proves it writes nothing (3).
-(define (opt-guard-dedup-extra [kind : i64] [callee : i64]) : ir.CompilerIrInstr
-  (cond
-    [(= kind 1) (irt.instr "store_ptr %1, 0 : i64")]
-    [(or (= kind 2) (= kind 3)) (Call 19 callee (Nil) (I64))]
-    [else (Mov 19 (I64 0) (I64))]))
-
-;; `it-hash-words` in miniature: a guarded arm whose descriptor word the join --
-;; reachable around the arm on the bypass edge -- re-derives for its own guard.
-(define (opt-guard-dedup-pre-blocks [kind : i64] [callee : i64]) : ir.CompilerIrBlockList
-  (ir.compiler-ir-blocks-with-tail
-    (irt.blocks
-      "mid:
-           jump join
-         join:
-           %13 = gep %1, 1 : i64
-           %14 = load %13 : i64
-           %15 = le %2, %14 : u64
-           branch %15, fast, slow
-         fast:
-           return %14
-         slow:
-           return 0")
-    (irt.block "entry:
-         branch %0, arm, join")
-    (ir.CompilerIrBlock.Block
-      (ir.compiler-ir-label "arm")
-      (opt-test-instrs
-        (irt.instr "%10 = gep %1, 1 : i64")
-        (irt.instr "%11 = load %10 : i64")
-        (irt.instr "%12 = le %2, %11 : u64")
-        (opt-guard-dedup-extra kind callee)
-        (irt.instr "branch %12, mid, join")))))
-
-;; A two-conjunct chain below a dominating branch on the first conjunct's
-;; condition. `both?` decides whether the SECOND conjunct is also decided.
-(define (opt-guard-dedup-chain-blocks [both? : bool]) : ir.CompilerIrBlockList
-  (ir.compiler-ir-blocks-with-tail
-    (irt.blocks
-      "fast:
-               return 1
-             slow:
-               return 0
-             exit:
-               return 2")
-    (irt.block
-      "entry:
-         %10 = lt 0, %2 : i64
-         branch %10, mid, exit")
-    (irt.block
-      "mid:
-           %11 = lt %2, 8 : i64
-           branch %11, c0, exit")
-    (irt.block
-      "c0:
-             %12 = lt 0, %2 : i64
-             branch %12, c1, slow")
-    (ir.CompilerIrBlock.Block
-      (ir.compiler-ir-label "c1")
-      (opt-test-instrs
-        (ir.CompilerIrInstr.BinOp
-          13
-          (Lt)
-          (Var 2)
-          (I64
-            (if both?
-              8
-              7))
-          (I64))
-        (irt.instr "branch %13, fast, slow")))))
-
-;; The same condition on the branch's FALSE side: a sibling, not a dominated
-;; re-test, and nothing is decided there.
-(define (opt-guard-dedup-sibling-blocks) : ir.CompilerIrBlockList
-  (irt.blocks
-    "entry:
-       %10 = lt 0, %2 : i64
-       branch %10, taken, sibling
-     taken:
-       return 1
-     sibling:
-       %11 = lt 0, %2 : i64
-       branch %11, x, y
-     x:
-       return 2
-     y:
-       return 3"))
-
-(define (compiler-optimize-guard-dedup-self-test) : i64
-  (let
-    [callee : i64 (opt-test-symbol "guard_dedup_callee")]
-    [clean : ir.CompilerIrBlockList
-      (opt-guard-dedup-run
-        (opt-guard-dedup-summaries callee false 0)
-        (opt-guard-dedup-pre-blocks 0 callee))]
-    [stored : ir.CompilerIrBlockList
-      (opt-guard-dedup-run
-        (opt-guard-dedup-summaries callee false 0)
-        (opt-guard-dedup-pre-blocks 1 callee))]
-    [unknown-call : ir.CompilerIrBlockList
-      (opt-guard-dedup-run
-        (opt-guard-dedup-summaries callee false 0)
-        (opt-guard-dedup-pre-blocks 2 callee))]
-    [writing-call : ir.CompilerIrBlockList
-      (opt-guard-dedup-run
-        (opt-guard-dedup-summaries callee true (opt.opt-call-memory-global-bit))
-        (opt-guard-dedup-pre-blocks 3 callee))]
-    [clean-call : ir.CompilerIrBlockList
-      (opt-guard-dedup-run
-        (opt-guard-dedup-summaries callee true 0)
-        (opt-guard-dedup-pre-blocks 3 callee))]
-    [whole-chain : ir.CompilerIrBlockList
-      (opt-guard-dedup-run
-        (opt-guard-dedup-summaries callee false 0)
-        (opt-guard-dedup-chain-blocks true))]
-    [partial-chain : ir.CompilerIrBlockList
-      (opt-guard-dedup-run
-        (opt-guard-dedup-summaries callee false 0)
-        (opt-guard-dedup-chain-blocks false))]
-    [sibling : ir.CompilerIrBlockList
-      (opt-guard-dedup-run
-        (opt-guard-dedup-summaries callee false 0)
-        (opt-guard-dedup-sibling-blocks))]
-    (cond
-      ;; (1) The bypass shape: the arm's descriptor pair moves to the guard
-      ;; block the bypass edge leaves, and the join stops re-deriving it.
-      [(not
-          (=
-            (opt-count-load-label-blocks
-              (ir.compiler-ir-block-list-view clean)
-              (ir.compiler-ir-label "entry"))
-            1))
-        1]
-      [(not
-          (=
-            (opt-count-load-label-blocks
-              (ir.compiler-ir-block-list-view clean)
-              (ir.compiler-ir-label "arm"))
-            0))
-        2]
-      [(not
-          (=
-            (opt-count-load-label-blocks
-              (ir.compiler-ir-block-list-view clean)
-              (ir.compiler-ir-label "join"))
-            0))
-        3]
-      [(not
-          (= (opt-count-load-blocks (ir.compiler-ir-block-list-view clean)) 1))
-        4]
-      ;; A store between the surviving definition and the re-derivation refuses
-      ;; the CSE, and with it the hoist that only pays for it.
-      [(not
-          (=
-            (opt-count-load-label-blocks
-              (ir.compiler-ir-block-list-view stored)
-              (ir.compiler-ir-label "arm"))
-            1))
-        5]
-      [(not
-          (=
-            (opt-count-load-label-blocks
-              (ir.compiler-ir-block-list-view stored)
-              (ir.compiler-ir-label "join"))
-            1))
-        6]
-      [(not
-          (=
-            (opt-count-load-label-blocks
-              (ir.compiler-ir-block-list-view stored)
-              (ir.compiler-ir-label "entry"))
-            0))
-        7]
-      ;; A call with no summary row is an unknown write.
-      [(not
-          (=
-            (opt-count-load-label-blocks
-              (ir.compiler-ir-block-list-view unknown-call)
-              (ir.compiler-ir-label "join"))
-            1))
-        8]
-      ;; A call whose row says it writes a global cell is a write too.
-      [(not
-          (=
-            (opt-count-load-label-blocks
-              (ir.compiler-ir-block-list-view writing-call)
-              (ir.compiler-ir-label "join"))
-            1))
-        9]
-      ;; A call whose row proves it writes nothing does not stop the CSE.
-      [(not
-          (=
-            (opt-count-load-label-blocks
-              (ir.compiler-ir-block-list-view clean-call)
-              (ir.compiler-ir-label "join"))
-            0))
-        10]
-      [(not
-          (=
-            (opt-count-load-label-blocks
-              (ir.compiler-ir-block-list-view clean-call)
-              (ir.compiler-ir-label "entry"))
-            1))
-        11]
-      ;; (2) All-or-nothing: both conjuncts decided retires both conditions.
-      [(not
-          (=
-            (opt-guard-dedup-count-literal
-              (ir.compiler-ir-block-list-view whole-chain))
-            2))
-        12]
-      ;; One conjunct decided and one not retires NEITHER.
-      [(not
-          (=
-            (opt-guard-dedup-count-literal
-              (ir.compiler-ir-block-list-view partial-chain))
-            0))
-        13]
-      ;; An equal condition on the dominating branch's FALSE side is a sibling,
-      ;; not a decided re-test.
-      [(not
-          (=
-            (opt-guard-dedup-count-literal
-              (ir.compiler-ir-block-list-view sibling))
-            0))
-        14]
-      [else 42])))
+    "the uniform-phi substitution unlocks the rotation only when the preheader feeds the loop"))
 
 ;; UN-1: the unroll CASCADE -- a second, smaller group between the class group
 ;; and the one-at-a-time remainder, and the body gate that decides who gets one.
@@ -82610,344 +81049,6 @@ done:
           [(Some _) true])
         15]
       [else 42])))
-
-(test
-  guard-dedup-below-fixpoint
-  (test.assert-i64-eq
-    (compiler-optimize-guard-dedup-self-test)
-    42
-    "IT-2 moves a guarded arm's descriptor pair onto the bypass edge and retires the join's re-derivation, refuses that CSE across a store, an unsummarized call and a call whose row writes a global cell, admits it across a callee proven to write nothing, and retires a conjunct chain only when EVERY conjunct is decided by a dominating branch's taken edge"))
-
-;; --- CK-5: dominating-guard implication --------------------------------------
-;;
-;; The chain below the two dominating facts `0 < n` (the trip test, which is
-;; also the non-negativity the wrap argument needs) and `n < 8`. `mode` picks
-;; what the two conjuncts say: 0 = both WEAKENED by literal offsets in the safe
-;; direction, 1 = the second one weakened in the UNSAFE direction, 2 = both
-;; decided by the table with no fact at all, 3 = mode 0's conjuncts placed on
-;; the dominating branch's FALSE side, where neither fact reaches them.
-(define (opt-guard-imply-chain-cond [mode : i64] [slot : i64]) : ir.CompilerIrInstr
-  (cond
-    [(and (= mode 2) (= slot 0))
-      ;; `n <= n`: equal keys, equal offsets, no fact needed.
-      (irt.instr "%12 = le %2, %2 : i64")]
-    [(and (= mode 2) (= slot 1))
-      ;; `n - 4 <= n`: equal keys, offset moved down, `0 < n` above.
-      (irt.instr "%13 = le %14, %2 : i64")]
-    [(= slot 0)
-      ;; `n < 9`, weakened from the dominating `n < 8`.
-      (irt.instr "%12 = lt %2, 9 : i64")]
-    [(= mode 1)
-      ;; `n < 7` is STRONGER than the fact: nothing decides it.
-      (irt.instr "%13 = lt %2, 7 : i64")]
-    [else
-      ;; `n <= 8`, weakened from `n < 8` across the comparison too.
-      (irt.instr "%13 = le %2, 8 : i64")]))
-
-(define (opt-guard-imply-chain-c0 [mode : i64]) : ir.CompilerIrBlockList
-  (ir.compiler-ir-blocks-with-tail
-    (irt.blocks
-      "fast:
-           return 1
-         slow:
-           return 0
-         exit:
-           return 2")
-    (ir.CompilerIrBlock.Block
-      (ir.compiler-ir-label "c0")
-      (opt-test-instrs
-        (opt-guard-imply-chain-cond mode 0)
-        (irt.instr "branch %12, c1, slow")))
-    (ir.CompilerIrBlock.Block
-      (ir.compiler-ir-label "c1")
-      (if (= mode 2)
-        (opt-test-instrs
-          (irt.instr "%14 = sub %2, 4 : i64")
-          (opt-guard-imply-chain-cond mode 1)
-          (irt.instr "branch %13, fast, slow"))
-        (opt-test-instrs
-          (opt-guard-imply-chain-cond mode 1)
-          (irt.instr "branch %13, fast, slow"))))))
-
-(define (opt-guard-imply-chain-blocks [mode : i64]) : ir.CompilerIrBlockList
-  (ir.compiler-ir-blocks-with-tail
-    (opt-guard-imply-chain-c0 mode)
-    (ir.CompilerIrBlock.Block
-      (ir.compiler-ir-label "entry")
-      (opt-test-instrs
-        (irt.instr "%10 = lt 0, %2 : i64")
-        (ir.CompilerIrInstr.Branch
-          (Var 10)
-          (ir.compiler-ir-label "mid")
-          (ir.compiler-ir-label
-            (&
-              (if (= mode 3)
-                "c0"
-                "exit"))))))
-    (ir.CompilerIrBlock.Block
-      (ir.compiler-ir-label "mid")
-      (opt-test-instrs
-        (irt.instr "%11 = lt %2, 8 : i64")
-        (ir.CompilerIrInstr.Branch
-          (Var 11)
-          (ir.compiler-ir-label
-            (&
-              (if (= mode 3)
-                "exit"
-                "c0")))
-          (ir.compiler-ir-label "exit"))))))
-
-;; The length-family swap: one `&Vec` parameter's length word read TWICE, once
-;; per guard, so the two conjuncts name one value through two different vars.
-;; The first guard states `n < len` and the second `n <= len`, a pair no
-;; structural test can match -- only the implication table decides it. `mode`:
-;; 0 = nothing between the two reads, 1 = a store between them, 2 = a call with
-;; no summary row, 3 = the second guard below a JOIN, where the first guard's
-;; taken edge does not dominate it.
-(define (opt-guard-imply-len-blocks [mode : i64] [callee : i64]) : ir.CompilerIrBlockList
-  (ir.compiler-ir-blocks-with-tail
-    (irt.blocks
-      "fast:
-             return %28
-           slow1:
-             return 0
-           slow2:
-             return 3")
-    (ir.CompilerIrBlock.Block
-      (ir.compiler-ir-label "entry")
-      (opt-test-instrs
-        (irt.instr "%20 = gep %1, 0 : u8")
-        (irt.instr "%21 = load %20 : (__tl_dyn-array i64)")
-        (irt.instr "%22 = gep %21, 1 : i64")
-        (irt.instr "%23 = load %22 : i64")
-        (irt.instr "%24 = lt %2, %23 : i64")
-        (ir.CompilerIrInstr.Branch
-          (Var 24)
-          (ir.compiler-ir-label
-            (&
-              (if (= mode 3)
-                "arm"
-                "mid")))
-          (ir.compiler-ir-label
-            (&
-              (if (= mode 3)
-                "mid"
-                "slow1"))))))
-    (ir.CompilerIrBlock.Block
-      (ir.compiler-ir-label "arm")
-      (opt-test-instrs
-        (ir.CompilerIrInstr.Jump
-          (ir.compiler-ir-label
-            (&
-              (if (= mode 3)
-                "mid"
-                "slow1"))))))
-    (ir.CompilerIrBlock.Block
-      (ir.compiler-ir-label "mid")
-      (opt-test-instrs
-        (opt-guard-dedup-extra mode callee)
-        (irt.instr "%25 = gep %1, 0 : u8")
-        (irt.instr "%26 = load %25 : (__tl_dyn-array i64)")
-        (irt.instr "%27 = gep %26, 1 : i64")
-        (irt.instr "%28 = load %27 : i64")
-        (irt.instr "%29 = le %2, %28 : i64")
-        (irt.instr "branch %29, fast, slow2")))))
-
-;; UNSIGNED literals: `x <u -1` is `x <u 2^64-1`, the weakest bound there is,
-;; and the SIGNED ordering of the two literals says the opposite. The table has
-;; to refuse every unsigned pair whose offsets differ, and this is the pair that
-;; would be wrong if it did not.
-(define (opt-guard-imply-unsigned-blocks) : ir.CompilerIrBlockList
-  (irt.blocks
-    "entry:
-       %10 = lt %2, -1 : u64
-       branch %10, c0, exit
-     c0:
-       %12 = le %2, 5 : u64
-       branch %12, fast, slow
-     fast:
-       return 1
-     slow:
-       return 0
-     exit:
-       return 2"))
-
-;; The `Global` OPERAND: a read the IR spells inline, with no var to name it.
-;; Two of them are two reads, so the fact the first states about the cell is
-;; only about the second when nothing between them writes -- the shape
-;; `ssa-env-rollback` has, where the loop body stores the cell it tests.
-;; `mode` reuses the write ladder: 0 = nothing between, 1 = a store, 2 = a call
-;; with no summary row.
-(define (opt-guard-imply-cell-blocks [mode : i64] [callee : i64]) : ir.CompilerIrBlockList
-  (ir.compiler-ir-blocks-with-tail
-    (irt.blocks
-      "fast:
-           return 1
-         slow1:
-           return 0
-         slow2:
-           return 3")
-    (irt.block
-      "entry:
-         %10 = lt %2, @gi_cell : i64
-         branch %10, mid, slow1")
-    (ir.CompilerIrBlock.Block
-      (ir.compiler-ir-label "mid")
-      (opt-test-instrs
-        (opt-guard-dedup-extra mode callee)
-        (irt.instr "%11 = le %2, @gi_cell : i64")
-        (irt.instr "branch %11, fast, slow2")))))
-
-(define (compiler-optimize-guard-imply-self-test) : i64
-  (let
-    [callee : i64 (opt-test-symbol "guard_imply_callee")]
-    [weakened : ir.CompilerIrBlockList
-      (opt-guard-dedup-run
-        (opt-guard-dedup-summaries callee false 0)
-        (opt-guard-imply-chain-blocks 0))]
-    [unsafe : ir.CompilerIrBlockList
-      (opt-guard-dedup-run
-        (opt-guard-dedup-summaries callee false 0)
-        (opt-guard-imply-chain-blocks 1))]
-    [factless : ir.CompilerIrBlockList
-      (opt-guard-dedup-run
-        (opt-guard-dedup-summaries callee false 0)
-        (opt-guard-imply-chain-blocks 2))]
-    [undominated : ir.CompilerIrBlockList
-      (opt-guard-dedup-run
-        (opt-guard-dedup-summaries callee false 0)
-        (opt-guard-imply-chain-blocks 3))]
-    [family : ir.CompilerIrBlockList
-      (opt-guard-dedup-run
-        (opt-guard-dedup-summaries callee false 0)
-        (opt-guard-imply-len-blocks 0 callee))]
-    [family-stored : ir.CompilerIrBlockList
-      (opt-guard-dedup-run
-        (opt-guard-dedup-summaries callee false 0)
-        (opt-guard-imply-len-blocks 1 callee))]
-    [family-called : ir.CompilerIrBlockList
-      (opt-guard-dedup-run
-        (opt-guard-dedup-summaries callee false 0)
-        (opt-guard-imply-len-blocks 2 callee))]
-    [family-joined : ir.CompilerIrBlockList
-      (opt-guard-dedup-run
-        (opt-guard-dedup-summaries callee false 0)
-        (opt-guard-imply-len-blocks 3 callee))]
-    [unsigned-pair : ir.CompilerIrBlockList
-      (opt-guard-dedup-run
-        (opt-guard-dedup-summaries callee false 0)
-        (opt-guard-imply-unsigned-blocks))]
-    [cell : ir.CompilerIrBlockList
-      (opt-guard-dedup-run
-        (opt-guard-dedup-summaries callee false 0)
-        (opt-guard-imply-cell-blocks 0 callee))]
-    [cell-stored : ir.CompilerIrBlockList
-      (opt-guard-dedup-run
-        (opt-guard-dedup-summaries callee false 0)
-        (opt-guard-imply-cell-blocks 1 callee))]
-    [cell-called : ir.CompilerIrBlockList
-      (opt-guard-dedup-run
-        (opt-guard-dedup-summaries callee false 0)
-        (opt-guard-imply-cell-blocks 2 callee))]
-    (cond
-      ;; Literal-offset weakening in the direction the comparison allows:
-      ;; `n < 8` decides both `n < 9` and `n <= 8`, so the whole chain goes.
-      [(not
-          (=
-            (opt-guard-dedup-count-literal
-              (ir.compiler-ir-block-list-view weakened))
-            2))
-        1]
-      ;; The other direction is not implied, and all-or-nothing keeps BOTH.
-      [(not
-          (=
-            (opt-guard-dedup-count-literal
-              (ir.compiler-ir-block-list-view unsafe))
-            0))
-        2]
-      ;; Equal keys on the two sides: `n <= n` needs no fact, and `n - 4 <= n`
-      ;; needs only the `0 < n` the dominating trip test states.
-      [(not
-          (=
-            (opt-guard-dedup-count-literal
-              (ir.compiler-ir-block-list-view factless))
-            2))
-        3]
-      ;; The same conjuncts under the dominating branch's FALSE side reach
-      ;; neither fact.
-      [(not
-          (=
-            (opt-guard-dedup-count-literal
-              (ir.compiler-ir-block-list-view undominated))
-            0))
-        4]
-      ;; The length-family swap: two reads of one descriptor word are one key,
-      ;; so `n < len` decides `n <= len` across them.
-      [(not
-          (=
-            (opt-guard-dedup-count-literal
-              (ir.compiler-ir-block-list-view family))
-            1))
-        5]
-      ;; A store between the two reads is a write the key cannot see through.
-      [(not
-          (=
-            (opt-guard-dedup-count-literal
-              (ir.compiler-ir-block-list-view family-stored))
-            0))
-        6]
-      ;; So is a call with no whole-program summary row.
-      [(not
-          (=
-            (opt-guard-dedup-count-literal
-              (ir.compiler-ir-block-list-view family-called))
-            0))
-        7]
-      ;; And a guard below the JOIN is not on the fast edge at all.
-      [(not
-          (=
-            (opt-guard-dedup-count-literal
-              (ir.compiler-ir-block-list-view family-joined))
-            0))
-        8]
-      ;; The unsigned pair whose literal bounds order the wrong way round.
-      [(not
-          (=
-            (opt-guard-dedup-count-literal
-              (ir.compiler-ir-block-list-view unsigned-pair))
-            0))
-        12]
-      ;; A scalar global cell read twice: the fact carries across when nothing
-      ;; between the two reads writes.
-      [(not
-          (=
-            (opt-guard-dedup-count-literal
-              (ir.compiler-ir-block-list-view cell))
-            1))
-        9]
-      ;; A store between them is a write, and the two reads are two values --
-      ;; the `ssa-env-rollback` shape, whose latch test must NOT be decided by
-      ;; its own entry test.
-      [(not
-          (=
-            (opt-guard-dedup-count-literal
-              (ir.compiler-ir-block-list-view cell-stored))
-            0))
-        10]
-      [(not
-          (=
-            (opt-guard-dedup-count-literal
-              (ir.compiler-ir-block-list-view cell-called))
-            0))
-        11]
-      [else 42])))
-
-(test
-  guard-implication-below-fixpoint
-  (test.assert-i64-eq
-    (compiler-optimize-guard-imply-self-test)
-    42
-    "CK-5 retires a versioner guard chain whose every conjunct a dominating fast edge implies -- by literal-offset weakening in the safe direction, by the length-family swap that makes two reads of one descriptor word one key, and by the table's empty fact for a conjunct whose two sides share a key -- while refusing the unsafe offset direction, a chain only one of whose conjuncts is decided, a swap across a store or an unsummarized call, a guard below a join the fast edge does not dominate, and a scalar-cell fact across a store or an unsummarized call -- the `ssa-env-rollback` latch shape -- and an unsigned pair whose literal offsets differ"))
 
 (test
   unroll-cascade-second-group
@@ -85985,25 +84086,6 @@ done:
     (& (opt.opt-gvn-scope-changes-new)))
   unit)
 
-(define (opt-divrem-safety-blocks
-  [type-segment-bases : i64]
-  [params : (& params ir.CompilerIrParamSeq)]
-  [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrBlockList
-  (let
-    [params : ir.CompilerIrParamSeq
-      (owned_view.compiler-owned-reference-shared-view params)]
-    (opt.opt-divrem-safety-blocks-with-context
-      (+
-        1
-        (opt.opt-sccp-max-var-blocks
-          (& blocks)
-          (opt.opt-sccp-max-var-params (& params) -1)))
-      type-segment-bases
-      (& (ir.compiler-ir-representation-index-empty))
-      (opt.opt-cfg-context-build (opt.compiler-opt-global-shared-view blocks))
-      (& params)
-      blocks)))
-
 (define (opt-fill-call-function [func : ir.CompilerIrFunction]) : ir.CompilerIrFunction
   (opt.opt-verify-at
     "fill_call"
@@ -86036,10 +84118,10 @@ done:
     (& func))
     [(Result next _) next]))
 
-(define (opt-if-convert-function
+(define (opt-join-select-function
   [type-segment-bases : i64]
   [func : ir.CompilerIrFunction]) : ir.CompilerIrFunction
-  (match (opt.opt-if-convert-function-pass type-segment-bases func)
+  (match (opt.opt-join-select-final-pass type-segment-bases func)
     [(Result next _) next]))
 
 (define (optimize-function-with-level
@@ -87160,10 +85242,6 @@ done:
     42
     "compiler-optimize-bit-length-self-test")
   (test.assert-i64-eq
-    (compiler-optimize-divrem-safety-self-test)
-    42
-    "compiler-optimize-divrem-safety-self-test")
-  (test.assert-i64-eq
     (compiler-optimize-simd-local-cse-self-test)
     42
     "compiler-optimize-simd-local-cse-self-test")
@@ -87920,25 +85998,25 @@ done:
     42
     "compiler-optimize-bit-test-range-pair-refusal-self-test")
   (test.assert-i64-eq
-    (compiler-optimize-ubound-self-test)
+    (compiler-optimize-bounds-narrow-self-test)
     42
-    "compiler-optimize-ubound-self-test")
+    "compiler-optimize-bounds-narrow-self-test")
   (test.assert-i64-eq
-    (compiler-optimize-ubound-refusal-self-test)
+    (compiler-optimize-bounds-narrow-refusal-self-test)
     42
-    "compiler-optimize-ubound-refusal-self-test")
+    "compiler-optimize-bounds-narrow-refusal-self-test")
   (test.assert-i64-eq
-    (compiler-optimize-ubound-tangled-self-test)
+    (compiler-optimize-bounds-narrow-tangled-self-test)
     42
-    "compiler-optimize-ubound-tangled-self-test")
+    "compiler-optimize-bounds-narrow-tangled-self-test")
   (test.assert-i64-eq
-    (compiler-optimize-ubound-self-loop-self-test)
+    (compiler-optimize-bounds-narrow-self-loop-self-test)
     42
-    "compiler-optimize-ubound-self-loop-self-test")
+    "compiler-optimize-bounds-narrow-self-loop-self-test")
   (test.assert-i64-eq
-    (compiler-optimize-ubound-self-loop-refusal-self-test)
+    (compiler-optimize-bounds-narrow-self-loop-refusal-self-test)
     42
-    "compiler-optimize-ubound-self-loop-refusal-self-test")
+    "compiler-optimize-bounds-narrow-self-loop-refusal-self-test")
   (test.assert-i64-eq
     (compiler-optimize-bounds-group-self-test)
     42
@@ -87972,10 +86050,6 @@ done:
     42
     "compiler-optimize-load-cse-scaled-key-self-test")
   (test.assert-i64-eq
-    (compiler-optimize-phi-cmp-fold-self-test)
-    42
-    "compiler-optimize-phi-cmp-fold-self-test")
-  (test.assert-i64-eq
     (compiler-optimize-thread-facts-merge-self-test)
     42
     "compiler-optimize-thread-facts-merge-self-test")
@@ -87984,9 +86058,9 @@ done:
     42
     "compiler-optimize-thread-phi-chain-self-test")
   (test.assert-i64-eq
-    (compiler-optimize-phi-cmp-fold-chain-self-test)
+    (compiler-optimize-cfg-merge-blocks-self-test)
     42
-    "compiler-optimize-phi-cmp-fold-chain-self-test")
+    "compiler-optimize-cfg-merge-blocks-self-test")
   (test.assert-i64-eq
     (compiler-optimize-cfg-loop-merge-self-test)
     42
@@ -88020,9 +86094,9 @@ done:
     42
     "compiler-optimize-bounds-dom-inductive-self-test")
   (test.assert-i64-eq
-    (compiler-optimize-if-convert-self-test)
+    (compiler-optimize-join-select-self-test)
     42
-    "compiler-optimize-if-convert-self-test")
+    "compiler-optimize-join-select-self-test")
   (test.assert-i64-eq
     (compiler-optimize-t22-load-cse-precision-self-test)
     42
@@ -88048,21 +86122,13 @@ done:
     42
     "compiler-optimize-range-normal-shape-self-test")
   (test.assert-i64-eq
-    (compiler-optimize-guard-sink-self-test)
+    (compiler-optimize-gs-uniform-phi-self-test)
     42
-    "compiler-optimize-guard-sink-self-test")
-  (test.assert-i64-eq
-    (compiler-optimize-guard-dedup-self-test)
-    42
-    "compiler-optimize-guard-dedup-self-test")
+    "compiler-optimize-gs-uniform-phi-self-test")
   (test.assert-i64-eq
     (compiler-optimize-unroll-cascade-self-test)
     42
     "compiler-optimize-unroll-cascade-self-test")
-  (test.assert-i64-eq
-    (compiler-optimize-guard-imply-self-test)
-    42
-    "compiler-optimize-guard-imply-self-test")
   (test.assert-i64-eq
     (compiler-optimize-bce-hoist-self-test)
     42
@@ -88217,17 +86283,15 @@ return
       "generic loop-call driver actually rewrote"))
   (opt.opt-verify-test-stop!)
   (let
-    [expected : (Array String 64)
+    [expected : (Array String 59)
       (array
         "entry.bounds_dom"
         "entry.loop_cluster"
         "entry.successor_sink"
         "entry.rotate_ssa"
-        "entry.guard_sink"
         "entry.licm_unswitch"
-        "ubound"
+        "bounds_narrow"
         "ssa"
-        "entry.guard_dedup"
         "cfg_straighten"
         "successor_sink"
         "opt-cmp-dup-function-with-budget"
@@ -88237,7 +86301,6 @@ return
         "rotate_ssa"
         "bce_hoist"
         "preheaders"
-        "entry.phi_cmp_fold"
         "licm"
         "entry.global_gvn"
         "entry.licm"
@@ -88263,19 +86326,17 @@ return
         "entry.bool_branch"
         "bool_branch"
         "bool_branch_chain"
-        "if_convert"
+        "join_select"
         "entry.scratch_reset"
         "scratch_reset"
         "entry.loop_call"
         "fill_call"
         "loop_call"
         "copy_call"
-        "guard_sink"
         "entry.len_eq"
         "bit_test"
         "entry.bounds_group"
         "bounds_group"
-        "phi_cmp_fold"
         "uniform_phi"
         "switch"
         "entry.unroll_verified"

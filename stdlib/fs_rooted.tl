@@ -36,7 +36,9 @@
   (ModeFailure)
   (FlushFailure)
   (CloseFailure)
-  (Closed))
+  (Closed)
+  (SharingViolation)
+  (ReadOnly))
 
 ;: Operation and close results. Closed in the close slot means no close was attempted.
 (defstruct Status
@@ -99,6 +101,7 @@
     (match outcome
       [(LinuxRootedOk) Ok]
       [(LinuxRootedInvalidComponent) InvalidComponent]
+      [(LinuxRootedNameTooLong) NameTooLong]
       [(LinuxRootedNotFound) NotFound]
       [(LinuxRootedAlreadyExists) AlreadyExists]
       [(LinuxRootedUnsafeResolution) UnsafeResolution]
@@ -135,7 +138,14 @@
       [(WriteFailure) WriteFailure]
       [(FlushFailure) FlushFailure]
       [(CloseFailure) CloseFailure]
-      [(Closed) Closed])))
+      [(Closed) Closed]
+      [(SharingViolation) SharingViolation]
+      [(ReadOnly) ReadOnly]
+      ;; These outcomes belong to the native staging and publication API.
+      [(NotAttempted) IoFailure]
+      [(CrossVolume) IoFailure]
+      [(NotEmpty) IoFailure]
+      [(DispositionMarked) IoFailure])))
 
 ;: Translate the independent Windows operation and close results.
 (cfg

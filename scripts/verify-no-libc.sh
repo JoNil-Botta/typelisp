@@ -76,15 +76,16 @@ build_probe() {
 }
 
 inspect_winsock_capability() {
-    _exe="$WORKDIR/winsock-capability.exe"
-    _source="$ROOT/tests/integration/winsock_capability.tl"
-    _obj="$WORKDIR/winsock-capability.obj"
-    _asm="$WORKDIR/winsock-capability.s"
+    _source_row=$1
+    _stem=$(basename "$_source_row" .tl | tr _ -)
+    _exe="$WORKDIR/$_stem.exe"
+    _source="$ROOT/$_source_row"
+    _obj="$WORKDIR/$_stem.obj"
+    _asm="$WORKDIR/$_stem.s"
     # Batch row paths are read from the file by the compiler, so MSYS cannot
     # translate POSIX absolute paths inside it. Keep them relative to ROOT.
-    _source_row=tests/integration/winsock_capability.tl
-    _obj_row=target/no-libc-verify/winsock-capability.obj
-    _asm_row=target/no-libc-verify/winsock-capability.s
+    _obj_row=target/no-libc-verify/$_stem.obj
+    _asm_row=target/no-libc-verify/$_stem.s
     printf '%s|%s|%s\n' "$_source_row" "$_obj_row" "$_asm_row" \
         >"$WORKDIR/winsock-batch.list"
     # The object audit below covers the stdlib Winsock loader, so compile it
@@ -152,11 +153,40 @@ inspect_winsock_capability() {
         fi
     done
     if grep -iE "$_static_ws2" \
-        "$ROOT/stdlib/net_windows_winsock.tl" "$ROOT/typelisp.pkg" >/dev/null; then
+        "$ROOT/stdlib/net_windows_winsock.tl" "$ROOT/stdlib/net_windows_socket.tl" \
+        "$ROOT/stdlib/net_windows_udp.tl" "$ROOT/typelisp.pkg" >/dev/null; then
         echo "FAIL [winsock source/package]: requests static Winsock linkage" >&2
         return 1
     fi
     echo "ok [winsock capability]: COFF and PE use kernel32 loader imports without static Winsock linkage"
+}
+
+# Cross-check the private x64 layout against the headers used by this runner.
+inspect_udp_abi() {
+    clang -x c -fsyntax-only - <<'ORACLE'
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <stddef.h>
+_Static_assert(sizeof(SOCKET) == 8 && INVALID_SOCKET == (SOCKET)-1 && SOCKET_ERROR == -1, "SOCKET");
+_Static_assert(sizeof(int) == 4 && sizeof(u_long) == 4, "lengths");
+_Static_assert(sizeof(SOCKADDR_IN) == 16 && _Alignof(SOCKADDR_IN) == 4 &&
+               offsetof(SOCKADDR_IN, sin_port) == 2 && offsetof(SOCKADDR_IN, sin_addr) == 4, "IPv4");
+_Static_assert(sizeof(SOCKADDR_IN6) == 28 && _Alignof(SOCKADDR_IN6) == 4 &&
+               offsetof(SOCKADDR_IN6, sin6_flowinfo) == 4 && offsetof(SOCKADDR_IN6, sin6_addr) == 8 &&
+               offsetof(SOCKADDR_IN6, sin6_scope_id) == 24, "IPv6");
+_Static_assert(sizeof(fd_set) == 520 && offsetof(fd_set, fd_array) == 8 && FD_SETSIZE == 64, "select set");
+_Static_assert(sizeof(struct timeval) == 8 && offsetof(struct timeval, tv_usec) == 4, "timeval");
+_Static_assert(sizeof(WSAPROTOCOL_INFOW) == 628 && offsetof(WSAPROTOCOL_INFOW, iAddressFamily) == 76 &&
+               offsetof(WSAPROTOCOL_INFOW, iSocketType) == 88 && offsetof(WSAPROTOCOL_INFOW, iProtocol) == 92,
+               "duplicate protocol information");
+_Static_assert((unsigned)FIONBIO == 0x8004667eU && WSA_FLAG_OVERLAPPED == 1 &&
+               WSA_FLAG_NO_HANDLE_INHERIT == 128 && FROM_PROTOCOL_INFO == -1, "socket configuration");
+_Static_assert(AF_INET == 2 && AF_INET6 == 23 && SOCK_DGRAM == 2 && IPPROTO_UDP == 17 &&
+               MSG_PEEK == 2 && WSAEMSGSIZE == 10040, "datagram");
+_Static_assert(SOL_SOCKET == 65535 && SO_BROADCAST == 32 && SO_ERROR == 4103 &&
+               IPPROTO_IP == 0 && IPPROTO_IPV6 == 41 && IP_TTL == 4 &&
+               IPV6_UNICAST_HOPS == 4 && IPV6_V6ONLY == 27, "socket options");
+ORACLE
 }
 
 inspect_winsock_shadow() {
@@ -256,7 +286,9 @@ else
     PROBE="$WORKDIR/probe.exe"
     build_probe windows-x86_64 "$PROBE" || rc=1
     [ "$rc" -eq 0 ] && { inspect_windows "$PROBE" "probe" || rc=1; }
-    [ "$rc" -eq 0 ] && { inspect_winsock_capability || rc=1; }
+    [ "$rc" -eq 0 ] && { inspect_winsock_capability tests/integration/winsock_capability.tl || rc=1; }
+    [ "$rc" -eq 0 ] && { inspect_winsock_capability tests/integration/windows_udp_loopback.tl || rc=1; }
+    [ "$rc" -eq 0 ] && { inspect_udp_abi || rc=1; }
     [ "$rc" -eq 0 ] && { inspect_winsock_shadow || rc=1; }
     [ "$rc" -eq 0 ] && { measure_winsock_capability || rc=1; }
 fi

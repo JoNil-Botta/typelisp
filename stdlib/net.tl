@@ -63,7 +63,8 @@
   (AddressInUse)
   (AddressNotAvailable)
   (NetworkUnreachable)
-  (BrokenPipe))
+  (BrokenPipe)
+  (MessageTooLarge))
 
 ;: Closed error-code domain. None means no raw code is available.
 (defenum HostCodeDomain

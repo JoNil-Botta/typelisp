@@ -6,6 +6,12 @@ Linux and Windows host implementations are separate platform leaves. The
 `stdlib.net_fake` adapter and `stdlib.tests.net_conformance` fixture interface
 exercise the contract without network access, sleeps or external programs.
 
+On Windows x64, import `stdlib.net_windows_udp as udp` and pass
+`(udp.adapter)` to `net.udp-bind`. Each IPv4 or IPv6 UDP owner holds a
+non-inheritable, nonblocking socket and an independent Winsock startup lease.
+The adapter supports up to 256 simultaneous owners, including duplicates.
+An oversized send reports `MessageTooLarge` with its Winsock code.
+
 `TcpStream`, `TcpListener` and `UdpSocket` are move-only cleanup owners. Use
 `with` and the corresponding `cleanup-tcp-stream`, `cleanup-tcp-listener` or
 `cleanup-udp-socket` function. Explicit `*-close!` poisons the private state

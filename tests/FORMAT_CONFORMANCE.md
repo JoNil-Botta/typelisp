@@ -55,7 +55,9 @@ constructing the valid templates. The malformed cases reuse the exact
 semantic diagnostics of the matching checked fixtures, including source
 spans. The verifier regenerates the corpus in a second directory, compares
 the generated files byte for byte, and executes both copies against the
-same oracles on the source and embedded routes.
+same oracles on the source and embedded routes. It checks the labels in actual
+output against the required cases in seed order and verifies that each seed
+produces a distinct sequence of positive format literals.
 
 Select just the checked property case with
 `scripts/verify-codegen-cases.sh --only format-conformance-seeded-templates tests/cli/format-conformance.cases`.

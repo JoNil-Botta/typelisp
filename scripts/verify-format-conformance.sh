@@ -133,9 +133,23 @@ property_worker() {
     diff -ru "$property_work/first" "$property_work/repeat" ||
         fail "property regeneration drift"
 
+    : > "$property_work/expected-labels"
+    : > "$property_work/template-hashes"
     for seed in $property_seeds; do
         same_bytes "$coverage_file" "$property_work/first/$seed/coverage.tsv" \
             "seed $seed property coverage drift"
+        awk -v seed="$seed" '$1 == "runtime-success" { print seed "/" $2 }' \
+            "$coverage_file" >> "$property_work/expected-labels"
+
+        # Hash only the format literals in the executable program. Seed labels
+        # and argument values must not make identical templates look distinct.
+        awk -v seed="$seed" '
+            /^  \(emit "[0-9]+\// { selected = index($0, "(emit \"" seed "/") != 0 }
+            selected && match($0, /\(format\.format "([^"\\]|\\.)*"/) {
+                print substr($0, RSTART, RLENGTH)
+            }
+        ' "$property_work/first/valid.tl" > "$property_work/templates"
+        sha256sum < "$property_work/templates" | cut -d " " -f 1 >> "$property_work/template-hashes"
     done
     tab=$(printf '\t')
     for pass in first repeat; do
@@ -144,6 +158,10 @@ property_worker() {
             mkdir -p "$route_work"
             (execute_case "$property_compiler" "$route_work" "$property_work/$pass/valid.tl" \
                 "$property_work/$pass/valid.expected" runtime-success String "$property_route")
+            # The bounded positive corpus emits one label and one value per case.
+            awk 'NR % 2 == 1' "$route_work/stdout" > "$route_work/labels"
+            same_bytes "$property_work/expected-labels" "$route_work/labels" \
+                "$pass/$property_route executed positive case labels differ"
             for seed in $property_seeds; do
                 while IFS="$tab" read -r property_kind id; do
                     [ "$property_kind" = compile-fail ] || continue
@@ -156,6 +174,8 @@ property_worker() {
             done
         done
     done
+    [ "$(sort -u "$property_work/template-hashes" | wc -l)" -eq "$seed_count" ] ||
+        fail "distinct seeds produced identical positive templates"
     valid_count=$(awk '$1 == "runtime-success" { count++ } END { print count }' "$coverage_file")
     reject_count=$(awk '$1 == "compile-fail" { count++ } END { print count }' "$coverage_file")
     printf 'format-conformance: %s seeds, %s valid templates and %s rejections per seed, both routes twice\n' \

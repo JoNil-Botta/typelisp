@@ -735,6 +735,91 @@
       (when (> (fs.file-size (& path)) 0) (io.print-error (read-text (& path))))))
   unit)
 
+(define (link-object
+  [stem : (& stem str)]
+  [tools : (& tools Toolchain)]
+  [entry : (& entry str)]
+  [needs-archive : bool]
+  [spmd : bool]
+  [seconds : i64]) : bool
+  (let
+    [obj : String (string.append stem (cfg windows ".obj" ".o"))]
+    [exe : String (program-path stem)]
+    [ld-stem : String (string.append stem ".link")]
+    [link-args : words.Vec (words.new)]
+    (cfg
+      windows
+      (begin
+        (if spmd
+          (begin
+            (words.push-ref! (&mut link-args) "/NOLOGO")
+            (words.push-ref! (&mut link-args) "/Brepro")
+            (words.push-ref! (&mut link-args) "/OPT:REF"))
+          (words.push-ref! (&mut link-args) "-NOLOGO"))
+        (words.push-ref! (&mut link-args) obj)
+        (when
+          needs-archive
+          (words.push-ref! (&mut link-args) (string.copy (& tools.archive)))
+          (unless spmd (words.push-ref! (&mut link-args) "-OPT:REF")))
+        (words.push-ref!
+          (&mut link-args)
+          (string.append
+            (if spmd
+              "/OUT:"
+              "-OUT:")
+            (& exe)))
+        (if spmd
+          (begin
+            (words.push-ref! (&mut link-args) "/SUBSYSTEM:CONSOLE")
+            (words.push-ref! (&mut link-args) "/ENTRY:_tl_start")
+            (words.push-ref! (&mut link-args) "/NODEFAULTLIB")
+            (words.push-ref! (&mut link-args) "/DYNAMICBASE:NO")
+            (words.push-ref!
+              (&mut link-args)
+              (string.append "/STACK:" (& tools.stack))))
+          (begin
+            (words.push-ref! (&mut link-args) "-SUBSYSTEM:CONSOLE")
+            (words.push-ref!
+              (&mut link-args)
+              (string.append "-STACK:" (& tools.stack)))
+            (words.push-ref! (&mut link-args) "-ENTRY:_tl_start")
+            (words.push-ref! (&mut link-args) "-NODEFAULTLIB")))
+        (words.push-ref! (&mut link-args) "kernel32.lib")
+        (words.push-ref! (&mut link-args) "ntdll.lib"))
+      (begin
+        (words.push-ref! (&mut link-args) obj)
+        (words.push-ref! (&mut link-args) "-o")
+        (words.push-ref! (&mut link-args) exe)
+        (words.push-ref! (&mut link-args) "-static")
+        (when
+          needs-archive
+          (for [flag
+            (array
+              "-z"
+              "noexecstack"
+              "--gc-sections"
+              "-z"
+              "start-stop-gc"
+              "--start-group")]
+            (words.push-ref! (&mut link-args) flag))
+          (words.push-ref! (&mut link-args) (string.copy (& tools.archive)))
+          (words.push-ref! (&mut link-args) "--end-group"))
+        (words.push-ref! (&mut link-args) "-e")
+        (words.push-ref! (&mut link-args) (string.copy entry))))
+    (let
+      [status : i64 (run (& tools.linker) (& link-args) (& ld-stem) seconds)]
+      (if (and
+        (= status 0)
+        (or (not spmd) (file-empty? (string.append (& ld-stem) ".err"))))
+        true
+        (begin
+          (io.eprintln
+            "[ci-gate-runner] {} link failed ({})"
+            stem
+            (status-text status))
+          (dump-streams (& ld-stem))
+          false)))))
+
 (define (assemble-link
   [stem : (& stem str)]
   [tools : (& tools Toolchain)]
@@ -743,9 +828,7 @@
   (let
     [asm : String (string.append stem ".s")]
     [obj : String (string.append stem (cfg windows ".obj" ".o"))]
-    [exe : String (program-path stem)]
     [as-stem : String (string.append stem ".assemble")]
-    [ld-stem : String (string.append stem ".link")]
     [as-args : words.Vec (words.new)]
     (cfg
       windows
@@ -774,77 +857,12 @@
     (let
       [facts : Assembly
         (assembly (& asm) (> (string.string-length (& tools.archive)) 0))]
-      [link-args : words.Vec (words.new)]
-      (unless facts.ok (return false))
-      (cfg
-        windows
-        (begin
-          (if spmd
-            (begin
-              (words.push-ref! (&mut link-args) "/NOLOGO")
-              (words.push-ref! (&mut link-args) "/Brepro")
-              (words.push-ref! (&mut link-args) "/OPT:REF"))
-            (words.push-ref! (&mut link-args) "-NOLOGO"))
-          (words.push-ref! (&mut link-args) obj)
-          (when
-            facts.needs-archive
-            (words.push-ref! (&mut link-args) (string.copy (& tools.archive)))
-            (unless spmd (words.push-ref! (&mut link-args) "-OPT:REF")))
-          (words.push-ref!
-            (&mut link-args)
-            (string.append
-              (if spmd
-                "/OUT:"
-                "-OUT:")
-              (& exe)))
-          (if spmd
-            (begin
-              (words.push-ref! (&mut link-args) "/SUBSYSTEM:CONSOLE")
-              (words.push-ref! (&mut link-args) "/ENTRY:_tl_start")
-              (words.push-ref! (&mut link-args) "/NODEFAULTLIB")
-              (words.push-ref! (&mut link-args) "/DYNAMICBASE:NO")
-              (words.push-ref!
-                (&mut link-args)
-                (string.append "/STACK:" (& tools.stack))))
-            (begin
-              (words.push-ref! (&mut link-args) "-SUBSYSTEM:CONSOLE")
-              (words.push-ref!
-                (&mut link-args)
-                (string.append "-STACK:" (& tools.stack)))
-              (words.push-ref! (&mut link-args) "-ENTRY:_tl_start")
-              (words.push-ref! (&mut link-args) "-NODEFAULTLIB")))
-          (words.push-ref! (&mut link-args) "kernel32.lib")
-          (words.push-ref! (&mut link-args) "ntdll.lib"))
-        (begin
-          (words.push-ref! (&mut link-args) obj)
-          (words.push-ref! (&mut link-args) "-o")
-          (words.push-ref! (&mut link-args) exe)
-          (words.push-ref! (&mut link-args) "-static")
-          (when
-            facts.needs-archive
-            (for [flag
-              (array
-                "-z"
-                "noexecstack"
-                "--gc-sections"
-                "-z"
-                "start-stop-gc"
-                "--start-group")]
-              (words.push-ref! (&mut link-args) flag))
-            (words.push-ref! (&mut link-args) (string.copy (& tools.archive)))
-            (words.push-ref! (&mut link-args) "--end-group"))
-          (words.push-ref! (&mut link-args) "-e")
-          (words.push-ref! (&mut link-args) facts.entry)))
-      (let
-        [status : i64 (run (& tools.linker) (& link-args) (& ld-stem) seconds)]
-        (if (and
-          (= status 0)
-          (or (not spmd) (file-empty? (string.append (& ld-stem) ".err"))))
-          true
-          (begin
-            (io.eprintln
-              "[ci-gate-runner] {} link failed ({})"
-              stem
-              (status-text status))
-            (dump-streams (& ld-stem))
-            false))))))
+      (and
+        facts.ok
+        (link-object
+          stem
+          tools
+          (& facts.entry)
+          facts.needs-archive
+          spmd
+          seconds)))))

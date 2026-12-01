@@ -266,6 +266,40 @@ imports with `.*` must declare the bare name; otherwise qualify it. In a
 payload pattern, a bare name that spells a variant of the payload enum is
 rejected: write `(I64)` to match that variant, or pick another binder name.
 
+#### TLS 1.3 key schedule
+
+Import `(import stdlib.tls_schedule as schedule)` from a source stdlib
+checkout. When building an application outside that checkout, pass the
+absolute path to its `stdlib` directory. The schedule module is available
+through this source root and is absent from the standalone compiler's
+embedded stdlib.
+
+```sh
+typelisp run consumer.tl --stdlib-root /path/to/typelisp/stdlib
+```
+
+The schedule supports the SHA-256 no-PSK full-handshake client. Call
+`schedule.start-handshake` with a 32-byte shared secret and a
+`ThroughServerHello` snapshot from `stdlib.net.tls_transcript`. Check the
+peer's received `verify_data` with `schedule.verify-server-finished` at
+`BeforeServerFinished`. After `OkVerify true`, advance with the
+`ThroughServerFinished` snapshot to obtain application traffic owners and
+the pending client handshake owner. Pass that pending owner and the
+`BeforeClientFinished` snapshot to `schedule.client-finished` to produce the
+client's `verify_data`. Keep snapshot pointers within their live transcript
+arena and make the schedule calls that accept them inside `unsafe`.
+
+Derive AES-128 keys and static IVs with `schedule.client-handshake-keys`,
+`schedule.server-handshake-keys` or `schedule.application-keys`. Move an
+application traffic owner into `schedule.update-traffic` to derive its next
+generation. Match each result and close every owner you keep but no longer
+need using its cleanup function. Rejected transitions return the original
+owner so you can retry or close it. The caller manages transcript updates
+and installs derived traffic keys in the record layer.
+
+The integration example exercises the public transitions and cleanup.
+[TLS schedule consumer](../tests/integration/c105_tls_schedule.tl)
+
 ### Conditional compilation
 
 `compile`, `run`, and `build` accept repeated `--cfg <name>` flags. Source

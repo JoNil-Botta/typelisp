@@ -7234,7 +7234,8 @@ whether or not it is used afterwards:
   or an `(in q T)` parameter tied to the region is admitted under §3.9's
   confinement rule; any other exemption in the checker is not a guarantee.
 
-**Ends and types, the division of the checks:** Every arena end is decided by
+**Ends and types, the division of the checks:** Every arena end except a phase
+rewind (`arena.rewind-safe!`, which ends by brand, above) is decided by
 identity, by the values a use holds: the exit of a scoped arena, an owner's
 `arena.destroy-safe!`, an `:invalidate` call and a `with` cleanup's destroy
 (E0205 for a later use, E0212 for an `:invalidate` call's argument or result

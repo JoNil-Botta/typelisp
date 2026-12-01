@@ -1324,7 +1324,7 @@ borrows, as rustc's borrow checker does, whatever the names.
   case it rejects the graph rejects too, so none is deleted. The store and
   assignment checks ("cannot store reference into longer-lived ...") also
   decide arena regions, which the graph's types erase (since #9256 every
-  arena end is decided by identity instead, and typing keeps the type-level
+  arena end except a phase rewind is decided by identity instead, and typing keeps the type-level
   rules: see [Arena ends by identity](#arena-ends-by-identity-9256)). The fixtures that witnessed
   this, `region_arena_store_param_array_reject`,
   `region_arena_shadow_store_mut_param_reject` and

@@ -7,6 +7,7 @@
 ;; ordinary package source discovery skips them. Hosts without directory
 ;; enumeration fall back to the manifest entry source.
 (import stdlib.iterator)
+(import source_text_core as source_text)
 (import compiler_owned_view as owned_view)
 (import stdlib.fs)
 (import stdlib.byte_buf)
@@ -595,12 +596,16 @@
       [(ErrIoStringVector error)
         (package-source-read-dir-error command dir error)]
       [(OkIoStringVector entries)
-        (package-source-scan-entries
-          command
-          root
-          relative
-          (package-source-sort-entries entries)
-          acc)])))
+        (if (and
+          (source_text.starts-with? (& relative) "tests/")
+          (fs.string-vector-contains? (& entries) ".typelisp-test-fixture"))
+          (Ok acc)
+          (package-source-scan-entries
+            command
+            root
+            relative
+            (package-source-sort-entries entries)
+            acc))])))
 
 (define (package-source-scan-optional-dir-excluding
   [command : String]

@@ -36,6 +36,24 @@ stdout contains TypeLisp package tests passed: 2 test(s) in 2 file(s)
 stdout not-contains direct-object-compare
 stderr empty
 
+file tests/diagnostics/it.tl
+(define (main) : i64 1)
+end-file
+file tests/custom-corpus/.typelisp-test-fixture
+marker
+end-file
+file tests/custom-corpus/nested/lib.tl
+(define (fixture-value) : i64 42)
+end-file
+step ordinary-diagnostics-suite-list
+run test --list --target {{host-target}}
+stdout contains diagnostics/it.tl
+stdout not-contains custom-corpus
+step ordinary-diagnostics-suite-run
+run test --target {{host-target}}
+exit 1
+stderr contains test executable exited with exit status: 1
+
 # Readable files named by the display paths must not supply the snippets.
 case package-integration-physical-source
 file pkg/typelisp.pkg

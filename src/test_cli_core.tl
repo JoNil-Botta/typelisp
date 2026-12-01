@@ -3529,19 +3529,15 @@
 ;; Dedicated gates own these top-level corpora. Exclude them before descent so
 ;; discovery never accumulates their fixture paths in the integration list.
 (define (tltest-package-reserved-test-dirs [manifest-managed : bool])
-  (:cold) : (Array String 14)
+  (:cold) : (Array String 10)
   (array
-    "addr-taken-matrix"
-    "diagnostics"
     "fixtures"
-    "format_conformance"
     "format_golden"
     "golden"
     "inline"
     "no-libc"
     "public-tools"
     "safety"
-    "shared-object"
     "spmd"
     "tlci"
     (if manifest-managed
@@ -3555,7 +3551,7 @@
   (:cold) : bool
   (let
     [normalized : String (compiler_load.compiler-load-normalize-path source)]
-    [dirs : (Array String 14)
+    [dirs : (Array String 10)
       (tltest-package-reserved-test-dirs manifest-managed)]
     (any? [dir (& dirs)]
       (and
@@ -4566,7 +4562,7 @@
       (if (not (= production-status 0))
         production-status
         (let
-          [excluded : (Array String 14)
+          [excluded : (Array String 10)
             (tltest-package-reserved-test-dirs
               (tltest-package-manifest-managed-integration?
                 (string.copy (& tests-prefix))))]

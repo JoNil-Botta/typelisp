@@ -465,7 +465,19 @@
       (zlib.encode input (& options) (& limits))
       (deflate.EncodeOutputLimit)
       3
-      13)))
+      13)
+    (set! limits.max-output 14)
+    (set! limits.max-work 51)
+    (assert-failure
+      (zlib.encode input (& options) (& limits))
+      (deflate.EncodeWorkLimit)
+      3
+      13)
+    (set! limits.max-work 52)
+    (expect-hex
+      (zlib.encode input (& options) (& limits))
+      "081d010300fcff616263024d0127"
+      3)))
 
 (define (assert-sticky
   [step : deflate.EncodeStep]

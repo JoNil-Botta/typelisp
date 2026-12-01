@@ -2215,7 +2215,7 @@
           (if (= state.total-input state.max-input)
             (encoder-fail! state (EncodeInputLimit))
             (when
-              (encoder-charge! state 1)
+              (encoder-charge! state state.input-cost)
               (set!
                 (array-ref state.data (+ state.history state.block))
                 (byte_buf.bytes-ref input consumed))

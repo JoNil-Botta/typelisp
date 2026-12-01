@@ -128,11 +128,39 @@ clang --target=x86_64-pc-windows-msvc -c "$RUN/unused-member.s" -o "$RUN/unused-
 clang --target=x86_64-pc-windows-msvc -c "$RUN/tls-start.s" -o "$RUN/tls-start.obj"
 clang --target=x86_64-pc-windows-msvc -Wa,-defsym,archive_tls=1 \
     -c tools/pe-static-oracle/static-tls.s -o "$RUN/tls-member.obj"
-if llvm-ar --help | grep -q '=coff'; then
-    llvm-ar --format=coff rcsD "$RUN/tls.lib" "$RUN/tls-member.obj" "$RUN/unused-member.obj"
-else
-    # LLVM 17 and 18 write COFF through the lib driver.
-    (cd "$RUN" && MSYS2_ARG_CONV_EXCL='/out:' llvm-lib /out:tls.lib tls-member.obj unused-member.obj)
+# Some llvm-lib versions write a GNU archive even for COFF objects. Check
+# for Microsoft's second "/" member independently of the TypeLisp reader.
+write_coff_archive() (
+    prefix=$1
+    cd "$RUN" || return 1
+    rm -f tls.lib
+    if "$prefix"llvm-ar --help 2>/dev/null | grep -q '=coff'; then
+        "$prefix"llvm-ar --format=coff rcsD tls.lib tls-member.obj unused-member.obj
+    elif command -v "$prefix"llvm-lib >/dev/null 2>&1; then
+        MSYS2_ARG_CONV_EXCL='/out:' "$prefix"llvm-lib /out:tls.lib tls-member.obj unused-member.obj
+    else
+        return 1
+    fi || return 1
+    # The first member starts at byte 8 with a 60-byte header; the size
+    # field is decimal and its payload is padded to an even boundary.
+    size=$(dd if=tls.lib bs=1 skip=56 count=10 2>/dev/null | tr -d ' ')
+    case "$size" in ''|*[!0-9]*) return 1 ;; esac
+    next=$((68 + size + size % 2))
+    [ "$(dd if=tls.lib bs=1 skip="$next" count=16 2>/dev/null)" = '/               ' ]
+)
+
+if ! write_coff_archive ''; then
+    found=0
+    for suite in /usr/lib/llvm-*/bin; do
+        if [ -d "$suite" ] && write_coff_archive "$suite/"; then
+            found=1
+            break
+        fi
+    done
+    if [ "$found" = 0 ]; then
+        echo 'Win64 PE verification requires an LLVM archiver that writes a COFF second linker member.' >&2
+        exit 1
+    fi
 fi
 "$RUN/oracle.exe" --archive-padding "$RUN/tls.lib"
 "$RUN/oracle.exe" "$RUN/tls-start.obj" "$RUN/tls-archive.exe" "$RUN/tls.lib"

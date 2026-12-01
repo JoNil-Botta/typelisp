@@ -537,7 +537,7 @@
             --package-link <scope> <field> <value> --worker-cache-remote <component> <public>
             --worker-tools <linker> <cc> <archiver> <cwd> <as-origin> <link-origin> <cc-origin> <ar-origin>
             --worker-tool-env <role> <name> <value> --worker-stdlib-env <root>
-            --worker-invocation <cwd> <stdlib> <exe> <remap> <temp> <lazy> <unified> <image> <verify> <force-source> <temp-origin> <lazy-origin> <image-origin> <program-origin> <git>
+            --worker-invocation <cwd> <stdlib> <exe> <remap> <temp> <lazy> <unified> <image> <verify> <force-source> <temp-origin> <lazy-origin> <image-origin> <program-origin> <git> <embedded-source-manifest>
             --worker-lock-controls <fault> <pause> <has-release> <release> --worker-extra-tli <file> --worker-entry-boundary <dir> --worker-manifest-input <path> <kind> <entry> <boundary> <size> --worker-config-origins <directory> <target> <backend> <opt> <debug> <profile> --worker-root-origin <origin> --worker-cfg-origin <origin> --worker-logical-root <root> --graph-cfg <name> --graph-stdlib-root <dir> --graph-debug --worker-sysroot-env <root> "
           (cli_option.cli-package-profile-options)
           (tli_cli.tli-sysroot-cli-options))
@@ -586,6 +586,7 @@
     [options : cli_option.CliCompileOptions
       (cli_option.cli-compile-options-with-paths
         (cli_option.CompilerInvocationPaths
+          ""
           ""
           ""
           ""
@@ -755,6 +756,9 @@
           (set!
             options.paths.native-tools.git
             (cli_option.cli-args-value-at (& args) 15))
+          (set!
+            options.paths.embedded-stdlib-source-manifest
+            (cli_option.cli-args-value-at (& args) 16))
           (set! has-invocation true)]
         [(string.eq args.name "--worker-tools")
           (set!
@@ -4789,6 +4793,15 @@
       (text_buf.append
         out
         (build-package-transcript-field "stdlib-tli-sha256" stdlib-tli-digest)))
+    (unless
+      (string.eq paths.embedded-stdlib-source-manifest "")
+      (set!
+        out
+        (text_buf.append
+          out
+          (build-package-transcript-field
+            "embedded-stdlib-source-manifest"
+            (string.copy (& paths.embedded-stdlib-source-manifest))))))
     (set!
       out
       (text_buf.append

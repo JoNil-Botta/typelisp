@@ -1,0 +1,5 @@
+path	required	advisory	reason
+scripts/generate-format-rust-reference.sh	stage2-format-conformance	-	Optional upstream replay for the byte oracles consumed by offline conformance.
+tests/fixtures/format-rust-reference/*	stage2-format-conformance	@corpus	Independent upstream replay inputs and provenance for format conformance.
+scripts/check-implementation-languages.sh	stage2-public-tool-affected-map	-	The hosted implementation-language allowlist also runs as a separate preflight step.
+.gitattributes	stage2-public-tool-affected-map	-	Checkout byte rules are audited by the affected map.

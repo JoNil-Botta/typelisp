@@ -1376,14 +1376,13 @@
         byte-position)]
     [_ -1]))
 
-(define (lsp-semantic-record-exact-editable?
+(define (lsp-semantic-record-exact-span?
   [record : (& record compiler_semantic_index.CompilerSemanticRecord)])
   (:cold) : bool
   (let
     [span : compiler_semantic_index.CompilerSemanticSpan record.span]
     [source-span : ast.AstSourceSpan span.source]
     (and
-      record.editable
       (match record.provenance
         [(EditableSource) true]
         [_ false])
@@ -1396,6 +1395,11 @@
       (> (cast source-span.end-col : i64) 0)
       (> span.utf16-start-col 0)
       (> span.utf16-end-col 0))))
+
+(define (lsp-semantic-record-exact-editable?
+  [record : (& record compiler_semantic_index.CompilerSemanticRecord)])
+  (:cold) : bool
+  (and record.editable (lsp-semantic-record-exact-span? record)))
 
 (define (lsp-document-semantic-symbol-query
   [doc : (& doc lsp_vector_families.LspDocument)]
@@ -1444,12 +1448,14 @@
                 (lsp-semantic-record-exact-editable? definition)
                 (and
                   hover?
-                  (not
-                    (string.eq
-                      (compiler_semantic_index.compiler-semantic-representation-signature
-                        (& index)
-                        (& definition))
-                      "")))))
+                  (or
+                    (lsp-semantic-record-exact-span? (& definition))
+                    (not
+                      (string.eq
+                        (compiler_semantic_index.compiler-semantic-representation-signature
+                          (& index)
+                          (& definition))
+                        ""))))))
               (Found cursor definition)
               Missing))))]
     [_ Missing]))
@@ -7759,13 +7765,15 @@
                   [builtin : String
                     (if (or
                       (string.eq symbol "")
+                      (not
+                        (string.eq
+                          symbol
+                          (lsp-symbol-base (string.copy (& symbol)))))
                       (lsp-symbol-in-quoted-data?
                         (owned_view.compiler-owned-shared-view text)
                         symbol-start))
                       ""
-                      (lsp-builtin-hover
-                        (lsp-symbol-base
-                          (owned_view.compiler-owned-shared-view symbol))))]
+                      (lsp-builtin-hover (string.copy (& symbol))))]
                   (if (string.eq builtin "")
                     (lsp-write-response id JsonNull)
                     (lsp-write-response

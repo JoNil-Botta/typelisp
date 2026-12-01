@@ -227,6 +227,90 @@
         (net.Failed (net.error (net.ResourceExhausted)))]
       [_ (unavailable)])))
 
+;: Check the original cancellation probe, deadline and remaining setup budget.
+(define (setup-limit
+  [host : net.NetAdapter]
+  [req : net.NetRequest]
+  [calls : i64]) : net.NetStatus
+  (net.stop-reason host req.limits (- req.limits.work calls)))
+
+(cfg
+  windows
+  (unsafe
+    (extern (handle-information [socket : u64] [flags : (MutPtr u32)]) : i32 (:symbol "GetHandleInformation"))))
+
+;: Construction and close are terminal even when the host reports interruption.
+(cfg
+  windows
+  (unsafe
+    (define (terminal-status [table : ws.WinsockTable] [rc : i32]) : net.NetStep
+      (cond
+        [(= rc -1)
+          (net.Failed
+            (wsa-error
+              (unsafe
+                (table.last-error))))]
+        [(= rc 0) (net.Complete)]
+        [else (corrupt)]))))
+
+(cfg
+  windows
+  (unsafe
+    (define (close-socket [table : ws.WinsockTable] [socket : u64]) : net.NetStep
+      (unsafe
+        (terminal-status table (table.close socket))))))
+
+;: Verify creation-time HANDLE_FLAG_INHERIT policy, then establish FIONBIO.
+(cfg
+  windows
+  (unsafe
+    (define (prepare-socket
+      [host : net.NetAdapter]
+      [table : ws.WinsockTable]
+      [socket : u64]
+      [req : net.NetRequest]
+      [calls : (&mut i64)]) : net.NetStatus
+      (try (setup-limit host req (deref calls)))
+      (let
+        [flags : u32 0]
+        (set! (deref calls) (+ (deref calls) 1))
+        (when
+          (=
+            (unsafe
+              (handle-information socket (ptr-addr-of flags)))
+            0)
+          (let
+            [code : u32 (ws.winsock-get-last-error)]
+            (return
+              (net.Err
+                (net.NetError
+                  (net.Unavailable)
+                  (net.WindowsKernel)
+                  (cast code : i64))))))
+        (when
+          (!= (bit-and flags 1) 0)
+          (return (net.Err (net.error (net.Unavailable))))))
+      (try (setup-limit host req (deref calls)))
+      (set! (deref calls) (+ 1 (deref calls)))
+      (let
+        [one : u32 1]
+        [rc : i32
+          (unsafe
+            (table.ioctl socket (cast 2147772030 : i32) (ptr-addr-of one)))]
+        (cond
+          [(= rc 0) (net.Ok)]
+          [(= rc -1)
+            (let
+              [code : i32
+                (unsafe
+                  (table.last-error))]
+              (net.Err
+                (net.NetError
+                  (net.Unavailable)
+                  (net.WindowsWsa)
+                  (cast (cast code : u32) : i64))))]
+          [else (net.Err (net.error (net.AdapterCorrupt)))])))))
+
 ;: Publish one independently leased handle into a free generation-checked slot.
 (cfg
   windows
@@ -281,7 +365,7 @@
                 (atomic-store! lock 0))))
           (+= i 1))
         (unsafe
-          (table.close socket))
+          (close-socket table socket))
         (ws.cleanup-winsock-lease lease)
         (net.Failed (net.error (net.ResourceExhausted)))))))
 
@@ -466,18 +550,9 @@
           (set! (deref p).live 0)
           (set! (deref p).socket ws.winsock-invalid-socket))
         (let
-          [table : ws.WinsockTable owner.table]
-          [rc : i32
-            (unsafe
-              (table.close owner.socket))]
           [step : net.NetStep
-            (if (= rc -1)
-              (net.Failed
-                (wsa-error
-                  (unsafe
-                    (table.last-error))))
-              (unsafe
-                (status table rc)))]
+            (unsafe
+              (close-socket owner.table owner.socket))]
           (match (unsafe
             (deref p).owner)
             [(WinsockAcquired lease) (ws.cleanup-winsock-lease lease)]

@@ -75,6 +75,24 @@ build_probe() {
     }
 }
 
+# Make the fixture's typed C entries discoverable through GetProcAddress on
+# its own image. It replaces a private table in this one process, then restores
+# it before releasing the lease. Production PEs export none of these entries.
+link_injected_udp() (
+    cd "$WORKDIR" || exit 1
+    set -- lld-link -subsystem:console -entry:_tl_start -nodefaultlib -stack:268435456
+    for entry in socket ioctl set bind close peer receive send get select error duplicate; do
+        set -- "$@" "-export:udp_test_$entry"
+    done
+    "$@" "-out:$_stem.exe" "$_stem.obj" kernel32.lib ntdll.lib || exit 1
+    status=0
+    "./$_stem.exe" || status=$?
+    if [ "$status" -ne 42 ]; then
+        echo "FAIL [injected UDP]: expected exit 42, got $status" >&2
+        exit 1
+    fi
+)
+
 inspect_winsock_capability() {
     _source_row=$1
     _stem=$(basename "$_source_row" .tl | tr _ -)
@@ -126,13 +144,17 @@ inspect_winsock_capability() {
         return 1
     fi
 
-    "$COMPILER" build "$_source" -o "$_exe" \
-        --target windows-x86_64 --opt-level 2 --stdlib-root "$ROOT/stdlib" \
-        >"$WORKDIR/winsock-build.out" 2>&1 || {
-        echo "FAIL: building the Winsock capability PE failed:" >&2
-        sed 's/^/  /' "$WORKDIR/winsock-build.out" >&2
-        return 1
-    }
+    if [ "$_stem" = windows-udp-injected ]; then
+        link_injected_udp || return 1
+    else
+        "$COMPILER" build "$_source" -o "$_exe" \
+            --target windows-x86_64 --opt-level 2 --stdlib-root "$ROOT/stdlib" \
+            >"$WORKDIR/winsock-build.out" 2>&1 || {
+            echo "FAIL: building the Winsock capability PE failed:" >&2
+            sed 's/^/  /' "$WORKDIR/winsock-build.out" >&2
+            return 1
+        }
+    fi
     inspect_windows "$_exe" "winsock PE" || return 1
     llvm-readobj --coff-imports "$_exe" >"$WORKDIR/winsock-imports.txt" || return 1
     for _symbol in LoadLibraryExW GetModuleFileNameW GetSystemDirectoryW \
@@ -288,6 +310,7 @@ else
     [ "$rc" -eq 0 ] && { inspect_windows "$PROBE" "probe" || rc=1; }
     [ "$rc" -eq 0 ] && { inspect_winsock_capability tests/integration/winsock_capability.tl || rc=1; }
     [ "$rc" -eq 0 ] && { inspect_winsock_capability tests/integration/windows_udp_loopback.tl || rc=1; }
+    [ "$rc" -eq 0 ] && { inspect_winsock_capability tests/no-libc/windows_udp_injected.tl || rc=1; }
     [ "$rc" -eq 0 ] && { inspect_udp_abi || rc=1; }
     [ "$rc" -eq 0 ] && { inspect_winsock_shadow || rc=1; }
     [ "$rc" -eq 0 ] && { measure_winsock_capability || rc=1; }

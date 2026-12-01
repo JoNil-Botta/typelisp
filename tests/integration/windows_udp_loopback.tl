@@ -75,6 +75,58 @@
             [_ (io.panic "wrong setup error")])])
       (+= work 1))))
 
+(define (large-packet
+  [sender : (&mut net.UdpSocket)]
+  [receiver : (&mut net.UdpSocket)]
+  [dst : net.SocketAddr]) : unit
+  (let
+    [n : i64 net.datagram-max]
+    [data : buf.ByteBuf (buf.ByteBuf (__tl_make-array u8 (+ n 1)) (+ n 1))]
+    [out : buf.ByteBuf (buf.ByteBuf (__tl_make-array u8 (+ n 1)) (+ n 1))]
+    (set! (array-ref data.slots (- n 1)) 211)
+    (match (net.udp-try-send-to! sender (buf.as-bytes (& data)) 0 (+ n 1) dst).status
+      [(Err e)
+        (match e.kind
+          [(InvalidRange) unit]
+          [_ (io.panic "large send error")])]
+      [_ (io.panic "oversized send")])
+    (match (net.udp-try-receive-from!
+      receiver
+      (buf.as-mut-bytes (&mut out))
+      0
+      (+ n 1)).status
+      [(Err e)
+        (match e.kind
+          [(InvalidRange) unit]
+          [_ (io.panic "large view error")])]
+      [_ (io.panic "oversized receive view")])
+    (packet
+      (net.udp-send-to! sender (buf.as-bytes (& data)) 0 n dst (limits))
+      n
+      false)
+    (packet
+      (net.udp-peek-from!
+        receiver
+        (buf.as-mut-bytes (&mut out))
+        0
+        (- n 1)
+        (limits))
+      (- n 1)
+      true)
+    (packet
+      (net.udp-receive-from!
+        receiver
+        (buf.as-mut-bytes (&mut out))
+        0
+        n
+        (limits))
+      n
+      false)
+    (test.assert-i64-eq
+      (cast (buf.ref (& out) (- n 1)) : i64)
+      211
+      "last datagram byte")))
+
 (define (exercise [address : net.SocketAddr]) : unit
   (with
     ([a (open-socket address) net.cleanup-udp-socket]
@@ -85,6 +137,7 @@
       [data : buf.ByteBuf (buf.push (buf.new) (cast 231 : u8))]
       [out : buf.ByteBuf (buf.push (buf.new) (cast 0 : u8))]
       (construction-failures address dst)
+      (large-packet (&mut a) (&mut b) dst)
       (match (net.udp-try-send! (&mut a) (buf.as-bytes (& data)) 0 0).status
         [(Err e)
           (match e.kind

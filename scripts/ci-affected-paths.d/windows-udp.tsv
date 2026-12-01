@@ -1,4 +1,5 @@
 path	required	advisory	reason
 stdlib/net_windows_socket.tl	no-libc-dependency-guard	@stdlib	Windows sockaddr ABI and static linkage audit.
-stdlib/net_windows_udp.tl	no-libc-dependency-guard	@stdlib	Windows UDP native requirement and PE audit.
+stdlib/net_windows_udp.tl	no-libc-dependency-guard,stage2-inline-typelisp-tests	@stdlib	Windows UDP native requirement and PE audit.
 tests/integration/windows_udp_loopback.tl	no-libc-dependency-guard	@corpus	Direct object and PE import fixture for the UDP adapter.
+tests/no-libc/windows_udp_injected.tl	no-libc-dependency-guard	@corpus	Direct input for injected Windows UDP ownership and ABI checks.

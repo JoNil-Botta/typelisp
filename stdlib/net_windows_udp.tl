@@ -7,11 +7,6 @@
 (import stdlib.time)
 (cfg test (import stdlib.test))
 
-(cfg
-  windows
-  (unsafe
-    (extern (handle-information [socket : u64] [flags : (MutPtr u32)]) : i32 (:symbol "GetHandleInformation"))))
-
 ;: Monotonic clock callback for shared deadlines.
 (define (now-ms [_context : i64]) : i64
   (match (time.monotonic-ms)
@@ -22,96 +17,51 @@
 (define (adapter) : net.NetAdapter
   (net.NetAdapter 0 now-ms dispatch))
 
-;: Check the original cancellation probe, deadline and remaining setup budget.
-(define (setup-limit [req : net.NetRequest] [calls : i64]) : net.NetStatus
-  (net.stop-reason (adapter) req.limits (- req.limits.work calls)))
-
 ;: On failure the caller still owns the fresh lease and the socket.
 (cfg
   windows
   (unsafe
     (define (configure
+      [host : net.NetAdapter]
       [table : ws.WinsockTable]
       [socket : u64]
       [req : net.NetRequest]
       [duplicate? : bool]
       [calls : (&mut i64)]) : net.NetStatus
-      (try (setup-limit req (deref calls)))
+      (try
+        (unsafe
+          (core.prepare-socket host table socket req calls)))
+      (when duplicate? (return (net.Ok)))
       (let
-        [flags : u32 0]
-        (set! (deref calls) (+ (deref calls) 1))
+        [family : i64 (net.address-family req.address)]
+        [name : core.Name (core.encode req.address)]
         (when
-          (=
-            (unsafe
-              (handle-information socket (ptr-addr-of flags)))
-            0)
-          (let
-            [code : u32 (ws.winsock-get-last-error)]
-            (return
-              (net.Err
-                (net.NetError
-                  (net.Unavailable)
-                  (net.WindowsKernel)
-                  (cast code : i64))))))
-        (when
-          (!= (bit-and flags 1) 0)
-          (return (net.Err (net.error (net.Unavailable))))))
-      (try (setup-limit req (deref calls)))
-      (let
-        [one : u32 1]
-        (set! (deref calls) (+ (deref calls) 1))
-        (when
-          (!=
-            (unsafe
-              (table.ioctl socket (cast 2147772030 : i32) (ptr-addr-of one)))
-            0)
-          (let
-            [code : i32
-              (unsafe
-                (table.last-error))]
-            (return
-              (net.Err
-                (net.NetError
-                  (net.Unavailable)
-                  (net.WindowsWsa)
-                  (cast (cast code : u32) : i64))))))
-        (when duplicate? (return (net.Ok)))
-        (let
-          [family : i64 (net.address-family req.address)]
-          [name : core.Name (core.encode req.address)]
-          (when
-            (= family 6)
-            (try (setup-limit req (deref calls)))
-            (set! (deref calls) (+ (deref calls) 1))
-            (when
-              (!=
-                (unsafe
-                  (table.set-option
-                    socket
-                    41
-                    27
-                    (ptr-cast (ptr-addr-of one) : (Ptr u8))
-                    4))
-                0)
-              (return
-                (net.Err
-                  (core.wsa-error
-                    (unsafe
-                      (table.last-error)))))))
-          (try (setup-limit req (deref calls)))
+          (= family 6)
+          (try (core.setup-limit host req (deref calls)))
           (set! (deref calls) (+ (deref calls) 1))
-          (if (=
-            (unsafe
+          (let
+            [v6-only : u32 1]
+            (try
+              (net.step-status
+                (unsafe
+                  (core.terminal-status
+                    table
+                    (table.set-option
+                      socket
+                      41
+                      27
+                      (ptr-cast (ptr-addr-of v6-only) : (Ptr u8))
+                      4)))))))
+        (try (core.setup-limit host req (deref calls)))
+        (set! (deref calls) (+ (deref calls) 1))
+        (net.step-status
+          (unsafe
+            (core.terminal-status
+              table
               (table.bind
                 socket
                 (ptr-cast (ptr-addr-of name) : (Ptr ws.WinsockSockAddr))
-                (core.name-size family)))
-            0)
-            (net.Ok)
-            (net.Err
-              (core.wsa-error
-                (unsafe
-                  (table.last-error))))))))))
+                (core.name-size family)))))))))
 
 ;: Unpublished pointer-width handle, or the operation error captured before cleanup.
 (cfg
@@ -124,6 +74,7 @@
   windows
   (unsafe
     (define (open-native
+      [host : net.NetAdapter]
       [table : ws.WinsockTable]
       [lease : (& ws.WinsockLease)]
       [req : net.NetRequest]
@@ -138,7 +89,7 @@
           (ws.WinsockProtocolInfoW (make-array u32 157))]
         [p : (MutPtr ws.WinsockProtocolInfoW)
           (ptr-null : (MutPtr ws.WinsockProtocolInfoW))]
-        (match (setup-limit req (deref calls))
+        (match (core.setup-limit host req (deref calls))
           [(Err e) (return (OpenError e))]
           [_ unit])
         (when
@@ -151,7 +102,7 @@
           (let
             [pid : u32 (ws.winsock-current-process-id)]
             (set! (deref calls) (+ 1 (deref calls)))
-            (match (setup-limit req (deref calls))
+            (match (core.setup-limit host req (deref calls))
               [(Err e) (return (OpenError e))]
               [_ unit])
             (set!
@@ -166,12 +117,21 @@
         (let
           [stop : net.NetStatus
             (if dup?
-              (setup-limit req (deref calls))
+              (core.setup-limit host req (deref calls))
               (net.Ok))]
           [af : i32
             (if (= (deref family) 4)
               2
               23)]
+          ;; Snapshot the one-use record before passing its mutable address to
+          ;; the provider. Redeem an invalid record only to dispose of it.
+          [bad-record? : bool
+            (and
+              dup?
+              (or
+                (!= (array-ref info.words 19) (cast af : u32))
+                (!= (array-ref info.words 22) 2)
+                (!= (array-ref info.words 23) 17)))]
           (set! (deref calls) (+ 1 (deref calls)))
           (match (unsafe
             (ws.winsock-create-socket-with-lease
@@ -197,27 +157,23 @@
               (match stop
                 [(Err e)
                   (unsafe
-                    (table.close socket))
+                    (core.close-socket table socket))
                   (OpenError e)]
                 [(Ok)
-                  ;; Validate provider output after redeeming it, so even malformed
-                  ;; metadata cannot strand a one-use protocol record.
-                  (if (and
-                    dup?
-                    (or
-                      (!= (array-ref info.words 19) (cast af : u32))
-                      (!= (array-ref info.words 22) 2)
-                      (!= (array-ref info.words 23) 17)))
+                  (if bad-record?
                     (begin
                       (unsafe
-                        (table.close socket))
+                        (core.close-socket table socket))
                       (OpenError (net.error (net.AdapterCorrupt))))
                     (Opened socket))])]))))))
 
 (cfg
   windows
   (unsafe
-    (define (create [req : net.NetRequest] [calls : (&mut i64)]) : net.NetStep
+    (define (create
+      [host : net.NetAdapter]
+      [req : net.NetRequest]
+      [calls : (&mut i64)]) : net.NetStep
       (let
         [home : i64 (arena.tl_arena_make_small)]
         [family : i64 (net.address-family req.address)]
@@ -239,16 +195,16 @@
                     (core.create-error e)]
                   [(WinsockTableOk table)
                     (match (unsafe
-                      (open-native table (& lease) req (&mut family) calls))
+                      (open-native host table (& lease) req (&mut family) calls))
                       [(OpenError e)
                         (ws.cleanup-winsock-lease lease)
                         (net.Failed e)]
                       [(Opened socket)
                         (match (unsafe
-                          (configure table socket req dup? calls))
+                          (configure host table socket req dup? calls))
                           [(Err e)
                             (unsafe
-                              (table.close socket))
+                              (core.close-socket table socket))
                             (ws.cleanup-winsock-lease lease)
                             (net.Failed e)]
                           [(Ok)
@@ -462,7 +418,10 @@
             [(UnicastHopLimit) 4]
             [(Broadcast) 32]
             [_ 4103])]
-        [value : i32 (cast req.value : i32)]
+        [value : i32
+          (if set?
+            (cast req.value : i32)
+            0)]
         [size : i32 4]
         (match (net.option-valid req.kind family req.option req.value set?)
           [(Err e) (return (net.Failed e))]
@@ -543,6 +502,7 @@
   windows
   (unsafe
     (define (dispatch-step
+      [host : net.NetAdapter]
       [req : net.NetRequest]
       [buffer : (&mut buf.ByteBuf)]
       [calls : (&mut i64)]) : net.NetStep
@@ -558,7 +518,7 @@
       (match req.operation
         [(Close) unit]
         [_
-          (match (setup-limit req 0)
+          (match (core.setup-limit host req 0)
             [(Err e) (return (net.Failed e))]
             [_ unit])])
       (match req.operation
@@ -566,7 +526,7 @@
           (when (!= req.token -1) (return (core.corrupt)))
           (return
             (unsafe
-              (create req calls)))]
+              (create host req calls)))]
         [(Duplicate)
           (match (unsafe
             (core.lock-token req.token false))
@@ -576,7 +536,7 @@
                 (core.unlock p))])
           (return
             (unsafe
-              (create req calls)))]
+              (create host req calls)))]
         [_ unit])
       (let
         [closing? : bool
@@ -612,7 +572,7 @@
         (cfg
           windows
           (unsafe
-            (dispatch-step _req (&mut buffer) (&mut calls)))
+            (dispatch-step (adapter) _req (&mut buffer) (&mut calls)))
           (net.Failed (net.error (net.UnsupportedTarget)))))]
     (net.NetReply step buffer calls)))
 

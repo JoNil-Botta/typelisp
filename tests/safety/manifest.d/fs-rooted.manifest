@@ -1,0 +1,2 @@
+fs_rooted_directory_copy_reject|check-fail|tests/safety/fs_rooted_directory_copy_reject.tl|-|cleanup-required resource already has a cleanup owner
+fs_rooted_file_copy_reject|check-fail|tests/safety/fs_rooted_file_copy_reject.tl|-|cleanup-required resource already has a cleanup owner

@@ -108923,7 +108923,13 @@
               (& type-kinds)
               head-expr))]
         (Ok
-          (str_cat.str-cat "type_" (ctfe_support.ctfe-type-key (& resolved-ty)))
+          (str_cat.str-cat
+            "type_"
+            (ctfe_support.ctfe-type-key-with-reflections-and-pools
+              (tc-context-structural-session-owned ctx)
+              (tc-context-pools ctx)
+              (& (ctfe_support.ctfe-reflect-info-list-empty))
+              (& resolved-ty)))
           fuel))]
     [(tc-macro-module-param-kind? (tc-global-shared-view ty))
       (match (macro-module-strategy-arg-with-fallback
@@ -112008,12 +112014,10 @@
     [_ -1]))
 
 ;; A `(module <name> ...)` declaration's name is a whole module identifier,
-;; never a `module/item` nominal reference. Generated module names whose
-;; type-key includes a qualified nominal (for example
-;; `stdlib.vector.generated.core.struct_stdlib.x509/Constraint`) carry `/` and
-;; are marked qualified when already present in the source intern pool (such as
-;; after hydrating stdlib.tli); routing them through
-;; `macro-output-source-identity-id-at` would split them into a composite pair.
+;; never a `module/item` nominal reference. A macro can emit a module name
+;; containing `/` that's marked qualified in the source intern pool. Routing
+;; it through `macro-output-source-identity-id-at` would split the whole name
+;; into a composite pair.
 (define (macro-module-name-expr-to-spanned-sexpr
   [owner : (& owner MacroSexprOwner)]
   [expr : ast.AstExpr]

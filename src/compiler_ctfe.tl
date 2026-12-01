@@ -12,6 +12,7 @@
 (import stdlib.hashmap)
 (import (hashmap.hashmap i64 i64) as ctfe_key_map)
 (import stdlib.arena)
+(import stdlib.byte_buf)
 (import compiler_ast_types as ast)
 (import compiler_comptime_diagnostics_core as comptime_diagnostics)
 (import compiler_builtin_ids as cbi)
@@ -4674,6 +4675,12 @@
       (match (ctfe-reflect-info-canonical-type-lookup infos name)
         [(Some canonical) canonical]
         [(No) ty])]
+    [(or (StructArgs name lifetimes) (EnumArgs name lifetimes)
+         (VarArgs name lifetimes))
+      (match (ctfe-reflect-info-canonical-type-lookup infos name)
+        [(Some (Struct canonical)) (StructArgs canonical lifetimes)]
+        [(Some (Enum canonical)) (EnumArgs canonical lifetimes)]
+        [_ ty])]
     [_ ty]))
 
 ;; Nominal resolution without a whole-list clone: the map lookup and the
@@ -4753,48 +4760,146 @@
         (& (ast.ast-node-pool-context-type-get pools inner)))]
     [_ (None)]))
 
-(define (ctfe-int-key [n : i64]) : String
-  (if (< n 0)
-    (str_cat.str-cat "m" (string.int->string (- 0 n)))
-    (string.int->string n)))
+;; Decimal byte length followed by an underscore and exactly that many bytes.
+;; The resulting keys can be joined with dots in generated module names.
+(define (ctfe-type-key-component [text : String]) : String
+  (str_cat.str-cat (string.int->string (string.string-length text)) "_" text))
 
-(define (ctfe-type-list-key-with-pools
+;; Keep all key bytes in the identifier alphabet that survives symbol mangling
+;; unchanged. Escape arbitrary name bytes as Z followed by two hex digits.
+(define (ctfe-type-key-name-text [text : (& text str)]) : String
+  (let
+    [len : i64 (string.string-length text)]
+    [encoded : byte_buf.ByteBuf (byte_buf.with-capacity len)]
+    [hex : String "0123456789abcdef"]
+    (for [index (iterator.range 0 len)]
+      (let
+        [c : char (string.string-ref text index)]
+        [byte : u8 (cast c : u8)]
+        (if (or
+          (and (>= c 'a') (<= c 'z'))
+          (and (>= c 'A') (< c 'Z'))
+          (and (>= c '0') (<= c '9'))
+          (= c '_'))
+          (set! encoded (byte_buf.push encoded byte))
+          (let
+            [code : i64 (cast byte : i64)]
+            (set! encoded (byte_buf.push encoded (cast 'Z' : u8)))
+            (set!
+              encoded
+              (byte_buf.push
+                encoded
+                (cast (string.string-ref (& hex) (/ code 16)) : u8)))
+            (set!
+              encoded
+              (byte_buf.push
+                encoded
+                (cast (string.string-ref (& hex) (% code 16)) : u8)))))))
+    (ctfe-type-key-component (byte_buf.to-string encoded))))
+
+(define (ctfe-type-key-name
+  [session : cis.InternStructuralSessionHandle]
+  [id : i64]) : String
+  (let
+    [source-id : i64 (ctfe-name-source-id-for-session session id)]
+    (ctfe-type-key-name-text
+      (&
+        (cond
+          [(cis.intern-structural-session-source-name-component-valid?
+              session
+              source-id)
+            (ci.intern-source-name-session-handle-str
+              (cis.intern-structural-session-handle-source-names session)
+              source-id)]
+          [(ci.intern-renderable-id? source-id) (ci.intern-str source-id)]
+          [else "<structural-name>"])))))
+
+;; Canonicalize source-qualified names to the same owner/base pair as their
+;; structural forms. Triple identities retain their extra component.
+(define (ctfe-type-key-nominal
+  [session : cis.InternStructuralSessionHandle]
+  [name : i64]) : String
+  (let
+    [key : i64 (ast.ast-nominal-name-id-key name)]
+    (cond
+      [(ci.intern-composite-pair-id? key)
+        (str_cat.str-cat
+          (ctfe-type-key-name
+            session
+            (ci.intern-composite-left-id-unchecked key))
+          (ctfe-type-key-name
+            session
+            (ci.intern-composite-right-id-unchecked key)))]
+      [(ci.intern-composite-triple-id? key)
+        (str_cat.str-cat
+          "triple_"
+          (ctfe-type-key-name
+            session
+            (ci.intern-composite-left-id-unchecked key))
+          (ctfe-type-key-name
+            session
+            (ci.intern-composite-middle-id-unchecked key))
+          (ctfe-type-key-name
+            session
+            (ci.intern-composite-right-id-unchecked key)))]
+      [else (str_cat.str-cat "0_" (ctfe-type-key-name session key))])))
+
+(define (ctfe-type-key-child
+  [session : cis.InternStructuralSessionHandle]
   [pools : ast.AstNodePoolContext]
   [infos : (& infos CtfeReflectInfoList)]
-  [types : (& ast.AstTypeList)]) : String
-  (ctfe-type-list-key-with-pools-at pools infos types 0))
+  [id : i64]) : String
+  (ctfe-type-key-component
+    (ctfe-type-key-with-reflections-and-pools
+      session
+      pools
+      infos
+      (& (ast.ast-node-pool-context-type-get pools id)))))
+
+(define (ctfe-type-list-key-with-pools
+  [session : cis.InternStructuralSessionHandle]
+  [pools : ast.AstNodePoolContext]
+  [infos : (& infos CtfeReflectInfoList)]
+  [types : (& types ast.AstTypeList)]) : String
+  (str_cat.str-cat
+    (ctfe-type-key-component (string.int->string (ast.ast-type-list-len types)))
+    (ctfe-type-list-key-with-pools-at session pools infos types 0)))
 
 (define (ctfe-type-list-key-with-pools-at
+  [session : cis.InternStructuralSessionHandle]
   [pools : ast.AstNodePoolContext]
   [infos : (& infos CtfeReflectInfoList)]
   [types : (& types ast.AstTypeList)]
   [index : i64]) : String
   (if (>= index (ast.ast-type-list-len types))
-    "nil"
+    ""
     (str_cat.str-cat
-      (ctfe-type-key-with-reflections-and-pools
+      (ctfe-type-key-child
+        session
         pools
         infos
-        (&
-          (ast.ast-node-pool-context-type-get
-            pools
-            (ast.ast-type-list-get types index (ast.ast-type-id-fallback)))))
-      "_"
-      (ctfe-type-list-key-with-pools-at pools infos types (+ index 1)))))
+        (ast.ast-type-list-get types index (ast.ast-type-id-fallback)))
+      (ctfe-type-list-key-with-pools-at session pools infos types (+ index 1)))))
 
 (define (ctfe-lifetime-list-key-at
+  [session : cis.InternStructuralSessionHandle]
   [lifetimes : (& lifetimes ast.AstLifetimeList)]
   [index : i64]) : String
   (if (>= index (ast.ast-lifetime-list-len lifetimes))
-    "nil"
+    ""
     (str_cat.str-cat
-      (ci.intern-str
+      (ctfe-type-key-name
+        session
         (ast.ast-lifetime-list-get lifetimes index (ast.ast-lifetime-fallback)))
-      "_"
-      (ctfe-lifetime-list-key-at lifetimes (+ index 1)))))
+      (ctfe-lifetime-list-key-at session lifetimes (+ index 1)))))
 
-(define (ctfe-lifetime-list-key [lifetimes : (& ast.AstLifetimeList)]) : String
-  (ctfe-lifetime-list-key-at lifetimes 0))
+(define (ctfe-lifetime-list-key
+  [session : cis.InternStructuralSessionHandle]
+  [lifetimes : (& ast.AstLifetimeList)]) : String
+  (str_cat.str-cat
+    (ctfe-type-key-component
+      (string.int->string (ast.ast-lifetime-list-len lifetimes)))
+    (ctfe-lifetime-list-key-at session lifetimes 0)))
 
 (define (ctfe-lifetime-list-eq
   [a : (& ast.AstLifetimeList)]
@@ -4804,6 +4909,7 @@
     (owned_view.compiler-owned-reference-shared-view b)))
 
 (define (ctfe-type-key-with-reflections-and-pools
+  [session : cis.InternStructuralSessionHandle]
   [pools : ast.AstNodePoolContext]
   [infos : (& infos CtfeReflectInfoList)]
   [ty : (& ast.AstType)]) : String
@@ -4833,139 +4939,73 @@
     [(Func args ret)
       (str_cat.str-cat
         "fn_"
-        (ctfe-type-list-key-with-pools pools infos (& (deref args)))
-        "_to_"
-        (ctfe-type-key-with-reflections-and-pools
-          pools
-          infos
-          (& (ast.ast-node-pool-context-type-get pools ret))))]
+        (ctfe-type-list-key-with-pools session pools infos (& (deref args)))
+        (ctfe-type-key-child session pools infos ret))]
     [(CFunc signature mode)
       (str_cat.str-cat
         "cfn_"
-        (ast.ast-c-function-mode-name mode)
-        "_"
-        (ctfe-type-key-with-reflections-and-pools
-          pools
-          infos
-          (& (ast.ast-node-pool-context-type-get pools signature))))]
+        (ctfe-type-key-name-text (& (ast.ast-c-function-mode-name mode)))
+        (ctfe-type-key-child session pools infos signature))]
     [(Tuple elems)
       (str_cat.str-cat
         "tuple_"
-        (ctfe-type-list-key-with-pools pools infos (& (deref elems))))]
+        (ctfe-type-list-key-with-pools session pools infos (& (deref elems))))]
     [(Array elem count)
       (str_cat.str-cat
         "array_"
-        (ctfe-type-key-with-reflections-and-pools
-          pools
-          infos
-          (& (ast.ast-node-pool-context-type-get pools elem)))
-        "_"
-        (ctfe-int-key count))]
+        (ctfe-type-key-name-text (& (string.int->string count)))
+        (ctfe-type-key-child session pools infos elem))]
     [(DynArray elem)
       (str_cat.str-cat
         "dynarray_"
-        (ctfe-type-key-with-reflections-and-pools
-          pools
-          infos
-          (& (ast.ast-node-pool-context-type-get pools elem))))]
+        (ctfe-type-key-child session pools infos elem))]
     [(Slice elem)
-      (str_cat.str-cat
-        "slice_"
-        (ctfe-type-key-with-reflections-and-pools
-          pools
-          infos
-          (& (ast.ast-node-pool-context-type-get pools elem))))]
+      (str_cat.str-cat "slice_" (ctfe-type-key-child session pools infos elem))]
     [(Box elem)
-      (str_cat.str-cat
-        "box_"
-        (ctfe-type-key-with-reflections-and-pools
-          pools
-          infos
-          (& (ast.ast-node-pool-context-type-get pools elem))))]
+      (str_cat.str-cat "box_" (ctfe-type-key-child session pools infos elem))]
     [(Ptr elem)
-      (str_cat.str-cat
-        "ptr_"
-        (ctfe-type-key-with-reflections-and-pools
-          pools
-          infos
-          (& (ast.ast-node-pool-context-type-get pools elem))))]
+      (str_cat.str-cat "ptr_" (ctfe-type-key-child session pools infos elem))]
     [(MutPtr elem)
-      (str_cat.str-cat
-        "mutptr_"
-        (ctfe-type-key-with-reflections-and-pools
-          pools
-          infos
-          (& (ast.ast-node-pool-context-type-get pools elem))))]
+      (str_cat.str-cat "mutptr_" (ctfe-type-key-child session pools infos elem))]
     [(Ref region inner)
       (str_cat.str-cat
         "ref_"
-        (ci.intern-str region)
-        "_"
-        (ctfe-type-key-with-reflections-and-pools
-          pools
-          infos
-          (& (ast.ast-node-pool-context-type-get pools inner))))]
+        (ctfe-type-key-name session region)
+        (ctfe-type-key-child session pools infos inner))]
     [(MutRef region inner)
       (str_cat.str-cat
         "mutref_"
-        (ci.intern-str region)
-        "_"
-        (ctfe-type-key-with-reflections-and-pools
-          pools
-          infos
-          (& (ast.ast-node-pool-context-type-get pools inner))))]
+        (ctfe-type-key-name session region)
+        (ctfe-type-key-child session pools infos inner))]
     [(Region region inner)
       (str_cat.str-cat
         "region_"
-        (ci.intern-str region)
-        "_"
-        (ctfe-type-key-with-reflections-and-pools
-          pools
-          infos
-          (& (ast.ast-node-pool-context-type-get pools inner))))]
+        (ctfe-type-key-name session region)
+        (ctfe-type-key-child session pools infos inner))]
     [(Invalidate lifetime inner)
       (str_cat.str-cat
         "invalidate_"
-        (ci.intern-str lifetime)
-        "_"
-        (ctfe-type-key-with-reflections-and-pools
-          pools
-          infos
-          (& (ast.ast-node-pool-context-type-get pools inner))))]
-    [(Enum name)
-      (str_cat.str-cat "enum_" (ast.ast-nominal-name-id-display name))]
+        (ctfe-type-key-name session lifetime)
+        (ctfe-type-key-child session pools infos inner))]
+    [(Enum name) (str_cat.str-cat "enum_" (ctfe-type-key-nominal session name))]
     [(EnumArgs name lifetimes)
       (str_cat.str-cat
         "enumargs_"
-        (ast.ast-nominal-name-id-display name)
-        "_"
-        (ctfe-lifetime-list-key (& (deref lifetimes))))]
+        (ctfe-type-key-nominal session name)
+        (ctfe-lifetime-list-key session (& (deref lifetimes))))]
     [(Struct name)
-      (str_cat.str-cat "struct_" (ast.ast-nominal-name-id-display name))]
+      (str_cat.str-cat "struct_" (ctfe-type-key-nominal session name))]
     [(StructArgs name lifetimes)
       (str_cat.str-cat
         "structargs_"
-        (ast.ast-nominal-name-id-display name)
-        "_"
-        (ctfe-lifetime-list-key (& (deref lifetimes))))]
-    [(Var name) (str_cat.str-cat "var_" (ci.intern-str name))]
+        (ctfe-type-key-nominal session name)
+        (ctfe-lifetime-list-key session (& (deref lifetimes))))]
+    [(Var name) (str_cat.str-cat "var_" (ctfe-type-key-name session name))]
     [(VarArgs name lifetimes)
       (str_cat.str-cat
         "varargs_"
-        (ci.intern-str name)
-        "_"
-        (ctfe-lifetime-list-key (& (deref lifetimes))))]))
-
-(define (ctfe-type-key-with-reflections
-  [infos : (& CtfeReflectInfoList)]
-  [ty : (& ast.AstType)]) : String
-  (ctfe-type-key-with-reflections-and-pools
-    (ast.ast-node-pool-context-capture-active)
-    infos
-    ty))
-
-(define (ctfe-type-key [ty : (& ast.AstType)]) : String
-  (ctfe-type-key-with-reflections (& (ctfe-reflect-info-list-empty)) ty))
+        (ctfe-type-key-name session name)
+        (ctfe-lifetime-list-key session (& (deref lifetimes))))]))
 
 (define (ctfe-type-kind-with-reflections-and-pools
   [pools : ast.AstNodePoolContext]
@@ -5225,6 +5265,7 @@
   (let
     [reflections : CtfeReflectInfoList (ctfe-env-reflections env)]
     (ctfe-type-key-with-reflections-and-pools
+      (ctfe-env-structural-session env)
       (ctfe-env-pools env)
       reflections
       ty)))
@@ -6179,7 +6220,7 @@
     [(string.eq name "type-key")
       (Ok
         (ctfe-generated-string-value
-          (ctfe-type-key-with-reflections-and-pools pools infos ty)))]
+          (ctfe-type-key-with-reflections-and-pools session pools infos ty)))]
     [(or
         (string.eq name "tuple-element-count")
         (string.eq name "tuple-element-type"))

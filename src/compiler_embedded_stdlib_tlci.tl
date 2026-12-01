@@ -2438,6 +2438,7 @@
               [host-reflections : ctfe_support.CtfeReflectInfoList
                 (compiler-comptime-host-session-reflections)]
               (ctfe_support.ctfe-type-key-with-reflections-and-pools
+                (compiler-comptime-host-structural-session)
                 host-pools
                 host-reflections
                 (& ty)))

@@ -130,7 +130,7 @@ so this section only maps the modules by area. Import a module with
 - Numbers, time and randomness: `math` (see
   [`MATH_LICENSES.md`](MATH_LICENSES.md)), `random`, `crypto_random`, `time`.
 - Files, processes and the host: `io`, `io_core`, `io_caller_result`, `fs`,
-  `fs_rooted_linux`, `fs_rooted_windows`, `env`, `args`, `process`, `process_borrowed`,
+  `fs_rooted`, `fs_rooted_linux`, `fs_rooted_windows`, `env`, `args`, `process`, `process_borrowed`,
   `process_runtime`, `local_ipc`, `local_ipc_fake`, `local_ipc_linux`, `msvc`.
 - Unicode protocol data: `idna_unicode12`, with immutable tables in
   `generated/idna_unicode12_data` ([offline generation and profile contract](../tools/idna-unicode12-data/README.md)).
@@ -466,6 +466,7 @@ records the remaining conditional key-recovery exposure and boundary checks.
 | `stdout-write-line`, `stderr-write-line` | Write a borrowed `bytes` view followed by the static newline byte; they do not materialize a newline-appended `String`. |
 | `get`, `set!`, `unset!`, `path-list`, `path-list-vec`, `path-split`, `path-split-vec`, `path-join`, `path-join-vec` | Lookup/mutation names and values, split inputs, and explicit join separators are borrowed `str` inputs. Environment values and split/join results allocate fresh active-arena Strings and either vector backing arrays or compatibility list spines when runtime values are read or string pieces are created; missing variables return explicit `EnvNo*` options. Linux `set!`/`unset!` retain replacement entry/array storage in a process-lifetime arena so later lookups and child `execve` calls remain valid; Windows mutation uses kernel32-owned process storage. |
 | `fs_rooted_windows.open-root`, `create-directory`, `create-file`, `finish!` | Each acquisition allocates its handle state in the active arena. Successful name conversion also allocates one counted UTF-16 buffer. Write, flush and close use the live handle and borrowed payload. |
+| `fs_rooted.open-root`, `create-directory`, `create-file`, `finish!` | The portable owner wraps the native owner directly. Acquisition allocates native state and copies an admitted path or name in the active arena. File completion borrows its payload and uses the native leaf's write, mode, flush and close operations. |
 | `path-join`, `path-join-owned-pair`, `path-join-many`, `dirname`, `basename`, `extension`, `path-absolute?`, `path-normalize`, `path-safe-relative?`, `try-current-dir`, `try-mkdir`, `try-mkdir-if-missing`, `try-remove-file`, `try-remove-dir`, `try-rename`, `try-atomic-replace`, `file-lock-acquire`, `file-lock-release`, `try-read-dir`, `try-read-dir-vec`, `try-file-kind`, `try-file-metadata`, `try-create-temp-dir`, `try-create-temp-dir-in` | Path joins allocate active-arena Strings when a separator is inserted or duplicate separator is removed. `path-join` remains the two-argument borrowed function; `path-join-owned-pair` accepts two owned `String` segments and delegates to it; `path-join-many` is the variadic macro alias for owned `String` segments, expanding zero segments to `""`, one segment to that segment, and two or more segments to pairwise joins that delegate to `path-join`. `dirname`/`basename`/`extension` are pure separator-agnostic string helpers (no allocation beyond the returned substring; `extension` operates on the basename and treats a leading-dot name as extensionless). `path-absolute?` is non-allocating and treats `/...`, `\\...`, `C:/...`, and `C:\\...` as absolute/rooted while leaving drive-relative `C:...` non-absolute. `path-normalize` is lexical only: it accepts `/` and `\\`, collapses repeated separators, removes `.`, resolves `..` against normal segments with a `StringVec` stack, preserves relative leading `..`, preserves roots and drive roots, renders `/` as the stable separator on every host, and returns `"."` for empty relative paths. `path-safe-relative?` allocates through normalization and returns true only for non-empty relative suffixes that remain below a caller-chosen root after lexical normalization; it rejects rooted, drive-qualified, empty/`.` and leading-parent paths. `try-current-dir` returns the host-reported cwd as an owned active-arena `String` on Linux and Windows through stdlib FFI, without symlink canonicalization. Recoverable filesystem helpers map host/runtime status codes into `IoError`; `try-file-kind` returns `FsFileRegular`, `FsFileDirectory`, or `FsFileOther` on Linux and Windows. `try-file-metadata` returns `FsMetadata` with coarse kind and regular-file byte size on Linux and Windows; directory and other node sizes are zero in this first slice. `try-mkdir` works on Linux and Windows, and `try-mkdir-if-missing` treats an already-existing path as success. `try-atomic-replace` uses `rename(2)` on Linux and `FileRenameInfoEx` with POSIX semantics on Windows. Windows paths use the current file-API codepage and wide conversion uses a scoped scratch arena. Readers that share delete access keep reading the old file after replacement. The error-87 fallback uses `MoveFileExA` and can fail if the destination is open. Callers own file-data flushes, and atomic visibility does not guarantee directory-entry durability. Advisory file locks block across processes, release automatically when a process exits, and require a stable coordination path that callers do not unlink. `try-read-dir` and `try-read-dir-vec` return entry names only in a `StringVec`, filter `.` and `..`, preserve host directory order without promising stable sorting, and allocate returned storage and entry strings in the active arena; Linux reads directories directly through syscalls, while Windows uses kernel32 `FindFirstFileA`/`FindNextFileA`. Linux temp directories are created under `$TMPDIR` or `/tmp` with process-id and retry suffixes. Windows temp directories are created under `%TEMP%`, `%TMP%`, or `.` with process-id and retry suffixes. `try-create-temp-dir-in` creates the same kind of directory under a caller-chosen existing root, for scratch space that must share the root's filesystem, such as an output staged for `try-atomic-replace`. |
 | `ffi.c-bytes-*`, `ffi.cbytes`, `ffi.c-string-*`, `ffi.cstr` helpers | `ffi.c-bytes-required-bytes`, `ffi.c-bytes-interior-nul?`, and `ffi.c-bytes-copy!` inspect or copy borrowed `(& r bytes)` into caller-owned `(MutPtr u8)` storage without allocating. `ffi.c-bytes-copy!` (unsafe, like every helper that takes a raw pointer) validates interior NUL bytes and capacity before writing, appends the trailing NUL on success, and leaves raw-pointer validity/lifetime with the caller. `ffi.c-bytes-alloc` and `ffi.cbytes` allocate a NUL-terminated byte buffer in the active arena, return null for interior NUL input, and keep the returned `(Ptr u8)` valid only until the owning arena is rewound, reset, or destroyed. The `ffi.c-string-*` and `ffi.cstr` compatibility wrappers borrow `String` inputs as bytes and delegate to the same implementation. |
 | `hash-*` helpers | Deterministic, non-cryptographic hash and key equality helpers are non-allocating; string hash/equality helpers borrow text inputs. Hashes are stable bucket hints only; collection users must still compare colliding candidate keys with the matching equality predicate. |
@@ -545,6 +546,50 @@ helpers (`file-open`, `file-close`, `file-read-chunk`, `file-write`,
 `file-flush`). v1 requires an explicit close. All handle helpers reuse the
 `IoError` model: mode violations, closed or invalid handles, and unsupported
 operations return structured `IoError` results rather than panicking.
+
+### Portable rooted exclusive creation
+
+Import `stdlib.fs_rooted` on Linux or Windows. Use `with` and
+`drop-directory` or `drop-file` for the move-only result of each acquisition.
+Inspect `directory-status` or `file-status` before using the owner. The
+caller selects and trusts the root prefix and supplies a private staging
+directory, typically mode `0700` on Linux. Open checks the final object,
+and subsequent child operations borrow only the retained directory owner.
+On Linux, use a root path without a trailing slash, or the filesystem root
+`/`. Linux can report `WrongKind` when its final-node open refuses a link.
+
+Each child name is one checked UTF-8 component. Empty names, dot and dot-dot,
+slash, backslash, colon and NUL are invalid. The limit is 255 bytes on Linux
+and 255 UTF-16 code units on Windows. The backing filesystem may impose a
+smaller limit. Windows preserves Unicode scalars, including supplementary
+characters, and uses the host's case-insensitive lookup. `InvalidUtf8`
+carries the first decoder failure byte offset. These checks do not implement
+checkout name, alias or normalization policy.
+
+Files are claimed exclusively through the native owner. An existing name can
+return a collision or a host-specific refusal such as `UnsafeResolution` or
+`WrongKind`. Linux creates directories with exclusive `mkdirat` followed by
+a separate `openat2` acquisition beneath the parent. Callers must control
+mutations in the private parent during that interval to guarantee the acquired
+directory is the one just created. Unsupported `openat2` policy fails closed.
+Windows creates and acquires the directory in one parent-relative operation.
+
+Pass the borrowed contents, promised byte length, executable intent, flush
+request and cancellation callback to `finish!`. A successful completion
+requires both `status.operation` and `status.close` to be `Ok`.
+Linux applies `0644` or `0755`. Windows returns the executable intent for
+inventory without applying POSIX mode bits. `close-file!` closes an unfinished
+file without writing and `close-directory!` reports the directory close
+outcome. Lexical cleanup covers early exits. Explicit closure disarms cleanup
+before the one native close attempt.
+
+A cancellation or I/O error can leave entries in the private tree. This
+creation API only releases handles. Directory publication and owned-tree
+cleanup require separate policy and native operations such as the Windows
+publication work in [#7410](https://github.com/JoNil-Botta/typelisp/issues/7410).
+Portable retained reads, identity and mode snapshots, and cursor reset for
+[#7614](https://github.com/JoNil-Botta/typelisp/issues/7614) also remain
+outside this creation surface.
 
 ### Windows rooted staging and publication
 

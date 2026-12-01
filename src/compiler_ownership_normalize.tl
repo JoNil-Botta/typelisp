@@ -1892,9 +1892,9 @@
   ;; mutable), which an unnamed element's place does not tell.
   (opaque-kinds (__tl_dyn-array i64))
   ;; Parallel: the loan the reference each stands behind was read through
-  ;; when its place was formed, -1 when that reference is owned, or -2 when it
-  ;; was reached through a view (`opaque-route-loans`), which keeps its own
-  ;; path. An exclusive access of the referent writes that reference first
+  ;; when its place was last formed by a writable path, -1 when that
+  ;; reference is owned, or -2 when it was reached through a view
+  ;; (`opaque-route-loans`), which keeps its own path. An exclusive access of the referent writes that reference first
   ;; (`normalize-write-prefix!`).
   (opaque-prefix-loans (__tl_dyn-array i64))
   ;; The instant loans `normalize-write-prefix!` issued, with the loan of the
@@ -2489,11 +2489,14 @@
                 (& (array-ref state.body.loans parent)))
               0))))
       (return (NormalizeUnit.Ok unit)))
+    ;; The referent itself or a part of it.
     (while (and (< found 0) (< index (array-length state.opaque-places)))
       (when
         (=
           (array-ref state.opaque-places index)
-          (array-ref state.body.loans loan).place.index)
+          (normalize-place-root
+            (& state)
+            (array-ref state.body.loans loan).place.index))
         (set! found index))
       (set! index (+ index 1)))
     (when (< found 0) (return (NormalizeUnit.Ok unit)))
@@ -6152,11 +6155,28 @@
       (let
         [index : i64 0]
         [place : i64 -1]
+        [slot : i64 -1]
+        ;; The path this formation reaches the referent by
+        ;; (`opaque-prefix-loans`).
+        [prefix : i64
+          (cond [(>= route.loan 0) route.loan] [(< via 0) -1] [else -2])]
         (while (< index (array-length state.opaque-binders))
           (when
             (= (array-ref state.opaque-binders index) route.place)
-            (set! place (array-ref state.opaque-places index)))
+            (set! place (array-ref state.opaque-places index))
+            (set! slot index))
           (set! index (+ index 1)))
+        ;; A later formation through a writable path is the one an exclusive
+        ;; access goes by; one through a shared reference (`s.slot` for
+        ;; `s = (& (deref x))`) cannot be.
+        (when
+          (and
+            (>= slot 0)
+            (or
+              (< prefix 0)
+              (own.ownership-loan-exclusive?
+                (& (array-ref state.body.loans prefix)))))
+          (set! (array-ref state.opaque-prefix-loans slot) prefix))
         (let
           [source : own.OwnershipSource
             (try (normalize-place-source-copy! state route.place))]
@@ -6169,9 +6189,7 @@
                 (normalize-push! state.opaque-binders route.place)
                 (normalize-push! state.opaque-places fresh)
                 (normalize-push! state.opaque-kinds reference-kind)
-                (normalize-push!
-                  state.opaque-prefix-loans
-                  (cond [(>= route.loan 0) route.loan] [(< via 0) -1] [else -2]))
+                (normalize-push! state.opaque-prefix-loans prefix)
                 (normalize-note-deref! state fresh route.place)
                 fresh))]
           [loan : i64 state.loan-count]

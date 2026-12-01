@@ -4,3 +4,5 @@
 exclusive_under_shared_after_last_use|all|0,1,2|tests/integration/exclusive_under_shared_after_last_use.tl|42|-|-|-|-
 exclusive_under_shared_nested3|all|0,1,2|tests/integration/exclusive_under_shared_nested3.tl|42|-|-|-|-
 exclusive_under_shared_reassign|all|0,1,2|tests/integration/exclusive_under_shared_reassign.tl|42|-|-|-|-
+exclusive_under_shared_loop|all|0,1,2|tests/integration/exclusive_under_shared_loop.tl|42|-|-|-|-
+exclusive_under_shared_outer|all|0,1,2|tests/integration/exclusive_under_shared_outer.tl|42|-|-|-|-

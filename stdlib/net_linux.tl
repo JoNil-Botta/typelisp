@@ -14,11 +14,11 @@
 (define (now-ms [_context : i64]) : i64
   (time.ms-or (time.monotonic-ms) -1))
 
-;: A slot has three words: generation/state, fd, and portable family.
-;: State = generation * 8 + phase. Phases 0=free, 1=reserved, 2=live,
-;: 3=in use, 4=close requested. Operations never wait for another caller.
-;: A racing close revokes the token and the active call performs cleanup.
-;: Each factory captures its own registry, with no public native handle.
+;: Each slot holds its generation/lifecycle, fd, family and generation-tagged lease.
+;: Relative to generation * 8, lifecycle is free (0), reserved (1), live (2)
+;: or revoked (4). Only publication and close change it. The lease starts at
+;: base + 2. A claim adds 1 by CAS, and the sole revoker adds 2 unconditionally.
+;: Whichever participant reaches base + 4 owns cleanup and frees the slot last.
 (unsafe
   (define (publish
     [backend : sys.Host]
@@ -31,7 +31,7 @@
         (let
           [slot
             (unsafe
-              (ptr-offset table (* i 3)))]
+              (ptr-offset table (* i 4)))]
           [old
             (unsafe
               (atomic-load slot))]
@@ -47,6 +47,8 @@
               (atomic-store! (ptr-offset slot 1) fd))
             (unsafe
               (atomic-store! (ptr-offset slot 2) family))
+            (unsafe
+              (atomic-store! (ptr-offset slot 3) (+ old 10)))
             (unsafe
               (atomic-store! slot (+ old 10)))
             (return (net.Created (+ (* (+ (/ old 8) 1) 256) i)))))
@@ -206,7 +208,53 @@
           (atomic-store! slot base))
         (sys.result-step result)))))
 
-;: Revoke a live or busy generation. An in-flight operation performs its own deferred close.
+;: Release an acquired lease. A revoker that observed it busy left the fd to us.
+(unsafe
+  (define (release-claim
+    [backend : sys.Host]
+    [slot : (MutPtr i64)]
+    [base : i64]) : unit
+    (when
+      (=
+        (unsafe
+          (atomic-fetch-add! (ptr-offset slot 3) -1))
+        (+ base 5))
+      (let
+        [_closed
+          (unsafe
+            (release-fd backend slot base))]
+        unit))))
+
+;: Only the successful revoker performs this handoff. Its reference keeps
+;: the slot out of the free list until it marks the generation's lease.
+(unsafe
+  (define (finish-close
+    [backend : sys.Host]
+    [slot : (MutPtr i64)]
+    [base : i64]
+    [buffer : byte_buf.ByteBuf]) : net.NetReply
+    (unless
+      (=
+        (unsafe
+          (atomic-fetch-add! (ptr-offset slot 3) 2))
+        (+ base 2))
+      (return (net.NetReply (Complete) buffer 0)))
+    (let
+      [calls : i64
+        (if (<
+          (unsafe
+            (atomic-load (ptr-offset slot 1)))
+          0)
+          0
+          1)]
+      (net.NetReply
+        (unsafe
+          (release-fd backend slot base))
+        buffer
+        calls))))
+
+;: Revocation cannot race a claim on the lifecycle word. The lease handoff
+;: then takes one atomic step even if a claimant has paused before validation.
 (unsafe
   (define (close-token
     [backend : sys.Host]
@@ -215,38 +263,14 @@
     [buffer : byte_buf.ByteBuf]) : net.NetReply
     (let
       [live (+ base 2)]
-      [busy (+ base 3)]
-      [closing (+ base 4)]
-      (while true
-        (let
-          [seen
-            (unsafe
-              (atomic-cas! slot live closing))]
-          (cond
-            [(= seen live)
-              (let
-                [calls : i64
-                  (if (<
-                    (unsafe
-                      (atomic-load (ptr-offset slot 1)))
-                    0)
-                    0
-                    1)]
-                (return
-                  (net.NetReply
-                    (unsafe
-                      (release-fd backend slot base))
-                    buffer
-                    calls)))]
-            [(!= seen busy)
-              (return (net.NetReply (Failed (net.error (Closed))) buffer 0))]
-            [(=
-                (unsafe
-                  (atomic-cas! slot busy closing))
-                busy)
-              (return (net.NetReply (Complete) buffer 0))]
-            [else unit])))
-      (net.NetReply (sys.corrupt) buffer 0))))
+      (unless
+        (=
+          (unsafe
+            (atomic-cas! slot live (+ base 4)))
+          live)
+        (return (net.NetReply (Failed (net.error (Closed))) buffer 0)))
+      (unsafe
+        (finish-close backend slot base buffer)))))
 
 ;: Validate direct capability requests as well as requests from the public socket wrappers.
 (define (validate-operation
@@ -326,7 +350,7 @@
     (let
       [slot
         (unsafe
-          (ptr-offset table (* (% req.token 256) 3)))]
+          (ptr-offset table (* (% req.token 256) 4)))]
       [base (* (/ req.token 256) 8)]
       [live (+ base 2)]
       [busy (+ base 3)]
@@ -339,14 +363,23 @@
       (let
         [seen
           (unsafe
-            (atomic-cas! slot live busy))]
-        (when
-          (!= seen live)
+            (atomic-cas! (ptr-offset slot 3) live busy))]
+        [published?
+          (=
+            (unsafe
+              (atomic-load slot))
+            live)]
+        (unless
+          (and (= seen live) published?)
+          (when
+            (= seen live)
+            (unsafe
+              (release-claim backend slot base)))
           (return
             (net.NetReply
               (Failed
                 (net.error
-                  (if (= seen busy)
+                  (if (and (= seen busy) published?)
                     (Busy)
                     (Closed))))
               buffer
@@ -376,16 +409,8 @@
               (unsafe
                 (atomic-store! (ptr-offset slot 1) -1)))]
           [_ unit])
-        (when
-          (!=
-            (unsafe
-              (atomic-cas! slot busy live))
-            busy)
-          (let
-            [_closed
-              (unsafe
-                (release-fd backend slot base))]
-            unit))
+        (unsafe
+          (release-claim backend slot base))
         (net.NetReply
           step
           buffer
@@ -398,13 +423,13 @@
   (define (adapter-with-host [backend : sys.Host]) : net.NetAdapter
     (let
       [host-words (/ (+ (comptime (size-of (type sys.Host))) 7) 8)]
-      [storage : (__tl_dyn-array i64) (__tl_make-array i64 (+ 768 host-words))]
+      [storage : (__tl_dyn-array i64) (__tl_make-array i64 (+ 1024 host-words))]
       [table
         (unsafe
           (__tl_array-data storage))]
       (unsafe
         (ptr-write!
-          (ptr-cast (ptr-offset table 768) : (MutPtr sys.Host))
+          (ptr-cast (ptr-offset table 1024) : (MutPtr sys.Host))
           backend))
       (net.NetAdapter
         0
@@ -412,7 +437,7 @@
         (lambda ([ctx : i64] [req : net.NetRequest] [buffer : byte_buf.ByteBuf]) : net.NetReply
           (unsafe
             (dispatch
-              (ptr-read (ptr-cast (ptr-offset table 768) : (Ptr sys.Host)))
+              (ptr-read (ptr-cast (ptr-offset table 1024) : (Ptr sys.Host)))
               table
               ctx
               req

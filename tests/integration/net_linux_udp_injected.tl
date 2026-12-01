@@ -125,6 +125,16 @@
               (>= closing-token 0)
               (let
                 [req (net.request (net.Close) (net.Datagram) closing-token)]
+                [query
+                  (net.request (net.LocalAddress) (net.Datagram) closing-token)]
+                (test.assert-true
+                  (match (call closing-api query).step
+                    [(Failed failure)
+                      (match failure.kind
+                        [(Busy) true]
+                        [_ false])]
+                    [_ false])
+                  "second operation sees active lease")
                 (set! closing-token -1)
                 (let
                   [reply (call closing-api req)]
@@ -135,6 +145,14 @@
                         [(Complete) true]
                         [_ false]))
                     "close defers to active lease"))
+                (test.assert-true
+                  (match (call closing-api query).step
+                    [(Failed failure)
+                      (match failure.kind
+                        [(Closed) true]
+                        [_ false])]
+                    [_ false])
+                  "operation after revocation sees Closed")
                 (test.assert-true
                   (match (call closing-api req).step
                     [(Failed failure)
@@ -241,21 +259,23 @@
         [else unit])
       expected.result)))
 
+(define (host) : sys.Host
+  (sys.Host
+    (sys.Injected
+      (lambda ([nr : i64]
+        [a : i64]
+        [b : i64]
+        [c : i64]
+        [d : i64]
+        [e : i64]
+        [f : i64]) : i64
+        (unsafe
+          (mock-host nr a b c d e f))))
+    now))
+
 (define (adapter) : net.NetAdapter
   (unsafe
-    (linux.adapter-with-host
-      (sys.Host
-        (sys.Injected
-          (lambda ([nr : i64]
-            [a : i64]
-            [b : i64]
-            [c : i64]
-            [d : i64]
-            [e : i64]
-            [f : i64]) : i64
-            (unsafe
-              (mock-host nr a b c d e f))))
-        now))))
+    (linux.adapter-with-host (host))))
 
 (define (bind [api : net.NetAdapter]) : net.UdpSocket
   (expect 41 17 0)
@@ -489,6 +509,71 @@
       [(Created token) token]
       [_ (io.panic "registry publication")])))
 
+;: Pause close just after revocation. Let the active claimant leave, then
+;: dispatch another claim and close before the winning closer resumes.
+(define (revoked-before-handoff) : unit
+  (let
+    [storage : (Array i64 1024) (make-array i64 1024)]
+    [slot
+      (unsafe
+        (ptr-cast (ptr-addr-of storage) : (MutPtr i64)))]
+    [backend (host)]
+    [token
+      (match (unsafe
+        (linux.publish backend slot 17 4))
+        [(Created t) t]
+        [_ (io.panic "interleaving publication")])]
+    [base (* (/ token 256) 8)]
+    [live (+ base 2)]
+    [query (net.request (net.LocalAddress) (net.Datagram) token)]
+    (test.assert-i64-eq
+      (unsafe
+        (atomic-cas! (ptr-offset slot 3) live (+ live 1)))
+      live
+      "claim before revoke")
+    (test.assert-i64-eq
+      (unsafe
+        (atomic-cas! slot live (+ base 4)))
+      live
+      "busy generation revokes in one step")
+    (unsafe
+      (linux.release-claim backend slot base))
+    (test.assert-true
+      (match (unsafe
+        (linux.dispatch backend slot 0 query (byte_buf.new))).step
+        [(Failed failure)
+          (match failure.kind
+            [(Closed) true]
+            [_ false])]
+        [_ false])
+      "claim between revoke and handoff rejects token")
+    (test.assert-i64-eq
+      (unsafe
+        (atomic-load (ptr-offset slot 3)))
+      live
+      "rejected claim released")
+    (test.assert-true
+      (match (unsafe
+        (linux.close-token backend slot base (byte_buf.new))).step
+        [(Failed failure)
+          (match failure.kind
+            [(Closed) true]
+            [_ false])]
+        [_ false])
+      "second close cannot take handoff")
+    (expect 3 0 0)
+    (test.assert-i64-eq
+      (unsafe
+        (linux.finish-close backend slot base (byte_buf.new))).calls
+      1
+      "closer releases fd after claimant exits")
+    (test.assert-i64-eq
+      (unsafe
+        (atomic-load slot))
+      base
+      "cleanup frees the generation")
+    (reset)))
+
 (define (reused-descriptor) : unit
   (let
     [api (adapter)]
@@ -697,5 +782,6 @@
   (creation)
   (datagrams)
   (metadata)
+  (revoked-before-handoff)
   (reused-descriptor)
   42)

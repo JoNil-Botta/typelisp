@@ -1386,26 +1386,31 @@
   (EncodeMemoryLimit)
   (EncodeCancelled))
 
+;: The failure kind and cumulative byte counts at the point where encoding stopped.
 (defstruct EncodeError
   (kind EncodeErrorKind)
   (input i64)
   (output i64))
 
+;: A step requests input or output space, completes the stream, or reports a sticky error.
 (defenum EncodeStatus
   (EncodeNeedInput)
   (EncodeNeedOutput)
   (EncodeDone)
   (EncodeFailed EncodeError))
 
+;: Per-call input consumed and output produced, including progress before a stop.
 (defstruct EncodeStep
   (consumed i64)
   (produced i64)
   (status EncodeStatus))
 
+;: Owned compressed bytes and the number of source bytes consumed.
 (defstruct Encoded
   (bytes byte_buf.ByteBuf)
   (consumed i64))
 
+;: The completed one-shot encoding or the error that stopped it.
 (defenum EncodeResult
   (EncodeOk Encoded)
   (EncodeErr EncodeError))
@@ -1414,6 +1419,7 @@
 (define (default-encode-options) : EncodeOptions
   (EncodeOptions (Fixed) 32768 32768))
 
+;: Return the default cumulative input, output, work and workspace budgets.
 (define (default-encode-limits) : EncodeLimits
   (EncodeLimits 67108864 134221824 17179869184 1048576))
 
@@ -1451,15 +1457,18 @@
   (previous (__tl_dyn-array u16))
   (tokens (__tl_dyn-array u32)))
 
+;: Either a raw encoder ready for input or its initialization error.
 (defenum EncoderNewResult
   (EncoderNewOk Encoder)
   (EncoderNewErr EncodeError))
 
+;: Select the smaller of two signed encoder bounds.
 (define (encode-min [left : i64] [right : i64]) : i64
   (if (< left right)
     left
     right))
 
+;: Map the requested mode to its RFC 1951 block type.
 (define (encode-mode-number [mode : (& mode EncodeMode)]) : i64
   (match mode
     [(Stored) 0]
@@ -1575,10 +1584,12 @@
   [limits : (& limits EncodeLimits)]) : EncoderNewResult
   (encoder-new-with-dictionary options limits (byte_buf.str-as-bytes "")))
 
+;: Copy a saved terminal failure, including its original stream offsets.
 (define (encode-error-copy [failure : (& failure EncodeError)]) : EncodeError
   (match failure
     [(EncodeError kind input output) (EncodeError kind input output)]))
 
+;: Enter the failed phase and save the current stream offsets.
 (define (encoder-fail! [state : (&mut state Encoder)] [kind : EncodeErrorKind]) : unit
   (set! state.phase 3)
   (set! state.failure (EncodeError kind state.total-input state.total-output)))
@@ -1587,6 +1598,7 @@
 (define (encoder-cancel! [state : (&mut state Encoder)]) : unit
   (when (< state.phase 2) (encoder-fail! state (EncodeCancelled))))
 
+;: Charge work before performing it. Fail the stream if the remaining budget is too small.
 (define (encoder-charge! [state : (&mut state Encoder)] [units : i64]) : bool
   (when
     (> units (- state.max-work state.work))
@@ -1595,10 +1607,12 @@
   (set! state.work (+ state.work units))
   true)
 
+;: Append the low byte of a value to the pending block output.
 (define (encode-byte! [state : (&mut state Encoder)] [value : i64]) : unit
   (set! (array-ref state.pending state.pending-end) (cast value : u8))
   (set! state.pending-end (+ state.pending-end 1)))
 
+;: Append low-order bits first, moving complete bytes to pending output.
 (define (encode-bits!
   [state : (&mut state Encoder)]
   [value : i64]
@@ -1610,6 +1624,7 @@
     (set! state.bits (shr state.bits 8))
     (set! state.bit-count (- state.bit-count 8))))
 
+;: Pad a partial byte with zero bits and finish it in the pending output.
 (define (encode-align! [state : (&mut state Encoder)]) : unit
   (when
     (> state.bit-count 0)
@@ -1617,6 +1632,7 @@
     (set! state.bits 0)
     (set! state.bit-count 0)))
 
+;: Reverse the specified low-order bits for transmission of a canonical Huffman code.
 (define (encode-reverse [code : i64] [width : i64]) : i64
   (let
     [pairs : i64
@@ -1627,6 +1643,7 @@
       (bit-or (shl (bit-and nibbles 3855) 4) (bit-and (shr nibbles 4) 3855))]
     (shr (bit-or (shl (bit-and bytes 255) 8) (shr bytes 8)) (- 16 width))))
 
+;: Emit one literal/length symbol using the fixed Huffman alphabet.
 (define (encode-fixed-literal! [state : (&mut state Encoder)] [symbol : i64]) : unit
   (cond
     [(< symbol 144) (encode-bits! state (encode-reverse (+ 48 symbol) 8) 8)]
@@ -1634,6 +1651,7 @@
     [(< symbol 280) (encode-bits! state (encode-reverse (- symbol 256) 7) 7)]
     [else (encode-bits! state (encode-reverse (- symbol 88) 8) 8)]))
 
+;: Map three consecutive input bytes to their match-chain bucket.
 (define (encode-hash [state : (& state Encoder)] [position : i64]) : i64
   (bit-and
     8191
@@ -1694,6 +1712,7 @@
       (bit-or (shl distance 9) best)
       (cast (array-ref state.data position) : i64))))
 
+;: Parse the buffered block into literals and matches and return the token count.
 (define (encode-tokenize! [state : (&mut state Encoder)]) : i64
   (let
     [end : i64 (+ state.history state.block)]
@@ -1732,6 +1751,7 @@
           (set! position next))))
     count))
 
+;: Map a legal match length to its literal/length alphabet symbol.
 (define (encode-length-symbol [length : i64]) : i64
   (cond
     [(= length 258) 285]
@@ -1743,6 +1763,7 @@
           (set! group (+ group 1)))
         (+ 265 (* 4 (- group 1)) (- (shr (- length 3) group) 4)))]))
 
+;: Map a legal backward distance to its distance alphabet symbol.
 (define (encode-distance-symbol [distance : i64]) : i64
   (if (<= distance 4)
     (- distance 1)
@@ -1752,6 +1773,7 @@
         (set! group (+ group 1)))
       (+ (* 2 (+ group 1)) (- (shr (- distance 1) group) 2)))))
 
+;: Write a symbol using its stored reversed code and bit width.
 (define (encode-tree-symbol!
   [state : (&mut state Encoder)]
   [tree : (& tree EncodeTree)]
@@ -1761,6 +1783,7 @@
     (array-ref tree.codes symbol)
     (array-ref tree.widths symbol)))
 
+;: Emit the extra bits for a match length after its symbol.
 (define (encode-length-extra!
   [state : (&mut state Encoder)]
   [length : i64]
@@ -1771,6 +1794,7 @@
       [width : i64 (+ 1 (/ (- symbol 265) 4))]
       (encode-bits! state (bit-and (- length 3) (- (shl 1 width) 1)) width))))
 
+;: Emit the extra bits for a backward distance after its symbol.
 (define (encode-distance-extra!
   [state : (&mut state Encoder)]
   [distance : i64]
@@ -1781,6 +1805,7 @@
       [width : i64 (- (/ symbol 2) 1)]
       (encode-bits! state (bit-and (- distance 1) (- (shl 1 width) 1)) width))))
 
+;: Emit a literal or length/distance pair using the fixed alphabets.
 (define (encode-fixed-token! [state : (&mut state Encoder)] [token : i64]) : unit
   (if (< token 512)
     (encode-fixed-literal! state token)
@@ -1794,6 +1819,7 @@
       (encode-bits! state (encode-reverse distance-symbol 5) 5)
       (encode-distance-extra! state distance distance-symbol))))
 
+;: Emit a literal or length/distance pair using the block’s dynamic alphabets.
 (define (encode-token!
   [state : (&mut state Encoder)]
   [token : i64]
@@ -1811,6 +1837,7 @@
       (encode-tree-symbol! state distances distance-symbol)
       (encode-distance-extra! state distance distance-symbol))))
 
+;: Create an empty frequency and code table for the requested alphabet size.
 (define (encode-tree-new [symbols : i64]) : EncodeTree
   (EncodeTree
     symbols
@@ -1818,6 +1845,7 @@
     (make-array i64 288)
     (make-array i64 288)))
 
+;: Count one more occurrence of a symbol in the block histogram.
 (define (encode-frequency! [tree : (&mut tree EncodeTree)] [symbol : i64]) : unit
   (set! (array-ref tree.weights symbol) (+ (array-ref tree.weights symbol) 1)))
 
@@ -1836,6 +1864,7 @@
         (set! index parent)))
     (set! (array-ref heap index) key)))
 
+;: Remove the smallest packed frequency and node key from the Huffman heap.
 (define (encode-heap-pop!
   [heap : (&mut heap (Array i64 288))]
   [remaining : i64]) : i64
@@ -1906,6 +1935,7 @@
               (when (> depth maximum) (set! maximum depth)))))))
     maximum))
 
+;: Build length-limited canonical codes, charging work for each attempt.
 (define (encode-tree-build!
   [state : (&mut state Encoder)]
   [tree : (&mut tree EncodeTree)]
@@ -1942,6 +1972,7 @@
             (set! (array-ref next width) (+ code 1))))))
     true))
 
+;: Read a code width by index across the literal/length and distance alphabets.
 (define (encode-width-at
   [literals : (& literals EncodeTree)]
   [distances : (& distances EncodeTree)]
@@ -1950,6 +1981,7 @@
     (array-ref literals.widths index)
     (array-ref distances.widths (- index literals.symbols))))
 
+;: Append a packed code-length symbol and extra bits and update its frequency.
 (define (encode-width-run!
   [runs : (&mut runs (Array i64 316))]
   [index : i64]
@@ -1960,6 +1992,7 @@
   (encode-frequency! tree symbol)
   (+ index 1))
 
+;: Run-length encode both sets of code widths and return the number of entries.
 (define (encode-widths!
   [literals : (& literals EncodeTree)]
   [distances : (& distances EncodeTree)]
@@ -2001,6 +2034,7 @@
           (set! run (- run 1)))))
     count))
 
+;: Emit the dynamic Huffman header and tokens for one block within the work budget.
 (define (encode-dynamic! [state : (&mut state Encoder)] [count : i64]) : bool
   (let
     [literals : EncodeTree (encode-tree-new 257)]
@@ -2081,6 +2115,7 @@
     (encode-tree-symbol! state (& literals) 256)
     true))
 
+;: Encode the current block with the requested block type and final flag.
 (define (encode-block! [state : (&mut state Encoder)] [final : bool]) : unit
   (let
     [search : i64
@@ -2238,6 +2273,7 @@
                         (EncodeError (EncodeOutputLimit) consumed out.len))))]))))
         (EncodeErr (EncodeError (InvalidEncodeOptions) consumed out.len)))]))
 
+;: Encode a complete raw DEFLATE stream with empty initial history.
 (define (encode
   [input : (& input bytes)]
   [options : (& options EncodeOptions)]

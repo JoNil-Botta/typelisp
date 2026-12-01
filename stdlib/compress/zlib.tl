@@ -458,10 +458,12 @@
   (left i64)
   (checksum i64))
 
+;: Either a zlib encoder ready to emit its header or its initialization error.
 (defenum EncoderNewResult
   (EncoderNewOk Encoder)
   (EncoderNewErr deflate.EncodeError))
 
+;: Construct a framed encoder and prepare its header and optional dictionary identifier.
 (define (zlib-encoder-new
   [options : (& options deflate.EncodeOptions)]
   [limits : (& limits deflate.EncodeLimits)]
@@ -611,6 +613,7 @@
             (set! produced (+ produced 1)))]))
     (deflate.EncodeStep consumed produced (deflate.EncodeDone))))
 
+;: Drive the framed encoder to completion and collect its output within the caller’s limits.
 (define (zlib-encode
   [input : (& input bytes)]
   [options : (& options deflate.EncodeOptions)]
@@ -667,12 +670,14 @@
         (deflate.EncodeErr
           (deflate.EncodeError (deflate.InvalidEncodeOptions) consumed out.len)))]))
 
+;: Encode one zlib member with empty initial history and an Adler-32 trailer.
 (define (encode
   [input : (& input bytes)]
   [options : (& options deflate.EncodeOptions)]
   [limits : (& limits deflate.EncodeLimits)]) : deflate.EncodeResult
   (zlib-encode input options limits false (byte_buf.str-as-bytes "")))
 
+;: Encode one member with preset history and the Adler-32 identifier of the supplied dictionary.
 (define (encode-with-dictionary
   [input : (& input bytes)]
   [options : (& options deflate.EncodeOptions)]

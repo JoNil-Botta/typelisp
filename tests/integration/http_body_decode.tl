@@ -451,11 +451,36 @@
             [_ (io.panic "fixed should expose final data")])))
       (set! index (+ index 1)))))
 
+(define (assert-trailer-eof-detail
+  [failure : (& body.HttpBodyDecodeError)]
+  [end : i64]
+  [offset : i64]
+  [start : i64]
+  [bare-cr : bool]) : unit
+  (test.assert-i64-eq failure.wire-consumed end "EOF consumes no wire bytes")
+  (test.assert-i64-eq failure.offset offset "body-relative trailer diagnostic")
+  (match failure.kind
+    [(HttpBodyTrailerFailure error)
+      (test.assert-i64-eq
+        error.offset
+        (- offset start)
+        "trailer-relative diagnostic")
+      (test.assert-true
+        (match error.kind
+          [(HttpResponseTrailerFieldError (HttpBareCarriageReturn)) bare-cr]
+          [(or (HttpResponseTrailerTruncatedField)
+               (HttpResponseTrailerTruncatedTerminator))
+            (not bare-cr)]
+          [_ false])
+        "trailer EOF category")]
+    [_ (io.panic "expected trailer EOF diagnostic")]))
+
 (define (assert-chunk-terminals) : unit
   (let
     [input : String "2;x=\"q\\\"z\"\r\nab\r\n0\r\nx-Check: approved\r\n\r\n"]
     [wire : (& input bytes) (byte_buf.str-as-bytes (& input))]
     [length : i64 (byte_buf.bytes-length wire)]
+    [trailer-start : i64 (- length (string-length "x-Check: approved\r\n\r\n"))]
     [end : i64 0]
     (while (<= end length)
       (let
@@ -470,11 +495,41 @@
                 (byte_buf.bytes-slice-view wire 0 end)
                 -1)]
             (test.assert-i64-eq run.consumed end "prefix consumed exactly")
-            (assert-finish
-              run.decoder
-              (signal-at signal)
-              (= end length)
-              (or (= signal 0) (>= signal 4))))
+            (if (and (= signal 0) (>= end trailer-start) (< end length))
+              (let
+                [bare-cr : bool
+                  (and
+                    (> end trailer-start)
+                    (= (byte_buf.bytes-ref wire (- end 1)) 13))]
+                [offset : i64
+                  (if bare-cr
+                    (- end 1)
+                    end)]
+                (match (body.body-decoder-finish run.decoder (signal-at signal))
+                  [(HttpBodyFinishErr failed failure)
+                    (assert-trailer-eof-detail
+                      (& failure)
+                      end
+                      offset
+                      trailer-start
+                      bare-cr)
+                    (match (body.body-decoder-finish
+                      failed
+                      (body.HttpBodyTimeout))
+                      [(HttpBodyFinishErr _ repeated)
+                        (assert-trailer-eof-detail
+                          (& repeated)
+                          end
+                          offset
+                          trailer-start
+                          bare-cr)]
+                      [_ (io.panic "trailer failure must be sticky")])]
+                  [_ (io.panic "expected incomplete trailers")]))
+              (assert-finish
+                run.decoder
+                (signal-at signal)
+                (= end length)
+                (or (= signal 0) (>= signal 4)))))
           (set! signal (+ signal 1))))
       (set! end (+ end 1)))))
 

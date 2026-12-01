@@ -889,6 +889,40 @@
             (+ consumed (body-feed-framing! (&mut cursor) input consumed)))]))
     (HttpBodyFeed consumed (HttpBodyNeedInput (HttpBodyDecoder cursor)))))
 
+;: Finish the open trailer section at orderly EOF. Keep the trailer-relative
+;: diagnostic and report its body-relative position without consuming bytes.
+(define (body-finish-trailers [decoder : HttpBodyDecoder]) : HttpBodyFinishResult
+  (let
+    [saved : HttpBodyTrailerState
+      (replace! decoder.cursor.trailers (HttpBodyNoTrailers))]
+    (match saved
+      [(HttpBodyTrailerParser parser)
+        (let
+          [start : i64
+            (-
+              decoder.cursor.wire-consumed
+              (http_trailer.response-trailer-parser-consumed (& parser)))]
+          (match (http_trailer.response-trailer-parser-finish parser)
+            [(HttpResponseTrailerFinishErr _ error)
+              (let
+                [failure : HttpBodyDecodeError
+                  (body-fail!
+                    (&mut decoder.cursor)
+                    (HttpBodyTrailerFailure error)
+                    (HttpBodyPhaseTrailers)
+                    (+ start error.offset))]
+                (return (HttpBodyFinishErr decoder failure)))]
+            [_ unit]))]
+      [_ unit])
+    (let
+      [failure : HttpBodyDecodeError
+        (body-fail!
+          (&mut decoder.cursor)
+          (HttpBodyTrailerParserNotFresh)
+          (HttpBodyPhaseTrailers)
+          decoder.cursor.wire-consumed)]
+      (HttpBodyFinishErr decoder failure))))
+
 ;: Deliver an explicit terminal transport event. Open fixed and chunked bodies
 ;: fail. Close-delimited bodies complete only on their transport's orderly
 ;: plain EOF or authenticated TLS close_notify, respectively.
@@ -914,6 +948,11 @@
           (match decoder.cursor.state
             [(HttpBodyStateCloseDelimited) true]
             [_ false])]
+        (when
+          clean-close
+          (match decoder.cursor.state
+            [(HttpBodyStateTrailers) (return (body-finish-trailers decoder))]
+            [_ unit]))
         (if (and clean-close close-delimited)
           (begin
             (set!

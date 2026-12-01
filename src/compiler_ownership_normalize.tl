@@ -1891,6 +1891,16 @@
   ;; Parallel: the kind of the reference each stands behind (1 shared, 2
   ;; mutable), which an unnamed element's place does not tell.
   (opaque-kinds (__tl_dyn-array i64))
+  ;; Parallel: the loan the reference each stands behind was read through
+  ;; when its place was formed, -1 when that reference is owned, or -2 when it
+  ;; was reached through a view (`opaque-route-loans`), which keeps its own
+  ;; path. An exclusive access of the referent writes that reference first
+  ;; (`normalize-write-prefix!`).
+  (opaque-prefix-loans (__tl_dyn-array i64))
+  ;; The instant loans `normalize-write-prefix!` issued, with the loan of the
+  ;; access each stands before: a store's reports as that assignment.
+  (prefix-loans (__tl_dyn-array i64))
+  (prefix-triggers (__tl_dyn-array i64))
   ;; The loans `normalize-access-referents!` issued for an opaque referent:
   ;; each spans only its own issue.
   (referent-access-loans (__tl_dyn-array i64))
@@ -2431,6 +2441,117 @@
     (set! state.block-count (+ index 1))
     (NormalizeInt.Ok index)))
 
+;; An exclusive access of an opaque referent (a borrow or reborrow of an
+;; exclusive loan of it, or a write through one) needs unique access to the
+;; path it is reached by, as Rust's E0502, E0499 and E0506 do: the reference
+;; holding it is borrowed exclusively for that instant, as a reborrow of the
+;; loan it was read through when the place was formed, or directly when it is
+;; owned or an opaque referent itself (whose own path is then reached the
+;; same way). A live loan of the path then conflicts here, at the access
+;; (#10326). A path through a shared or view loan keeps its own rules. A
+;; deferred loan's issue only precedes the access, and the instant loans
+;; `normalize-access-referents!` issues stand for a deeper access already
+;; (they are listed before they are emitted).
+(define (normalize-write-prefix!
+  [state : (&mut state NormalizeState)]
+  [block : i64]
+  [operation : (& operation own.OwnershipOperation)]
+  [source : (& source own.OwnershipSource)]) : NormalizeUnit
+  (let
+    [loan : i64
+      (match operation
+        [(own.OwnershipOperation.Borrow id) id.index]
+        [(own.OwnershipOperation.Reborrow id) id.index]
+        [(own.OwnershipOperation.AccessThrough id _ access)
+          (match access
+            [(own.OwnershipAccess.Write) id.index]
+            [(own.OwnershipAccess.Read) -1])]
+        [_ -1])]
+    [index : i64 0]
+    [found : i64 -1]
+    (when
+      (or
+        (< loan 0)
+        (not
+          (own.ownership-loan-exclusive? (& (array-ref state.body.loans loan))))
+        (normalize-i64-member? (& state.deferred-loans) loan)
+        (normalize-i64-member? (& state.referent-access-loans) loan)
+        ;; Only an access reached through the reference itself: a direct
+        ;; loan of the referent or a reborrow of one. A reborrow of a
+        ;; reborrow goes through the reference binder that holds the first.
+        (let
+          [parent : i64
+            (own.ownership-loan-parent (& (array-ref state.body.loans loan)))]
+          (and
+            (>= parent 0)
+            (>=
+              (own.ownership-loan-parent
+                (& (array-ref state.body.loans parent)))
+              0))))
+      (return (NormalizeUnit.Ok unit)))
+    (while (and (< found 0) (< index (array-length state.opaque-places)))
+      (when
+        (=
+          (array-ref state.opaque-places index)
+          (array-ref state.body.loans loan).place.index)
+        (set! found index))
+      (set! index (+ index 1)))
+    (when (< found 0) (return (NormalizeUnit.Ok unit)))
+    (let
+      [prefix : i64 (array-ref state.opaque-prefix-loans found)]
+      [holder : i64 (array-ref state.opaque-binders found)]
+      [instant : i64 state.loan-count]
+      [direct? : bool
+        (or
+          (= prefix -1)
+          (and
+            (>= prefix 0)
+            (normalize-i64-member?
+              (& state.opaque-places)
+              (array-ref state.body.loans prefix).place.index)))]
+      (when
+        (not
+          (or
+            direct?
+            (and
+              (>= prefix 0)
+              (own.ownership-loan-exclusive?
+                (& (array-ref state.body.loans prefix))))))
+        (return (NormalizeUnit.Ok unit)))
+      (try (normalize-charge! state 1 1 0))
+      (normalize-loan-append!
+        state
+        (own.OwnershipLoan
+          (normalize-place-id (& state) holder)
+          own.OwnershipLoanKind.Exclusive
+          (if direct?
+            own.OwnershipLoanOrigin.Direct
+            (own.OwnershipLoanOrigin.Parent
+              (own.OwnershipLoanId
+                (typed.typed-body-copy (& state.body.id))
+                prefix)))
+          (own.ownership-source-copy source)))
+      (normalize-push! state.prefix-loans instant)
+      (normalize-push! state.prefix-triggers loan)
+      ;; Emitted before it is an instant loan, so an opaque holder's own
+      ;; path is reached.
+      (try
+        (normalize-emit!
+          state
+          block
+          (if direct?
+            (own.OwnershipOperation.Borrow
+              (own.OwnershipLoanId
+                (typed.typed-body-copy (& state.body.id))
+                instant))
+            (own.OwnershipOperation.Reborrow
+              (own.OwnershipLoanId
+                (typed.typed-body-copy (& state.body.id))
+                instant)))
+          source))
+      (normalize-push! state.referent-access-loans instant)
+      (NormalizeUnit.Ok unit))))
+
 (define (normalize-emit!
   [state : (&mut state NormalizeState)]
   [block : i64]
@@ -2449,6 +2570,8 @@
                 [(own.OwnershipAccess.Write) true]
                 [(own.OwnershipAccess.Read) false])))]
         [_ unit])]
+    [_prefix : unit
+      (try (normalize-write-prefix! state block (& operation) source))]
     ;; The copy, then the instruction's record.
     [_source-charge : unit
       (try (normalize-source-copies-charge! state source 1 1 1))]
@@ -3141,6 +3264,7 @@
                     own.OwnershipLoanKind.Shared)
                   own.OwnershipLoanOrigin.Direct
                   (own.ownership-source-copy source)))
+              (normalize-push! state.referent-access-loans loan)
               (try
                 (normalize-emit!
                   state
@@ -3150,7 +3274,6 @@
                       (typed.typed-body-copy (& state.body.id))
                       loan))
                   source))
-              (normalize-push! state.referent-access-loans loan)
               (normalize-push-i64! (&mut moved) opaque)))
           (set! index (+ index 1))))
       (set! cursor (+ cursor 1)))
@@ -6046,6 +6169,9 @@
                 (normalize-push! state.opaque-binders route.place)
                 (normalize-push! state.opaque-places fresh)
                 (normalize-push! state.opaque-kinds reference-kind)
+                (normalize-push!
+                  state.opaque-prefix-loans
+                  (cond [(>= route.loan 0) route.loan] [(< via 0) -1] [else -2]))
                 (normalize-note-deref! state fresh route.place)
                 fresh))]
           [loan : i64 state.loan-count]
@@ -7245,7 +7371,6 @@
       (let
         [source : own.OwnershipSource
           (try (normalize-loan-source-copy! state loan))]
-        (set! (array-ref state.deferred-loans found) -1)
         (set!
           (array-ref state.body.loans loan)
           (own.OwnershipLoan
@@ -7257,12 +7382,19 @@
               own.OwnershipLoanKind.Shared)
             own.OwnershipLoanOrigin.Direct
             (own.ownership-source-copy (& source))))
-        (normalize-emit!
-          state
-          block
-          (own.OwnershipOperation.Borrow
-            (own.OwnershipLoanId (typed.typed-body-copy (& state.body.id)) loan))
-          (& source))))))
+        ;; Still deferred while its issue is emitted: the issue precedes the
+        ;; access and is not one (`normalize-write-prefix!`).
+        (try
+          (normalize-emit!
+            state
+            block
+            (own.OwnershipOperation.Borrow
+              (own.OwnershipLoanId
+                (typed.typed-body-copy (& state.body.id))
+                loan))
+            (& source)))
+        (set! (array-ref state.deferred-loans found) -1)
+        (NormalizeUnit.Ok unit)))))
 
 (define (normalize-borrow-emit!
   [state : (&mut state NormalizeState)]
@@ -7979,7 +8111,8 @@
             (& state)
             (array-ref state.body.loans loan).place.index
             first
-            end))
+            end)
+          (normalize-store-prefix? (& state) loan))
         (begin
           (normalize-push! state.store-loans loan)
           (normalize-push! state.store-elements element)))
@@ -8052,6 +8185,23 @@
         (= (array-ref state.body.loans loan).place.index place)
         (set! found true))
       (set! loan (+ loan 1)))
+    found))
+
+;; Whether `loan` is an instant loan `normalize-write-prefix!` issued before
+;; a store loan's access.
+(define (normalize-store-prefix?
+  [state : (& state NormalizeState)]
+  [loan : i64]) : bool
+  (let
+    [index : i64 0]
+    [found : bool false]
+    (while (and (not found) (< index (array-length state.prefix-loans)))
+      (when
+        (= (array-ref state.prefix-loans index) loan)
+        (set!
+          found
+          (normalize-store-loan? state (array-ref state.prefix-triggers index))))
+      (set! index (+ index 1)))
     found))
 
 (define (normalize-store-loan? [state : (& state NormalizeState)] [loan : i64]) : bool
@@ -18741,6 +18891,9 @@
           0
           0
           -1
+          (normalize-no-i64s)
+          (normalize-no-i64s)
+          (normalize-no-i64s)
           (normalize-no-i64s)
           (normalize-no-i64s)
           (normalize-no-i64s)

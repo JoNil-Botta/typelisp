@@ -791,3 +791,929 @@
     (unsafe
       (ptr-write! (ptr-offset out size) 0)
       (string-from-bytes (ptr-cast out : (Ptr u8)) size))))
+
+;; Identical code folding over the final text of a closed executable. Two
+;; generated functions whose text is the same up to the names of the labels
+;; each one defines -- typically vector and generic instantiations over types
+;; of one layout -- keep one body. The other symbol, and every label its body
+;; defined, become labels at the same place in the kept body, so each call,
+;; branch and relocation still resolves.
+;;
+;; A unit is `.globl S` after a blank or closing directive line, ELF `.type S,@function` and
+;; `S:`, and its body up to the `.size S` line (ELF) or the
+;; SEH end label or a complete leaf ending before the next global (COFF).
+;; Blank lines can occur before a tail jump. They are part of the body.
+;;  * its body holds only instructions, local labels and comments: a
+;;    located abort row (keyed by pc), a jump table, CFI or any other
+;;    directive keeps it;
+;;  * every mention of S outside its own unit is a direct call or jump, so no
+;;    code or data can compare its address with another function's;
+;;  * the image is closed, which is the caller's contract.
+;; The folded COFF unit's .pdata row is dropped: the kept body's row covers its
+;; code. Its out-of-line .xdata, which later rows may name, stays.
+;; Bodies hash once with label and quoted names masked; only units whose masks
+;; collide are compared exactly, each against the first unit of its group.
+(define fold-stride : i64
+  8)
+(define fold-header : i64
+  0)
+(define fold-name : i64
+  1)
+(define fold-name-end : i64
+  2)
+(define fold-body : i64
+  3)
+(define fold-footer : i64
+  4)
+(define fold-end : i64
+  5)
+(define fold-shape : i64
+  6)
+(define fold-unwind : i64
+  7)
+
+(define (fold-field [units : (& units i64_vec.Vec)] [u : i64] [field : i64]) : i64
+  (i64_vec.get units (+ (* u fold-stride) field) -1))
+
+(define (fold-mix [hash : i64] [value : i64]) : i64
+  (+ (* hash 131) value))
+
+;; Per-unit slots of the fold table: the kept unit a folded unit names (-1
+;; when kept), the kept unit's first and last folded twins, a twin's next
+;; twin, and a twin's label cursor while its kept body renders.
+(define fold-slots : i64
+  5)
+(define fold-canonical : i64
+  0)
+(define fold-first-twin : i64
+  1)
+(define fold-last-twin : i64
+  2)
+(define fold-next-twin : i64
+  3)
+(define fold-cursor : i64
+  4)
+
+(define (fold-get [table : (MutPtr i64)] [u : i64] [slot : i64]) : i64
+  (unsafe
+    (ptr-read (ptr-offset table (+ (* u fold-slots) slot)))))
+
+(define (fold-put! [table : (MutPtr i64)] [u : i64] [slot : i64] [value : i64]) : unit
+  (unsafe
+    (ptr-write! (ptr-offset table (+ (* u fold-slots) slot)) value)))
+
+;; The position after S at `pos`, or -1.
+(define (fold-name-at
+  [data : (Ptr u8)]
+  [pos : i64]
+  [limit : i64]
+  [name : i64]
+  [name-end : i64]) : i64
+  (let
+    [n : i64 (- name-end name)]
+    (if (and (<= (+ pos n) limit) (same-range? data name pos n))
+      (+ pos n)
+      -1)))
+
+;; Whether [start, end) is `prefix S middle S\n` (`twice`) or `prefix S middle`.
+(define (fold-name-line?
+  [data : (Ptr u8)]
+  [start : i64]
+  [end : i64]
+  [prefix : (& str)]
+  [name : i64]
+  [name-end : i64]
+  [middle : (& str)]
+  [twice : bool]) : bool
+  (and
+    (has-prefix? data start end prefix)
+    (let
+      [after : i64
+        (fold-name-at
+          data
+          (+ start (string.string-length prefix))
+          end
+          name
+          name-end)]
+      (and
+        (>= after 0)
+        (has-prefix? data after end middle)
+        (if (not twice)
+          (= (+ after (string.string-length middle)) end)
+          (=
+            (fold-name-at
+              data
+              (+ after (string.string-length middle))
+              end
+              name
+              name-end)
+            (- end 1)))))))
+
+;; 1 for a label definition, 2 for an instruction or comment, 0 otherwise.
+(define (fold-body-line [data : (Ptr u8)] [start : i64] [end : i64]) : i64
+  (let
+    [byte : u8
+      (if (> (- end start) 4)
+        (unsafe
+          (ptr-read (ptr-offset data (+ start 4))))
+        0)]
+    (cond
+      [(label-line? data start end) 1]
+      [(not (has-prefix? data start end "    ")) 0]
+      [(and (>= byte 97) (<= byte 122)) 2]
+      [(has-prefix? data start end "    # ") 2]
+      [else 0])))
+
+;; Whether a symbol token starts at `pos`, after the byte `prev`.
+(define (fold-token-start? [byte : u8] [prev : u8]) : bool
+  (or (= byte 34) (and (symbol-byte? byte) (not (symbol-byte? prev)))))
+
+;; Mixes [start, end) into `hash`, each `.L` or quoted name and the unit's
+;; own name S masked.
+(define (fold-shape-line
+  [data : (Ptr u8)]
+  [start : i64]
+  [end : i64]
+  [name : i64]
+  [name-end : i64]
+  [hash : i64]) : i64
+  (unsafe
+    (let
+      [h : i64 hash]
+      [pos : i64 start]
+      [prev : u8 32]
+      (while (< pos end)
+        (let
+          [byte : u8 (ptr-read (ptr-offset data pos))]
+          (if (or
+            (= byte 34)
+            (and
+              (not (symbol-byte? prev))
+              (or
+                (and
+                  (= byte 46)
+                  (< (+ pos 1) end)
+                  (= (ptr-read (ptr-offset data (+ pos 1))) 76))
+                (and
+                  (= byte 95)
+                  (=
+                    (fold-name-at data pos end name name-end)
+                    (tuple-ref (symbol-token data pos end) 1))))))
+            (begin
+              (set! pos (tuple-ref (symbol-token data pos end) 1))
+              (set! h (fold-mix h 1))
+              (set! prev 32))
+            (begin
+              (set! h (fold-mix h (cast byte : i64)))
+              (set! prev byte)
+              (+= pos 1)))))
+      h)))
+
+;; Read only the footer produced by compiler-backend-win64-unwind-close-text.
+;; Preserve an interned .xdata definition at its original position. Its ID is
+;; part of body equivalence. Associative COMDAT rows belong to their section.
+(define (fold-unwind-footer
+  [data : (Ptr u8)]
+  [footer : i64]
+  [limit : i64]
+  [name : i64]
+  [name-end : i64]) : (Tuple i64 i64)
+  (let
+    [end-label : i64 (line-end data footer limit)]
+    [pos : i64 end-label]
+    (when
+      (has-prefix? data pos limit "    .pushsection .xdata,\"dr\"\n")
+      (set! pos (line-end data pos limit))
+      (while (and
+        (< pos limit)
+        (not (has-prefix? data pos limit "    .popsection\n")))
+        (set! pos (line-end data pos limit)))
+      (set! pos (line-end data pos limit)))
+    (unless
+      (has-prefix? data pos limit "    .pushsection .pdata,\"dr\"\n    .rva ")
+      (return (tuple -1 -1)))
+    (set!
+      pos
+      (fold-name-at data (+ (line-end data pos limit) 9) limit name name-end))
+    (unless
+      (and (>= pos 0) (has-prefix? data pos limit ", "))
+      (return (tuple -1 -1)))
+    (set! pos (fold-name-at data (+ pos 2) limit footer (- end-label 2)))
+    (unless
+      (and (>= pos 0) (has-prefix? data pos limit ", .L_tl_xdata_"))
+      (return (tuple -1 -1)))
+    (+= pos 14)
+    (let
+      [start : i64 pos]
+      [id : i64 0]
+      (unsafe
+        (while (and
+          (< pos limit)
+          (>= (ptr-read (ptr-offset data pos)) 48)
+          (<= (ptr-read (ptr-offset data pos)) 57))
+          (set!
+            id
+            (+ (* id 10) (- (cast (ptr-read (ptr-offset data pos)) : i64) 48)))
+          (+= pos 1)))
+      (if (and (> pos start) (has-prefix? data pos limit "\n    .popsection\n"))
+        (tuple (+ pos 17) id)
+        (tuple -1 -1)))))
+
+;; Records the unit whose `.globl` line starts at `start` and returns its end,
+;; or returns -1 when no foldable unit starts there.
+(define (fold-scan-unit!
+  [data : (Ptr u8)]
+  [start : i64]
+  [length : i64]
+  [coff : bool]
+  [units : (&mut i64_vec.Vec)]) : i64
+  (let
+    [first-end : i64 (line-end data start length)]
+    [name : i64 (+ start 7)]
+    [name-end : i64 (tuple-ref (symbol-token data name first-end) 1)]
+    [pos : i64 first-end]
+    [body : i64 -1]
+    [footer : i64 -1]
+    [end-of-unit : i64 -1]
+    [terminal : bool false]
+    [unwind : i64 -1]
+    [hash : i64 0]
+    (when (!= name-end (- first-end 1)) (return -1))
+    (when
+      (not coff)
+      (let
+        [end : i64 (line-end data pos length)]
+        (when
+          (not
+            (fold-name-line?
+              data
+              pos
+              end
+              "    .type "
+              name
+              name-end
+              ",@function\n"
+              false))
+          (return -1))
+        (set! pos end)))
+    (when
+      (!=
+        (fold-name-at data pos length name name-end)
+        (- (line-end data pos length) 2))
+      (return -1))
+    (set! body pos)
+    (while (and (< footer 0) (< pos length))
+      (let
+        [end : i64 (line-end data pos length)]
+        (cond
+          [(and
+            (not coff)
+            (fold-name-line?
+              data
+              pos
+              end
+              "    .size "
+              name
+              name-end
+              ", . - "
+              true))
+            (set! footer pos)
+            (set! end-of-unit end)]
+          [(and coff (line-is? data pos end "\n"))
+            (if (and
+              terminal
+              (or (= end length) (has-prefix? data end length ".globl ")))
+              (begin
+                (set! footer pos)
+                (set! end-of-unit pos))
+              (set! pos end))]
+          [(and
+            coff
+            (label-line? data pos end)
+            (has-prefix? data pos end ".L_tl_seh_end_"))
+            (set! footer pos)
+            (let
+              [row (fold-unwind-footer data pos length name name-end)]
+              (set! end-of-unit (tuple-ref row 0))
+              (set! unwind (tuple-ref row 1)))
+            (when (< end-of-unit 0) (return -1))]
+          [else
+            (let
+              [kind : i64 (fold-body-line data pos end)]
+              (cond
+                [(= kind 0) (return -1)]
+                [(= kind 1)
+                  (unless
+                    (or (= pos body) (has-prefix? data pos end ".Lf"))
+                    (return -1))
+                  (set! terminal false)
+                  (set! hash (fold-mix hash 7))]
+                [else
+                  (set!
+                    terminal
+                    (or
+                      (line-is? data pos end "    ret\n")
+                      (has-prefix? data pos end "    jmp ")))
+                  (set! hash (fold-shape-line data pos end name name-end hash))])
+              (set! pos end))])))
+    (when (< footer 0) (return -1))
+    (i64_vec.push-ref! units start)
+    (i64_vec.push-ref! units name)
+    (i64_vec.push-ref! units name-end)
+    (i64_vec.push-ref! units body)
+    (i64_vec.push-ref! units footer)
+    (i64_vec.push-ref! units end-of-unit)
+    (i64_vec.push-ref! units (fold-mix hash unwind))
+    (i64_vec.push-ref! units unwind)
+    end-of-unit))
+
+(define (fold-scan-units [data : (Ptr u8)] [length : i64] [coff : bool]) : i64_vec.Vec
+  (let
+    [units : i64_vec.Vec (i64_vec.with-capacity 4096)]
+    [pos : i64 0]
+    [blank : bool true]
+    [text-section : bool false]
+    [pushed : i64 0]
+    (while (< pos length)
+      (let
+        [end : i64 (line-end data pos length)]
+        [next : i64
+          (if (and
+            text-section
+            (= pushed 0)
+            blank
+            (has-prefix? data pos end ".globl _tl_"))
+            (fold-scan-unit! data pos length coff (&mut units))
+            -1)]
+        (if (>= next 0)
+          (begin
+            (set! blank false)
+            (set! pos next))
+          (begin
+            ;; Only ordinary .text can share definitions across functions.
+            (let
+              [first : i64
+                (if (has-prefix? data pos end "    ")
+                  (+ pos 4)
+                  pos)]
+              (when
+                (has-prefix? data first end ".")
+                (cond
+                  [(has-prefix? data first end ".pushsection ") (+= pushed 1)]
+                  [(line-is? data first end ".popsection\n") (-= pushed 1)]
+                  [(or
+                      (line-is? data first end ".text\n")
+                      (line-is? data first end ".section .text\n"))
+                    (set! text-section (= pushed 0))]
+                  [(or
+                      (has-prefix? data first end ".section ")
+                      (line-is? data first end ".data\n")
+                      (line-is? data first end ".bss\n")
+                      (has-prefix? data first end ".subsection ")
+                      (line-is? data first end ".previous\n"))
+                    (set! text-section false)]
+                  [else unit])))
+            (set!
+              blank
+              (or
+                (line-is? data pos end "\n")
+                (line-is? data pos end "    .endm\n")
+                (line-is? data pos end "    .popsection\n")
+                (line-is? data pos end "    .text\n")
+                (line-is? data pos end ".text\n")
+                (has-prefix? data pos end "    .size _tl_")))
+            (set! pos end)))))
+    units))
+
+;; The token of a direct `call`/`jmp`/`jcc` line, whole to its newline.
+(define (fold-direct-branch? [data : (Ptr u8)] [start : i64] [end : i64]) : bool
+  (let
+    [operand : i64
+      (cond
+        [(has-prefix? data start end "    call ") (+ start 9)]
+        [(has-prefix? data start end "    j")
+          (let
+            [cursor : i64 (+ start 5)]
+            (unsafe
+              (while (and
+                (< cursor end)
+                (>= (ptr-read (ptr-offset data cursor)) 97)
+                (<= (ptr-read (ptr-offset data cursor)) 122))
+                (+= cursor 1))
+              (if (and
+                (< cursor end)
+                (= (ptr-read (ptr-offset data cursor)) 32))
+                (+ cursor 1)
+                -1)))]
+        [else -1])]
+    (and
+      (>= operand 0)
+      (< operand (- end 1))
+      (= (tuple-ref (symbol-token data operand end) 1) (- end 1)))))
+
+;; Entry and block addresses can both escape. Record every non-branch use
+;; outside the candidate's recognized symbol and unwind metadata. A hash
+;; collision keeps a body. The immediate prefix '$' can precede a symbol.
+(define (fold-taken-names
+  [data : (Ptr u8)]
+  [length : i64]
+  [units : (& units i64_vec.Vec)]) : label_map.Map
+  (let
+    [taken : label_map.Map (label_map.with-capacity 1024)]
+    [count : i64 (/ (i64_vec.len units) fold-stride)]
+    [u : i64 0]
+    [pos : i64 0]
+    (while (< pos length)
+      (cond
+        [(and (< u count) (= pos (fold-field units u fold-header)))
+          (set! pos (fold-field units u fold-body))]
+        [(and (< u count) (= pos (fold-field units u fold-footer)))
+          (set! pos (fold-field units u fold-end))
+          (+= u 1)]
+        [else
+          (let
+            [end : i64 (line-end data pos length)]
+            (unless
+              (or (label-line? data pos end) (fold-direct-branch? data pos end))
+              (let
+                [cursor : i64 pos]
+                (unsafe
+                  (while (< cursor end)
+                    (let
+                      [byte : u8 (ptr-read (ptr-offset data cursor))]
+                      (if (or
+                        (and (= byte 95) (has-prefix? data cursor end "_tl_"))
+                        (and (= byte 46) (has-prefix? data cursor end ".Lf")))
+                        (let
+                          [token (symbol-token data cursor end)]
+                          (label_map.insert-ref!
+                            (&mut taken)
+                            (tuple-ref token 0)
+                            1)
+                          (set! cursor (tuple-ref token 1)))
+                        (+= cursor 1)))))))
+            (set! pos end))]))
+    taken))
+
+;; Indexes the labels a unit body defines: name hash -> 1 + position in
+;; `starts` (each a label line start).
+(define (fold-unit-labels!
+  [data : (Ptr u8)]
+  [units : (& units i64_vec.Vec)]
+  [u : i64]
+  [labels : (&mut label_map.Map)]
+  [starts : (&mut i64_vec.Vec)]) : unit
+  (let
+    [pos : i64 (fold-field units u fold-body)]
+    [footer : i64 (fold-field units u fold-footer)]
+    (label_map.clear-ref! labels)
+    (set! starts.len 0)
+    (while (< pos footer)
+      (let
+        [end : i64 (line-end data pos footer)]
+        (when
+          (label-line? data pos end)
+          (i64_vec.push-ref! starts pos)
+          (label_map.insert-ref!
+            labels
+            (tuple-ref (symbol-token data pos end) 0)
+            (i64_vec.len starts)))
+        (set! pos end)))))
+
+;; The ordinal of the body label named by [start, end), or -1.
+(define (fold-label-ordinal
+  [data : (Ptr u8)]
+  [start : i64]
+  [end : i64]
+  [labels : (& labels label_map.Map)]
+  [starts : (& starts i64_vec.Vec)]) : i64
+  (let
+    [entry : i64
+      (label_map.get-value-or
+        labels
+        (tuple-ref (symbol-token data start end) 0)
+        0)]
+    [n : i64 (- end start)]
+    [at : i64 (i64_vec.get starts (- entry 1) 0)]
+    (if (and
+      (> entry 0)
+      (same-range? data at start n)
+      (=
+        (unsafe
+          (ptr-read (ptr-offset data (+ at n))))
+        58))
+      (- entry 1)
+      -1)))
+
+;; Hash of a unit body with each label it defines replaced by its ordinal.
+(define (fold-exact-hash
+  [data : (Ptr u8)]
+  [start : i64]
+  [footer : i64]
+  [labels : (& labels label_map.Map)]
+  [starts : (& starts i64_vec.Vec)]) : i64
+  (unsafe
+    (let
+      [h : i64 0]
+      [pos : i64 start]
+      [prev : u8 10]
+      (while (< pos footer)
+        (let
+          [byte : u8 (ptr-read (ptr-offset data pos))]
+          (if (fold-token-start? byte prev)
+            (let
+              [end : i64 (tuple-ref (symbol-token data pos footer) 1)]
+              [ordinal : i64 (fold-label-ordinal data pos end labels starts)]
+              (if (>= ordinal 0)
+                (set! h (fold-mix (fold-mix h 2) ordinal))
+                (set! h (fold-mix h (range-hash data pos end))))
+              (set! prev (ptr-read (ptr-offset data (- end 1))))
+              (set! pos end))
+            (begin
+              (set! h (fold-mix h (cast byte : i64)))
+              (set! prev byte)
+              (+= pos 1)))))
+      h)))
+
+;; Whether two unit bodies are the same up to the labels each one defines.
+(define (fold-same-body?
+  [data : (Ptr u8)]
+  [a : i64]
+  [a-footer : i64]
+  [a-labels : (& a-labels label_map.Map)]
+  [a-starts : (& a-starts i64_vec.Vec)]
+  [b : i64]
+  [b-footer : i64]
+  [b-labels : (& b-labels label_map.Map)]
+  [b-starts : (& b-starts i64_vec.Vec)]) : bool
+  (unsafe
+    (let
+      [pa : i64 a]
+      [pb : i64 b]
+      [prev : u8 10]
+      (while (and (< pa a-footer) (< pb b-footer))
+        (let
+          [byte : u8 (ptr-read (ptr-offset data pa))]
+          [other : u8 (ptr-read (ptr-offset data pb))]
+          (if (fold-token-start? byte prev)
+            (let
+              [ea : i64 (tuple-ref (symbol-token data pa a-footer) 1)]
+              [eb : i64 (tuple-ref (symbol-token data pb b-footer) 1)]
+              [oa : i64 (fold-label-ordinal data pa ea a-labels a-starts)]
+              [ob : i64 (fold-label-ordinal data pb eb b-labels b-starts)]
+              (when (not (fold-token-start? other prev)) (return false))
+              (when
+                (if (or (>= oa 0) (>= ob 0))
+                  (!= oa ob)
+                  (or
+                    (!= (- ea pa) (- eb pb))
+                    (not (same-range? data pa pb (- ea pa)))))
+                (return false))
+              (set! prev (ptr-read (ptr-offset data (- ea 1))))
+              (set! pa ea)
+              (set! pb eb))
+            (begin
+              (when (!= byte other) (return false))
+              (set! prev byte)
+              (+= pa 1)
+              (+= pb 1)))))
+      (and (= pa a-footer) (= pb b-footer)))))
+
+;; Advances twin `u`'s label cursor past its next label line, appending that
+;; line when writing; returns the new length.
+(define (fold-emit-next-label!
+  [data : (Ptr u8)]
+  [units : (& units i64_vec.Vec)]
+  [table : (MutPtr i64)]
+  [u : i64]
+  [out : (MutPtr u8)]
+  [write? : bool]
+  [written : i64]) : i64
+  (let
+    [pos : i64 (fold-get table u fold-cursor)]
+    [limit : i64 (fold-field units u fold-footer)]
+    [result : i64 written]
+    [found : bool false]
+    (while (and (not found) (< pos limit))
+      (let
+        [end : i64 (line-end data pos limit)]
+        (when
+          (label-line? data pos end)
+          (set!
+            result
+            (emit-bytes!
+              out
+              write?
+              written
+              (unsafe
+                (ptr-offset data pos))
+              (- end pos)))
+          (set! found true))
+        (set! pos end)))
+    (fold-put! table u fold-cursor pos)
+    result))
+
+;; Appends `prefix S middle [S] suffix` for unit `u` when writing.
+(define (fold-emit-name-line!
+  [data : (Ptr u8)]
+  [units : (& units i64_vec.Vec)]
+  [u : i64]
+  [prefix : String]
+  [middle : String]
+  [twice : bool]
+  [out : (MutPtr u8)]
+  [write? : bool]
+  [written : i64]) : i64
+  (let
+    [name : (Ptr u8)
+      (unsafe
+        (ptr-offset data (fold-field units u fold-name)))]
+    [n : i64
+      (- (fold-field units u fold-name-end) (fold-field units u fold-name))]
+    [w : i64
+      (emit-bytes! out write? (emit-text! out write? written prefix) name n)]
+    (set! w (emit-text! out write? w middle))
+    (when
+      twice
+      (set! w (emit-text! out write? (emit-bytes! out write? w name n) "\n")))
+    w))
+
+;; Writes the folded text: a folded unit is left out (but for its COFF
+;; .xdata); a kept unit with folded twins gains their symbols at its entry,
+;; their labels after each of its own, and (ELF) their `.size` lines.
+(define (fold-render-into
+  [data : (Ptr u8)]
+  [length : i64]
+  [coff : bool]
+  [units : (& units i64_vec.Vec)]
+  [table : (MutPtr i64)]
+  [out : (MutPtr u8)]) : i64
+  (let
+    [count : i64 (/ (i64_vec.len units) fold-stride)]
+    [written : i64 0]
+    [copied : i64 0]
+    (for [index (iterator.range 0 count)]
+      (let
+        [body : i64 (fold-field units index fold-body)]
+        [footer : i64 (fold-field units index fold-footer)]
+        [end-of-unit : i64 (fold-field units index fold-end)]
+        [first : i64 (fold-get table index fold-first-twin)]
+        (cond
+          [(>= (fold-get table index fold-canonical) 0)
+            (set!
+              written
+              (emit-bytes!
+                out
+                true
+                written
+                (unsafe
+                  (ptr-offset data copied))
+                (- (fold-field units index fold-header) copied)))
+            (when
+              coff
+              (let
+                [pos : i64 (line-end data footer end-of-unit)]
+                [keep : bool false]
+                (while (< pos end-of-unit)
+                  (let
+                    [end : i64 (line-end data pos end-of-unit)]
+                    (when
+                      (has-prefix? data pos end "    .pushsection ")
+                      (set!
+                        keep
+                        (has-prefix? data pos end "    .pushsection .xdata")))
+                    (when
+                      keep
+                      (set!
+                        written
+                        (emit-bytes!
+                          out
+                          true
+                          written
+                          (unsafe
+                            (ptr-offset data pos))
+                          (- end pos))))
+                    (set! pos end)))))
+            (set! copied end-of-unit)]
+          [(>= first 0)
+            (set!
+              written
+              (emit-bytes!
+                out
+                true
+                written
+                (unsafe
+                  (ptr-offset data copied))
+                (- body copied)))
+            (let
+              [twin : i64 first]
+              (while (>= twin 0)
+                (set!
+                  written
+                  (fold-emit-name-line!
+                    data
+                    units
+                    twin
+                    ".globl "
+                    "\n"
+                    false
+                    out
+                    true
+                    written))
+                (when
+                  (not coff)
+                  (set!
+                    written
+                    (fold-emit-name-line!
+                      data
+                      units
+                      twin
+                      "    .type "
+                      ",@function\n"
+                      false
+                      out
+                      true
+                      written)))
+                (fold-put!
+                  table
+                  twin
+                  fold-cursor
+                  (fold-field units twin fold-body))
+                (set! twin (fold-get table twin fold-next-twin))))
+            (let
+              [pos : i64 body]
+              (while (< pos footer)
+                (let
+                  [end : i64 (line-end data pos footer)]
+                  [twin : i64
+                    (if (label-line? data pos end)
+                      first
+                      -1)]
+                  (set!
+                    written
+                    (emit-bytes!
+                      out
+                      true
+                      written
+                      (unsafe
+                        (ptr-offset data pos))
+                      (- end pos)))
+                  (while (>= twin 0)
+                    (set!
+                      written
+                      (fold-emit-next-label!
+                        data
+                        units
+                        table
+                        twin
+                        out
+                        true
+                        written))
+                    (set! twin (fold-get table twin fold-next-twin)))
+                  (set! pos end))))
+            (set!
+              written
+              (emit-bytes!
+                out
+                true
+                written
+                (unsafe
+                  (ptr-offset data footer))
+                (- end-of-unit footer)))
+            (let
+              [twin : i64
+                (if coff
+                  -1
+                  first)]
+              (while (>= twin 0)
+                (set!
+                  written
+                  (fold-emit-name-line!
+                    data
+                    units
+                    twin
+                    "    .size "
+                    ", . - "
+                    true
+                    out
+                    true
+                    written))
+                (set! twin (fold-get table twin fold-next-twin))))
+            (set! copied end-of-unit)]
+          [else unit])))
+    (emit-bytes!
+      out
+      true
+      written
+      (unsafe
+        (ptr-offset data copied))
+      (- length copied))))
+
+;; Whether unit `u` repeats the body of `kept` up to the labels each defines.
+(define (fold-twin?
+  [data : (Ptr u8)]
+  [units : (& units i64_vec.Vec)]
+  [kept : i64]
+  [u : i64]
+  [labels : (& labels label_map.Map)]
+  [starts : (& starts i64_vec.Vec)]) : bool
+  (let
+    [kept-labels : label_map.Map (label_map.with-capacity 64)]
+    [kept-starts : i64_vec.Vec (i64_vec.with-capacity 64)]
+    (when
+      (!= (fold-field units kept fold-unwind) (fold-field units u fold-unwind))
+      (return false))
+    (fold-unit-labels! data units kept (&mut kept-labels) (&mut kept-starts))
+    (fold-same-body?
+      data
+      (fold-field units kept fold-body)
+      (fold-field units kept fold-footer)
+      (& kept-labels)
+      (& kept-starts)
+      (fold-field units u fold-body)
+      (fold-field units u fold-footer)
+      labels
+      starts)))
+
+;; See the comment above `fold-stride`.
+(define (fold-identical-functions [asm : String] [coff : bool]) : String
+  (let
+    [data : (Ptr u8)
+      (unsafe
+        (string-data (& asm)))]
+    [length : i64 (string.string-length (& asm))]
+    [units : i64_vec.Vec (fold-scan-units data length coff)]
+    [count : i64 (/ (i64_vec.len (& units)) fold-stride)]
+    [shapes : label_map.Map (label_map.with-capacity (* 2 count))]
+    [taken : label_map.Map (fold-taken-names data length (& units))]
+    [exact : label_map.Map (label_map.with-capacity 1024)]
+    [labels : label_map.Map (label_map.with-capacity 64)]
+    [starts : i64_vec.Vec (i64_vec.with-capacity 64)]
+    [table : (MutPtr i64)
+      (unsafe
+        (ptr-cast
+          (runtime.runtime-alloc (* (+ (* count fold-slots) 1) 8))
+          : (MutPtr i64)))]
+    [folded : i64 0]
+    (for [index (iterator.range 0 count)]
+      (let
+        [shape : i64 (fold-field (& units) index fold-shape)]
+        (label_map.insert-ref!
+          (&mut shapes)
+          shape
+          (+ (label_map.get-value-or (& shapes) shape 0) 1))
+        (for [slot (iterator.range 0 fold-slots)]
+          (fold-put! table index slot -1))))
+    (for [index (iterator.range 0 count)]
+      (when
+        (>
+          (label_map.get-value-or
+            (& shapes)
+            (fold-field (& units) index fold-shape)
+            0)
+          1)
+        (fold-unit-labels! data (& units) index (&mut labels) (&mut starts))
+        (unless
+          (any? [at (& starts)]
+            (!=
+              (label_map.get-value-or
+                (& taken)
+                (tuple-ref
+                  (symbol-token
+                    data
+                    (deref at)
+                    (fold-field (& units) index fold-footer))
+                  0)
+                0)
+              0))
+          (let
+            [hash : i64
+              (fold-exact-hash
+                data
+                (fold-field (& units) index fold-body)
+                (fold-field (& units) index fold-footer)
+                (& labels)
+                (& starts))]
+            [kept : i64 (- (label_map.get-value-or (& exact) hash 0) 1)]
+            (cond
+              [(< kept 0) (label_map.insert-ref! (&mut exact) hash (+ index 1))]
+              [(fold-twin? data (& units) kept index (& labels) (& starts))
+                ;; Twins chain in text order behind the kept unit.
+                (let
+                  [tail : i64 (fold-get table kept fold-last-twin)]
+                  (if (< tail 0)
+                    (fold-put! table kept fold-first-twin index)
+                    (fold-put! table tail fold-next-twin index))
+                  (fold-put! table kept fold-last-twin index))
+                (fold-put! table index fold-canonical kept)
+                (+= folded 1)]
+              [else unit])))))
+    (if (= folded 0)
+      asm
+      ;; Folding only removes text, so the input length bounds the output.
+      (let
+        [out : (MutPtr u8) (runtime.runtime-alloc (+ length 1))]
+        [size : i64 (fold-render-into data length coff (& units) table out)]
+        (unsafe
+          (ptr-write! (ptr-offset out size) 0)
+          (string-from-bytes (ptr-cast out : (Ptr u8)) size))))))

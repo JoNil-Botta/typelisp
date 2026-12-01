@@ -1,5 +1,7 @@
 # Bounded raw DEFLATE decoding
 
+For short reads, short writes, and backpressure, see the [bounded I/O adapters](decode-adapters.md).
+
 `(import stdlib.compress.deflate)` provides the raw format in [RFC 1951](https://www.rfc-editor.org/rfc/rfc1951.html). It supports stored, fixed-Huffman and dynamic-Huffman blocks, overlapping matches and history across blocks. It does not parse zlib or gzip framing, encode data, or supply generic reader/writer adapters.
 
 [`examples/deflate_decode.tl`](../examples/deflate_decode.tl) decodes a stored member and preserves its trailing `TAIL` bytes. Both it and the conformance corpus run natively on Linux and Windows at optimization levels 0, 1 and 2.

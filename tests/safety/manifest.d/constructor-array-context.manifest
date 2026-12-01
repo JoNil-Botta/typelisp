@@ -1,0 +1,1 @@
+constructor_array_arena_brand_reject|check-fail|tests/safety/constructor_array_arena_brand_reject.tl|tests/safety/constructor_array_arena_brand_reject.tl:15:14|array elements must have same type: expected (& caller i64), found (& scratch i64)

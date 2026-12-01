@@ -4618,10 +4618,12 @@ Example:
   member and export order. COFF includes that directory and a second,
   little-endian linker member sorted by raw symbol bytes with stable ties.
   Long names share a first-use name table. GNU represents zero members by
-  the archive signature, while COFF emits both empty linker members. Archive
-  production uses the same resolved external definitions as object emission,
-  including COFF COMDAT keys. The profile version is a package runtime
-  freshness input. Foreign archives remain final-link inputs. Library packages
+  the archive signature, while COFF emits both empty linker members. A package
+  with no emitted module objects uses one logical placeholder object with an
+  empty export inventory. The in-process assemblers supply the resolved
+  external definitions, including COFF COMDAT keys. Package runtime freshness
+  includes the target, archive profile and route, and a digest of the archive
+  bytes. Foreign archives pass through as final-link inputs. Library packages
   (`kind "lib"`) also produce a host comptime image named
   `<package-name>.tlci` in the same profile directory. Executable packages
   (`kind "bin"`) produce only runtime artifacts. Direct dependency
@@ -8947,10 +8949,51 @@ ordinary, alternate, lower-hex, or upper-hex Debug. Outer Debug options never
 rewrite or enter that plan, and writer/stdout/stderr replay remains direct
 without a final combined String.
 
-Nominal structs/enums and other structural aggregates currently receive a
-focused Debug-specific unsupported-type diagnostic. They never fall through to
-`to-string` or `format-write`; the later owner-Debug/builder and aggregate
-layers extend this central dispatch independently from Display.
+A nominal struct or enum can provide Debug in its canonical owner module with
+`debug` or `debug-<NominalName>`. The hook has signature
+`(-> (& T) (&mut stdlib.format.Formatter) stdlib.format.DebugContext stdlib.format.FormatResult)`.
+A matching plain hook and matching qualified hook are ambiguous. A qualified
+hook takes precedence over a plain hook intended for another nominal in the
+same module, and must itself have the expected shape. A missing or wrong-shaped
+hook is diagnosed at the formatting site. Debug is independent from the
+`to-string` and `format-write` Display protocols. An unsafe Debug declaration
+requires an explicit unsafe context wherever its generated direct call appears.
+The check applies even when runtime control flow skips the call. Raw-pointer
+leaves retain their own call-site safety check.
+
+An owner hook receives a shared borrow of its value, the exclusive Formatter
+borrow for its destination, and the current context. Owned operands are
+evaluated once, and borrowed temporaries live through the direct call.
+`debug-child!` writes one child through the same dispatch. `debug-list`,
+`debug-tuple`, `debug-variant`, `debug-struct`, `debug-map`, and `debug-set`
+create lifetime-tied builders. Entry and field operations take a mutable
+borrow of the builder. The corresponding `*-finish` consumes it and reports
+the Formatter result. The exclusive Formatter loan stays live while the builder
+is in use.
+
+Compact builders use comma-space separators. A singleton tuple has a trailing
+comma, and a singleton tuple variant does not. Named structs use
+`Name { field: value }` and maps use `{key: value}`. Empty named structs and
+variants render their name. In pretty mode (`#`), each nonempty aggregate
+puts each entry on its own line, indented by four ASCII spaces per aggregate
+level and followed by a comma. The closing delimiter aligns with the opening
+line. Child integer leaves use the original `?`, `x?`, or `X?` mode.
+A write failure preserves the first status and prevents later writes and
+Debug hook calls in the same plan. String, stdout, stderr and caller writers
+use the same renderer.
+
+Top-level Debug starts with 64 remaining child descents. A builder entry,
+checked reference or Box descent spends one unit. At zero, a child writes
+ASCII `...` without evaluating the child expression, dereferencing it or
+calling its hook. A primitive at the current level still renders. Checked
+references and Box are transparent in the output. A conforming hook forwards
+the supplied context. Public constructors and the public formatting macro
+allow arbitrary hooks to start a separate Debug root, so this protocol does
+not bound recursion across deliberately restarted roots.
+
+Structural aggregates without an implemented Debug route receive a focused
+unsupported-type diagnostic. In particular arrays, slices and arbitrary
+tuples do not implicitly derive Debug.
 
 The `p` selector accepts direct `(Ptr T)` and `(MutPtr T)` values, plus a shared
 borrow whose referent has either raw-pointer type. It never dereferences the raw
@@ -9061,12 +9104,15 @@ nonzero value is a destination failure.
 first failure and skips every later plan piece and newline. `ByteBuf`, `TextBuf`,
 and `FileHandle` provide canonical adapters; `ByteBuf` and `TextBuf` use cells,
 while `FileHandle` uses its validated table ID as a direct context. Internal
-retained-Arguments String sinks use the same checked cell capability protocol;
-the raw formatter-cell write/result/status helpers are unsafe. So are the raw
-range helpers behind Debug quoting and padding (`format-debug-*`,
-`format-write-fill!`, `format-copy-rendered-range!`) and the retained-Arguments
-renderer call `arguments-renderer-call-at`: their safe callers establish the
-exact source and destination ranges first. Stdout and stderr
+retained-Arguments String sinks use the same checked cell capability protocol.
+Debug entry points take an exclusive Formatter reference, and child dispatch
+evaluates it once before testing status or depth. A retained Arguments tuple
+pairs a renderer with its exact anchor tuple type. Replay passes a shared
+borrow of that tuple and returns the updated Formatter state to the caller's
+exclusive reference. The raw formatter-cell and scalar renderer helpers are
+unsafe, as are the raw range helpers behind Debug quoting and padding
+(`format-debug-*`, `format-write-fill!`, `format-copy-rendered-range!`).
+Stdout and stderr
 use the same bounded callback contract without a writer cell. Direct sinks and
 retained Arguments construction do not allocate the final combined String,
 although Arguments aggregate storage, scalar conversion, option rendering,

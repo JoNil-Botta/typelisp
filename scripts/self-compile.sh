@@ -33,6 +33,7 @@ cd "$ROOT"
 . "$SC_TOOL_DIR/lib-self-compile.sh"
 
 SC_WAIT_SECONDS=${TYPELISP_SELF_COMPILE_WAIT_SECONDS:-1800}
+SC_QUEUED_WAIT_SECONDS=${TYPELISP_SELF_COMPILE_QUEUED_WAIT_SECONDS:-120}
 SC_POLL_SECONDS=${TYPELISP_SELF_COMPILE_POLL_SECONDS:-60}
 SC_JOB_SETTLE_SECONDS=120
 SC_API_ATTEMPTS=3
@@ -57,6 +58,8 @@ GitHub-hosted Actions the record is `local` and is never gated or reused:
 compare two local trees with the same-host delta in perf/README.md.
 --cached-base-only checks an already published base reference once and defers
 to the final check if none is usable. The final check may measure the base.
+TYPELISP_SELF_COMPILE_QUEUED_WAIT_SECONDS sets the grace period for a job
+that has yet to start (default 120s, capped by the overall reference wait).
 EOF
 }
 
@@ -95,9 +98,11 @@ sc_decimal() {
 }
 
 sc_validate_seconds TYPELISP_SELF_COMPILE_WAIT_SECONDS "$SC_WAIT_SECONDS"
+sc_validate_seconds TYPELISP_SELF_COMPILE_QUEUED_WAIT_SECONDS "$SC_QUEUED_WAIT_SECONDS"
 sc_validate_seconds TYPELISP_SELF_COMPILE_POLL_SECONDS "$SC_POLL_SECONDS"
 sc_validate_seconds TYPELISP_SELF_COMPILE_RETRY_DELAY "$SC_RETRY_DELAY"
 SC_WAIT_SECONDS=$(sc_decimal "$SC_WAIT_SECONDS")
+SC_QUEUED_WAIT_SECONDS=$(sc_decimal "$SC_QUEUED_WAIT_SECONDS")
 SC_POLL_SECONDS=$(sc_decimal "$SC_POLL_SECONDS")
 SC_RETRY_DELAY=$(sc_decimal "$SC_RETRY_DELAY")
 [ "$SC_WAIT_SECONDS" -le 1800 ] || sc_fail "TYPELISP_SELF_COMPILE_WAIT_SECONDS may not exceed 1800 (D-C15)"
@@ -365,7 +370,7 @@ sc_list_reference_runs() {
 # sc_fetch_run_artifact KIND COMMIT JOB ARTIFACT DEST
 #   Locate the newest push-to-main run of the reference workflow for COMMIT,
 #   require JOB (in that run's latest attempt) to be completed, and download
-#   ARTIFACT. Sets SC_RUN_STATUS to ok, pending, absent, rejected or
+#   ARTIFACT. Sets SC_RUN_STATUS to ok, queued, in_progress, absent, rejected or
 #   api-error, SC_RUN_ID and SC_RUN_ATTEMPT, SC_JOB_CONCLUSION, and appends
 #   reasons to DEST/reasons.
 sc_fetch_run_artifact() {
@@ -421,7 +426,10 @@ sc_fetch_run_artifact() {
         return 0
     fi
     if [ -z "$_sfra_jobstate" ] || [ "$_sfra_jobstatus" != completed ]; then
-        SC_RUN_STATUS=pending
+        case "$_sfra_jobstatus" in
+            in_progress) SC_RUN_STATUS=in_progress ;;
+            *) SC_RUN_STATUS=queued ;;
+        esac
         echo "$_sfra_kind: job '$_sfra_job' of run $SC_RUN_ID is ${_sfra_jobstatus:-not started}" >> "$_sfra_dest/reasons"
         return 0
     fi
@@ -452,7 +460,7 @@ sc_fetch_run_artifact() {
 
 # sc_resolve_reference COMMIT HEAD_RECORD DEST
 #   SC_REF_STATUS: ok (DEST/record.tsv is a verified comparable reference),
-#   pending, absent, rejected or api-error, with DEST/reasons.
+#   queued, in_progress, absent, rejected or api-error, with DEST/reasons.
 #   SC_REF_PROVEN_BUILDABLE: `yes` when the producing reference job succeeded
 #   and published a structurally valid, provenance- and tree-verified hosted
 #   record for COMMIT (even if rejected solely for measurement-identity
@@ -833,11 +841,11 @@ sc_cmd_check() {
         [ "$_scc_cached" = 0 ] || _scc_refdir="$_scc_out/reference-cached"
         sc_resolve_reference "$_scc_b" "$_scc_out/head.tsv" "$_scc_refdir"
         [ "$_scc_cached" = 0 ] || break
-        [ "$SC_REF_STATUS" = pending ] || break
-        [ "$_scc_waited" -lt "$SC_WAIT_SECONDS" ] || break
-        sc_log "reference for $_scc_b is pending; waiting"
-        sleep "$SC_POLL_SECONDS"
-        _scc_waited=$((_scc_waited + SC_POLL_SECONDS))
+        _scc_delay=$(sc_reference_poll_delay "$SC_REF_STATUS" "$_scc_waited" \
+            "$SC_WAIT_SECONDS" "$SC_QUEUED_WAIT_SECONDS" "$SC_POLL_SECONDS") || break
+        sc_log "reference for $_scc_b is $SC_REF_STATUS; waiting ${_scc_delay}s"
+        sleep "$_scc_delay"
+        _scc_waited=$((_scc_waited + _scc_delay))
     done
     _scc_eff_b=$_scc_b
     if [ "$SC_REF_STATUS" = ok ]; then
@@ -1233,10 +1241,10 @@ sc_ledger_pair_references() {
     _slp_waited=0
     while :; do
         sc_resolve_reference "$_slp_p" "$_slp_dest/landed.tsv" "$_slp_work/parent-reference-$_slp_waited"
-        [ "$SC_REF_STATUS" = pending ] || break
-        [ "$_slp_waited" -lt "$SC_WAIT_SECONDS" ] || break
-        sleep "$SC_POLL_SECONDS"
-        _slp_waited=$((_slp_waited + SC_POLL_SECONDS))
+        _slp_delay=$(sc_reference_poll_delay "$SC_REF_STATUS" "$_slp_waited" \
+            "$SC_WAIT_SECONDS" "$SC_QUEUED_WAIT_SECONDS" "$SC_POLL_SECONDS") || break
+        sleep "$_slp_delay"
+        _slp_waited=$((_slp_waited + _slp_delay))
     done
     if [ "$SC_REF_STATUS" = ok ]; then
         cp "$_slp_work/parent-reference-$_slp_waited/record.tsv" "$_slp_dest/parent.tsv"
@@ -1480,7 +1488,7 @@ sc_ledger_walk_line() {
     _slwl_entry=missing
     case "$SC_RUN_STATUS" in
         absent) _slwl_entry=zero-run ;;
-        pending) _slwl_entry=pending ;;
+        queued | in_progress) _slwl_entry=pending ;;
         api-error) echo "reading the ledger of $_slwl_x failed" > "$_slwl_dest/api-error" ;;
         ok)
             _slwl_a=$_slwl_dest/artifact

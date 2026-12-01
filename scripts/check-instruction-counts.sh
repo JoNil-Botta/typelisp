@@ -32,6 +32,7 @@ INSN_DECL_DIR=perf/insn-exec-declarations
 INSN_COMPARABLE_KEYS="procedure key.image_os key.valgrind key.as key.ld key.arch authority"
 INSN_REF_REQUIRED_KEYS="schema commit tree role authority procedure compiler_sha256 compiler_commit key.image_os key.valgrind key.as key.ld key.arch info.image_version info.cpu"
 INSN_WAIT_SECONDS=${TYPELISP_INSN_EXEC_WAIT_SECONDS:-1800}
+INSN_QUEUED_WAIT_SECONDS=${TYPELISP_IR_CHECK_QUEUED_WAIT_SECONDS:-120}
 INSN_POLL_SECONDS=${TYPELISP_INSN_EXEC_POLL_SECONDS:-60}
 INSN_API_ATTEMPTS=3
 
@@ -60,9 +61,11 @@ insn_decimal() {
 }
 
 case "$INSN_WAIT_SECONDS" in "" | *[!0-9]*) insn_fail "TYPELISP_INSN_EXEC_WAIT_SECONDS must be a non-negative integer: $INSN_WAIT_SECONDS" ;; esac
+case "$INSN_QUEUED_WAIT_SECONDS" in "" | *[!0-9]*) insn_fail "TYPELISP_IR_CHECK_QUEUED_WAIT_SECONDS must be a non-negative integer: $INSN_QUEUED_WAIT_SECONDS" ;; esac
 case "$INSN_POLL_SECONDS" in "" | *[!0-9]*) insn_fail "TYPELISP_INSN_EXEC_POLL_SECONDS must be a non-negative integer: $INSN_POLL_SECONDS" ;; esac
 case "$SC_UNBUILDABLE_BASE_WALK_LIMIT" in "" | *[!0-9]* | 0*) insn_fail "TYPELISP_SELF_COMPILE_UNBUILDABLE_WALK_LIMIT must be a positive integer: $SC_UNBUILDABLE_BASE_WALK_LIMIT" ;; esac
 INSN_WAIT_SECONDS=$(insn_decimal "$INSN_WAIT_SECONDS")
+INSN_QUEUED_WAIT_SECONDS=$(insn_decimal "$INSN_QUEUED_WAIT_SECONDS")
 INSN_POLL_SECONDS=$(insn_decimal "$INSN_POLL_SECONDS")
 
 usage() {
@@ -82,7 +85,7 @@ Options (default check mode):
   --cycles               Also report native cycles (requires Linux perf)
   --output DIR           Work directory (default: target/instruction-count-check)
   --cached-base-only     In GitHub Actions PR CI, check base once and defer to finalize-ci
-                         if the base reference is pending or unavailable
+                         if the base reference is unfinished or unavailable
   --base-ref FILE        Compare TypeLisp Ir locally against a reference TSV (<= base)
   --write-reference FILE Measure selected cases and write a local TypeLisp reference TSV
   --update-c-baseline    Rewrite ONLY C rows in perf/benchmarks/<case>.tsv and
@@ -99,6 +102,9 @@ Environment:
   TYPELISP_IR_CHECK_JOBS        Default --jobs
   TYPELISP_IR_CHECK_BENCHMARKS  Default --benchmarks
   TYPELISP_IR_CHECK_OUT         Default --output
+  TYPELISP_IR_CHECK_QUEUED_WAIT_SECONDS
+                                Grace for a reference job that has yet to start
+                                (default 120s, capped by the overall reference wait)
 EOF
 }
 
@@ -774,7 +780,7 @@ insn_download_artifact() {
 # insn_resolve_reference COMMIT HEAD_META DEST
 #   Locate the push-to-main `insn-exec-reference` artifact for COMMIT from
 #   `.github/workflows/self-compile-reference.yml`.
-#   Sets INSN_REF_STATUS to ok, pending, absent, rejected, or api-error,
+#   Sets INSN_REF_STATUS to ok, queued, in_progress, absent, rejected or api-error,
 #   INSN_REF_PROVEN_BUILDABLE to yes/no (yes when the producing reference job
 #   succeeded and published a structurally valid, provenance- and tree-verified
 #   hosted record for COMMIT), and INSN_REF_RUN / INSN_REF_ATTEMPT.
@@ -825,7 +831,10 @@ insn_resolve_reference() {
         return 0
     fi
     if [ -z "$_irr_jobstate" ] || [ "$_irr_jobstatus" != completed ]; then
-        INSN_REF_STATUS=pending
+        case "$_irr_jobstatus" in
+            in_progress) INSN_REF_STATUS=in_progress ;;
+            *) INSN_REF_STATUS=queued ;;
+        esac
         echo "reference: job '$SC_REFERENCE_JOB_NAME' of run $INSN_REF_RUN is ${_irr_jobstatus:-not started}" >> "$_irr_dest/reasons"
         return 0
     fi
@@ -1374,11 +1383,11 @@ insn_cmd_finalize_ci() {
         insn_resolve_reference "$_icfc_b" "$_icfc_head_meta" "$_icfc_refdir"
         if [ "$INSN_REF_STATUS" = ok ]; then break; fi
         if git cat-file -e "$_icfc_b:perf/insn-exec-baseline.tsv" 2>/dev/null; then break; fi
-        [ "$INSN_REF_STATUS" = pending ] || break
-        [ "$_icfc_waited" -lt "$INSN_WAIT_SECONDS" ] || break
-        insn_log "insn-exec reference for $_icfc_b is pending; waiting ${INSN_POLL_SECONDS}s"
-        sleep "$INSN_POLL_SECONDS"
-        _icfc_waited=$((_icfc_waited + INSN_POLL_SECONDS))
+        _icfc_delay=$(sc_reference_poll_delay "$INSN_REF_STATUS" "$_icfc_waited" \
+            "$INSN_WAIT_SECONDS" "$INSN_QUEUED_WAIT_SECONDS" "$INSN_POLL_SECONDS") || break
+        insn_log "insn-exec reference for $_icfc_b is $INSN_REF_STATUS; waiting ${_icfc_delay}s"
+        sleep "$_icfc_delay"
+        _icfc_waited=$((_icfc_waited + _icfc_delay))
     done
 
     _icfc_base_tl="$_icfc_work/base-tl.tsv"
@@ -1516,11 +1525,11 @@ insn_cmd_main_check() {
         insn_resolve_reference "$_icmc_p" "$_icmc_head_rec" "$_icmc_pdir"
         if [ "$INSN_REF_STATUS" = ok ]; then break; fi
         if git cat-file -e "$_icmc_p:perf/insn-exec-baseline.tsv" 2>/dev/null; then break; fi
-        [ "$INSN_REF_STATUS" = pending ] || break
-        [ "$_icmc_waited" -lt "$INSN_WAIT_SECONDS" ] || break
-        insn_log "main-check: parent $_icmc_p insn-exec reference is pending; waiting ${INSN_POLL_SECONDS}s"
-        sleep "$INSN_POLL_SECONDS"
-        _icmc_waited=$((_icmc_waited + INSN_POLL_SECONDS))
+        _icmc_delay=$(sc_reference_poll_delay "$INSN_REF_STATUS" "$_icmc_waited" \
+            "$INSN_WAIT_SECONDS" "$INSN_QUEUED_WAIT_SECONDS" "$INSN_POLL_SECONDS") || break
+        insn_log "main-check: parent $_icmc_p insn-exec reference is $INSN_REF_STATUS; waiting ${_icmc_delay}s"
+        sleep "$_icmc_delay"
+        _icmc_waited=$((_icmc_waited + _icmc_delay))
     done
 
     _icmc_valid_cases=$(all_instruction_cases_csv) || exit 1
@@ -1532,7 +1541,7 @@ insn_cmd_main_check() {
     elif extract_legacy_tl_baseline "$_icmc_p" "$_icmc_base_tl"; then
         _icmc_base_src="pre-cutover legacy baseline at $_icmc_p"
         insn_log "main-check: using pre-cutover legacy TypeLisp baseline at $_icmc_p"
-    elif [ "$INSN_REF_STATUS" = rejected ] || [ "$INSN_REF_STATUS" = absent ]; then
+    elif [ "$INSN_REF_STATUS" = rejected ] || [ "$INSN_REF_STATUS" = absent ] || [ "$INSN_REF_STATUS" = queued ]; then
         insn_log "main-check: no usable parent insn-exec reference for $_icmc_p ($INSN_REF_STATUS):"
         sed 's/^/  /' "$_icmc_pdir/reasons" >&2
         [ "${TYPELISP_SELF_COMPILE_TOOLS_READY:-}" = true ] ||
@@ -1545,6 +1554,8 @@ insn_cmd_main_check() {
             _icmc_base_src="in-place fallback on ledger runner (parent reference $_icmc_orig_ref_status)"
         elif [ "$_icmc_orig_ref_buildable" = yes ]; then
             insn_fail "main-check: fallback measurement of $_icmc_p failed (commit has a valid hosted reference that differs only in measurement identity; refusing to walk past buildable parent)"
+        elif [ "$_icmc_orig_ref_status" = queued ]; then
+            insn_fail "main-check: fallback measurement of $_icmc_p failed (parent reference queued)"
         else
             insn_walk_unbuildable_base "$_icmc_p" "$_icmc_c" "$_icmc_valid_cases" "$_icmc_head_rec" \
                 "$_icmc_base_tl" "$_icmc_out/unbuildable-walk" parent-fallback
@@ -1690,6 +1701,7 @@ self_test_tl_case() {
 }
 
 self_test() {
+    unset GIT_DIR GIT_WORK_TREE
     mkdir -p "$ROOT/target/exp/ir-check-self-test"
     SELF_TEST_DIR=$(mktemp -d "$ROOT/target/exp/ir-check-self-test/run.XXXXXX")
     _st_status=0
@@ -2273,7 +2285,9 @@ self_test() {
                     ;;
                 "repos/test/repo/actions/workflows/"*"head_sha=$_ub_bad1"*)
                     [ "$_ub_api_mode" != base-api-error ] || return 1
-                    if [ "$_ub_api_mode" = bad1-identity-mismatch ]; then
+                    if [ "$_ub_api_mode" = poll ]; then
+                        printf '{"workflow_runs":[{"id":110,"run_number":2,"run_attempt":1,"status":"in_progress","event":"push","head_branch":"main","head_sha":"%s","path":"%s","repository":{"full_name":"test/repo"},"head_repository":{"full_name":"test/repo"}}]}\n' "$_ub_bad1" "$SC_REFERENCE_WORKFLOW" > "$2"
+                    elif [ "$_ub_api_mode" = bad1-identity-mismatch ]; then
                         printf '{"workflow_runs":[{"id":110,"run_number":2,"run_attempt":1,"status":"completed","conclusion":"success","event":"push","head_branch":"main","head_sha":"%s","path":"%s","repository":{"full_name":"test/repo"},"head_repository":{"full_name":"test/repo"}}]}\n' "$_ub_bad1" "$SC_REFERENCE_WORKFLOW" > "$2"
                     else
                         printf '{"workflow_runs":[{"id":110,"run_number":2,"run_attempt":1,"status":"completed","conclusion":"failure","event":"push","head_branch":"main","head_sha":"%s","path":"%s","repository":{"full_name":"test/repo"},"head_repository":{"full_name":"test/repo"}}]}\n' "$_ub_bad1" "$SC_REFERENCE_WORKFLOW" > "$2"
@@ -2281,7 +2295,10 @@ self_test() {
                     return 0
                     ;;
                 "repos/test/repo/actions/runs/110/jobs"*)
-                    if [ "$_ub_api_mode" = bad1-identity-mismatch ]; then
+                    if [ "$_ub_api_mode" = poll ]; then
+                        printf '{"jobs":[{"run_attempt":1,"name":"%s","status":"%s","conclusion":%s}]}\n' \
+                            "$SC_REFERENCE_JOB_NAME" "$_ub_job_status" "$_ub_job_conclusion" > "$2"
+                    elif [ "$_ub_api_mode" = bad1-identity-mismatch ]; then
                         printf '{"jobs":[{"run_attempt":1,"name":"%s","status":"completed","conclusion":"success"}]}\n' "$SC_REFERENCE_JOB_NAME" > "$2"
                     else
                         printf '{"jobs":[{"run_attempt":1,"name":"%s","status":"completed","conclusion":"failure"}]}\n' "$SC_REFERENCE_JOB_NAME" > "$2"
@@ -2289,7 +2306,7 @@ self_test() {
                     return 0
                     ;;
                 "repos/test/repo/actions/runs/110/artifacts"*)
-                    if [ "$_ub_api_mode" = bad1-identity-mismatch ]; then
+                    if [ "$_ub_api_mode" = bad1-identity-mismatch ] || [ "$_ub_api_mode" = poll ]; then
                         printf '{"artifacts":[{"id":111,"name":"%s","expired":false,"workflow_run":{"id":110}}]}\n' "$INSN_REF_ARTIFACT" > "$2"
                     else
                         printf '{"artifacts":[]}\n' > "$2"
@@ -2322,7 +2339,11 @@ self_test() {
             if [ "$1" = 301 ]; then
                 _ub_write_rec "$2/record.tsv" "$_ub_mc_c" "$_ub_c_tree" 300 "$_ub_mc_head_ir"
             elif [ "$1" = 111 ]; then
-                _ub_write_rec "$2/record.tsv" "$_ub_bad1" "$_ub_bad1_tree" 110 100 reference "valgrind-3.22.0"
+                if [ "$_ub_api_mode" = poll ]; then
+                    _ub_write_rec "$2/record.tsv" "$_ub_bad1" "$_ub_bad1_tree" 110 100
+                else
+                    _ub_write_rec "$2/record.tsv" "$_ub_bad1" "$_ub_bad1_tree" 110 100 reference "valgrind-3.22.0"
+                fi
             elif [ "$1" = 101 ]; then
                 _ub_write_rec "$2/record.tsv" "$_ub_a0" "$_ub_a0_tree" 100 100
             else
@@ -2331,8 +2352,45 @@ self_test() {
         }
         insn_run_fallback() {
             printf '%s\n' "$1" >> "$_ub_fb_log"
-            return 1
+            [ "$_ub_api_mode" = poll ] && [ "$1" = "$_ub_bad1" ] &&
+                _ub_write_rec "$4" "$1" "$_ub_bad1_tree" 300 100 "$5"
         }
+
+        # A queued job falls back at the grace limit even if its workflow
+        # is already running. A running job can publish after that limit.
+        (
+            _ub_api_mode=poll
+            INSN_WAIT_SECONDS=60
+            INSN_QUEUED_WAIT_SECONDS=2
+            INSN_POLL_SECONDS=3
+            for _ub_job_status in queued in_progress; do
+                _ub_job_conclusion=null
+                _ub_slept=0
+                : > "$_ub_fb_log"
+                : > "$SELF_TEST_DIR/ub-sleeps"
+                sleep() {
+                    _ub_slept=$((_ub_slept + $1))
+                    printf '%s\n' "$1" >> "$SELF_TEST_DIR/ub-sleeps"
+                    case "$_ub_job_status/$_ub_slept" in
+                        queued/2) ;;
+                        in_progress/3)
+                            _ub_job_status=completed
+                            _ub_job_conclusion='"success"'
+                            ;;
+                        *) insn_fail "unexpected reference sleep $_ub_job_status/$_ub_slept" ;;
+                    esac
+                }
+                _ub_stage_pr_deferred "$_ub_pr_t" "$_ub_bad1" 100
+                (insn_cmd_finalize_ci) || exit 1
+                if [ "$_ub_job_status" = queued ]; then
+                    [ "$(cat "$SELF_TEST_DIR/ub-sleeps")" = 2 ] &&
+                        [ "$(cat "$_ub_fb_log")" = "$_ub_bad1" ] || exit 1
+                else
+                    [ "$(cat "$SELF_TEST_DIR/ub-sleeps")" = 3 ] &&
+                        [ ! -s "$_ub_fb_log" ] || exit 1
+                fi
+            done
+        ) > "$SELF_TEST_DIR/ub-poll.log" 2>&1 || { cat "$SELF_TEST_DIR/ub-poll.log" >&2; echo "finalize-ci reference polling failed" >&2; exit 1; }
 
         # 11a. finalize-ci: unbuildable bad1 -> valid hosted reference at a0 passes.
         : > "$_ub_fb_log"

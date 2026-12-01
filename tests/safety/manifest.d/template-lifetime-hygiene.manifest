@@ -1,0 +1,6 @@
+# Safety corpus cases: a free template lifetime names nothing at the macro definition, so it never binds a caller lifetime of the same spelling (#9722, SPEC 3.7.2).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+template_lifetime_free_same_spelling_reject|check-fail|tests/safety/template_lifetime_hygiene/free_lifetime_same_spelling_reject.tl|tests/safety/template_lifetime_hygiene/lm.tl:6:15|error[E0210]: typecheck: let binding `r` type mismatch: expected (& a i64), found (& a i64); source lifetime `a` does not outlive required lifetime `a` (from macro `lm/view-of`)
+template_lifetime_free_other_spelling_reject|check-fail|tests/safety/template_lifetime_hygiene/free_lifetime_other_spelling_reject.tl|tests/safety/template_lifetime_hygiene/lm.tl:6:15|error[E0210]: typecheck: let binding `r` type mismatch: expected (& a i64), found (& b i64); source lifetime `b` does not outlive required lifetime `a` (from macro `lm/view-of`)
+template_lifetime_bound_escape_reject|check-fail|tests/safety/template_lifetime_hygiene/template_bound_escape_reject.tl|tests/safety/template_lifetime_hygiene/lm.tl:13:4|error[E0205]: typecheck: reference value would escape lexical scope

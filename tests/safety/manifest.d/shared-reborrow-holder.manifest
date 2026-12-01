@@ -1,0 +1,8 @@
+# Safety corpus cases: a shared borrow of a place holding a `&mut` reads the referents behind it while an exclusive reborrow of one is live (#10300).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+shared_reborrow_holder_binder_reject|check-fail|tests/safety/shared_reborrow_holder_binder_reject.tl|tests/safety/shared_reborrow_holder_binder_reject.tl:13:13|error[E0207]: typecheck: cannot immutably borrow mutably borrowed place `x`
+shared_reborrow_holder_call_reject|check-fail|tests/safety/shared_reborrow_holder_call_reject.tl|tests/safety/shared_reborrow_holder_call_reject.tl:14:11|error[E0207]: typecheck: cannot immutably borrow mutably borrowed place `x`
+shared_reborrow_holder_local_reject|check-fail|tests/safety/shared_reborrow_holder_local_reject.tl|tests/safety/shared_reborrow_holder_local_reject.tl:10:13|error[E0207]: typecheck: cannot immutably borrow mutably borrowed place `x`
+shared_reborrow_holder_nested_reject|check-fail|tests/safety/shared_reborrow_holder_nested_reject.tl|tests/safety/shared_reborrow_holder_nested_reject.tl:9:11|error[E0207]: typecheck: cannot immutably borrow mutably borrowed place `x`
+shared_reborrow_holder_struct_reject|check-fail|tests/safety/shared_reborrow_holder_struct_reject.tl|tests/safety/shared_reborrow_holder_struct_reject.tl:14:17|error[E0207]: typecheck: cannot immutably borrow mutably borrowed place `x`

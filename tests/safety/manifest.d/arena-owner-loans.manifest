@@ -1,0 +1,8 @@
+# Safety corpus cases: first-class arena owners end by identity (#9256). The accepted twins of the owner loans, a use after the end, and the row that keeps the cross-arena call unrepresented.
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+arena_branded_call_other_arena_rewind_reject|check-fail|tests/safety/arena_branded_call_other_arena_rewind_reject.tl|-|the ownership checker does not support a construct in this function body
+arena_owner_loan_use_after_destroy_reject|check-fail|tests/safety/arena_owner_loan_use_after_destroy_reject.tl|-|use of moved value `text`
+arena_owner_loan_two_owners_defined|run-exit|tests/safety/arena_owner_loan_two_owners_defined.tl|42|-
+arena_owner_loan_loop_defined|run-exit|tests/safety/arena_owner_loan_loop_defined.tl|42|-
+arena_owner_loan_invalidate_defined|run-exit|tests/safety/arena_owner_loan_invalidate_defined.tl|42|-

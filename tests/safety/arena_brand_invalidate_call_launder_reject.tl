@@ -1,6 +1,6 @@
-;; #9612: a brand the call invalidates may end before any local of the body,
-;; and its destroy reaches only values typed with it, so its data cannot be
-;; held under another lifetime.
+;; #9612, #9256: data of a brand the call invalidates may be held under a
+;; local's lifetime, but the arena's end is decided by identity, so it cannot
+;; be used after the end.
 (import stdlib.arena)
 
 (defstruct RefBox
@@ -13,7 +13,7 @@
 (define (pick [a : (& q i64)] [b : (& q i64)]) : (& q i64)
   a)
 
-; Must fail: the call would type `v` with the lifetime of `y`.
+; Must fail: `v`, typed by the call with the lifetime of `y`, is read after the end.
 (define (f [ar : (arena.Arena r) (:invalidate r)] [v : (& r i64)]) : i64
   (let
     [y : i64 1]

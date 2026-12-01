@@ -1874,9 +1874,9 @@
   ;; Parallel: the kind of the reference each stands behind (1 shared, 2
   ;; mutable), which an unnamed element's place does not tell.
   (opaque-kinds (__tl_dyn-array i64))
-  ;; The exclusive loans `normalize-write-referents!` issued for an opaque
-  ;; referent: each spans only its own issue.
-  (referent-write-loans (__tl_dyn-array i64))
+  ;; The loans `normalize-access-referents!` issued for an opaque referent:
+  ;; each spans only its own issue.
+  (referent-access-loans (__tl_dyn-array i64))
   ;; Opaque-referent loans not yet issued: each is issued just before its
   ;; first access or reborrow, so it spans only that access.
   (deferred-loans (__tl_dyn-array i64))
@@ -3057,16 +3057,20 @@
 
 ;; Moving `place`, or borrowing it exclusively, takes every mutable reference
 ;; it holds, and a mutable reference is the only way to its referent, so
-;; either is a write of each referent behind it (Rust's deep access of a path,
-;; E0505 and E0499): it conflicts with a live reborrow of any of them
-;; (#10291). A referent reached through a known loan (`normalize-deref-route`)
-;; is written through that loan. An opaque one is borrowed exclusively for
-;; that instant, as a store through its reference borrows it. The references a
-;; referent holds are taken with it.
-(define (normalize-write-referents!
+;; either is a write (`write?`) of each referent behind it (Rust's deep access
+;; of a path, E0505 and E0499): it conflicts with a live reborrow of any of
+;; them (#10291). Borrowing it shared makes each of them readable through the
+;; new reference, so that is a read of each (E0502): it conflicts with a live
+;; mutable reborrow of any of them (#10300). A referent reached through a
+;; known loan (`normalize-deref-route`) is accessed through that loan. An
+;; opaque one is borrowed exclusively (shared for a read) for that instant, as
+;; an access through its reference borrows it. The references a referent
+;; holds are reached with it.
+(define (normalize-access-referents!
   [state : (&mut state NormalizeState)]
   [block : i64]
   [place : i64]
+  [write? : bool]
   [source : (& source own.OwnershipSource)]) : NormalizeUnit
   (let
     [moved : (__tl_dyn-array i64) (normalize-no-i64s)]
@@ -3097,7 +3101,9 @@
                   (typed.typed-body-copy (& state.body.id))
                   referent.loan)
                 (normalize-place-id (& state) referent.place)
-                own.OwnershipAccess.Write)
+                (if write?
+                  own.OwnershipAccess.Write
+                  own.OwnershipAccess.Read))
               source))
           (normalize-push-i64! (&mut moved) referent.place))
         (while (< index (array-length state.opaque-binders))
@@ -3117,7 +3123,9 @@
                 state
                 (own.OwnershipLoan
                   (normalize-place-id (& state) opaque)
-                  own.OwnershipLoanKind.Exclusive
+                  (if write?
+                    own.OwnershipLoanKind.Exclusive
+                    own.OwnershipLoanKind.Shared)
                   own.OwnershipLoanOrigin.Direct
                   (own.ownership-source-copy source)))
               (try
@@ -3129,7 +3137,7 @@
                       (typed.typed-body-copy (& state.body.id))
                       loan))
                   source))
-              (normalize-push! state.referent-write-loans loan)
+              (normalize-push! state.referent-access-loans loan)
               (normalize-push-i64! (&mut moved) opaque)))
           (set! index (+ index 1))))
       (set! cursor (+ cursor 1)))
@@ -3160,7 +3168,7 @@
         (return
           (NormalizeUnit.Err
             (box (try (normalize-global-move-out state source-place source))))))
-      (try (normalize-write-referents! state block source-place source))
+      (try (normalize-access-referents! state block source-place true source))
       (normalize-emit!
         state
         block
@@ -5325,7 +5333,7 @@
 ;; Activation: each reservation is used once more, then its exclusive loan is
 ;; issued after every argument was evaluated; the reference temporary holds it.
 ;; The loan reaches what the references in its place reach
-;; (`normalize-write-referents!`), unless it is a store's receiver (a
+;; (`normalize-access-referents!`), unless it is a store's receiver (a
 ;; reservation loan from `store-first` to `store-end`): a store writes its
 ;; place and reaches nothing through it.
 (define (normalize-activate-reservations!
@@ -5382,10 +5390,11 @@
             (unless
               receiver?
               (try
-                (normalize-write-referents!
+                (normalize-access-referents!
                   state
                   block
                   (normalize-direct-referent-place (& state) place)
+                  true
                   (& source))))
             (try
               (normalize-emit!
@@ -5439,7 +5448,8 @@
                 (& source)))
             (unless
               receiver?
-              (try (normalize-write-referents! state block place (& source))))
+              (try
+                (normalize-access-referents! state block place true (& source))))
             (try
               (normalize-emit!
                 state
@@ -6896,10 +6906,11 @@
         (& node.source)))
     ;; The old value moves out with every mutable reference it holds.
     (try
-      (normalize-write-referents!
+      (normalize-access-referents!
         state
         value.block
         formed.place
+        true
         (& node.source)))
     (let
       [activation : i64 state.loan-count]
@@ -7448,14 +7459,13 @@
           parent
           via
           (& node.source)))
-      (when
-        mutable?
-        (try
-          (normalize-write-referents!
-            state
-            borrowed.block
-            borrowed.place
-            (& node.source))))
+      (try
+        (normalize-access-referents!
+          state
+          borrowed.block
+          borrowed.place
+          mutable?
+          (& node.source)))
       (try
         (normalize-emit!
           state
@@ -15372,7 +15382,7 @@
         (< place 0)
         (>= (own.ownership-loan-parent (& (array-ref body.loans issued))) 0)
         (not (normalize-i64-member? (& state.opaque-places) place))
-        (normalize-i64-member? (& state.referent-write-loans) issued))
+        (normalize-i64-member? (& state.referent-access-loans) issued))
       (return failure.instruction))
     (while (< at (array-length instructions))
       (let
@@ -15397,7 +15407,7 @@
       (set! at (+ at 1)))
     failure.instruction))
 
-;; The move whose referent write (`normalize-write-referents!`) the
+;; The move whose referent write (`normalize-access-referents!`) the
 ;; instruction at `at` is, or -1: only such writes and loan uses stand between
 ;; it and the move, which has its source.
 (define (normalize-referent-write-move

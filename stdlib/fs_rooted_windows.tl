@@ -551,6 +551,9 @@
       (let
         [handle : i64 (deref file.state).handle]
         (when (= handle -1) (return Closed))
+        (match (deref file.state).status.operation
+          [(Ok) unit]
+          [_ (return (deref file.state).status.operation)])
         (let
           [result : Outcome (write-contents handle data promised flush cancel)]
           (set! (deref file.state).status (Status result Closed))

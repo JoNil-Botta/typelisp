@@ -178,8 +178,11 @@ The Win32 rename call rejected a validated component relative to a retained
 destination directory. The native call consumes that same counted name and
 directory handle and reports the collision directly. Disposition still uses
 SetFileInformationByHandle on the owned handle. The Windows COFF batch gate
-checks the exact ntdll imports in the create-only and publication executables
-after linking direct objects and forced assembly.
+links direct objects and forced assembly for each fixture. The rooted create-only
+fixture opens a directory, creates a child, writes its payload and closes it.
+Its sole ntdll import is NtCreateFile. The rooted publication fixture also
+imports NtSetInformationFile and exercises rename and cleanup. A separate
+standalone NtCreateFile fixture checks its external ABI.
 
 The target boundary guard from
 [#5347](https://github.com/JoNil-Botta/typelisp/issues/5347) is implemented.

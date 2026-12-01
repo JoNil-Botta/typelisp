@@ -570,7 +570,10 @@ Lexical cleanup covers early exits. Cancellation after creation, short writes
 followed by failure and flush errors can leave a name for the staging owner
 to clean up. Executable intent is returned as metadata.
 
-Use `write-file!` to keep the staging handle after a checked write. Pass it
+Use `write-file!` to keep the staging handle after a checked write. A failed write or write-time flush
+records its outcome on the live file. Later writes and rename return that
+outcome. `finish!` reports it alongside the close result. To retry, remove
+the failed stage by handle and create a fresh file. Pass a successful stage
 to `rename-file!`, or pass an exclusively created directory to
 `rename-directory!`. The destination is one counted component relative to a
 live directory. Both policies submit FileRenameInformationEx through NtSetInformationFile. `NoReplace` uses zero

@@ -29,7 +29,7 @@
 (define polls : i64
   0)
 
-(define (cancel-after-create) : bool
+(define (cancel-on-second-poll) : bool
   (+= polls 1)
   (= polls 2))
 
@@ -38,7 +38,7 @@
     [count : i64 rooted.test-close-count]
     (with
       ([f
-          (rooted.create-file dir "cancel" 255 cancel-after-create)
+          (rooted.create-file dir "cancel" 255 cancel-on-second-poll)
           rooted.drop-file])
       (let
         [s : rooted.Status (rooted.file-status (& f))]
@@ -85,9 +85,20 @@
       ([f (rooted.create-file dir "flush" 255 never) rooted.drop-file])
       (rooted.inject! rooted.FlushAndClose)
       (let
-        [result : rooted.Finished (finish (&mut f) 7)]
+        [data : String "payload"]
+        [first : rooted.Outcome
+          (rooted.write-file!
+            (&mut f)
+            (byte_buf.str-as-bytes (& data))
+            7
+            true
+            never)]
+        [result : rooted.Finished (finish (&mut f) 8)]
         (unless
           (and
+            (match first
+              [(FlushFailure) true]
+              [_ false])
             (match result.status.operation
               [(FlushFailure) true]
               [_ false])
@@ -186,6 +197,60 @@
     (match (rooted.read-into! reader (byte_buf.as-mut-bytes buf) 16 never)
       [(EndOfFile) true]
       [_ false])))
+
+(define (cancelled? [result : rooted.Outcome]) : bool
+  (match result
+    [(Cancelled) true]
+    [_ false]))
+
+(define (cancelled-stage [dir : (& rooted.Directory)]) : bool
+  (with
+    ([stage (rooted.create-file dir "stage" 255 never) rooted.drop-file])
+    (let
+      [data : String "payload"]
+      [buf : byte_buf.ByteBuf (byte_buf.from-string "................")]
+      (set! polls 0)
+      (unless
+        (cancelled?
+          (rooted.write-file!
+            (&mut stage)
+            (byte_buf.str-as-bytes (& data))
+            7
+            false
+            cancel-on-second-poll))
+        (return false))
+      (unless
+        (cancelled?
+          (rooted.write-file!
+            (&mut stage)
+            (byte_buf.str-as-bytes (& data))
+            7
+            false
+            never))
+        (return false))
+      (let
+        [r
+          (rooted.rename-file!
+            (&mut stage)
+            dir
+            "unavailable"
+            255
+            rooted.NoReplace
+            rooted.FileData
+            never)]
+        (unless
+          (and
+            (cancelled? r.operation)
+            (match r.flush
+              [(NotAttempted) true]
+              [_ false]))
+          (return false)))
+      (with
+        ([reader (rooted.open-reader dir "stage" 255 never) rooted.drop-reader])
+        (unless
+          (read-payload? (&mut reader) (&mut buf) "payload")
+          (return false)))
+      (marked? (rooted.remove-file! (&mut stage) never)))))
 
 (define (publication [dir : (& rooted.Directory)]) : i64
   (with
@@ -523,6 +588,7 @@
         (return 12)))
     (with
       ([pub (rooted.open-root "publication" never) rooted.drop-directory])
+      (unless (cancelled-stage (& pub)) (return 49))
       (let
         [result : i64 (publication (& pub))]
         (unless (= result 0) (return result))))

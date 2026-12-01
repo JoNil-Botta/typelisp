@@ -264,6 +264,7 @@ write_differential_rows string_data tests/integration/string_length.tl
 write_differential_rows string_record_extent tests/integration/string_record_extent.tl
 write_differential_rows allowed_external "$ALLOWED_EXTERN_SOURCE"
 write_differential_rows nt_create_file "$NT_CREATE_FILE_SOURCE"
+write_differential_rows rooted_create tests/fixtures/fs_rooted_windows_create.tl
 write_differential_rows rooted_publication tests/fixtures/fs_rooted_windows.tl
 write_differential_rows nt_open_file "$NT_OPEN_FILE_SOURCE"
 write_differential_rows float_position "$FLOAT_POSITION_SOURCE"
@@ -307,6 +308,7 @@ write_differential_expected string_data tests/integration/string_length.tl
 write_differential_expected string_record_extent tests/integration/string_record_extent.tl
 write_differential_expected allowed_external "$ALLOWED_EXTERN_SOURCE"
 write_differential_expected nt_create_file "$NT_CREATE_FILE_SOURCE"
+write_differential_expected rooted_create tests/fixtures/fs_rooted_windows_create.tl
 write_differential_expected rooted_publication tests/fixtures/fs_rooted_windows.tl
 write_differential_expected nt_open_file "$NT_OPEN_FILE_SOURCE"
 write_differential_expected float_position "$FLOAT_POSITION_SOURCE"
@@ -323,7 +325,7 @@ cmp "$DIFFERENTIAL_EXPECTED" "$DIFFERENTIAL_PLAN" ||
     fail "Windows COFF differential plan changed classification"
 
 for differential_case in ordinary string_data string_record_extent \
-    allowed_external nt_create_file rooted_publication nt_open_file float_position runtime_trap \
+    allowed_external nt_create_file rooted_create rooted_publication nt_open_file float_position runtime_trap \
     wide_immediate branch_phi_switch tail_call register_group pointer_copy \
     bounds_check string_match u64_float_casts; do
     [ -s "$WORKDIR/$differential_case.direct.obj" ] ||
@@ -501,6 +503,20 @@ if [ "$HOST_OS" = windows ]; then
             fail "Windows COFF differential runner omitted exit: $_diff_label"
         DIFFERENTIAL_EXIT=$(tr -d '\r\n' < "$_diff_exit")
     }
+
+    "$CLANG" --target=x86_64-pc-windows-msvc -c "$WORKDIR/rooted_create.forced.s" -o "$WORKDIR/rooted_create.forced.obj"
+    for route in direct forced; do
+        exe="$ROOT/$WORKDIR/rooted_create.$route.exe"
+        link_differential_object "$WORKDIR/rooted_create.$route.obj" "$exe"
+        assert_ntdll_imports "$exe" NtCreateFile
+        tree="$WORKDIR/create-tree-$route"
+        mkdir "$tree"
+        code=0
+        (cd "$tree" && "$exe") || code=$?
+        [ "$code" = 42 ] || fail "rooted create-only $route returned $code"
+        printf payload | cmp - "$tree/child" || fail "incorrect rooted create-only payload"
+        echo "[compile-batch-windows-coff] verified rooted create-only payload ($route)"
+    done
 
     "$CLANG" --target=x86_64-pc-windows-msvc -c "$WORKDIR/rooted_publication.forced.s" -o "$WORKDIR/rooted_publication.forced.obj"
     for route in direct forced; do

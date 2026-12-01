@@ -55,3 +55,9 @@ tests/cli/format-conformance.cases text eol=lf
 tests/format_conformance/manifest.tsv text eol=lf
 tests/format_conformance/runtime/*.expected binary
 tests/diagnostics/format/*.expected text eol=lf
+
+# The optional upstream Rust replay hashes its sources and compares raw bytes.
+tests/fixtures/format-rust-reference/*.rs text eol=lf
+tests/fixtures/format-rust-reference/*.tsv text eol=lf
+tests/fixtures/format-rust-reference/provenance.txt text eol=lf
+tests/fixtures/format-rust-reference/*.expected binary

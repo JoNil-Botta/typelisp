@@ -218,6 +218,7 @@
           (norm.OwnershipNormalizeArena
             (__tl_make-array (cast 3 : i64))
             (__tl_make-array region)
+            (__tl_make-array bool 0)
             (__tl_make-array bool 0)))))
     (match (norm.ownership-normalize-with-products!
       (&mut store)
@@ -1948,7 +1949,8 @@
           (norm.OwnershipNormalizeArena
             (__tl_make-array i64 0)
             (__tl_make-array i64 0)
-            bivariant))
+            bivariant
+            (__tl_make-array bool 0)))
         (set!
           variances.lenders
           (norm.OwnershipNormalizeLenderInput.Gated arenas))))

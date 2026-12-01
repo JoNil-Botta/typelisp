@@ -1099,6 +1099,11 @@
             (& source-set.manifest.settings)
             (& source-set.manifest-dir)
             (& cli-options))]
+        (unless
+          (build_run_core.source-tool-validate-package-target-cfg
+            (& source-set.manifest-path)
+            (& resolved.values))
+          (return 1))
         (set! cli-options.paths.debug-info resolved.values.debug)
         (compiler_load.compiler-command-session-finish
           (compiler_load.compiler-command-session-enter-with-manifests

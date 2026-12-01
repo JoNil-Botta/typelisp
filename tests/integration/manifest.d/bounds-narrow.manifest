@@ -1,0 +1,7 @@
+# Native integration cases for the unsigned loop-bound narrowing (bounds_narrow): trap parity after per-iteration output.
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+bounds_narrow_effects_inbounds|all|0,1,2|tests/integration/bounds_narrow_effects.tl|42|1\n7\n13\n19\n40 4\n|8|stdlib/io.tl stdlib/string.tl|-
+bounds_narrow_effects_short|all|0,1,2|tests/integration/bounds_narrow_effects.tl|42|1\n7\n13\n21 3\n|6|stdlib/io.tl stdlib/string.tl|-
+bounds_narrow_effects_negative_bound|all|0,1,2|tests/integration/bounds_narrow_effects.tl|42|0 0\n|-1|stdlib/io.tl stdlib/string.tl|-
+bounds_narrow_effects_exit_edge_abort|all|0,1,2|tests/integration/bounds_narrow_effects.tl|134|1\n7\n13\n19\n|9|stdlib/io.tl stdlib/string.tl|expected-stderr:tl: $SRC:18:31: array index out of bounds: index=8 length=8\n
+bounds_narrow_effects_far_bound_abort|all|0,1,2|tests/integration/bounds_narrow_effects.tl|134|1\n7\n13\n19\n|11|stdlib/io.tl stdlib/string.tl|expected-stderr:tl: $SRC:18:31: array index out of bounds: index=8 length=8\n

@@ -186,6 +186,7 @@
                 count
                 runtime-args))
             (cli_option.cli-args-stop! (&mut args))]))
+      (cli_option.cli-option-validate-target-cfg! (&mut args) (& options) true)
       (if args.failed
         (Err args.error)
         (let
@@ -219,7 +220,9 @@
     [doctest-status : i64
       (doc_test.doc-test-typecheck-file-status
         (string.copy (& source))
-        (cli_svec.from-slice (cli_svec.view (& stdlib-roots))))]
+        (cli_svec.from-slice (cli_svec.view (& stdlib-roots)))
+        target
+        (& cfgs))]
     (if (= doctest-status 0)
       (let
         [inline-test-status : i64

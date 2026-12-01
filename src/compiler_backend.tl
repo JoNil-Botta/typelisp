@@ -25557,11 +25557,33 @@
               (if (> (string.string-length inline-memory-name) 0)
                 inline-memory-name
                 (string.copy (& symbol)))]
-            (Ok
-              (be_calls.compiler-backend-emit-inline-memory-helper-function
+            [line-table : String
+              (be_scalar.compiler-backend-debug-cv-line-table
                 target
-                symbol
-                helper-name)))
+                program-index
+                name
+                (& symbol))]
+            (Ok
+              (str_cat.str-cat
+                ;; The helper's globals and labels, including any C alias,
+                ;; leave the location at the first instruction's address.
+                (if target-policy.windows
+                  (be_scalar.compiler-backend-debug-function-location
+                    target
+                    program-index
+                    span-index
+                    spans
+                    name)
+                  "")
+                (be_calls.compiler-backend-emit-inline-memory-helper-function
+                  target
+                  symbol
+                  helper-name)
+                (compiler-backend-debug-function-end-label
+                  target
+                  program-index
+                  name)
+                line-table)))
           (let
             [_phi-targets : unit
               (be_facts.compiler-backend-function-state-install-phi-targets!

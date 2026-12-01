@@ -175,6 +175,9 @@
             "selfhost-lint: unknown flag ")]
         [else
           (lint_svec.push-ref! (&mut input-paths) (string.copy (& args.arg)))]))
+    (when
+      (not (lint_svec.is-empty? (& input-paths)))
+      (cli_option.cli-option-validate-target-cfg! (&mut args) (& options) false))
     (cond
       [args.failed (Err args.error)]
       [(lint_svec.is-empty? (& input-paths))
@@ -4321,6 +4324,11 @@
         (lint_svec.clone-vec (& options.cfgs))
         options.debug
         flat-output)]
+    (unless
+      (build_run_core.source-tool-validate-package-target-cfg
+        (& source-set.manifest-path)
+        (& options))
+      (return 1))
     (match (build_run_core.source-tool-build-package-deps-only!
       (& source-set.manifest-path)
       (target_cfg.clone-compiler-target-cfg (& options.target))

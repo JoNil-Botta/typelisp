@@ -833,6 +833,9 @@
           (cli.cli-args-fail! (&mut args) "unknown option")]
         [(string.eq (& source) "") (set! source (string.copy (& args.arg)))]
         [else (cli.cli-args-fail! (&mut args) "accepts only one source file")]))
+    (unless
+      (string.eq (& source) "")
+      (cli.cli-option-validate-target-cfg! (&mut args) (& options) true))
     (when args.failed (io.print-error args.error) (return 1))
     (let
       [structured : bool (string.eq (& format) "json")]
@@ -916,6 +919,11 @@
                         (build_run.source-tool-backend-target
                           (target_cfg.clone-compiler-target-cfg
                             (& resolved.values.target))))]
+                    (unless
+                      (build_run.source-tool-validate-package-target-cfg
+                        (& path)
+                        (& resolved.values))
+                      (return 1))
                     (config-show
                       resolved
                       (& options)

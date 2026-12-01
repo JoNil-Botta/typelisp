@@ -1,9 +1,6 @@
-;; A direct aggregate read through a borrowed vector rvalue remains move-only.
+;; A direct read of a Copy aggregate that holds a raw pointer through a
+;; borrowed vector rvalue keeps the borrow's region.
 ;; The diagnostic must blame the caller's borrowed vector, not the macro body.
-(import stdlib.comptime)
-(import stdlib.eq)
-(import stdlib.vector)
-
 (defmacro (for-each [vec : Expr] [body : Expr]) : unit
   `(let
     [idx : i64 0]
@@ -13,14 +10,14 @@
 
 (defstruct Ball
   (x i64)
-  (y i64))
+  (y (Ptr i64)))
 
-(eq.gen Ball)
-
-(import (vector.vector Ball) as bvec)
+(defstruct Balls
+  (slots (__tl_dyn-array Ball))
+  (len i64))
 
 (defstruct World
-  (balls bvec.Vec))
+  (balls Balls))
 
 (define (draw-ball [ball : Ball]) : unit
   unit)

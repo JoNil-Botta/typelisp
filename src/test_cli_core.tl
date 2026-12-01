@@ -667,6 +667,13 @@
             [(Some _) true]
             [_ false])))
       (return (Err (string.copy (& cli_option.cli-package-profile-mode-error)))))
+    (when
+      (or
+        has-source
+        (match (& batch-list)
+          [(Some _) true]
+          [(No) false]))
+      (cli_option.cli-option-validate-target-cfg! (&mut args) (& options) false))
     (if args.failed
       (Err args.error)
       (tltest-config-finish
@@ -4511,6 +4518,11 @@
             (& source-set.manifest.settings)
             (& source-set.manifest-dir)
             (& cli-options))]
+        (unless
+          (build_run_core.source-tool-validate-package-target-cfg
+            (& source-set.manifest-path)
+            (& resolved.values))
+          (return 1))
         (set! cli-options.paths.debug-info resolved.values.debug)
         (compiler_load.compiler-command-session-finish
           (compiler_load.compiler-command-session-enter-with-manifests

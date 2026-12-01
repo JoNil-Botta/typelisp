@@ -3019,6 +3019,20 @@
     (compiler_driver_core.compiler-driver-emit-diagnostic! (& diag))
     (io.print-error (load.compiler-load-render-package-diagnostic diag))))
 
+(define (source-tool-validate-package-target-cfg
+  [path : (& str)]
+  [values : (& load.ResolvedCompilerValues)]) : bool
+  (match (load.compiler-resolved-target-cfg-conflict values)
+    [(None) true]
+    [(OpposingAlias alias target required-target)
+      (source-tool-report-package-diagnostic
+        (load.compiler-package-target-cfg-diagnostic
+          path
+          alias
+          target
+          required-target))
+      false]))
+
 (define (source-tool-report-package-source-failure
   [failure : package_source_core.PackageSourceFailure]
   [discovery-diagnostic? : bool])

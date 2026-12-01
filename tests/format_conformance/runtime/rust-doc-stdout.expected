@@ -1,0 +1,6 @@
+Hello world!I have a newline character at the end
+this will be on the same line this string has a newline, why not choose println! instead?
+hello there!
+format some arguments
+format some arguments
+print with a macro, or a function too

@@ -10732,12 +10732,19 @@
           (cis.intern-expression-name-fallback-id
             (ctfe-env-structural-session env)
             candidate)]
+        ;; A macro identity's spelling: a definition-site global, or a Decls
+        ;; output's free name that its output scope has yet to settle.
         [raw-id : i64
           (match (cis.intern-structural-session-macro-global-record-for-raw
             (ctfe-env-structural-session env)
             name)
             [(Some record) record.source-name-id]
-            [(No) name])]
+            [(No)
+              (match (cis.intern-structural-session-macro-local-record-for-raw
+                (ctfe-env-structural-session env)
+                name)
+                [(Some record) record.source-name-id]
+                [(No) name])])]
         [call-id : i64 (ctfe-comptime-helper-call-name-id raw-id)]
         (cond
           [(= call-id (ctfe-builtin "expr-bool"))

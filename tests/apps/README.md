@@ -19,6 +19,7 @@ Linux and Windows.
 
 | App | What it is | Workflows |
 | --- | --- | --- |
+| `samplegate` | Subtracts the batch mean from signed sensor readings and clamps values below the mean to zero. | Local C pointer-plus-length provider, package `build` and `run --`, SSE2 full gangs and masked tails |
 | `csvstat` | Summarizes the columns of a CSV file from a path or stdin. It reports malformed input as `PATH:LINE:COL: error: ...`. | check, fmt, lint, inline tests, doctests, docs site, build, file, stdin and CRLF input, `run --`, bad-input diagnostics and exit codes, no-op rebuild, clean, byte-identical rebuild from clean, edit and rebuild, type-error recovery, paths with spaces |
 
 ## Running
@@ -53,6 +54,22 @@ replays it. To replay one scenario by hand:
 TYPELISP_BIN=target/dev/typelisp sh scripts/verify-codegen-cases.sh \
     --only csvstat-build-run tests/apps/csvstat.cases
 ```
+
+### samplegate
+
+Run `samplegate` with up to 64 canonical signed 16-bit decimal readings. It
+prints the batch mean rounded toward zero (zero for an empty batch), then
+prints one nonnegative deviation per reading in input order. The scenario
+copies the existing `benchmarks/c_abi_slice_ptr_len/baseline.c` provider into
+the project and compiles it with `cc` on Linux or `clang` targeting x86-64
+MSVC on Windows. The package links that local object and calls its sum function
+with the address and length of the readings.
+
+The fixed stdout oracles come from scalar arithmetic. Two i64 readings
+`-7 9` fill one SSE2 gang and give a baseline of `1`. Five readings
+`-11 0 -7 -1 3` sum to `-16`, giving a baseline of `-3`. The final reading
+exceeds that baseline by `6` and occupies the one-lane tail after two full
+gangs. These batches exercise both outcomes of the per-lane store predicate.
 
 ### Release smoke
 

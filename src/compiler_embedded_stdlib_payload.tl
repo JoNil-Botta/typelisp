@@ -1,4 +1,4 @@
-;; Explicit compressed compile-only inputs for the embedded stdlib payload.
+;; Explicit compressed source inputs for the embedded stdlib payload.
 (import stdlib.string)
 (import compiler_embedded_stdlib_payload_dictionary as dictionary)
 

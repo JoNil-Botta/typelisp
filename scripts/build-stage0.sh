@@ -116,6 +116,7 @@ while [ "$i" -le "$STAGES" ]; do
     echo "[build-stage0] stage$i: compile src/main.tl ($NL_BOOTSTRAP_TARGET)"
     if ! run_with_heartbeat_capture "compile stage$i" "$COMPILE_STDOUT" "$COMPILE_STDERR" \
         env TYPELISP_SYSROOT=none \
+        TYPELISP_EMBEDDED_STDLIB_SOURCE_MANIFEST=src/compiler_embedded_stdlib_payload.tl \
         "$PREV" compile src/main.tl -o "$STAGE_ASM" \
         --target "$NL_BOOTSTRAP_TARGET" \
         $(native_target_cfg_args) \

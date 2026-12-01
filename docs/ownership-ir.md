@@ -94,7 +94,13 @@ that view's loan (`opaque-route-loans`, `normalize-opaque-referent-of!`), so a w
 through a binding follows the same rule and makes the matched path exclusive,
 and lowering binds the patterns of such a match to the viewed storage
 (`lower-state-view-match?`). A `&mut` payload bound through a shared view is
-downgraded like any other `&mut` reached through a `&`. A read through a
+downgraded like any other `&mut` reached through a `&`. Moved out of its
+binding, it keeps the binding's route (`normalize-carry-route!`): through a
+`let`, a join or a reassigned binder it still writes through the view, and
+anywhere else (returned, passed, stored or built into a value) it writes
+through the view at once (#10309). A store through a view of a `&mut` writes
+the referent behind that reference (`normalize-access-referents!`). A read
+through a
 reference that may point to several places sees the loans of all of them, so
 writing a place only one of them borrows can be rejected while another is
 read (main rejects that too; Rust accepts it). A raw address

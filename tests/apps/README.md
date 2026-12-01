@@ -67,6 +67,48 @@ scripts/fetch-stage0.sh stage0-latest target/release-smoke
 TYPELISP_BIN=target/release-smoke/typelisp scripts/verify-app-corpus.sh
 ```
 
+### csvstat editor and diagnostics
+
+- `csvstat-editor-quickfix` opens a copy of the app with a misspelled
+  `column-line` call. The case checks the E0201 publication and calls
+  `explain E0201`. Its transcript adapter uses the public-tool corpus framer,
+  verifies the returned edit targets the open file and version, and applies
+  the returned range and text. The saved source must match the original
+  bytes. A fresh LSP session must publish empty diagnostics and pass
+  `tl/check`. CLI `check`, a cold `build`, and the repaired executable's
+  stdin run then verify that the saved edit produces the expected summary.
+- `csvstat-macro-diagnostic` covers #8477 with a bad operand in an existing
+  `cond` arm. It checks the quoted user source, primary operand location and
+  macro invocation location, then checks the restored app.
+- `csvstat-backtrace` introduces a zero divisor in `csv.parse-int`. Public
+  `run --backtrace` must exit 135, print the app fault and a symbolized
+  `csv.tl` frame, and produce empty stdout. The same command with the
+  restored source and input must print the exact expected summary.
+- `csvstat-test-doc` covers #7034 by comparing separately computed columns
+  with equal contents, different names and different totals using
+  `eq-column`. The package test count includes this inline test.
+
+The feature owners are listed per scenario in `scenarios.tsv`. To replay the
+csvstat cases with the bootstrapped compiler:
+
+```sh
+TYPELISP_BIN=target/bootstrap-fixpoint/stage3 sh scripts/verify-codegen-cases.sh \
+    --only 'csvstat-*' tests/apps/csvstat.cases
+```
+
+Use `stage3.exe` on Windows. The recheck opens a fresh session because Linux
+replays with published stage0 `c7caac03e8b8` and bootstrapped
+`ea05f7086891` produced E0201 for generated `push-ref!` bindings when
+`didChange` replaced the typo with the repaired source in the open session.
+
+The Linux corpus run with bootstrapped `ea05f7086891` and GNU Binutils 2.47
+passed all 11 csvstat cases. The editor, macro diagnostic and backtrace
+cases took 1100, 430 and 2010 ms in the corpus runner. All four scenarios
+are scheduled on Windows too. Native Windows results are pending. A
+Windows-target debug build on the Linux host reached `lld-link`, which
+reported missing `kernel32.lib` and `ntdll.lib`. Record the host, compiler and
+per-scenario times from `identity.tsv` and `results.tsv` for each native run.
+
 ## Extending the corpus
 
 A feature owner adds a scenario when the feature lands:

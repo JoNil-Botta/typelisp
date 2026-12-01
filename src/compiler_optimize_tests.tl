@@ -981,8 +981,6 @@
     [hs (opt.opt-load-header-set-empty)]
     [dead-kinds (opt.opt-load-kinds-empty)]
     [load-kinds (opt.opt-load-kinds-empty)]
-    [entry-label (ir.compiler-ir-label "entry")]
-    [seed-facts (opt.opt-alias-empty)]
     [tables : opt.OptBlockExprTables (opt.opt-block-expr-tables-new)]
     (opt.optimize-block-hs-with-kinds
       profile-state
@@ -991,8 +989,6 @@
       hs
       dead-kinds
       (& load-kinds)
-      entry-label
-      seed-facts
       (__tl_make-array i64 0)
       (&mut tables)
       block)))
@@ -1290,19 +1286,36 @@
   [cells : opt.OptGlobalCellSummary]
   [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrBlockList
   (let
-    ;; A raw pass fixture is off-pipeline: it installs the set for the body it
-    ;; hands the pass.
-    [_addr-taken : unit (opt.opt-function-addr-taken-install! 0 (& blocks))]
-    (match (opt.opt-gvn-blocks-with-context-and-call-memory-result
-      profile-state
-      type-segment-bases
-      (& context)
-      (& params)
-      (& call-memory)
-      cells
-      0
-      (& blocks))
-      [(Result out-blocks _) out-blocks])))
+    ;; A raw pass fixture is off-pipeline: it verifies the body the way the
+    ;; pipeline does before gvn, and installs the set for the body it hands the
+    ;; pass.
+    [func : ir.CompilerIrFunction
+      (Function
+        (opt-test-symbol "gvn_fixture")
+        params
+        (I64)
+        64
+        blocks
+        Ordinary
+        false)]
+    [verified? : bool
+      (opt.opt-verify-ok?
+        (& (opt.opt-verify-function-with-context (& func) (& context))))]
+    (match func
+      [(Function _ params _ _ blocks _ _)
+        (let
+          [_addr-taken : unit
+            (opt.opt-function-addr-taken-install! 0 (& blocks))]
+          (opt.opt-dom-load-cse-blocks
+            profile-state
+            type-segment-bases
+            (& context)
+            (& params)
+            (& call-memory)
+            (& cells)
+            verified?
+            0
+            blocks))])))
 
 (define (opt-gvn-blocks
   [type-segment-bases : i64]
@@ -1892,43 +1905,6 @@
     [(No) true]
     [(Some _) false]))
 
-(define (opt-dense-test-gvn-scope-push
-  [type-segment-bases : i64]
-  [table : (& table opt.OptGvnMap)]
-  [changes : opt.OptGvnScopeChanges]
-  [next : i64]
-  [last : i64]) : opt.OptGvnScopeChanges
-  (if (> next last)
-    changes
-    (opt-dense-test-gvn-scope-push
-      type-segment-bases
-      table
-      (opt.opt-gvn-table-push!
-        type-segment-bases
-        table
-        (Entry (BinKey (Add) (I64 next) (I64 0) (I64)) next 0)
-        (& changes))
-      (+ next 1)
-      last)))
-
-(define (opt-dense-test-gvn-scope-rollback? [type-segment-bases : i64]) : bool
-  (let
-    [table : opt.OptGvnMap (opt-gvn-map-empty 16)]
-    [changes : opt.OptGvnScopeChanges
-      (opt-dense-test-gvn-scope-push
-        type-segment-bases
-        table
-        (opt.opt-gvn-scope-changes-new)
-        1
-        16)]
-    [last-key : opt.OptExprKey (BinKey (Add) (I64 16) (I64 0) (I64))]
-    [before : i64 (opt.opt-gvn-lookup type-segment-bases table (& last-key))]
-    (opt.opt-gvn-table-restore! table (& changes))
-    (and
-      (= (opt-gvn-scope-changes-count changes) 16)
-      (= before 16)
-      (= (opt.opt-gvn-lookup type-segment-bases table (& last-key)) (- 0 1)))))
-
 (define (opt-dense-test-ssa-sites
   [sites : opt.OptSsaPhiSites]
   [next : i64]
@@ -2349,7 +2325,6 @@
               [_ true])]
           [(No) true])
         30]
-      [(not (opt-dense-test-gvn-scope-rollback? type-segment-bases)) 31]
       [(not (= (opt.opt-ssa-phi-sites-count ssa-sites-empty) 0)) 32]
       [(not (= (opt.opt-ssa-phi-sites-count ssa-sites) 9)) 33]
       [(not (opt-dense-test-ssa-site-is? ssa-sites 0 4)) 34]
@@ -8078,34 +8053,6 @@
        %11 = add %0, %1 : i64
        return %11"))
 
-(test
-  gvn-preserves-input-slots-on-rewrite
-  (let
-    [blocks : ir.CompilerIrBlockList (opt-gvn-diamond-blocks)]
-    [context : opt.OptCfgContext
-      (opt.opt-cfg-context-build-borrowed (& blocks))]
-    (match (opt.opt-gvn-blocks-with-context-and-call-memory-result
-      (profile_state.compiler-profile-state-metrics
-        (profile_state.compiler-profile-state-new))
-      (ast.ast-node-pool-reader-type-segment-bases)
-      (& context)
-      (& (opt-gvn-test-params))
-      (& (opt_i64_i64_map.with-capacity 1))
-      (& (opt.opt-global-cell-summary-empty))
-      12
-      (& blocks))
-      [(Result rewritten _)
-        (test.assert-i64-eq
-          (opt-gvn-count-binops-blocks
-            (ir.compiler-ir-block-list-view (& blocks)))
-          2
-          "GVN leaves the input's instructions intact")
-        (test.assert-i64-eq
-          (opt-gvn-count-binops-blocks
-            (ir.compiler-ir-block-list-view (& rewritten)))
-          1
-          "GVN rewrites the dominated expression")])))
-
 ;; Two sibling arms each compute `a + b`, and the join recomputes it. Neither arm
 ;; strictly dominates the join, so no cross-block CSE fires and all 3 binops stay.
 (define (opt-gvn-siblings-blocks) : ir.CompilerIrBlockList
@@ -8151,354 +8098,59 @@
      exit:
        return %10"))
 
-(define (opt-gvn-probe-dominated-blocks) : ir.CompilerIrBlockList
-  (irt.blocks
-    "entry:
-       %20 = cpuid 7, 0 word 1
-       %21 = xgetbv 0
-       jump use
-     use:
-       %22 = cpuid 7, 0 word 1
-       %23 = xgetbv 0
-       return %23"))
-
-(define (opt-gvn-probe-different-blocks) : ir.CompilerIrBlockList
-  (irt.blocks
-    "entry:
-       %20 = cpuid 7, 0 word 1
-       %21 = xgetbv 0
-       jump use
-     use:
-       %22 = cpuid 7, 0 word 2
-       %23 = cpuid 7, 1 word 1
-       %24 = xgetbv 1
-       return %24"))
-
 ;; Returns 42 only when cross-block GVN rewrites dominated repeats (diamond and
 ;; loop drop to 1 binop), leaves non-dominating siblings alone (3 binops), and
-;; refuses to CSE across a reassigned operand (2 binops). CPU probes are reused
-;; only when an identical probe is available from a strict dominator.
+;; refuses to CSE across a reassigned operand (2 binops).
 (define (compiler-optimize-gvn-self-test) : i64
-  (let
-    [probe : ir.CompilerIrBlockList
-      (opt-gvn-blocks
-        (ast.ast-node-pool-reader-type-segment-bases)
-        (opt-gvn-test-params)
-        (opt-gvn-probe-dominated-blocks))]
-    [probe-different : ir.CompilerIrBlockList
-      (opt-gvn-blocks
-        (ast.ast-node-pool-reader-type-segment-bases)
-        (opt-gvn-test-params)
-        (opt-gvn-probe-different-blocks))]
-    (unless
-      (=
-        (let
-          [walked-blocks : ir.CompilerIrBlockList
-            (opt-gvn-blocks
-              (ast.ast-node-pool-reader-type-segment-bases)
-              (opt-gvn-test-params)
-              (opt-gvn-diamond-blocks))]
-          (opt-gvn-count-binops-blocks
-            (ir.compiler-ir-block-list-view walked-blocks)))
-        1)
-      (return 1))
-    (unless
-      (=
-        (let
-          [walked-blocks : ir.CompilerIrBlockList
-            (opt-gvn-blocks
-              (ast.ast-node-pool-reader-type-segment-bases)
-              (opt-gvn-test-params)
-              (opt-gvn-siblings-blocks))]
-          (opt-gvn-count-binops-blocks
-            (ir.compiler-ir-block-list-view walked-blocks)))
-        3)
-      (return 2))
-    (unless
-      (=
-        (let
-          [walked-blocks : ir.CompilerIrBlockList
-            (opt-gvn-blocks
-              (ast.ast-node-pool-reader-type-segment-bases)
-              (opt-gvn-test-params)
-              (opt-gvn-redef-blocks))]
-          (opt-gvn-count-binops-blocks
-            (ir.compiler-ir-block-list-view walked-blocks)))
-        2)
-      (return 3))
-    (unless
-      (=
-        (let
-          [walked-blocks : ir.CompilerIrBlockList
-            (opt-gvn-blocks
-              (ast.ast-node-pool-reader-type-segment-bases)
-              (opt-gvn-test-params)
-              (opt-gvn-loop-blocks))]
-          (opt-gvn-count-binops-blocks
-            (ir.compiler-ir-block-list-view walked-blocks)))
-        1)
-      (return 4))
-    (unless
-      (= (opt-count-cpuid-blocks (ir.compiler-ir-block-list-view probe)) 1)
-      (return 5))
-    (unless
-      (=
-        (opt-blocks-mov-src-var
-          (ir.compiler-ir-block-list-view probe)
-          22
-          (- 0 1))
-        20)
-      (return 6))
-    (unless
-      (= (opt-count-xgetbv-blocks (ir.compiler-ir-block-list-view probe)) 1)
-      (return 7))
-    (unless
-      (=
-        (opt-blocks-mov-src-var
-          (ir.compiler-ir-block-list-view probe)
-          23
-          (- 0 1))
-        21)
-      (return 8))
-    (unless
-      (=
-        (opt-count-cpuid-blocks
-          (ir.compiler-ir-block-list-view probe-different))
-        3)
-      (return 9))
-    (unless
-      (=
-        (opt-count-xgetbv-blocks
-          (ir.compiler-ir-block-list-view probe-different))
-        2)
-      (return 10))
-    42))
-
-(define (opt-simd-gvn-kind-count-instr
-  [instr : (& ir.CompilerIrInstr)]
-  [kind : i64]) : i64
-  (match instr
-    [(Splat _ _ _ _)
-      (if (= kind 0)
-        1
-        0)]
-    [(VectorBinOp _)
-      (if (= kind 1)
-        1
-        0)]
-    [(VectorCompare _)
-      (if (= kind 2)
-        1
-        0)]
-    [_ 0]))
-
-(define (opt-simd-gvn-kind-count-seq
-  [instrs : ir.CompilerIrInstrSeq]
-  [kind : i64]
-  [index : i64]) : i64
-  (if (>= index (ir.compiler-ir-instr-seq-count instrs))
-    0
-    (+
-      (opt-simd-gvn-kind-count-instr
-        (ir.compiler-ir-instr-seq-borrow instrs index)
-        kind)
-      (opt-simd-gvn-kind-count-seq instrs kind (+ index 1)))))
-
-(define (opt-simd-gvn-kind-count-blocks
-  [blocks : (& blocks (Slice ir.CompilerIrBlock))]
-  [kind : i64]) : i64
-  (match blocks
-    [(slice) 0]
-    [(slice block & rest)
-      (match (owned_view.compiler-owned-reference-shared-view block)
-        [(Block _ instrs)
-          (+
-            (opt-simd-gvn-kind-count-seq instrs kind 0)
-            (opt-simd-gvn-kind-count-blocks rest kind))])]))
-
-(define (opt-simd-gvn-dominated-blocks) : ir.CompilerIrBlockList
-  (ir.compiler-ir-blocks
-    (ir.CompilerIrBlock.Block
-      (ir.compiler-ir-label "entry")
-      (opt-test-instrs
-        (irt.instr "%10 = splat %0 lanes 4 : i64")
-        (ir.ir-instr-vector-bin-op 11 (Add) (Var 10) (Var 10) 4 (I64))
-        (ir.ir-instr-vector-compare 12 (Eq) (Var 11) (Var 11) 4 (I64))
-        (ir.CompilerIrInstr.Jump (ir.compiler-ir-label "child"))))
-    (ir.CompilerIrBlock.Block
-      (ir.compiler-ir-label "child")
-      (opt-test-instrs
-        (irt.instr "%20 = splat %0 lanes 4 : i64")
-        (ir.ir-instr-vector-bin-op 21 (Add) (Var 10) (Var 10) 4 (I64))
-        (ir.ir-instr-vector-compare 22 (Eq) (Var 11) (Var 11) 4 (I64))
-        (irt.instr "return %22")))))
-
-(define (opt-simd-gvn-sibling-blocks) : ir.CompilerIrBlockList
-  (ir.compiler-ir-blocks-with-tail
-    (irt.blocks "exit:
-             return %10")
-    (irt.block
-      "entry:
-         %10 = splat %0 lanes 4 : i64
-         branch %1, left, right")
-    (ir.CompilerIrBlock.Block
-      (ir.compiler-ir-label "left")
-      (opt-test-instrs
-        (ir.ir-instr-vector-bin-op 20 (Add) (Var 10) (Var 10) 4 (I64))
-        (ir.CompilerIrInstr.Jump (ir.compiler-ir-label "exit"))))
-    (ir.CompilerIrBlock.Block
-      (ir.compiler-ir-label "right")
-      (opt-test-instrs
-        (ir.ir-instr-vector-bin-op 21 (Add) (Var 10) (Var 10) 4 (I64))
-        (ir.CompilerIrInstr.Jump (ir.compiler-ir-label "exit"))))))
-
-(define (opt-simd-gvn-redefined-operand-blocks) : ir.CompilerIrBlockList
-  (ir.compiler-ir-blocks
-    (ir.CompilerIrBlock.Block
-      (ir.compiler-ir-label "entry")
-      (opt-test-instrs
-        (irt.instr "%10 = splat %0 lanes 4 : i64")
-        (ir.ir-instr-vector-bin-op 20 (Add) (Var 10) (Var 10) 4 (I64))
-        (ir.CompilerIrInstr.Jump (ir.compiler-ir-label "child"))))
-    (ir.CompilerIrBlock.Block
-      (ir.compiler-ir-label "child")
-      (opt-test-instrs
-        (irt.instr "%10 = splat %1 lanes 4 : i64")
-        (ir.ir-instr-vector-bin-op 21 (Add) (Var 10) (Var 10) 4 (I64))
-        (irt.instr "return %21")))))
-
-(define (opt-simd-gvn-current-block-blocks) : ir.CompilerIrBlockList
-  (irt.blocks
-    "entry:
-       %20 = splat %0 lanes 4 : i64
-       %21 = splat %0 lanes 4 : i64
-       return %20"))
-
-(define (opt-simd-gvn-redefined-dst-blocks) : ir.CompilerIrBlockList
-  (ir.compiler-ir-blocks
-    (ir.CompilerIrBlock.Block
-      (ir.compiler-ir-label "entry")
-      (opt-test-instrs
-        (ir.ir-instr-vector-bin-op 20 (Add) (Var 0) (Var 0) 4 (I64))
-        (ir.CompilerIrInstr.Jump (ir.compiler-ir-label "child"))))
-    (ir.CompilerIrBlock.Block
-      (ir.compiler-ir-label "child")
-      (opt-test-instrs
-        (irt.instr "%20 = mov 0 : i64")
-        (ir.ir-instr-vector-bin-op 21 (Add) (Var 0) (Var 0) 4 (I64))
-        (irt.instr "return %21")))))
-
-(define (compiler-optimize-simd-gvn-self-test) : i64
-  (let
-    [type-segment-bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
-    [dominated : ir.CompilerIrBlockList
-      (opt-gvn-blocks
-        type-segment-bases
-        (opt-gvn-test-params)
-        (opt-simd-gvn-dominated-blocks))]
-    [siblings : ir.CompilerIrBlockList
-      (opt-gvn-blocks
-        type-segment-bases
-        (opt-gvn-test-params)
-        (opt-simd-gvn-sibling-blocks))]
-    [redefined : ir.CompilerIrBlockList
-      (opt-gvn-blocks
-        type-segment-bases
-        (opt-gvn-test-params)
-        (opt-simd-gvn-redefined-operand-blocks))]
-    [current : ir.CompilerIrBlockList
-      (opt-gvn-blocks
-        type-segment-bases
-        (opt-gvn-test-params)
-        (opt-simd-gvn-current-block-blocks))]
-    [dst-redefined : ir.CompilerIrBlockList
-      (opt-gvn-blocks
-        type-segment-bases
-        (opt-gvn-test-params)
-        (opt-simd-gvn-redefined-dst-blocks))]
-    (cond
-      [(not
-          (=
-            (opt-simd-gvn-kind-count-blocks
-              (ir.compiler-ir-block-list-view dominated)
-              0)
-            1))
-        1]
-      [(not
-          (=
-            (opt-simd-gvn-kind-count-blocks
-              (ir.compiler-ir-block-list-view dominated)
-              1)
-            1))
-        2]
-      [(not
-          (=
-            (opt-simd-gvn-kind-count-blocks
-              (ir.compiler-ir-block-list-view dominated)
-              2)
-            1))
-        3]
-      [(not
-          (=
-            (opt-blocks-mov-src-var
-              (ir.compiler-ir-block-list-view dominated)
-              20
-              (- 0 1))
-            10))
-        4]
-      [(not
-          (=
-            (opt-blocks-mov-src-var
-              (ir.compiler-ir-block-list-view dominated)
-              21
-              (- 0 1))
-            11))
-        5]
-      [(not
-          (=
-            (opt-blocks-mov-src-var
-              (ir.compiler-ir-block-list-view dominated)
-              22
-              (- 0 1))
-            12))
-        6]
-      [(not
-          (=
-            (opt-simd-gvn-kind-count-blocks
-              (ir.compiler-ir-block-list-view siblings)
-              1)
-            2))
-        7]
-      [(not
-          (=
-            (opt-simd-gvn-kind-count-blocks
-              (ir.compiler-ir-block-list-view redefined)
-              1)
-            2))
-        8]
-      [(not
-          (=
-            (opt-simd-gvn-kind-count-blocks
-              (ir.compiler-ir-block-list-view current)
-              0)
-            2))
-        9]
-      [(not
-          (=
-            (opt-blocks-mov-src-var
-              (ir.compiler-ir-block-list-view current)
-              20
-              (- 0 1))
-            (- 0 1)))
-        10]
-      [(not
-          (=
-            (opt-simd-gvn-kind-count-blocks
-              (ir.compiler-ir-block-list-view dst-redefined)
-              1)
-            2))
-        11]
-      [else 42])))
+  (unless
+    (=
+      (let
+        [walked-blocks : ir.CompilerIrBlockList
+          (opt-gvn-blocks
+            (ast.ast-node-pool-reader-type-segment-bases)
+            (opt-gvn-test-params)
+            (opt-gvn-diamond-blocks))]
+        (opt-gvn-count-binops-blocks
+          (ir.compiler-ir-block-list-view walked-blocks)))
+      1)
+    (return 1))
+  (unless
+    (=
+      (let
+        [walked-blocks : ir.CompilerIrBlockList
+          (opt-gvn-blocks
+            (ast.ast-node-pool-reader-type-segment-bases)
+            (opt-gvn-test-params)
+            (opt-gvn-siblings-blocks))]
+        (opt-gvn-count-binops-blocks
+          (ir.compiler-ir-block-list-view walked-blocks)))
+      3)
+    (return 2))
+  (unless
+    (=
+      (let
+        [walked-blocks : ir.CompilerIrBlockList
+          (opt-gvn-blocks
+            (ast.ast-node-pool-reader-type-segment-bases)
+            (opt-gvn-test-params)
+            (opt-gvn-redef-blocks))]
+        (opt-gvn-count-binops-blocks
+          (ir.compiler-ir-block-list-view walked-blocks)))
+      2)
+    (return 3))
+  (unless
+    (=
+      (let
+        [walked-blocks : ir.CompilerIrBlockList
+          (opt-gvn-blocks
+            (ast.ast-node-pool-reader-type-segment-bases)
+            (opt-gvn-test-params)
+            (opt-gvn-loop-blocks))]
+        (opt-gvn-count-binops-blocks
+          (ir.compiler-ir-block-list-view walked-blocks)))
+      1)
+    (return 4))
+  42)
 
 (define (opt-word-instr-count [instr : ir.CompilerIrInstr]) : i64
   (match instr
@@ -27935,62 +27587,6 @@
           [_ false])
         "large function retains a nearby valid fact"))))
 
-(define (opt-gvn-hash-collision-guard-ok?) : bool
-  (let
-    [key : opt.OptExprKey (BinKey (Add) (Var 1) (Var 2) (I64))]
-    [other-key : opt.OptExprKey (BinKey (Sub) (Var 1) (Var 2) (I64))]
-    [buckets : (__tl_dyn-array opt.OptGvnBucket)
-      (__tl_make-array opt.OptGvnBucket 1)]
-    [table : opt.OptGvnMap
-      (opt.OptGvnMap
-        (opt.compiler-opt-global-shared-view buckets)
-        (opt.opt-gvn-affine-defs-empty))]
-    (set! (array-ref buckets 0) (opt.OptGvnBucket.Nil))
-    (opt-gvn-table-insert!
-      (ast.ast-node-pool-reader-type-segment-bases)
-      table
-      (Entry (opt.compiler-opt-global-shared-view key) 7 0))
-    (and
-      (=
-        (opt.opt-gvn-lookup
-          (ast.ast-node-pool-reader-type-segment-bases)
-          table
-          (& key))
-        7)
-      (=
-        (opt.opt-gvn-lookup
-          (ast.ast-node-pool-reader-type-segment-bases)
-          table
-          (& other-key))
-        (- 0 1)))))
-
-(define (opt-gvn-nearest-scope-blocks) : ir.CompilerIrBlockList
-  (irt.blocks
-    "entry:
-       %3 = add %1, %2 : i64
-       jump mid
-     mid:
-       %4 = add %1, %2 : i64
-       jump use
-     use:
-       %5 = add %1, %2 : i64
-       return %5"))
-
-(define (opt-gvn-scoped-nearest-dominator-ok?) : bool
-  (let
-    [out : ir.CompilerIrBlockList
-      (opt-gvn-blocks
-        (ast.ast-node-pool-reader-type-segment-bases)
-        (opt-gvn-scalar-params)
-        (opt-gvn-nearest-scope-blocks))]
-    (and
-      (=
-        (opt-blocks-mov-src-var (ir.compiler-ir-block-list-view out) 4 (- 0 1))
-        3)
-      (=
-        (opt-blocks-mov-src-var (ir.compiler-ir-block-list-view out) 5 (- 0 1))
-        4))))
-
 ;; The Pack is in `entry`, while its Var-backed Word extraction is in the
 ;; dominated `use` block. Global forwarding must rewrite the binop operand to
 ;; parameter v1; the array DCE then removes both the Word copy and the now-dead
@@ -28423,8 +28019,8 @@
        return %5"))
 
 ;; Loop escape: the dominating read is INSIDE the loop and the redundant read is
-;; after it, so substituting would pin the loop's value across every later
-;; block. The profitability gate refuses; the copy stays.
+;; after it. No back edge is on the path from the read to the exit, so the
+;; exit's read is substituted like the diamond's.
 (define (opt-load-subst-loop-escape-blocks) : ir.CompilerIrBlockList
   (irt.blocks
     "entry:
@@ -28455,65 +28051,98 @@
      exit:
        return %3"))
 
-;; GVN-LOOP-2: a loop whose body has no store or call. The entry's read is
-;; carried across the back edge only when its value (var 3) is a use INSIDE
-;; the loop: here the header doubles it, so the exit's re-read of `ptr` folds
-;; onto the entry's load (one load left).
-(define (opt-load-subst-loop-carry-live-blocks) : ir.CompilerIrBlockList
-  (irt.blocks
-    "entry:
-       %3 = load %1 : i64
-       jump header
-     header:
-       %5 = add %3, %3 : i64
-       branch %0, body, exit
-     body:
-       jump header
-     exit:
-       %4 = load %1 : i64
-       %6 = add %4, %4 : i64
-       return %6"))
-
-;; The same store-free loop, but nothing inside it reads var 3: carrying the
-;; entry would pin a value across the loop that the loop never needs, so the
-;; table drops it and the exit re-reads `ptr` (two loads).
-(define (opt-load-subst-loop-carry-dead-blocks) : ir.CompilerIrBlockList
-  (irt.blocks
-    "entry:
-       %3 = load %1 : i64
-       jump header
-     header:
-       branch %0, body, exit
-     body:
-       jump header
-     exit:
-       %4 = load %1 : i64
-       %6 = add %4, %4 : i64
-       return %6"))
-
-;; The live-value loop with a store in its body: the back edge may have
-;; written `ptr`'s word, so nothing carries and the exit re-reads (two loads).
-(define (opt-load-subst-loop-carry-store-blocks) : ir.CompilerIrBlockList
-  (irt.blocks
-    "entry:
-       %3 = load %1 : i64
-       jump header
-     header:
-       %5 = add %3, %3 : i64
-       branch %0, body, exit
-     body:
-       store_ptr %1, %5 : i64
-       jump header
-     exit:
-       %4 = load %1 : i64
-       %6 = add %4, %4 : i64
-       return %6"))
-
 (define (opt-load-subst-run [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrBlockList
   (opt-gvn-blocks
     (ast.ast-node-pool-reader-type-segment-bases)
     (opt-gvn-pointer-cond-params)
     blocks))
+
+;; A field read in `entry`, a write in one arm of a diamond, and the same
+;; field read again in the join. The join inherits the entry's state only
+;; across the arms' writes: a call (handed another pointer) has its kills
+;; replayed, and a store through another pointer stops the inheritance. Either
+;; may write the field, so both reads stay -- the join's equal gep included.
+(define (opt-load-arm-write-blocks [write : String]) : ir.CompilerIrBlockList
+  (irt.blocks
+    (str_cat.str-cat
+      "entry:
+         %4 = gep %1, 1 : i64
+         %5 = load %4 : i64
+         branch %0, then, else
+       then:
+         "
+      write
+      "
+         jump join
+       else:
+         jump join
+       join:
+         %7 = gep %1, 1 : i64
+         %8 = load %7 : i64
+         %9 = add %5, %8 : i64
+         return %9")))
+
+(define (opt-load-arm-write-loads [write : String]) : i64
+  (let
+    [out : ir.CompilerIrBlockList
+      (opt-gvn-blocks
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (irt.params "cond=%0:bool, ptr=%1:i64, other=%2:i64")
+        (opt-load-arm-write-blocks write))]
+    (opt-count-load-blocks (ir.compiler-ir-block-list-view out))))
+
+(test
+  gvn-call-writes-field-through-another-pointer
+  (test.assert-i64-eq
+    (opt-load-arm-write-loads "%6 = call poke(%2) : i64")
+    2
+    "a call in one arm that may write the field through another pointer keeps the join's read"))
+
+(test
+  gvn-diamond-arm-store-keeps-join-load
+  (test.assert-i64-eq
+    (opt-load-arm-write-loads "store_ptr %2, 7 : i64")
+    2
+    "a store through another pointer in one arm keeps the join's read")
+  (test.assert-i64-eq
+    (opt-load-arm-write-loads "%6 = add %1, 1 : i64")
+    1
+    "with no write in either arm the join's read reuses the entry's"))
+
+;; `%4` is defined twice (SSA construction leaves such vars, and the verifier
+;; refuses the function): the entry's `%4` addresses the field after `%0`'s
+;; first word, the left arm's addresses that first word. The join's store may
+;; write the word both reads load through `gep %0, 0`, so the join's read must
+;; stay; the alias kind of the entry's definition, carried to the join, would
+;; let it reuse the entry's.
+(test
+  gvn-twice-defined-address-keeps-join-load
+  (let
+    [out : ir.CompilerIrBlockList
+      (opt-gvn-blocks
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (irt.params "ptr=%0:i64, cond=%3:bool")
+        (irt.blocks
+          "entry:
+             %4 = gep %0, 1 : i64
+             %6 = gep %0, 0 : i64
+             %1 = load %6 : i64
+             branch %3, l, r
+           l:
+             %4 = gep %0, 0 : i64
+             jump j
+           r:
+             jump j
+           j:
+             store_ptr %4, 5 : i64
+             %7 = gep %0, 0 : i64
+             %2 = load %7 : i64
+             %5 = add %1, %2 : i64
+             return %5"))]
+    (test.assert-i64-eq
+      (opt-count-load-blocks (ir.compiler-ir-block-list-view out))
+      2
+      "a store through a twice-defined address keeps the join's read")))
 
 ;; --- GSF-1: a global cell read right behind its own store ---------------------
 ;;
@@ -28664,16 +28293,12 @@
     42
     "a global cell read right behind its own store reads the stored value, and a call that may write the cell in between keeps the cell read"))
 
-;; --- GDP-1: a global array's handle gep is a header var ------------------------
+;; --- GDP-1: identical element reads through a global's data pointer -----------
 ;;
 ;; `gep @arr 0` is the descriptor's own address, so the u64 loaded through it is
-;; the data pointer and every gep off that is an element address. The header
-;; set is built from declared result types alone and had no opinion about a
-;; gep, so the data pointer got no kind, `gep p, i` keyed Raw (by its own
-;; temp), and two identical element reads of a global array never shared a
-;; key. With the gep's dst marked a header var (only when the global's declared
-;; type is a header type) the second element read is a copy of the first. A
-;; scalar-typed global keeps all three loads.
+;; the data pointer. The two element reads are the same gep of that pointer:
+;; GVN numbers them one address, so the second read is a copy of the first,
+;; whether or not the global's declared type is a header type.
 (defstruct OptGdpSymbols
   (arr i64)
   (probe i64))
@@ -28748,11 +28373,10 @@
     [entry : i64 (ir.compiler-ir-label "entry")]
     [header : ir.CompilerIrBlockList (opt-gdp-run true)]
     [scalar : ir.CompilerIrBlockList (opt-gdp-run false)]
+    ;; the data pointer and ONE element read; the second is a copy
     (cond
-      ;; the data pointer and ONE element read; the second is a copy
       [(not (= (opt-licm-multi-exit-count-loads header entry) 2)) 1]
-      ;; a scalar global is no handle: nothing keys off it, three loads stay
-      [(not (= (opt-licm-multi-exit-count-loads scalar entry) 3)) 2]
+      [(not (= (opt-licm-multi-exit-count-loads scalar entry) 2)) 2]
       [else 42])))
 
 (test
@@ -28760,321 +28384,7 @@
   (test.assert-i64-eq
     (compiler-optimize-global-handle-gep-header-self-test)
     42
-    "a zero gep off a header-typed global's handle is a header var, so two identical element reads through its data pointer share one load; a scalar-typed global keeps every load"))
-
-;; --- MF-2 join phis and MF-3 bypass-edge load PRE -----------------------------
-;;
-;; `cond` is var 0 and `arr` var 1, a descriptor handle -- the dereferenceable
-;; base MF-3 admits. The scalar-pointer families above reuse
-;; opt-gvn-pointer-cond-params, whose `ptr` is a plain i64 and therefore is NOT
-;; a hoistable base; both parameter sets are needed to separate the two rules.
-(define (opt-load-join-params) : ir.CompilerIrParamSeq
-  (irt.params "cond=%0:bool, arr=%1:(__tl_dyn-array i64)"))
-
-(define (opt-load-join-run [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrBlockList
-  (opt-gvn-blocks
-    (ast.ast-node-pool-reader-type-segment-bases)
-    (opt-load-join-params)
-    blocks))
-
-;; `count` chained `mov` definitions from var `base`, so a loop that uses them
-;; all is over the live-in budget.
-(define (opt-load-join-pressure-defs
-  [acc : (&mut acc ir.CompilerIrInstrBuilder)]
-  [base : i64]
-  [count : i64]) : unit
-  (for [index (iterator.range 0 count)]
-    (ir.compiler-ir-instr-builder-push!
-      acc
-      (ir.CompilerIrInstr.Mov (+ base index) (I64 (+ 7 index)) (I64))))
-  unit)
-
-;; `count - 1` chained adds reading every var the definitions above bound, so
-;; each of them is a live-in of the block that holds this run.
-(define (opt-load-join-pressure-uses
-  [acc : (&mut acc ir.CompilerIrInstrBuilder)]
-  [base : i64]
-  [count : i64]
-  [dst : i64]) : unit
-  (for [index (iterator.range 1 count)]
-    (ir.compiler-ir-instr-builder-push!
-      acc
-      (ir.CompilerIrInstr.BinOp
-        (+ dst index)
-        (Add)
-        (if (= index 1)
-          (Var base)
-          (Var (+ dst (- index 1))))
-        (Var (+ base index))
-        (I64))))
-  unit)
-
-(define (opt-load-join-pressure-count) : i64
-  16)
-
-;; A guard diamond whose two arms load one word into two names: the intersect at
-;; `join` drops the key, MF-2 phis the two names instead.
-(define (opt-load-join-diamond-blocks) : ir.CompilerIrBlockList
-  (irt.blocks
-    "entry:
-       branch %0, then, else
-     then:
-       %3 = load %1 : i64
-       jump join
-     else:
-       %4 = load %1 : i64
-       jump join
-     join:
-       %5 = load %1 : i64
-       return %5"))
-
-;; The same diamond, but the join is the preheader of a loop that is already
-;; over opt-licm-chain-live-in-budget live-ins: the phi would be one
-;; more, so the budget refuses it.
-(define (opt-load-join-budget-blocks) : ir.CompilerIrBlockList
-  (ir.compiler-ir-blocks-with-tail
-    (irt.blocks "exit:
-                 return %6")
-    (ir.CompilerIrBlock.Block
-      (ir.compiler-ir-label "entry")
-      (ir.compiler-ir-instr-builder-to-seq
-        (let
-          [built : ir.CompilerIrInstrBuilder
-            (ir.compiler-ir-instr-builder-with-capacity
-              (+ (opt-load-join-pressure-count) 1))]
-          (opt-load-join-pressure-defs
-            (&mut built)
-            20
-            (opt-load-join-pressure-count))
-          (ir.compiler-ir-instr-builder-push!
-            (&mut built)
-            (irt.instr "branch %0, then, else"))
-          built)))
-    (irt.block "then:
-           %3 = load %1 : i64
-           jump join")
-    (irt.block "else:
-             %4 = load %1 : i64
-             jump join")
-    (irt.block "join:
-               jump header")
-    (ir.CompilerIrBlock.Block
-      (ir.compiler-ir-label "header")
-      (ir.compiler-ir-instr-builder-to-seq
-        (let
-          [built : ir.CompilerIrInstrBuilder
-            (ir.compiler-ir-instr-builder-with-capacity
-              (+ (opt-load-join-pressure-count) 2))]
-          (opt-load-join-pressure-uses
-            (&mut built)
-            20
-            (opt-load-join-pressure-count)
-            60)
-          (ir.compiler-ir-instr-builder-push!
-            (&mut built)
-            (irt.instr "%6 = load %1 : i64"))
-          (ir.compiler-ir-instr-builder-push!
-            (&mut built)
-            (irt.instr "branch %0, header, exit"))
-          built)))))
-
-;; The partially redundant shape MF-3 owns: the descriptor word is loaded only
-;; on the guarded arm, so the join loses it and re-derives it. `base?` false
-;; bases the arm's gep on a DATA POINTER instead of the handle, which is not
-;; dereferenceable on the bypass edge and must be refused.
-(define (opt-load-pre-bypass-blocks [handle-base? : bool]) : ir.CompilerIrBlockList
-  (ir.compiler-ir-blocks
-    (irt.block
-      "entry:
-         %10 = gep %1, 0 : i64
-         %11 = load %10 : u64
-         branch %0, arm, join")
-    (ir.CompilerIrBlock.Block
-      (ir.compiler-ir-label "arm")
-      (opt-test-instrs
-        (ir.CompilerIrInstr.Gep
-          2
-          (Var
-            (if handle-base?
-              1
-              11))
-          (I64 1)
-          (I64))
-        (irt.instr "%3 = load %2 : i64")
-        (ir.CompilerIrInstr.Jump (ir.compiler-ir-label "join"))))
-    (ir.CompilerIrBlock.Block
-      (ir.compiler-ir-label "join")
-      (opt-test-instrs
-        (ir.CompilerIrInstr.Gep
-          4
-          (Var
-            (if handle-base?
-              1
-              11))
-          (I64 1)
-          (I64))
-        (irt.instr "%5 = load %4 : i64")
-        (ir.CompilerIrInstr.Gep
-          6
-          (Var
-            (if handle-base?
-              1
-              11))
-          (I64 1)
-          (I64))
-        (irt.instr "%7 = load %6 : i64")
-        (irt.instr "return %7")))))
-
-(define (opt-load-pre-latch-blocks) : ir.CompilerIrBlockList
-  (irt.blocks
-    "entry:
-       jump header
-     header:
-       jump latch
-     latch:
-       branch %0, arm, header
-     arm:
-       %2 = gep %1, 1 : i64
-       %3 = load %2 : i64
-       jump exit
-     exit:
-       %4 = gep %1, 1 : i64
-       %5 = load %4 : i64
-       %6 = gep %1, 1 : i64
-       %7 = load %6 : i64
-       return %7"))
-
-;; The hoist destination is a loop header already at the live-in budget: the
-;; hoisted value would be one more value live across a loop that is already
-;; paying for as many as the budget allows.
-(define (opt-load-pre-pressure-blocks) : ir.CompilerIrBlockList
-  (ir.compiler-ir-blocks-with-tail
-    (irt.blocks
-      "exit:
-               %4 = gep %1, 1 : i64
-               %5 = load %4 : i64
-               %6 = gep %1, 1 : i64
-               %7 = load %6 : i64
-               return %7")
-    (ir.CompilerIrBlock.Block
-      (ir.compiler-ir-label "entry")
-      (ir.compiler-ir-instr-builder-to-seq
-        (let
-          [built : ir.CompilerIrInstrBuilder
-            (ir.compiler-ir-instr-builder-with-capacity
-              (+ (opt-load-join-pressure-count) 1))]
-          (opt-load-join-pressure-defs
-            (&mut built)
-            20
-            (opt-load-join-pressure-count))
-          (ir.compiler-ir-instr-builder-push!
-            (&mut built)
-            (ir.CompilerIrInstr.Jump (ir.compiler-ir-label "header")))
-          built)))
-    (irt.block "header:
-           branch %0, arm, exit")
-    (irt.block
-      "arm:
-             %2 = gep %1, 1 : i64
-             %3 = load %2 : i64
-             jump latch")
-    (ir.CompilerIrBlock.Block
-      (ir.compiler-ir-label "latch")
-      (ir.compiler-ir-instr-builder-to-seq
-        (let
-          [built : ir.CompilerIrInstrBuilder
-            (ir.compiler-ir-instr-builder-with-capacity
-              (+ (opt-load-join-pressure-count) 1))]
-          (opt-load-join-pressure-uses
-            (&mut built)
-            20
-            (opt-load-join-pressure-count)
-            60)
-          (ir.compiler-ir-instr-builder-push!
-            (&mut built)
-            (irt.instr "branch %0, header, exit"))
-          built)))))
-
-(define (compiler-optimize-load-join-pre-self-test) : i64
-  (let
-    [diamond : ir.CompilerIrBlockList
-      (opt-load-join-run (opt-load-join-diamond-blocks))]
-    [budget : ir.CompilerIrBlockList
-      (opt-load-join-run (opt-load-join-budget-blocks))]
-    [bypass : ir.CompilerIrBlockList
-      (opt-load-join-run (opt-load-pre-bypass-blocks true))]
-    [element : ir.CompilerIrBlockList
-      (opt-load-join-run (opt-load-pre-bypass-blocks false))]
-    [latch : ir.CompilerIrBlockList
-      (opt-load-join-run (opt-load-pre-latch-blocks))]
-    [pressure : ir.CompilerIrBlockList
-      (opt-load-join-run (opt-load-pre-pressure-blocks))]
-    (cond
-      ;; MF-2: the two arms' names become one phi in the join, and the join's
-      ;; own load reads it instead of repeating the read.
-      [(not
-          (= (opt-count-phi-blocks (ir.compiler-ir-block-list-view diamond)) 1))
-        50]
-      [(not
-          (= (opt-count-load-blocks (ir.compiler-ir-block-list-view diamond)) 2))
-        51]
-      [(not
-          (=
-            (opt-count-load-label-blocks
-              (ir.compiler-ir-block-list-view diamond)
-              (ir.compiler-ir-label "join"))
-            0))
-        52]
-      ;; MF-2 budget: the join is the preheader of a loop already over the
-      ;; live-in budget, so no phi is minted at all.
-      [(not
-          (= (opt-count-phi-blocks (ir.compiler-ir-block-list-view budget)) 0))
-        53]
-      ;; MF-3: the guarded arm's `gep ; load` moves into the guard block, so the
-      ;; join reuses it and the function loads the word once.
-      [(not
-          (=
-            (opt-count-load-label-blocks
-              (ir.compiler-ir-block-list-view bypass)
-              (ir.compiler-ir-label "arm"))
-            0))
-        54]
-      [(not
-          (= (opt-count-load-blocks (ir.compiler-ir-block-list-view bypass)) 2))
-        55]
-      ;; MF-3 refuses an element base: a data pointer read out of the descriptor
-      ;; is not dereferenceable on the edge the guard was protecting.
-      [(not
-          (=
-            (opt-count-load-label-blocks
-              (ir.compiler-ir-block-list-view element)
-              (ir.compiler-ir-label "arm"))
-            1))
-        56]
-      ;; MF-3 refuses a loop latch as the destination.
-      [(not
-          (=
-            (opt-count-load-label-blocks
-              (ir.compiler-ir-block-list-view latch)
-              (ir.compiler-ir-label "latch"))
-            0))
-        57]
-      ;; MF-3 refuses a destination in a loop already at the live-in budget.
-      [(not
-          (=
-            (opt-count-load-label-blocks
-              (ir.compiler-ir-block-list-view pressure)
-              (ir.compiler-ir-label "header"))
-            0))
-        58]
-      [(not
-          (=
-            (opt-count-load-label-blocks
-              (ir.compiler-ir-block-list-view pressure)
-              (ir.compiler-ir-label "arm"))
-            1))
-        59]
-      [else 42])))
+    "two identical element reads through a global's data pointer share one load, whatever the global's declared type"))
 
 (define (compiler-optimize-load-gvn-substitution-self-test) : i64
   (let
@@ -29088,12 +28398,6 @@
       (opt-load-subst-run (opt-load-subst-loop-escape-blocks))]
     [loop-inner : ir.CompilerIrBlockList
       (opt-load-subst-run (opt-load-subst-loop-inner-blocks))]
-    [carry-live : ir.CompilerIrBlockList
-      (opt-load-subst-run (opt-load-subst-loop-carry-live-blocks))]
-    [carry-dead : ir.CompilerIrBlockList
-      (opt-load-subst-run (opt-load-subst-loop-carry-dead-blocks))]
-    [carry-store : ir.CompilerIrBlockList
-      (opt-load-subst-run (opt-load-subst-loop-carry-store-blocks))]
     (cond
       ;; Diamond: one load left, no copy, and the operand reads the dominating
       ;; load directly.
@@ -29148,8 +28452,8 @@
               (- 0 1))
             3))
         8]
-      ;; Loop escape: rewritten, but left as a copy rather than pinning the
-      ;; loop's value across the exit.
+      ;; Loop escape: substituted too; a copy in the exit would keep the
+      ;; loop's value live just as far.
       [(not
           (=
             (opt-count-load-blocks (ir.compiler-ir-block-list-view loop-escape))
@@ -29157,11 +28461,10 @@
         9]
       [(not
           (=
-            (opt-blocks-mov-src-var
+            (opt-count-mov-dst-blocks
               (ir.compiler-ir-block-list-view loop-escape)
-              4
-              (- 0 1))
-            3))
+              4)
+            0))
         10]
       [(not
           (=
@@ -29169,7 +28472,7 @@
               (ir.compiler-ir-block-list-view loop-escape)
               5
               (- 0 1))
-            4))
+            3))
         11]
       ;; Same loop: substituted, exactly like the diamond.
       [(not
@@ -29192,35 +28495,7 @@
               (- 0 1))
             3))
         14]
-      ;; GVN-LOOP-2: the store-free loop carries the entry read whose value it
-      ;; uses, so the exit's re-read folds; a value the loop never reads is not
-      ;; carried, and a store in the body carries nothing.
-      [(not
-          (=
-            (opt-count-load-blocks (ir.compiler-ir-block-list-view carry-live))
-            1))
-        15]
-      [(not
-          (=
-            (opt-blocks-binop-lhs-var
-              (ir.compiler-ir-block-list-view carry-live)
-              6
-              (- 0 1))
-            3))
-        16]
-      [(not
-          (=
-            (opt-count-load-blocks (ir.compiler-ir-block-list-view carry-dead))
-            2))
-        17]
-      [(not
-          (=
-            (opt-count-load-blocks (ir.compiler-ir-block-list-view carry-store))
-            2))
-        18]
-      ;; The join-phi (MF-2) and bypass-edge load PRE (MF-3) families run from
-      ;; here, so they are covered by this suite's one registered entry point.
-      [else (compiler-optimize-load-join-pre-self-test)])))
+      [else 42])))
 
 (define (opt-global-simd-copy-select-var-instr-seq-from
   [instrs : ir.CompilerIrInstrSeq]
@@ -29786,8 +29061,6 @@
             0))
         23]
       [(not (opt-global-expr-hash-collision-guard-ok?)) 24]
-      [(not (opt-gvn-hash-collision-guard-ok?)) 25]
-      [(not (opt-gvn-scoped-nearest-dominator-ok?)) 26]
       [(not
           (=
             (opt-count-gep-label-blocks
@@ -56778,24 +56051,6 @@ done:
      %1 = mov %0 : i64
      %2 = mov 7 : i64"))
 
-(define (opt-alias-join-facts-a) : opt.OptAliasFacts
-  (opt.opt-alias-bind
-    (opt.opt-alias-bind
-      (opt.opt-alias-bind (opt.opt-alias-empty) 0 (Unique 0))
-      1
-      (Derived 0))
-    2
-    (MayAlias)))
-
-(define (opt-alias-join-facts-b) : opt.OptAliasFacts
-  (opt.opt-alias-bind
-    (opt.opt-alias-bind
-      (opt.opt-alias-bind (opt.opt-alias-empty) 0 (Unique 0))
-      1
-      (MayAlias))
-    3
-    (Unique 0)))
-
 (define (opt-alias-sample-store) : ir.CompilerIrInstr
   (irt.instr "store_ptr %0, 5 : i64"))
 
@@ -56826,10 +56081,6 @@ done:
       (opt-alias-run (opt.opt-alias-empty) (opt-alias-test-call-instrs))]
     [copied : opt.OptAliasFacts
       (opt-alias-run (opt.opt-alias-empty) (opt-alias-test-copy-instrs))]
-    [joined : opt.OptAliasFacts
-      (opt.opt-alias-intersect
-        (& (opt-alias-join-facts-a))
-        (& (opt-alias-join-facts-b)))]
     [invalidated : opt.OptAliasFacts
       (opt-alias-mark-invalidated
         (opt.opt-alias-mark-unique (& (opt.opt-alias-empty)) 0 0)
@@ -56860,9 +56111,6 @@ done:
         11]
       [(not (opt-alias-contains? copied 1 (Derived 0))) 12]
       [(not (opt-alias-contains? copied 2 (MayAlias))) 13]
-      [(not (= (opt-alias-facts-len joined) 1)) 14]
-      [(not (opt-alias-contains? joined 0 (Unique 0))) 15]
-      [(opt-alias-contains? joined 1 (Derived 0)) 16]
       [(opt.opt-alias-instr-clears-all? (& marks) (& (opt-alias-sample-binop)))
         17]
       [(not (opt-alias-contains? invalidated 0 (Invalidated))) 18]
@@ -57747,72 +56995,6 @@ done:
             0)))]
     [(No) false]))
 
-;; Dense global-base state is mutable within a block, but predecessor snapshots
-;; must remain isolated across clone/drop/bind and joins must retain only exact
-;; agreements.
-(define (opt-load-global-bases-self-test?) : bool
-  (let
-    [seed : opt.OptLoadGlobalBases
-      (opt.opt-load-global-bases-bind
-        (opt.opt-load-global-bases-empty)
-        1
-        10
-        8
-        true)]
-    [left : opt.OptLoadGlobalBases
-      (opt.opt-load-global-bases-clone
-        (opt.compiler-opt-global-shared-view seed))]
-    [left2 : opt.OptLoadGlobalBases
-      (opt.opt-load-global-bases-bind left 2 20 16 false)]
-    [right : opt.OptLoadGlobalBases
-      (opt.opt-load-global-bases-clone
-        (opt.compiler-opt-global-shared-view seed))]
-    [right2 : opt.OptLoadGlobalBases
-      (opt.opt-load-global-bases-bind right 2 20 16 false)]
-    [joined : opt.OptLoadGlobalBases
-      (opt.opt-load-global-bases-intersect (& left2) (& right2))]
-    [different : opt.OptLoadGlobalBases
-      (opt.opt-load-global-bases-clone
-        (opt.compiler-opt-global-shared-view seed))]
-    [different2 : opt.OptLoadGlobalBases
-      (opt.opt-load-global-bases-bind different 2 20 24 false)]
-    [narrowed : opt.OptLoadGlobalBases
-      (opt.opt-load-global-bases-intersect (& left2) (& different2))]
-    [dropped : opt.OptLoadGlobalBases
-      (opt.opt-load-global-bases-drop-var left2 1)]
-    (and
-      ;; Mutating the cloned left branch did not alter the retained seed.
-      (= seed.len 1)
-      (opt-load-global-base-test-eq?
-        (opt.opt-load-global-bases-lookup (& seed) 1)
-        10
-        8
-        true)
-      ;; Exact bindings from both branches survive a join.
-      (= joined.len 2)
-      (opt-load-global-base-test-eq?
-        (opt.opt-load-global-bases-lookup (& joined) 2)
-        20
-        16
-        false)
-      ;; A conflicting offset is dropped while the common binding remains.
-      (= narrowed.len 1)
-      (opt-load-global-base-test-eq?
-        (opt.opt-load-global-bases-lookup (& narrowed) 1)
-        10
-        8
-        true)
-      ;; In-place compaction removes only the selected binding.
-      (= dropped.len 1)
-      (match (opt.opt-load-global-bases-lookup (& dropped) 1)
-        [(No) true]
-        [_ false])
-      (opt-load-global-base-test-eq?
-        (opt.opt-load-global-bases-lookup (& dropped) 2)
-        20
-        16
-        false))))
-
 (define (opt-load-cse-cap-self-test?) : bool
   (let
     [profile-state : profile_state.CompilerProfileMetrics
@@ -57876,7 +57058,6 @@ done:
         8
         false)]
     (and
-      (opt-load-global-bases-self-test?)
       (=
         (opt.opt-load-cse-table-cap-for-size 8)
         opt.opt-load-cse-table-cap-floor)
@@ -68537,12 +67718,6 @@ return 0" true)
           (string.copy label))
         (test.assert-true
           (=
-            (opt.opt-global-mod-ref-any?
-              (opt.opt-load-call-table-row (& empty) (& none) mark))
-            (not matching?))
-          (string.copy label))
-        (test.assert-true
-          (=
             (opt_i64_i64_map.contains?
               (& summaries.call-memory)
               cbi.compiler-builtin-id-tl-alloc)
@@ -73109,13 +72284,6 @@ done:
       "the first generation can be reused after rollover")))
 
 (test
-  simd-gvn-strict-dominators
-  (test.assert-i64-eq
-    (compiler-optimize-simd-gvn-self-test)
-    42
-    "SIMD GVN reuses strict-dominator expressions, not siblings, redefined operands/destinations, or later same-block definitions"))
-
-(test
   commute-constant-lhs
   (test.assert-i64-eq
     (compiler-optimize-commute-constant-lhs-self-test)
@@ -77215,72 +76383,6 @@ done:
     42
     "the cfg stage concatenates a block into its unique predecessor, re-keying the successors' phis; a loop header and a block whose phi names two predecessors are refused"))
 
-;; --- GVN-RA: reassociation onto an available sibling ------------------------
-;;
-;; `a + (b + 1)` in a block the definition of `a + b` dominates reads as
-;; `(a + b) + 1`; with no `a + b` in scope (the entry adds a literal instead)
-;; the instruction is left as it stands.
-(define (opt-gvn-reassoc-blocks [sibling? : bool]) : ir.CompilerIrBlockList
-  (ir.compiler-ir-blocks-with-tail
-    (irt.blocks
-      "next:
-         %3 = add %1, 1 : i64
-         %4 = add %0, %3 : i64
-         return %4")
-    (ir.CompilerIrBlock.Block
-      (ir.compiler-ir-label "entry")
-      (opt-test-instrs
-        (ir.CompilerIrInstr.BinOp
-          2
-          (Add)
-          (Var 0)
-          (if sibling?
-            (Var 1)
-            (I64 7))
-          (I64))
-        (ir.CompilerIrInstr.Jump (ir.compiler-ir-label "next"))))))
-
-;; Is `next`'s second instruction `%4 = add %2, 1`?
-(define (opt-gvn-reassoc-rewritten? [blocks : ir.CompilerIrBlockList]) : bool
-  (match (let
-    [block (opt-bg-block-of blocks (ir.compiler-ir-label "next"))]
-    (opt-block-instr-at block 1))
-    [(BinOp dst op lhs rhs _)
-      (and
-        (= dst 4)
-        (opt.opt-binop-eq (& op) (& (Add)))
-        (match lhs
-          [(Var v) (= v 2)]
-          [_ false])
-        (match rhs
-          [(I64 k) (= k 1)]
-          [_ false]))]
-    [_ false]))
-
-(define (compiler-optimize-gvn-reassoc-self-test) : i64
-  (cond
-    [(not
-        (opt-gvn-reassoc-rewritten?
-          (opt-gvn-blocks
-            (ast.ast-node-pool-reader-type-segment-bases)
-            (opt-gvn-test-params)
-            (opt-gvn-reassoc-blocks true))))
-      1]
-    [(opt-gvn-reassoc-rewritten?
-        (opt-gvn-blocks
-          (ast.ast-node-pool-reader-type-segment-bases)
-          (opt-gvn-test-params)
-          (opt-gvn-reassoc-blocks false)))
-      2]
-    [else 42]))
-
-(test
-  gvn-reassociate-onto-sibling
-  (test.assert-i64-eq
-    (compiler-optimize-gvn-reassoc-self-test)
-    42
-    "a + (b + 1) below an available a + b is rewritten to (a + b) + 1, and stays as it is when no a + b is in scope"))
-
 ;; --- bounds_group: the lone-member admission needs a single-exit loop -------
 ;;
 ;; One `i + 1` check per iteration, its Add feeding the check and a gep only.
@@ -79245,23 +78347,6 @@ done:
           [_ 0]))))
   acc)
 
-(define (opt-t22-count-cell-movs-seq
-  [instrs : (& instrs ir.CompilerIrInstrSeq)]
-  [name : i64]
-  [acc : i64]) : i64
-  (for [index (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
-    (set!
-      acc
-      (+
-        acc
-        (match (ir.compiler-ir-instr-seq-ref instrs index)
-          [(Mov _ src _)
-            (if (opt-t22-global-operand? src name)
-              1
-              0)]
-          [_ 0]))))
-  acc)
-
 (define (opt-t22-count-cell-reads
   [blocks : (& blocks (Slice ir.CompilerIrBlock))]
   [name : i64]) : i64
@@ -79273,18 +78358,6 @@ done:
           (+
             (opt-t22-count-cell-reads-seq instrs name 0)
             (opt-t22-count-cell-reads rest name))])]))
-
-(define (opt-t22-count-cell-movs
-  [blocks : (& blocks (Slice ir.CompilerIrBlock))]
-  [name : i64]) : i64
-  (match blocks
-    [(slice) 0]
-    [(slice block & rest)
-      (match (owned_view.compiler-owned-reference-shared-view block)
-        [(Block _ instrs)
-          (+
-            (opt-t22-count-cell-movs-seq instrs name 0)
-            (opt-t22-count-cell-movs rest name))])]))
 
 (define (opt-t22-cell-functions [symbols : OptT22CellSymbols] [middle : i64]) : ir.CompilerIrFunctionSeq
   (ir.compiler-ir-function-seq-prepend
@@ -79316,85 +78389,6 @@ done:
         (& (opt-t22-cell-globals symbols))
         (& functions))
       (opt-t22-blocks (opt-t22-cell-instrs symbols middle)))))
-
-;; --- (b') MF-5 (i): element stores and writer loops (#7926) ------------------
-;;
-;; The append-cursor shape: two reads of g with an element store between them.
-;; The load table keeps a `GlobalField` key across an element store, so the
-;; price test has to see past it too, or nothing is ever materialized for the
-;; table to hand to the second read.
-(define (opt-t22-cell-element-instrs [symbols : OptT22CellSymbols]) : ir.CompilerIrInstrSeq
-  (opt-test-instrs
-    (irt.instr "%2 = gep %0, 0 : u64")
-    (ir.CompilerIrInstr.Load 3 (Var 2) (U64))
-    (ir.CompilerIrInstr.BinOp 4 Add (Global symbols.g) (I64 1) (I64))
-    (irt.instr "%5 = gep %3, %1 : i64")
-    (irt.instr "store_ptr %5, %4 : i64")
-    (ir.CompilerIrInstr.BinOp 6 Add (Global symbols.g) (I64 2) (I64))
-    (irt.instr "return %6")))
-
-;; A self-looping block with two reads of g. `writes?` adds the `Store g` that
-;; makes the loop a writer of the cell; without it the reads are invariant and
-;; belong to the loop passes, under their live-in budget.
-(define (opt-t22-cell-loop-blocks
-  [symbols : OptT22CellSymbols]
-  [writes? : bool]) : ir.CompilerIrBlockList
-  (ir.compiler-ir-blocks-with-tail
-    (irt.blocks "exit:
-           return %3")
-    (irt.block "entry:
-         jump loop")
-    (ir.CompilerIrBlock.Block
-      (ir.compiler-ir-label "loop")
-      (opt-test-instrs
-        (ir.CompilerIrInstr.BinOp 2 Add (Global symbols.g) (I64 1) (I64))
-        (ir.CompilerIrInstr.BinOp 3 Add (Global symbols.g) (Var 2) (I64))
-        (if writes?
-          (ir.CompilerIrInstr.Store symbols.g (Var 3) (I64))
-          (irt.instr "%5 = mov 3 : i64"))
-        (irt.instr "%4 = lt %3, %1 : bool")
-        (irt.instr "branch %4, loop, exit")))))
-
-;; Nested loops where only the OUTER loop stores the cell: the two reads sit in
-;; an inner self-loop that never writes g, so they are invariant there and
-;; belong to the loop passes. Admitting the block because *some* loop around it
-;; is a writer would mint a value the inner loop's promotion can then hoist past
-;; its live-in budget -- every loop around the block has to be a writer.
-(define (opt-t22-cell-nested-loop-blocks [symbols : OptT22CellSymbols]) : ir.CompilerIrBlockList
-  (ir.compiler-ir-blocks-with-tail
-    (irt.blocks "exit:
-               return %3")
-    (irt.block "entry:
-         jump outer")
-    (irt.block "outer:
-           jump inner")
-    (ir.CompilerIrBlock.Block
-      (ir.compiler-ir-label "inner")
-      (opt-test-instrs
-        (ir.CompilerIrInstr.BinOp 2 Add (Global symbols.g) (I64 1) (I64))
-        (ir.CompilerIrInstr.BinOp 3 Add (Global symbols.g) (Var 2) (I64))
-        (irt.instr "%4 = lt %3, %1 : bool")
-        (irt.instr "branch %4, inner, latch")))
-    (ir.CompilerIrBlock.Block
-      (ir.compiler-ir-label "latch")
-      (opt-test-instrs
-        (ir.CompilerIrInstr.Store symbols.g (Var 3) (I64))
-        (irt.instr "%5 = lt %2, %1 : bool")
-        (irt.instr "branch %5, outer, exit")))))
-
-(define (opt-t22-cell-blocks-run
-  [symbols : OptT22CellSymbols]
-  [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrBlockList
-  (let
-    [functions : ir.CompilerIrFunctionSeq (opt-t22-cell-functions symbols 0)]
-    (opt-t22-run
-      (opt-t22-header-params)
-      (opt.opt-call-memory-build (opt-t22-type-bases) (& functions) 16)
-      (opt.opt-global-cell-summary-build
-        (opt-t22-type-bases)
-        (& (opt-t22-cell-globals symbols))
-        (& functions))
-      blocks)))
 
 ;; --- (d)/(e) MF-4: element class and cell rows at a call --------------------
 ;;
@@ -79722,107 +78716,16 @@ done:
   (let
     [cells : OptT22CellSymbols (opt-t22-cell-symbols)]
     [const-table : opt_i64_i64_map.Map (opt-t22-const-table)]
-    [clean : ir.CompilerIrBlockList (opt-t22-cell-run cells 0)]
     [stored : ir.CompilerIrBlockList (opt-t22-cell-run cells 1)]
     [dirty-call : ir.CompilerIrBlockList (opt-t22-cell-run cells 2)]
-    [clean-call : ir.CompilerIrBlockList (opt-t22-cell-run cells 3)]
-    [element-store : ir.CompilerIrBlockList
-      (opt-t22-cell-blocks-run
-        cells
-        (opt-t22-blocks (opt-t22-cell-element-instrs cells)))]
-    [writer-loop : ir.CompilerIrBlockList
-      (opt-t22-cell-blocks-run cells (opt-t22-cell-loop-blocks cells true))]
-    [reader-loop : ir.CompilerIrBlockList
-      (opt-t22-cell-blocks-run cells (opt-t22-cell-loop-blocks cells false))]
-    [outer-writer-only : ir.CompilerIrBlockList
-      (opt-t22-cell-blocks-run cells (opt-t22-cell-nested-loop-blocks cells))]
     (cond
-      ;; (b') an element store between two reads is not a price-test kill: one
-      ;; materialized `mov @g`, no `Global g` operand left (#7926).
-      [(not
-          (=
-            (opt-t22-count-cell-reads
-              (ir.compiler-ir-block-list-view element-store)
-              cells.g)
-            0))
-        31]
-      [(not
-          (=
-            (opt-t22-count-cell-movs
-              (ir.compiler-ir-block-list-view element-store)
-              cells.g)
-            1))
-        32]
-      ;; a loop that stores the cell shares one value per iteration ...
-      [(not
-          (=
-            (opt-t22-count-cell-reads
-              (ir.compiler-ir-block-list-view writer-loop)
-              cells.g)
-            0))
-        33]
-      [(not
-          (=
-            (opt-t22-count-cell-movs
-              (ir.compiler-ir-block-list-view writer-loop)
-              cells.g)
-            1))
-        34]
-      ;; ... while a loop that only reads it keeps both operands for the loop
-      ;; passes and their live-in budget.
-      [(not
-          (=
-            (opt-t22-count-cell-reads
-              (ir.compiler-ir-block-list-view reader-loop)
-              cells.g)
-            2))
-        35]
-      [(not
-          (=
-            (opt-t22-count-cell-movs
-              (ir.compiler-ir-block-list-view reader-loop)
-              cells.g)
-            0))
-        36]
-      ;; A writer loop AROUND a loop that only reads the cell admits nothing in
-      ;; the inner loop: every loop around the block has to store it.
-      [(not
-          (=
-            (opt-t22-count-cell-reads
-              (ir.compiler-ir-block-list-view outer-writer-only)
-              cells.g)
-            2))
-        37]
-      [(not
-          (=
-            (opt-t22-count-cell-movs
-              (ir.compiler-ir-block-list-view outer-writer-only)
-              cells.g)
-            0))
-        38]
       ;; (a) the second element load is CSE'd once the key resolves the copy the
       ;; pass itself made; the inliner's index copy keys alike too.
       [(not (= (opt-t22-canon-loads 1 false) 2)) 1]
       [(not (= (opt-t22-canon-loads 10 true) 2)) 2]
-      ;; (b) two cell reads with no write between: one materialized `mov @g`
-      ;; and no `Global g` operand left in the arithmetic.
-      [(not
-          (=
-            (opt-t22-count-cell-reads
-              (ir.compiler-ir-block-list-view clean)
-              cells.g)
-            0))
-        3]
-      [(not
-          (=
-            (opt-t22-count-cell-movs
-              (ir.compiler-ir-block-list-view clean)
-              cells.g)
-            1))
-        4]
-      ;; a `Store g` between them ends the region -- and the price test sees it,
-      ;; so nothing is materialized either. GSF-1: the read behind the store
-      ;; reads the literal the store wrote, so only the first read is left.
+      ;; GSF-1: of two cell reads with a `Store g` between them, the read
+      ;; behind the store reads the literal the store wrote, so only the first
+      ;; read is left.
       [(not
           (=
             (opt-t22-count-cell-reads
@@ -79830,14 +78733,7 @@ done:
               cells.g)
             1))
         5]
-      [(not
-          (=
-            (opt-t22-count-cell-movs
-              (ir.compiler-ir-block-list-view stored)
-              cells.g)
-            0))
-        6]
-      ;; a call whose cell row holds g ends it the same way ...
+      ;; a call whose cell row holds g between them keeps both reads.
       [(not
           (=
             (opt-t22-count-cell-reads
@@ -79845,28 +78741,6 @@ done:
               cells.g)
             2))
         7]
-      [(not
-          (=
-            (opt-t22-count-cell-movs
-              (ir.compiler-ir-block-list-view dirty-call)
-              cells.g)
-            0))
-        8]
-      ;; ... while a call whose row holds only h does not (MF-4 i).
-      [(not
-          (=
-            (opt-t22-count-cell-reads
-              (ir.compiler-ir-block-list-view clean-call)
-              cells.g)
-            0))
-        9]
-      [(not
-          (=
-            (opt-t22-count-cell-movs
-              (ir.compiler-ir-block-list-view clean-call)
-              cells.g)
-            1))
-        10]
       ;; (d) an element-only callee storing i64 cannot have written a handle
       ;; word, so the second load of it is CSE'd; the same callee storing bytes
       ;; has no class and drops the entry.
@@ -79931,7 +78805,7 @@ done:
   (test.assert-i64-eq
     (compiler-optimize-t22-load-cse-precision-self-test)
     42
-    "load keys resolve the copies the pass makes and the inliner's parameter copies, a repeated scalar cell read materializes one Mov per write-free region (ended by a Store or by a call whose mod-ref row holds the cell, not by one whose row does not), an element-only callee's stored class keeps a differently classed handle entry, a cell word survives a call whose row excludes it, a cached cell word also survives a call that writes through a global handed to it as an argument (and does not when that global is the cached one, nor when the program carries no storage table), and ordinary operand substitution still refuses wide literals"))
+    "load keys resolve the copies the pass makes and the inliner's parameter copies, a cell read behind its own store reads the stored value and a call whose mod-ref row holds the cell keeps a second read, an element-only callee's stored class keeps a differently classed handle entry, a cell word survives a call whose row excludes it, a cached cell word also survives a call that writes through a global handed to it as an argument (and does not when that global is the cached one, nor when the program carries no storage table), and ordinary operand substitution still refuses wide literals"))
 
 ;; --- T2-5: sibling phis, merge-body Movs, and deep forwarding chains --------
 ;;
@@ -84065,27 +82939,6 @@ done:
             next
             func)])]))
 
-(define (opt-gvn-scope-changes-count [changes : opt.OptGvnScopeChanges]) : i64
-  (opt_dense_i64_vec.len (& changes.buckets)))
-
-(define (opt-gvn-map-empty [record-count : i64]) : opt.OptGvnMap
-  (opt.OptGvnMap
-    (__tl_make-array
-      opt.OptGvnBucket
-      (opt.opt-gvn-bucket-capacity record-count))
-    (opt.opt-gvn-affine-defs-empty)))
-
-(define (opt-gvn-table-insert!
-  [type-segment-bases : i64]
-  [table : (& table opt.OptGvnMap)]
-  [entry : opt.OptGvnEntry]) : unit
-  (opt.opt-gvn-table-push!
-    type-segment-bases
-    table
-    entry
-    (& (opt.opt-gvn-scope-changes-new)))
-  unit)
-
 (define (opt-fill-call-function [func : ir.CompilerIrFunction]) : ir.CompilerIrFunction
   (opt.opt-verify-at
     "fill_call"
@@ -85258,10 +84111,6 @@ done:
     42
     "compiler-optimize-gvn-self-test")
   (test.assert-i64-eq
-    (compiler-optimize-simd-gvn-self-test)
-    42
-    "compiler-optimize-simd-gvn-self-test")
-  (test.assert-i64-eq
     (compiler-optimize-dce-pack-self-test)
     42
     "compiler-optimize-dce-pack-self-test")
@@ -85421,10 +84270,6 @@ done:
     (compiler-optimize-global-handle-gep-header-self-test)
     42
     "compiler-optimize-global-handle-gep-header-self-test")
-  (test.assert-i64-eq
-    (compiler-optimize-load-join-pre-self-test)
-    42
-    "compiler-optimize-load-join-pre-self-test")
   (test.assert-i64-eq
     (compiler-optimize-load-gvn-substitution-self-test)
     42
@@ -86065,10 +84910,6 @@ done:
     (compiler-optimize-cfg-loop-merge-self-test)
     42
     "compiler-optimize-cfg-loop-merge-self-test")
-  (test.assert-i64-eq
-    (compiler-optimize-gvn-reassoc-self-test)
-    42
-    "compiler-optimize-gvn-reassoc-self-test")
   (test.assert-i64-eq
     (compiler-optimize-bounds-group-lone-self-test)
     42

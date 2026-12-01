@@ -45379,25 +45379,28 @@
             (ir.compiler-ir-label-none))]
         [(No) (ir.compiler-ir-label-none)]))))
 
-;; A compare operand the backend folds into the `cmp`: a load read only by the
-;; compare.
+;; A compare operand the backend folds into the `cmp`: a load in the compare's
+;; own block read only by the compare. A load in another block cannot fold.
 (define (opt-join-select-folded-load?
-  [defs : (& defs (Slice ir.CompilerIrBlock))]
+  [instrs : (& instrs ir.CompilerIrInstrSeq)]
   [uses : (& uses (__tl_dyn-array i64))]
   [value : (& value ir.CompilerIrValue)]) : bool
   (match value
     [(Var var)
       (and
         (= (opt-bool-branch-use-count uses var) 1)
-        (match (opt-bce-mb-find-def defs var)
-          [(Some (Load _ _ _)) true]
-          [_ false]))]
+        (let
+          [index : i64 (opt-bce-mb-def-index instrs var)]
+          (and
+            (>= index 0)
+            (match (ir.compiler-ir-instr-seq-borrow instrs index)
+              [(Load _ _ _) true]
+              [_ false]))))]
     [_ false]))
 
 ;; The var/var shape (see the section header): arms at `id + 1` and `id + 2`,
 ;; the join at `id + 3`, a header phi, and a compare defining the condition.
 (define (opt-join-select-var-shape?
-  [defs : (& defs (Slice ir.CompilerIrBlock))]
   [uses : (& uses (__tl_dyn-array i64))]
   [instrs : (& instrs ir.CompilerIrInstrSeq)]
   [cond-var : i64]
@@ -45419,8 +45422,8 @@
         (and
           (= dst cond-var)
           (ir.compiler-ir-binop-compare? op)
-          (not (opt-join-select-folded-load? defs uses lhs))
-          (not (opt-join-select-folded-load? defs uses rhs)))]
+          (not (opt-join-select-folded-load? instrs uses lhs))
+          (not (opt-join-select-folded-load? instrs uses rhs)))]
       [_ false])))
 
 ;; The negated join -- `phi [false, t], [true, f]` or `phi [0, t], [1, f]` --
@@ -45494,7 +45497,6 @@
 ;; Rebuild the join at the end of block `id` when it ends a qualifying branch.
 (define (opt-join-select-try!
   [index : (& index OptCfgIndex)]
-  [defs : (& defs (Slice ir.CompilerIrBlock))]
   [uses : (& uses (__tl_dyn-array i64))]
   [seq : (&mut ir.CompilerIrBlockSeq)]
   [id : i64]) : bool
@@ -45554,7 +45556,6 @@
                               [(No) false])]
                           (match (opt-join-select-instr
                             (opt-join-select-var-shape?
-                              defs
                               uses
                               (& instrs)
                               cond-var
@@ -45619,6 +45620,27 @@
                   [_ false])]))]
         [_ false])]))
 
+;; Could any join in this function match? Every shape needs a join that OPENS
+;; with a phi and an arm that is exactly one `Jump`. The accessors, wrappers and
+;; straight-line helpers that make up most of a program fail this scan, so they
+;; skip the block clone, the CFG index and the use counts.
+(define (opt-join-select-any-candidate?
+  [blocks : (& blocks ir.CompilerIrBlockList)]) : bool
+  (let
+    [join? : bool false]
+    [arm? : bool false]
+    (for [block (ir.compiler-ir-block-list-view blocks)]
+      (match block
+        [(Block _ instrs)
+          (when
+            (> instrs.len 0)
+            (match (ir.compiler-ir-instr-seq-borrow instrs 0)
+              [(Phi _ _ _) (set! join? true)]
+              [(Jump _) (when (= instrs.len 1) (set! arm? true))]
+              [_ unit]))])
+      (when (and join? arm?) (return true)))
+    false))
+
 (define (opt-join-select-blocks
   [frame : i64]
   [blocks : (& blocks ir.CompilerIrBlockList)]) : OptBlockListPassResult
@@ -45628,13 +45650,12 @@
         [index : OptCfgIndex (opt-cfg-index-build blocks)]
         [uses : (__tl_dyn-array i64)
           (opt-collect-blocks-uses-array frame blocks)]
-        [defs (ir.compiler-ir-block-list-view blocks)]
         [changed : bool false]
         (when
           index.labels-unique
           (for [id (iterator.range 0 (ir.compiler-ir-block-seq-count (& seq)))]
             (when
-              (opt-join-select-try! (& index) defs (& uses) (&mut seq) id)
+              (opt-join-select-try! (& index) (& uses) (&mut seq) id)
               (set! changed true))))
         (Result (Array seq) changed))]))
 
@@ -45642,28 +45663,35 @@
   [type-segment-bases : i64]
   [func : ir.CompilerIrFunction]) : OptFunctionPassResult
   (let
-    [frame : i64 (opt-function-frame (& func))]
-    [rewrite : OptBlockListPassResult
+    [candidate? : bool
       (match (& func)
         [(Function _ _ _ _ blocks _ _)
-          (opt-join-select-blocks frame (& blocks))])]
-    (match rewrite
-      [(Result next-blocks changed)
-        (if (not changed)
-          (Result func false)
-          (match (opt-verify-at
-            "join_select"
-            (opt-function-pass-commit
+          (opt-join-select-any-candidate? (& blocks))])]
+    (when (not candidate?) (return (Result func false)))
+    (let
+      [frame : i64 (opt-function-frame (& func))]
+      [rewrite : OptBlockListPassResult
+        (match (& func)
+          [(Function _ _ _ _ blocks _ _)
+            (opt-join-select-blocks frame (& blocks))])]
+      (match rewrite
+        [(Result next-blocks changed)
+          (if (not changed)
+            (Result func false)
+            (match (opt-verify-at
               "join_select"
-              func
-              (& (Result (opt-cfg-simplify-blocks (& next-blocks)) frame true))))
-            [(Result next next-changed?)
-              (Result
-                (compiler-opt-debug-observe-function
-                  type-segment-bases
-                  "join_select"
-                  next)
-                next-changed?)]))])))
+              (opt-function-pass-commit
+                "join_select"
+                func
+                (&
+                  (Result (opt-cfg-simplify-blocks (& next-blocks)) frame true))))
+              [(Result next next-changed?)
+                (Result
+                  (compiler-opt-debug-observe-function
+                    type-segment-bases
+                    "join_select"
+                    next)
+                  next-changed?)]))]))))
 
 ;; --- sparse conditional constant propagation -------------------------------
 ;;

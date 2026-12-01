@@ -1,4 +1,5 @@
 ;; Variant executor: actions, native/fallback shell steps, assertions, and plugins.
+(import stdlib.byte_buf)
 (import stdlib.byte_buf_core as bbc)
 (import stdlib.env)
 (import stdlib.fs)
@@ -1833,10 +1834,11 @@
           (util.is-executable? (& npath)))])))
 
 ;; Try executing a single simple `sh` command natively. Returns -1 if shell fallback needed, 0 ok, 1 fail.
-(define (try-native-sh-cmd!
+(define (try-native-simple-sh-cmd!
   [cfg : (& cfg RunnerConfig)]
   [st : (&mut st VariantState)]
-  [raw : (& raw str)]) : i64
+  [raw : (& raw str)]
+  [probe : bool]) : i64
   (let
     [sp : ShellParse (parse-simple-shell (& st.vars) raw)]
     (if (or (not sp.native-ok) sp.has-stdin)
@@ -1844,10 +1846,22 @@
       (let
         [nt : i64 (svec.len (& sp.tokens))]
         (if (= nt 0)
-          0
+          (if probe
+            -1
+            0)
           (let
             [head : String (svec.get (& sp.tokens) 0 "")]
             (cond
+              ;; Only commands whose eligibility can be checked without
+              ;; depending on earlier chain effects are admitted to a chain.
+              [(and
+                  probe
+                  (not
+                    (or
+                      (string.eq (& head) "mkdir")
+                      (and (util.host-is-windows?) (string.eq (& head) "cp"))
+                      (string.eq (& head) "cmp"))))
+                -1]
               [(string.eq (& head) ":") 0]
               [(string.eq (& head) ".")
                 (if (!= nt 2)
@@ -1884,26 +1898,30 @@
                           (set! unknown-flag true)]
                         [else (svec.push-ref! (&mut paths) arg)]))
                     (set! i (+ i 1)))
-                  (if (or unknown-flag (= (svec.len (& paths)) 0))
-                    -1
-                    (let
-                      [np : i64 (svec.len (& paths))]
-                      [pi : i64 0]
-                      [ok : bool true]
-                      (while (and ok (< pi np))
-                        (let
-                          [p : String (svec.get (& paths) pi "")]
-                          (if parents
-                            (when (not (util.mkdir-all! (& p))) (set! ok false))
-                            (let
-                              [np-win : String (util.win-fs-path (& p))]
-                              (match (fs.try-mkdir (& np-win))
-                                [(io.OkIoUnit) unit]
-                                [(io.ErrIoUnit _) (set! ok false)]))))
-                        (set! pi (+ pi 1)))
-                      (if ok
-                        0
-                        1))))]
+                  (cond
+                    [(or unknown-flag (= (svec.len (& paths)) 0)) -1]
+                    [probe 0]
+                    [else
+                      (let
+                        [np : i64 (svec.len (& paths))]
+                        [pi : i64 0]
+                        [ok : bool true]
+                        (while (and ok (< pi np))
+                          (let
+                            [p : String (svec.get (& paths) pi "")]
+                            (if parents
+                              (when
+                                (not (util.mkdir-all! (& p)))
+                                (set! ok false))
+                              (let
+                                [np-win : String (util.win-fs-path (& p))]
+                                (match (fs.try-mkdir (& np-win))
+                                  [(io.OkIoUnit) unit]
+                                  [(io.ErrIoUnit _) (set! ok false)]))))
+                          (set! pi (+ pi 1)))
+                        (if ok
+                          0
+                          1))]))]
               [(string.eq (& head) "rm")
                 (let
                   [i : i64 1]
@@ -1987,51 +2005,55 @@
                           (set! unknown-flag true)]
                         [else (svec.push-ref! (&mut paths) arg)]))
                     (set! i (+ i 1)))
-                  (if (or unknown-flag (!= (svec.len (& paths)) 2))
-                    -1
-                    (let
-                      [src : String (svec.get (& paths) 0 "")]
-                      [dst : String (svec.get (& paths) 1 "")]
-                      (if (and
-                        (not (util.host-is-windows?))
-                        (if rec
-                          (path-has-executable? (& src))
-                          (util.is-executable? (& src))))
-                        -1
-                        (let
-                          [final-dst : String
-                            (if (util.is-dir? (& dst))
-                              (let
-                                [slash : i64
-                                  (- (string.string-length (& src)) 1)]
-                                (while (and
-                                  (>= slash 0)
-                                  (!= (util.byte-at (& src) slash) 47)
-                                  (!= (util.byte-at (& src) slash) 92))
-                                  (set! slash (- slash 1)))
-                                (str_cat.str-cat
-                                  (string.copy (& dst))
-                                  "/"
-                                  (string.substring
-                                    (& src)
-                                    (+ slash 1)
-                                    (-
-                                      (string.string-length (& src))
-                                      (+ slash 1)))))
-                              (string.copy (& dst)))]
-                          [copied : util.CopyResult
-                            (if rec
-                              (util.copy-recursive-result (& src) (& final-dst))
-                              (util.copy-file-result (& src) (& final-dst)))]
-                          (if copied.ok
-                            0
-                            (begin
-                              (log-err!
-                                st
-                                (str_cat.str-cat
-                                  "  cp: "
-                                  (string.copy (& copied.error))))
-                              1)))))))]
+                  (cond
+                    [(or unknown-flag (!= (svec.len (& paths)) 2)) -1]
+                    [probe 0]
+                    [else
+                      (let
+                        [src : String (svec.get (& paths) 0 "")]
+                        [dst : String (svec.get (& paths) 1 "")]
+                        (if (and
+                          (not (util.host-is-windows?))
+                          (if rec
+                            (path-has-executable? (& src))
+                            (util.is-executable? (& src))))
+                          -1
+                          (let
+                            [final-dst : String
+                              (if (util.is-dir? (& dst))
+                                (let
+                                  [slash : i64
+                                    (- (string.string-length (& src)) 1)]
+                                  (while (and
+                                    (>= slash 0)
+                                    (!= (util.byte-at (& src) slash) 47)
+                                    (!= (util.byte-at (& src) slash) 92))
+                                    (set! slash (- slash 1)))
+                                  (str_cat.str-cat
+                                    (string.copy (& dst))
+                                    "/"
+                                    (string.substring
+                                      (& src)
+                                      (+ slash 1)
+                                      (-
+                                        (string.string-length (& src))
+                                        (+ slash 1)))))
+                                (string.copy (& dst)))]
+                            [copied : util.CopyResult
+                              (if rec
+                                (util.copy-recursive-result
+                                  (& src)
+                                  (& final-dst))
+                                (util.copy-file-result (& src) (& final-dst)))]
+                            (if copied.ok
+                              0
+                              (begin
+                                (log-err!
+                                  st
+                                  (str_cat.str-cat
+                                    "  cp: "
+                                    (string.copy (& copied.error))))
+                                1)))))]))]
               [(string.eq (& head) "mv")
                 (if (!= nt 3)
                   -1
@@ -2053,9 +2075,11 @@
                 (if (and
                   (= nt 4)
                   (string.eq (svec.get (& sp.tokens) 1 "") "-s"))
-                  (if (util.files-equal?
-                    (svec.get (& sp.tokens) 2 "")
-                    (svec.get (& sp.tokens) 3 ""))
+                  (if (or
+                    probe
+                    (util.files-equal?
+                      (svec.get (& sp.tokens) 2 "")
+                      (svec.get (& sp.tokens) 3 "")))
                     0
                     1)
                   -1)]
@@ -2183,13 +2207,233 @@
                       0)
                     -1))])))))))
 
+(defstruct NativeShellPart
+  (ok bool)
+  (command String)
+  (output String)
+  (contents String)
+  (append bool))
+
+(import (vector.vector NativeShellPart core) as shellparts)
+
+(define (unsupported-shell-part) : NativeShellPart
+  (NativeShellPart false "" "" "" false))
+
+;; The supported printf subset writes literal bytes and string arguments.
+;; Shell printf repeats a format containing conversions until it uses all args.
+(define (literal-printf
+  [tokens : (& tokens svec.Vec)]
+  [output : String]
+  [append : bool]) : NativeShellPart
+  (let
+    [format : String (svec.get tokens 1 "")]
+    [n : i64 (string.string-length (& format))]
+    [nt : i64 (svec.len tokens)]
+    [arg : i64 2]
+    [out : bbc.ByteBufBuilder (bbc.byte-buf-builder-new)]
+    [again : bool true]
+    (when
+      (or (< nt 2) (util.starts-with? (& format) "-"))
+      (return (unsupported-shell-part)))
+    (while again
+      (let
+        [first : i64 arg]
+        [i : i64 0]
+        (while (< i n)
+          (let
+            [b : i64 (util.byte-at (& format) i)]
+            [next : i64
+              (if (< (+ i 1) n)
+                (util.byte-at (& format) (+ i 1))
+                -1)]
+            (cond
+              [(and (= b 37) (= next 115))
+                (bbc.byte-buf-builder-append-string
+                  (&mut out)
+                  (svec.get tokens arg ""))
+                (set! arg (+ arg 1))
+                (set! i (+ i 2))]
+              [(or (= b 37) (= b 92))
+                (let
+                  [value : i64
+                    (cond
+                      [(and (= b 37) (= next 37)) 37]
+                      [(and (= b 92) (= next 92)) 92]
+                      [(and (= b 92) (= next 110)) 10]
+                      [(and (= b 92) (= next 114)) 13]
+                      [(and (= b 92) (= next 116)) 9]
+                      [else -1])]
+                  (when (< value 0) (return (unsupported-shell-part)))
+                  (bbc.byte-buf-builder-push (&mut out) (cast value : u8))
+                  (set! i (+ i 2)))]
+              [else
+                (bbc.byte-buf-builder-push (&mut out) (cast b : u8))
+                (set! i (+ i 1))])))
+        (set! again (and (> arg first) (< arg nt)))))
+    (NativeShellPart
+      true
+      ""
+      output
+      (bbc.byte-buf-builder-finish-string (& out))
+      append)))
+
+(define (parse-native-shell-part
+  [cfg : (& cfg RunnerConfig)]
+  [st : (&mut st VariantState)]
+  [raw : (& raw str)]
+  [start : i64]
+  [end : i64]
+  [output-at : i64]
+  [output-width : i64]) : NativeShellPart
+  (if (< output-at 0)
+    (let
+      [cmd : String (string.substring raw start (- end start))]
+      (if (= (try-native-simple-sh-cmd! cfg st (& cmd) true) 0)
+        (NativeShellPart true cmd "" "" false)
+        (unsupported-shell-part)))
+    (let
+      [cmd : String (string.substring raw start (- output-at start))]
+      [target-start : i64 (+ output-at output-width)]
+      [target : String (string.substring raw target-start (- end target-start))]
+      [body : ShellParse (parse-simple-shell (& st.vars) (& cmd))]
+      [redirect : ShellParse (parse-simple-shell (& st.vars) (& target))]
+      [path : String (svec.get (& redirect.tokens) 0 "")]
+      (if (and
+        body.native-ok
+        redirect.native-ok
+        (not body.has-stdin)
+        (not redirect.has-stdin)
+        (= (svec.len (& redirect.tokens)) 1)
+        (> (string.string-length (& path)) 0)
+        (not (util.starts-with? (& path) "/dev/"))
+        (string.eq (svec.get (& body.tokens) 0 "") "printf"))
+        (literal-printf
+          (& body.tokens)
+          (util.win-fs-path (& path))
+          (= output-width 2))
+        (unsupported-shell-part)))))
+
+(define (try-native-sh-chain!
+  [cfg : (& cfg RunnerConfig)]
+  [st : (&mut st VariantState)]
+  [raw : (& raw str)]) : i64
+  (when (> (svec.len (& st.sourced-scripts)) 0) (return -1))
+  (let
+    [parts : shellparts.Vec (shellparts.new)]
+    [n : i64 (string.string-length raw)]
+    [quote : i64 0]
+    [start : i64 0]
+    [output-at : i64 -1]
+    [output-width : i64 0]
+    [i : i64 0]
+    (while (< i n)
+      (let
+        [b : i64 (util.byte-at raw i)]
+        [next : i64
+          (if (< (+ i 1) n)
+            (util.byte-at raw (+ i 1))
+            -1)]
+        (cond
+          [(or (= b 10) (= b 13)) (return -1)]
+          [(and (!= quote 39) (= b 92))
+            (when (or (< next 0) (= next 10) (= next 13)) (return -1))
+            (set! i (+ i 1))]
+          [(= b quote) (set! quote 0)]
+          [(= quote 39) (when (and (= b 123) (= next 123)) (return -1))]
+          [(or (= b 36) (= b 96)) (return -1)]
+          [(= quote 34) unit]
+          [(or (= b 34) (= b 39)) (set! quote b)]
+          [(and (= b 38) (= next 38))
+            (let
+              [part : NativeShellPart
+                (parse-native-shell-part
+                  cfg
+                  st
+                  raw
+                  start
+                  i
+                  output-at
+                  output-width)]
+              (unless part.ok (return -1))
+              (shellparts.push-ref! (&mut parts) part))
+            (set! start (+ i 2))
+            (set! output-at -1)
+            (set! output-width 0)
+            (set! i (+ i 1))]
+          [(= b 62)
+            ;; Require separation from the previous word to exclude fd redirects.
+            (when
+              (or
+                (>= output-at 0)
+                (= i start)
+                (not (util.is-blank-byte? (util.byte-at raw (- i 1)))))
+              (return -1))
+            (set! output-at i)
+            (set!
+              output-width
+              (if (= next 62)
+                2
+                1))
+            (set! i (+ i (- output-width 1)))]
+          [(or
+              (= b 35)
+              (= b 38)
+              (= b 40)
+              (= b 41)
+              (= b 42)
+              (= b 59)
+              (= b 60)
+              (= b 63)
+              (= b 91)
+              (= b 93)
+              (= b 123)
+              (= b 124)
+              (= b 125)
+              (= b 126))
+            (return -1)]
+          [else unit])
+        (set! i (+ i 1))))
+    (when (!= quote 0) (return -1))
+    (let
+      [last : NativeShellPart
+        (parse-native-shell-part cfg st raw start n output-at output-width)]
+      (unless last.ok (return -1))
+      (shellparts.push-ref! (&mut parts) last))
+    ;; All parts have been checked. An execution error must short-circuit and
+    ;; must never replay partially completed commands through sh.
+    (let
+      [view : (& parts (Slice NativeShellPart)) (shellparts.view (& parts))]
+      (set! i 0)
+      (while (< i (array-length view))
+        (let
+          [part : (& parts NativeShellPart) (& (array-ref view i))]
+          (if (= (string.string-length (& part.output)) 0)
+            (unless
+              (= (try-native-simple-sh-cmd! cfg st (& part.command) false) 0)
+              (return 1))
+            (let
+              [bytes : (& part bytes) (byte_buf.str-as-bytes (& part.contents))]
+              [result : io.ResultIoUnit
+                (if part.append
+                  (io.try-append-file (& part.output) bytes)
+                  (io.try-write-file (& part.output) bytes))]
+              (match result
+                [(io.OkIoUnit) unit]
+                [(io.ErrIoUnit _) (return 1)]))))
+        (set! i (+ i 1))))
+    0))
+
 (define (exec-sh-row!
   [cfg : (& cfg RunnerConfig)]
   [st : (&mut st VariantState)]
   [line : i64]
   [raw : (& raw str)]) : unit
   (let
-    [rc : i64 (try-native-sh-cmd! cfg st raw)]
+    [simple : i64 (try-native-simple-sh-cmd! cfg st raw false)]
+    [rc : i64
+      (if (< simple 0)
+        (try-native-sh-chain! cfg st raw)
+        simple)]
     (cond
       [(= rc 0) unit]
       [(= rc 1)

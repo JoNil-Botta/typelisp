@@ -63291,17 +63291,6 @@
 (define (tc-call-lifetime-subst-mismatch-message) : String
   "typecheck: internal call lifetime substitution mismatch")
 
-(define (tc-infer-lifetime-name
-  [params : ast.AstLifetimeList]
-  [subst : TcLifetimeSubst]
-  [formal : i64]
-  [actual : i64]) : ResultTcLifetimeSubst
-  (if (tc-lifetime-list-contains params formal)
-    (tc-lifetime-subst-bind subst formal actual)
-    (if (= formal actual)
-      (Ok subst)
-      (Err (tc-call-lifetime-subst-mismatch-message)))))
-
 ;; Call inference records each formal occurrence as a constraint instead of
 ;; binding it: an occurrence of variance V is a node of kind 1 + V's code.
 ;; FROM is outlived by TO when covariant, outlives TO when contravariant,
@@ -63801,34 +63790,45 @@
         position
         (+ index 1)))))
 
-(define (tc-infer-lifetime-list
-  [params : ast.AstLifetimeList]
-  [subst : TcLifetimeSubst]
-  [formal : ast.AstLifetimeList]
-  [actual : (& ast.AstLifetimeList)]) : ResultTcLifetimeSubst
-  (if (=
-    (ast.ast-lifetime-list-len (& formal))
-    (ast.ast-lifetime-list-len actual))
-    (tc-infer-lifetime-list-at params subst (& formal) actual 0)
-    (Err (tc-call-lifetime-subst-mismatch-message))))
-
-(define (tc-infer-lifetime-list-at
-  [params : ast.AstLifetimeList]
-  [subst : TcLifetimeSubst]
+(define (tc-ordered-lifetime-subst
   [formal : (& formal ast.AstLifetimeList)]
-  [actual : (& actual ast.AstLifetimeList)]
-  [index : i64]) : ResultTcLifetimeSubst
-  (if (>= index (ast.ast-lifetime-list-len formal))
-    (Ok subst)
+  [actual : (& actual ast.AstLifetimeList)]) : ResultTcLifetimeSubst
+  (let
+    [count : i64 (ast.ast-lifetime-list-len formal)]
+    (unless
+      (= count (ast.ast-lifetime-list-len actual))
+      (return (Err (tc-call-lifetime-subst-mismatch-message))))
+    (when (= count 0) (return (Ok Nil)))
+    (when
+      (= count 1)
+      (return
+        (tc-lifetime-subst-bind
+          Nil
+          (ast.ast-lifetime-list-get formal 0 (ast.ast-lifetime-fallback))
+          (ast.ast-lifetime-list-get actual 0 (ast.ast-lifetime-fallback)))))
     (let
-      [next-subst
-        (try
-          (tc-infer-lifetime-name
-            (tc-global-shared-view params)
-            subst
-            (ast.ast-lifetime-list-get formal index (ast.ast-lifetime-fallback))
-            (ast.ast-lifetime-list-get actual index (ast.ast-lifetime-fallback))))]
-      (tc-infer-lifetime-list-at params next-subst formal actual (+ index 1)))))
+      [slots : tc_i64_i64_map.Map (tc_i64_i64_map.with-capacity count)]
+      [to : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+      [bound : (__tl_dyn-array bool) (__tl_make-array bool count)]
+      (for [index (iterator.range 0 count)]
+        (let
+          [name : i64
+            (ast.ast-lifetime-list-get formal index (ast.ast-lifetime-fallback))]
+          [value : i64
+            (ast.ast-lifetime-list-get actual index (ast.ast-lifetime-fallback))]
+          (match (tc_i64_i64_map.entry-or-insert-ref! (&mut slots) name index)
+            [(EntryOrInsertFound slot)
+              (unless
+                (= (array-ref to slot) value)
+                (return
+                  (Err
+                    (tc-kind-message
+                      (LifetimeMismatch)
+                      "typecheck: constructor lifetime mismatch"))))]
+            [(EntryOrInsertInserted _)
+              (set! (array-ref to index) value)
+              (set! (array-ref bound index) true)])))
+      (Ok (tc-lifetime-subst-table-new slots to bound)))))
 
 (define (tc-infer-lifetime-subst-from-type
   [ctx : TcContext]
@@ -64761,17 +64761,28 @@
             [(or (StructArgs formal _) (EnumArgs formal _))
               (when
                 (tc-nominal-name-id-eq? formal name)
-                (match (tc-infer-lifetime-list
-                  (ast.clone-ast-lifetime-list lifetimes)
-                  Nil
-                  (ast.clone-ast-lifetime-list lifetimes)
-                  (deref actual))
+                (match (tc-ordered-lifetime-subst lifetimes (deref actual))
                   [(Ok subst) (return subst)]
                   [_ unit]))]
             [_ unit])]
         [_ unit])]
     [_ unit])
   TcLifetimeSubst.Nil)
+
+(define (tc-constructor-context-params
+  [subst : TcLifetimeSubst]
+  [params : (& params ast.AstTypeList)]) : ast.AstTypeList
+  (match subst
+    [(Nil) (ast.ast-type-list-new)]
+    [_
+      (let
+        [memo : tc_i64_i64_map.Map (tc_i64_i64_map.with-capacity 16)]
+        [changed : bool false]
+        (tc-lifetime-subst-type-list-shared
+          subst
+          (&mut memo)
+          params
+          (&mut changed)))]))
 
 (define (tc-infer-call-lifetime-subst
   [ctx : TcContext]
@@ -64786,6 +64797,12 @@
   [constructor? : bool]) : ResultTcLifetimeSubst
   (let
     [chains : TcCallLifetimeChains (tc-call-lifetime-chains-new)]
+    [context-params : ast.AstTypeList
+      (if constructor?
+        (tc-constructor-context-params
+          (tc-constructor-context-subst ctx ret expected (& lifetimes))
+          (& params))
+        (ast.ast-type-list-new))]
     [log : TcLifetimeSubst
       (try
         (tc-infer-call-lifetime-subst-at
@@ -64802,9 +64819,7 @@
           Nil
           evidence
           (&mut chains)
-          (if constructor?
-            (tc-constructor-context-subst ctx ret expected (& lifetimes))
-            TcLifetimeSubst.Nil)
+          (& context-params)
           (not constructor?)))]
     [recorded : TcLifetimeSubst
       (tc-call-lifetime-record-result ctx env (& lifetimes) log ret expected)]
@@ -65324,7 +65339,7 @@
   [subst : TcLifetimeSubst]
   [evidence : (&mut evidence TcCallEvidence)]
   [chains : (&mut chains TcCallLifetimeChains)]
-  [context-subst : TcLifetimeSubst]
+  [context-params : (& context-params ast.AstTypeList)]
   [remember? : bool]) : ResultTcLifetimeSubst
   (if (>= index args.len)
     (if (>= index (ast.ast-type-list-len params))
@@ -65363,24 +65378,22 @@
             subst
             evidence
             chains
-            context-subst
+            context-params
             remember?)
           (match (let
             [hint : ast.AstType
-              (match context-subst
-                [(Nil)
-                  (tc-call-want-region-inferred
-                    env
-                    (& lifetimes)
-                    chains
-                    (& subst)
-                    (ast.clone-ast-type (& want)))]
-                ;; A caller name can also spell a different formal. Apply the
-                ;; result substitution once, without reinterpreting its names.
-                [_
-                  (tc-lifetime-subst-type
-                    context-subst
-                    (ast.clone-ast-type (& want)))])]
+              (if (ast.ast-type-list-empty? context-params)
+                (tc-call-want-region-inferred
+                  env
+                  (& lifetimes)
+                  chains
+                  (& subst)
+                  (ast.clone-ast-type (& want)))
+                (ast.ty-node-get
+                  (ast.ast-type-list-get
+                    context-params
+                    index
+                    (ast.ast-type-id-fallback))))]
             [typed : ResultTcType
               (tc-call-effective-arg-type
                 ctx
@@ -65469,7 +65482,7 @@
                     next-subst
                     evidence
                     chains
-                    context-subst
+                    context-params
                     remember?)]
                 [(Err _message)
                   (match (tc-infer-call-argument-lifetime-subst
@@ -65495,7 +65508,7 @@
                         next-subst
                         evidence
                         chains
-                        context-subst
+                        context-params
                         remember?)]
                     [(Err _)
                       (let
@@ -84531,7 +84544,7 @@
     (Ok Nil)
     (let
       [params : ast.AstLifetimeList (try (tc-nominal-lifetimes-id ctx name-id))]
-      (tc-infer-lifetime-list (tc-global-shared-view params) Nil params args))))
+      (tc-ordered-lifetime-subst (& params) args))))
 
 (define (tc-struct-field-selected-with-args-id
   [ctx : TcContext]

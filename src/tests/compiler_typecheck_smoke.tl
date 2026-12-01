@@ -692,8 +692,8 @@
   (and
     (tc_tests.compiler-typecheck-ok?
       "(defstruct Words (:lifetimes text) (items (__tl_dyn-array (& text str))))
-(defenum Groups (:lifetimes group) (Nested (Words group)) (Raw (__tl_dyn-array (& group str))))
-(define (empty [_ref : (& r str)]) : (Groups r) (Nested (Words (__tl_make-array))))
+(defenum Groups (:lifetimes group) (Nested (Words group) (Words group)) (Raw (__tl_dyn-array (& group str))))
+(define (empty [_ref : (& r str)]) : (Groups r) (Nested (Words (__tl_make-array)) (Words (__tl_make-array))))
 (define (full [ref : (& r str)]) : (Groups r) (Raw (__tl_make-array ref)))
 (define (main) : unit unit)")
     (tc_tests.compiler-typecheck-ok?

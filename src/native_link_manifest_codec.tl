@@ -10,8 +10,6 @@
 (import native_link_manifest_budget as budget)
 (import stdlib.clone)
 (import stdlib.serialize)
-(import stdlib.vector)
-(import stdlib.sort)
 (import stdlib.iterator)
 (import stdlib.string)
 (import stdlib.crypto_sha256 as sha)
@@ -93,89 +91,53 @@
     [(n.EhContinuation) "EhContinuation"]
     [(n.StackProtector) "StackProtector"]))
 
-(import (vector.vector n.NativeOutputKind) as outputs_vec)
-(import (sort.vec n.NativeOutputKind) as outputs_sort)
-
-(define (outputs-key [value : n.NativeOutputKind]) : String
-  (output-key (& value)))
-
-(define (outputs-less? [a : n.NativeOutputKind] [b : n.NativeOutputKind]) : bool
-  (let
-    [ak : String (outputs-key a)]
-    [bk : String (outputs-key b)]
-    (wire.key-less? (& ak) (& bk))))
-
+;; Compute keys once and retain the key sorter's stable order for equal keys.
 (define (sort-outputs [items : (__tl_dyn-array n.NativeOutputKind)]) : (__tl_dyn-array
     n.NativeOutputKind)
   (let
-    [n : i64 (array-length items)]
-    [v : outputs_vec.Vec (outputs_vec.with-capacity n)]
-    (for [i (iterator.range 0 n)]
-      (outputs_vec.push! v (clone.deep (array-ref items i))))
-    (outputs_sort.sort! (&mut v) outputs-less?)
+    [count (array-length items)]
+    [keys (__tl_make-array String count)]
+    (for [i (iterator.range 0 count)]
+      (set! (array-ref keys i) (output-key (& (array-ref items i)))))
     (let
-      [out : (__tl_dyn-array n.NativeOutputKind)
-        (__tl_make-array n.NativeOutputKind n)]
-      (for [i (iterator.range 0 n)]
+      [indices (wire.key-order (& keys))]
+      [out (__tl_make-array n.NativeOutputKind count)]
+      (for [i (iterator.range 0 count)]
         (set!
           (array-ref out i)
-          (outputs_vec.get (& v) i (clone.deep (array-ref items i)))))
+          (clone.deep (array-ref items (array-ref indices i)))))
       out)))
-
-(import (vector.vector n.LogicalRoot) as roots_vec)
-(import (sort.vec n.LogicalRoot) as roots_sort)
-
-(define (roots-key [value : n.LogicalRoot]) : String
-  (clone.deep value.id))
-
-(define (roots-less? [a : n.LogicalRoot] [b : n.LogicalRoot]) : bool
-  (let
-    [ak : String (roots-key a)]
-    [bk : String (roots-key b)]
-    (wire.key-less? (& ak) (& bk))))
 
 (define (sort-roots [items : (__tl_dyn-array n.LogicalRoot)]) : (__tl_dyn-array
     n.LogicalRoot)
   (let
-    [n : i64 (array-length items)]
-    [v : roots_vec.Vec (roots_vec.with-capacity n)]
-    (for [i (iterator.range 0 n)]
-      (roots_vec.push! v (clone.deep (array-ref items i))))
-    (roots_sort.sort! (&mut v) roots-less?)
+    [count (array-length items)]
+    [keys (__tl_make-array String count)]
+    (for [i (iterator.range 0 count)]
+      (set! (array-ref keys i) (string.copy (& (array-ref items i).id))))
     (let
-      [out : (__tl_dyn-array n.LogicalRoot) (__tl_make-array n.LogicalRoot n)]
-      (for [i (iterator.range 0 n)]
+      [indices (wire.key-order (& keys))]
+      [out (__tl_make-array n.LogicalRoot count)]
+      (for [i (iterator.range 0 count)]
         (set!
           (array-ref out i)
-          (roots_vec.get (& v) i (clone.deep (array-ref items i)))))
+          (clone.deep (array-ref items (array-ref indices i)))))
       out)))
-
-(import (vector.vector n.ProfileFile) as files_vec)
-(import (sort.vec n.ProfileFile) as files_sort)
-
-(define (files-key [value : n.ProfileFile]) : String
-  (clone.deep value.id))
-
-(define (files-less? [a : n.ProfileFile] [b : n.ProfileFile]) : bool
-  (let
-    [ak : String (files-key a)]
-    [bk : String (files-key b)]
-    (wire.key-less? (& ak) (& bk))))
 
 (define (sort-files [items : (__tl_dyn-array n.ProfileFile)]) : (__tl_dyn-array
     n.ProfileFile)
   (let
-    [n : i64 (array-length items)]
-    [v : files_vec.Vec (files_vec.with-capacity n)]
-    (for [i (iterator.range 0 n)]
-      (files_vec.push! v (clone.deep (array-ref items i))))
-    (files_sort.sort! (&mut v) files-less?)
+    [count (array-length items)]
+    [keys (__tl_make-array String count)]
+    (for [i (iterator.range 0 count)]
+      (set! (array-ref keys i) (string.copy (& (array-ref items i).id))))
     (let
-      [out : (__tl_dyn-array n.ProfileFile) (__tl_make-array n.ProfileFile n)]
-      (for [i (iterator.range 0 n)]
+      [indices (wire.key-order (& keys))]
+      [out (__tl_make-array n.ProfileFile count)]
+      (for [i (iterator.range 0 count)]
         (set!
           (array-ref out i)
-          (files_vec.get (& v) i (clone.deep (array-ref items i)))))
+          (clone.deep (array-ref items (array-ref indices i)))))
       out)))
 
 (define (sort-identities [items : (__tl_dyn-array String)]) : (__tl_dyn-array
@@ -190,89 +152,54 @@
         (string.copy (& (array-ref items (array-ref indices i))))))
     out))
 
-(import (vector.vector n.SystemImport) as imports_vec)
-(import (sort.vec n.SystemImport) as imports_sort)
-
-(define (imports-key [value : n.SystemImport]) : String
-  (clone.deep value.symbol))
-
-(define (imports-less? [a : n.SystemImport] [b : n.SystemImport]) : bool
-  (let
-    [ak : String (imports-key a)]
-    [bk : String (imports-key b)]
-    (wire.key-less? (& ak) (& bk))))
-
 (define (sort-imports [items : (__tl_dyn-array n.SystemImport)]) : (__tl_dyn-array
     n.SystemImport)
   (let
-    [n : i64 (array-length items)]
-    [v : imports_vec.Vec (imports_vec.with-capacity n)]
-    (for [i (iterator.range 0 n)]
-      (imports_vec.push! v (clone.deep (array-ref items i))))
-    (imports_sort.sort! (&mut v) imports-less?)
+    [count (array-length items)]
+    [keys (__tl_make-array String count)]
+    (for [i (iterator.range 0 count)]
+      (set! (array-ref keys i) (string.copy (& (array-ref items i).symbol))))
     (let
-      [out : (__tl_dyn-array n.SystemImport) (__tl_make-array n.SystemImport n)]
-      (for [i (iterator.range 0 n)]
+      [indices (wire.key-order (& keys))]
+      [out (__tl_make-array n.SystemImport count)]
+      (for [i (iterator.range 0 count)]
         (set!
           (array-ref out i)
-          (imports_vec.get (& v) i (clone.deep (array-ref items i)))))
+          (clone.deep (array-ref items (array-ref indices i)))))
       out)))
-
-(import (vector.vector n.CapabilityRow) as capabilities_vec)
-(import (sort.vec n.CapabilityRow) as capabilities_sort)
-
-(define (capabilities-key [value : n.CapabilityRow]) : String
-  (capability-key (& value.kind)))
-
-(define (capabilities-less? [a : n.CapabilityRow] [b : n.CapabilityRow]) : bool
-  (let
-    [ak : String (capabilities-key a)]
-    [bk : String (capabilities-key b)]
-    (wire.key-less? (& ak) (& bk))))
 
 (define (sort-capabilities [items : (__tl_dyn-array n.CapabilityRow)]) : (__tl_dyn-array
     n.CapabilityRow)
   (let
-    [n : i64 (array-length items)]
-    [v : capabilities_vec.Vec (capabilities_vec.with-capacity n)]
-    (for [i (iterator.range 0 n)]
-      (capabilities_vec.push! v (clone.deep (array-ref items i))))
-    (capabilities_sort.sort! (&mut v) capabilities-less?)
+    [count (array-length items)]
+    [keys (__tl_make-array String count)]
+    (for [i (iterator.range 0 count)]
+      (set! (array-ref keys i) (capability-key (& (array-ref items i).kind))))
     (let
-      [out : (__tl_dyn-array n.CapabilityRow)
-        (__tl_make-array n.CapabilityRow n)]
-      (for [i (iterator.range 0 n)]
+      [indices (wire.key-order (& keys))]
+      [out (__tl_make-array n.CapabilityRow count)]
+      (for [i (iterator.range 0 count)]
         (set!
           (array-ref out i)
-          (capabilities_vec.get (& v) i (clone.deep (array-ref items i)))))
+          (clone.deep (array-ref items (array-ref indices i)))))
       out)))
-
-(import (vector.vector n.HardeningRow) as hardening_vec)
-(import (sort.vec n.HardeningRow) as hardening_sort)
-
-(define (hardening-key [value : n.HardeningRow]) : String
-  (hardening-feature-key (& value.feature)))
-
-(define (hardening-less? [a : n.HardeningRow] [b : n.HardeningRow]) : bool
-  (let
-    [ak : String (hardening-key a)]
-    [bk : String (hardening-key b)]
-    (wire.key-less? (& ak) (& bk))))
 
 (define (sort-hardening [items : (__tl_dyn-array n.HardeningRow)]) : (__tl_dyn-array
     n.HardeningRow)
   (let
-    [n : i64 (array-length items)]
-    [v : hardening_vec.Vec (hardening_vec.with-capacity n)]
-    (for [i (iterator.range 0 n)]
-      (hardening_vec.push! v (clone.deep (array-ref items i))))
-    (hardening_sort.sort! (&mut v) hardening-less?)
+    [count (array-length items)]
+    [keys (__tl_make-array String count)]
+    (for [i (iterator.range 0 count)]
+      (set!
+        (array-ref keys i)
+        (hardening-feature-key (& (array-ref items i).feature))))
     (let
-      [out : (__tl_dyn-array n.HardeningRow) (__tl_make-array n.HardeningRow n)]
-      (for [i (iterator.range 0 n)]
+      [indices (wire.key-order (& keys))]
+      [out (__tl_make-array n.HardeningRow count)]
+      (for [i (iterator.range 0 count)]
         (set!
           (array-ref out i)
-          (hardening_vec.get (& v) i (clone.deep (array-ref items i)))))
+          (clone.deep (array-ref items (array-ref indices i)))))
       out)))
 
 (define (normalize-profile [value : n.NativeToolchainProfile]) : n.NativeToolchainProfile

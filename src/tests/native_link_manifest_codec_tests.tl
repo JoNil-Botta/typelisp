@@ -16,6 +16,28 @@
 (import stdlib.string)
 (import stdlib.test)
 
+(test
+  native-link-key-order-retains-duplicate-rows
+  (let
+    [items (__tl_make-array n.SystemImport 4)]
+    (set! (array-ref items 0) (n.SystemImport "z" "last.dll"))
+    (set! (array-ref items 1) (n.SystemImport "a" "first.dll"))
+    (set! (array-ref items 2) (n.SystemImport "m" "middle.dll"))
+    (set! (array-ref items 3) (n.SystemImport "a" "second.dll"))
+    (let
+      [ordered (codec.sort-imports items)]
+      (test.assert-i64-eq
+        (array-length ordered)
+        4
+        "equal keys retain both rows")
+      (test.assert-true
+        (and
+          (string.eq (& (array-ref ordered 0).dll) "first.dll")
+          (string.eq (& (array-ref ordered 1).dll) "second.dll")
+          (string.eq (& (array-ref ordered 2).dll) "middle.dll")
+          (string.eq (& (array-ref ordered 3).dll) "last.dll"))
+        "the stable permutation gathers the full original row"))))
+
 (include-bin linux-profile "../../tests/fixtures/native-link/linux-profile.in")
 
 (include-bin

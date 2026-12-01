@@ -30,7 +30,8 @@
               (builder.append-profile-controls!
                 (&mut events)
                 (& profile)
-                (& output))
+                (& output)
+                (& limits))
               (match (builder.finish
                 events
                 (& profile)
@@ -138,7 +139,8 @@
       (builder.append-profile-controls!
         (&mut events)
         (& input.profile)
-        (& input.manifest.output))
+        (& input.manifest.output)
+        (& limits))
       (builder.append!
         (&mut events)
         (n.CommandLineOrigin (cast 3 : u64))
@@ -314,7 +316,8 @@
         (builder.append-profile-controls!
           (&mut events)
           (& input.profile)
-          (& input.manifest.output))
+          (& input.manifest.output)
+          (& limits))
         (builder.append!
           (&mut events)
           (n.CommandLineOrigin (cast 0 : u64))
@@ -480,7 +483,8 @@
             (builder.append-profile-controls!
               (&mut events)
               (& profile)
-              (& kind))
+              (& kind)
+              (& limits))
             (match (builder.finish
               events
               (& profile)

@@ -38,7 +38,8 @@
             (builder.append-profile-controls!
               (&mut events)
               (& profile)
-              (& output))
+              (& output)
+              (& limits))
             (builder.append!
               (&mut events)
               (n.CommandLineOrigin (cast 4 : u64))

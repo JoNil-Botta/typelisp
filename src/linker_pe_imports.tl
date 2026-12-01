@@ -91,16 +91,18 @@
         (string.substring name 6 (- (string.string-length name) 6))
         (string.copy name))]
     [d (names.lookup-value-or (names.get-borrowed (& s.providers) (& base)) -1)]
-    (when
-      (< d 0)
-      (set! s.needs-host true)
-      (return (Err (cat.str-cat "unresolved external: " (string.copy name)))))
+    [dll : String
+      (match d
+        [0 "kernel32.dll"]
+        [1 "ntdll.dll"]
+        [_
+          (set! s.needs-host true)
+          (return
+            (Err (cat.str-cat "unresolved external: " (string.copy name))))])]
     (add!
       g
       s
-      (if (= d 0)
-        "kernel32.dll"
-        "ntdll.dll")
+      (& dll)
       (& (imp.CoffImportPlan (string.copy (& base)) base 0 0 0 1)))))
 
 (define (align [n : i64] [a : i64]) : i64
@@ -254,9 +256,9 @@
               (+= strings (+ 3 (string.string-length (& r.name)))))))))
     (Ok (Directory text desc iat table-size))))
 
-(define (new) : State
+(define (new-with-providers
+  [imports : (& (__tl_dyn-array native.SystemImport))]) : State
   (let
-    [imports (windows_imports.windows-system-imports)]
     [s
       (State
         (rows.new)
@@ -266,11 +268,20 @@
         false)]
     (for [i (iterator.range 0 (array-length imports))]
       (let
-        [row : (& imports native.SystemImport) (& (array-ref imports i))]
-        (names.insert-ref!
-          (&mut s.providers)
-          (string.copy (& row.symbol))
-          (if (string.eq (& row.dll) "kernel32.dll")
-            0
-            1))))
+        [provider : i64
+          (cond
+            [(string.eq (& (array-ref imports i).dll) "kernel32.dll") 0]
+            [(string.eq (& (array-ref imports i).dll) "ntdll.dll") 1]
+            [else -1])]
+        (when
+          (and
+            (>= provider 0)
+            (not (string.eq (& (array-ref imports i).symbol) "")))
+          (names.insert-ref!
+            (&mut s.providers)
+            (string.copy (& (array-ref imports i).symbol))
+            provider))))
     s))
+
+(define (new) : State
+  (new-with-providers (& (windows_imports.windows-system-imports))))

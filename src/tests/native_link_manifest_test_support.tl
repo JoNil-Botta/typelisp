@@ -18,7 +18,11 @@
     [output : n.NativeOutputKind (n.FreestandingStaticExecutable)]
     [events : builder.NativeEventBuilder (builder.event-builder 32)]
     [limits : core.NativeLinkLimits (core.default-limits)]
-    (builder.append-profile-controls! (&mut events) (& profile) (& output))
+    (builder.append-profile-controls!
+      (&mut events)
+      (& profile)
+      (& output)
+      (& limits))
     (when
       requests?
       (builder.append!
@@ -153,7 +157,11 @@
               (n.EndInput))
             file
             (n.ProfileRowOrigin (clone.deep profile.id) "crt" (cast i : u64))))))
-    (builder.append-profile-controls! (&mut events) (& profile) (& output))
+    (builder.append-profile-controls!
+      (&mut events)
+      (& profile)
+      (& output)
+      (& limits))
     (match (builder.finish
       events
       (& profile)

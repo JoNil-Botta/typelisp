@@ -20,6 +20,10 @@
   (BuiltManifest n.NativeLinkManifest)
   (BuildRejected String))
 
+(defenum SectionGcOrigin
+  (ProfileSectionGcOrigin)
+  (ExplicitSectionGcOrigin n.NativeLinkProvenance))
+
 (define (event-builder [capacity : i64]) : NativeEventBuilder
   (let
     [valid : bool (and (>= capacity 0) (<= capacity 65536))]
@@ -62,27 +66,85 @@
 (define (append-profile-controls!
   [builder : (&mut b NativeEventBuilder)]
   [profile : (& p n.NativeToolchainProfile)]
-  [output : (& o n.NativeOutputKind)]) : unit
+  [output : (& o n.NativeOutputKind)]
+  [limits : (& l core.NativeLinkLimits)]) : unit
   (append-controls-with-section-gc!
     builder
     profile
     output
     (n.KeepAllSections)
-    (n.ProfileRowOrigin (clone.deep profile.id) "section-gc" (cast 0 : u64))))
+    (ProfileSectionGcOrigin)
+    limits))
 
 (define (append-controls-with-section-gc!
   [builder : (&mut b NativeEventBuilder)]
   [profile : (& p n.NativeToolchainProfile)]
   [output : (& o n.NativeOutputKind)]
   [section-gc : n.SectionGcPolicy]
-  [section-gc-origin : n.NativeLinkProvenance]) : unit
+  [section-gc-origin : SectionGcOrigin]
+  [limits : (& l core.NativeLinkLimits)]) : unit
+  (when (not builder.ok) (return unit))
+  (when
+    (not (core.valid-limits? limits))
+    (set! builder.ok false)
+    (set! builder.error "invalid control builder limits")
+    (return unit))
+  (when
+    (or (< builder.count 0) (> builder.count (array-length builder.slots)))
+    (set! builder.ok false)
+    (set! builder.error "event builder count is outside its backing array")
+    (return unit))
+  (when
+    (or
+      (< (- (array-length builder.slots) builder.count) 16)
+      (< (- limits.max-events builder.count) 16))
+    (set! builder.ok false)
+    (set! builder.error "profile controls exceed event capacity or limit")
+    (return unit))
+  (when
+    (!= (array-length (& profile.hardening)) 9)
+    (set! builder.ok false)
+    (set! builder.error "profile controls require exactly nine hardening rows")
+    (return unit))
   (let
+    [order : (Array i64 9) (make-array i64 9)]
+    [seen : i64 0]
+    [check : budget.Budget (budget.new (& limits.wire))]
+    [profile-origins : i64
+      (match (& section-gc-origin)
+        [(ProfileSectionGcOrigin) 16]
+        [(ExplicitSectionGcOrigin origin)
+          (budget.observe n.NativeLinkProvenance (deref origin) (&mut check))
+          15])]
     [executable : bool
       (match output
         [(or (n.FreestandingStaticExecutable) (n.StaticExecutable)
              (n.StaticPieExecutable) (n.PieExecutable))
           true]
         [_ false])]
+    (budget.observe n.NativeToolchainProfile (deref profile) (&mut check))
+    ;; Each profile-origin event retains its own copy of the profile ID.
+    (for [_ (iterator.range 0 profile-origins)]
+      (budget.charge! (&mut check) 0 (string.string-length (& profile.id))))
+    (when
+      (not check.ok)
+      (set! builder.ok false)
+      (set! builder.error "profile controls exceed typed work/retained budget")
+      (return unit))
+    (for [i (iterator.range 0 9)]
+      (let
+        [feature : i64
+          (core.hardening-index (& (array-ref profile.hardening i).feature))]
+        [bit : i64 (shl 1 feature)]
+        (when
+          (!= (bit-and seen bit) 0)
+          (set! builder.ok false)
+          (set!
+            builder.error
+            "profile controls contain a duplicate hardening feature")
+          (return unit))
+        (set! seen (bit-or seen bit))
+        (set! (array-ref order feature) i)))
     (append!
       builder
       (n.ProfileRowOrigin (clone.deep profile.id) "entry" (cast 0 : u64))
@@ -105,7 +167,13 @@
       (n.Control (n.UnresolvedControl (n.RejectUnresolved))))
     (append!
       builder
-      section-gc-origin
+      (match section-gc-origin
+        [(ProfileSectionGcOrigin)
+          (n.ProfileRowOrigin
+            (clone.deep profile.id)
+            "section-gc"
+            (cast 0 : u64))]
+        [(ExplicitSectionGcOrigin origin) origin])
       (n.Control (n.SectionGcControl section-gc)))
     (append!
       builder
@@ -136,12 +204,13 @@
             (if executable
               (clone.deep profile.interpreter)
               (n.NoInterpreter))))))
-    (for [i (iterator.range 0 (array-length (& profile.hardening)))]
+    (for [i (iterator.range 0 9)]
       (append!
         builder
         (n.ProfileRowOrigin (clone.deep profile.id) "hardening" (cast i : u64))
         (n.Control
-          (n.HardeningControl (clone.deep (array-ref profile.hardening i)))))
+          (n.HardeningControl
+            (clone.deep (array-ref profile.hardening (array-ref order i))))))
       unit)))
 
 ;: Finish binds the exact canonical profile digest. Semantic admission remains

@@ -98,9 +98,11 @@
       profile
       (& output)
       (native.CollectUnusedSections)
-      (native.CompilerRuntimeOrigin
-        "typelisp.closed-elf.section-gc"
-        (cast 0 : u64)))
+      (builder.ExplicitSectionGcOrigin
+        (native.CompilerRuntimeOrigin
+          "typelisp.closed-elf.section-gc"
+          (cast 0 : u64)))
+      limits)
     (match (builder.finish
       events
       profile

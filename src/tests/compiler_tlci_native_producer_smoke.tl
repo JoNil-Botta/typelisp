@@ -2756,7 +2756,10 @@
       (match ty
         [(Ref region inner)
           (and
-            (string.eq (ci.intern-str region) "region")
+            (=
+              region
+              (compiler_embedded_stdlib_tlci.compiler-comptime-host-template-source-id
+                (ci.intern "region")))
             (match (ast.ast-node-pool-context-type-get pools inner)
               [(Str) true]
               [_ false]))]
@@ -2783,7 +2786,8 @@
                   (& lifetimes)
                   0
                   (ast.ast-lifetime-fallback))
-                (ci.intern expected-first))
+                (compiler_embedded_stdlib_tlci.compiler-comptime-host-template-source-id
+                  (ci.intern expected-first)))
               (or
                 (= expected-count 1)
                 (=
@@ -2791,7 +2795,8 @@
                     (& lifetimes)
                     1
                     (ast.ast-lifetime-fallback))
-                  (ci.intern expected-second)))))]
+                  (compiler_embedded_stdlib_tlci.compiler-comptime-host-template-source-id
+                    (ci.intern expected-second))))))]
         [_ false])]
     [_ false]))
 

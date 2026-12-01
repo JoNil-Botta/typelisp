@@ -2013,13 +2013,21 @@ An expression whose static type is `(in r T)` escapes at a return of plain type,
 a by-value parameter of plain type (by default; section 5.16), a store into a
 plain place, a constructor field, a tuple or array element (other than one of an
 aggregate built inside the active region, whose own escape is then checked), and
-a closure capture, whether or not `T` is Copy. Copying such a value does not
-remove the tag: section 4.7.2 fixes only its copy or move class. `(cast e : T)`
-yields its target type and applies to numeric scalars only (section 5.12).
-Whether a read of a Copy value through a reference carries a tag is not
-specified here (#8585).
+a closure capture, whether or not `T` is Copy. Copying a value whose type holds
+a reference, pointer, function value or owned value does not remove the tag:
+section 4.7.2 fixes only its copy or move class. `(cast e : T)` yields its
+target type and applies to numeric scalars only (section 5.12).
 
-**Arena provenance is never dropped.** A value derived from an arena region
+A whole `(deref p)` or element read (`array-ref`) of a Copy type that holds no
+reference, pointer, function value or owned value carries no region tag, even
+when `p` or the container is region-tagged out of an arena, just as a scalar
+field or element read out of a tagged aggregate is plain (#8585). Such a type
+has only scalar leaves, so the copy allocates nothing in the region and keeps
+no pointer into it.
+
+**Arena provenance is never dropped** except by the whole reads of plain Copy
+types above: a value whose type holds a reference, pointer, function value or
+owned value keeps it through every read. A value derived from an arena region
 keeps a type naming it. An `if` or `match`, the elements of an array literal,
 the fields of a constructor, and an expected or annotated type all join: the
 result has the shape of the expected type (or of the other inputs) and every

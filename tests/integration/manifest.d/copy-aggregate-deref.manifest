@@ -1,0 +1,5 @@
+# Native integration cases: whole Copy aggregate reads through references (#8585, #9002).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+copy_aggregate_deref|all|0,1,2|tests/integration/copy_aggregate_deref.tl|42|-|-|stdlib/arena.tl stdlib/profile.tl stdlib/test.tl|-
+copy_aggregate_deref_match|all|0,1,2|tests/integration/copy_aggregate_deref_match.tl|42|-|-|stdlib/clone.tl stdlib/comptime.tl stdlib/test.tl|-

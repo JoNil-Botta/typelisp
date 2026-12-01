@@ -24418,10 +24418,16 @@
                     ;; referent's own value of its plain type, as an array's
                     ;; is (`tc-array-readable-receiver` names the referent
                     ;; array as the container, but the slice's reference).
+                    ;; Plain Copy data holds no reference, so its element
+                    ;; keeps none of the container's region either.
                     [type : ast.AstType
-                      (if (tc-selected-slice-container?
-                        ctx
-                        (tc-global-shared-view container))
+                      (if (or
+                        (tc-selected-slice-container?
+                          ctx
+                          (tc-global-shared-view container))
+                        (tc-clone-out-copy-value?
+                          ctx
+                          (ast.clone-ast-type (& element))))
                         element
                         (tc-project-from-region-container
                           container-type
@@ -91704,12 +91710,16 @@
           receiver-ty
           (ast.ty-node-get inner-ty)))]
     [(or (Ref lifetime referent-ty) (MutRef lifetime referent-ty))
+      ;; A whole read of plain Copy data holds no reference, so the copy
+      ;; keeps the referent's own type and none of the borrow's lifetime.
       (Ok
-        (tc-reference-read-type
-          env
-          lifetime
+        (if (tc-clone-out-copy-value? ctx (ast.ty-node-get referent-ty))
           (ast.ty-node-get referent-ty)
-          (ast.ty-node-get referent-ty)))]
+          (tc-reference-read-type
+            env
+            lifetime
+            (ast.ty-node-get referent-ty)
+            (ast.ty-node-get referent-ty))))]
     [(or (Ptr _) (MutPtr _)) (Err (tc-raw-deref-whole-message))]
     [_
       (Err

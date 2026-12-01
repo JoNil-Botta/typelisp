@@ -105527,7 +105527,12 @@
       (let
         [cand : OptInlineStaticCandidate (array-ref cands i)]
         [specializing? : bool (> cand.lit-count 0)]
-        [max-blocks : i64 (opt-inline-static-max-caller-blocks specializing?)]
+        ;; A loop-free callee at a loop site takes the larger block cap: its
+        ;; raw block count (band-inlined diamonds) outruns its instruction
+        ;; count, and the instruction, live and var caps still bound it.
+        [max-blocks : i64
+          (opt-inline-static-max-caller-blocks
+            (or specializing? (and cand.acyclic? (>= cand.site-depth 1))))]
         [max-instrs : i64 (opt-inline-static-max-caller-instrs specializing?)]
         [max-live : i64
           (opt-inline-static-live-pressure-cap cand.site-depth cand.acyclic?)]
@@ -106341,9 +106346,17 @@
                   single-site-absorb?))]
             [_literals : unit
               (when band-admits? (opt-inline-checked-record-literals! cargs))]
+            ;; The band owns a site only when it also clones it. A site the
+            ;; band admits but its own copy-size check refuses is one the
+            ;; static planner saw as unplanned and may have selected, so the
+            ;; checked tier must take it here or the selection is dropped.
+            [band-inline? : bool
+              (and
+                band-admits?
+                (opt-inline-band-copy-size-ok? index census (& admit)))]
             [checked? : bool
               (and
-                (not band-admits?)
+                (not band-inline?)
                 (not converted-callee?)
                 opt-inline-checked-active?
                 (opt-inline-static-selected?
@@ -106353,11 +106366,7 @@
             [inline? : bool
               (and
                 (or (not converted-callee?) converted-leaf-ok?)
-                (or
-                  checked?
-                  (and
-                    band-admits?
-                    (opt-inline-band-copy-size-ok? index census (& admit)))))]
+                (or checked? band-inline?))]
             [hot-import? : bool
               (and (not tail-site?) hot-loop-leaf? (not legacy-cost-ok?))]
             [chain-import? : bool
@@ -106393,7 +106402,7 @@
                   absorb-class
                   refs
                   accessor-import?
-                  band-admits?
+                  band-inline?
                   checked?
                   hot-import?
                   chain-import?

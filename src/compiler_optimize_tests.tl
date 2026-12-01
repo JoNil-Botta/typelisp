@@ -17938,6 +17938,78 @@
     false
     false))
 
+;; One residual candidate with an explicit loop depth and callee shape.
+(define (opt-inline-static-test-shaped-candidate
+  [callee : i64]
+  [block-idx : i64]
+  [score : i64]
+  [acyclic? : bool]
+  [site-depth : i64]
+  [added-blocks : i64]) : opt.OptInlineStaticCandidate
+  (opt.OptInlineStaticCandidate
+    0
+    callee
+    block-idx
+    (+ 100 block-idx)
+    0
+    false
+    acyclic?
+    site-depth
+    64
+    score
+    score
+    0
+    0
+    20
+    added-blocks
+    4
+    8
+    0
+    false
+    false
+    false))
+
+;; A loop-free callee at a loop site is charged against the larger per-caller
+;; block cap: two 100-block copies at depth 1 both fit, where the ordinary cap
+;; would refuse the second. A loop-bearing callee and a depth-0 site keep the
+;; ordinary cap and are refused on blocks.
+(define (compiler-optimize-inline-static-acyclic-loop-block-cap-ok?) : bool
+  (let
+    [a : i64 (opt-inline-checked-seq-callee-a)]
+    [b : i64 (opt-inline-checked-seq-callee-b)]
+    [c : i64 (opt-test-symbol "seq_callee_c")]
+    [d : i64 (opt-test-symbol "seq_callee_d")]
+    [cands : (__tl_dyn-array opt.OptInlineStaticCandidate)
+      (__tl_make-array opt.OptInlineStaticCandidate 4)]
+    (set!
+      (array-ref cands 0)
+      (opt-inline-static-test-shaped-candidate a 0 900 true 1 100))
+    (set!
+      (array-ref cands 1)
+      (opt-inline-static-test-shaped-candidate b 1 800 true 1 100))
+    (set!
+      (array-ref cands 2)
+      (opt-inline-static-test-shaped-candidate c 2 700 false 1 30))
+    (set!
+      (array-ref cands 3)
+      (opt-inline-static-test-shaped-candidate d 3 600 true 0 30))
+    (opt.opt-inline-static-caller-begin!)
+    (let
+      [selected : i64
+        (opt.opt-inline-static-select-candidates! (&mut cands) 4 10 0)]
+      [sel-a? : bool (opt.opt-inline-static-selected? a 100 0)]
+      [sel-b? : bool (opt.opt-inline-static-selected? b 101 0)]
+      [sel-c? : bool (opt.opt-inline-static-selected? c 102 0)]
+      [sel-d? : bool (opt.opt-inline-static-selected? d 103 0)]
+      (opt.opt-inline-static-caller-begin!)
+      (and
+        (< (opt.opt-inline-static-icache-scale) 4)
+        (= selected 2)
+        sel-a?
+        sel-b?
+        (not sel-c?)
+        (not sel-d?)))))
+
 ;; Canonical ranking: higher score first, then block-idx ASC, site-pos ASC,
 ;; and finally canonical callee symbol text ASC (independent of symbol ID /
 ;; declaration order). Explicit per-caller budgets bound sites, distinct
@@ -17957,7 +18029,7 @@
     [c-over-live : opt.OptInlineStaticCandidate
       (opt-inline-static-test-candidate a 3 1 800 4 20 40)]
     [c-over-blocks : opt.OptInlineStaticCandidate
-      (opt-inline-static-test-candidate b 4 1 700 200 20 8)]
+      (opt-inline-static-test-candidate b 4 1 700 300 20 8)]
     [cands : (__tl_dyn-array opt.OptInlineStaticCandidate)
       (__tl_make-array opt.OptInlineStaticCandidate 5)]
     (set! (array-ref cands 0) c-lo)

@@ -539,10 +539,10 @@ gate_optimization_opt2_correctness() {
 # check-instruction-counts.sh reports and skips without valgrind outside GitHub
 # Actions; required CI must not, so ci-host-tools.tsv makes valgrind a host tool
 # of the instruction-count gates, required before any gate starts, and both
-# scripts fail in Actions without it. This gate and the self_compile gate both
-# keep their historical paths under target/instruction-count-check (measured
-# paths reach the counts, including a C benchmark's input path), so they share
-# the `instruction-count` lock.
+# scripts fail in Actions without it. The hosted lanes run this gate and
+# self_compile in separate checkouts. Full-host verification still needs the
+# instruction-count lock because both preserve their measured paths under
+# target/instruction-count-check.
 gate_instruction_counts() {
     _ir_jobs=${TYPELISP_IR_CHECK_JOBS:-2}
     TYPELISP_IR_CHECK_COMPILER=$STAGE2_BIN scripts/check-instruction-counts.sh \

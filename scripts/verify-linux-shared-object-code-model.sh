@@ -47,8 +47,8 @@ case "$SHARED_OBJECT_WORKERS" in
         ;;
 esac
 # Compiler batches dominate wall time and can each reach about 1 GiB. Keep
-# three in flight within the gate's 3,328 MiB reservation and join before
-# starting the separate assemble/link/check pool.
+# three in flight and join before starting the separate assemble/link/check
+# pool.
 SHARED_OBJECT_COMPILE_WORKERS=${TYPELISP_SHARED_OBJECT_COMPILE_WORKERS:-3}
 case "$SHARED_OBJECT_COMPILE_WORKERS" in
     1 | 2 | 3 | 4) ;;

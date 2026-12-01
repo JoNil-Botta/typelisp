@@ -105,6 +105,9 @@
         [else
           (set! input-path (string.copy (& args.arg)))
           (set! has-input true)]))
+    (when
+      (or has-input has-batch)
+      (cli_option.cli-option-validate-target-cfg! (&mut args) (& options) true))
     (cond
       [args.failed (Err args.error)]
       [(and options.has-profile (or has-input has-batch))
@@ -474,6 +477,11 @@
         (& manifest-dir)
         (& cli-options))]
     [options : compiler_load.ResolvedCompilerConfig resolved]
+    (unless
+      (build_run_core.source-tool-validate-package-target-cfg
+        (& source-set.manifest-path)
+        (& options.values))
+      (return 1))
     (match (build_run_core.source-tool-build-package-deps-only!
       (& source-set.manifest-path)
       (target_cfg.clone-compiler-target-cfg (& options.values.target))

@@ -88,17 +88,20 @@ function Invoke-WebRequest {
         [pscustomobject] @{ Content = $Value.body }
     }
 }
-function Move-Item {
-    param([string] $LiteralPath, [string] $Destination, [switch] $Force, [switch] $Confirm)
-    Microsoft.PowerShell.Management\Move-Item -LiteralPath $LiteralPath -Destination $Destination -Force:$Force -Confirm:$false
-    if (-not $env:FETCH_PUBLICATION_DEST -or $Destination -ne $env:FETCH_PUBLICATION_DEST) { return }
-    # Observe the published file before the installer can change it again.
-    $Published = Get-Item -LiteralPath $Destination
-    $SameHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $Destination).Hash -eq
+function Get-Item {
+    param([string] $LiteralPath)
+    $Published = Microsoft.PowerShell.Management\Get-Item -LiteralPath $LiteralPath
+    if (-not $env:FETCH_PUBLICATION_DEST -or $LiteralPath -ne $env:FETCH_PUBLICATION_DEST) { return $Published }
+    # The installer's first look at its destination comes right after the
+    # publishing rename: observe the published file before anything changes it.
+    $SameHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $LiteralPath).Hash -eq
         (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $env:FETCH_FIXTURE 'payload')).Hash
     $Executable = ($Published.UnixFileMode -band [System.IO.UnixFileMode]::UserExecute) -ne 0
     $Verdict = if ($Published.Length -gt 0 -and $SameHash -and $Executable) { 'ready' } else { 'not-ready' }
-    Add-Content -LiteralPath (Join-Path $env:FETCH_FIXTURE 'publication-observations') -Value $Verdict
+    # Append with O_APPEND like the mv observer: .NET appends seek to the end
+    # first, so two concurrent publishers could overwrite each other's line.
+    & sh -c 'printf "%s\n" "$1" >> "$2"' sh $Verdict (Join-Path $env:FETCH_FIXTURE 'publication-observations')
+    $Published
 }
 & $Fetcher $Tag $Destination
 MOCK_PS
@@ -411,15 +414,20 @@ fi
 OBSERVE_PUBLICATION
         chmod +x "$work/bin/mv"
         # Both installers must publish one complete executable asset: the shell
-        # rename is observed through mv, the PowerShell move through the mock
-        # Move-Item, and a reader may never see a partial or unexecutable seed.
+        # rename is observed through mv, the PowerShell rename through the mock
+        # Get-Item it runs on the destination right after publishing, and a
+        # reader may never see a missing, partial or unexecutable seed.
+        # Each concurrent pwsh gets its own cache: two pwsh processes exiting
+        # together corrupt the shared startup JIT profile, and every later pwsh
+        # then aborts before running a line of the installer.
         fetch_concurrently() {
             case "$1" in
                 sh) PATH="$work/bin:$PATH" FETCH_FIXTURE="$work" FETCH_REAL_JQ="$real_jq" FETCH_CRLF=0 \
                         FETCH_REAL_MV="$real_mv" FETCH_PUBLICATION_DEST="$concurrent_out/typelisp" \
                         TYPELISP_STAGE0_REPO="$repo" TYPELISP_STAGE0_FETCH_ATTEMPTS=1 TYPELISP_STAGE0_FETCH_RETRY_DELAY=0 \
                         sh "$ROOT/scripts/fetch-stage0.sh" stage0-latest "$concurrent_out" ;;
-                ps1) PATH="$work/bin:$PATH" FETCH_FIXTURE="$work" FETCH_PUBLICATION_DEST="$concurrent_out/typelisp" \
+                ps1) XDG_CACHE_HOME=$(mktemp -d "$work/pwsh-cache.XXXXXX") \
+                        PATH="$work/bin:$PATH" FETCH_FIXTURE="$work" FETCH_PUBLICATION_DEST="$concurrent_out/typelisp" \
                         TYPELISP_STAGE0_REPO="$repo" TYPELISP_STAGE0_FETCH_ATTEMPTS=1 TYPELISP_STAGE0_FETCH_RETRY_DELAY=0 \
                         pwsh -NoProfile -File "$work/fetch.ps1" "$ROOT/scripts/fetch-stage0.ps1" stage0-latest "$concurrent_out" ;;
             esac

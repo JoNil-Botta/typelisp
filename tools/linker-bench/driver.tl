@@ -3,6 +3,7 @@
 ;; per-phase monotonic timing via --phase-profile.
 (import linker_elf_object_reader as elf)
 (import linker_elf_static as linker)
+(import native_link_manifest_types as native)
 (import linker_elf_static_build_id as build_id)
 (import linker_elf_static_image as image)
 (import linker_elf_static_input as input)
@@ -303,6 +304,11 @@
     (= (cast (byte_buf.bytes-ref raw 2) : i64) 76)
     (= (cast (byte_buf.bytes-ref raw 3) : i64) 70)))
 
+(define (benchmark-input-origins) : linker.LinkInputOrigins
+  (linker.LinkInputOrigins
+    (native.ArtifactOrigin "linker-bench" "object-input" (cast 0 : u64))
+    (native.ArtifactOrigin "linker-bench" "archive-input" (cast 1 : u64))))
+
 (define (link-normal [cfg : (& c LinkConfig)]) : graph.Status
   ;; Fast path for the canonical single-object (+ optional archive) row.
   (when
@@ -313,7 +319,8 @@
       (match (linker.link
         (& (array-ref cfg.inputs.slots 0))
         ""
-        (& cfg.out-path))
+        (& cfg.out-path)
+        (benchmark-input-origins))
         [(Linked) (Ok)]
         [(or (Capacity reason) (Failed reason)) (Err reason)])))
   (when
@@ -325,7 +332,8 @@
       (match (linker.link
         (& (array-ref cfg.inputs.slots 0))
         (& (array-ref cfg.inputs.slots 1))
-        (& cfg.out-path))
+        (& cfg.out-path)
+        (benchmark-input-origins))
         [(Linked) (Ok)]
         [(or (Capacity reason) (Failed reason)) (Err reason)])))
   (let
@@ -365,7 +373,7 @@
                       (string.copy path))))])])))
     (let
       [out : byte_buf.ByteBuf
-        (byte_buf.from-array (try (image.render! (&mut g))))]
+        (byte_buf.from-array (try (image.render! (&mut g) "_tl_start")))]
       (linker.publish (& cfg.out-path) (byte_buf.as-bytes (& out))))))
 
 (define (ticks->ms-text [ticks : i64] [tps : i64]) : String

@@ -1,1 +1,1 @@
-self_compile/compile_cli_opt1	+6333.953	Verify locked source and scope worker inventories against the admitted checkout. Same-host Cachegrind at the same checkout path measured 114032746233 Ir versus 113315014252 Ir on 2143f279b.
+self_compile/compile_cli_opt1	+6485.426	Verify locked source and scope worker inventories against the admitted checkout. Same-host Cachegrind at the same checkout path measured 114292506903 Ir versus 113556047582 Ir on 879234098.

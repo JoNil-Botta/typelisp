@@ -10360,6 +10360,30 @@
     [(None) false]
     [_ true]))
 
+;; `SafeDiv` and `SafeMod` cannot fault only because a guard proved the divisor
+;; safe on the paths into their block. The proof does not travel with them,
+;; unless the divisor is a literal other than 0 and -1, which needs no guard.
+(define (compiler-ir-binop-guard-proven?
+  [op : (& CompilerIrBinOp)]
+  [rhs : (& CompilerIrValue)]) : bool
+  (match op
+    [(or (SafeDiv) (SafeMod))
+      (match rhs
+        [(I64 divisor) (or (= divisor 0) (= divisor -1))]
+        [_ true])]
+    [_ false]))
+
+;; Whether OP may run where the original program did not run it: hoisted out
+;; of a loop, sunk into a successor, or speculated above a guard. Every pass
+;; that moves an operator out of its block asks this one question.
+(define (compiler-ir-binop-speculatable?
+  [op : (& CompilerIrBinOp)]
+  [rhs : (& CompilerIrValue)]) : bool
+  (not
+    (or
+      (compiler-ir-binop-guard-proven? op rhs)
+      (compiler-ir-binop-may-fault? op))))
+
 (define (compiler-ir-instr-fault [instr : (& CompilerIrInstr)]) : CompilerIrFault
   (match instr
     [(BinOp _ op _ _ _) (compiler-ir-binop-fault (& op))]

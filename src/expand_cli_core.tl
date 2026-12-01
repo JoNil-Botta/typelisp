@@ -135,6 +135,7 @@
         [else
           (set! input-path (string.copy (& args.arg)))
           (set! has-input true)]))
+    (cli_option.cli-option-validate-target-cfg! (&mut args) (& options) true)
     (cond
       [args.failed (Err args.error)]
       [(not has-input) (Err "expand: expected a source file")]

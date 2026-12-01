@@ -1,0 +1,5 @@
+curve25519_relaxed_evidence_reject|check-fail|tests/safety/curve25519_relaxed_evidence_reject.tl|-|expected stdlib.crypto_curve25519_field/CanonicalAdmission, found stdlib.crypto_curve25519_field/Tight
+curve25519_forge_evidence_reject|check-fail|tests/safety/curve25519_forge_evidence_reject.tl|-|cannot construct stdlib.crypto_curve25519_field/CanonicalAdmission with an opaque field
+curve25519_loose_product_reject|check-fail|tests/safety/curve25519_loose_product_reject.tl|-|expected stdlib.crypto_curve25519_field/Tight, found stdlib.crypto_curve25519_field/Loose
+curve25519_short_encoding_reject|check-fail|tests/safety/curve25519_short_encoding_reject.tl|-|expected (Ptr (Array u8 32)), found (Ptr (Array u8 31))
+curve25519_long_encoding_reject|check-fail|tests/safety/curve25519_long_encoding_reject.tl|-|expected (Ptr (Array u8 32)), found (Ptr (Array u8 33))

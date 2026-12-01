@@ -1,0 +1,7 @@
+path	required	advisory	reason
+stdlib/crypto_curve25519_field.tl	stage2-regalloc-backend-asm-shape-gates	@stdlib	Primary no-entry source audited for fixed-work field arithmetic on both x86-64 targets.
+tests/public-tools/check-curve25519-field.sh	stage2-regalloc-backend-asm-shape-gates	@corpus	Compiler-output harness for the field schedule, call depth and importer contract.
+tests/fixtures/curve25519/importers.expected	stage2-regalloc-backend-asm-shape-gates	@corpus	Reviewed production importers checked by the field harness.
+tests/fixtures/curve25519/generate.tl	stage2-regalloc-backend-asm-shape-gates	@corpus	Independent TypeLisp byte-radix oracle rebuilt for the corpus replay.
+tests/fixtures/curve25519/pairs.in	stage2-regalloc-backend-asm-shape-gates	@corpus	Frozen input pairs included by the field oracle.
+tests/integration/curve25519_vectors.bin	stage2-regalloc-backend-asm-shape-gates	@corpus	Checked field corpus compared byte-for-byte by the oracle replay.

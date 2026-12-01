@@ -273,8 +273,13 @@
       (let
         [entry : (& policy HttpTrailerPolicyEntry)
           (& (array-ref policy.slots index))]
-        [name : (& policy bytes) (http_types.header-name-bytes (& entry.name))]
-        [name-len : i64 (byte_buf.bytes-length name)]
+        [name-len : i64 entry.name.bytes.len]
+        [name : (& policy bytes)
+          (if (or
+            (<= name-len 0)
+            (> name-len (array-length entry.name.bytes.slots)))
+            (return false)
+            (http_types.header-name-bytes (& entry.name)))]
         [prior : i64 0]
         (if (or
           (> name-len policy.limits.max-name-bytes)

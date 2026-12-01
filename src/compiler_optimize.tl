@@ -3996,9 +3996,15 @@
 ;; `addr_of`'s slot,
 ;; carry one type, and hold at most `opt-aggregate-split-word-limit` words.
 ;;
-;; POINTER SET. The transitive closure of the root under `gep <literal> : u8`
-;; and `mov`. Every member -- and every reserved slot -- must have exactly one
-;; definition in the function.
+;; POINTER SET. The transitive closure of the root under `mov` and under a
+;; `gep <index> : T` whose element type is a 1-, 2-, 4- or 8-byte scalar
+;; (opt-aggregate-split-gep-stride) and whose index is a CONSTANT: a literal,
+;; or a var whose one definition is `mov <literal>`
+;; (opt-aggregate-split-index-literal) -- a fixed array indexed by constants,
+;; such as the inlined `(f (&mut x) 0 4 8 12)` of a cipher round. One access
+;; at a variable index keeps the whole aggregate in memory: nothing is
+;; versioned or unrolled for it. Every member -- and every reserved slot --
+;; must have exactly one definition in the function.
 ;;
 ;; COMPLETENESS. The pass counts the uses it RECOGNIZES for every pointer var
 ;; and compares that against the function-wide use count that
@@ -4028,7 +4034,15 @@
 ;; the reverse) refuses the candidate. A copy cannot move a word of lanes -- the
 ;; bytes between and around them are not tracked, and the copy would have to
 ;; carry them -- so a `copy_bytes` over such a word refuses the candidate
-;; (`access:copy-lanes`).
+;; (`access:copy-lanes`), unless its lanes TILE the word (two `u32`, four `u16`,
+;; ...): then no byte is untracked and the copy moves lane by lane, as lane
+;; loads, lane stores, or -- both sides split, with the same lanes at every
+;; copied word -- lane moves.
+;;
+;; In short, a candidate is split only when every access is at a constant,
+;; in-bounds offset with the width and type of its word or lane, and the
+;; address never escapes (no address taken, passed, or stored); a partial,
+;; overlapping or differently-typed access refuses it.
 ;;
 ;; HANDLES. "A fixed Struct/Enum/Tuple" is not "holds an owning handle": this
 ;; language has no implicit destructor walk, and
@@ -4319,13 +4333,6 @@
     [(Var var) var]
     [_ fallback]))
 
-(define (opt-aggregate-split-literal-or
-  [value : (& ir.CompilerIrValue)]
-  [fallback : i64]) : i64
-  (match value
-    [(I64 literal) literal]
-    [_ fallback]))
-
 (define (opt-aggregate-split-count-use!
   [uses : (&mut uses (__tl_dyn-array i64))]
   [var : i64]) : unit
@@ -4536,6 +4543,9 @@
   (slot-owner (__tl_dyn-array i64))
   (rec-uses (__tl_dyn-array i64))
   (def-count (__tl_dyn-array i64))
+  ;; Per var: [1 when some definition is `mov <literal>`, that literal] --
+  ;; read only together with a def-count of 1 (opt-aggregate-split-index-literal).
+  (mov-literal (__tl_dyn-array i64))
   (count i64)
   (frame i64))
 
@@ -4553,6 +4563,7 @@
         (__tl_make-array i64 frame)
         (__tl_make-array i64 frame)
         (__tl_make-array i64 frame)
+        (__tl_make-array i64 (* frame 2))
         count
         frame)]
     [index : i64 0]
@@ -4805,13 +4816,37 @@
 
 ;; --- pointer closure ---------------------------------------------------------
 ;;
-;; The byte stride a `gep`'s element type applies to its literal operand. Only
-;; the two spellings lowering emits for a fixed aggregate field are taken.
+;; The byte stride a `gep`'s element type applies to its index: the 1-, 2-, 4-
+;; and 8-byte scalars, which is every element type a fixed array of words or
+;; lanes indexes by. A reference element (whose width depends on its referent)
+;; and every aggregate element are 0, so such a gep refuses the candidate.
 (define (opt-aggregate-split-gep-stride [ty : (& ast.AstType)]) : i64
   (match ty
-    [(U8) 1]
-    [(or (I64) (U64)) 8]
+    [(or (U8) (I8) (Bool) (Char)) 1]
+    [(or (U16) (I16)) 2]
+    [(or (U32) (I32) (F32)) 4]
+    [(or (I64) (U64) (F64) (Ptr _) (MutPtr _)) 8]
     [_ 0]))
+
+;; The constant a gep index names: a literal, or a var whose ONE definition in
+;; the function is `mov <literal>` (lowering spells an inlined constant argument
+;; that way, and `sccp` only folds it later). A single definition gives the var
+;; that value at every use the definition reaches, and an unreached use reads no
+;; defined value at all. -1 for every other index, which refuses the candidate.
+(define (opt-aggregate-split-index-literal
+  [plan : (& plan OptSplitPlan)]
+  [value : (& ir.CompilerIrValue)]) : i64
+  (match value
+    [(I64 literal) literal]
+    [(Var var)
+      (if (and
+        (>= var 0)
+        (< var plan.frame)
+        (= (array-ref plan.def-count var) 1)
+        (= (array-ref plan.mov-literal (* var 2)) 1))
+        (array-ref plan.mov-literal (+ (* var 2) 1))
+        -1)]
+    [_ -1]))
 
 (define (opt-aggregate-split-link!
   [plan : (&mut plan OptSplitPlan)]
@@ -4853,7 +4888,7 @@
         (let
           [source : i64 (opt-aggregate-split-value-cand plan.ptr src)]
           [stride : i64 (opt-aggregate-split-gep-stride (& gep-ty))]
-          [literal : i64 (opt-aggregate-split-literal-or (& offset) (- 0 1))]
+          [literal : i64 (opt-aggregate-split-index-literal plan (& offset))]
           (if (< source 0)
             unit
             (if (or (= stride 0) (< literal 0))
@@ -4892,11 +4927,18 @@
   [index : i64]) : unit
   (unless
     (>= index flat.count)
-    (match (let
-      [instr (opt-aggregate-split-at flat index)]
-      (opt-instr-def-var (& instr)))
-      [(Some var) (opt-aggregate-split-count-use! (&mut plan.def-count) var)]
-      [(None) unit])
+    (let
+      [instr : ir.CompilerIrInstr (opt-aggregate-split-at flat index)]
+      (match (opt-instr-def-var (& instr))
+        [(Some var) (opt-aggregate-split-count-use! (&mut plan.def-count) var)]
+        [(None) unit])
+      (match instr
+        [(Mov dst (I64 literal) _)
+          (when
+            (and (>= dst 0) (< dst plan.frame))
+            (set! (array-ref plan.mov-literal (* dst 2)) 1)
+            (set! (array-ref plan.mov-literal (+ (* dst 2) 1)) literal))]
+        [_ unit]))
     (opt-aggregate-split-count-defs! plan flat (+ index 1))))
 
 (define (opt-aggregate-split-count-param-defs!
@@ -5039,7 +5081,23 @@
             index
             (opt-aggregate-split-mark-touched)))))))
 
-;; A copy moves whole words, so no word it covers may hold lanes.
+;; Whether a word's lanes cover all eight of its bytes. Lanes never overlap
+;; (opt-aggregate-split-bind-lane!), so their sizes summing to 8 means no byte
+;; of the word is left outside a lane var.
+(define (opt-aggregate-split-lanes-tile? [lanes : i64]) : bool
+  (let
+    [total : i64 0]
+    (for [byte (iterator.range 0 8)]
+      (let
+        [code : i64 (opt-aggregate-split-lane-at lanes byte)]
+        (if (> code 0)
+          (+= total (opt-aggregate-split-lane-size code))
+          unit)))
+    (= total 8)))
+
+;; A copy moves every byte it covers, so a word of lanes it covers must be
+;; tiled by them: the copy then moves each lane. A word with bytes outside
+;; every lane would need those bytes carried too.
 (define (opt-aggregate-split-check-copy-lanes!
   [plan : (&mut plan OptSplitPlan)]
   [index : i64]) : unit
@@ -5055,9 +5113,17 @@
       (while (and
         (< word copied)
         (not (opt-aggregate-split-refused? plan.cand index)))
-        (if (=
-          (array-ref plan.word-set (opt-aggregate-split-word-index index word))
-          2)
+        (if (and
+          (=
+            (array-ref
+              plan.word-set
+              (opt-aggregate-split-word-index index word))
+            2)
+          (not
+            (opt-aggregate-split-lanes-tile?
+              (array-ref
+                plan.word-lanes
+                (opt-aggregate-split-word-index index word)))))
           (opt-aggregate-split-refuse!
             (&mut plan.cand)
             index
@@ -5065,6 +5131,57 @@
           unit)
         (set! word (+ word 1)))
       (opt-aggregate-split-check-copy-lanes! plan (+ index 1)))))
+
+;; A copy with BOTH sides split moves var to var, so every word it covers must
+;; be held the same way on both sides: the same lanes, or a whole word on each.
+(define (opt-aggregate-split-check-copy-layouts!
+  [plan : (&mut plan OptSplitPlan)]
+  [flat : (& flat OptSplitFlat)]
+  [index : i64]) : unit
+  (unless
+    (>= index flat.count)
+    (match (opt-aggregate-split-at flat index)
+      [(CopyBytes dst src size)
+        (let
+          [dst-index : i64 (opt-aggregate-split-value-cand plan.ptr (& dst))]
+          [src-index : i64 (opt-aggregate-split-value-cand plan.ptr (& src))]
+          (when
+            (and
+              (>= dst-index 0)
+              (>= src-index 0)
+              (not (opt-aggregate-split-refused? plan.cand dst-index))
+              (not (opt-aggregate-split-refused? plan.cand src-index)))
+            (let
+              [same : bool true]
+              (for [word (iterator.range 0 (/ size 8))]
+                (let
+                  [d : i64 (opt-aggregate-split-word-index dst-index word)]
+                  [s : i64 (opt-aggregate-split-word-index src-index word)]
+                  (if (and
+                    (or
+                      (= (array-ref plan.word-set d) 2)
+                      (= (array-ref plan.word-set s) 2))
+                    (or
+                      (!=
+                        (array-ref plan.word-set d)
+                        (array-ref plan.word-set s))
+                      (!=
+                        (array-ref plan.word-lanes d)
+                        (array-ref plan.word-lanes s))))
+                    (set! same false)
+                    unit)))
+              (unless
+                same
+                (opt-aggregate-split-refuse!
+                  (&mut plan.cand)
+                  dst-index
+                  (opt-aggregate-split-reason-copy-lanes))
+                (opt-aggregate-split-refuse!
+                  (&mut plan.cand)
+                  src-index
+                  (opt-aggregate-split-reason-copy-lanes))))))]
+      [_ unit])
+    (opt-aggregate-split-check-copy-layouts! plan flat (+ index 1))))
 
 (define (opt-aggregate-split-classify-copy!
   [type-segment-bases : i64]
@@ -5337,8 +5454,8 @@
     (set! (array-ref cursor 0) (+ var 1))
     var))
 
-;; The var of a whole word (a word that holds lanes is never moved whole: a
-;; copy over one is refused, see opt-aggregate-split-check-copy-lanes!).
+;; The var of a whole word, or of the first lane of a word that holds lanes
+;; (the copies below move such a word lane by lane).
 (define (opt-aggregate-split-word-var
   [plan : (& plan OptSplitPlan)]
   [index : i64]
@@ -5394,13 +5511,13 @@
               (I64 0)
               (opt-aggregate-split-word-type plan index word))))))))
 
-;; A pointer to word `word` of `base`: word 0 is the base pointer itself.
-(define (opt-aggregate-split-emit-word-ptr!
+;; A pointer to byte `byte` of `base`: byte 0 is the base pointer itself.
+(define (opt-aggregate-split-emit-byte-ptr!
   [builder : (&mut builder ir.CompilerIrInstrBuilder)]
   [cursor : (&mut cursor (__tl_dyn-array i64))]
   [base : (& base ir.CompilerIrValue)]
-  [word : i64]) : ir.CompilerIrValue
-  (if (= word 0)
+  [byte : i64]) : ir.CompilerIrValue
+  (if (= byte 0)
     (ir.compiler-ir-clone-value base)
     (let
       [fresh : i64 (opt-aggregate-split-fresh-var! cursor)]
@@ -5409,47 +5526,53 @@
         (ir.CompilerIrInstr.Gep
           fresh
           (ir.compiler-ir-clone-value base)
-          (I64 (* word 8))
+          (I64 byte)
           (U8)))
       (Var fresh))))
 
-;; Store `count` words of the candidate back into `base`.
-(define (opt-aggregate-split-emit-store-words!
+;; Move `count` words of the candidate between its vars and memory at `base`:
+;; a whole word as one access of its word type, a word of lanes as one access
+;; per lane (check-copy-lanes! made those lanes tile the word).
+(define (opt-aggregate-split-emit-memory-words!
   [plan : (& plan OptSplitPlan)]
   [builder : (&mut builder ir.CompilerIrInstrBuilder)]
   [cursor : (&mut cursor (__tl_dyn-array i64))]
   [index : i64]
   [base : (& ir.CompilerIrValue)]
-  [count : i64]) : unit
+  [count : i64]
+  [store? : bool]) : unit
   (for [word (iterator.range 0 count)]
     (let
-      [place : ir.CompilerIrValue
-        (opt-aggregate-split-emit-word-ptr! builder cursor base word)]
-      (ir.compiler-ir-instr-builder-push!
-        builder
-        (ir.CompilerIrInstr.StorePtr
-          place
-          (Var (opt-aggregate-split-word-var plan index word))
-          (opt-aggregate-split-word-type plan index word))))))
-
-;; Load `count` words of the candidate out of `base`.
-(define (opt-aggregate-split-emit-load-words!
-  [plan : (& plan OptSplitPlan)]
-  [builder : (&mut builder ir.CompilerIrInstrBuilder)]
-  [cursor : (&mut cursor (__tl_dyn-array i64))]
-  [index : i64]
-  [base : (& ir.CompilerIrValue)]
-  [count : i64]) : unit
-  (for [word (iterator.range 0 count)]
-    (let
-      [place : ir.CompilerIrValue
-        (opt-aggregate-split-emit-word-ptr! builder cursor base word)]
-      (ir.compiler-ir-instr-builder-push!
-        builder
-        (ir.CompilerIrInstr.Load
-          (opt-aggregate-split-word-var plan index word)
-          place
-          (opt-aggregate-split-word-type plan index word))))))
+      [slot : i64 (opt-aggregate-split-word-index index word)]
+      [lanes : i64 (array-ref plan.word-lanes slot)]
+      [var : i64 (array-ref plan.word-var slot)]
+      (for [byte (iterator.range 0 8)]
+        (let
+          [code : i64
+            (if (= (array-ref plan.word-set slot) 2)
+              (opt-aggregate-split-lane-at lanes byte)
+              0)]
+          (when
+            (or
+              (> code 0)
+              (and (= byte 0) (!= (array-ref plan.word-set slot) 2)))
+            (let
+              [place : ir.CompilerIrValue
+                (opt-aggregate-split-emit-byte-ptr!
+                  builder
+                  cursor
+                  base
+                  (+ (* word 8) byte))]
+              [ty : ast.AstType
+                (if (> code 0)
+                  (opt-aggregate-split-lane-type code)
+                  (opt-aggregate-split-word-type plan index word))]
+              (ir.compiler-ir-instr-builder-push!
+                builder
+                (if store?
+                  (ir.CompilerIrInstr.StorePtr place (Var var) ty)
+                  (ir.CompilerIrInstr.Load var place ty)))
+              (+= var 1))))))))
 
 ;; Both sides split: the copy is a run of register moves (or same-width GP
 ;; casts when the two aggregates accessed a word under distinct 8-byte GP types).
@@ -5461,16 +5584,40 @@
   [src-index : i64]
   [count : i64]) : unit
   (for [word (iterator.range 0 count)]
-    (let
-      [dst-ty : ast.AstType (opt-aggregate-split-word-type plan dst-index word)]
-      [src-ty : ast.AstType (opt-aggregate-split-word-type plan src-index word)]
-      [dst-var : i64 (opt-aggregate-split-word-var plan dst-index word)]
-      [src-var : i64 (opt-aggregate-split-word-var plan src-index word)]
-      (ir.compiler-ir-instr-builder-push!
-        builder
-        (if (opt-type-eq type-segment-bases (& src-ty) (& dst-ty))
-          (ir.CompilerIrInstr.Mov dst-var (Var src-var) dst-ty)
-          (ir.CompilerIrInstr.Cast dst-var (Var src-var) src-ty dst-ty))))))
+    (if (=
+      (array-ref plan.word-set (opt-aggregate-split-word-index dst-index word))
+      2)
+      ;; check-copy-layouts! gave both sides these lanes.
+      (let
+        [slot : i64 (opt-aggregate-split-word-index dst-index word)]
+        [lanes : i64 (array-ref plan.word-lanes slot)]
+        [dst-var : i64 (array-ref plan.word-var slot)]
+        [src-var : i64 (opt-aggregate-split-word-var plan src-index word)]
+        (for [byte (iterator.range 0 8)]
+          (let
+            [code : i64 (opt-aggregate-split-lane-at lanes byte)]
+            (when
+              (> code 0)
+              (ir.compiler-ir-instr-builder-push!
+                builder
+                (ir.CompilerIrInstr.Mov
+                  dst-var
+                  (Var src-var)
+                  (opt-aggregate-split-lane-type code)))
+              (+= dst-var 1)
+              (+= src-var 1)))))
+      (let
+        [dst-ty : ast.AstType
+          (opt-aggregate-split-word-type plan dst-index word)]
+        [src-ty : ast.AstType
+          (opt-aggregate-split-word-type plan src-index word)]
+        [dst-var : i64 (opt-aggregate-split-word-var plan dst-index word)]
+        [src-var : i64 (opt-aggregate-split-word-var plan src-index word)]
+        (ir.compiler-ir-instr-builder-push!
+          builder
+          (if (opt-type-eq type-segment-bases (& src-ty) (& dst-ty))
+            (ir.CompilerIrInstr.Mov dst-var (Var src-var) dst-ty)
+            (ir.CompilerIrInstr.Cast dst-var (Var src-var) src-ty dst-ty)))))))
 
 (define (opt-aggregate-split-accepted?
   [plan : (& plan OptSplitPlan)]
@@ -5617,21 +5764,23 @@
               src-index
               (/ size 8))]
           [(>= dst-index 0)
-            (opt-aggregate-split-emit-load-words!
+            (opt-aggregate-split-emit-memory-words!
               plan
               builder
               cursor
               dst-index
               (& src)
-              (/ size 8))]
+              (/ size 8)
+              false)]
           [(>= src-index 0)
-            (opt-aggregate-split-emit-store-words!
+            (opt-aggregate-split-emit-memory-words!
               plan
               builder
               cursor
               src-index
               (& dst)
-              (/ size 8))]
+              (/ size 8)
+              true)]
           [else (ir.compiler-ir-instr-builder-push! builder instr)]))]
     ;; The `tl_alloc` root of an accepted candidate: the heap block is gone, so
     ;; the call that reserved it goes with it and the words start defined here.
@@ -5741,15 +5890,18 @@
                 flat
                 0
                 0)
-              (opt-aggregate-split-propagate! (&mut plan) flat 0)
+              ;; Definitions first: the closure reads constant gep indices
+              ;; through them.
               (opt-aggregate-split-count-defs! (&mut plan) flat 0)
               (opt-aggregate-split-count-param-defs! (&mut plan) (& params) 0)
+              (opt-aggregate-split-propagate! (&mut plan) flat 0)
               (opt-aggregate-split-classify!
                 type-segment-bases
                 (&mut plan)
                 flat
                 0)
               (opt-aggregate-split-check-copy-lanes! (&mut plan) 0)
+              (opt-aggregate-split-check-copy-layouts! (&mut plan) flat 0)
               (opt-aggregate-split-check-uses!
                 (&mut plan)
                 (& (opt-collect-blocks-uses-array frame blocks))

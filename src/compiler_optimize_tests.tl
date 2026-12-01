@@ -5283,6 +5283,94 @@
         (opt-agsplit-load 3 2)
         (ir.CompilerIrInstr.Return (Some (Var 3)))))))
 
+;; A `u32` element access: `gep %base, <index> : u32`.
+(define (opt-agsplit-gep-u32
+  [dst : i64]
+  [base : i64]
+  [index : ir.CompilerIrValue]) : ir.CompilerIrInstr
+  (Gep dst (Var base) index (U32)))
+
+;; POSITIVE stride 4. A `(Array u32 4)` filled by a whole-object copy (its four
+;; lanes tile both words, so the copy becomes four lane loads) and then indexed
+;; only by constants -- literals, and the `mov 2` var lowering leaves for an
+;; inlined constant argument. Every access becomes a lane var, and the pipeline
+;; returns the stored 9.
+(define (opt-agsplit-stride4-blocks) : ir.CompilerIrBlockList
+  (ir.compiler-ir-blocks
+    (opt-agsplit-block
+      "entry"
+      (opt-test-instrs
+        (opt-agsplit-alloc 1 16)
+        (ir.CompilerIrInstr.EntryArgv 2)
+        (ir.CompilerIrInstr.CopyBytes (Var 1) (Var 2) 16)
+        (ir.CompilerIrInstr.Mov 3 (I64 2) (I64))
+        (opt-agsplit-gep-u32 4 1 (Var 3))
+        (ir.CompilerIrInstr.StorePtr (Var 4) (I64 9) (U32))
+        (opt-agsplit-gep-u32 5 1 (I64 0))
+        (ir.CompilerIrInstr.Load 6 (Var 5) (U32))
+        (opt-agsplit-gep-u32 7 1 (I64 1))
+        (ir.CompilerIrInstr.Load 8 (Var 7) (U32))
+        (opt-agsplit-gep-u32 9 1 (I64 3))
+        (ir.CompilerIrInstr.Load 10 (Var 9) (U32))
+        (opt-agsplit-gep-u32 11 1 (Var 3))
+        (ir.CompilerIrInstr.Load 12 (Var 11) (U32))
+        (ir.CompilerIrInstr.Return (Some (Var 12)))))))
+
+;; NEGATIVE: ptr:gep-scale. A `u32` index that is not constant: the argument
+;; count, or a var with two `mov` definitions.
+(define (opt-agsplit-stride4-variable-blocks [multi-def? : bool]) : ir.CompilerIrBlockList
+  (ir.compiler-ir-blocks
+    (opt-agsplit-block
+      "entry"
+      (opt-test-instrs
+        (opt-agsplit-alloc 1 16)
+        (if multi-def?
+          (ir.CompilerIrInstr.Mov 2 (I64 1) (I64))
+          (ir.CompilerIrInstr.EntryArgc 2))
+        (ir.CompilerIrInstr.Mov 3 (I64 2) (I64))
+        (if multi-def?
+          (ir.CompilerIrInstr.Mov 2 (I64 3) (I64))
+          (ir.CompilerIrInstr.Mov 3 (I64 3) (I64)))
+        (opt-agsplit-gep-u32 4 1 (Var 2))
+        (ir.CompilerIrInstr.StorePtr (Var 4) (I64 5) (U32))
+        (opt-agsplit-gep-u32 5 1 (Var 2))
+        (ir.CompilerIrInstr.Load 6 (Var 5) (U32))
+        (ir.CompilerIrInstr.Return (Some (Var 6)))))))
+
+;; NEGATIVE: escape:call. A constant-index `u32` element whose address is passed
+;; to a call.
+(define (opt-agsplit-stride4-escape-blocks) : ir.CompilerIrBlockList
+  (ir.compiler-ir-blocks
+    (opt-agsplit-block
+      "entry"
+      (opt-test-instrs
+        (opt-agsplit-alloc 1 16)
+        (ir.CompilerIrInstr.Mov 2 (I64 1) (I64))
+        (opt-agsplit-gep-u32 3 1 (Var 2))
+        (ir.CompilerIrInstr.StorePtr (Var 3) (I64 5) (U32))
+        (ir.CompilerIrInstr.Call
+          4
+          (opt-test-symbol "touch")
+          (One (Var 3))
+          (Unit))
+        (opt-agsplit-gep-u32 5 1 (Var 2))
+        (ir.CompilerIrInstr.Load 6 (Var 5) (U32))
+        (ir.CompilerIrInstr.Return (Some (Var 6)))))))
+
+;; NEGATIVE: access:word-type. Element 1 is stored as a `u32` and read as a
+;; `u16` at the same byte: a partial, differently-typed access.
+(define (opt-agsplit-stride4-retype-blocks) : ir.CompilerIrBlockList
+  (ir.compiler-ir-blocks
+    (opt-agsplit-block
+      "entry"
+      (opt-test-instrs
+        (opt-agsplit-alloc 1 16)
+        (opt-agsplit-gep-u32 2 1 (I64 1))
+        (ir.CompilerIrInstr.StorePtr (Var 2) (I64 5) (U32))
+        (ir.CompilerIrInstr.Gep 3 (Var 1) (I64 2) (U16))
+        (ir.CompilerIrInstr.Load 4 (Var 3) (U16))
+        (ir.CompilerIrInstr.Return (Some (Var 4)))))))
+
 (define (compiler-optimize-aggregate-split-self-test) : i64
   (let
     [join-split : ir.CompilerIrFunction
@@ -5311,6 +5399,18 @@
       (opt-agsplit-split (opt-agsplit-partial-copy-blocks) 6)]
     [stored-pointer : ir.CompilerIrFunction
       (opt-agsplit-split (opt-agsplit-stored-pointer-blocks) 5)]
+    [stride4 : ir.CompilerIrFunction
+      (opt-agsplit-split (opt-agsplit-stride4-blocks) 13)]
+    [stride4-opt : ir.CompilerIrFunction
+      (opt-agsplit-optimized (opt-agsplit-stride4-blocks) 13)]
+    [stride4-variable : ir.CompilerIrFunction
+      (opt-agsplit-split (opt-agsplit-stride4-variable-blocks false) 7)]
+    [stride4-multi-def : ir.CompilerIrFunction
+      (opt-agsplit-split (opt-agsplit-stride4-variable-blocks true) 7)]
+    [stride4-escape : ir.CompilerIrFunction
+      (opt-agsplit-split (opt-agsplit-stride4-escape-blocks) 7)]
+    [stride4-retype : ir.CompilerIrFunction
+      (opt-agsplit-split (opt-agsplit-stride4-retype-blocks) 5)]
     (cond
       ;; POSITIVE join: the memory object and every access to it are gone.
       [(!=
@@ -5412,6 +5512,50 @@
           (opt-agsplit-count-function stored-pointer (opt-agsplit-kind-load) 0)
           1)
         17]
+      ;; POSITIVE stride 4: storage, copy and stores are gone; the copy is the
+      ;; four lane loads out of the source; the stored literal reaches the
+      ;; return.
+      [(!= (opt-agsplit-count-function stride4 (opt-agsplit-kind-tl-alloc) 0) 0)
+        23]
+      [(!=
+          (opt-agsplit-count-function stride4 (opt-agsplit-kind-copy-bytes) 0)
+          0)
+        24]
+      [(!=
+          (opt-agsplit-count-function stride4 (opt-agsplit-kind-store-ptr) 0)
+          0)
+        25]
+      [(!= (opt-agsplit-count-function stride4 (opt-agsplit-kind-load) 0) 4) 26]
+      [(!=
+          (opt-agsplit-count-function
+            stride4-opt
+            (opt-agsplit-kind-return-literal)
+            9)
+          1)
+        27]
+      ;; NEGATIVES stride 4: the memory object and its access stay.
+      [(!=
+          (opt-agsplit-count-function
+            stride4-variable
+            (opt-agsplit-kind-load)
+            0)
+          1)
+        28]
+      [(!=
+          (opt-agsplit-count-function
+            stride4-multi-def
+            (opt-agsplit-kind-load)
+            0)
+          1)
+        29]
+      [(!=
+          (opt-agsplit-count-function stride4-escape (opt-agsplit-kind-load) 0)
+          1)
+        30]
+      [(!=
+          (opt-agsplit-count-function stride4-retype (opt-agsplit-kind-load) 0)
+          1)
+        31]
       [else 42])))
 
 ;; Reuse the branch/copy/escape fixtures with the runtime String descriptor

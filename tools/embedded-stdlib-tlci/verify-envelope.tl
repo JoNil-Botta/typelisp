@@ -25,29 +25,30 @@
   (match (frames.compiler-embedded-stdlib-tlci-frames-parse envelope 268435456)
     [(Err _) false]
     [(Ok catalog)
-      ;; Case 0 breaks the first frame's checksum, case 1 a byte of the first
-      ;; group's token stream, case 2 the last frame's checksum, and case 3
-      ;; the last frame's recorded SHA-256. None may produce a valid ordinary
-      ;; catalog.
-      (for [case (iterator.range 0 4)]
+      ;; Case 0 breaks the first frame's checksum (re-hashed), case 1 a byte of
+      ;; the first compressed group's token stream (after the dictionary), case
+      ;; 2 the last frame's checksum (re-hashed), case 3 the last frame's
+      ;; recorded SHA-256 (re-hashed), and case 4 the un-rehashed index. None
+      ;; may produce a valid ordinary catalog.
+      (for [case (iterator.range 0 5)]
         (let
           [changed : (__tl_dyn-array u8) (clone.deep (deref envelope))]
           [record : i64
             (frames.compiler-embedded-stdlib-tlci-frames-record
               catalog
-              (if (>= case 2)
+              (if (or (= case 2) (= case 3))
                 (- catalog.count 1)
                 0))]
           [offset : i64
             (cond
-              [(= case 1) catalog.index-end]
+              [(= case 1) (+ catalog.index-end catalog.dictionary-stream)]
               [(= case 3) (+ record 48)]
               [else (+ record 40)])]
           (set!
             (array-ref changed offset)
             (cast (bit-xor (cast (array-ref changed offset) : i64) 128) : u8))
           (when
-            (= case 1)
+            (and (!= case 1) (!= case 4))
             (tlci.tlci-set-u64!
               (&mut changed)
               60

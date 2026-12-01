@@ -6049,17 +6049,29 @@
                       test-file-indices)
                     (let
                       [total-tests : i64 (array-length all-tests)]
+                      [file-test-heads : (__tl_dyn-array i64)
+                        (__tl_make-array i64 file-count)]
+                      [next-tests : (__tl_dyn-array i64)
+                        (__tl_make-array i64 total-tests)]
                       [dropped-tests? : bool
                         (let
                           [dropped : bool false]
                           [f : i64 0]
                           (for [j (iterator.range 0 file-count)]
-                            (set! (array-ref file-counts j) 0))
-                          (for [t (iterator.range 0 total-tests)]
+                            (set! (array-ref file-counts j) 0)
+                            (set! (array-ref file-test-heads j) -1))
+                          ;; Prepend in reverse collection order so each file's
+                          ;; runner sees the original order before any shuffle.
+                          (for [j (iterator.range 0 total-tests)]
                             (let
+                              [t : i64 (- (- total-tests 1) j)]
                               [idx : i64 (array-ref test-file-indices t)]
                               (when
                                 (and (>= idx 0) (< idx file-count))
+                                (set!
+                                  (array-ref next-tests t)
+                                  (array-ref file-test-heads idx))
+                                (set! (array-ref file-test-heads idx) t)
                                 (set!
                                   (array-ref file-counts idx)
                                   (+ (array-ref file-counts idx) 1)))))
@@ -6182,19 +6194,16 @@
                                       (__tl_make-array InlineTest 0)]
                                     [file-source : String
                                       (cli_svec.get paths f "")]
-                                    (for [t (iterator.range 0 total-tests)]
-                                      (when
-                                        (= (array-ref test-file-indices t) f)
-                                        (__tl_array-push!
-                                          file-tests
-                                          (clone-inline-test
-                                            (& (array-ref all-tests t))))))
+                                    [t : i64 (array-ref file-test-heads f)]
+                                    (while (>= t 0)
+                                      (__tl_array-push!
+                                        file-tests
+                                        (clone-inline-test
+                                          (& (array-ref all-tests t))))
+                                      (set! t (array-ref next-tests t)))
                                     (tltest-shuffle-tests!
                                       (&mut file-tests)
                                       invocation)
-                                    (set!
-                                      (array-ref file-counts f)
-                                      (array-length file-tests))
                                     (let
                                       [runner-id : i64
                                         (tltest-combined-file-runner-id f)]

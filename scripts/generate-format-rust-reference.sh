@@ -107,12 +107,14 @@ for generated in "$work/differences/"*; do
     id=$(basename "$generated")
     case "$id" in
         precision-bytes)
-            [ -f "$runtime/$id.expected" ] || fail "missing TypeLisp byte-precision golden"
+            dd if="$generated" of="$work/leading-byte" bs=1 count=1 2>/dev/null
+            cmp -s "$runtime/$id.expected" "$work/leading-byte" ||
+                fail "$id must contain exactly the leading byte of the Rust output"
             if cmp -s "$runtime/$id.expected" "$generated"; then
                 fail "$id lost the checked byte-versus-scalar difference"
             fi
             ;;
-        precision-named | replay-nested | selector-pointer | width-named)
+        precision-named | replay-nested | rust-doc-format | selector-pointer | width-named)
             cmp -s "$runtime/$id.expected" "$generated" ||
                 fail "$id bytes drifted across the approved adaptation"
             ;;

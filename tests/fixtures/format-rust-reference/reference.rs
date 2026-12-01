@@ -101,6 +101,7 @@ fn runtime(output: &Path) -> io::Result<()> {
 
 fn approved_differences(output: &Path) -> io::Result<()> {
     let save = |id, rendered: String| fs::write(output.join(id), rendered);
+    save("rust-doc-format", documented_format())?;
     save("precision-bytes", format!("{:.1}", "é"))?;
     save(
         "precision-named",
@@ -118,34 +119,36 @@ fn approved_differences(output: &Path) -> io::Result<()> {
     save("replay-nested", format!("{outer}{outer}"))
 }
 
-fn documented_examples(output: &Path) -> io::Result<()> {
-    let save_lines = |id, lines: &[String]| fs::write(output.join(id), lines.join("\n") + "\n");
+fn documented_format() -> String {
     fn make_string(a: u32, b: &str) -> String {
         format!("{b} {a}")
     }
     let people = "Rustaceans";
     let argument = 2 + 2;
     let (x, y) = (1, 2);
-    save_lines(
-        "rust-doc-format",
-        &[
-            format!("Hello"),
-            format!("Hello, {}!", "world"),
-            format!("The number is {}", 1),
-            format!("{value}", value = 4),
-            format!("Hello {people}!"),
-            format!("{1} {} {0} {}", 1, 2),
-            format!("{argument}", argument = "test"),
-            format!("{name} {}", 1, name = 2),
-            format!("{a} {c} {b}", a = "a", b = 'b', c = 3),
-            format!("{argument}"),
-            make_string(927, "label"),
-            format!("test"),
-            format!("hello {}", "world!"),
-            format!("x = {}, y = {val}", 10, val = 30),
-            format!("{x} + {y} = 3"),
-        ],
-    )?;
+    [
+        format!("Hello"),
+        format!("Hello, {}!", "world"),
+        format!("The number is {}", 1),
+        format!("{value}", value = 4),
+        format!("Hello {people}!"),
+        format!("{1} {} {0} {}", 1, 2),
+        format!("{argument}", argument = "test"),
+        format!("{name} {}", 1, name = 2),
+        format!("{a} {c} {b}", a = "a", b = 'b', c = 3),
+        format!("{argument}"),
+        make_string(927, "label"),
+        format!("test"),
+        format!("hello {}", "world!"),
+        format!("x = {}, y = {val}", 10, val = 30),
+        format!("{x} + {y} = 3"),
+    ]
+    .join("\n")
+        + "\n"
+}
+
+fn documented_examples(output: &Path) -> io::Result<()> {
+    let save_lines = |id, lines: &[String]| fs::write(output.join(id), lines.join("\n") + "\n");
     save_lines(
         "rust-doc-fill-alignment",
         &[

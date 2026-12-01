@@ -26,7 +26,7 @@
     [right-empty : right.Item right.Item.Empty]
     [item (left.Item "a\n" 42)]
     [rendered (format.format "{:#X?}" item)]
-    [retained (format.args "{:#X?}" (& item))]
+    [retained (left.SavedPlan (left.retain-item (& item)))]
     [destination (byte_buf.with-capacity 96)]
     [result (format.write! destination "{:#X?}" item)]
     (io.print "{:#X?}" item)
@@ -42,7 +42,7 @@
         (format.format "{0:?}/{0:x?}" (make-item))
         "Item { name: \"once\", value: 42 }/Item { name: \"once\", value: 2a }")
       (= constructions 1)
-      (string.eq (left.replay-item retained) rendered)
+      (string.eq (left.replay-item retained.plan) rendered)
       (= left.debug-calls 7)
       (string.eq item.name "a\n")
       (string.eq (format.format "{:x?}" (left.Other 42)) "2a")

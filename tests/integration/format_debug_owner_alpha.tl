@@ -32,6 +32,18 @@
   (format.debug-child! sink context other.value)
   (format.formatter-result sink))
 
+(defstruct SavedPlan
+  (:lifetimes item)
+  (plan
+    (Tuple
+      (-> format.Formatter (& capture (Tuple (& item Item))) format.Formatter)
+      (Tuple (& item Item)))))
+
+(define (retain-item [item : (& item Item)]) : (Tuple
+    (-> format.Formatter (& capture (Tuple (& item Item))) format.Formatter)
+    (Tuple (& item Item)))
+  (format.args "{:#X?}" item))
+
 (define (replay-item
   [plan
     : (Tuple

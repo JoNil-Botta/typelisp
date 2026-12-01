@@ -43334,7 +43334,7 @@
         (tc-global-shared-view params)
         Nil)]
     [cursor : TcNameIdList
-      (tc-type-collect-reference-lifetimes (tc-resolve-type ctx ret))]
+      (tc-type-collect-free-reference-lifetimes (tc-resolve-type ctx ret))]
     [found : i64 -1]
     (while (and (< found 0) (not (tc-name-id-list-empty? cursor)))
       (let
@@ -43516,6 +43516,17 @@
       (set! bound (tc-name-id-list-rest bound)))
     out))
 
+;; A callable stored in a returned aggregate or field binds the lifetimes
+;; introduced by its own signature. Only free reference lifetimes need to
+;; satisfy the containing declaration's lifetime policy.
+(define (tc-type-collect-free-reference-lifetimes [ty : ast.AstType]) : TcNameIdList
+  (let
+    [free : TcNameIdList (tc-type-collect-unbound-regions-into (& ty) Nil Nil)]
+    (tc-name-id-list-filter-membership
+      (tc-type-collect-reference-lifetimes ty)
+      free
+      true)))
+
 ;; A returned reference lifetime must be tied to an input parameter or be the
 ;; reserved `program` lifetime (SPEC 3.10, lifetime-parameterized aggregates).
 (define (tc-reference-return-lifetimes-allowed?
@@ -43529,7 +43540,7 @@
     [allowed : TcNameIdList
       (tc-param-list-reference-return-lifetimes-into ctx params Nil)]
     [cursor : TcNameIdList
-      (tc-type-collect-reference-lifetimes (tc-resolve-type ctx ret))]
+      (tc-type-collect-free-reference-lifetimes (tc-resolve-type ctx ret))]
     [ok : bool true]
     (while (and ok (not (tc-name-id-list-empty? cursor)))
       (let
@@ -50652,7 +50663,7 @@
   [ty : ast.AstType]) : ResultTcUnit
   (let
     [lifetimes : TcNameIdList
-      (tc-type-collect-reference-lifetimes (tc-resolve-type ctx ty))]
+      (tc-type-collect-free-reference-lifetimes (tc-resolve-type ctx ty))]
     (if (tc-decl-lifetime-id-list-all-in? lifetimes params)
       Ok
       (Err "typecheck: unknown aggregate lifetime parameter"))))

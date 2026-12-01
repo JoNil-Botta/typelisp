@@ -4,8 +4,6 @@
 (import native_link_manifest_types as n)
 (import native_link_manifest_windows_imports as windows_imports)
 (import compiler_runtime_bindings as runtime)
-(import stdlib.iterator)
-(import stdlib.string)
 
 (define (freestanding-profile [target : n.NativeTarget]) : n.NativeToolchainProfile
   (let

@@ -159,3 +159,6 @@ at input byte 78 regardless of the adapter direction and input quantum.
 
 The short-I/O case runs at O0, O1 and O2 in the native integration corpus
 on Linux and Windows.
+
+Use the [encoding adapters](encode-adapters.md) to produce raw or zlib
+members over the same short-I/O callbacks and staging cursors.

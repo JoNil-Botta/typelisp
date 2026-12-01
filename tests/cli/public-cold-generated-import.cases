@@ -1,0 +1,99 @@
+# stage2-public-tool-cli-transcripts-3
+# The generated import resolves beside its caller. The loaded payload's
+# alias must stay in the payload's declared module in both loader orders.
+do none
+case generated-transitive-sibling-import
+target linux-x86_64 windows-x86_64
+file app/helpers/emitter.tl
+(defmacro (load-payload) : Decls
+  `(begin
+    (import payload as generated)
+    (import payload.answer as selected)
+    (define (read-answer) : i64
+      (+ (generated.total) selected))))
+end-file
+file app/partner.tl
+(module actual.partner)
+
+(define (from-cycle) : i64
+  14)
+end-file
+file app/payload.tl
+(module actual.payload)
+
+(import partner as peer)
+
+(define answer : i64
+  14)
+
+(define (total) : i64
+  (+ answer (peer.from-cycle)))
+
+(cfg
+  bad-source
+  (define (broken) : i64
+    missing-in-payload))
+end-file
+file app/main.tl
+(import helpers.emitter as macros)
+(cfg warm (import payload as source))
+(cfg warm (import payload as second))
+
+(macros.load-payload)
+
+(define (main) : i64
+  (cfg
+    warm
+    (if (and (= source.answer 14) (= second.answer actual.payload.answer))
+      (read-answer)
+      1)
+    (read-answer)))
+
+(cfg
+  alias-leak
+  (define (broken) : i64
+    (peer.from-cycle)))
+end-file
+
+step check-cold
+run check "{{dir}}/app/main.tl" --target {{target}}
+stdout contains Type checking passed!
+stderr empty
+step check-warm
+run check "{{dir}}/app/main.tl" --target {{target}} --cfg warm
+stdout contains Type checking passed!
+stderr empty
+step build-cold
+run build "{{dir}}/app/main.tl" --target {{host-target}} -o "{{dir}}/cold{{exe}}"
+stderr empty
+step execute-cold
+exec "{{dir}}/cold{{exe}}"
+exit 42
+stderr empty
+step build-warm
+run build "{{dir}}/app/main.tl" --target {{host-target}} --cfg warm -o "{{dir}}/warm{{exe}}"
+stderr empty
+step execute-warm
+exec "{{dir}}/warm{{exe}}"
+exit 42
+stderr empty
+step payload-diagnostic-cold
+run check "{{dir}}/app/main.tl" --target {{target}} --cfg bad-source
+exit 1
+stderr contains error[E0201]: typecheck: unbound name missing-in-payload
+stderr match app[/\\]payload\.tl:14:
+step payload-diagnostic-warm
+run check "{{dir}}/app/main.tl" --target {{target}} --cfg bad-source --cfg warm
+exit 1
+stderr contains error[E0201]: typecheck: unbound name missing-in-payload
+stderr match app[/\\]payload\.tl:14:
+step alias-stays-in-cold-payload
+run check "{{dir}}/app/main.tl" --target {{target}} --cfg alias-leak
+exit 1
+stderr contains error[E0200]: typecheck: unknown qualified name peer.from-cycle
+stderr match app[/\\]main\.tl:18:
+step alias-stays-in-warm-payload
+run check "{{dir}}/app/main.tl" --target {{target}} --cfg alias-leak --cfg warm
+exit 1
+stderr contains error[E0200]: typecheck: unknown qualified name peer.from-cycle
+stderr match app[/\\]main\.tl:18:

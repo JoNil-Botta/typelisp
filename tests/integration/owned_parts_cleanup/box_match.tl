@@ -14,7 +14,8 @@
   (array (Token 1) (Token 2)))
 
 ;; Box contents taken by a pattern, from drained boxes, a let-bound box and
-;; an array inside a tuple, are each cleaned once: 12312, exit 12312 mod 256.
+;; an array inside a tuple, are each cleaned once: 12312. The exit code is
+;; `cleaned` less 12300, so it fits in the 8 bits every host keeps: 12.
 (define (main) : i64
   (for [boxed (array (box (Token 1)) (box (Token 2)))]
     (match boxed
@@ -29,4 +30,4 @@
       [(tuple arr _)
         (for [t arr]
           (cleanup-token t))]))
-  cleaned)
+  (- cleaned 12300))

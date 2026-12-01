@@ -4544,6 +4544,22 @@
             [(ast.AstType.Never) true]
             [_ false]))])))
 
+;; Whether occurrence `id` is a private `__tl_array-take!`, whose
+;; `(Tuple bool T)` holds a live `T` only when its flag says so (SPEC 6.1).
+(define (tc-selected-occurrence-array-take!
+  [store : (&mut store typed.TypedStore)]
+  [lease : (& lease (typed.TypedBodyLease intern))]
+  [id : typed.TypedOccurrenceId]) : TcSelectedBoolResult
+  (match (typed.typed-occurrence-get! store lease id)
+    [(typed.TypedNodeResult.Err error) (TcSelectedBoolResult.Err error)]
+    [(typed.TypedNodeResult.Ok node)
+      (TcSelectedBoolResult.Ok
+        (match (& node.operation)
+          [(typed.TypedOperation.Primitive
+              (typed.TypedPrimitive.Builtin code _))
+            (= code (tc-selected-form-code-array-take))]
+          [_ false]))]))
+
 ;; Whether occurrence `id` diverges (its own type is Never), with the sink
 ;; handed back; a query knows nothing and says no.
 (defenum TcSelectedNeverCheck
@@ -15420,14 +15436,11 @@
         [(ast.AstType.Tuple elems)
           (let
             [slots : ast.AstTypeList (ast.ast-type-list-box-shared-view elems)]
-            ;; A tuple is not a cleanup-owning aggregate: one holding a cleanup
-            ;; owner keeps the legacy route.
             (if (or
               (!=
                 (ast.ast-type-list-len (& slots))
                 (ast.ast-expr-list-len items))
-              (not (tc-selected-call-type-ok? ctx (tc-global-shared-view ty)))
-              (tc-type-reaches-cleanup? ctx (tc-global-shared-view ty)))
+              (not (tc-selected-call-type-ok? ctx (tc-global-shared-view ty))))
               (tc-selected-unrepresented (ResultTcType.Ok ty) sink)
               (match (tc-infer-selected-tuple-items
                 ctx
@@ -60835,6 +60848,19 @@
                       [(ResultTcUnit.Err message) message]
                       [(ResultTcUnit.Ok) "typecheck: while body must be unit"]))
                   next)]
+              ;; A discarded value no binding owns: its cleanup obligation
+              ;; would be lost (SPEC 4.7.1).
+              [(and
+                  (not last?)
+                  (tc-type-reaches-cleanup? ctx (ast.clone-ast-type (& ty))))
+                (TcSelectedResult.Err
+                  (tc-locate-error-at-expr
+                    (tc-context-expr-bases ctx)
+                    (tc-context-expr-get ctx id)
+                    (tc-kind-message
+                      (cdiag.CompilerTypecheckKind.ResourceOwnership)
+                      "typecheck: cleanup obligation of this discarded expression is not discharged; bind it with `let` and discharge it"))
+                  next)]
               ;; The children after a diverging one never run: the sequence
               ;; is its prefix through that child (they are still typed).
               [(and last? (>= cut 0))
@@ -72929,6 +72955,15 @@
                   [(TcSelectedBoolResult.Ok value) value]
                   [(TcSelectedBoolResult.Err error)
                     (return (tc-selected-failed error store lease bindings))])]
+              [taken? : bool
+                (match (tc-selected-occurrence-array-take!
+                  store
+                  lease
+                  (typed.TypedOccurrenceId
+                    (typed.typed-handle-copy (& child.handle))))
+                  [(TcSelectedBoolResult.Ok value) value]
+                  [(TcSelectedBoolResult.Err error)
+                    (return (tc-selected-failed error store lease bindings))])]
               ;; A diverging initializer is an exit: Never never receives a
               ;; storage place, so the binding is initialized on no path that
               ;; reaches its scope. No binder is noted; the initialization is
@@ -72986,18 +73021,34 @@
                       (&mut bindings)
                       env
                       (tc-global-shared-view binding-ty)
-                      ;; A `let` of a cleanup-owning aggregate owns a cleanup
-                      ;; obligation (SPEC 4.7.1).
+                      ;; A `let` of a value that reaches a cleanup-owning
+                      ;; aggregate owns a cleanup obligation (SPEC 4.7.1).
                       (cond
+                        ;; With no cleanup function of its own, a move-aware
+                        ;; binding still owns a value that carries cleanup:
+                        ;; a `for` drain's state cleans what it has not yet
+                        ;; yielded on every exit.
                         [move-aware?
-                          (if (= cleanup -1)
+                          (if (and
+                            (= cleanup -1)
+                            (not
+                              (tc-type-reaches-cleanup?
+                                ctx
+                                (ast.clone-ast-type (& binding-ty)))))
                             typed.TypedBinderKind.Local
                             (typed.TypedBinderKind.MoveAwareOwner cleanup))]
                         [with? (typed.TypedBinderKind.WithOwner cleanup)]
-                        [(tc-cleanup-owning-aggregate-type?
-                            ctx
-                            (tc-global-shared-view binding-ty))
-                          typed.TypedBinderKind.Owner]
+                        ;; A taken slot's flag, not the binding, says
+                        ;; whether it holds an element to discharge.
+                        [(and
+                            (not taken?)
+                            (tc-type-reaches-cleanup?
+                              ctx
+                              (tc-global-shared-view binding-ty)))
+                          (typed.TypedBinderKind.Owner
+                            (tc-cleanup-owning-aggregate-type?
+                              ctx
+                              (tc-global-shared-view binding-ty)))]
                         [(tc-selected-affine-binding?
                             ctx
                             env
@@ -73234,7 +73285,7 @@
             (tc-global-shared-view place))
             [(ResultTcType.Err message) (TcSelectedResult.Err message sink)]
             [(ResultTcType.Ok place-ty)
-              (if (tc-cleanup-owning-aggregate-type?
+              (if (tc-type-reaches-cleanup?
                 ctx
                 (tc-global-shared-view place-ty))
                 (TcSelectedResult.Err

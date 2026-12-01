@@ -25,10 +25,13 @@
 (define (from-let [x : (Box FileHandle)] [z : (Box FileHandle)]) : i64
   (let
     [first : i64
-      (consume-box
-        (let
-          [x : (Box FileHandle) z]
-          x))]
+      (let
+        [inner : (Box FileHandle)
+          (let
+            [x : (Box FileHandle) z]
+            x)]
+        (match inner
+          [(box h) (consume h)]))]
     (+ first (consume-box x))))
 
 (define (from-match [x : FileHandle] [held : Holder] [w : FileHandle]) : i64

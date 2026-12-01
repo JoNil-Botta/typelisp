@@ -727,7 +727,7 @@ EOF
     # Auto-discovery may legitimately fall back to LLD. Exercise the installed
     # MSVC toolchain explicitly for the consumer that requires link.exe.
     if [ "$EXPECTED_LINKER" = link ]; then
-        "$ROOT/scripts/ci-msvc-x64-link-env.cmd" > "$ARCHIVE_WORKDIR/msvc.env"
+        "$ROOT/scripts/ci-msvc-x64-link-env.sh" > "$ARCHIVE_WORKDIR/msvc.env"
         TYPELISP_WINDOWS_LINK=$(sed -n 's/^TYPELISP_WINDOWS_LINK=//p' "$ARCHIVE_WORKDIR/msvc.env" | tr -d '\r')
         LIB=$(sed -n 's/^LIB=//p' "$ARCHIVE_WORKDIR/msvc.env" | tr -d '\r')
         [ -n "$TYPELISP_WINDOWS_LINK" ] && [ -n "$LIB" ] || fail "incomplete MSVC linker environment"

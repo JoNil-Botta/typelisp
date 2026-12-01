@@ -1407,7 +1407,8 @@
     [previous-view : (Ptr i64)
       (unsafe
         (ptr-cast previous-slots : (Ptr i64)))]
-    ;; `sums[j]` is the price of the first `j` literals, for exact gains.
+    ;; Only emitted bytes have literal prices. Matches into the preset
+    ;; history are still available through the hash chain.
     [sums : (__tl_dyn-array i64) (__tl_make-array i64 (+ source-len 1))]
     [tokens : (__tl_dyn-array CompilerLzssToken)
       (__tl_make-array CompilerLzssToken (+ source-len 1))]
@@ -1420,13 +1421,13 @@
     [pending-length : i64 0]
     [lookahead-offset : i64 0]
     [lookahead-length : i64 0]
-    [index : i64 0]
+    [index : i64 history]
     (compiler-lzss-fill! (&mut head) -1)
     (set! (array-ref reps 0) 1)
     (set! (array-ref reps 1) 1)
     (set! (array-ref reps 2) 1)
     (set! (array-ref reps 3) 1)
-    (set! (array-ref sums 0) 0)
+    (set! (array-ref sums history) 0)
     (while (< index source-len)
       (let
         [previous-byte : i64
@@ -1908,3 +1909,31 @@
             compressed-start
             raw-len
             (& (array-ref compiler-lzss-fixed-model-cell 0)))])]))
+
+;; Decode a bounded prefix of a trusted embedded source frame. The final
+;; token may cross the requested boundary into the decoder's match slack.
+(define (compiler-lzss-decode-frame-prefix
+  [payload : (& payload (__tl_dyn-array u8))]
+  [history : (& history (__tl_dyn-array u8))]
+  [raw-limit : i64]
+  [needed : i64]) : CompilerLzssBytes
+  (match (compiler-lzss-frame payload raw-limit)
+    [(Err message) (Err message)]
+    [(Ok raw-len start after)
+      (cond
+        [(and after (= (array-length history) 0))
+          (Err "compiler lzss: frame needs its preset window")]
+        [(>= needed raw-len) (compiler-lzss-decode payload history raw-limit)]
+        [else
+          (compiler-lzss-fixed-model-ensure!)
+          (let
+            [none : (__tl_dyn-array u8) (__tl_make-array u8 0)]
+            (compiler-lzss-decode-after
+              payload
+              start
+              (if after
+                history
+                (& none))
+              needed
+              true
+              (& (array-ref compiler-lzss-fixed-model-cell 0))))])]))

@@ -144,10 +144,21 @@ assemble_and_link "$COMPILER" arena-sanitizer-compiler "$WORKDIR/sanitized.s" \
     "$WORKDIR/sanitized.$NL_OBJ_EXT" "$WORKDIR/sanitized$NL_BIN_EXT" \
     > "$WORKDIR/link.stdout"
 
-# The enclosing cgroup bounds both lanes together. Each invocation still
-# produces its own 8 GiB workload report and uses the original timeout.
-"$ROOT/scripts/run-memory-bounded.sh" --limit-mib "$OVERLAP_LIMIT_MIB" \
-    --report "$WORKDIR/overlap.report" -- "$ROOT/scripts/verify-arena-sanitizer-selfhost.sh" --internal-overlap
+# Both lanes already sample their individual workloads. Apply the aggregate
+# cap directly to their enclosing cgroup so a third sampler does not compete
+# with the compilers. The kernel still accounts for every descendant.
+. "$ROOT/scripts/lib-linux-memory-limit.sh"
+overlap_peak="$WORKDIR/overlap.peak"
+if ! TYPELISP_LINUX_MEMORY_LIMIT_METRICS_FILE="$overlap_peak" \
+    linux_memory_limit_run "$((OVERLAP_LIMIT_MIB * 1024 * 1024))" \
+        "$ROOT/scripts/verify-arena-sanitizer-selfhost.sh" --internal-overlap; then
+    fail "parallel sanitizer workloads failed ($LINUX_MEMORY_LIMIT_REASON); artifacts: $WORKDIR"
+fi
+read -r overlap_peak_bytes < "$overlap_peak" || fail "sanitizer overlap produced no peak memory evidence"
+case "$overlap_peak_bytes" in
+    "" | 0 | *[!0-9]*) fail "sanitizer overlap produced malformed peak memory evidence" ;;
+esac
+echo "[arena-sanitizer] overlap: peak_memory_bytes=$overlap_peak_bytes"
 cmp "$WORKDIR/selfhost-instrumented.s" "$WORKDIR/selfhost-ordinary.s" ||
     fail "instrumented self-compile emitted different assembly"
 

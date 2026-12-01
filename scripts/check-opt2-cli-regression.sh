@@ -4,8 +4,7 @@ set -eu
 # check-opt2-cli-regression.sh - bounded opt2-generated compiler gate.
 #
 # Builds the repository root package as a release opt2 compiler (from the
-# converged opt2-built compiler in TYPELISP_BIN), then checks two things WITHOUT
-# a second bootstrap:
+# converged opt2-built compiler in TYPELISP_BIN) and runs these checks:
 #   1. crash gate: the opt2-built compiler can compile src/main.tl at opt2 to
 #      non-empty assembly.
 #   2. correctness cross-fixpoint: the opt2-built compiler must emit
@@ -15,8 +14,9 @@ set -eu
 #      Linux CI reuses the stage4 opt1 output already validated by
 #      check-build-invariance.sh; standalone and Windows invocations compile
 #      that reference locally.
-# Both checks reuse the single opt2 build below plus a few single-file compiles -
-# no extra stage1->stage2->stage3 bootstrap.
+#   3. Windows closed-image execution: emit the Phase 2 opt2 assembly with the
+#      stage0 publication opt-in, link it, and use it to build the TLCI tool.
+# The checks reuse the single opt2 package build and Phase 2 compiles below.
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"
@@ -236,6 +236,15 @@ fi
 # Phase 2: run the crash gate ($GENERATED@opt2) and cross-fixpoint compile
 # ($GENERATED@opt1) concurrently. Both read the same immutable $GENERATED
 # binary and source tree while writing distinct output paths.
+OPT2_EXTRA_ARGS=
+if [ "$NL_HOST_OS" = windows ]; then
+    # Package build accepts --cfg, but its executable emitter leaves the
+    # closed-image backend flag off. Enabling it on the Phase 2 compile route
+    # exercises COFF cold outlining and lets us link and run the closed-image
+    # compiler without a second full opt2 compile.
+    OPT2_EXTRA_ARGS="--no-prebuilt-stdlib --cfg closed-executable-image"
+fi
+
 echo "[opt2-cli-gate] generated compiler compiles src/main.tl at opt2 and opt1 concurrently"
 "$GENERATED" compile src/main.tl \
     -o "$ASM" \
@@ -244,6 +253,7 @@ echo "[opt2-cli-gate] generated compiler compiles src/main.tl at opt2 and opt1 c
     --opt-level 2 \
     --stdlib-root stdlib \
     --stdlib-root src \
+    $OPT2_EXTRA_ARGS \
     >"$COMPILE_STDOUT" 2>"$COMPILE_STDERR" &
 _pid_opt2=$!
 
@@ -301,5 +311,25 @@ if ! cmp -s "$REF_OPT1" "$CROSS_OPT1"; then
     exit 1
 fi
 echo "[opt2-cli-gate] cross-fixpoint holds (opt2-built @opt1 == validated reference @opt1)"
+
+if [ "$NL_HOST_OS" = windows ]; then
+    # Reuse the closed-image opt2 assembly emitted in Phase 2 to link and
+    # exercise the command that crashed under closed-image ICF (#10293).
+    closed_bin="$WORKDIR/typelisp-closed-opt2.exe"
+    echo "[opt2-cli-gate] link and execute the closed-image Windows compiler"
+    if ! grep -q '^    call _tl_outline_' "$ASM"; then
+        echo "[opt2-cli-gate] closed Windows compiler emitted no outlined calls" >&2
+        exit 1
+    fi
+    assemble_compiler_output_and_link "$COMPILER" "closed opt2 compiler" \
+        "$ASM" "$WORKDIR/cli-closed-opt2.obj" "$closed_bin"
+    "$closed_bin" build tools/embedded-stdlib-tlci/build.tl \
+        --stdlib-root stdlib --stdlib-root src --cfg compiler-surface-producer \
+        -o "$WORKDIR/closed-opt2-tlci-builder.exe"
+    if [ ! -s "$WORKDIR/closed-opt2-tlci-builder.exe" ]; then
+        echo "[opt2-cli-gate] closed Windows compiler emitted no TLCI builder" >&2
+        exit 1
+    fi
+fi
 
 echo "opt2 cli regression check passed"

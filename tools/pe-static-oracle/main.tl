@@ -4,12 +4,16 @@
 (import linker_pe_verify as verify)
 (import linker_pe_layout as layout)
 (import linker_pe_imports as imp)
+(import linker_pe_resolve as resolve)
 (import linker_static_graph as graph)
+(import compiler_archive as archives)
+(import linker_archive_core as ar)
 (import stdlib.byte_buf as buf)
 (import stdlib.byte_le as le)
 (import stdlib.process)
 (import stdlib.io)
 (import stdlib.string)
+(import stdlib.str_cat)
 (import stdlib.iterator)
 
 (define (rejected?
@@ -103,20 +107,98 @@
           [else unit])))
     (Ok)))
 
+(define (reject-index-tail [raw : (& str)]) : graph.Status
+  (match (resolve.index! (&mut (resolve.new)) raw 0)
+    [(Err e)
+      (if (string.eq (& e) "inconsistent COFF archive linker members")
+        (Ok)
+        (Err e))]
+    [(Ok) (Err "invalid COFF archive index padding accepted")]))
+
+(define (archive-padding [path : (& str)]) : graph.Status
+  (let
+    [raw (buf.to-string (io.read-file (string.copy path)))]
+    [limits (archives.default-limits)]
+    [profile (archives.profile true)]
+    (match (ar.scan (& raw) (ar.ArchiveIdentity 0 0) (& profile) limits)
+      [(ScanFailed _) (Err "LLVM COFF archive fixture failed to scan")]
+      [(Scanned directory)
+        (unless
+          (>= (array-length directory.members) 2)
+          (return (Err "LLVM COFF fixture needs two linker members")))
+        (let
+          [second (& (array-ref directory.members 1))]
+          [size-at (+ second.id.header-offset 48)]
+          [pad (- (+ second.payload-offset second.payload-size) 1)]
+          (unless
+            (and
+              (= (% second.payload-size 2) 0)
+              (>= second.payload-size 13)
+              (string.is-string-prefix-at (& raw) "unused_slot" (- pad 12))
+              (= (string.string-ref (& raw) (- pad 1)) '\0')
+              (= (string.string-ref (& raw) pad) '\0'))
+            (return
+              (Err "LLVM COFF fixture needs a padded second linker member")))
+          (let
+            [size (string.int->string (- second.payload-size 1))]
+            [size-spaces
+              (string.substring
+                "          "
+                0
+                (- 10 (string.string-length (& size))))]
+            [suffix
+              (string.substring
+                (& raw)
+                (+ pad 1)
+                (- (string.string-length (& raw)) (+ pad 1)))]
+            [canonical
+              (str_cat.str-cat
+                (string.substring (& raw) 0 size-at)
+                size
+                size-spaces
+                (string.substring (& raw) (+ size-at 10) (- pad (+ size-at 10)))
+                "\n"
+                (string.copy (& suffix)))]
+            [nonzero
+              (str_cat.str-cat (string.substring (& raw) 0 pad) "X" suffix)]
+            ;; An empty second index uses eight bytes, so it needs no NUL padding.
+            [empty
+              (str_cat.str-cat
+                "!<arch>\n/                                               4         `\n"
+                (buf.to-string (buf.from-array (__tl_make-array u8 4))))]
+            (try (resolve.index! (&mut (resolve.new)) (& canonical) 0))
+            (try (reject-index-tail (& nonzero)))
+            (try
+              (reject-index-tail
+                (&
+                  (str_cat.str-cat
+                    (string.copy (& empty))
+                    "/                                               9         `\n"
+                    (buf.to-string (buf.from-array (__tl_make-array u8 9)))
+                    "\n"))))
+            (reject-index-tail
+              (&
+                (str_cat.str-cat
+                  empty
+                  "/                                               10        `\n"
+                  (buf.to-string (buf.from-array (__tl_make-array u8 10))))))))])))
+
 (define (main) : i64
-  (match (if (string.eq (io.arg 1) "--mutations")
-    (mutations (io.arg 2))
-    (let
-      [libs (process.args-empty)]
-      (when
-        (> (io.arg-count) 3)
-        (set! libs (process.args-cons (string.copy (io.arg 3)) libs)))
-      (match (linker.link (io.arg 1) (& libs))
-        [(or (Failed e) (NeedsHost e)) (graph.Status.Err e)]
-        [(Linked image)
-          (match (io.try-write-file (io.arg 2) (buf.as-bytes (& image.bytes)))
-            [(ErrIoUnit e) (graph.Status.Err (io.error-message e))]
-            [(OkIoUnit) (graph.Status.Ok)])])))
+  (match (cond
+    [(string.eq (io.arg 1) "--mutations") (mutations (io.arg 2))]
+    [(string.eq (io.arg 1) "--archive-padding") (archive-padding (io.arg 2))]
+    [else
+      (let
+        [libs (process.args-empty)]
+        (when
+          (> (io.arg-count) 3)
+          (set! libs (process.args-cons (string.copy (io.arg 3)) libs)))
+        (match (linker.link (io.arg 1) (& libs))
+          [(or (Failed e) (NeedsHost e)) (graph.Status.Err e)]
+          [(Linked image)
+            (match (io.try-write-file (io.arg 2) (buf.as-bytes (& image.bytes)))
+              [(ErrIoUnit e) (graph.Status.Err (io.error-message e))]
+              [(OkIoUnit) (graph.Status.Ok)])]))])
     [(Ok) 0]
     [(Err e)
       (io.stderr-write-line (buf.str-as-bytes (& e)))

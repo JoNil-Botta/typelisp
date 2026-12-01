@@ -8434,6 +8434,11 @@
 
 ;; Only var copies and unambiguous scalar literals are safe to propagate in this
 ;; slice; F64/String/global sources stay put until their backend paths exist.
+(define (opt-value-f64? [value : (& value ir.CompilerIrValue)]) : bool
+  (match value
+    [(F64 _) true]
+    [_ false]))
+
 (define (opt-copy-safe-source? [value : (& value ir.CompilerIrValue)]) : bool
   (match value
     [(or (Var _) (I64 _) (Bool _) (Char _) (Unit)) true]
@@ -15861,7 +15866,8 @@
   (GepKey ir.CompilerIrValue ir.CompilerIrValue ast.AstType)
   (CastKey ir.CompilerIrValue ast.AstType ast.AstType)
   (BinKey ir.CompilerIrBinOp ir.CompilerIrValue ir.CompilerIrValue ast.AstType)
-  (UnKey ir.CompilerIrUnOp ir.CompilerIrValue ast.AstType))
+  (UnKey ir.CompilerIrUnOp ir.CompilerIrValue ast.AstType)
+  (SplatKey ir.CompilerIrValue i64 ast.AstType))
 
 (define (clone-opt-global-expr-key [key : (& OptGlobalExprKey)]) : OptGlobalExprKey
   (match key
@@ -15884,7 +15890,12 @@
         (ir.compiler-ir-clone-value rhs)
         (ast.clone-ast-type ty))]
     [(UnKey op value ty)
-      (UnKey op (ir.compiler-ir-clone-value value) (ast.clone-ast-type ty))]))
+      (UnKey op (ir.compiler-ir-clone-value value) (ast.clone-ast-type ty))]
+    [(SplatKey value lanes ty)
+      (SplatKey
+        (ir.compiler-ir-clone-value value)
+        lanes
+        (ast.clone-ast-type ty))]))
 
 (defenum OptMaybeGlobalExprKey
   (No)
@@ -15972,6 +15983,14 @@
             (opt-unop-eq aop bop)
             (opt-value-eq (& av) (& bv))
             (opt-type-eq type-segment-bases aty (& bty)))]
+        [_ false])]
+    [(SplatKey av alanes aty)
+      (match b
+        [(SplatKey bv blanes bty)
+          (and
+            (= alanes blanes)
+            (opt-value-eq (& av) (& bv))
+            (opt-type-eq type-segment-bases aty (& bty)))]
         [_ false])]))
 
 (define (opt-global-expr-key-hash
@@ -16015,6 +16034,14 @@
         5
         (hash.combine
           (hash.i64 (opt-unop-tag op))
+          (hash.combine
+            (opt-value-hash (& value))
+            (opt-type-hash type-segment-bases (& ty)))))]
+    [(SplatKey value lanes ty)
+      (hash.combine
+        6
+        (hash.combine
+          (hash.i64 lanes)
           (hash.combine
             (opt-value-hash (& value))
             (opt-type-hash type-segment-bases (& ty)))))]))
@@ -16062,6 +16089,15 @@
       (if (opt-copy-safe-source? src)
         (Some
           (UnKey op (ir.compiler-ir-clone-value src) (ast.clone-ast-type ty)))
+        (No))]
+    ;; A float literal broadcast is keyed by its bits.
+    [(Splat _ value lanes ty)
+      (if (or (opt-copy-safe-source? value) (opt-value-f64? value))
+        (Some
+          (SplatKey
+            (ir.compiler-ir-clone-value value)
+            lanes
+            (ast.clone-ast-type ty)))
         (No))]
     [_ (No)]))
 
@@ -16659,7 +16695,8 @@
       (or
         (opt-addr-taken-value? addr-taken base)
         (opt-addr-taken-value? addr-taken offset))]
-    [(or (MovKey value _) (CastKey value _ _) (UnKey _ value _))
+    [(or (MovKey value _) (CastKey value _ _) (UnKey _ value _)
+         (SplatKey value _ _))
       (opt-addr-taken-value? addr-taken value)]))
 
 (define (opt-global-fact-bucket-capacity [count : i64]) : i64
@@ -16706,7 +16743,7 @@
     ;; an address, typed as the allocator types it.
     [(Gep _ _ _ _)
       (Some (Mov dst earlier (reg.compiler-reg-addr-of-result-type)))]
-    [(or (Mov _ _ ty) (Cast _ _ _ ty) (UnOp _ _ _ ty))
+    [(or (Mov _ _ ty) (Cast _ _ _ ty) (UnOp _ _ _ ty) (Splat _ _ _ ty))
       (Some (Mov dst earlier (ast.clone-ast-type ty)))]
     [(BinOp _ op _ _ ty)
       (Some
@@ -48589,7 +48626,7 @@
 (define (opt-dom-load-instr-candidate? [instr : (& ir.CompilerIrInstr)]) : bool
   (match instr
     [(or (Load _ _ _) (Gep _ _ _ _) (Cast _ _ _ _) (BinOp _ _ _ _ _)
-         (UnOp _ _ _ _))
+         (UnOp _ _ _ _) (Splat _ _ _ _))
       true]
     [_ false]))
 
@@ -48603,6 +48640,8 @@
         (opt-gvn-value-stable? sources rhs))]
     [(or (CastKey value _ _) (UnKey _ value _))
       (opt-gvn-value-stable? sources value)]
+    [(SplatKey value _ _)
+      (or (opt-value-f64? value) (opt-gvn-value-stable? sources value))]
     [(MovKey _ _) false]))
 
 ;; Whether block `id` is `def` or sees its expressions: `inherit` holds the
@@ -48647,7 +48686,7 @@
         [_ unit]))
     result))
 
-;; Number a pure instruction (Gep, Cast, BinOp, UnOp) of block `id` whose dst
+;; Number a pure instruction (Gep, Cast, BinOp, UnOp, Splat) of block `id` whose dst
 ;; and operands hold one value each, its operands already copy-resolved: a
 ;; copy of an equal expression the block sees, or else the instruction, whose
 ;; expression `facts` then holds. An address-taken var gives no fact. A Gep

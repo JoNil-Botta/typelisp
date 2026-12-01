@@ -28144,6 +28144,33 @@
       2
       "a store through a twice-defined address keeps the join's read")))
 
+;; A broadcast is numbered like a scalar expression: the dominated block's
+;; splat of the same float literal reuses the entry's, so one stays.
+(test
+  gvn-dominated-splat-reuses-entry-splat
+  (let
+    [out : ir.CompilerIrBlockList
+      (opt-gvn-blocks
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (irt.params "cond=%0:bool")
+        (irt.blocks
+          "entry:
+             %1 = splat float-bits:1073741824 lanes 4 : f32
+             branch %0, l, r
+           l:
+             %2 = splat float-bits:1073741824 lanes 4 : f32
+             %3 = vector_add %1, %2 lanes 4 : f32
+             %4 = vector_reduce_sum %3 lanes 4 : f32
+             return %4
+           r:
+             return float-bits:0"))]
+    (test.assert-i64-eq
+      (opt-count-exact-instr-blocks
+        (ir.compiler-ir-block-list-view out)
+        (& (irt.instr "%2 = splat float-bits:1073741824 lanes 4 : f32")))
+      0
+      "the dominated splat becomes a copy of the entry's")))
+
 ;; --- GSF-1: a global cell read right behind its own store ---------------------
 ;;
 ;; The probe stores `%1` into `gsf_cell` and reads the cell twice right behind

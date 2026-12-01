@@ -10,6 +10,7 @@ The checked tables in this directory, and the gates and scripts that own them:
 | `compiler-scaling-budgets.tsv` | `linux-compiler-scaling-budgets` (`scripts/check-compiler-scaling.sh`) |
 | `spmd-mode-insn-baseline.tsv`, `spmd-mode-support.tsv` | opt-in `scripts/measure-spmd-mode-instruction-counts.sh` |
 | `codegen-cycle-report.md` | Same-host realistic-kernel, FP and AVX2 SPMD hardware measurements |
+| `linker-benchmark-report.md` | Same-host Linux x86-64 static ELF linker benchmark baseline (`scripts/benchmark-linker.sh`) |
 | `self-compile-declarations/pr-<N>.tsv` | PR N's acknowledged `self_compile` cost (`scripts/self-compile.sh check`) |
 | `self-compile-ledger-resolutions.tsv`, `self-compile-ledger-checkpoint.tsv` | reviewed `self_compile` ledger resolutions and checkpoint (`scripts/self-compile.sh ledger`), when present |
 
@@ -702,3 +703,48 @@ accepts `0`, `1`, `2` or `s`) and clang at `-Os`/`-O2`, reads `.text`, user
 `.text`, `.rodata` and `.data` from the unstripped binaries, strips them, and
 reports the geomean, sum and worst-five TypeLisp/clang ratios for the stripped
 bytes and each section from `target/size-vs-clang/results.tsv`.
+
+## Linker benchmark harness
+
+`scripts/benchmark-linker.sh` benchmarks TypeLisp's internal Linux x86-64 static
+ELF linker (`typelisp-static-elf-v1`, driven by `tools/linker-bench/driver.tl`)
+against installed host linkers (`ld.bfd`, `ld.lld` single- and multi-threaded,
+`ld.gold` single- and multi-threaded) across deterministic synthetic ELF64
+workloads (`tools/linker-bench/gen.tl`) and real hydrated compiler objects plus
+`libstdlib.a`. See [`tools/linker-bench/README.md`](../tools/linker-bench/README.md)
+for workload shapes and output schemas, and the
+[checked-in linker benchmark report](linker-benchmark-report.md) for the
+recorded same-host baseline and ranked bottleneck audit.
+
+Key measurement invariants:
+
+- **Physical disk required:** refuses `tmpfs`/`ramfs` `--out` directories by
+  default (`--allow-tmpfs` to override explicitly).
+- **Fresh output per run:** removes the linked binary before every warmup,
+  timed, and `perf` invocation so VFS overwrite behavior cannot skew linkers
+  and `typelisp-static-elf-v1`'s `O_CREAT|O_EXCL` publication contract holds.
+- **Explicit cache mode and interleaving:** defaults to `--cache-mode warm`
+  with interleaved round-robin warmup and timed rounds (`--cache-mode cold-drop`
+  fails closed without `/proc/sys/vm/drop_caches` permission).
+- **Un-multiplexed hardware counters:** `--perf` runs a separate six-event
+  `perf stat` pass via `scripts/lib-benchmark-cycles.sh` (never nested with GNU
+  `time`), requiring full counter scheduling coverage with zero multiplexing.
+- **Mandatory execution parity:** every linked executable is executed outside
+  the timer and checked byte-for-byte against expected stdout, empty stderr,
+  and expected exit status.
+- **Honest debug and build-id accounting:** compares `typelisp-static-elf-v1`
+  against `-S` host linkers on `synth_debug_large` (`strip-debug`), records
+  unstripped `full-dwarf` and `stage0_debug_hydrated` (`tl_backtrace_map_data`)
+  as `unsupported` rather than omitting them, and isolates GNU build-id hashing
+  overhead with `--build-id-sensitivity` and per-phase timing with
+  `--phase-profile`.
+
+```sh
+# Fast CI smoke test (exercised by stage2-linker-benchmark-smoke)
+scripts/benchmark-linker.sh --self-test
+
+# Full local benchmark run against a bootstrapped compiler
+scripts/benchmark-linker.sh --workloads all --perf --phase-profile \
+  --build-id-sensitivity --out target/exp/linker-bench \
+  target/bootstrap-fixpoint/stage3
+```

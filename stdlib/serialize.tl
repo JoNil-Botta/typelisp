@@ -65,55 +65,9 @@
 (define (copy-string [text : (& text str)]) : String
   (string.copy text))
 
-;: Emit the fixed length suffix from array type keys such as `array_i64_3`.
+;: Emit the reflected length of a fixed array as an integer literal.
 (defmacro (array-fixed-length [T : type]) : i64
-  (let
-    [key : String (type-key T)]
-    [n : i64 (string.string-length key)]
-    [underscore : i64 95]
-    [d0 : i64 (- (cast (string.string-ref key (- n 1)) : i64) 48)]
-    [p1 : i64 (- n 2)]
-    (if (= (cast (string.string-ref key p1) : i64) underscore)
-      (comptime.expr-int d0)
-      (let
-        [d1 : i64 (- (cast (string.string-ref key p1) : i64) 48)]
-        [p2 : i64 (- n 3)]
-        (if (= (cast (string.string-ref key p2) : i64) underscore)
-          (comptime.expr-int (+ (* d1 10) d0))
-          (let
-            [d2 : i64 (- (cast (string.string-ref key p2) : i64) 48)]
-            [p3 : i64 (- n 4)]
-            (if (= (cast (string.string-ref key p3) : i64) underscore)
-              (comptime.expr-int (+ (* d2 100) (+ (* d1 10) d0)))
-              (let
-                [d3 : i64 (- (cast (string.string-ref key p3) : i64) 48)]
-                [p4 : i64 (- n 5)]
-                (if (= (cast (string.string-ref key p4) : i64) underscore)
-                  (comptime.expr-int
-                    (+ (* d3 1000) (+ (* d2 100) (+ (* d1 10) d0))))
-                  (let
-                    [d4 : i64 (- (cast (string.string-ref key p4) : i64) 48)]
-                    [p5 : i64 (- n 6)]
-                    (if (= (cast (string.string-ref key p5) : i64) underscore)
-                      (comptime.expr-int
-                        (+
-                          (* d4 10000)
-                          (+ (* d3 1000) (+ (* d2 100) (+ (* d1 10) d0)))))
-                      (let
-                        [d5 : i64
-                          (- (cast (string.string-ref key p5) : i64) 48)]
-                        [p6 : i64 (- n 7)]
-                        (if (=
-                          (cast (string.string-ref key p6) : i64)
-                          underscore)
-                          (comptime.expr-int
-                            (+
-                              (* d5 100000)
-                              (+
-                                (* d4 10000)
-                                (+ (* d3 1000) (+ (* d2 100) (+ (* d1 10) d0))))))
-                          (comptime.comptime-error
-                            "serialize: fixed array length suffix is too long"))))))))))))))
+  (comptime.expr-int (array-length T)))
 
 ;: Emit a tuple's encoded element-list expression using literal tuple indexes.
 (defmacro (encode-tuple-elements

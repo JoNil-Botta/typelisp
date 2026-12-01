@@ -553,7 +553,7 @@
         lock-ok
         (cache-inventory-error "lock" "lock is not a readable regular file"))
       (return 1))
-    (match (lock.package-lock-transaction-read (string.copy (& path)))
+    (match (lock.package-lock-observe (string.copy (& path)))
       [(Err _)
         (cache-lock-report (& path) "unavailable")
         (set! lock-ok (cache-inventory-error "lock" "cannot read package lock"))]

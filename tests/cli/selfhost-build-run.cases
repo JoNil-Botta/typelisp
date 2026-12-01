@@ -1500,7 +1500,7 @@ file new.pkg
 (package (name "after") (version "2") (kind bin))
 end-file
 file new.lock
-(typelisp-lock (version "v1") (dependencies))
+(typelisp-lock (version "v1") (dependencies (dependency (alias "recovered") (url "https://github.com/a/b.git") (pin (branch "main")) (commit "2222222222222222222222222222222222222222"))))
 end-file
 step package-edit-probe-build
 run build "{{root}}/tests/fixtures/package_edit_writer.tl" --stdlib-root "{{root}}/src" --stdlib-root "{{root}}/stdlib" --opt-level 0 -o "{{dir}}/writer{{exe}}"

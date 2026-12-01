@@ -72,12 +72,23 @@ verify_package_edit_interruptions() {
         interrupt_package_edit "$phase"
         if [ "$phase" = after-manifest ]; then
             rm -rf "$edit_root/target"
+            find "$edit_root" -printf '%p|%y|%s|%T@\n' | LC_ALL=C sort >"$WORKDIR/cache.before"
+            "$edit_compiler" cache location --manifest-path "$edit_manifest" >"$WORKDIR/location" || fail "cache location failed during pending edit"
+            status=0
+            "$edit_compiler" cache status --manifest-path "$edit_manifest" --message-format json >"$WORKDIR/status" || status=$?
+            [ "$status" = 1 ] && jq -es 'any(.[]; .kind == "cache-lock" and .state == "unavailable") and all(.[]; .kind != "cache-reference" and .kind != "cache-orphan") and .[-1].exit_code == 1' "$WORKDIR/status" >/dev/null || fail "cache status used an interrupted edit"
+            find "$edit_root" -printf '%p|%y|%s|%T@\n' | LC_ALL=C sort >"$WORKDIR/cache.after"
+            cmp "$WORKDIR/cache.before" "$WORKDIR/cache.after" || fail "cache query changed the pending edit"
         fi
         if [ "$phase" = after-journal-removal ]; then
             # Cleanup may have removed any prefix before process death.
             rm "$edit_area/image.0" "$edit_area/image.1"
         fi
         "$edit_compiler" config show --manifest-path "$edit_manifest" >"$WORKDIR/config" || fail "reader could not recover at $phase"
+        if [ "$phase" = after-manifest ]; then
+            "$edit_compiler" cache status --manifest-path "$edit_manifest" --message-format json >"$WORKDIR/status" || fail "cache status failed after recovery"
+            jq -es 'any(.[]; .kind == "cache-lock" and .state == "present") and ([.[] | select(.kind == "cache-reference") | [.dependency,.commit]] == [["recovered","2222222222222222222222222222222222222222"]]) and .[-1].exit_code == 0' "$WORKDIR/status" >/dev/null || fail "cache status missed recovered lock"
+        fi
         case "$phase" in
             after-journal|before-manifest-replace|after-manifest|before-lock-replace|after-lock|after-journal-removal|after-cleanup)
                 cmp "$edit_manifest" "$edit_new" && cmp "$edit_root/typelisp.lock" "$edit_lock" || fail "incomplete new pair at $phase" ;;

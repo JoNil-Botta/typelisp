@@ -1421,6 +1421,26 @@
       [_ (try (package-edit-release lock))]
       result)))
 
+(define (package-edit-check-idle [root : (& str)])
+  (:cold) : ResultPackageLockString
+  (match (package-edit-owned? root)
+    [(ErrIoBool error) (Err (io.error-message error))]
+    [(OkIoBool owned)
+      (if owned
+        (Err "package edit in progress")
+        (Ok ""))]))
+
+;; The owner spans all destination changes, including interrupted publication.
+;; A complete edit between probes is safe because lock replacement is atomic.
+(define (package-lock-observe [path : String])
+  (:cold) : ResultPackageLockSnapshot
+  (let
+    [root : String (fs.dirname (& path))]
+    [_ (try (package-edit-check-idle (& root)))]
+    [snapshot (package-edit-read-file path)]
+    [_ (try (package-edit-check-idle (& root)))]
+    snapshot))
+
 (define (package-lock-transaction-read [path : String])
   (:cold) : ResultPackageEditSnapshot
   (package-edit-capture

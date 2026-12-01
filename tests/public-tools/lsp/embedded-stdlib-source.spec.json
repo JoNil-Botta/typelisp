@@ -1,0 +1,11 @@
+{
+  "exit": 0,
+  "stderr_exact": "",
+  "message_checks": [
+    {"jsonpath_id": 2, "raw_contains": "concat3-borrowed : (-> (& a str) (& b str) (& c str) String)", "raw_contains": "Return a fresh active-arena String by concatenating three borrowed strings.", "raw_contains": "\"range\":{\"start\":{\"line\":5,\"character\":29},\"end\":{\"line\":5,\"character\":53}}"},
+    {"jsonpath_id": 3, "raw_contains": "string-length : (-> (& text str) i64)", "raw_contains": "Return the byte length of borrowed or owned text without allocating."},
+    {"jsonpath_id": 4, "raw_contains": "string-length : (-> i64 i64)", "raw_contains": "Local declaration with the same name."},
+    {"jsonpath_id": 5, "raw_contains": "Return a fresh active-arena String by concatenating three borrowed strings."},
+    {"jsonpath_id": 6, "jsonpath_result": null}
+  ]
+}

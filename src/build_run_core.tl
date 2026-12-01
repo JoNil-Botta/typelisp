@@ -2701,7 +2701,7 @@
   [args : process.ProcessStringList]
   [paths : (& cli_option.CompilerInvocationPaths)]) : process.ProcessStringList
   (let
-    [values : (Array String 15)
+    [values : (Array String 16)
       (array
         (string.copy (& paths.cwd))
         (string.copy (& paths.stdlib-fallback))
@@ -2725,7 +2725,8 @@
         (string.copy (& paths.origins.lazy-imports))
         (string.copy (& paths.origins.image-path))
         (string.copy (& paths.origins.program))
-        (string.copy (& paths.native-tools.git)))]
+        (string.copy (& paths.native-tools.git))
+        (string.copy (& paths.embedded-stdlib-source-manifest)))]
     [out : process.ProcessStringList
       (source-tool-args-append args "--worker-invocation")]
     (for [index (iterator.range 0 (array-length values))]

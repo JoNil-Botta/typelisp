@@ -251,11 +251,11 @@ plus `L1-icache-load-misses:u`).
 | `synth_debug_large` [full-dwarf] | `ld.gold-mt` | 829,452,442 | 692,003,176 | 0.83 | 0.75% | 8,918,776 | 943,725 |
 
 **Counter signature:** `typelisp-static-elf-v1` retires **6.6×–21.0× more
-instructions** than `ld.lld-1t` at **1.89–2.67 IPC** (vs `0.79–1.62` for host
-linkers) and **0.30–0.83% branch-miss rate** — a classic signature of branchless
-scalar software SHA-256 inflating instruction volume alongside **3.4×–5.6× more
-L1D misses** than `ld.lld-1t` from repeated string-table hashing and oversized
-intermediate structs.
+instructions** than `ld.lld-1t` at **1.89–2.67 IPC** (vs `0.75–1.62` across host
+linkers; `0.79–1.62` on `ld.lld-1t`) and **0.30–0.83% branch-miss rate** — a
+classic signature of branchless scalar software SHA-256 inflating instruction
+volume alongside **3.4×–5.6× more L1D misses** than `ld.lld-1t` from repeated
+string-table hashing and oversized intermediate structs.
 
 ## Build-id sensitivity (`--build-id-sensitivity`)
 
@@ -308,18 +308,24 @@ reject `--build-id=sha256` and lack `fast`; `ld.lld 23.1.3` supports `none`,
 | `synth_debug_large` [full-dwarf] | `ld.gold-1t` | 248.5 ms (187.1 MiB) | 288.4 ms (186.3 MiB) | `unsupported` | `unsupported` |
 | `synth_debug_large` [full-dwarf] | `ld.gold-mt` | 309.6 ms (195.8 MiB) | 416.9 ms (197.1 MiB) | `unsupported` | `unsupported` |
 
-*Takeaway:* Enabling `--build-id=sha1` or `--build-id=fast` adds minimal
-overhead on `ld.lld-1t` (within ~0–11 ms across all outputs up to 39.2 MiB, and
-in the prior hardware-counter audit only +23M instructions on `stage0_opt1`), and
-+10–40 ms on `ld.gold-1t`. By contrast, `typelisp-static-elf-v1`'s mandatory
-double scalar SHA-256 pass alone costs **117.9 ms** on `stage0_opt1_hydrated`
-and **171.2 ms** on `synth_release_large` — exceeding `ld.lld-1t`'s entire link
-time on both workloads.
+*Takeaway:* Enabling `--build-id=sha1` adds minimal overhead on `ld.lld-1t`
+(within ~0–11 ms across all outputs up to 39.2 MiB) and +0.2–39.9 ms on
+`ld.gold-1t` (+9.9–39.9 ms outside `synth_release_medium`). For `ld.lld-1t`
+`--build-id=fast`, two 3-run rows saw transient shared-host load spikes
+(`stage0_opt1_hydrated` `59.7→110.4 ms` and `synth_debug_large [strip-debug]`
+`81.6→120.7 ms`), while the other five rows stayed within `-6.4` to `+8.0 ms`.
+By contrast, `typelisp-static-elf-v1`'s mandatory double scalar SHA-256 pass
+alone costs **117.9 ms** on `stage0_opt1_hydrated` and **171.2 ms** on
+`synth_release_large` — exceeding `ld.lld-1t`'s entire link time on both
+workloads.
 
 ## `typelisp-static-elf-v1` phase profile (`--phase-profile`)
 
 Single-run monotonic millisecond breakdown from `phase-profile.tsv`
-(`render_total` is the sum of `gc_select` through `build_id_verify`).
+(`render_total` is the sum of `gc_select` through `build_id_verify`; `total`
+exceeds the sum of listed top-level phases by 1.7–9.8 ms due to uninstrumented
+`byte_buf.to-array`/`from-array` conversions and argument parsing in
+`tools/linker-bench/driver.tl`).
 
 | Phase | `stage0_opt1_hydrated` | `stage0_opt2_hydrated` | `synth_release_medium` | `synth_release_large` | `synth_debug_large` [strip-debug] |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -360,12 +366,11 @@ Symbol-level cycle shares below come from unthrottled 5×-aggregated
 `perf record -e cycles:u -F 9999` captures on `9dfac7492` (`0` lost samples
 across all 4 workloads: `13K` samples on `stage0_opt1_hydrated`, `8K` on
 `stage0_opt2_hydrated`, `18K` on `synth_release_large`, `8K` on
-`synth_debug_large [strip-debug]`), corroborated by the prior symbol-level audit
-on `stage0` (which also verified via a 512-member / 1,024-COMDAT synthetic
-control that `typelisp-static-elf-v1`'s startup, COMDAT deduplication, and
-archive min-heap beat all three host linkers at small scale: `6.0 ms` vs
-`9.7–13.1 ms`, proving the gap above is pure per-byte, per-symbol, and
-per-relocation scaling).
+`synth_debug_large [strip-debug]`). An out-of-band 512-member / 1,024-COMDAT
+control run (outside `## Reproduction`) separately confirmed that
+`typelisp-static-elf-v1`'s startup, COMDAT deduplication, and archive min-heap
+beat all three host linkers at small scale (`6.0 ms` vs `9.7–13.1 ms`),
+showing the gap above is per-byte, per-symbol, and per-relocation scaling.
 
 ### 1. Double full-image scalar software SHA-256 build-id
 

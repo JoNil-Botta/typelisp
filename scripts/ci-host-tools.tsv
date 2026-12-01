@@ -29,3 +29,4 @@ PowerShell 7 (pwsh)	windows	stage2-compile-profile-verifier,tlci-native-route-su
 GDB	linux	stage2-linux-stack-protection,stage2-dwarf-parameters	command -v gdb	install GDB for guard-fault and parameter witnesses
 jq	all	stage2-format-conformance	command -v jq	install jq (Debian/Ubuntu: apt install jq, Fedora: dnf install jq, Windows: winget install jqlang.jq)
 DWARF verification tools	linux	stage2-dwarf-parameters	command -v llvm-dwarfdump && command -v readelf && command -v objcopy	install LLVM and GNU binutils for DWARF structure checks
+coreutils timeout	all	stage2-format-conformance	timeout --kill-after=1s 2s sh -c :	install coreutils (on Windows, use the Git Bash coreutils)

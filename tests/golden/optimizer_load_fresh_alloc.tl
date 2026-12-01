@@ -7,7 +7,7 @@
 ;; so the cached entry survives and the second read is eliminated: the dump must
 ;; contain exactly one load of the parameter's length field, and under
 ;; substitution mode no copy either -- the add reads the surviving load's var
-;; directly (see opt-load-gvn-subst-pair).
+;; directly (see opt-dom-load-substitute-seq).
 (define (load-across-fresh-alloc [values : (__tl_dyn-array i64)]) : i64
   (let
     [before : i64 (array-length values)]

@@ -7,7 +7,7 @@
 - a raw DEFLATE body, decoded by [`stdlib.compress.deflate`](deflate.md);
 - a big-endian Adler-32 trailer.
 
-It does not encode data, parse gzip, or supply reader/writer adapters.
+The [bounded I/O adapters](decode-adapters.md) drive raw DEFLATE or zlib decoding with short reads, short writes, and caller-managed backpressure.
 
 `(import stdlib.compress.adler32)` is the canonical incremental Adler-32:
 

@@ -1979,6 +1979,9 @@
   ;; view's loan: the binding is a view of its part, reached through that loan.
   (opaque-route-loans (__tl_dyn-array i64))
   (opaque-route-parents (__tl_dyn-array i64))
+  ;; Places other than binders holding a `&mut` moved out of a routed binder
+  ;; (`normalize-carry-route!`), -1 once it has moved on.
+  (route-temps (__tl_dyn-array i64))
   ;; 1 + the index of the binder of each typed binder handle index, and of
   ;; each place (0 when absent): a binder is found without a scan.
   (binder-slots NormalizeTable)
@@ -3161,6 +3164,7 @@
           (NormalizeUnit.Err
             (box (try (normalize-global-move-out state source-place source))))))
       (try (normalize-write-referents! state block source-place source))
+      (normalize-carry-route! state source-place dest)
       (normalize-emit!
         state
         block
@@ -4935,6 +4939,21 @@
                     (normalize-view-loan? (& state) loan))
                   false))
               false)]
+          ;; A reassigned binder may be dereferenced through the loan it
+          ;; entered with, not through what it now holds: a view's `&mut`
+          ;; assigned to it writes through that view here (#10309).
+          (when
+            assign?
+            (let
+              [view : i64 (normalize-route-parent (& state) (- -2 value.place))]
+              (when
+                (>= view 0)
+                (try
+                  (normalize-exclusive-ok
+                    state
+                    view
+                    value.place
+                    (& node.source))))))
           ;; A reassigned reference no longer points at the loan it was
           ;; initialized from: later dereferences reach its referent through
           ;; whatever it holds (`normalize-opaque-referent!`), as any other
@@ -5322,12 +5341,35 @@
       (normalize-push! state.reserved-parents parent)))
   (set! state.reserved-count (+ state.reserved-count 1)))
 
+;; Whether `place` is the storage of a `&mut` that a view binder stands for,
+;; its opaque referent: a view is the value in the storage it views, so its
+;; referent has the binder's own type, which no reference's has.
+(define (normalize-view-reference?
+  [state : (& state NormalizeState)]
+  [place : i64]) : bool
+  (let
+    [index : i64 0]
+    [found : bool false]
+    (while (< index (array-length state.opaque-places))
+      (when
+        (and
+          (= (normalize-reference-kind state place) 2)
+          (= (array-ref state.opaque-places index) place)
+          (=
+            (array-ref state.body.places (array-ref state.opaque-binders index)).type.index
+            (array-ref state.body.places place).type.index))
+        (set! found true))
+      (set! index (+ index 1)))
+    found))
+
 ;; Activation: each reservation is used once more, then its exclusive loan is
 ;; issued after every argument was evaluated; the reference temporary holds it.
 ;; The loan reaches what the references in its place reach
 ;; (`normalize-write-referents!`), unless it is a store's receiver (a
 ;; reservation loan from `store-first` to `store-end`): a store writes its
-;; place and reaches nothing through it.
+;; place and reaches nothing through it. A store through a view of a `&mut`
+;; does: its receiver is the storage holding that reference, and the store
+;; writes the referent behind it (#10309).
 (define (normalize-activate-reservations!
   [state : (&mut state NormalizeState)]
   [block : i64]
@@ -5438,7 +5480,7 @@
                       loan)))
                 (& source)))
             (unless
-              receiver?
+              (and receiver? (not (normalize-view-reference? (& state) place)))
               (try (normalize-write-referents! state block place (& source))))
             (try
               (normalize-emit!
@@ -7268,17 +7310,97 @@
       [(own.OwnershipLoanOrigin.Direct) -1])
     (normalize-route-parent state loan)))
 
+;; The index of `key` in `opaque-route-loans`, or -1.
+(define (normalize-route-index [state : (& state NormalizeState)] [key : i64]) : i64
+  (let
+    [index : i64 0]
+    (while (and
+      (< index (array-length state.opaque-route-loans))
+      (!= (array-ref state.opaque-route-loans index) key))
+      (set! index (+ index 1)))
+    (if (< index (array-length state.opaque-route-loans))
+      index
+      -1)))
+
 ;; The loan recorded for `key` in `opaque-route-loans`, or -1.
 (define (normalize-route-parent [state : (& state NormalizeState)] [key : i64]) : i64
   (let
+    [index : i64 (normalize-route-index state key)]
+    (if (< index 0)
+      -1
+      (array-ref state.opaque-route-parents index))))
+
+;; A `&mut` moved out of a view binder (`normalize-note-view-binder!`) still
+;; writes through that view wherever it goes (#10309): `dest` takes
+;; `source-place`'s route, so its referent is reached through the view's loan
+;; too (`normalize-opaque-referent-of!`). A place two views reach (a join, a
+;; reassignment) keeps one route, an unwritable view's when there is one, so a
+;; write through it is still rejected; the view it drops is written at once.
+;; A routed value outside a binder (a temporary, a stored part) is noted in
+;; `route-temps` until it moves on.
+(define (normalize-carry-route!
+  [state : (&mut state NormalizeState)]
+  [source-place : i64]
+  [dest : i64]) : unit
+  (let
+    [view : i64 (normalize-route-parent (& state) (- -2 source-place))]
+    [slot : i64 (normalize-route-index (& state) (- -2 dest))]
     [index : i64 0]
-    [found : i64 -1]
-    (while (and (< found 0) (< index (array-length state.opaque-route-loans)))
-      (when
-        (= (array-ref state.opaque-route-loans index) key)
-        (set! found (array-ref state.opaque-route-parents index)))
+    (when
+      (>= view 0)
+      (while (< index (array-length state.route-temps))
+        (when
+          (= (array-ref state.route-temps index) source-place)
+          (set! (array-ref state.route-temps index) -1))
+        (set! index (+ index 1)))
+      (if (< slot 0)
+        (begin
+          (normalize-push! state.opaque-route-loans (- -2 dest))
+          (normalize-push! state.opaque-route-parents view)
+          (when
+            (<= (normalize-binder-of (& state) dest) 0)
+            (normalize-push! state.route-temps dest)))
+        (let
+          [held : i64 (array-ref state.opaque-route-parents slot)]
+          [replace? : bool
+            (and
+              (normalize-writable-loan? (& state) held)
+              (not (normalize-writable-loan? (& state) view)))]
+          [dropped : i64
+            (if replace?
+              held
+              view)]
+          (when
+            (!= held view)
+            (when
+              replace?
+              (set! (array-ref state.opaque-route-parents slot) view))
+            (when
+              (normalize-writable-loan? (& state) dropped)
+              (normalize-view-loan-exclusive! state dropped))))))))
+
+;; A routed `&mut` still in a temporary when the walk ends
+;; (`normalize-carry-route!`) was returned, passed, stored or built into a
+;; value, where nothing tracks it: it writes through its view there.
+(define (normalize-route-temps-ok [state : (&mut state NormalizeState)]) : NormalizeUnit
+  (let
+    [index : i64 0]
+    (while (< index (array-length state.route-temps))
+      (let
+        [place : i64 (array-ref state.route-temps index)]
+        (when
+          (>= place 0)
+          (let
+            [source : own.OwnershipSource
+              (try (normalize-place-source-copy! state place))]
+            (try
+              (normalize-exclusive-ok
+                state
+                (normalize-route-parent (& state) (- -2 place))
+                place
+                (& source))))))
       (set! index (+ index 1)))
-    found))
+    (NormalizeUnit.Ok unit)))
 
 ;; The first loan on the path of a write through `loan` that cannot be
 ;; written, or -1 (-1 itself names an owned place). A place is writable only
@@ -7345,7 +7467,11 @@
         (normalize-view-loan-exclusive! state parent)
         (NormalizeUnit.Ok unit))
       (let
-        [through-mut? : bool (normalize-downgraded-loan? (& state) blocked)]
+        ;; A routed place holds a `&mut` read out of the blocked view.
+        [through-mut? : bool
+          (or
+            (normalize-downgraded-loan? (& state) blocked)
+            (>= (normalize-route-parent (& state) (- -2 place)) 0))]
         (NormalizeUnit.Err
           (box
             (OwnershipNormalizeFailure.Borrowed
@@ -18001,6 +18127,7 @@
           (normalize-no-i64s)
           (normalize-no-i64s)
           (normalize-no-i64s)
+          (normalize-no-i64s)
           (NormalizeTable (normalize-no-i64s))
           (NormalizeTable (normalize-no-i64s))
           (NormalizeTable (normalize-no-i64s))
@@ -18074,6 +18201,7 @@
               (&mut state)
               value.block
               (own.OwnershipTerminator.Return (own.OwnershipPlaceIds operands))))))
+      (try (normalize-route-temps-ok (&mut state)))
       (try (normalize-note-exit-referent-uses! (&mut state)))
       (normalize-trim! (&mut state))
       (let

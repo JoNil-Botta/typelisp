@@ -3747,10 +3747,6 @@
 
 (test dce-mem (smoke-require-42 (ot.compiler-optimize-dce-mem-self-test)))
 
-(test
-  divrem-safety
-  (smoke-require-42 (ot.compiler-optimize-divrem-safety-self-test)))
-
 (test bit-length (smoke-require-42 (ot.compiler-optimize-bit-length-self-test)))
 
 (test

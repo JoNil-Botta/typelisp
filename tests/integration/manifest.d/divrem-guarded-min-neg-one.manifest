@@ -1,0 +1,6 @@
+# A non-zero-guarded signed divisor of -1 still traps on MIN; a positive one does not.
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+divrem_guarded_div_min_neg_one|all|0,1,2|tests/integration/divrem_guarded_min_neg_one.tl|135|-|0 -9223372036854775808 -1|stdlib/io.tl stdlib/string.tl|expected-stderr:tl: $SRC:8:8: integer division or remainder error: dividend=-9223372036854775808 divisor=-1\n
+divrem_guarded_rem_min_neg_one|all|0,1,2|tests/integration/divrem_guarded_min_neg_one.tl|135|-|1 -9223372036854775808 -1|stdlib/io.tl stdlib/string.tl|expected-stderr:tl: $SRC:13:8: integer division or remainder error: dividend=-9223372036854775808 divisor=-1\n
+divrem_guarded_div_min_positive|all|0,1,2|tests/integration/divrem_guarded_min_neg_one.tl|42|-|2 -9223372036854775808 2|stdlib/io.tl stdlib/string.tl|-
+divrem_guarded_div_u64_nonzero|all|0,1,2|tests/integration/divrem_guarded_min_neg_one.tl|3|-|3 9 3|stdlib/io.tl stdlib/string.tl|-

@@ -19074,7 +19074,7 @@
     false
     (match instr
       [(or (Mov _ _ _) (Cast _ _ _ _) (Bitcast _ _ _ _) (UnOp _ _ _ _)) true]
-      [(BinOp _ op _ _ _) (not (ir.compiler-ir-binop-may-fault? (& op)))]
+      [(BinOp _ op _ rhs _) (ir.compiler-ir-binop-speculatable? (& op) (& rhs))]
       [_ false])))
 
 (define (opt-loop-rotation-header-prefix-ok?
@@ -21607,8 +21607,6 @@
       [(string.eq pass "bounds_narrow") (Taint)]
       [(string.eq pass "cvp_range") (Shared)]
       [(string.eq pass "sccp") (NotObservable "folds constants and phis")]
-      [(string.eq pass "phi_cmp_fold")
-        (NotObservable "rewrites compares and phis")]
       [(string.eq pass "bool_branch")
         (NotObservable "rewrites branch conditions")]
       [(string.eq pass "thread_branch") (NotObservable "retargets jumps")]
@@ -21630,13 +21628,11 @@
       [(string.eq pass "post_lftr_licm") (Shared)]
       [(string.eq pass "gep_offset") (Taint)]
       [(string.eq pass "global_gvn") (Shared)]
-      [(string.eq pass "divrem_safety") (Taint)]
       [(string.eq pass "bit_length")
         (NotObservable "rewrites bit length idioms")]
       [(string.eq pass "gep_split") (Shared)]
       [(string.eq pass "cmp_sink") (NotObservable "sinks compares")]
       [(string.eq pass "successor_sink") (Shared)]
-      [(string.eq pass "guard_sink") (Shared)]
       [(string.eq pass "bool_branch_late")
         (NotObservable "rewrites branch conditions")]
       [(string.eq pass "dce") (Effect)]
@@ -26551,7 +26547,7 @@
     [(BinOp dst op lhs rhs _)
       (and
         (opt-used-array-contains (& cfg.loop.hot-uses) dst)
-        (not (ir.compiler-ir-binop-may-fault? (& op)))
+        (ir.compiler-ir-binop-speculatable? (& op) (& rhs))
         (opt-licm-global-values-invariant?
           (& cfg.loop.globals)
           (& cfg.loop.loop-defs)
@@ -26577,7 +26573,7 @@
         (opt-used-array-contains (& cfg.loop.hot-uses) payload.dst)
         ;; A checked vector div/mod/shift may still trap when executed.  Do
         ;; not speculate it into a preheader for a zero-trip loop.
-        (not (ir.compiler-ir-binop-may-fault? (& payload.op)))
+        (ir.compiler-ir-binop-speculatable? (& payload.op) (& payload.rhs))
         (opt-licm-global-values-invariant?
           (& cfg.loop.globals)
           (& cfg.loop.loop-defs)
@@ -26774,7 +26770,7 @@
     [(or (Phi _ _ _) (Mov _ _ _) (Cast _ _ _ _) (Bitcast _ _ _ _) (Word _ _ _ _)
          (Gep _ _ _ _) (UnOp _ _ _ _) (Splat _ _ _ _))
       true]
-    [(BinOp _ op _ _ _) (not (ir.compiler-ir-binop-may-fault? (& op)))]
+    [(BinOp _ op _ rhs _) (ir.compiler-ir-binop-speculatable? (& op) (& rhs))]
     [_ false]))
 
 (define (opt-licm-filter-instr-seq
@@ -29032,11 +29028,11 @@
       (opt-licm-seed-value? loop-defs (& src))]
     [(BinOp _ op lhs rhs _)
       (and
-        (not (ir.compiler-ir-binop-may-fault? (& op)))
+        (ir.compiler-ir-binop-speculatable? (& op) (& rhs))
         (opt-licm-seed-values? loop-defs (& lhs) (& rhs)))]
     [(VectorBinOp payload)
       (and
-        (not (ir.compiler-ir-binop-may-fault? (& payload.op)))
+        (ir.compiler-ir-binop-speculatable? (& payload.op) (& payload.rhs))
         (opt-licm-seed-values? loop-defs (& payload.lhs) (& payload.rhs)))]
     [(VectorCompare payload)
       (opt-licm-seed-values? loop-defs (& payload.lhs) (& payload.rhs))]
@@ -38073,8 +38069,8 @@
 ;; -- stays split, and the backend's M6-C cluster (compiler_backend.tl) only
 ;; folds `load ; cast ; compare ; branch` when the four are CONTIGUOUS in one
 ;; block. Concatenating A, M and C1 is what puts them back in one block, and it
-;; is what makes phi_cmp_fold's chain rewrite above pay: that rewrite moves no
-;; compare, so without this the merge is left as a `mov` in a block of its own.
+;; is what makes threading a compare chain pay: threading moves no compare, so
+;; without this the merge is left as a `mov` in a block of its own.
 ;;
 ;; The rails, and why each one is needed:
 ;;   - B has exactly one predecessor P, and P ends in `Jump B`. P therefore has
@@ -40073,7 +40069,7 @@
                 ctx.true-label
                 ctx.false-label))))])))
 
-;; The single-predecessor form of the compare fuse. `phi_cmp_fold` above leaves
+;; The single-predecessor form of the compare fuse. Jump threading leaves
 ;; exactly this shape behind: a merge whose literal edges have all been threaded
 ;; to their decided target, one predecessor left, and that predecessor's last
 ;; instruction the compare whose result the merge phi forwards to the branch.
@@ -40529,98 +40525,6 @@
           [(Result next changed?)
             (OptBlockRewriteResult.Result next frame changed?)]))]))
 
-;; --- compare-of-sentinel-phi fold (phi_cmp_fold) ----------------------------
-;;
-;; A checked accessor that returns a sentinel joins its two arms in a merge
-;; block and compares the joined value there. `peephole_lines`' inlined
-;; `pl-byte-at` is the shape verbatim:
-;;
-;;   if_then.6:  %46 = gep %41, %4 : char ; %47 = load %46 : char
-;;               %38 = cast %47 : char to i64 ; jump cont
-;;   if_else.7:  jump cont
-;;   cont:       %5 = phi [%38, if_then.6], [-1, if_else.7] : i64
-;;               %7 = eq %5, 37 : i64 ; branch %7, if_then.2, if_else.3
-;;
-;; Every reader of the loaded byte is behind the phi, so the backend's M6-C fold
-;; (`Load ; Cast ; compare ; Branch` as one contiguous run, see
-;; compiler_backend.tl) never sees its shape: the byte is widened into a
-;; register, the sentinel arm materializes `-1` into the same home, and the
-;; compare runs on the join, where C compares the loaded byte in place. The
-;; sentinel edge also walks through the merge to reach a branch whose verdict
-;; `-1` already decided.
-;;
-;; The rewrite is LLVM's `foldOpIntoPhi` (InstructionCombining.cpp:1935-2110)
-;; followed by SimplifyCFG's `foldCondBranchOnValueKnownInPredecessor`
-;; (SimplifyCFG.cpp:3619): evaluate the compare on every literal edge at compile
-;; time and thread that predecessor straight to the branch target it picked;
-;; move the compare itself onto the one edge that carries a variable, so it ends
-;; up adjacent to the load and its cast. `cont` above becomes
-;;
-;;   if_then.6:  ... %38 = cast %47 ; %5 = eq %38, 37 : i64 ; jump cont
-;;   if_else.7:  jump if_else.3
-;;   cont:       %7 = phi [%5, if_then.6] : bool ; branch %7, if_then.2,
-;;               if_else.3
-;;
-;; and `opt-bool-branch-fuse-compare-phi!` right below (the bool_branch pass runs
-;; in the same pipeline slot, immediately after this one) folds that single-input
-;; merge into `if_then.6`'s own `branch %5`, which is the contiguous run M6-C
-;; folds to `cmpb $0x25,(%r10,%r11,1); jne`.
-;;
-;; Nothing is duplicated: the compare MOVES (the loads and the casts stay where
-;; they are), and the literal edges only have their existing jump retargeted with
-;; the successor-phi repair `opt-thread-apply-edge!` already implements.
-;;
-;; The rails:
-;;   - the merge is exactly `[phi, compare, branch]`, the compare's only operands
-;;     are the phi and a literal, and the phi and the compare each have exactly
-;;     one use (the compare and the branch). So no value defined in the merge is
-;;     live in a successor and the repair never has to forward a merge-defined
-;;     value.
-;;   - the phi carries exactly one Var input, from a predecessor that ends in an
-;;     unconditional `Jump` to the merge (LLVM's `SeenNonSimplifiedInVal` budget
-;;     of one, InstructionCombining.cpp:2035), and at least one literal input,
-;;     each of which the constant folder decides.
-;;   - EVERY predecessor edge of the merge runs forward in reverse postorder.
-;;     A back edge into the merge would make it a loop header, whose phi
-;;     JumpThreading refuses outright (JumpThreading.cpp:753); a back edge on the
-;;     variable input would move the compare across the latch. Retreating edges
-;;     are a superset of back edges in any RPO numbering, so refusing them
-;;     refuses both without a loop analysis of its own.
-;;   - the phi type is integer/char/bool and equals the compare's operand type,
-;;     so a literal input is folded at exactly the width the compare reads.
-;;
-;; A literal edge whose predecessor does not end in a plain `Jump` (or whose
-;; target phis the repair cannot serve) keeps its input: it stays in the merge as
-;; a folded `true`/`false`, which is strictly better than the integer it was and
-;; is what thread_branch consumes downstream.
-;; The one Var input's predecessor label and value, plus the number of literal
-;; inputs beside it.
-(defenum OptPhiCmpFoldInputs
-  (No)
-  (Some i64 ir.CompilerIrValue i64))
-
-(defenum OptPhiCmpFoldRewrite
-  (No)
-  (InPlace)
-  (Some ir.CompilerIrBlockList))
-
-(defstruct OptPhiCmpFoldTarget
-  (type-segment-bases i64)
-  (merge-label i64)
-  (phi-var i64)
-  (cmp-var i64)
-  (phi-left bool)
-  (true-label i64)
-  (false-label i64)
-  (var-label i64))
-
-(defstruct OptPhiCmpFoldChainKey
-  (type-segment-bases i64)
-  (merge-label i64)
-  (phi-var i64)
-  (head-label i64)
-  (head-slot i64))
-
 (define (opt-phi-cmp-fold-label-rpo
   [index : (& index OptCfgIndex)]
   [label : i64]) : i64
@@ -40638,13 +40542,6 @@
       [rpo : i64 (opt-phi-cmp-fold-label-rpo index (opt-label-ref preds i))]
       (when (or (< rpo 0) (>= rpo merge-rpo)) (return false))))
   true)
-
-(define (opt-phi-cmp-fold-value-is-var?
-  [value : (& value ir.CompilerIrValue)]
-  [var : i64]) : bool
-  (match value
-    [(Var id) (= id var)]
-    [_ false]))
 
 (define (opt-phi-cmp-fold-pair
   [type-segment-bases : i64]
@@ -40667,205 +40564,6 @@
     [(Some folded) (opt-value-to-bool (& folded))]
     [(No) (No)]))
 
-;; The compare with `input` substituted for the phi, decided by the same folder
-;; sccp uses for a literal comparison. `No` when the pair does not fold.
-(define (opt-phi-cmp-fold-verdict
-  [type-segment-bases : i64]
-  [op : (& op ir.CompilerIrBinOp)]
-  [phi-left : bool]
-  [literal : (& literal ir.CompilerIrValue)]
-  [ty : (& ast.AstType)]
-  [input : (& input ir.CompilerIrValue)]) : OptMaybeBool
-  (if phi-left
-    (opt-phi-cmp-fold-pair type-segment-bases op ty input literal)
-    (opt-phi-cmp-fold-pair type-segment-bases op ty literal input)))
-
-;; Exactly one Var input, at least one literal input, and every literal input
-;; decided by the folder.
-(define (opt-phi-cmp-fold-classify
-  [type-segment-bases : i64]
-  [op : (& op ir.CompilerIrBinOp)]
-  [phi-left : bool]
-  [literal : (& literal ir.CompilerIrValue)]
-  [ty : (& ast.AstType)]
-  [inputs : (& inputs ir.CompilerIrPhiInputSeq)]) : OptPhiCmpFoldInputs
-  (let
-    [the-var-label : i64 (ir.compiler-ir-label-none)]
-    [the-var-value : ir.CompilerIrValue (Unit)]
-    [vars : i64 0]
-    [literals : i64 0]
-    (for [index (iterator.range 0 inputs.len)]
-      (let
-        [input (ir.compiler-ir-phi-input-seq-borrow inputs index)]
-        (match (& input.value)
-          [(Var _)
-            (when (> vars 0) (return (No)))
-            (set! the-var-label input.label)
-            (set! the-var-value (ir.compiler-ir-clone-value (& input.value)))
-            (set! vars 1)]
-          [_
-            (match (opt-phi-cmp-fold-verdict
-              type-segment-bases
-              op
-              phi-left
-              literal
-              ty
-              (& input.value))
-              [(No) (return (No))]
-              [(Some _) (+= literals 1)])])))
-    (if (and (= vars 1) (> literals 0))
-      (Some the-var-label the-var-value literals)
-      (No))))
-
-;; The merge block's predecessor list, rewritten.
-(define (opt-phi-cmp-fold-thread-inputs!
-  [spec : OptPhiCmpFoldTarget]
-  [index : (& index OptCfgIndex)]
-  [uses : (&mut uses (__tl_dyn-array i64))]
-  [merge-instrs : (& ir.CompilerIrInstrSeq)]
-  [op : (& op ir.CompilerIrBinOp)]
-  [literal : (& literal ir.CompilerIrValue)]
-  [ty : (& ast.AstType)]
-  [inputs : (& inputs ir.CompilerIrPhiInputSeq)]) : ir.CompilerIrPhiInputSeq
-  (let
-    [out : ir.CompilerIrPhiInputSeq (ir.compiler-ir-phi-input-seq-empty)]
-    (for [slot (iterator.range 0 inputs.len)]
-      (let
-        [input (ir.compiler-ir-phi-input-seq-borrow inputs slot)]
-        [label : i64 input.label]
-        (if (= label spec.var-label)
-          (set!
-            out
-            (ir.compiler-ir-phi-input-seq-prepend
-              (Var spec.phi-var)
-              label
-              (& out)))
-          (match (opt-phi-cmp-fold-verdict
-            spec.type-segment-bases
-            op
-            spec.phi-left
-            literal
-            ty
-            (& input.value))
-            [(No) unit]
-            [(Some known)
-              (unless
-                (opt-thread-apply-edge!
-                  index
-                  uses
-                  (& (Nil))
-                  merge-instrs
-                  (OptThreadEdgeSpec
-                    label
-                    spec.merge-label
-                    (if known
-                      spec.true-label
-                      spec.false-label)
-                    1
-                    1
-                    0))
-                (set!
-                  out
-                  (ir.compiler-ir-phi-input-seq-prepend
-                    (Bool known)
-                    label
-                    (& out))))]))))
-    out))
-
-(define (opt-phi-cmp-fold-replace-blocks
-  [blocks : (& blocks ir.CompilerIrBlockList)]
-  [merge-label : i64]
-  [merge-instrs : ir.CompilerIrInstrSeq]
-  [var-label : i64]
-  [var-instrs : ir.CompilerIrInstrSeq]) : ir.CompilerIrBlockList
-  (let
-    [seq : (& blocks (Slice ir.CompilerIrBlock))
-      (ir.compiler-ir-block-list-view blocks)]
-    [count : i64 (array-length seq)]
-    [out : ir.CompilerIrBlockBuilder
-      (ir.compiler-ir-block-builder-with-capacity count)]
-    [merge-slot : i64 (- 0 1)]
-    [var-slot : i64 (- 0 1)]
-    (ir.compiler-ir-block-builder-append-slice! (&mut out) seq)
-    (for [i (iterator.range 0 count)]
-      (match (& (array-ref seq i))
-        [(Block label _)
-          (cond
-            [(= label merge-label) (set! merge-slot i)]
-            [(= label var-label) (set! var-slot i)]
-            [else unit])]))
-    (when
-      (>= merge-slot 0)
-      (set!
-        (array-ref out.slots merge-slot)
-        (ir.CompilerIrBlock.Block merge-label merge-instrs)))
-    (when
-      (>= var-slot 0)
-      (set!
-        (array-ref out.slots var-slot)
-        (ir.CompilerIrBlock.Block var-label var-instrs)))
-    (ir.compiler-ir-block-builder-to-list out)))
-
-;; The rewrite itself. `phi-var` is dead the moment the compare stops reading it
-;; so the moved compare takes it over as its own destination.
-(defstruct OptPhiCmpFoldCtx
-  (:lifetimes blocks index merge-instrs inputs)
-  (spec OptPhiCmpFoldTarget)
-  (blocks (& blocks ir.CompilerIrBlockList))
-  (index (& index OptCfgIndex))
-  (merge-instrs (& merge-instrs ir.CompilerIrInstrSeq))
-  (inputs (& inputs ir.CompilerIrPhiInputSeq)))
-
-(define (opt-phi-cmp-fold-apply!
-  [ctx : (OptPhiCmpFoldCtx blocks index merge-instrs inputs)]
-  [uses : (&mut uses (__tl_dyn-array i64))]
-  [op : ir.CompilerIrBinOp]
-  [cmp-ty : (& ast.AstType)]
-  [literal : (& ir.CompilerIrValue)]
-  [var-value : ir.CompilerIrValue]
-  [var-instrs : ir.CompilerIrInstrSeq]) : OptPhiCmpFoldRewrite
-  (let
-    [threaded : ir.CompilerIrPhiInputSeq
-      (opt-phi-cmp-fold-thread-inputs!
-        ctx.spec
-        ctx.index
-        uses
-        ctx.merge-instrs
-        (& op)
-        literal
-        cmp-ty
-        ctx.inputs)]
-    [merged : ir.CompilerIrInstrSeq
-      (ir.compiler-ir-instr-seq2
-        (Phi ctx.spec.cmp-var threaded (Bool))
-        (Branch (Var ctx.spec.cmp-var) ctx.spec.true-label ctx.spec.false-label))]
-    [lit-copy : ir.CompilerIrValue (ir.compiler-ir-clone-value literal)]
-    [cmp-instr : ir.CompilerIrInstr
-      (if ctx.spec.phi-left
-        (BinOp
-          ctx.spec.phi-var
-          op
-          var-value
-          lit-copy
-          (opt-licm-guard-copy-type cmp-ty))
-        (BinOp
-          ctx.spec.phi-var
-          op
-          lit-copy
-          var-value
-          (opt-licm-guard-copy-type cmp-ty)))]
-    [moved : ir.CompilerIrInstrSeq
-      (opt-instr-seq-insert-before-terminator
-        (& (ir.compiler-ir-instr-seq1 cmp-instr))
-        var-instrs)]
-    (Some
-      (opt-phi-cmp-fold-replace-blocks
-        ctx.blocks
-        ctx.spec.merge-label
-        merged
-        ctx.spec.var-label
-        moved))))
-
 (define (opt-phi-cmp-fold-merge-preds-ok?
   [index : (& index OptCfgIndex)]
   [merge-label : i64]) : OptLabelSet
@@ -40878,767 +40576,11 @@
       preds
       (Nil))))
 
-;; Everything the shape needs that a single block cannot answer.
-(define (opt-phi-cmp-fold-try-shape!
-  [ctx : (OptPhiCmpFoldCtx blocks index merge-instrs inputs)]
-  [uses : (&mut uses (__tl_dyn-array i64))]
-  [phi-ty : (& ast.AstType)]
-  [op : ir.CompilerIrBinOp]
-  [lhs : (& val ir.CompilerIrValue)]
-  [rhs : (& val ir.CompilerIrValue)]
-  [cmp-ty : (& ast.AstType)]) : OptPhiCmpFoldRewrite
-  (let
-    [phi-left : bool (opt-phi-cmp-fold-value-is-var? lhs ctx.spec.phi-var)]
-    [literal : (& val ir.CompilerIrValue)
-      (if phi-left
-        rhs
-        lhs)]
-    (if (or
-      (not (opt-bool-branch-compare-op? (& op)))
-      (not (= (opt-bool-branch-use-count uses ctx.spec.phi-var) 1))
-      (not (= (opt-bool-branch-use-count uses ctx.spec.cmp-var) 1))
-      (not (opt-type-eq ctx.spec.type-segment-bases phi-ty cmp-ty))
-      (not (or (opt-int-or-char-type? phi-ty) (opt-bool-type? phi-ty)))
-      (= ctx.spec.true-label ctx.spec.merge-label)
-      (= ctx.spec.false-label ctx.spec.merge-label)
-      (not (or phi-left (opt-phi-cmp-fold-value-is-var? rhs ctx.spec.phi-var)))
-      (not (opt-const-value? literal cmp-ty)))
-      (No)
-      (let
-        [preds : OptLabelSet
-          (opt-phi-cmp-fold-merge-preds-ok? ctx.index ctx.spec.merge-label)]
-        (if (= (opt-label-count preds) 0)
-          (No)
-          (match (opt-phi-cmp-fold-classify
-            ctx.spec.type-segment-bases
-            (& op)
-            phi-left
-            literal
-            cmp-ty
-            ctx.inputs)
-            [(No) (No)]
-            [(Some var-label var-value literal-count)
-              (if (not (= (+ literal-count 1) (opt-label-count preds)))
-                (No)
-                (match (opt-cfg-index-find-block ctx.index var-label)
-                  [(No) (No)]
-                  [(Some var-block)
-                    (match var-block
-                      [(Block _ var-instrs)
-                        (if (not
-                          (=
-                            (opt-thread-jump-target (& var-instrs))
-                            ctx.spec.merge-label))
-                          (No)
-                          (opt-phi-cmp-fold-apply!
-                            (OptPhiCmpFoldCtx
-                              (OptPhiCmpFoldTarget
-                                ctx.spec.type-segment-bases
-                                ctx.spec.merge-label
-                                ctx.spec.phi-var
-                                ctx.spec.cmp-var
-                                phi-left
-                                ctx.spec.true-label
-                                ctx.spec.false-label
-                                var-label)
-                              ctx.blocks
-                              ctx.index
-                              ctx.merge-instrs
-                              ctx.inputs)
-                            uses
-                            op
-                            cmp-ty
-                            literal
-                            var-value
-                            var-instrs))])]))]))))))
-
-;; --- T1-2b: jump-separated merges and compare chains ------------------------
-;;
-;; The three-instruction rail above matches a merge that IS the compare's block.
-;; Lowering leaves two shapes that carry the same sentinel but miss it:
-;;
-;;   (i)  JUMP-SEPARATED. The merge holds nothing but the phi and falls through
-;;        into the block that compares it (`cfg_domloops`' scan-ints:
-;;        `inl.while_header.27.0.cont = [phi %42; jump next]`,
-;;        `next = [ge %42, 48; branch ...]`).
-;;   (ii) A COMPARE CHAIN. `(cfg-digit? b)` is `(and (>= b 48) (<= b 57))`, which
-;;        reads the joined byte TWICE, from two single-predecessor blocks:
-;;        `C1 = [ge %p, 48; branch C2, F]`, `C2 = [le %p, 57; branch T, F]`.
-;;        The phi's use count is 2, so the single-use rail refuses outright.
-;;
-;; Both are the same fact: a literal input decides not one compare but the whole
-;; run of them, so its edge can be threaded past every block in the run to the
-;; target its last verdict picks. That is LLVM's JumpThreading across multiple
-;; blocks (JumpThreading.cpp's ThreadEdge, driven by the same
-;; "condition known on the edge" fact SimplifyCFG's
-;; foldCondBranchOnValueKnownInPredecessor uses at depth one).
-;;
-;; The chain C1..Ck is discovered structurally, ahead of any literal: Ci+1 is the
-;; one successor of Ci that compares %p against a literal AND has Ci as its only
-;; predecessor. Requiring `use-count(%p) = k` then proves the run is ALL of %p's
-;; readers, which is what makes threading past it sound:
-;;   - every Ci defines exactly its own compare result, whose only reader is its
-;;     own branch, so nothing defined inside the run is live at any exit;
-;;   - the merge defines only %p, and %p is read by the k compares alone;
-;;   - therefore a value live on the edge Ci -> exit is defined in a block that
-;;     strictly dominates the merge, and a strict dominator of a block dominates
-;;     every predecessor of that block -- so it dominates the threaded edge's
-;;     origin too, and the successor-phi repair `opt-thread-apply-edge!` performs
-;;     (copy the input keyed on Ci onto the origin's label) stays in SSA.
-;; The RPO rail is the merge's, unchanged: every predecessor edge runs forward,
-;; and each chain link runs forward from the previous one, so no back edge is
-;; ever threaded and no loop header is ever the merge.
-;;
-;; Unlike the single-compare case this rewrite MOVES NOTHING: the compares stay
-;; where they are and the merge is left holding its one variable input. Part C's
-;; block merge below is what then makes `[load; cast; compare; branch]`
-;; contiguous again, which is what the backend's M6-C cluster folds.
-(defenum OptPhiCmpFoldLink
-  (No)
-  (Some ir.CompilerIrBinOp bool ir.CompilerIrValue ast.AstType i64 i64))
-
 ;; The chain block whose branch selected the exit, and the exit itself. The
 ;; first is what the successor-phi repair reads its forwarded value from.
 (defenum OptPhiCmpFoldExit
   (No)
   (Some i64 i64))
-
-;; One chain link, read out of `instrs` at `slot`: `%c = op %p, K` (or `K, %p`)
-;; immediately followed by `branch %c, T, F`, with nothing after it and the
-;; compare read by that branch alone.
-;; T1-2c: DEAD LITERAL COPIES AHEAD OF A LINK. The first pipeline round reaches
-;; this matcher with the inliner's literal-argument copies still standing:
-;; `(cg-digit? (cg-byte-at ...))` lands as `%111 = mov 48 ; %112 = ge %41, 48 ;
-;; branch %112` -- gvn has forwarded the literal into the compare, and the dce
-;; that deletes the copy runs at the end of the round. The two-instruction rail
-;; then refuses the link and the sentinel edge stands through the round; the
-;; next round's phi_cmp_fold + cfg do thread it, but that round's bounds_dom
-;; has already run, so `cg-scan-ints`' digit cursor is never fenced (the guard
-;; `lt i n` does not dominate its `i + 1` across the join) and the byte
-;; scanner's four str_bounds checks survive.
-;; A `Mov` of a literal that nothing reads defines no value any exit can be live
-;; in, so skipping it leaves the link's argument -- every value defined in the
-;; run is its own compare, read by its own branch alone -- exactly as it was.
-;; Nothing else is skipped: any other instruction ends the scan and the rail
-;; decides on it as before.
-(define (opt-phi-cmp-fold-link-slot
-  [uses : (& uses (__tl_dyn-array i64))]
-  [instrs : (& instrs ir.CompilerIrInstrSeq)]
-  [slot : i64]) : i64
-  (let
-    [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
-    [pos : i64 slot]
-    (while (< (+ pos 2) count)
-      (if (match (ir.compiler-ir-instr-seq-borrow instrs pos)
-        [(Mov dst src _)
-          (and
-            (match src
-              [(or (I64 _) (Bool _) (Char _)) true]
-              [_ false])
-            (= (opt-bool-branch-use-count uses dst) 0))]
-        [_ false])
-        (+= pos 1)
-        (return pos)))
-    pos))
-
-(define (opt-phi-cmp-fold-link
-  [type-segment-bases : i64]
-  [uses : (& uses (__tl_dyn-array i64))]
-  [phi-var : i64]
-  [phi-ty : (& phi-ty ast.AstType)]
-  [instrs : (& instrs ir.CompilerIrInstrSeq)]
-  [raw-slot : i64]) : OptPhiCmpFoldLink
-  (let
-    [slot : i64 (opt-phi-cmp-fold-link-slot uses instrs raw-slot)]
-    (if (not (= (ir.compiler-ir-instr-seq-count instrs) (+ slot 2)))
-      (No)
-      (match (ir.compiler-ir-instr-seq-ref instrs slot)
-        [(BinOp cmp-var op lhs rhs cmp-ty)
-          (match (ir.compiler-ir-instr-seq-borrow instrs (+ slot 1))
-            [(Branch (Var cond-var) true-label false-label)
-              (let
-                [phi-left : bool
-                  (opt-phi-cmp-fold-value-is-var? (& lhs) phi-var)]
-                [phi-right : bool
-                  (or phi-left (opt-phi-cmp-fold-value-is-var? (& rhs) phi-var))]
-                [literal : ir.CompilerIrValue
-                  (if phi-left
-                    rhs
-                    lhs)]
-                (if (or
-                  (not (= cond-var cmp-var))
-                  (not (opt-bool-branch-compare-op? (& op)))
-                  (not (= (opt-bool-branch-use-count uses cmp-var) 1))
-                  (not (opt-type-eq type-segment-bases phi-ty (& cmp-ty)))
-                  (not phi-right)
-                  (not (opt-const-value? (& literal) (& cmp-ty))))
-                  (No)
-                  (Some op phi-left literal cmp-ty true-label false-label)))]
-            [_ (No)])]
-        [_ (No)]))))
-
-;; Is `label` the next link of the run that leaves `from-label`?
-(define (opt-phi-cmp-fold-chain-block?
-  [key : OptPhiCmpFoldChainKey]
-  [index : (& index OptCfgIndex)]
-  [uses : (& uses (__tl_dyn-array i64))]
-  [phi-ty : (& phi-ty ast.AstType)]
-  [from-label : i64]
-  [label : i64]) : bool
-  (if (or (= label from-label) (= label (ir.compiler-ir-label-none)))
-    false
-    (let
-      [from-rpo : i64 (opt-phi-cmp-fold-label-rpo index from-label)]
-      [rpo : i64 (opt-phi-cmp-fold-label-rpo index label)]
-      (if (or
-        (not (opt-thread-sole-pred? index label from-label))
-        (< from-rpo 0)
-        (<= rpo from-rpo))
-        false
-        (match (opt-cfg-index-find-block index label)
-          [(No) false]
-          [(Some block)
-            (match block
-              [(Block _ instrs)
-                (match (opt-phi-cmp-fold-link
-                  key.type-segment-bases
-                  uses
-                  key.phi-var
-                  phi-ty
-                  (& instrs)
-                  0)
-                  [(No) false]
-                  [(Some _ _ _ _ _ _) true])])])))))
-
-;; The successor that continues the run, or `label-none`.
-(define (opt-phi-cmp-fold-chain-next
-  [key : OptPhiCmpFoldChainKey]
-  [index : (& index OptCfgIndex)]
-  [uses : (& uses (__tl_dyn-array i64))]
-  [phi-ty : (& phi-ty ast.AstType)]
-  [from-label : i64]
-  [true-label : i64]
-  [false-label : i64]) : i64
-  (let
-    [true-link? : bool
-      (opt-phi-cmp-fold-chain-block?
-        key
-        index
-        uses
-        phi-ty
-        from-label
-        true-label)]
-    [false-link? : bool
-      (opt-phi-cmp-fold-chain-block?
-        key
-        index
-        uses
-        phi-ty
-        from-label
-        false-label)]
-    (cond
-      [(and true-link? false-link?) (ir.compiler-ir-label-none)]
-      [true-link? true-label]
-      [false-link? false-label]
-      [else (ir.compiler-ir-label-none)])))
-
-(define (opt-phi-cmp-fold-chain-fuel) : i64
-  8)
-
-;; How many links the run holds, or 0 when the head is not a link at all.
-(define (opt-phi-cmp-fold-chain-length
-  [key : OptPhiCmpFoldChainKey]
-  [index : (& index OptCfgIndex)]
-  [uses : (& uses (__tl_dyn-array i64))]
-  [phi-ty : (& phi-ty ast.AstType)]
-  [head-instrs : (& head-instrs ir.CompilerIrInstrSeq)]
-  [fuel : i64]) : i64
-  (let
-    [label : i64 key.head-label]
-    [slot : i64 key.head-slot]
-    [links : i64 0]
-    [left : i64 fuel]
-    [cur-block : OptMaybeBlock (No)]
-    (while (> left 0)
-      (let
-        [link : OptPhiCmpFoldLink
-          (if (= links 0)
-            (opt-phi-cmp-fold-link
-              key.type-segment-bases
-              uses
-              key.phi-var
-              phi-ty
-              head-instrs
-              slot)
-            (match (& cur-block)
-              [(Some (Block _ instrs))
-                (opt-phi-cmp-fold-link
-                  key.type-segment-bases
-                  uses
-                  key.phi-var
-                  phi-ty
-                  (& instrs)
-                  0)]
-              [(No) (No)]))]
-        (match link
-          [(No) (return 0)]
-          [(Some _ _ _ _ true-label false-label)
-            (+= links 1)
-            (let
-              [next : i64
-                (opt-phi-cmp-fold-chain-next
-                  key
-                  index
-                  uses
-                  phi-ty
-                  label
-                  true-label
-                  false-label)]
-              (when (= next (ir.compiler-ir-label-none)) (return links))
-              (set! cur-block (opt-cfg-index-find-block index next))
-              (set! label next)
-              (set! slot 0)
-              (-= left 1))])))
-    0))
-
-;; Run `input` through the chain: take the branch each verdict decides and keep
-;; going while that target is the next link.
-(define (opt-phi-cmp-fold-chain-exit
-  [key : OptPhiCmpFoldChainKey]
-  [index : (& index OptCfgIndex)]
-  [uses : (& uses (__tl_dyn-array i64))]
-  [phi-ty : (& phi-ty ast.AstType)]
-  [head-instrs : (& head-instrs ir.CompilerIrInstrSeq)]
-  [input : (& ir.CompilerIrValue)]
-  [fuel : i64]) : OptPhiCmpFoldExit
-  (let
-    [label : i64 key.head-label]
-    [first? : bool true]
-    [left : i64 fuel]
-    [cur-block : OptMaybeBlock (No)]
-    (while (> left 0)
-      (let
-        [link : OptPhiCmpFoldLink
-          (if first?
-            (opt-phi-cmp-fold-link
-              key.type-segment-bases
-              uses
-              key.phi-var
-              phi-ty
-              head-instrs
-              key.head-slot)
-            (match (& cur-block)
-              [(Some (Block _ instrs))
-                (opt-phi-cmp-fold-link
-                  key.type-segment-bases
-                  uses
-                  key.phi-var
-                  phi-ty
-                  (& instrs)
-                  0)]
-              [(No) (No)]))]
-        (match link
-          [(No) (return (No))]
-          [(Some op phi-left literal cmp-ty true-label false-label)
-            (match (opt-phi-cmp-fold-verdict
-              key.type-segment-bases
-              (& op)
-              phi-left
-              (& literal)
-              (& cmp-ty)
-              input)
-              [(No) (return (No))]
-              [(Some known)
-                (let
-                  [target : i64
-                    (if known
-                      true-label
-                      false-label)]
-                  [next : i64
-                    (opt-phi-cmp-fold-chain-next
-                      key
-                      index
-                      uses
-                      phi-ty
-                      label
-                      true-label
-                      false-label)]
-                  (when (not (= target next)) (return (Some label target)))
-                  (set! cur-block (opt-cfg-index-find-block index next))
-                  (set! label next)
-                  (set! first? false)
-                  (-= left 1))])])))
-    (No)))
-
-;; Exactly one Var input, at least one literal input, and every literal input
-;; carried all the way to an exit by the chain.
-(define (opt-phi-cmp-fold-chain-classify
-  [key : OptPhiCmpFoldChainKey]
-  [index : (& index OptCfgIndex)]
-  [uses : (& uses (__tl_dyn-array i64))]
-  [phi-ty : (& phi-ty ast.AstType)]
-  [head-instrs : (& head-instrs ir.CompilerIrInstrSeq)]
-  [inputs : (& inputs ir.CompilerIrPhiInputSeq)]) : OptPhiCmpFoldInputs
-  (let
-    [the-var-label : i64 (ir.compiler-ir-label-none)]
-    [the-var-value : ir.CompilerIrValue (Unit)]
-    [vars : i64 0]
-    [literals : i64 0]
-    (for [at (iterator.range 0 inputs.len)]
-      (let
-        [input (ir.compiler-ir-phi-input-seq-borrow inputs at)]
-        (match (& input.value)
-          [(Var _)
-            (when (> vars 0) (return (No)))
-            (set! the-var-label input.label)
-            (set! the-var-value (ir.compiler-ir-clone-value (& input.value)))
-            (set! vars 1)]
-          [_
-            (match (opt-phi-cmp-fold-chain-exit
-              key
-              index
-              uses
-              phi-ty
-              head-instrs
-              (& input.value)
-              (opt-phi-cmp-fold-chain-fuel))
-              [(No) (return (No))]
-              [(Some _ _) (+= literals 1)])])))
-    (if (and (= vars 1) (> literals 0))
-      (Some the-var-label the-var-value literals)
-      (No))))
-
-;; Retarget every literal predecessor's jump onto the exit its value reaches.
-(define (opt-phi-cmp-fold-chain-thread!
-  [key : OptPhiCmpFoldChainKey]
-  [index : (& index OptCfgIndex)]
-  [uses : (&mut uses (__tl_dyn-array i64))]
-  [phi-ty : (& ast.AstType)]
-  [merge-instrs : (& ir.CompilerIrInstrSeq)]
-  [head-instrs : (& ir.CompilerIrInstrSeq)]
-  [inputs : (& inputs ir.CompilerIrPhiInputSeq)]) : bool
-  (let
-    [out : bool false]
-    (for [slot (iterator.range 0 inputs.len)]
-      (let
-        [input (ir.compiler-ir-phi-input-seq-borrow inputs slot)]
-        [label : i64 input.label]
-        (match (& input.value)
-          [(Var _) unit]
-          [_
-            (match (opt-phi-cmp-fold-chain-exit
-              key
-              index
-              uses
-              phi-ty
-              head-instrs
-              (& input.value)
-              (opt-phi-cmp-fold-chain-fuel))
-              [(No) unit]
-              [(Some from-label exit-label)
-                (match (opt-cfg-index-find-block index from-label)
-                  [(No) unit]
-                  [(Some from-block)
-                    (match from-block
-                      [(Block _ from-instrs)
-                        (when
-                          (opt-thread-apply-edge!
-                            index
-                            uses
-                            (&
-                              (Cons
-                                key.merge-label
-                                (owned_view.compiler-owned-reference-shared-view
-                                  merge-instrs)
-                                (box (OptThreadVia.Nil))))
-                            (& from-instrs)
-                            (OptThreadEdgeSpec
-                              label
-                              from-label
-                              exit-label
-                              0
-                              0
-                              0))
-                          (set! out true))])])])])))
-    out))
-
-;; The chain form of the site. Mutates in place and returns `(InPlace)` on
-;; success so the caller keeps its owned block list.
-(define (opt-phi-cmp-fold-chain-try!
-  [key : OptPhiCmpFoldChainKey]
-  [index : (& index OptCfgIndex)]
-  [uses : (&mut uses (__tl_dyn-array i64))]
-  [merge-instrs : (& ir.CompilerIrInstrSeq)]
-  [inputs : (& ir.CompilerIrPhiInputSeq)]
-  [phi-ty : (& ast.AstType)]
-  [head-instrs : (& ir.CompilerIrInstrSeq)]) : OptPhiCmpFoldRewrite
-  (let
-    [links : i64
-      (opt-phi-cmp-fold-chain-length
-        key
-        index
-        uses
-        phi-ty
-        head-instrs
-        (opt-phi-cmp-fold-chain-fuel))]
-    [preds : OptLabelSet
-      (opt-phi-cmp-fold-merge-preds-ok? index key.merge-label)]
-    (if (or
-      (= links 0)
-      (not (= (opt-bool-branch-use-count uses key.phi-var) links))
-      (not (or (opt-int-or-char-type? phi-ty) (opt-bool-type? phi-ty)))
-      (= (opt-label-count preds) 0))
-      (No)
-      (match (opt-phi-cmp-fold-chain-classify
-        key
-        index
-        uses
-        phi-ty
-        head-instrs
-        inputs)
-        [(No) (No)]
-        [(Some var-label _ literal-count)
-          (if (not (= (+ literal-count 1) (opt-label-count preds)))
-            (No)
-            (match (opt-cfg-index-find-block index var-label)
-              [(No) (No)]
-              [(Some var-block)
-                (match var-block
-                  [(Block _ var-instrs)
-                    (if (not
-                      (=
-                        (opt-thread-jump-target (& var-instrs))
-                        key.merge-label))
-                      (No)
-                      (if (opt-phi-cmp-fold-chain-thread!
-                        key
-                        index
-                        uses
-                        phi-ty
-                        merge-instrs
-                        head-instrs
-                        inputs)
-                        (InPlace)
-                        (No)))])]))]))))
-
-;; The chain entry from a merge block that ends in a plain `jump`.
-(define (opt-phi-cmp-fold-chain-try-forward!
-  [key : OptPhiCmpFoldChainKey]
-  [index : (& index OptCfgIndex)]
-  [uses : (&mut uses (__tl_dyn-array i64))]
-  [merge-instrs : (& ir.CompilerIrInstrSeq)]
-  [inputs : (& ir.CompilerIrPhiInputSeq)]
-  [phi-ty : (& ast.AstType)]) : OptPhiCmpFoldRewrite
-  (if (not
-    (opt-phi-cmp-fold-chain-block?
-      key
-      index
-      uses
-      phi-ty
-      key.merge-label
-      key.head-label))
-    (No)
-    (match (opt-cfg-index-find-block index key.head-label)
-      [(No) (No)]
-      [(Some head-block)
-        (match head-block
-          [(Block _ head-instrs)
-            (opt-phi-cmp-fold-chain-try!
-              key
-              index
-              uses
-              merge-instrs
-              inputs
-              phi-ty
-              (& head-instrs))])])))
-
-;; A merge that holds the compare itself.
-(define (opt-phi-cmp-fold-try-merge!
-  [type-segment-bases : i64]
-  [blocks : (& ir.CompilerIrBlockList)]
-  [index : (& index OptCfgIndex)]
-  [uses : (&mut uses (__tl_dyn-array i64))]
-  [merge-label : i64]
-  [instrs : (& ir.CompilerIrInstrSeq)]
-  [phi-var : i64]
-  [inputs : (& ir.CompilerIrPhiInputSeq)]
-  [phi-ty : (& ast.AstType)]) : OptPhiCmpFoldRewrite
-  (match (ir.compiler-ir-instr-seq-ref instrs 1)
-    [(BinOp cmp-var op lhs rhs cmp-ty)
-      (match (ir.compiler-ir-instr-seq-borrow instrs 2)
-        [(Branch (Var cond-var) true-label false-label)
-          (if (not (= cond-var cmp-var))
-            (No)
-            (match (opt-phi-cmp-fold-try-shape!
-              (OptPhiCmpFoldCtx
-                (OptPhiCmpFoldTarget
-                  type-segment-bases
-                  merge-label
-                  phi-var
-                  cmp-var
-                  false
-                  true-label
-                  false-label
-                  (ir.compiler-ir-label-none))
-                blocks
-                index
-                instrs
-                inputs)
-              uses
-              phi-ty
-              op
-              (& lhs)
-              (& rhs)
-              (& cmp-ty))
-              [(Some next) (Some next)]
-              [(InPlace) (InPlace)]
-              [(No)
-                (opt-phi-cmp-fold-chain-try!
-                  (OptPhiCmpFoldChainKey
-                    type-segment-bases
-                    merge-label
-                    phi-var
-                    merge-label
-                    1)
-                  index
-                  uses
-                  instrs
-                  inputs
-                  phi-ty
-                  instrs)]))]
-        [_ (No)])]
-    [_ (No)]))
-
-(define (opt-phi-cmp-fold-try-block!
-  [type-segment-bases : i64]
-  [blocks : (& ir.CompilerIrBlockList)]
-  [index : (& index OptCfgIndex)]
-  [uses : (&mut uses (__tl_dyn-array i64))]
-  [block : (& ir.CompilerIrBlock)]) : OptPhiCmpFoldRewrite
-  (match block
-    [(Block merge-label instrs)
-      (let
-        [count : i64 (ir.compiler-ir-instr-seq-count (& instrs))]
-        (if (not (or (= count 2) (= count 3)))
-          (No)
-          (match (ir.compiler-ir-instr-seq-ref instrs 0)
-            [(Phi phi-var inputs phi-ty)
-              (if (= count 3)
-                (opt-phi-cmp-fold-try-merge!
-                  type-segment-bases
-                  blocks
-                  index
-                  uses
-                  merge-label
-                  (& instrs)
-                  phi-var
-                  (& inputs)
-                  (& phi-ty))
-                (match (ir.compiler-ir-instr-seq-borrow instrs 1)
-                  [(Jump head-label)
-                    (opt-phi-cmp-fold-chain-try-forward!
-                      (OptPhiCmpFoldChainKey
-                        type-segment-bases
-                        merge-label
-                        phi-var
-                        head-label
-                        0)
-                      index
-                      uses
-                      (& instrs)
-                      (& inputs)
-                      (& phi-ty))]
-                  [_ (No)]))]
-            [_ (No)])))]))
-
-(define (opt-phi-cmp-fold-first-list!
-  [type-segment-bases : i64]
-  [all-blocks : (& ir.CompilerIrBlockList)]
-  [index : (& index OptCfgIndex)]
-  [uses : (&mut uses (__tl_dyn-array i64))]
-  [blocks : (& blocks (Slice ir.CompilerIrBlock))]) : OptPhiCmpFoldRewrite
-  (for [i (iterator.range 0 (array-length blocks))]
-    (match (opt-phi-cmp-fold-try-block!
-      type-segment-bases
-      all-blocks
-      index
-      uses
-      (& (array-ref blocks i)))
-      [(No) unit]
-      [(InPlace) (return (InPlace))]
-      [(Some next) (return (Some next))]))
-  (No))
-
-;; One site per round.
-(define (opt-phi-cmp-fold-fuel) : i64
-  64)
-
-(define (opt-phi-cmp-fold-blocks-raw
-  [type-segment-bases : i64]
-  [blocks : ir.CompilerIrBlockList]
-  [frame : i64]
-  [remaining : i64]) : OptBlockListPassResult
-  (let
-    [current : ir.CompilerIrBlockList blocks]
-    [left : i64 remaining]
-    [changed? : bool false]
-    (while (> left 0)
-      (let
-        [index : OptCfgIndex (opt-cfg-index-build (& current))]
-        [uses : (__tl_dyn-array i64)
-          (opt-collect-blocks-uses-array frame (& current))]
-        (match (opt-phi-cmp-fold-first-list!
-          type-segment-bases
-          (& current)
-          (& index)
-          (&mut uses)
-          (ir.compiler-ir-block-list-view (& current)))
-          [(No) (return (Result current changed?))]
-          [(InPlace)
-            (set! changed? true)
-            (-= left 1)]
-          [(Some next)
-            (set! current next)
-            (set! changed? true)
-            (-= left 1)])))
-    (Result current changed?)))
-
-;; The edge retargeting and the phi repair mutate instruction sequences in
-;; place, so the pass works on a deep block/instruction clone and leaves its
-;; input untouched.
-(define (opt-phi-cmp-fold-blocks
-  [type-segment-bases : i64]
-  [blocks : (& ir.CompilerIrBlockList)]
-  [frame : i64]
-  [remaining : i64]) : OptBlockListPassResult
-  (opt-phi-cmp-fold-blocks-raw
-    type-segment-bases
-    (opt-bool-branch-clone-blocks blocks)
-    frame
-    remaining))
-
-;; Cheap admission test, run over every block of every function: the whole
-;; matched shape minus the questions that need the CFG index or the use census
-;; (predecessors, RPO, the other uses of the phi and the compare). Admitting a
-;; function the matcher then declines is only wasted work; rejecting one it
-;; would have rewritten would be a miss, so this stays strictly weaker than the
-;; matcher.
-(define (opt-phi-cmp-fold-merge-candidate?
-  [instrs : (& ir.CompilerIrInstrSeq)]
-  [phi-var : i64]) : bool
-  (match (ir.compiler-ir-instr-seq-borrow instrs 1)
-    [(BinOp cmp-var op lhs rhs cmp-ty)
-      (and
-        (opt-bool-branch-compare-op? (& op))
-        (if (opt-phi-cmp-fold-value-is-var? lhs phi-var)
-          (opt-const-value? (& rhs) (& cmp-ty))
-          (and
-            (opt-phi-cmp-fold-value-is-var? rhs phi-var)
-            (opt-const-value? (& lhs) (& cmp-ty))))
-        (match (ir.compiler-ir-instr-seq-borrow instrs 2)
-          [(Branch (Var cond-var) _ _) (= cond-var cmp-var)]
-          [_ false]))]
-    [_ false]))
 
 ;; The jump-separated form is admitted on the phi alone -- whether the block it
 ;; falls into compares the join is a question for the matcher, which owns the
@@ -41660,56 +40602,6 @@
           [(Var _) (set! vars? true)]
           [_ (set! literals? true)])))
     (and vars? literals?)))
-
-(define (opt-phi-cmp-fold-forward-candidate?
-  [instrs : (& ir.CompilerIrInstrSeq)]
-  [inputs : (& ir.CompilerIrPhiInputSeq)]) : bool
-  (and
-    (match (ir.compiler-ir-instr-seq-borrow instrs 1)
-      [(Jump _) true]
-      [_ false])
-    (opt-phi-cmp-fold-inputs-mixed? inputs false false)))
-
-(define (opt-phi-cmp-fold-block-candidate? [block : ir.CompilerIrBlock]) : bool
-  (match block
-    [(Block _ instrs)
-      (let
-        [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
-        (and
-          (or (= count 2) (= count 3))
-          (match (ir.compiler-ir-instr-seq-ref instrs 0)
-            [(Phi phi-var inputs phi-ty)
-              (and
-                (or (opt-int-or-char-type? phi-ty) (opt-bool-type? phi-ty))
-                (if (= count 3)
-                  (opt-phi-cmp-fold-merge-candidate? (& instrs) phi-var)
-                  (opt-phi-cmp-fold-forward-candidate? (& instrs) (& inputs))))]
-            [_ false])))]))
-
-(define (opt-phi-cmp-fold-blocks-have-candidate?
-  [blocks : (& blocks ir.CompilerIrBlockList)]) : bool
-  (opt-blocks-any-block? blocks opt-phi-cmp-fold-block-candidate?))
-
-(define (opt-phi-cmp-fold-function-with-context-result
-  [type-segment-bases : i64]
-  [context : (& OptCfgContext)]
-  [verified? : bool]
-  [func : (& ir.CompilerIrFunction)]) : OptFunctionRewriteResult
-  (match func
-    [(Function _ _ _ frame blocks _ _)
-      (opt-branch-function-rewrite
-        "phi_cmp_fold"
-        func
-        context
-        verified?
-        (opt-phi-cmp-fold-blocks-have-candidate? blocks)
-        (match (opt-phi-cmp-fold-blocks
-          type-segment-bases
-          (& blocks)
-          frame
-          (opt-phi-cmp-fold-fuel))
-          [(Result next changed?)
-            (OptBlockRewriteResult.Result next frame changed?)]))]))
 
 ;; Gate for the bool-branch `and`-chain pass: does any conditional branch test a
 ;; value that an `and` materialized in this function?
@@ -42990,14 +41882,6 @@
                                   edge.origin-label))
                               true))])])])])]))))
 
-(define (opt-thread-apply-edge!
-  [index : (& index OptCfgIndex)]
-  [uses : (&mut uses (__tl_dyn-array i64))]
-  [chain : (& OptThreadVia)]
-  [merge-instrs : (& ir.CompilerIrInstrSeq)]
-  [edge : OptThreadEdgeSpec]) : bool
-  (opt-thread-check-edge! index uses chain merge-instrs edge true))
-
 (define (opt-thread-apply-edge-budgeted!
   [budget : (&mut budget (__tl_dyn-array i64))]
   [index : (& index OptCfgIndex)]
@@ -44214,31 +43098,52 @@
     i64
     i64))
 
+;; Leading Movs nothing reads are no part of a link: they are what inlining
+;; leaves of a literal argument before the round's dce has run, and threading
+;; past the link only drops them with it.
+(define (opt-thread-chain-dead-movs
+  [uses : (& uses (__tl_dyn-array i64))]
+  [instrs : (& ir.CompilerIrInstrSeq)]) : i64
+  (let
+    [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
+    [slot : i64 0]
+    (while (< slot count)
+      (match (ir.compiler-ir-instr-seq-borrow instrs slot)
+        [(Mov dst _ _)
+          (if (= (opt-bool-branch-use-count uses dst) 0)
+            (+= slot 1)
+            (return slot))]
+        [_ (return slot)]))
+    slot))
+
 (define (opt-thread-chain-link
   [uses : (& uses (__tl_dyn-array i64))]
   [instrs : (& ir.CompilerIrInstrSeq)]) : OptThreadLink
-  (if (= (ir.compiler-ir-instr-seq-count instrs) 1)
-    (match (ir.compiler-ir-instr-seq-borrow instrs 0)
-      [(Branch (Var cond-var) true-label false-label)
-        (if (= true-label false-label)
-          (No)
-          (Some (Eq) (Bool) (Var cond-var) (Bool true) true-label false-label))]
-      [_ (No)])
-    (if (not (= (ir.compiler-ir-instr-seq-count instrs) 2))
-      (No)
-      (match (ir.compiler-ir-instr-seq-ref instrs 0)
-        [(BinOp cmp-var op lhs rhs cmp-ty)
-          (match (ir.compiler-ir-instr-seq-borrow instrs 1)
-            [(Branch (Var cond-var) true-label false-label)
-              (if (and
-                (= cond-var cmp-var)
-                (not (= true-label false-label))
-                (opt-thread-compare-threadable-op? op)
-                (= (opt-bool-branch-use-count uses cmp-var) 1))
-                (Some op cmp-ty lhs rhs true-label false-label)
-                (No))]
-            [_ (No)])]
-        [_ (No)]))))
+  (let
+    [start : i64 (opt-thread-chain-dead-movs uses instrs)]
+    [count : i64 (- (ir.compiler-ir-instr-seq-count instrs) start)]
+    (if (= count 1)
+      (match (ir.compiler-ir-instr-seq-borrow instrs start)
+        [(Branch (Var cond-var) true-label false-label)
+          (if (= true-label false-label)
+            (No)
+            (Some (Eq) (Bool) (Var cond-var) (Bool true) true-label false-label))]
+        [_ (No)])
+      (if (not (= count 2))
+        (No)
+        (match (ir.compiler-ir-instr-seq-ref instrs start)
+          [(BinOp cmp-var op lhs rhs cmp-ty)
+            (match (ir.compiler-ir-instr-seq-borrow instrs (+ start 1))
+              [(Branch (Var cond-var) true-label false-label)
+                (if (and
+                  (= cond-var cmp-var)
+                  (not (= true-label false-label))
+                  (opt-thread-compare-threadable-op? op)
+                  (= (opt-bool-branch-use-count uses cmp-var) 1))
+                  (Some op cmp-ty lhs rhs true-label false-label)
+                  (No))]
+              [_ (No)])]
+          [_ (No)])))))
 
 ;; Is `label` a link entered from `from-label` alone and forward of it?
 (define (opt-thread-chain-link-block?
@@ -56774,663 +55679,8 @@
             [(Result out out-frame)
               (opt-function-with-frame-blocks (& func) out-frame out)])))]))
 
-;; --- proven-safe div/rem guard elision --------------------------------------
-;;
-;; This pass marks integer div/rem as non-trapping only from facts established by
-;; explicit dominating CFG edge checks. It deliberately ignores casts and joins:
-;; a fact reaches a successor only when that successor has exactly one reachable
-;; predecessor, so facts are never accidentally unioned across paths.
-(defenum OptDivRemFactKind
-  (NonZero)
-  (NotNegOne)
-  (NotSignedMin))
-
-(defenum OptDivRemFact
-  (Fact i64 ast.AstType OptDivRemFactKind))
-
-(defenum OptDivRemFacts
-  (Nil)
-  (Cons OptDivRemFact (Box OptDivRemFacts)))
-
-(defenum OptDivRemCmp
-  (NoCmp)
-  (Cmp ir.CompilerIrBinOp ir.CompilerIrValue ir.CompilerIrValue ast.AstType i64))
-
-(defenum OptDivRemBlockResult
-  (NoBlock)
-  (SomeBlock ir.CompilerIrBlock))
-
-(defenum OptDivRemInstrRewrite
-  (Rewrite OptDivRemFacts ir.CompilerIrInstrSeq))
-
-(defenum OptDivRemBlockRewrite
-  (Rewrite ir.CompilerIrBlock OptDivRemFacts))
-
-(define (opt-divrem-fact-kind-eq?
-  [a : OptDivRemFactKind]
-  [b : OptDivRemFactKind]) : bool
-  (match a
-    [(NonZero)
-      (match b
-        [(NonZero) true]
-        [_ false])]
-    [(NotNegOne)
-      (match b
-        [(NotNegOne) true]
-        [_ false])]
-    [(NotSignedMin)
-      (match b
-        [(NotSignedMin) true]
-        [_ false])]))
-
-(define (opt-divrem-facts-contains-kind?
-  [type-segment-bases : i64]
-  [facts : (& facts OptDivRemFacts)]
-  [var : i64]
-  [ty : (& ast.AstType)]
-  [kind : OptDivRemFactKind]) : bool
-  (match facts
-    [(Nil) false]
-    [(Cons fact rest)
-      (match fact
-        [(Fact fact-var fact-ty fact-kind)
-          (if (and
-            (= fact-var var)
-            (opt-type-eq type-segment-bases fact-ty ty)
-            (opt-divrem-fact-kind-eq? fact-kind kind))
-            true
-            (opt-divrem-facts-contains-kind?
-              type-segment-bases
-              (deref rest)
-              var
-              ty
-              kind))])]))
-
-(define (opt-divrem-facts-add-kind
-  [type-segment-bases : i64]
-  [facts : OptDivRemFacts]
-  [var : i64]
-  [ty : (& ast.AstType)]
-  [kind : OptDivRemFactKind]) : OptDivRemFacts
-  (if (opt-divrem-facts-contains-kind? type-segment-bases (& facts) var ty kind)
-    facts
-    (Cons (Fact var (ast.ty-node-persist ty) kind) (box facts))))
-
-(define (opt-divrem-facts-remove-var [facts : OptDivRemFacts] [var : i64]) : OptDivRemFacts
-  (match facts
-    [(Nil) (Nil)]
-    [(Cons fact rest)
-      (match (& fact)
-        [(Fact fact-var _ _)
-          (let
-            [rest2 : OptDivRemFacts
-              (opt-divrem-facts-remove-var (deref rest) var)]
-            (if (= fact-var var)
-              rest2
-              (Cons fact (box rest2))))])]))
-
-(defstruct OptDivRemProof
-  (nonzero? bool)
-  (not-neg-one? bool)
-  (not-signed-min? bool))
-
-(define (opt-divrem-compare-proof
-  [ty : (& ast.AstType)]
-  [op : (& ir.CompilerIrBinOp)]
-  [value : i64]) : OptDivRemProof
-  (let
-    [minimum : i64 (opt-signed-min ty)]
-    (match op
-      [(Eq) (OptDivRemProof (!= value 0) (!= value -1) (!= value minimum))]
-      [(Ne) (OptDivRemProof (= value 0) (= value -1) (= value minimum))]
-      [(Gt)
-        (OptDivRemProof
-          (opt-typed-ge? value 0 ty)
-          (>= value -1)
-          (>= value minimum))]
-      [(Ge)
-        (OptDivRemProof
-          (opt-typed-gt? value 0 ty)
-          (>= value 0)
-          (> value minimum))]
-      [(Lt)
-        (OptDivRemProof
-          (and (opt-signed-integer-type? ty) (<= value 0))
-          (<= value -1)
-          false)]
-      [(Le)
-        (OptDivRemProof
-          (and (opt-signed-integer-type? ty) (< value 0))
-          (<= value -2)
-          false)]
-      [_ (OptDivRemProof false false false)])))
-
-(define (opt-divrem-add-compare-facts
-  [type-segment-bases : i64]
-  [facts : OptDivRemFacts]
-  [var : i64]
-  [ty : (& ast.AstType)]
-  [op : (& ir.CompilerIrBinOp)]
-  [value : i64]) : OptDivRemFacts
-  (when
-    (opt-integer-type? ty)
-    (let
-      [signed? : bool (opt-signed-integer-type? ty)]
-      [proof : OptDivRemProof (opt-divrem-compare-proof ty op value)]
-      (when
-        proof.nonzero?
-        (set!
-          facts
-          (opt-divrem-facts-add-kind type-segment-bases facts var ty (NonZero))))
-      (when
-        (and signed? proof.not-neg-one?)
-        (set!
-          facts
-          (opt-divrem-facts-add-kind
-            type-segment-bases
-            facts
-            var
-            ty
-            (NotNegOne))))
-      (when
-        (and signed? proof.not-signed-min?)
-        (set!
-          facts
-          (opt-divrem-facts-add-kind
-            type-segment-bases
-            facts
-            var
-            ty
-            (NotSignedMin))))))
-  facts)
-
-(define (opt-divrem-edge-compare-op
-  [op : ir.CompilerIrBinOp]
-  [truthy-edge? : bool]) : ir.CompilerIrBinOp
-  (if truthy-edge?
-    op
-    (opt-invert-compare-op op)))
-
-(define (opt-divrem-value-type
-  [types : (& types OptSsaVarTypes)]
-  [value : (& value ir.CompilerIrValue)]
-  [fallback : ast.AstType]) : ast.AstType
-  (match value
-    [(Var var)
-      (match (opt-ssa-var-types-lookup types var)
-        [(Some ty) ty]
-        [(No) fallback])]
-    [_ fallback]))
-
-(define (opt-divrem-add-edge-facts-from-cmp
-  [type-segment-bases : i64]
-  [facts : OptDivRemFacts]
-  [types : (& types OptSsaVarTypes)]
-  [instrs : (& instrs ir.CompilerIrInstrSeq)]
-  [cmp-index : i64]
-  [op : (& ir.CompilerIrBinOp)]
-  [lhs : (& ir.CompilerIrValue)]
-  [rhs : (& ir.CompilerIrValue)]
-  [ty : (& ast.AstType)]) : OptDivRemFacts
-  (let
-    [operand-ty : ast.AstType
-      (match lhs
-        [(Var _) (opt-divrem-value-type types lhs (ast.ty-node-persist ty))]
-        [_ (opt-divrem-value-type types rhs (ast.ty-node-persist ty))])]
-    (match lhs
-      [(Var var)
-        (if (opt-divrem-var-defined-at-or-after? instrs cmp-index var)
-          facts
-          (match (opt-normalize-scalar-to-i64 rhs operand-ty)
-            [(Some value)
-              (opt-divrem-add-compare-facts
-                type-segment-bases
-                facts
-                var
-                (& operand-ty)
-                op
-                value)]
-            [(None) facts]))]
-      [_
-        (match rhs
-          [(Var var)
-            (if (opt-divrem-var-defined-at-or-after? instrs cmp-index var)
-              facts
-              (match (opt-normalize-scalar-to-i64 lhs operand-ty)
-                [(Some value)
-                  (opt-divrem-add-compare-facts
-                    type-segment-bases
-                    facts
-                    var
-                    (& operand-ty)
-                    (& (opt-swap-compare-op (ir.clone-compiler-ir-bin-op op)))
-                    value)]
-                [(None) facts]))]
-          [_ facts])])))
-
-(define (opt-divrem-edge-facts
-  [type-segment-bases : i64]
-  [facts : OptDivRemFacts]
-  [types : (& types OptSsaVarTypes)]
-  [instrs : (& instrs ir.CompilerIrInstrSeq)]
-  [cond : (& cond ir.CompilerIrValue)]
-  [truthy-edge? : bool]) : OptDivRemFacts
-  (match cond
-    [(Var cond-var)
-      (match (opt-divrem-find-cmp-def instrs cond-var)
-        [(Cmp op lhs rhs ty cmp-index)
-          (opt-divrem-add-edge-facts-from-cmp
-            type-segment-bases
-            facts
-            types
-            instrs
-            cmp-index
-            (& (opt-divrem-edge-compare-op op truthy-edge?))
-            (& lhs)
-            (& rhs)
-            (& ty))]
-        [(NoCmp) facts])]
-    [_ facts]))
-
-(define (opt-divrem-find-cmp-def-from
-  [instrs : (& instrs ir.CompilerIrInstrSeq)]
-  [index : i64]
-  [cond-var : i64]) : OptDivRemCmp
-  (if (< index 0)
-    (NoCmp)
-    (match (ir.compiler-ir-instr-seq-ref instrs index)
-      [(BinOp dst op lhs rhs ty)
-        (if (and (= dst cond-var) (opt-compare-op? op))
-          (Cmp op lhs rhs ty index)
-          (opt-divrem-find-cmp-def-from instrs (- index 1) cond-var))]
-      [_ (opt-divrem-find-cmp-def-from instrs (- index 1) cond-var)])))
-
-(define (opt-divrem-find-cmp-def
-  [instrs : (& instrs ir.CompilerIrInstrSeq)]
-  [cond-var : i64]) : OptDivRemCmp
-  (opt-divrem-find-cmp-def-from
-    instrs
-    (- (ir.compiler-ir-instr-seq-count instrs) 1)
-    cond-var))
-
-(define (opt-divrem-instr-def-var [instr : (& ir.CompilerIrInstr)]) : option_i64.Option
-  (match instr
-    [(CallIndirect payload) (Some payload.dst)]
-    [(CallIndirectC payload) (Some payload.dst)]
-    [_ (opt-instr-def-var instr)]))
-
-(define (opt-divrem-instr-defines-var?
-  [instr : (& ir.CompilerIrInstr)]
-  [var : i64]) : bool
-  (match (opt-divrem-instr-def-var instr)
-    [(Some dst) (= dst var)]
-    [(None) false]))
-
-(define (opt-divrem-var-defined-at-or-after-from?
-  [instrs : (& instrs ir.CompilerIrInstrSeq)]
-  [index : i64]
-  [count : i64]
-  [var : i64]) : bool
-  (for [index (iterator.range index count)]
-    (when
-      (opt-divrem-instr-defines-var?
-        (ir.compiler-ir-instr-seq-borrow instrs index)
-        var)
-      (return true)))
-  false)
-
-(define (opt-divrem-var-defined-at-or-after?
-  [instrs : (& instrs ir.CompilerIrInstrSeq)]
-  [index : i64]
-  [var : i64]) : bool
-  (opt-divrem-var-defined-at-or-after-from?
-    instrs
-    index
-    (ir.compiler-ir-instr-seq-count instrs)
-    var))
-
-(define (opt-divrem-literal-proves-kind?
-  [value : (& ir.CompilerIrValue)]
-  [ty : (& ty ast.AstType)]
-  [kind : OptDivRemFactKind]) : bool
-  (match (opt-normalize-scalar-to-i64 value ty)
-    [(Some n)
-      (match kind
-        [(NonZero) (!= n 0)]
-        [(NotNegOne)
-          (if (opt-signed-integer-type? ty)
-            (!= n (- 0 1))
-            true)]
-        [(NotSignedMin)
-          (if (opt-signed-integer-type? ty)
-            (!= n (opt-signed-min ty))
-            true)])]
-    [(None) false]))
-
-(define (opt-divrem-value-proves-kind?
-  [type-segment-bases : i64]
-  [facts : (& facts OptDivRemFacts)]
-  [value : (& ir.CompilerIrValue)]
-  [ty : (& ty ast.AstType)]
-  [kind : OptDivRemFactKind]) : bool
-  (if (opt-divrem-literal-proves-kind? value ty kind)
-    true
-    (match value
-      [(Var var)
-        (opt-divrem-facts-contains-kind? type-segment-bases facts var ty kind)]
-      [_ false])))
-
-(define (opt-divrem-proven-safe?
-  [type-segment-bases : i64]
-  [facts : (& facts OptDivRemFacts)]
-  [lhs : (& ir.CompilerIrValue)]
-  [rhs : (& ir.CompilerIrValue)]
-  [ty : (& ty ast.AstType)]) : bool
-  (if (not (opt-integer-type? ty))
-    false
-    (if (opt-unsigned-integer-type? ty)
-      (opt-divrem-value-proves-kind? type-segment-bases facts rhs ty (NonZero))
-      (and
-        (opt-divrem-value-proves-kind?
-          type-segment-bases
-          facts
-          rhs
-          ty
-          (NonZero))
-        (or
-          (opt-divrem-value-proves-kind?
-            type-segment-bases
-            facts
-            rhs
-            ty
-            (NotNegOne))
-          (opt-divrem-value-proves-kind?
-            type-segment-bases
-            facts
-            lhs
-            ty
-            (NotSignedMin)))))))
-
-(define (opt-divrem-rewrite-op
-  [type-segment-bases : i64]
-  [facts : (& facts OptDivRemFacts)]
-  [op : ir.CompilerIrBinOp]
-  [lhs : (& ir.CompilerIrValue)]
-  [rhs : (& ir.CompilerIrValue)]
-  [ty : (& ty ast.AstType)]) : ir.CompilerIrBinOp
-  (match (& op)
-    [(Div)
-      (if (opt-divrem-proven-safe? type-segment-bases facts lhs rhs ty)
-        (SafeDiv)
-        op)]
-    [(Mod)
-      (if (opt-divrem-proven-safe? type-segment-bases facts lhs rhs ty)
-        (SafeMod)
-        op)]
-    [_ op]))
-
-(define (opt-divrem-rewrite-instr
-  [type-segment-bases : i64]
-  [facts : (& facts OptDivRemFacts)]
-  [instr : ir.CompilerIrInstr]) : ir.CompilerIrInstr
-  (match (& instr)
-    [(BinOp dst op lhs rhs ty)
-      (when
-        (and
-          (match (& op)
-            [(or (Div) (Mod)) true]
-            [_ false])
-          (or
-            (opt-value-tainted? (& lhs))
-            (opt-value-tainted? (& rhs))
-            (opt-value-tainted? (& (ir.CompilerIrValue.Var dst)))))
-        (return instr))
-      (BinOp
-        dst
-        (opt-divrem-rewrite-op
-          type-segment-bases
-          facts
-          (ir.clone-compiler-ir-bin-op op)
-          lhs
-          rhs
-          ty)
-        (ir.compiler-ir-clone-value lhs)
-        (ir.compiler-ir-clone-value rhs)
-        (ast.ty-node-persist ty))]
-    [_ instr]))
-
-(define (opt-divrem-facts-after-instr
-  [facts : OptDivRemFacts]
-  [instr : (& ir.CompilerIrInstr)]) : OptDivRemFacts
-  (match (opt-divrem-instr-def-var instr)
-    [(Some dst) (opt-divrem-facts-remove-var facts dst)]
-    [(None) facts]))
-
-;; 1:1 rewrite with forward-threaded facts; the output lands in a right-sized
-;; dense array. Output is fresh; `instrs` is untouched.
-(define (opt-divrem-rewrite-instr-seq
-  [type-segment-bases : i64]
-  [facts : OptDivRemFacts]
-  [instrs : (& ir.CompilerIrInstrSeq)]) : OptDivRemInstrRewrite
-  (let
-    [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
-    [out : (__tl_dyn-array ir.CompilerIrInstr)
-      (__tl_make-array ir.CompilerIrInstr count)]
-    [current : OptDivRemFacts facts]
-    (for [index (iterator.range 0 count)]
-      (let
-        [rewritten : ir.CompilerIrInstr
-          (opt-divrem-rewrite-instr
-            type-segment-bases
-            current
-            (ir.compiler-ir-instr-seq-ref instrs index))]
-        (set! current (opt-divrem-facts-after-instr current (& rewritten)))
-        (set! (array-ref out index) rewritten)))
-    (Rewrite current (ir.CompilerIrInstrSeq out count))))
-
-(define (opt-divrem-rewrite-block
-  [type-segment-bases : i64]
-  [facts : OptDivRemFacts]
-  [block : (& ir.CompilerIrBlock)]) : OptDivRemBlockRewrite
-  (match block
-    [(Block label instrs)
-      (match (opt-divrem-rewrite-instr-seq type-segment-bases facts (& instrs))
-        [(Rewrite final-facts rewritten)
-          (Rewrite (Block label rewritten) final-facts)])]))
-
-(define (opt-divrem-reachable-pred-count
-  [index : (& index OptCfgIndex)]
-  [id : i64]) : i64
-  (if (and (>= id 0) (< id (opt-cfg-index-block-count index)))
-    (let
-      [preds (& index.preds)]
-      [end : i64 (array-ref preds.offsets (+ id 1))]
-      [count : i64 0]
-      (for [edge (iterator.range (array-ref preds.offsets id) end)]
-        (let
-          [pred : i64 (array-ref preds.edges edge)]
-          (if (array-ref index.reachable pred)
-            (+= count 1)
-            unit)))
-      count)
-    0))
-
-(define (opt-divrem-set-successor-facts!
-  [index : (& index OptCfgIndex)]
-  [facts-by-id : (&mut facts-by-id (__tl_dyn-array OptDivRemFacts))]
-  [label : i64]
-  [facts : OptDivRemFacts]) : unit
-  (match (opt-cfg-index-id index label)
-    [(Some id)
-      (if (and
-        (array-ref index.reachable id)
-        (= (opt-divrem-reachable-pred-count index id) 1))
-        (set! (array-ref facts-by-id id) facts)
-        unit)]
-    [(None) unit]))
-
-(define (opt-divrem-facts-clone [facts : (& OptDivRemFacts)]) : OptDivRemFacts
-  (match facts
-    [(Nil) (Nil)]
-    [(Cons fact rest)
-      (match fact
-        [(Fact var ty kind)
-          (Cons
-            (Fact var (ast.ty-node-persist ty) kind)
-            (box (opt-divrem-facts-clone rest)))])]))
-
-(define (opt-divrem-propagate-terminator!
-  [type-segment-bases : i64]
-  [index : (& index OptCfgIndex)]
-  [facts-by-id : (&mut facts-by-id (__tl_dyn-array OptDivRemFacts))]
-  [facts : OptDivRemFacts]
-  [types : (& types OptSsaVarTypes)]
-  [instrs : (& instrs ir.CompilerIrInstrSeq)]
-  [terminator : (& ir.CompilerIrInstr)]) : unit
-  (match terminator
-    [(Jump label)
-      (opt-divrem-set-successor-facts! index facts-by-id label facts)]
-    [(Branch cond true-label false-label)
-      (opt-divrem-set-successor-facts!
-        index
-        facts-by-id
-        true-label
-        (opt-divrem-edge-facts
-          type-segment-bases
-          (opt-divrem-facts-clone (& facts))
-          types
-          instrs
-          cond
-          true))
-      (opt-divrem-set-successor-facts!
-        index
-        facts-by-id
-        false-label
-        (opt-divrem-edge-facts type-segment-bases facts types instrs cond false))]
-    [_ unit]))
-
-(define (opt-divrem-propagate-block!
-  [type-segment-bases : i64]
-  [index : (& index OptCfgIndex)]
-  [facts-by-id : (&mut facts-by-id (__tl_dyn-array OptDivRemFacts))]
-  [facts : OptDivRemFacts]
-  [types : (& types OptSsaVarTypes)]
-  [block : (& ir.CompilerIrBlock)]) : unit
-  (match block
-    [(Block _ instrs)
-      (let
-        [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
-        (if (> count 0)
-          (opt-divrem-propagate-terminator!
-            type-segment-bases
-            index
-            facts-by-id
-            facts
-            types
-            instrs
-            (ir.compiler-ir-instr-seq-borrow instrs (- count 1)))
-          unit))]))
-
-(define (opt-divrem-process-rpo!
-  [type-segment-bases : i64]
-  [index : (& OptCfgIndex)]
-  [types : (& OptSsaVarTypes)]
-  [facts-by-id : (&mut (__tl_dyn-array OptDivRemFacts))]
-  [out : (&mut (__tl_dyn-array OptDivRemBlockResult))]) : unit
-  (for [slot (iterator.range 0 index.reach-count)]
-    (let
-      [id : i64 (opt-cfg-index-rpo-id index slot)]
-      (match (opt-cfg-index-block index id)
-        [(Some block)
-          (match (opt-divrem-rewrite-block
-            type-segment-bases
-            (replace! (array-ref facts-by-id id) (Nil))
-            block)
-            [(Rewrite rewritten final-facts)
-              (opt-divrem-propagate-block!
-                type-segment-bases
-                index
-                facts-by-id
-                final-facts
-                types
-                (& rewritten))
-              (set! (array-ref out id) (SomeBlock rewritten))])]
-        [(No) unit]))))
-
-(define (opt-divrem-materialize-block
-  [context : (& OptCfgContext)]
-  [out : (& (__tl_dyn-array OptDivRemBlockResult))]
-  [block : ir.CompilerIrBlock]) : ir.CompilerIrBlock
-  (match (& block)
-    [(Block label _)
-      (match (opt-cfg-index-id context.index label)
-        [(Some id)
-          (if (and (>= id 0) (< id (array-length out)))
-            (match (owned_view.compiler-owned-element-view out id)
-              [(SomeBlock rewritten) rewritten]
-              [(NoBlock) block])
-            block)]
-        [(None) block])]))
-
-;; Cheap any-Div/Mod pre-scan for the divrem-safety pass (allocation-free: no
-;; facts, no copies, returns at the first hit). The pass can only rewrite
-;; CompilerIrBinOp.Div / CompilerIrBinOp.Mod ops -- opt-divrem-rewrite-op is
-;; identity for every other op -- so a function containing neither op is
-;; returned unchanged, exactly the content the full pass materializes for it
-;; (no block rewrite can fire), without building the SSA facts, the per-block
-;; fact/result arrays, or the per-block rewrite copies.
-(define (opt-divrem-instr-has-divmod? [instr : ir.CompilerIrInstr]) : bool
-  (match instr
-    [(BinOp _ op _ _ _)
-      (match op
-        [(or (Div) (Mod)) true]
-        [_ false])]
-    [_ false]))
-
-(define (opt-divrem-blocks-have-divmod?
-  [blocks : (& blocks ir.CompilerIrBlockList)]) : bool
-  (opt-blocks-any? blocks opt-divrem-instr-has-divmod?))
-
-(define (opt-divrem-safety-blocks-with-context
-  [frame : i64]
-  [type-segment-bases : i64]
-  [representations : (& ir.CompilerIrRepresentationIndex)]
-  [context : OptCfgContext]
-  [params : (& ir.CompilerIrParamSeq)]
-  [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrBlockList
-  (if (not (opt-divrem-blocks-have-divmod? blocks))
-    ;; No Div/Mod op anywhere: every rewrite is identity, so the pass output
-    ;; equals the input; skip the SSA facts build and the per-block copies.
-    blocks
-    (if (opt-value-function-branches-tainted? frame (& blocks))
-      blocks
-      (let
-        [index (& context.index)]
-        [count : i64 (opt-cfg-index-block-count index)]
-        [ssa-facts : OptSsaFacts
-          (opt-ssa-facts-from-function-with-representations
-            type-segment-bases
-            representations
-            params
-            blocks)]
-        [types : OptSsaVarTypes
-          (match ssa-facts
-            [(Facts _ _ fact-types) fact-types])]
-        [facts : (__tl_dyn-array OptDivRemFacts)
-          (__tl_make-array OptDivRemFacts count)]
-        [out : (__tl_dyn-array OptDivRemBlockResult)
-          (__tl_make-array OptDivRemBlockResult count)]
-        (opt-cfg-index-refresh-blocks! (& index) blocks)
-        (opt-divrem-process-rpo!
-          type-segment-bases
-          index
-          (& types)
-          (&mut facts)
-          (&mut out))
-        (opt-blocks-map blocks opt-divrem-materialize-block context (& out))))))
-
-;; Program facts for function-scope global-cell invariance (the entry loads,
-;; opt-global-entry-loads): which globals can have their cell loaded once at a function's entry
+;; Program facts for function-scope global-cell invariance (the "global_cell"
+;; pass): which globals can have their cell loaded once at a function's entry
 ;; and have every in-function use rewritten to that SSA var. `addr-taken`
 ;; holds every global whose `CompilerIrValue.GlobalAddr` appears anywhere in the
 ;; program (a store_ptr/syscall/callee could write the cell through such a
@@ -61889,9 +60139,7 @@
 (define (opt-unroll-nonneg-fuel) : i64
   6)
 
-;; A constant divide in either spelling. `divrem_safety` runs BELOW this pass
-;; but the pipeline ITERATES, so a loop first versioned on a later round sees
-;; the `SafeDiv` the earlier round's proof produced. The two differ only in
+;; A constant divide in either spelling. `Div` and `SafeDiv` differ only in
 ;; whether the backend still emits a zero/overflow guard; the value is the
 ;; same, so every rule here reads them alike.
 (define (opt-unroll-divide-op? [op : (& op ir.CompilerIrBinOp)]) : bool
@@ -64544,9 +62792,10 @@
   [op : (& ir.CompilerIrBinOp)]
   [rhs : (& ir.CompilerIrValue)]
   [ty : (& ast.AstType)]) : bool
-  (match op
-    [(or (SafeDiv) (SafeMod)) false]
-    [_ (not (opt-dce-binop-traps? op rhs ty))]))
+  (not
+    (or
+      (ir.compiler-ir-binop-guard-proven? op rhs)
+      (opt-dce-binop-traps? op rhs ty))))
 
 ;; Locate `ptr-var`'s defining `gep base, iphi` and check the base is
 ;; loop-invariant (defined outside the block).
@@ -87922,6 +86171,21 @@
   (No)
   (Some i64 i64))
 
+;; Every block other than its definition's that reads a var, summarized as one
+;; dominator-tree interval, so "does this successor's subtree hold every such
+;; read" is one test: `lo` is the least DFS entry number of those blocks, `hi`
+;; the greatest exit number, and `out` how many reads they hold (`lo` -1: none).
+;; A phi reads on its incoming edge rather than in its own block, and a block
+;; the tree does not number has no interval, so a var read either way is pinned
+;; (`lo` -2), as is a plain copy.
+(defstruct OptSuccessorSinkReach
+  (def-block (__tl_dyn-array i64))
+  (lo (__tl_dyn-array i64))
+  (hi (__tl_dyn-array i64))
+  (out (__tl_dyn-array i64))
+  (tin (__tl_dyn-array i64))
+  (tout (__tl_dyn-array i64)))
+
 (defstruct OptSuccessorSinkPlanCtx
   (:lifetimes uses)
   (type-segment-bases i64)
@@ -87930,7 +86194,150 @@
   (all-defs (__tl_dyn-array i64))
   (total-uses (& uses (__tl_dyn-array i64)))
   (loop-phi-leaves (__tl_dyn-array i64))
-  (allowed-uses (__tl_dyn-array i64)))
+  (allowed-uses (__tl_dyn-array i64))
+  (reach OptSuccessorSinkReach))
+
+(define (opt-successor-sink-pin-reach!
+  [reach : (&mut reach OptSuccessorSinkReach)]
+  [var : i64]) : unit
+  (when
+    (and (>= var 0) (< var (array-length reach.lo)))
+    (set! (array-ref reach.lo var) -2)))
+
+(define (opt-successor-sink-note-reach!
+  [reach : (&mut reach OptSuccessorSinkReach)]
+  [block : i64]
+  [var : i64]) : unit
+  (when
+    (and
+      (>= var 0)
+      (< var (array-length reach.lo))
+      (not (= (array-ref reach.def-block var) block))
+      (> (array-ref reach.lo var) -2))
+    (let
+      [tin : i64 (array-ref reach.tin block)]
+      [lo : i64 (array-ref reach.lo var)]
+      (if (< tin 0)
+        (opt-successor-sink-pin-reach! reach var)
+        (begin
+          (when (or (< lo 0) (< tin lo)) (set! (array-ref reach.lo var) tin))
+          (when
+            (> (array-ref reach.tout block) (array-ref reach.hi var))
+            (set! (array-ref reach.hi var) (array-ref reach.tout block)))
+          (+= (array-ref reach.out var) 1))))))
+
+(define (opt-successor-sink-reach-build
+  [frame : i64]
+  [blocks : (& blocks ir.CompilerIrBlockList)]
+  [context : (& context OptCfgContext)]) : OptSuccessorSinkReach
+  (let
+    [count : i64 (array-length context.doms.tin)]
+    [reach : OptSuccessorSinkReach
+      (OptSuccessorSinkReach
+        (__tl_make-array i64 frame)
+        (__tl_make-array i64 frame)
+        (__tl_make-array i64 frame)
+        (__tl_make-array i64 frame)
+        (__tl_make-array i64 count)
+        (__tl_make-array i64 count))]
+    (for [id (iterator.range 0 count)]
+      (set! (array-ref reach.tin id) (array-ref context.doms.tin id))
+      (set! (array-ref reach.tout id) (array-ref context.doms.tout id)))
+    (for [var (iterator.range 0 frame)]
+      (set! (array-ref reach.def-block var) -1)
+      (set! (array-ref reach.lo var) -1)
+      (set! (array-ref reach.hi var) -1))
+    (match blocks
+      [(Array seq)
+        (for [pass (iterator.range 0 2)]
+          (for [i (iterator.range 0 (ir.compiler-ir-block-seq-count seq))]
+            (match (ir.compiler-ir-block-seq-borrow seq i)
+              [(Block label instrs)
+                (let
+                  [id : i64
+                    (match (opt-cfg-index-id (& context.index) label)
+                      [(Some id) id]
+                      [(None) -1])]
+                  (for [slot
+                    (iterator.range
+                      0
+                      (ir.compiler-ir-instr-seq-count (& instrs)))]
+                    (let
+                      [instr (ir.compiler-ir-instr-seq-borrow instrs slot)]
+                      (cond
+                        [(= pass 0)
+                          (match (opt-instr-def-var instr)
+                            [(Some dst)
+                              (when
+                                (and (>= dst 0) (< dst frame))
+                                (set! (array-ref reach.def-block dst) id)
+                                ;; A plain copy gains nothing by moving, and
+                                ;; moving it can clone its source apart from
+                                ;; the compares that read that source.
+                                (match instr
+                                  [(Mov _ (Var _) _)
+                                    (opt-successor-sink-pin-reach!
+                                      (&mut reach)
+                                      dst)]
+                                  [_ unit]))]
+                            [(None) unit])]
+                        [(< id 0) unit]
+                        [else
+                          (match instr
+                            [(Phi _ inputs _)
+                              (for [k (iterator.range 0 inputs.len)]
+                                (let
+                                  [input
+                                    (ir.compiler-ir-phi-input-seq-borrow
+                                      inputs
+                                      k)]
+                                  (match (& input.value)
+                                    [(Var var)
+                                      (opt-successor-sink-pin-reach!
+                                        (&mut reach)
+                                        var)]
+                                    [_ unit])))]
+                            [_
+                              (opt-update-instr-uses!
+                                instr
+                                opt-successor-sink-note-reach!
+                                opt-successor-sink-note-reach!
+                                (&mut reach)
+                                id)])]))))])))])
+    reach))
+
+;; A block that is only `compare; branch` is a link of a test chain, the shape
+;; the range-check merge, bit tests and switch formation read; a definition
+;; sunk into it would hide the chain from them.
+(define (opt-successor-sink-test-link?
+  [cfg : (& cfg OptCfgIndex)]
+  [target : i64]) : bool
+  (match (opt-cfg-index-find-block cfg target)
+    [(Some (Block _ instrs))
+      (let
+        [count : i64 (ir.compiler-ir-instr-seq-count (& instrs))]
+        (and
+          (<= count 2)
+          (match (ir.compiler-ir-instr-seq-borrow instrs (- count 1))
+            [(Branch _ _ _) true]
+            [_ false])))]
+    [(No) false]))
+
+;; Does `target`'s dominator subtree hold every read of `dst` outside its block?
+(define (opt-successor-sink-reach-within?
+  [reach : (& reach OptSuccessorSinkReach)]
+  [cfg : (& cfg OptCfgIndex)]
+  [target : i64]
+  [dst : i64]) : bool
+  (match (opt-cfg-index-id cfg target)
+    [(Some id)
+      (and
+        (>= id 0)
+        (< id (array-length reach.tin))
+        (>= (array-ref reach.tin id) 0)
+        (>= (array-ref reach.lo dst) (array-ref reach.tin id))
+        (<= (array-ref reach.hi dst) (array-ref reach.tout id)))]
+    [(None) false]))
 
 (defstruct OptSuccessorSinkPrepareContext
   (target i64)
@@ -87960,10 +86367,11 @@
     (owned_view.compiler-owned-reference-shared-view uses)
     instr))
 
+;; Sinking runs an operator on fewer paths, so only its own faults matter. The
+;; proven division forms stay where they are even with a literal divisor: the
+;; moved divide does not pay for itself in the successor.
 (define (opt-successor-sink-binop? [op : (& op ir.CompilerIrBinOp)]) : bool
   (match op
-    ;; Faulting operators go through the shared rule; the proven division forms
-    ;; stay excluded as well.
     [(or (SafeDiv) (SafeMod)) false]
     [_ (not (ir.compiler-ir-binop-may-fault? op))]))
 
@@ -87975,6 +86383,13 @@
   (match value
     [(or (Global _) (RuntimeGlobal _)) false]
     [_ true]))
+
+;; A hidden global read may still move when no load barrier follows it in the
+;; source block (`clear?`): the successor reads the same cell contents.
+(define (opt-successor-sink-operand-ok?
+  [clear? : bool]
+  [value : (& value ir.CompilerIrValue)]) : bool
+  (or clear? (opt-successor-sink-stable-value? value)))
 
 (define (opt-successor-sink-stable-values?
   [values : (& values ir.CompilerIrValueSeq)]) : bool
@@ -88024,15 +86439,15 @@
     [(or (Mov _ src _) (Cast _ src _ _) (Bitcast _ src _ _) (UnOp _ _ src _)
          (Word _ src _ _))
       (and
-        (opt-successor-sink-stable-value? (& src))
+        (opt-successor-sink-operand-ok? (<= last-barrier index) (& src))
         (opt-successor-sink-read-clear?
           index
           last-barrier
           (opt-addr-taken-operand? (& src))))]
     [(Gep _ base offset _)
       (and
-        (opt-successor-sink-stable-value? (& base))
-        (opt-successor-sink-stable-value? (& offset))
+        (opt-successor-sink-operand-ok? (<= last-barrier index) (& base))
+        (opt-successor-sink-operand-ok? (<= last-barrier index) (& offset))
         (opt-successor-sink-read-clear?
           index
           last-barrier
@@ -88041,13 +86456,13 @@
             (opt-addr-taken-operand? (& offset)))))]
     [(Load _ src _)
       (and
-        (opt-successor-sink-stable-value? (& src))
+        (opt-successor-sink-operand-ok? (<= last-barrier index) (& src))
         (opt-successor-sink-read-clear? index last-barrier true))]
     [(BinOp _ op lhs rhs _)
       (and
         (opt-successor-sink-binop? (& op))
-        (opt-successor-sink-stable-value? (& lhs))
-        (opt-successor-sink-stable-value? (& rhs))
+        (opt-successor-sink-operand-ok? (<= last-barrier index) (& lhs))
+        (opt-successor-sink-operand-ok? (<= last-barrier index) (& rhs))
         (opt-successor-sink-read-clear?
           index
           last-barrier
@@ -88065,25 +86480,28 @@
             (& words))))]
     [_ false]))
 
-(define (opt-successor-sink-remat-value? [value : (& value ir.CompilerIrValue)]) : bool
+(define (opt-successor-sink-remat-value?
+  [clear? : bool]
+  [value : (& value ir.CompilerIrValue)]) : bool
   (and
-    (opt-successor-sink-stable-value? value)
+    (opt-successor-sink-operand-ok? clear? value)
     (not (opt-addr-taken-operand? value))))
 
 (define (opt-successor-sink-remat-candidate?
+  [clear? : bool]
   [instr : (& instr ir.CompilerIrInstr)]) : bool
   (and
     (not (opt-addr-taken-write? instr))
     (match instr
       [(Gep _ base offset _)
         (and
-          (opt-successor-sink-remat-value? (& base))
-          (opt-successor-sink-remat-value? (& offset)))]
+          (opt-successor-sink-remat-value? clear? (& base))
+          (opt-successor-sink-remat-value? clear? (& offset)))]
       [(BinOp _ op lhs rhs _)
         (and
           (opt-successor-sink-binop? (& op))
-          (opt-successor-sink-remat-value? (& lhs))
-          (opt-successor-sink-remat-value? (& rhs)))]
+          (opt-successor-sink-remat-value? clear? (& lhs))
+          (opt-successor-sink-remat-value? clear? (& rhs)))]
       [_ false])))
 
 (define (opt-successor-sink-subst-value
@@ -88509,6 +86927,7 @@
   [moves : (& moves OptSuccessorSinkMoves)]
   [source : i64]
   [successors : OptLabelSet]
+  [outside-loops? : bool]
   [dst : i64]) : OptSuccessorSinkMaybeLabel
   (if (or (< dst 0) (>= dst plan.frame))
     (No)
@@ -88534,6 +86953,41 @@
                 (when
                   (= (array-ref plan.allowed-uses dst) total)
                   (return (Some target))))))
+          ;; Below the target: every read outside the source block sits in
+          ;; blocks the single-predecessor target dominates, and every read
+          ;; inside it moves to the target too, so the definition still
+          ;; dominates them all. Only a conditional edge outside every loop
+          ;; makes that pay: the definition then stops running on the other
+          ;; successor's paths, and no loop's code is reshaped for nothing.
+          (when
+            (and
+              outside-loops?
+              (> (opt-label-count successors) 1)
+              (>= (array-ref plan.reach.lo dst) 0))
+            (for [i (iterator.range 0 (opt-label-count successors))]
+              (let
+                [target : i64 (opt-label-ref successors i)]
+                (when
+                  (and
+                    (opt-successor-sink-single-pred? cfg source target)
+                    (not (opt-successor-sink-test-link? cfg target))
+                    (opt-successor-sink-reach-within?
+                      (& plan.reach)
+                      cfg
+                      target
+                      dst))
+                  (set! (array-ref plan.allowed-uses dst) 0)
+                  (opt-successor-sink-collect-moved-uses!
+                    moves
+                    target
+                    (&mut plan.allowed-uses))
+                  (when
+                    (=
+                      (+
+                        (array-ref plan.allowed-uses dst)
+                        (array-ref plan.reach.out dst))
+                      total)
+                    (return (Some target)))))))
           (No))))))
 
 (define (opt-successor-sink-fill-defs!
@@ -88581,6 +87035,20 @@
       (for [i (iterator.range 0 (ir.compiler-ir-block-seq-count seq))]
         (match (ir.compiler-ir-block-seq-borrow seq i)
           [(Block _ instrs) (opt-successor-sink-fill-defs! frame instrs defs)]))]))
+
+;; Is `label` a member of any natural loop?
+(define (opt-successor-sink-in-loop?
+  [index : (& index OptCfgIndex)]
+  [loops : (& loops (Slice OptNaturalLoop))]
+  [label : i64]) : bool
+  (for [i (iterator.range 0 (array-length loops))]
+    (when
+      (opt-loop-body-label-member?
+        (& (opt-natural-loop-body-info (& (array-ref loops i))))
+        index
+        label)
+      (return true)))
+  false)
 
 (define (opt-successor-sink-loop-target?
   [index : (& index OptCfgIndex)]
@@ -88802,7 +87270,9 @@
                     (set! (array-ref prep.visiting var) 0)
                     ok))]
               [(and
-                (opt-successor-sink-remat-candidate? (& producer))
+                (opt-successor-sink-remat-candidate?
+                  (<= prep.last-barrier index)
+                  (& producer))
                 (< prep.clone-count 4))
                 (+= prep.clone-count 1)
                 (let
@@ -88940,6 +87410,12 @@
             [moves : OptSuccessorSinkMoves tail]
             [last-barrier : i64
               (opt-successor-sink-last-barrier (& instrs) terminator-index)]
+            [outside-loops? : bool
+              (not
+                (opt-successor-sink-in-loop?
+                  cfg
+                  (opt_natural_loop_vec.view loops)
+                  label))]
             [index : i64 (- terminator-index 1)]
             (while (>= index 0)
               (let
@@ -88957,6 +87433,7 @@
                         (& moves)
                         label
                         successors
+                        outside-loops?
                         dst)
                         [(Some target)
                           (match (opt-successor-sink-prepare-root
@@ -89155,7 +87632,8 @@
         all-defs
         total-uses
         loop-phi-leaves
-        (opt-used-array-new frame))]
+        (opt-used-array-new frame)
+        (opt-successor-sink-reach-build frame (& ready) context))]
     [moves : OptSuccessorSinkMoves (Nil)]
     (match (& ready)
       [(Array seq)
@@ -89237,6 +87715,312 @@
                   false))))]))
     (Result func false)))
 
+;; --- global cell reads below their guard -------------------------------------
+;;
+;; A `mov @g` read where a function starts and consumed only further down --
+;; past an early exit, inside a loop below it -- moves to the nearest block
+;; outside every loop that dominates all of its readers (a phi reads on its
+;; incoming edge). The value read there is the same one: P18's cell mod-ref
+;; table proves that nothing able to run in between -- the rest of the source
+;; block and every block the source dominates but the target does not -- may
+;; write g's cell. A read the source block itself also uses stays. The read
+;; only moves down the dominator tree from a block in no loop, so it runs no
+;; more often than before. No table, no move.
+(defstruct OptCellReadSink
+  (def-block (__tl_dyn-array i64))
+  (def-pos (__tl_dyn-array i64))
+  ;; dominator-tree LCA of the readers outside the source block (-1 none,
+  ;; -2 refused), then the chosen target.
+  (lca (__tl_dyn-array i64))
+  (cell (__tl_dyn-array i64))
+  (target-block (__tl_dyn-array bool)))
+
+(define (opt-cell-read-instr-mask
+  [mod-ref : (& mod-ref OptGlobalModRef)]
+  [instr : (& ir.CompilerIrInstr)]) : i64
+  (match instr
+    [(Store name _ _) (opt-global-mod-ref-instr-store-mask mod-ref name)]
+    [(or (Call _ name _ _) (TailCall name _ _))
+      (opt-global-mod-ref-call-mask mod-ref name)]
+    [(TailCallIndirect _ _ _) (opt-global-mod-ref-any)]
+    [_
+      (opt-global-mod-ref-effect-mask
+        (opt-instr-effect (& opt-function-addr-taken.marks) instr))]))
+
+(define (opt-cell-read-note!
+  [st : (&mut st OptCellReadSink)]
+  [doms : (& doms OptDomInfo)]
+  [block : i64]
+  [var : i64]) : unit
+  (when
+    (and
+      (>= var 0)
+      (< var (array-length st.def-block))
+      (>= (array-ref st.def-block var) 0)
+      (> (array-ref st.lca var) -2))
+    (cond
+      [(= block (array-ref st.def-block var)) (set! (array-ref st.lca var) -2)]
+      [(or (< block 0) (< (array-ref doms.tin block) 0))
+        (set! (array-ref st.lca var) -2)]
+      [(< (array-ref st.lca var) 0) (set! (array-ref st.lca var) block)]
+      [else
+        (let
+          [a : i64 (array-ref st.lca var)]
+          (while (not (opt-dom-info-dominates-id? doms a block))
+            (set! a (array-ref doms.idom a)))
+          (set! (array-ref st.lca var) a))])))
+
+(define (opt-cell-read-rewrite-block
+  [st : (& st OptCellReadSink)]
+  [index : (& index OptCfgIndex)]
+  [block : ir.CompilerIrBlock]) : ir.CompilerIrBlock
+  (match block
+    [(Block label instrs)
+      (let
+        [id : i64
+          (match (opt-cfg-index-id index label)
+            [(Some id) id]
+            [(None) -1])]
+        [count : i64 (ir.compiler-ir-instr-seq-count (& instrs))]
+        [phi-end : i64 (opt-rotate-ssa-leading-phi-end (& instrs) 0)]
+        [out : ir.CompilerIrInstrBuilder
+          (ir.compiler-ir-instr-builder-with-capacity (+ count 2))]
+        (for [pos (iterator.range 0 count)]
+          (when
+            (and (= pos phi-end) (>= id 0) (array-ref st.target-block id))
+            (for [var (iterator.range 0 (array-length st.lca))]
+              (when
+                (= (array-ref st.lca var) id)
+                (match (opt-cfg-index-block index (array-ref st.def-block var))
+                  [(Some (Block _ source))
+                    (ir.compiler-ir-instr-builder-push!
+                      (&mut out)
+                      (ir.compiler-ir-instr-seq-ref
+                        (& source)
+                        (array-ref st.def-pos var)))]
+                  [(No) unit]))))
+          (let
+            [instr (ir.compiler-ir-instr-seq-ref (& instrs) pos)]
+            (unless
+              (opt-cell-read-moved-def? st id pos (& instr))
+              (ir.compiler-ir-instr-builder-push! (&mut out) instr))))
+        (Block label (ir.compiler-ir-instr-builder-to-seq out)))]))
+
+;; Is this the moved read itself?
+(define (opt-cell-read-moved-def?
+  [st : (& st OptCellReadSink)]
+  [block : i64]
+  [pos : i64]
+  [instr : (& ir.CompilerIrInstr)]) : bool
+  (match (opt-instr-def-var instr)
+    [(Some dst)
+      (and
+        (>= dst 0)
+        (< dst (array-length st.lca))
+        (= (array-ref st.def-block dst) block)
+        (= (array-ref st.def-pos dst) pos)
+        (>= (array-ref st.lca dst) 0))]
+    [(None) false]))
+
+;; Note every reader in one block.
+(define (opt-cell-read-note-block!
+  [st : (&mut st OptCellReadSink)]
+  [index : (& index OptCfgIndex)]
+  [doms : (& doms OptDomInfo)]
+  [id : i64]
+  [instrs : (& instrs ir.CompilerIrInstrSeq)]) : unit
+  (for [pos (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
+    (let
+      [instr (ir.compiler-ir-instr-seq-borrow instrs pos)]
+      (match instr
+        [(Phi _ inputs _)
+          (for [k (iterator.range 0 inputs.len)]
+            (let
+              [input (ir.compiler-ir-phi-input-seq-borrow inputs k)]
+              (match (& input.value)
+                [(Var var)
+                  (opt-cell-read-note!
+                    st
+                    doms
+                    (match (opt-cfg-index-id index input.label)
+                      [(Some pred) pred]
+                      [(None) -1])
+                    var)]
+                [_ unit])))]
+        [_
+          (opt-update-instr-uses!
+            instr
+            opt-cell-read-note!
+            opt-cell-read-note!
+            st
+            doms
+            id)]))))
+
+;; The move must pay: it leaves a loop behind (the value is no longer live
+;; across it), or on the dominator path from `source` down to `target` some
+;; block with two or more successors enters the next block of the path from
+;; itself alone -- the paths through its other successors never reach
+;; `target`, so they stop executing the read.
+(define (opt-cell-read-skips-an-edge?
+  [index : (& index OptCfgIndex)]
+  [doms : (& doms OptDomInfo)]
+  [source : i64]
+  [target : i64]) : bool
+  (let
+    [c : i64 target]
+    (while (and (>= c 0) (!= c source))
+      (let
+        [p : i64 (array-ref doms.idom c)]
+        [p-label : i64 (opt-cfg-index-label index p)]
+        [c-label : i64 (opt-cfg-index-label index c)]
+        (when
+          (and
+            (> (opt-label-count (opt-cfg-index-successors index p-label)) 1)
+            (opt-thread-sole-pred? index c-label p-label))
+          (return true))
+        (set!
+          c
+          (if (= p c)
+            -1
+            p))))
+    false))
+
+(define (opt-cell-read-sink-blocks
+  [mod-ref : (& mod-ref OptGlobalModRef)]
+  [context : (& context OptCfgContext)]
+  [frame : i64]
+  [blocks : ir.CompilerIrBlockList]) : OptBlockListPassResult
+  (if (not mod-ref.built?)
+    (Result blocks false)
+    (let
+      [index (& context.index)]
+      [doms (& context.doms)]
+      [count : i64 (opt-cfg-index-block-count index)]
+      [loops : opt_natural_loop_vec.Vec
+        (opt-cfg-natural-loops-with-context (& blocks) context)]
+      [in-loop : (__tl_dyn-array bool) (__tl_make-array bool count)]
+      [masks : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+      [st : OptCellReadSink
+        (OptCellReadSink
+          (__tl_make-array i64 frame)
+          (__tl_make-array i64 frame)
+          (__tl_make-array i64 frame)
+          (__tl_make-array i64 frame)
+          (__tl_make-array bool count))]
+      [any? : bool false]
+      [loop-view (opt_natural_loop_vec.view loops)]
+      (for [i (iterator.range 0 (array-length loop-view))]
+        (let
+          [members : (__tl_dyn-array bool)
+            (opt-natural-loop-body-members (& (array-ref loop-view i)))]
+          (for [id (iterator.range 0 (array-length members))]
+            (when
+              (and (< id count) (array-ref members id))
+              (set! (array-ref in-loop id) true)))))
+      (for [var (iterator.range 0 frame)]
+        (set! (array-ref st.def-block var) -1)
+        (set! (array-ref st.lca var) -1))
+      ;; Candidates, and every block's write mask.
+      (for [id (iterator.range 0 count)]
+        (match (opt-cfg-index-block index id)
+          [(Some (Block _ instrs))
+            (for [pos
+              (iterator.range 0 (ir.compiler-ir-instr-seq-count (& instrs)))]
+              (let
+                [instr (ir.compiler-ir-instr-seq-borrow instrs pos)]
+                (set!
+                  (array-ref masks id)
+                  (bit-or
+                    (array-ref masks id)
+                    (opt-cell-read-instr-mask mod-ref instr)))
+                (match instr
+                  [(Mov dst (Global name) _)
+                    (when
+                      (and
+                        (not (array-ref in-loop id))
+                        (>= (array-ref doms.tin id) 0)
+                        (>= dst 0)
+                        (< dst frame))
+                      (set! any? true)
+                      (set! (array-ref st.def-block dst) id)
+                      (set! (array-ref st.def-pos dst) pos)
+                      (set! (array-ref st.cell dst) name))]
+                  [_ unit])))]
+          [(No) unit]))
+      (if (not any?)
+        (Result blocks false)
+        (begin
+          ;; Readers.
+          (for [id (iterator.range 0 count)]
+            (match (opt-cfg-index-block index id)
+              [(Some (Block _ instrs))
+                (opt-cell-read-note-block! (&mut st) index doms id (& instrs))]
+              [(No) unit]))
+          ;; Targets: up out of loops, strictly below the source, and no write
+          ;; of the cell in between.
+          (let
+            [moved? : bool false]
+            (for [var (iterator.range 0 frame)]
+              (let
+                [source : i64 (array-ref st.def-block var)]
+                [t : i64 (array-ref st.lca var)]
+                (when
+                  (and (>= source 0) (>= t 0))
+                  (while (and (>= t 0) (array-ref in-loop t) (!= t source))
+                    (set! t (array-ref doms.idom t)))
+                  (let
+                    [mask : i64 0]
+                    [crosses? : bool false]
+                    (when
+                      (and
+                        (>= t 0)
+                        (!= t source)
+                        (opt-dom-info-dominates-id? doms source t))
+                      (match (opt-cfg-index-block index source)
+                        [(Some (Block _ instrs))
+                          (for [pos
+                            (iterator.range
+                              (+ (array-ref st.def-pos var) 1)
+                              (ir.compiler-ir-instr-seq-count (& instrs)))]
+                            (set!
+                              mask
+                              (bit-or
+                                mask
+                                (opt-cell-read-instr-mask
+                                  mod-ref
+                                  (ir.compiler-ir-instr-seq-borrow instrs pos)))))]
+                        [(No) (set! mask (opt-global-mod-ref-any))])
+                      (for [id (iterator.range 0 count)]
+                        (when
+                          (and
+                            (!= id source)
+                            (opt-dom-info-dominates-id? doms source id)
+                            (not (opt-dom-info-dominates-id? doms t id)))
+                          (set! mask (bit-or mask (array-ref masks id)))
+                          (when (array-ref in-loop id) (set! crosses? true)))))
+                    (if (and
+                      (>= t 0)
+                      (!= t source)
+                      (opt-dom-info-dominates-id? doms source t)
+                      (or
+                        crosses?
+                        (opt-cell-read-skips-an-edge? index doms source t))
+                      (not
+                        (opt-global-mod-ref-mask-may-write?
+                          (& mod-ref.index)
+                          mask
+                          (array-ref st.cell var))))
+                      (begin
+                        (set! (array-ref st.lca var) t)
+                        (set! (array-ref st.target-block t) true)
+                        (set! moved? true))
+                      (set! (array-ref st.lca var) -2))))))
+            (if moved?
+              (Result
+                (opt-blocks-map blocks opt-cell-read-rewrite-block (& st) index)
+                true)
+              (Result blocks false))))))))
+
 ;; --- GS-1: uniform-phi substitution -----------------------------------------
 ;;
 ;; `opt-cfg-clean-instr` already folds a phi whose non-self inputs all name one
@@ -89254,7 +88038,7 @@
 ;; class no placement serves. A `while (node >= 0 && ! mentions)` walk whose
 ;; descriptor derivations LICM lifts to the function's entry block (where they
 ;; run on every call, needed or not) is the shape: the rotation that would give
-;; that loop a depth-0 landing block for `guard_sink` to sink them into is
+;; that loop a depth-0 landing block for `successor_sink` to sink them into is
 ;; refused by one constant phi.
 ;;
 ;; So this substitutes rather than folds: the phi is REMOVED and every read of
@@ -89307,8 +88091,8 @@
 ;; IN SERVICE OF SINKING, and the phrase is the admission rule rather than a
 ;; motto. The substitution is only offered for a loop whose PREHEADER already
 ;; holds a memory derivation the loop body is the only reader of: exactly the
-;; instruction `guard_sink` will move into the landing block the rotation is
-;; about to mint, and the only reason to want the rotation at all.
+;; instruction `successor_sink` will move into the landing block the rotation
+;; is about to mint, and the only reason to want the rotation at all.
 ;;
 ;; Without that clause the rewrite is a general re-pricing of rotation, which
 ;; loses: a byte compare like `it-slice-eq?` has a constant header phi too, its
@@ -89583,354 +88367,6 @@
     (Unchecked))
     [(Result next _) next]))
 
-;; --- GS-1: guard-first dominator sinking -------------------------------------
-;;
-;; `successor_sink` above moves a pure definition into the ONE successor that
-;; holds every use, and only when that successor has no other predecessor. That
-;; rule cannot express the shape this pass exists for: a value derived at the
-;; top of a function and consumed only under an early-exit guard, or only inside
-;; a loop whose preheader sits below such a guard. LLVM spells the general rule
-;; in CodeGenPrepare/MachineSink -- move an instruction to the least-executed
-;; block that dominates all of its uses -- and this is that rule on the
-;; optimizer's own dominator tree:
-;;
-;;   For a side-effect-free instruction I defined in block B, let N be the
-;;   nearest common dominator of the POSITIONS of I's uses (a phi input's
-;;   position is the label on its edge, not the block holding the phi). B
-;;   dominates every use position, so N is B or a strict descendant of B. Walk
-;;   from N up the dominator tree to the first block D whose loop depth is at
-;;   most B's; if D is not B, move I to the top of D (after D's leading phis).
-;;
-;; The loop-depth walk is the cost model, and it is exact rather than
-;; heuristic: D dominates every use, so I still runs before every consumer;
-;; D is dominated by B, so I runs no more often than it did per activation of
-;; B's region; and refusing a D nested deeper than B is what keeps a definition
-;; from being pushed INTO a loop and recomputed per iteration. Nothing here
-;; needs a block-frequency model.
-;;
-;; Loads are admitted under a memory rule. A load may only sink past code that
-;; cannot write what it reads, so the pass names the read:
-;;
-;;   Cell g     -- `Mov dst @g`, a rip-relative read of g's own cell. Only
-;;                 `Store g` and a call whose OptGlobalModRef row carries g's
-;;                 bit can write it.
-;;   Storage g  -- `Load (gep @g, <literal>)`, a word of g's own storage. IAG-2's
-;;                 storage-table row answers that for calls; a pointer
-;;                 write inside the region answers "any storage".
-;;   Unknown    -- everything else. Such a load may not cross ANY call or ANY
-;;                 store.
-;;
-;; The region a load has to be clean over is the instructions of B below I plus
-;; every block on a B -> D path, computed as (forward reachable from B without
-;; re-entering D) INTERSECT (backward reachable from D). Blocks reachable from B
-;; that cannot reach D are not on any such path and are deliberately not part of
-;; it.
-;;
-;; Four admission rules narrow the move beyond dominance, each with its own
-;; reason recorded at the predicate that enforces it: the value must be
-;; rooted at a GLOBAL (opt-guard-sink-note-ptr!), B must end in a CONDITIONAL
-;; BRANCH and D must lie under exactly one of its arms (opt-guard-sink-choose,
-;; opt-guard-sink-single-arm?), and D must not itself end in a conditional
-;; branch (opt-guard-sink-decision-block?). Together they say the same thing
-;; four ways: the pass moves a rip-relative read out of a block that decides
-;; something and into the arm that actually consumes it, and it does not touch
-;; anything whose placement another pass is already pricing.
-;;
-;; A read the GUARD ITSELF consumes cannot move at all -- it is live at the
-;; branch by definition -- and that case is served by the guard-first
-;; rematerialization further down, under an admission of its own.
-(defenum OptGuardSinkMem
-  (None)
-  (Cell i64)
-  (Storage i64)
-  (Unknown))
-
-(defenum OptGuardSinkCand
-  (No)
-  (Yes OptGuardSinkMem))
-
-;; Functions above this many blocks are skipped: the planner is a per-block
-;; dominator walk with a per-candidate region scan, and the shapes it exists for
-;; are small.
-(define (opt-guard-sink-block-limit) : i64
-  192)
-
-;; A move makes its operands' producers eligible in the NEXT round (the use
-;; positions they are scored on have just changed), so a gep/load/word chain
-;; needs one round per link. Four covers a descriptor chain
-;; (`gep @g,0; load; gep,1; load`).
-(define (opt-guard-sink-round-limit) : i64
-  4)
-
-;; Planned moves per function per round.
-(define (opt-guard-sink-move-limit) : i64
-  64)
-
-;; `Global`/`RuntimeGlobal` operands are implicit mutable reads rather than
-;; stable scalar values, and so is an operand naming an address-taken var; a
-;; form that would carry one is not a candidate unless the classification below
-;; names the read.
-(define (opt-guard-sink-plain-value? [value : (& ir.CompilerIrValue)]) : bool
-  (match value
-    [(or (Global _) (RuntimeGlobal _)) false]
-    [_ (not (opt-addr-taken-operand? value))]))
-
-(define (opt-guard-sink-plain-values? [values : (& ir.CompilerIrValueSeq)]) : bool
-  (for [index (iterator.range 0 values.len)]
-    (unless
-      (opt-guard-sink-plain-value?
-        (ir.compiler-ir-value-seq-borrow values index))
-      (return false)))
-  true)
-
-;; `gep @g, <literal>` names global g's own storage. Recording the base lets the
-;; load through that address be classified `Storage g` instead of `Unknown`.
-;; `ptr-root[v]` marks a value DERIVED FROM A GLOBAL: `@g` itself, an address
-;; formed from one, and anything loaded through such an address. Only such a
-;; value is sunk.
-;;
-;; A read rooted at a global has no base to keep alive -- the address is
-;; rip-relative -- so moving it below a guard costs nothing but its own
-;; placement. A read rooted at a PARAMETER does: the pointer it walks has to
-;; survive from the entry block into the guarded region, and the allocator pays
-;; for that in exactly the currency the move was trying to save -- sinking a
-;; `(&mut Buffer)` parameter's `gep; load` descriptor chain out of the entry
-;; block spills the parameter to a stack slot and costs a reload per use.
-(define (opt-guard-sink-note-ptr!
-  [frame : i64]
-  [ptr-kind : (&mut ptr-kind (__tl_dyn-array i64))]
-  [ptr-name : (&mut ptr-name (__tl_dyn-array i64))]
-  [ptr-root : (&mut ptr-root (__tl_dyn-array i64))]
-  [instr : (& ir.CompilerIrInstr)]) : unit
-  (match instr
-    [(Gep dst base offset _)
-      (when
-        (and (>= dst 0) (< dst frame))
-        (match base
-          [(Global name)
-            (set! (array-ref ptr-root dst) 1)
-            (match offset
-              [(I64 _)
-                (set! (array-ref ptr-kind dst) 1)
-                (set! (array-ref ptr-name dst) name)]
-              [_ unit])]
-          [(GlobalAddr _) (set! (array-ref ptr-root dst) 1)]
-          [(Var base-var)
-            (if (and
-              (>= base-var 0)
-              (< base-var frame)
-              (= (array-ref ptr-root base-var) 1))
-              (set! (array-ref ptr-root dst) 1)
-              unit)]
-          [_ unit])
-        unit)]
-    [(Load dst src _)
-      (if (and (>= dst 0) (< dst frame))
-        (match src
-          [(Var ptr)
-            (if (and (>= ptr 0) (< ptr frame) (= (array-ref ptr-root ptr) 1))
-              (set! (array-ref ptr-root dst) 1)
-              unit)]
-          [_ unit])
-        unit)]
-    [(Mov dst src _)
-      (if (and (>= dst 0) (< dst frame))
-        (match src
-          [(or (Global _) (GlobalAddr _)) (set! (array-ref ptr-root dst) 1)]
-          [_ unit])
-        unit)]
-    [_ unit]))
-
-;; The pointer roots, and the address-taken vars from the same walk.
-(define (opt-guard-sink-note-ptrs-seq!
-  [frame : i64]
-  [ptr-kind : (&mut ptr-kind (__tl_dyn-array i64))]
-  [ptr-name : (&mut ptr-name (__tl_dyn-array i64))]
-  [ptr-root : (&mut ptr-root (__tl_dyn-array i64))]
-  [instrs : (& instrs ir.CompilerIrInstrSeq)]) : unit
-  (for [index (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
-    (opt-guard-sink-note-ptr!
-      frame
-      ptr-kind
-      ptr-name
-      ptr-root
-      (ir.compiler-ir-instr-seq-borrow instrs index))))
-
-(define (opt-guard-sink-candidate
-  [frame : i64]
-  [ptr-kind : (& ptr-kind (__tl_dyn-array i64))]
-  [ptr-name : (& ptr-name (__tl_dyn-array i64))]
-  [ptr-root : (& ptr-root (__tl_dyn-array i64))]
-  [instr : (& ir.CompilerIrInstr)]) : OptGuardSinkCand
-  (if (not
-    (match (opt-instr-def-var instr)
-      [(None) false]
-      [(Some dst) (and (>= dst 0) (< dst frame) (= (array-ref ptr-root dst) 1))]))
-    (No)
-    (opt-guard-sink-candidate-form frame ptr-kind ptr-name instr)))
-
-(define (opt-guard-sink-candidate-form
-  [frame : i64]
-  [ptr-kind : (& ptr-kind (__tl_dyn-array i64))]
-  [ptr-name : (& ptr-name (__tl_dyn-array i64))]
-  [instr : (& ir.CompilerIrInstr)]) : OptGuardSinkCand
-  (match instr
-    ;; A `Mov` from a VAR is a copy, and copies are the allocator's business:
-    ;; moving one buys no executed instruction (it is coalesced away or it is
-    ;; not) and only reshuffles which values get a callee-saved home. Sinking
-    ;; parameter copies out of the entry block can spill the parameters they
-    ;; carry into stack slots and cost a reload per descriptor read. A `Mov`
-    ;; from a `Global` is a rip-relative CELL READ and a `Mov` from a literal is
-    ;; a materialization; both are real work an early exit can skip.
-    [(Mov _ src _)
-      (match src
-        [(Global name) (Yes (Cell name))]
-        [(or (RuntimeGlobal _) (Var _)) (No)]
-        [_ (Yes (None))])]
-    [(Gep _ base offset _)
-      (if (and
-        (opt-guard-sink-plain-value? (& offset))
-        (not (opt-addr-taken-operand? (& base))))
-        (match base
-          [(RuntimeGlobal _) (No)]
-          [_ (Yes (None))])
-        (No))]
-    ;; A pointer var that is itself address-taken is read from its storage,
-    ;; which a callee handed its address may rewrite without writing the global
-    ;; the pointee names, so neither memory class covers it.
-    [(Load _ src _)
-      (match src
-        [(Var ptr)
-          (cond
-            [(opt-addr-taken-operand? (& src)) (No)]
-            [(and (>= ptr 0) (< ptr frame) (= (array-ref ptr-kind ptr) 1))
-              (Yes (Storage (array-ref ptr-name ptr)))]
-            [else (Yes (Unknown))])]
-        [_ (Yes (Unknown))])]
-    [(or (Cast _ src _ _) (Bitcast _ src _ _) (UnOp _ _ src _) (Word _ src _ _))
-      (if (opt-guard-sink-plain-value? (& src))
-        (Yes (None))
-        (No))]
-    [(BinOp _ op lhs rhs _)
-      (if (and
-        (opt-successor-sink-binop? (& op))
-        (opt-guard-sink-plain-value? (& lhs))
-        (opt-guard-sink-plain-value? (& rhs)))
-        (Yes (None))
-        (No))]
-    [(Pack _ words _)
-      (if (opt-guard-sink-plain-values? (& words))
-        (Yes (None))
-        (No))]
-    [_ (No)]))
-
-;; The global CELLS one instruction may write.
-(define (opt-guard-sink-instr-cell-mask
-  [cells : (& cells OptGlobalCellSummary)]
-  [instr : (& ir.CompilerIrInstr)]) : i64
-  (let
-    [mod-ref (& cells.mod-ref)]
-    (match instr
-      [(Store name _ _) (opt-global-mod-ref-instr-store-mask mod-ref name)]
-      [(or (Call _ name _ _) (TailCall name _ _))
-        (opt-global-mod-ref-call-mask mod-ref name)]
-      [(TailCallIndirect _ _ _) (opt-global-mod-ref-any)]
-      [_
-        (opt-global-mod-ref-effect-mask
-          (opt-instr-effect (& opt-function-addr-taken.marks) instr))])))
-
-;; The global STORAGE one instruction may write (IAG-2's row).
-(define (opt-guard-sink-instr-obj-mask
-  [cells : (& cells OptGlobalCellSummary)]
-  [instr : (& ir.CompilerIrInstr)]) : i64
-  (let
-    [obj (& cells.obj-mod-ref)]
-    (match instr
-      ;; A call result in an address-taken local is a store to that local;
-      ;; every other form's def is classified by `opt-instr-effect` below.
-      [(or (Call _ name _ _) (TailCall name _ _))
-        (if (opt-addr-taken-write? instr)
-          (opt-global-mod-ref-any)
-          (opt-global-mod-ref-call-mask obj name))]
-      [(TailCallIndirect _ _ _) (opt-global-mod-ref-any)]
-      [(Store name _ _)
-        (if obj.built?
-          (opt-global-mod-ref-cell-bit obj.index name)
-          (opt-global-mod-ref-any))]
-      [_
-        (match (opt-instr-effect (& opt-function-addr-taken.marks) instr)
-          [(or (Pure) (MemoryRead) (ControlFlow)) 0]
-          [_ (opt-global-mod-ref-any)])])))
-
-;; Any call or any store: the barrier an unnameable load may not cross.
-(define (opt-guard-sink-instr-opaque? [instr : (& ir.CompilerIrInstr)]) : bool
-  (match instr
-    [(or (TailCall _ _ _) (TailCallIndirect _ _ _)) true]
-    [_
-      (match (opt-instr-effect (& opt-function-addr-taken.marks) instr)
-        [(or (Pure) (MemoryRead) (ControlFlow)) false]
-        [_ true])]))
-
-;; A block that ends in a CONDITIONAL BRANCH is refused as a target, and that
-;; rule has a named owner. A lowered `(and (<= 0 i) (< i len))` reaches the
-;; backend as one unsigned `cmp`/`jae` -- IT-1's range-guard normal form, and
-;; the reason a bounds check costs two instructions instead of five -- but the
-;; rule that builds it wants the guard block to hold its compare and nothing
-;; else. Splice a load in front of that compare and the pair never fuses:
-;; `cmpq %rax, %rdi; jae` becomes `testq %rdi, %rdi; jl; cmpq %rdx, %rdi; jge`,
-;; and a `__bce_guard__bool_and` chain loses the same way.
-;;
-;; Nothing the pass exists for is lost. A decision block is reached exactly when
-;; its predecessor's test passed, so a definition placed there is no cheaper
-;; than one placed in the predecessor; the blocks this pass wants -- a rotated
-;; loop's landing block, an early-exit arm, a straight-line body -- all leave
-;; through an unconditional edge.
-(define (opt-guard-sink-decision-block?
-  [blocks : (& ir.CompilerIrBlockList)]
-  [st : (& st (OptGuardSinkState cells cfg))]
-  [id : i64]) : bool
-  (match (opt-cfg-index-block-at blocks st.index id)
-    [(Block _ instrs)
-      (let
-        [total : i64 (ir.compiler-ir-instr-seq-count instrs)]
-        (if (< total 1)
-          false
-          (match (ir.compiler-ir-instr-seq-borrow instrs (- total 1))
-            [(or (Branch _ _ _) (TotalEnumBranch _ _ _) (Switch _ _ _ _)
-                 (TotalEnumSwitch _ _ _ _ _))
-              true]
-            [_ false])))]))
-
-;; Nearest common dominator of two block ids on the dominator tree the context
-;; already carries. `-1` is the identity (no position seen yet).
-(define (opt-guard-sink-meet
-  [doms : (& doms OptDomInfo)]
-  [left : i64]
-  [right : i64]) : i64
-  (if (< left 0)
-    right
-    (if (< right 0)
-      left
-      (let
-        [idom (& doms.idom)]
-        [walk : i64 left]
-        [steps : i64 0]
-        [limit : i64 (+ (array-length idom) 1)]
-        [answer : i64 (- 0 1)]
-        (while (and (< steps limit) (< answer 0))
-          (+= steps 1)
-          (if (opt-dom-info-dominates-id? doms walk right)
-            (set! answer walk)
-            (let
-              [next : i64
-                (if (and (>= walk 0) (< walk (array-length idom)))
-                  (array-ref idom walk)
-                  (- 0 1))]
-              (if (or (< next 0) (= next walk))
-                (set! steps limit)
-                (set! walk next)))))
-        answer))))
-
 (define (opt-instr-var-read-count
   [ids : (&mut ids ir.CompilerIrIdList)]
   [instr : (& ir.CompilerIrInstr)]
@@ -89959,1136 +88395,6 @@
             (for [i (iterator.range 0 ids.len)]
               (when (= (array-ref ids.slots i) var) (+= count 1)))
             count)))]))
-
-;; One scan of the function for one variable: how many times it is read, the
-;; nearest common dominator of the POSITIONS of those reads, and whether any
-;; read is one this pass refuses to reason about.
-;;
-;; Non-phi instructions read at the block that holds them, and the existing
-;; total operand walk answers "does this instruction read `var`" exactly: bump
-;; the shared counter slot, run the walk, and read the slot back. Phi inputs are
-;; matched directly because their position is the label on the edge.
-(define (opt-guard-sink-scan-instr!
-  [ids : (&mut ids ir.CompilerIrIdList)]
-  [var : i64]
-  [index : (& index OptCfgIndex)]
-  [doms : (& doms OptDomInfo)]
-  [block-id : i64]
-  [skip : i64]
-  [out : (&mut out (__tl_dyn-array i64))]
-  [instr : (& ir.CompilerIrInstr)]) : unit
-  (match instr
-    [(AddrOf _ src _)
-      (if (= src var)
-        (set! (array-ref out 2) 1)
-        unit)]
-    [(Phi _ inputs _)
-      (opt-guard-sink-scan-phi! var index doms skip out (& inputs))]
-    [_
-      (let
-        [reads : i64 (opt-instr-var-read-count ids instr var)]
-        (when
-          (> reads 0)
-          (opt-guard-sink-scan-note! doms out block-id skip reads)))]))
-
-(define (opt-guard-sink-scan-note!
-  [doms : (& doms OptDomInfo)]
-  [out : (&mut out (__tl_dyn-array i64))]
-  [block-id : i64]
-  [skip : i64]
-  [reads : i64]) : unit
-  (if (= block-id skip)
-    (set! (array-ref out 3) (+ (array-ref out 3) reads))
-    (begin
-      (set! (array-ref out 0) (+ (array-ref out 0) reads))
-      (set!
-        (array-ref out 1)
-        (opt-guard-sink-meet doms (array-ref out 1) block-id)))))
-
-(define (opt-guard-sink-scan-phi!
-  [var : i64]
-  [index : (& index OptCfgIndex)]
-  [doms : (& doms OptDomInfo)]
-  [skip : i64]
-  [out : (&mut out (__tl_dyn-array i64))]
-  [inputs : (& ir.CompilerIrPhiInputSeq)]) : unit
-  (for [at (iterator.range 0 inputs.len)]
-    (let
-      [head (ir.compiler-ir-phi-input-seq-ref inputs at)]
-      (when
-        (opt-value-is-var? (& head.value) var)
-        (match (opt-cfg-index-id index head.label)
-          [(Some edge-id) (opt-guard-sink-scan-note! doms out edge-id skip 1)]
-          [(None) (set! (array-ref out 2) 1)])))))
-
-;; `out` = [read count, nearest common dominator id, refused flag, phi reads].
-(define (opt-guard-sink-scan-var!
-  [var : i64]
-  [blocks : (& ir.CompilerIrBlockList)]
-  [index : (& index OptCfgIndex)]
-  [doms : (& doms OptDomInfo)]
-  [count : i64]
-  [skip : i64]
-  [out : (&mut out (__tl_dyn-array i64))]) : unit
-  (set! (array-ref out 0) 0)
-  (set! (array-ref out 1) (- 0 1))
-  (set! (array-ref out 2) 0)
-  (set! (array-ref out 3) 0)
-  (let
-    [ids : ir.CompilerIrIdList (ir.compiler-ir-id-list-new)]
-    (for [id (iterator.range 0 count)]
-      (match (opt-cfg-index-block-at blocks index id)
-        [(Block _ instrs)
-          (for [at (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
-            (opt-guard-sink-scan-instr!
-              (&mut ids)
-              var
-              index
-              doms
-              id
-              skip
-              out
-              (ir.compiler-ir-instr-seq-borrow instrs at)))]))))
-
-;; Loop nesting depth per block id: the number of natural-loop bodies holding
-;; it. A block at depth 0 runs at most once per activation, which is the whole
-;; cost model this pass needs.
-(define (opt-guard-sink-fill-depths!
-  [count : i64]
-  [depth : (&mut depth (__tl_dyn-array i64))]
-  [loops : (& loops (Slice OptNaturalLoop))]) : unit
-  (match loops
-    [(slice) unit]
-    [(slice loop & rest)
-      (let
-        [members : (__tl_dyn-array bool) (opt-natural-loop-body-members loop)]
-        (for [id (iterator.range 0 count)]
-          (if (and (< id (array-length members)) (array-ref members id))
-            (set! (array-ref depth id) (+ (array-ref depth id) 1))
-            unit)))
-      (opt-guard-sink-fill-depths! count depth rest)]))
-
-;; Call-ish instructions, for the shrink-wrap precondition the guard-first
-;; rematerialization below is priced by.
-(define (opt-guard-sink-instr-call? [instr : (& ir.CompilerIrInstr)]) : bool
-  (match instr
-    [(or (Call _ _ _ _) (CallIndirect _) (CallIndirectC _)
-         (CallCAbiStoreResult _) (CallIndirectCAbiStoreResult _) (SpmdCall _)
-         (TailCall _ _ _) (TailCallIndirect _ _ _) (Syscall _ _))
-      true]
-    [_ false]))
-
-(define (opt-guard-sink-fill-block-masks!
-  [cells : (& cells OptGlobalCellSummary)]
-  [instrs : (& ir.CompilerIrInstrSeq)]
-  [id : i64]
-  [blk-cell : (&mut blk-cell (__tl_dyn-array i64))]
-  [blk-obj : (&mut blk-obj (__tl_dyn-array i64))]
-  [blk-opaque : (&mut blk-opaque (__tl_dyn-array i64))]
-  [blk-call : (&mut blk-call (__tl_dyn-array i64))]) : unit
-  (for [at (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
-    (let
-      [instr (ir.compiler-ir-instr-seq-ref instrs at)]
-      (set!
-        (array-ref blk-cell id)
-        (bit-or
-          (array-ref blk-cell id)
-          (opt-guard-sink-instr-cell-mask cells (& instr))))
-      (set!
-        (array-ref blk-obj id)
-        (bit-or
-          (array-ref blk-obj id)
-          (opt-guard-sink-instr-obj-mask cells (& instr))))
-      (if (opt-guard-sink-instr-opaque? (& instr))
-        (set! (array-ref blk-opaque id) 1)
-        unit)
-      (if (opt-guard-sink-instr-call? (& instr))
-        (set! (array-ref blk-call id) 1)
-        unit)
-      unit)))
-
-(define (opt-guard-sink-bfs!
-  [csr : (& OptCfgCsr)]
-  [count : i64]
-  [start : i64]
-  [stop : i64]
-  [seen : (&mut seen (__tl_dyn-array i64))]
-  [stack : (&mut stack (__tl_dyn-array i64))]) : unit
-  (let
-    [sp : i64 0]
-    (for [edge
-      (iterator.range
-        (array-ref csr.offsets start)
-        (array-ref csr.offsets (+ start 1)))]
-      (let
-        [next : i64 (array-ref csr.edges edge)]
-        (when
-          (and (>= next 0) (< next count) (= (array-ref seen next) 0))
-          (set! (array-ref seen next) 1)
-          (unless (= next stop) (set! (array-ref stack sp) next) (+= sp 1)))))
-    (while (> sp 0)
-      (-= sp 1)
-      (let
-        [node : i64 (array-ref stack sp)]
-        (for [edge
-          (iterator.range
-            (array-ref csr.offsets node)
-            (array-ref csr.offsets (+ node 1)))]
-          (let
-            [next : i64 (array-ref csr.edges edge)]
-            (when
-              (and (>= next 0) (< next count) (= (array-ref seen next) 0))
-              (set! (array-ref seen next) 1)
-              (unless (= next stop) (set! (array-ref stack sp) next) (+= sp 1)))))))))
-
-;; The blocks a B -> D path can pass through: forward-reachable from B without
-;; re-entering D, intersected with backward-reachable from D. A block reachable
-;; from B that cannot reach D is on no such path and contributes nothing.
-(define (opt-guard-sink-region!
-  [st : (&mut st (OptGuardSinkState cells cfg))]
-  [from : i64]
-  [to : i64]) : unit
-  (for [id (iterator.range 0 st.count)]
-    (set! (array-ref st.fwd id) 0)
-    (set! (array-ref st.bwd id) 0))
-  (opt-guard-sink-bfs!
-    (& st.index.succs)
-    st.count
-    from
-    to
-    (&mut st.fwd)
-    (&mut st.stack))
-  (opt-guard-sink-bfs!
-    (& st.index.preds)
-    st.count
-    to
-    (- 0 1)
-    (&mut st.bwd)
-    (&mut st.stack))
-  (set! (array-ref st.region-out 0) 0)
-  (set! (array-ref st.region-out 1) 0)
-  (set! (array-ref st.region-out 2) 0)
-  (for [id (iterator.range 0 st.count)]
-    (when
-      (and
-        (not (= id to))
-        (= (array-ref st.fwd id) 1)
-        (= (array-ref st.bwd id) 1))
-      (set!
-        (array-ref st.region-out 0)
-        (bit-or (array-ref st.region-out 0) (array-ref st.blk-cell id)))
-      (set!
-        (array-ref st.region-out 1)
-        (bit-or (array-ref st.region-out 1) (array-ref st.blk-obj id)))
-      (when
-        (= (array-ref st.blk-opaque id) 1)
-        (set! (array-ref st.region-out 2) 1)))))
-
-;; The memory rule: may the classified read move from `B` (below its own
-;; instruction) to the top of `D`?
-(define (opt-guard-sink-mem-clear?
-  [cells : (& cells OptGlobalCellSummary)]
-  [mem : (& OptGuardSinkMem)]
-  [cell-mask : i64]
-  [obj-mask : i64]
-  [opaque : i64]) : bool
-  (let
-    [mod-ref (& cells.mod-ref)]
-    [obj (& cells.obj-mod-ref)]
-    (match mem
-      [(None) true]
-      [(Cell name)
-        (and
-          mod-ref.built?
-          (not
-            (opt-global-mod-ref-mask-may-write? mod-ref.index cell-mask name)))]
-      [(Storage name)
-        (and
-          mod-ref.built?
-          obj.built?
-          (not
-            (opt-global-mod-ref-mask-may-write? mod-ref.index cell-mask name))
-          (not (opt-global-mod-ref-mask-may-write? obj.index obj-mask name)))]
-      [(Unknown) (= opaque 0)])))
-
-(defstruct OptGuardSinkState
-  (:lifetimes cells cfg)
-  (cells (& cells OptGlobalCellSummary))
-  (index (& cfg OptCfgIndex))
-  (doms (& cfg OptDomInfo))
-  (count i64)
-  (frame i64)
-  (depth (__tl_dyn-array i64))
-  (blk-cell (__tl_dyn-array i64))
-  (blk-obj (__tl_dyn-array i64))
-  (blk-opaque (__tl_dyn-array i64))
-  (blk-call (__tl_dyn-array i64))
-  (ptr-kind (__tl_dyn-array i64))
-  (ptr-name (__tl_dyn-array i64))
-  (ptr-root (__tl_dyn-array i64))
-  (fwd (__tl_dyn-array i64))
-  (bwd (__tl_dyn-array i64))
-  (stack (__tl_dyn-array i64))
-  (scan-out (__tl_dyn-array i64))
-  (region-out (__tl_dyn-array i64))
-  ;; [scans left this round, planned moves]
-  (budget (__tl_dyn-array i64))
-  (mv-src (__tl_dyn-array i64))
-  (mv-index (__tl_dyn-array i64))
-  (mv-dst (__tl_dyn-array i64)))
-
-;; Cheap block-local refusal: a definition read again inside its own block has
-;; its own block as the nearest common dominator of its reads and can never
-;; move. Testing that first keeps the whole-function scan off the common case.
-(define (opt-guard-sink-first-reader
-  [var : i64]
-  [instrs : (& instrs ir.CompilerIrInstrSeq)]
-  [from : i64]
-  [stop : i64]) : i64
-  (let
-    [ids : ir.CompilerIrIdList (ir.compiler-ir-id-list-new)]
-    (for [at (iterator.range from stop)]
-      (when
-        (>
-          (opt-instr-var-read-count
-            (&mut ids)
-            (ir.compiler-ir-instr-seq-borrow instrs at)
-            var)
-          0)
-        (return at)))
-    stop))
-
-;; Walk from the nearest common dominator of the reads up to the first block
-;; whose loop depth is at most the source block's. `-1` when that walk reaches
-;; the source block, which means the definition has nowhere to go.
-(define (opt-guard-sink-target
-  [st : (& st (OptGuardSinkState cells cfg))]
-  [source : i64]
-  [ncd : i64]) : i64
-  (let
-    [idom (& st.doms.idom)]
-    [limit : i64 (+ st.count 1)]
-    [steps : i64 0]
-    [walk : i64 ncd]
-    [answer : i64 (- 0 1)]
-    [done : bool false]
-    (while (not done)
-      (cond
-        [(< walk 0) (set! done true)]
-        [(= walk source) (set! done true)]
-        [(> steps limit) (set! done true)]
-        [(<= (array-ref st.depth walk) (array-ref st.depth source))
-          (set! answer walk)
-          (set! done true)]
-        [else
-          (+= steps 1)
-          (let
-            [next : i64 (array-ref idom walk)]
-            (if (or (< next 0) (= next walk))
-              (set! done true)
-              (set! walk next)))]))
-    answer))
-
-(defstruct OptGuardSinkChooseCtx
-  (source i64)
-  (var i64)
-  (true-label i64)
-  (false-label i64)
-  (suffix-cell i64)
-  (suffix-obj i64)
-  (suffix-opaque i64)
-  (remat? bool))
-
-;; Score one candidate. Returns the target block id, or -1.
-(define (opt-guard-sink-choose
-  [blocks : (& ir.CompilerIrBlockList)]
-  [st : (&mut st (OptGuardSinkState cells cfg))]
-  [ctx : OptGuardSinkChooseCtx]
-  [mem : OptGuardSinkMem]) : i64
-  (opt-guard-sink-scan-var!
-    ctx.var
-    blocks
-    (& st.index)
-    (& st.doms)
-    st.count
-    (if ctx.remat?
-      ctx.source
-      (- 0 1))
-    (&mut st.scan-out))
-  (if (or
-    (<= (array-ref st.scan-out 0) 0)
-    (= (array-ref st.scan-out 2) 1)
-    (< (array-ref st.scan-out 1) 0)
-    (if ctx.remat?
-      (not (= (array-ref st.scan-out 3) 1))
-      (= (array-ref st.scan-out 1) ctx.source)))
-    (- 0 1)
-    (let
-      [target : i64
-        (opt-guard-sink-target st ctx.source (array-ref st.scan-out 1))]
-      (if (or
-        (< target 0)
-        (= target ctx.source)
-        (not (opt-dom-info-dominates-id? (& st.doms) ctx.source target))
-        (not
-          (opt-guard-sink-single-arm? st ctx.true-label ctx.false-label target))
-        (opt-guard-sink-decision-block? blocks st target)
-        (if ctx.remat?
-          (or
-            (= (array-ref st.blk-call ctx.source) 1)
-            (not (opt-guard-sink-shrinkwrap-shape? st target)))
-          false))
-        (- 0 1)
-        (match mem
-          [(None) target]
-          [_
-            (opt-guard-sink-region! st ctx.source target)
-            (if (opt-guard-sink-mem-clear?
-              (& st.cells)
-              (& mem)
-              (bit-or ctx.suffix-cell (array-ref st.region-out 0))
-              (bit-or ctx.suffix-obj (array-ref st.region-out 1))
-              (if (or (= ctx.suffix-opaque 1) (= (array-ref st.region-out 2) 1))
-                1
-                0))
-              target
-              (- 0 1))])))))
-
-(define (opt-guard-sink-plan-instrs!
-  [blocks : (& ir.CompilerIrBlockList)]
-  [st : (&mut st (OptGuardSinkState cells cfg))]
-  [source : i64]
-  [instrs : (& instrs ir.CompilerIrInstrSeq)]
-  [targets : (&mut targets (__tl_dyn-array i64))]
-  [true-label : i64]
-  [false-label : i64]) : unit
-  (let
-    [total : i64 (ir.compiler-ir-instr-seq-count instrs)]
-    [stop : i64 (- total 1)]
-    [at : i64 stop]
-    [suffix-cell : i64 0]
-    [suffix-obj : i64 0]
-    [suffix-opaque : i64 0]
-    (while (>= at 0)
-      (let
-        [instr (ir.compiler-ir-instr-seq-borrow instrs at)]
-        [chosen : i64
-          (if (or
-            (>= at stop)
-            (<= (array-ref st.budget 0) 0)
-            (>= (array-ref st.budget 1) (opt-guard-sink-move-limit)))
-            (- 0 1)
-            (match (opt-guard-sink-candidate
-              st.frame
-              (& st.ptr-kind)
-              (& st.ptr-name)
-              (& st.ptr-root)
-              instr)
-              [(No) (- 0 1)]
-              [(Yes mem)
-                (match (opt-instr-def-var instr)
-                  [(None) (- 0 1)]
-                  [(Some var)
-                    (if (or
-                      (< var 0)
-                      (>= var st.frame)
-                      (<
-                        (opt-guard-sink-first-reader var instrs (+ at 1) total)
-                        total))
-                      (- 0 1)
-                      (begin
-                        (set!
-                          (array-ref st.budget 0)
-                          (- (array-ref st.budget 0) 1))
-                        (opt-guard-sink-choose
-                          blocks
-                          st
-                          (OptGuardSinkChooseCtx
-                            source
-                            var
-                            true-label
-                            false-label
-                            suffix-cell
-                            suffix-obj
-                            suffix-opaque
-                            false)
-                          mem)))])]))]
-        (set! (array-ref targets at) chosen)
-        (if (>= chosen 0)
-          (set! (array-ref st.budget 1) (+ (array-ref st.budget 1) 1))
-          (begin
-            (set!
-              suffix-cell
-              (bit-or
-                suffix-cell
-                (opt-guard-sink-instr-cell-mask (& st.cells) instr)))
-            (set!
-              suffix-obj
-              (bit-or
-                suffix-obj
-                (opt-guard-sink-instr-obj-mask (& st.cells) instr)))
-            (when (opt-guard-sink-instr-opaque? instr) (set! suffix-opaque 1)))))
-      (-= at 1))))
-
-(define (opt-guard-sink-plan-blocks!
-  [blocks : (& ir.CompilerIrBlockList)]
-  [st : (&mut st (OptGuardSinkState cells cfg))]
-  [mv-count : (&mut mv-count (__tl_dyn-array i64))]) : unit
-  (for [id (iterator.range 0 st.count)]
-    (match (opt-cfg-index-block-at blocks (& st.index) id)
-      [(Block _ instrs)
-        (let
-          [total : i64 (ir.compiler-ir-instr-seq-count instrs)]
-          [targets : (__tl_dyn-array i64) (__tl_make-array i64 total)]
-          (for [slot (iterator.range 0 total)]
-            (set! (array-ref targets slot) (- 0 1)))
-          (when
-            (>= total 2)
-            (match (ir.compiler-ir-instr-seq-borrow instrs (- total 1))
-              [(or (Branch _ true-label false-label)
-                   (TotalEnumBranch _ true-label false-label))
-                (opt-guard-sink-plan-instrs!
-                  blocks
-                  st
-                  id
-                  instrs
-                  (&mut targets)
-                  true-label
-                  false-label)]
-              [_ unit]))
-          (for [slot (iterator.range 0 total)]
-            (when
-              (and
-                (>= (array-ref targets slot) 0)
-                (< (array-ref mv-count 0) (opt-guard-sink-move-limit)))
-              (let
-                [at : i64 (array-ref mv-count 0)]
-                (set! (array-ref st.mv-src at) id)
-                (set! (array-ref st.mv-index at) slot)
-                (set! (array-ref st.mv-dst at) (array-ref targets slot))
-                (set! (array-ref mv-count 0) (+ at 1))))))])))
-
-(define (opt-guard-sink-moved-out?
-  [st : (& st (OptGuardSinkState cells cfg))]
-  [moves : i64]
-  [source : i64]
-  [at : i64]) : bool
-  (for [k (iterator.range 0 moves)]
-    (when
-      (and (= (array-ref st.mv-src k) source) (= (array-ref st.mv-index k) at))
-      (return true)))
-  false)
-
-(define (opt-guard-sink-moved-instr
-  [blocks : (& ir.CompilerIrBlockList)]
-  [st : (& st (OptGuardSinkState cells cfg))]
-  [k : i64]) : ir.CompilerIrInstr
-  (match (opt-cfg-index-block-at blocks (& st.index) (array-ref st.mv-src k))
-    [(Block _ instrs)
-      (ir.compiler-ir-instr-seq-ref instrs (array-ref st.mv-index k))]))
-
-;; The motion proof reaches the start of the destination block. Check its
-;; prefix before placing a read closer to its first use.
-(define (opt-guard-sink-prefix-slot
-  [cells : (& cells OptGlobalCellSummary)]
-  [mem : (& OptGuardSinkMem)]
-  [instrs : (& instrs ir.CompilerIrInstrSeq)]
-  [phi-end : i64]
-  [reader : i64]) : i64
-  (for [at (iterator.range phi-end reader)]
-    (let
-      [crossed (ir.compiler-ir-instr-seq-borrow instrs at)]
-      (unless
-        (opt-guard-sink-mem-clear?
-          cells
-          mem
-          (opt-guard-sink-instr-cell-mask cells crossed)
-          (opt-guard-sink-instr-obj-mask cells crossed)
-          (if (opt-guard-sink-instr-opaque? crossed)
-            1
-            0))
-        (return at))))
-  reader)
-
-(define (opt-guard-sink-moved-slot
-  [blocks : (& ir.CompilerIrBlockList)]
-  [st : (& st (OptGuardSinkState cells cfg))]
-  [k : i64]) : i64
-  (match (opt-cfg-index-block-at blocks (& st.index) (array-ref st.mv-dst k))
-    [(Block _ instrs)
-      (let
-        [phi-end : i64 (opt-rotate-ssa-leading-phi-end instrs 0)]
-        [instr (opt-guard-sink-moved-instr blocks st k)]
-        [reader : i64
-          (match (opt-instr-def-var (& instr))
-            [(None) phi-end]
-            [(Some var)
-              (if (and (>= var 0) (< var st.frame) (> instrs.len phi-end))
-                (opt-guard-sink-first-reader
-                  var
-                  instrs
-                  phi-end
-                  (- instrs.len 1))
-                phi-end)])]
-        (match (opt-guard-sink-candidate
-          st.frame
-          (& st.ptr-kind)
-          (& st.ptr-name)
-          (& st.ptr-root)
-          (& instr))
-          [(Yes (None)) reader]
-          [(Yes mem)
-            (opt-guard-sink-prefix-slot
-              (& st.cells)
-              (& mem)
-              instrs
-              phi-end
-              reader)]
-          [(No) phi-end]))]))
-
-(define (opt-guard-sink-push-moved-in!
-  [blocks : (& ir.CompilerIrBlockList)]
-  [st : (& st (OptGuardSinkState cells cfg))]
-  [moved-slots : (& moved-slots (__tl_dyn-array i64))]
-  [target : i64]
-  [slot : i64]
-  [builder : (&mut builder ir.CompilerIrInstrBuilder)]) : unit
-  (for [k (iterator.range 0 (array-length moved-slots))]
-    (when
-      (and
-        (= (array-ref st.mv-dst k) target)
-        (= (array-ref moved-slots k) slot))
-      (ir.compiler-ir-instr-builder-push!
-        builder
-        (opt-guard-sink-moved-instr blocks st k)))))
-
-(define (opt-guard-sink-rebuild-block
-  [blocks : (& ir.CompilerIrBlockList)]
-  [st : (& st (OptGuardSinkState cells cfg))]
-  [moved-slots : (& moved-slots (__tl_dyn-array i64))]
-  [id : i64]) : ir.CompilerIrBlock
-  (match (opt-cfg-index-block-at blocks (& st.index) id)
-    [(Block label instrs)
-      (let
-        [total : i64 (ir.compiler-ir-instr-seq-count instrs)]
-        [builder : ir.CompilerIrInstrBuilder
-          (ir.compiler-ir-instr-builder-with-capacity (+ total 4))]
-        [phi-end : i64 (opt-rotate-ssa-leading-phi-end instrs 0)]
-        [slot : i64 0]
-        (while (< slot phi-end)
-          (ir.compiler-ir-instr-builder-push!
-            (&mut builder)
-            (ir.compiler-ir-instr-seq-ref instrs slot))
-          (+= slot 1))
-        (while (< slot total)
-          (opt-guard-sink-push-moved-in!
-            blocks
-            st
-            moved-slots
-            id
-            slot
-            (&mut builder))
-          (unless
-            (opt-guard-sink-moved-out? st (array-length moved-slots) id slot)
-            (ir.compiler-ir-instr-builder-push!
-              (&mut builder)
-              (ir.compiler-ir-instr-seq-ref instrs slot)))
-          (+= slot 1))
-        (Block label (ir.compiler-ir-instr-builder-to-seq builder)))]))
-
-(define (opt-guard-sink-rebuild
-  [blocks : (& ir.CompilerIrBlockList)]
-  [st : (& st (OptGuardSinkState cells cfg))]
-  [moves : i64]) : ir.CompilerIrBlockList
-  (let
-    [slots : (__tl_dyn-array ir.CompilerIrBlock)
-      (__tl_make-array ir.CompilerIrBlock st.count)]
-    [moved-slots : (__tl_dyn-array i64) (__tl_make-array i64 moves)]
-    (for [k (iterator.range 0 moves)]
-      (set! (array-ref moved-slots k) (opt-guard-sink-moved-slot blocks st k)))
-    (for [id (iterator.range 0 st.count)]
-      (set!
-        (array-ref slots id)
-        (opt-guard-sink-rebuild-block blocks st (& moved-slots) id)))
-    (Array (ir.CompilerIrBlockSeq slots st.count))))
-
-(define (opt-guard-sink-state
-  [cells : (& cells OptGlobalCellSummary)]
-  [frame : i64]
-  [count : i64]
-  [context : (& cfg OptCfgContext)]
-  [blocks : (& blocks ir.CompilerIrBlockList)]) : (OptGuardSinkState cells cfg)
-  (let
-    [index (& context.index)]
-    [depth : (__tl_dyn-array i64) (__tl_make-array i64 count)]
-    [blk-cell : (__tl_dyn-array i64) (__tl_make-array i64 count)]
-    [blk-obj : (__tl_dyn-array i64) (__tl_make-array i64 count)]
-    [blk-opaque : (__tl_dyn-array i64) (__tl_make-array i64 count)]
-    [blk-call : (__tl_dyn-array i64) (__tl_make-array i64 count)]
-    [ptr-kind : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
-    [ptr-name : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
-    [ptr-root : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
-    (for [id (iterator.range 0 count)]
-      (set! (array-ref depth id) 0)
-      (set! (array-ref blk-cell id) 0)
-      (set! (array-ref blk-obj id) 0)
-      (set! (array-ref blk-opaque id) 0)
-      (set! (array-ref blk-call id) 0)
-      (match (opt-cfg-index-block-at blocks (& index) id)
-        [(Block _ instrs)
-          (opt-guard-sink-note-ptrs-seq!
-            frame
-            (&mut ptr-kind)
-            (&mut ptr-name)
-            (&mut ptr-root)
-            instrs)
-          (opt-guard-sink-fill-block-masks!
-            (& cells)
-            instrs
-            id
-            (&mut blk-cell)
-            (&mut blk-obj)
-            (&mut blk-opaque)
-            (&mut blk-call))]))
-    (let
-      [natural-loops (opt-cfg-natural-loops-with-context blocks (& context))]
-      (opt-guard-sink-fill-depths!
-        count
-        (&mut depth)
-        (opt_natural_loop_vec.view natural-loops)))
-    (OptGuardSinkState
-      cells
-      index
-      (& context.doms)
-      count
-      frame
-      depth
-      blk-cell
-      blk-obj
-      blk-opaque
-      blk-call
-      ptr-kind
-      ptr-name
-      ptr-root
-      (__tl_make-array i64 count)
-      (__tl_make-array i64 count)
-      (__tl_make-array i64 count)
-      (__tl_make-array i64 8)
-      (__tl_make-array i64 8)
-      (__tl_make-array i64 8)
-      (__tl_make-array i64 (opt-guard-sink-move-limit))
-      (__tl_make-array i64 (opt-guard-sink-move-limit))
-      (__tl_make-array i64 (opt-guard-sink-move-limit)))))
-
-;; Whole-function scans this pass may spend per round. The block-local refusal
-;; above already answers the common case, so this bounds only the residue.
-(define (opt-guard-sink-scan-budget) : i64
-  24)
-
-(define (opt-guard-sink-round
-  [cells : (& cells OptGlobalCellSummary)]
-  [frame : i64]
-  [blocks : ir.CompilerIrBlockList]
-  [context : (& cfg OptCfgContext)]) : OptBlockListPassResult
-  (let
-    [count : i64 (opt-cfg-index-block-count (& context.index))]
-    (if (or (< count 2) (> count (opt-guard-sink-block-limit)) (< frame 1))
-      (Result blocks false)
-      (let
-        [st (opt-guard-sink-state cells frame count context (& blocks))]
-        [mv-count : (__tl_dyn-array i64) (__tl_make-array i64 1)]
-        (set! (array-ref mv-count 0) 0)
-        (set! (array-ref st.budget 0) (opt-guard-sink-scan-budget))
-        (set! (array-ref st.budget 1) 0)
-        (opt-guard-sink-plan-blocks! (& blocks) (&mut st) (&mut mv-count))
-        (if (= (array-ref mv-count 0) 0)
-          (Result blocks false)
-          (Result
-            (opt-guard-sink-rebuild (& blocks) (& st) (array-ref mv-count 0))
-            true))))))
-
-;; How many guard-first clones one function may take. The shape is a property of
-;; the ENTRY block, so one is the usual answer and two covers a guard whose
-;; condition reads a second global.
-(define (opt-guard-sink-remat-limit) : i64
-  2)
-
-(define (opt-guard-sink-with-dst [instr : ir.CompilerIrInstr] [dst : i64]) : ir.CompilerIrInstr
-  (match (& instr)
-    [(Mov _ src ty)
-      (Mov dst (ir.compiler-ir-clone-value (& src)) (ast.clone-ast-type (& ty)))]
-    [(Gep _ base offset ty)
-      (Gep
-        dst
-        (ir.compiler-ir-clone-value (& base))
-        (ir.compiler-ir-clone-value (& offset))
-        (ast.clone-ast-type (& ty)))]
-    [(Load _ src ty)
-      (Load
-        dst
-        (ir.compiler-ir-clone-value (& src))
-        (ast.clone-ast-type (& ty)))]
-    [_ instr]))
-
-;; The guard shape: `cond` is defined in this block by a comparison that reads
-;; `var`, so the entry copy of `var` dies at the branch.
-(define (opt-guard-sink-guard-compare?
-  [instrs : (& instrs ir.CompilerIrInstrSeq)]
-  [cond-var : i64]
-  [var : i64]) : bool
-  (for [at (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
-    (match (ir.compiler-ir-instr-seq-borrow instrs at)
-      [(BinOp dst op lhs rhs _)
-        (when
-          (= dst cond-var)
-          (return
-            (and
-              (opt-bool-branch-compare-op? (& op))
-              (or (opt-value-is-var? lhs var) (opt-value-is-var? rhs var)))))]
-      [_ unit]))
-  false)
-
-;; Exactly one of the branch's two arms may dominate the target: that is what
-;; makes the other arm a bypass path the move never runs on.
-(define (opt-guard-sink-single-arm?
-  [st : (& st (OptGuardSinkState cells cfg))]
-  [true-label : i64]
-  [false-label : i64]
-  [target : i64]) : bool
-  (let
-    [true-id : i64
-      (match (opt-cfg-index-id (& st.index) true-label)
-        [(Some id) id]
-        [(None) (- 0 1)])]
-    [false-id : i64
-      (match (opt-cfg-index-id (& st.index) false-label)
-        [(Some id) id]
-        [(None) (- 0 1)])]
-    [true-dom : bool
-      (and
-        (>= true-id 0)
-        (opt-dom-info-dominates-id? (& st.doms) true-id target))]
-    [false-dom : bool
-      (and
-        (>= false-id 0)
-        (opt-dom-info-dominates-id? (& st.doms) false-id target))]
-    (and
-      (not (= true-label false-label))
-      (or (and true-dom (not false-dom)) (and false-dom (not true-dom))))))
-
-(define (opt-guard-sink-shrinkwrap-shape?
-  [st : (& st (OptGuardSinkState cells cfg))]
-  [target : i64]) : bool
-  (for [id (iterator.range 0 st.count)]
-    (when
-      (and
-        (= (array-ref st.blk-call id) 1)
-        (opt-dom-info-dominates-id? (& st.doms) target id))
-      (return true)))
-  false)
-
-;; `out` = [source block id, instruction index, target block id].
-(define (opt-guard-sink-remat-scan-instrs!
-  [blocks : (& ir.CompilerIrBlockList)]
-  [st : (&mut st (OptGuardSinkState cells cfg))]
-  [source : i64]
-  [instrs : (& instrs ir.CompilerIrInstrSeq)]
-  [stop : i64]
-  [cond-var : i64]
-  [true-label : i64]
-  [false-label : i64]
-  [out : (&mut out (__tl_dyn-array i64))]) : bool
-  (for [at (iterator.range 0 stop)]
-    (let
-      [instr (ir.compiler-ir-instr-seq-borrow instrs at)]
-      [chosen : i64
-        (match (opt-guard-sink-candidate
-          st.frame
-          (& st.ptr-kind)
-          (& st.ptr-name)
-          (& st.ptr-root)
-          instr)
-          [(No) (- 0 1)]
-          [(Yes mem)
-            (match mem
-              [(None) (- 0 1)]
-              [_
-                (match (opt-instr-def-var instr)
-                  [(None) (- 0 1)]
-                  [(Some var)
-                    (if (or
-                      (< var 0)
-                      (>= var st.frame)
-                      (= var cond-var)
-                      (not (opt-guard-sink-guard-compare? instrs cond-var var)))
-                      (- 0 1)
-                      (opt-guard-sink-choose
-                        blocks
-                        st
-                        (OptGuardSinkChooseCtx
-                          source
-                          var
-                          true-label
-                          false-label
-                          (array-ref st.blk-cell source)
-                          (array-ref st.blk-obj source)
-                          (array-ref st.blk-opaque source)
-                          true)
-                        mem))])])])]
-      (when
-        (>= chosen 0)
-        (set! (array-ref out 0) source)
-        (set! (array-ref out 1) at)
-        (set! (array-ref out 2) chosen)
-        (return true))))
-  false)
-
-;; Only the function's entry block is a rematerialization source: the prologue
-;; this exists to move is placed there and nowhere else.
-(define (opt-guard-sink-remat-find!
-  [blocks : (& ir.CompilerIrBlockList)]
-  [st : (&mut st (OptGuardSinkState cells cfg))]
-  [out : (&mut out (__tl_dyn-array i64))]) : bool
-  (match (opt-cfg-index-block-at blocks (& st.index) 0)
-    [(Block _ instrs)
-      (let
-        [total : i64 (ir.compiler-ir-instr-seq-count instrs)]
-        (if (< total 2)
-          false
-          (match (ir.compiler-ir-instr-seq-borrow instrs (- total 1))
-            [(Branch (Var cond-var) true-label false-label)
-              (opt-guard-sink-remat-scan-instrs!
-                blocks
-                st
-                0
-                instrs
-                (- total 1)
-                cond-var
-                true-label
-                false-label
-                out)]
-            [_ false])))]))
-
-(defstruct OptGuardSinkRematCtx
-  (var i64)
-  (clone i64)
-  (source-label i64)
-  (source-id i64)
-  (source-index i64)
-  (target-id i64))
-
-(define (opt-guard-sink-remat-phi-inputs
-  [ctx : OptGuardSinkRematCtx]
-  [inputs : (& inputs ir.CompilerIrPhiInputSeq)]) : ir.CompilerIrPhiInputSeq
-  (let
-    [count : i64 (ir.compiler-ir-phi-input-seq-count inputs)]
-    [slots : (__tl_dyn-array ir.CompilerIrPhiInput)
-      (__tl_make-array ir.CompilerIrPhiInput count)]
-    (for [at (iterator.range 0 count)]
-      (let
-        [head (ir.compiler-ir-phi-input-seq-ref inputs at)]
-        (set!
-          (array-ref slots at)
-          (ir.CompilerIrPhiInput
-            (if (and
-              (not (= head.label ctx.source-label))
-              (opt-value-is-var? (& head.value) ctx.var))
-              (Var ctx.clone)
-              head.value)
-            head.label))))
-    (ir.CompilerIrPhiInputSeq slots 0 count)))
-
-(define (opt-guard-sink-remat-instr
-  [rw : (&mut rw ir.CompilerIrInstrRewrite)]
-  [env : (& OptCopyEnv)]
-  [ctx : OptGuardSinkRematCtx]
-  [in-source? : bool]
-  [instr : ir.CompilerIrInstr]) : ir.CompilerIrInstr
-  (match (& instr)
-    [(Phi dst inputs ty)
-      (Phi
-        dst
-        (opt-guard-sink-remat-phi-inputs ctx (& inputs))
-        (ast.clone-ast-type (& ty)))]
-    [_
-      (if in-source?
-        instr
-        (opt-copy-subst-instr rw env instr))]))
-
-(define (opt-guard-sink-remat-block
-  [blocks : (& ir.CompilerIrBlockList)]
-  [st : (& st (OptGuardSinkState cells cfg))]
-  [env : (& OptCopyEnv)]
-  [ctx : OptGuardSinkRematCtx]
-  [id : i64]) : ir.CompilerIrBlock
-  (match (opt-cfg-index-block-at blocks (& st.index) id)
-    [(Block label instrs)
-      (let
-        [total : i64 (ir.compiler-ir-instr-seq-count instrs)]
-        [builder : ir.CompilerIrInstrBuilder
-          (ir.compiler-ir-instr-builder-with-capacity (+ total 2))]
-        [rw : ir.CompilerIrInstrRewrite (ir.compiler-ir-instr-rewrite-new)]
-        [phi-end : i64 (opt-rotate-ssa-leading-phi-end instrs 0)]
-        (for [slot (iterator.range 0 total)]
-          (when
-            (and (= slot phi-end) (= id ctx.target-id))
-            (match (opt-cfg-index-block-at blocks (& st.index) ctx.source-id)
-              [(Block _ src-instrs)
-                (ir.compiler-ir-instr-builder-push!
-                  (&mut builder)
-                  (opt-guard-sink-with-dst
-                    (ir.compiler-ir-instr-seq-ref src-instrs ctx.source-index)
-                    ctx.clone))]))
-          (ir.compiler-ir-instr-builder-push!
-            (&mut builder)
-            (opt-guard-sink-remat-instr
-              (&mut rw)
-              env
-              ctx
-              (= id ctx.source-id)
-              (ir.compiler-ir-instr-seq-ref instrs slot))))
-        (Block label (ir.compiler-ir-instr-builder-to-seq builder)))]))
-
-(define (opt-guard-sink-remat-apply
-  [blocks : (& ir.CompilerIrBlockList)]
-  [st : (& st (OptGuardSinkState cells cfg))]
-  [ctx : OptGuardSinkRematCtx]) : ir.CompilerIrBlockList
-  (let
-    [env : OptCopyEnv
-      (opt-copy-env-push
-        (opt-copy-env-empty)
-        (OptCopyEntry.Copy ctx.var (Var ctx.clone)))]
-    [slots : (__tl_dyn-array ir.CompilerIrBlock)
-      (__tl_make-array ir.CompilerIrBlock st.count)]
-    (for [id (iterator.range 0 st.count)]
-      (set!
-        (array-ref slots id)
-        (opt-guard-sink-remat-block blocks st (& env) ctx id)))
-    (Array (ir.CompilerIrBlockSeq slots st.count))))
-
-(define (opt-guard-sink-remat-round
-  [cells : (& cells OptGlobalCellSummary)]
-  [frame-cell : (&mut frame-cell (__tl_dyn-array i64))]
-  [blocks : ir.CompilerIrBlockList]
-  [context : (& cfg OptCfgContext)]) : OptBlockListPassResult
-  (let
-    [frame : i64 (array-ref frame-cell 0)]
-    [count : i64 (opt-cfg-index-block-count (& context.index))]
-    (if (or (< count 2) (> count (opt-guard-sink-block-limit)) (< frame 1))
-      (Result blocks false)
-      (let
-        [st (opt-guard-sink-state cells frame count context (& blocks))]
-        [found : (__tl_dyn-array i64) (__tl_make-array i64 4)]
-        (if (opt-guard-sink-remat-find! (& blocks) (&mut st) (&mut found))
-          (let
-            [source-id : i64 (array-ref found 0)]
-            [source-index : i64 (array-ref found 1)]
-            [target-id : i64 (array-ref found 2)]
-            [var : i64
-              (match (opt-cfg-index-block-at (& blocks) (& st.index) source-id)
-                [(Block _ instrs)
-                  (match (opt-instr-def-var
-                    (ir.compiler-ir-instr-seq-borrow instrs source-index))
-                    [(Some found-var) found-var]
-                    [(None) (- 0 1)])])]
-            (if (< var 0)
-              (Result blocks false)
-              (let
-                [ctx : OptGuardSinkRematCtx
-                  (OptGuardSinkRematCtx
-                    var
-                    frame
-                    (opt-cfg-index-label (& st.index) source-id)
-                    source-id
-                    source-index
-                    target-id)]
-                [next : ir.CompilerIrBlockList
-                  (opt-guard-sink-remat-apply (& blocks) (& st) ctx)]
-                (set! (array-ref frame-cell 0) (+ frame 1))
-                (Result next true))))
-          (Result blocks false))))))
-
-(define (opt-guard-sink-rounds
-  [cells : (& cells OptGlobalCellSummary)]
-  [frame-cell : (&mut frame-cell (__tl_dyn-array i64))]
-  [blocks-input : ir.CompilerIrBlockList]
-  [context : (& cfg OptCfgContext)]
-  [remaining-init : i64]
-  [remat-init : i64]) : OptBlockListPassResult
-  (let
-    [blocks : ir.CompilerIrBlockList blocks-input]
-    [remaining : i64 remaining-init]
-    [remat-left : i64 remat-init]
-    [changed : bool false]
-    [done : bool false]
-    (while (not done)
-      (opt-cfg-index-refresh-blocks! (& context.index) (& blocks))
-      (if (> remaining 0)
-        (match (opt-guard-sink-round
-          cells
-          (array-ref frame-cell 0)
-          blocks
-          context)
-          [(Result next moved)
-            (set! blocks next)
-            (if moved
-              (begin
-                (-= remaining 1)
-                (set! changed true))
-              (set! remaining 0))])
-        (if (<= remat-left 0)
-          (set! done true)
-          (match (opt-guard-sink-remat-round cells frame-cell blocks context)
-            [(Result next cloned)
-              (set! blocks next)
-              (if cloned
-                (begin
-                  (set! remaining (opt-guard-sink-round-limit))
-                  (-= remat-left 1)
-                  (set! changed true))
-                (set! done true))]))))
-    (Result blocks changed)))
-
-;; Public pass boundary. `context` must be valid for `func`'s blocks; the pass
-;; never changes the CFG's topology, so the same context (with its dense block
-;; array refreshed) is valid for the result and is handed back.
-(define (opt-guard-sink-function-with-context-result
-  [cells : (& cells OptGlobalCellSummary)]
-  [context : OptCfgContext]
-  [func : ir.CompilerIrFunction]) : OptFunctionCtxResult
-  (match (opt-guard-sink-function-pass cells (& context) false func)
-    [(Result out _) (Result out context)]))
-
-(define (opt-guard-sink-function-pass
-  [cells : (& cells OptGlobalCellSummary)]
-  [context : (& OptCfgContext)]
-  [verified? : bool]
-  [func : ir.CompilerIrFunction]) : OptFunctionPassResult
-  (if (or verified? (opt-verify-entry? "guard_sink" func context))
-    (let
-      [frame : i64 (opt-function-frame (& func))]
-      [blocks : ir.CompilerIrBlockList (opt-function-blocks (& func))]
-      [frame-cell : (__tl_dyn-array i64) (__tl_make-array i64 1)]
-      (opt-addr-taken-refresh! frame (& blocks))
-      (set! (array-ref frame-cell 0) frame)
-      (match (opt-guard-sink-rounds
-        cells
-        (&mut frame-cell)
-        blocks
-        context
-        (opt-guard-sink-round-limit)
-        (opt-guard-sink-remat-limit))
-        [(Result next changed?)
-          (if changed?
-            (opt-function-instruction-commit
-              "guard_sink"
-              (& func)
-              context
-              next
-              (array-ref frame-cell 0)
-              false)
-            (Result func false))]))
-    (Result func false)))
 
 ;; --- G1a: constructor destination forwarding (SRET<-tmp) --------------------
 ;;
@@ -96609,14 +93915,13 @@
         (owned_view.compiler-owned-reference-shared-view func)
         false)]
     [next : OptPassState
-      (optimize-function-round-with-summaries pools state summaries false)]
+      (optimize-function-round-with-summaries pools state summaries)]
     next.func))
 
 (define (optimize-function-round-with-summaries
   [pools : ast.AstNodePoolContext]
   [state : OptPassState]
-  [summaries : OptProgramSummaries]
-  [cold-speed? : bool]) : OptPassState
+  [summaries : OptProgramSummaries]) : OptPassState
   (let
     [type-segment-bases : i64 state.type-segment-bases]
     [load-cse-profile : profile_state.CompilerProfileMetrics
@@ -96871,32 +94176,6 @@
             (opt-pass-blocks s)
             (opt-pass-frame s))
           s))]
-    ;; Ahead of the bool-branch fuser on purpose: this pass turns a
-    ;; `[sentinel phi, compare, branch]` merge into the `[bool phi, branch]`
-    ;; shape the fuser was written for, so a site that reaches here as an
-    ;; integer join leaves the slot as a compare and branch adjacent to the
-    ;; load they read. It also wants sccp's constant substitution above it (a
-    ;; phi input that only became a literal there is one more edge it can
-    ;; decide) and the `cfg` stage below it, which retires the merge once the
-    ;; fuser has taken its last predecessor.
-    [s
-      (opt-stage
-        "phi_cmp_fold"
-        (let
-          [blocks (opt-pass-blocks s)]
-          [s
-            (if (or
-              (opt-pass-context-valid? (& s))
-              (opt-phi-cmp-fold-blocks-have-candidate? blocks))
-              (opt-pass-ensure-context s)
-              s)]
-          (opt-pass-with-rewrite
-            (opt-phi-cmp-fold-function-with-context-result
-              type-segment-bases
-              (& (opt-pass-ctx (& s)))
-              false
-              (& s.func))
-            s)))]
     [s
       (opt-stage
         "bool_branch"
@@ -96952,10 +94231,10 @@
                 false
                 (& s.func))
               s))))]
-    ;; The block merge closes the same stage: `phi_cmp_fold` and the fuser
-    ;; above leave a merge holding one input and the compare that reads it one
-    ;; block further on, and the cleanup right above is what turns that phi
-    ;; into a mov. Concatenating the run is what the backend's contiguous
+    ;; The block merge closes the same stage: the fuser above leaves a merge
+    ;; holding one input and the compare that reads it one block further on,
+    ;; and the cleanup right above is what turns that phi into a mov.
+    ;; Concatenating the run is what the backend's contiguous
     ;; `load ; cast ; compare ; branch` fold needs, and doing it here -- rather
     ;; than after `switch` and the loop cluster -- means every one of those
     ;; passes admits and shapes the merged blocks.
@@ -97308,21 +94587,6 @@
             s)))]
     [s
       (opt-stage
-        "divrem_safety"
-        (opt-pass-with-ssa-preserving-func
-          (opt-function-with-frame-blocks
-            (& s.func)
-            (opt-pass-frame s)
-            (opt-divrem-safety-blocks-with-context
-              (opt-pass-frame s)
-              type-segment-bases
-              (& summaries.representations)
-              (opt-pass-ctx (& s))
-              (& (opt-pass-params s))
-              (opt-pass-blocks s)))
-          s))]
-    [s
-      (opt-stage
         "bit_length"
         (match (opt-bit-length-idiom-blocks
           (opt-pass-frame s)
@@ -97383,8 +94647,8 @@
     ;; so nothing below it ever folds that phi; `rotate_ssa` counts it as a
     ;; loop-carried value whose readers it has to place and refuses the loop.
     ;; Substituting it lets `benchmarks/gvn_table`'s `gvn-table-invalidate-var`
-    ;; rotate, which is what gives `guard_sink` below a depth-0 landing block
-    ;; for the descriptor derivations LICM had lifted to the entry block.
+    ;; rotate, which is what gives `successor_sink` below a depth-0 landing
+    ;; block for the descriptor derivations LICM had lifted to the entry block.
     ;;
     ;; The substitution is SPECULATIVE and is thrown away when no rotation
     ;; followed. Kept unconditionally it is a different function under the
@@ -97415,33 +94679,6 @@
       (opt-stage
         "successor_sink"
         (opt-pass-successor-sink type-segment-bases s))]
-    ;; GS-1's guard-first dominator sink. Its slot is pinned between here and
-    ;; `bool_branch_late`, for four reasons. It has to be BELOW every pass that
-    ;; reshapes the CFG in this round -- `bce_version`, `unroll`, `gep_split`
-    ;; and the late `rotate_ssa` -- because it reads a dominator tree and a
-    ;; loop nesting, and the landing block the late rotation mints is exactly
-    ;; the depth-0 target it sinks a loop's invariant derivations into. It has
-    ;; to be BELOW `global_gvn`, or the value numbering re-hoists a moved read
-    ;; to the dominating position it just left. It has to be ABOVE the round's
-    ;; `dce`, so an instruction this pass leaves behind dead is retired in the
-    ;; same round rather than surviving to the allocator. And it has to be
-    ;; ABOVE `load_sink`, whose whole job is the gep/load adjacency the
-    ;; backend's memory-operand fold requires: running below it would separate
-    ;; pairs it had just made adjacent.
-    [s
-      (if cold-speed?
-        s
-        (opt-stage
-          "guard_sink"
-          (if (opt-pass-verify-entry! "guard_sink" (&mut s))
-            (opt-pass-with-verified-instructions
-              (opt-guard-sink-function-pass
-                (& summaries.global-cell)
-                (& (opt-pass-ctx (& s)))
-                true
-                (opt-pass-func s))
-              s)
-            s)))]
     ;; BCE versioning runs after the early bool-branch pass and may be the
     ;; final CFG rewrite at the two-iteration fixpoint cap. Lower its
     ;; materialized And guards here, after the passes that consume a single
@@ -97635,6 +94872,48 @@
             func)
           func)])))
 
+;; cvp_range's slot below the fixpoint. The last round's bce_version and
+;; rotation mint guards and loop-entry tests after that round's cvp_range ran:
+;; a conjunct comparing a value with itself, or a fast clone's entry test that
+;; repeats a guard conjunct whose taken edge dominates it. One more range sweep
+;; decides them, and the if-conversion/straightening/threading passes below
+;; retire the literal branches it leaves.
+(define (opt-cvp-range-final-sweep
+  [type-segment-bases : i64]
+  [summaries : (& OptProgramSummaries)]
+  [func : ir.CompilerIrFunction]) : ir.CompilerIrFunction
+  (match (compiler-opt-global-shared-view func)
+    [(Function name params ret-ty frame blocks function-abi cold?)
+      (if (not (opt-blocks-any-borrowed? blocks opt-instr-var-branch?))
+        func
+        (let
+          [context : OptCfgContext (opt-cfg-context-build-borrowed (& blocks))]
+          (if (opt-verify-entry? "cvp_range_final" (& func) (& context))
+            (let
+              [out : ir.CompilerIrBlockList
+                (opt-cvp-range-blocks-with-context
+                  type-segment-bases
+                  (& context)
+                  (& params)
+                  frame
+                  (& summaries.global-cell.nonneg)
+                  blocks)]
+              [_refresh : unit
+                (opt-cfg-index-refresh-blocks! (& context.index) (& out))]
+              (match (opt-cell-read-sink-blocks
+                (& summaries.global-cell.mod-ref)
+                (& context)
+                frame
+                out)
+                [(Result sunk _)
+                  (Function name params ret-ty frame sunk function-abi cold?)]))
+            func)))]))
+
+(define (opt-instr-var-branch? [instr : (& ir.CompilerIrInstr)]) : bool
+  (match instr
+    [(Branch (Var _) _ _) true]
+    [_ false]))
+
 (define (optimize-function-fixed-pass-with-summaries
   [pools : ast.AstNodePoolContext]
   [type-segment-bases : i64]
@@ -97648,8 +94927,7 @@
         type-segment-bases
         func
         remaining
-        summaries
-        false)]
+        summaries)]
     (Result state.func state.changed?)))
 
 (define (optimize-function-fixed-state
@@ -97657,8 +94935,7 @@
   [type-segment-bases : i64]
   [func : ir.CompilerIrFunction]
   [remaining : i64]
-  [summaries : (& OptProgramSummaries)]
-  [cold-speed? : bool]) : OptPassState
+  [summaries : (& OptProgramSummaries)]) : OptPassState
   (let
     [summary : OptProgramSummaries
       (owned_view.compiler-owned-reference-shared-view summaries)]
@@ -97679,8 +94956,7 @@
           (optimize-function-round-with-summaries
             pools
             s
-            (compiler-opt-global-shared-view summary)
-            cold-speed?))
+            (compiler-opt-global-shared-view summary)))
         (when
           (opt-function-eq type-segment-bases (& before) (& s.func))
           (set! s.changed? changed?)
@@ -99144,23 +96420,14 @@
             (if cold-speed?
               1
               (optimize-function-max-iterations))
-            (& summaries)
-            cold-speed?)]
+            (& summaries))]
         [_late-addr-taken : unit (opt-function-addr-taken-invalidate!)]
-        ;; IT-2 rides the same below-the-fixpoint slot, immediately below
-        ;; GAP-1's sweep: that sweep is the last thing that can still decide a
-        ;; guard conjunct outright, so reading the guard shapes after it is what
-        ;; keeps the all-or-nothing chain test honest. Everything below --
-        ;; join selection, unswitching, straightening, jump threading -- is what
-        ;; turns the `true` literals this leaves behind into retired edges, and
-        ;; `cmp_dup` runs last of all, so a retired branch never gets a compare
-        ;; copy minted for it.
         [s
           (match (opt-join-select-final-pass
             type-segment-bases
-            (opt-guard-dedup-final-sweep
+            (opt-cvp-range-final-sweep
               type-segment-bases
-              summaries
+              (& summaries)
               (opt-arg-global-final-sweep
                 type-segment-bases
                 (& summaries)
@@ -115188,7 +112455,7 @@
 ;; fold propagates the literal into its uses and DCEs the Move, so a bound used
 ;; only in a compare still ends as an immediate operand and no constant is held
 ;; in a register across a loop. It also puts the literal divisor in front of
-;; divrem_safety and the backend's magic-multiply path. Load/StorePtr/Gep and
+;; the backend's magic-multiply path. Load/StorePtr/Gep and
 ;; the vector arms keep the global's hidden-load form: their operand is an
 ;; address or a descriptor pointer, not a scalar the fold can use.
 ;; A wide power-of-two global stays a Global operand here like every other
@@ -131179,8 +128446,7 @@
   (headers (& headers OptLoadHeaderSet))
   (sites (& sites OptLoadPreSites))
   (def-blocks (& defs (__tl_dyn-array i64)))
-  (loops (& loops (Slice OptNaturalLoop)))
-  (loop-free-dest? bool))
+  (loops (& loops (Slice OptNaturalLoop))))
 
 (define (opt-load-pre-pair-ok?
   [facts : (& (OptLoadPreFacts cfg sources headers sites defs loops))]
@@ -131315,23 +128581,6 @@
           true)
         (opt-load-pre-dest-ok? cache rest (+ loop-index 1) dest))]))
 
-;; IT-2's slot adds one placement rule on top of the budget above: the
-;; destination must be outside EVERY natural loop. The budget prices a
-;; destination inside a loop against that loop's live-in count; below the
-;; fixpoint there is no later CSE round to recover from a bad exchange and the
-;; allocator is the next thing that runs: hoisting into a round loop spills the
-;; hoisted words and costs more than the same pass wins where the destination
-;; is the function entry.
-(define (opt-load-pre-dest-loop-free?
-  [loops : (& loops (Slice OptNaturalLoop))]
-  [dest : i64]) : bool
-  (match loops
-    [(slice) true]
-    [(slice loop & rest)
-      (and
-        (not (opt-natural-loop-body-contains-id? loop dest))
-        (opt-load-pre-dest-loop-free? rest dest))]))
-
 ;; The current value of a block in the plan: a block can be both a hoist source
 ;; and a hoist destination, so every edit reads what earlier edits left.
 (define (opt-load-pre-current
@@ -131411,9 +128660,6 @@
         (array-ref reachable bypass)
         (= (opt-load-edge-count preds arm) 1)
         (opt-load-pre-dest-ok? cache facts.loops 0 pred)
-        (or
-          (not facts.loop-free-dest?)
-          (opt-load-pre-dest-loop-free? facts.loops pred))
         ;; The bypass edge must land on a JOIN. That is what makes the hoist a
         ;; partial-redundancy fix rather than plain speculation: the value the
         ;; two edges carry meets there, so the block the join dominates is the
@@ -131494,7 +128740,6 @@
   [sources : (& sources OptValueSources)]
   [hs : (& hs OptLoadHeaderSet)]
   [loops : (& loops opt_natural_loop_vec.Vec)]
-  [loop-free-dest? : bool]
   [frame : i64]
   [blocks : (& blocks ir.CompilerIrBlockList)]) : ir.CompilerIrBlockList
   (let
@@ -131522,8 +128767,7 @@
             hs
             (& sites)
             (& def-blocks)
-            (opt_natural_loop_vec.view loops)
-            loop-free-dest?)]
+            (opt_natural_loop_vec.view loops))]
         [succs : OptCfgCsr index.succs]
         [reachable : (__tl_dyn-array bool) index.reachable]
         [moved : i64 0]
@@ -131573,2538 +128817,6 @@
         (if (= moved 0)
           (owned_view.compiler-owned-reference-shared-view blocks)
           (opt-gvn-materialize-blocks context.doms (& out) blocks))))))
-
-;; --- IT-2: below-the-fixpoint guard dedup -----------------------------------
-;;
-;; Two mechanisms, run once per function BELOW the level-2 fixpoint, in the
-;; final-slot region beside `opt-arg-global-final-sweep` and for the same
-;; reason GAP-1 records: a fact consumed anywhere INSIDE the pipeline
-;; starves the next round's versioner, and `optimize-function-max-iterations`
-;; is 2, so there is always a next round to starve. Below the fixpoint there is
-;; not, and LICM's placement is final -- which is the second thing this slot
-;; needs, because the shape both mechanisms read is only assembled once LICM
-;; has finished lifting the descriptor pairs to their arm's top (the
-;; in-pipeline `gvn` slot refuses exactly that: at round 1 the pairs are
-;; still inside the inlined inner loop, and at round 2 the bypassed arm still
-;; leads with the 16-byte `gep %0,0 ; load (__tl_dyn-array u8)` the pair test
-;; refuses).
-;;
-;; (1) BYPASS-EDGE PRE FOR GUARD OPERANDS. MF-3's one-insertion load PRE
-;;     (`opt-load-pre-hoist-blocks`) is reused verbatim at this slot -- same
-;;     admission, same descriptor-word witness, same live-in budget, so its
-;;     soundness argument (a header var names a real two-word descriptor, so
-;;     speculating its word on the bypass edge cannot fault) carries over
-;;     unchanged. What the gvn slot gets for free and this slot does not is the
-;;     load CSE that follows: nothing below the fixpoint re-numbers loads
-;;     (`OptGlobalExprKey` has no Load key). So the hoist is followed here by a
-;;     dominator-tree CSE restricted to exactly the words MF-3 moves --
-;;     descriptor words of a header var, 8 bytes, offset 0 or 8 -- which is
-;;     what turns two sibling regions' re-derived descriptor loads into ONE
-;;     value and therefore their guard condition trees into structurally equal
-;;     values.
-;;
-;;     MEMORY SOUNDNESS AT THIS SLOT. The move itself is between a block's top
-;;     and its predecessor's terminator, with nothing in between. The CSE is
-;;     what needs a memory argument, and it gets the one load-CSE's filtered
-;;     clear makes: every block on a path from the surviving definition to the
-;;     retired re-derivation must contain no write that could reach the loaded
-;;     word. A store of any kind refuses; a direct call refuses unless its
-;;     IAG-2 row proves it writes nothing at all -- the whole-program
-;;     `call-memory` summary must be exactly 0 (no parameter write, no cell
-;;     write, no element write, no unknown) AND the IAG-2 storage-write mask
-;;     `opt-global-mod-ref-call-mask` must be empty. Element-only callees are
-;;     refused deliberately even though an element write lands in a data
-;;     buffer: a descriptor can itself BE an element of another vector, so the
-;;     buffer and the header are not disjoint in general. Everything else --
-;;     an indirect call, a syscall, a callee with no row -- refuses, except the
-;;     runtime MemoryRead and ControlFlow families, which are the same two
-;;     verdicts `opt-load-cse-state-direct-call` keeps its table across.
-;;
-;; (2) DOMINATED-GUARD RETIREMENT. A branch whose condition is structurally
-;;     equal (through `Mov` copies, over BinOp/UnOp/Cast trees, leaves compared
-;;     by var identity) to the condition of a branch whose TAKEN successor
-;;     dominates it is decided: the taken edge established that value, and SSA
-;;     makes "the same var" mean "the same value" with no memory question left
-;;     -- which is exactly why (1) has to physically unify the two loads rather
-;;     than have this test reason about memory a second time.
-;;
-;;     The decided branch has its CONDITION replaced by a `true` literal and
-;;     keeps BOTH successors, so the CFG (and the context above) stays valid;
-;;     `opt-cfg-fold-branch`, below in the straighten and thread passes, is
-;;     what retires the edge.
-;;
-;;     ALL-OR-NOTHING PER GUARD. Retiring a SUBSET of a versioning guard's
-;;     conjuncts is a net loss: a chain that still tests something has lost
-;;     none of its branch cost and has gained a shorter live range for the
-;;     operands the surviving conjuncts no longer share. So a conjunct chain
-;;     -- a maximal run of branches linked through their TAKEN successor and
-;;     sharing one false target, which is exactly how `bce_version` and
-;;     `opt-bool-branch-chain` spell an `and` -- is retired only when EVERY
-;;     member is decided.
-;;
-;; NOT guard widening. T2-6 was rejected for widening a guard over DIFFERENT
-;; quantities across sibling loops; nothing here relates two different
-;; predicates, and nothing here moves a guard.
-(define (opt-guard-dedup-site-cap) : i64
-  96)
-
-(define (opt-guard-dedup-eq-fuel) : i64
-  8)
-
-;; A direct callee that provably writes no memory at all. Both whole-program
-;; rows are consulted: the cell/parameter/element summary and IAG-2's
-;; storage-write mask.
-(define (opt-guard-dedup-call-clean?
-  [call-memory : (& call-memory opt_i64_i64_map.Map)]
-  [obj : (& obj OptGlobalModRef)]
-  [name : i64]) : bool
-  (match (opt_i64_i64_map.get (& call-memory) (ir.compiler-ir-symbol-id name))
-    [(LookupFound summary)
-      (and
-        (= summary 0)
-        ;; IAG-2's storage row, consumed the way load-CSE's filtered clear
-        ;; consumes it: an unusable row (no table -- below level 2, or a
-        ;; program outside the preconditions) falls back to the pre-IAG-2
-        ;; verdict rather than refusing, and the pre-IAG-2 verdict for a
-        ;; summary of exactly 0 is already "writes nothing at all". A BUILT
-        ;; row must name no storage.
-        (or (not obj.built?) (= (opt-global-mod-ref-call-mask obj name) 0)))]
-    [(LookupMissing)
-      (match (opt-direct-call-effect name)
-        [(or (MemoryRead) (ControlFlow)) true]
-        [_ false])]))
-
-(define (opt-guard-dedup-instr-writes?
-  [call-memory : (& call-memory opt_i64_i64_map.Map)]
-  [obj : (& obj OptGlobalModRef)]
-  [instr : (& ir.CompilerIrInstr)]) : bool
-  (match instr
-    [(or (StorePtr _ _ _) (Store _ _ _) (CopyBytes _ _ _) (VectorStore _)
-         (PredicatedStore _) (Syscall _ _) (CallIndirect _) (CallIndirectC _)
-         (CallCAbiStoreResult _) (CallIndirectCAbiStoreResult _) (SpmdCall _)
-         (TailCall _ _ _) (TailCallIndirect _ _ _))
-      true]
-    [(Call _ name _ _) (not (opt-guard-dedup-call-clean? call-memory obj name))]
-    [_ false]))
-
-(define (opt-guard-dedup-seq-writes?
-  [call-memory : (& call-memory opt_i64_i64_map.Map)]
-  [obj : (& obj OptGlobalModRef)]
-  [instrs : (& ir.CompilerIrInstrSeq)]) : bool
-  (let
-    [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
-    [index : i64 0]
-    [found : bool false]
-    (while (and (not found) (< index count))
-      (if (opt-guard-dedup-instr-writes?
-        call-memory
-        obj
-        (ir.compiler-ir-instr-seq-borrow instrs index))
-        (set! found true)
-        unit)
-      (+= index 1))
-    found))
-
-;; One "may write" bit per block id. The count of set bits is returned so the
-;; common case -- a function with no write anywhere -- skips every region walk.
-(define (opt-guard-dedup-writes-fill!
-  [call-memory : (& call-memory opt_i64_i64_map.Map)]
-  [obj : (& obj OptGlobalModRef)]
-  [blocks : (& ir.CompilerIrBlockList)]
-  [index : (& index OptCfgIndex)]
-  [block-count : i64]
-  [writes : (&mut writes (__tl_dyn-array bool))]) : i64
-  (let
-    [total : i64 0]
-    (for [id (iterator.range 0 block-count)]
-      (match (opt-cfg-index-block-in blocks index id)
-        [(No) unit]
-        [(Some block)
-          (match block
-            [(Block _ instrs)
-              (when
-                (opt-guard-dedup-seq-writes? call-memory obj instrs)
-                (set! (array-ref writes id) true)
-                (+= total 1))])]))
-    total))
-
-;; Blocks reachable from `start` over `csr`, into `mark`.
-(define (opt-guard-dedup-reach-fill!
-  [csr : (& csr OptCfgCsr)]
-  [start : i64]
-  [blocked : i64]
-  [block-count : i64]
-  [mark : (&mut mark (__tl_dyn-array bool))]
-  [stack : (&mut stack (__tl_dyn-array i64))]) : unit
-  (let
-    [top : i64 1]
-    (set! (array-ref mark start) true)
-    (set! (array-ref stack 0) start)
-    (while (> top 0)
-      (let
-        [node : i64 (array-ref stack (- top 1))]
-        [end : i64 (array-ref csr.offsets (+ node 1))]
-        (-= top 1)
-        (for [edge (iterator.range (array-ref csr.offsets node) end)]
-          (let
-            [next : i64 (array-ref csr.edges edge)]
-            (when
-              (and
-                (>= next 0)
-                (< next block-count)
-                (not (= next blocked))
-                (not (array-ref mark next)))
-              (set! (array-ref mark next) true)
-              (set! (array-ref stack top) next)
-              (+= top 1))))))))
-
-(define (opt-guard-dedup-clear-bools!
-  [items : (&mut items (__tl_dyn-array bool))]
-  [count : i64]) : unit
-  (for [index (iterator.range 0 count)]
-    (set! (array-ref items index) false)))
-
-;; Is every block on some path from `from` to `to` free of writes? The region
-;; is the forward cone of `from` intersected with the backward cone of `to`,
-;; and it is tested at block granularity: a write anywhere in a region block
-;; refuses, including one that textually precedes the surviving definition.
-(define (opt-guard-dedup-region-clean?
-  [index : (& index OptCfgIndex)]
-  [block-count : i64]
-  [writes : (& writes (__tl_dyn-array bool))]
-  [fwd : (&mut fwd (__tl_dyn-array bool))]
-  [bwd : (&mut bwd (__tl_dyn-array bool))]
-  [stack : (&mut stack (__tl_dyn-array i64))]
-  [from : i64]
-  [to : i64]) : bool
-  (let
-    [clean : bool true]
-    (opt-guard-dedup-clear-bools! fwd block-count)
-    (opt-guard-dedup-clear-bools! bwd block-count)
-    (opt-guard-dedup-reach-fill! index.succs from (- 0 1) block-count fwd stack)
-    (opt-guard-dedup-reach-fill! index.preds to (- 0 1) block-count bwd stack)
-    (for [id (iterator.range 0 block-count)]
-      (if (and (array-ref fwd id) (array-ref bwd id) (array-ref writes id))
-        (set! clean false)
-        unit))
-    clean))
-
-;; --- (1b) the descriptor-word CSE the gvn slot gets from load-CSE ------------
-;;
-;; Site record: six words per admitted `gep base, k ; load` pair --
-;; block id, instruction index, base var, byte offset, gep dst, load dst.
-(define (opt-guard-dedup-collect-instrs!
-  [type-segment-bases : i64]
-  [hs : (& hs OptLoadHeaderSet)]
-  [sources : (& sources OptValueSources)]
-  [uses : (& uses (__tl_dyn-array i64))]
-  [sites : (&mut sites (__tl_dyn-array i64))]
-  [block-id : i64]
-  [instrs : (& ir.CompilerIrInstrSeq)]
-  [count-in : i64]) : i64
-  (let
-    [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
-    [written : i64 count-in]
-    [index : i64 0]
-    (while (< (+ index 1) count)
-      (if (< written (opt-guard-dedup-site-cap))
-        (match (ir.compiler-ir-instr-seq-borrow instrs index)
-          [(Gep gep-dst base offset ty)
-            (match base
-              [(Var bvar)
-                (match offset
-                  [(I64 k)
-                    (let
-                      [byte-off : i64
-                        (opt-load-pre-byte-offset type-segment-bases k ty)]
-                      (if (opt-load-pre-descriptor-offset? byte-off)
-                        (match (ir.compiler-ir-instr-seq-borrow
-                          instrs
-                          (+ index 1))
-                          [(Load load-dst src load-ty)
-                            (when
-                              (and
-                                (opt-value-is-var? src gep-dst)
-                                (=
-                                  (opt-load-loc-type-size
-                                    type-segment-bases
-                                    (& load-ty))
-                                  8)
-                                (opt-load-header-var? hs bvar)
-                                (opt-gvn-stable-var? sources bvar)
-                                (opt-gvn-stable-var? sources gep-dst)
-                                (opt-gvn-stable-var? sources load-dst)
-                                (>= gep-dst 0)
-                                (< gep-dst (array-length uses))
-                                (= (array-ref uses gep-dst) 1))
-                              (set! (array-ref sites (* written 6)) block-id)
-                              (set! (array-ref sites (+ (* written 6) 1)) index)
-                              (set! (array-ref sites (+ (* written 6) 2)) bvar)
-                              (set!
-                                (array-ref sites (+ (* written 6) 3))
-                                byte-off)
-                              (set!
-                                (array-ref sites (+ (* written 6) 4))
-                                gep-dst)
-                              (set!
-                                (array-ref sites (+ (* written 6) 5))
-                                load-dst)
-                              (+= written 1))]
-                          [_ unit])
-                        unit))]
-                  [_ unit])]
-              [_ unit])]
-          [_ unit])
-        unit)
-      (+= index 1))
-    written))
-
-(define (opt-guard-dedup-collect-sites
-  [type-segment-bases : i64]
-  [blocks : (& ir.CompilerIrBlockList)]
-  [index : (& index OptCfgIndex)]
-  [hs : (& OptLoadHeaderSet)]
-  [sources : (& sources OptValueSources)]
-  [uses : (& uses (__tl_dyn-array i64))]
-  [block-count : i64]
-  [sites : (&mut sites (__tl_dyn-array i64))]) : i64
-  (let
-    [written : i64 0]
-    (for [id (iterator.range 0 block-count)]
-      (if (array-ref index.reachable id)
-        (match (opt-cfg-index-block-in blocks index id)
-          [(No) unit]
-          [(Some block)
-            (match block
-              [(Block _ instrs)
-                (set!
-                  written
-                  (opt-guard-dedup-collect-instrs!
-                    type-segment-bases
-                    hs
-                    sources
-                    uses
-                    sites
-                    id
-                    instrs
-                    written))])])
-        unit))
-    written))
-
-;; Which `gep` destinations MF-3 just moved. This is what keeps the CSE below a
-;; PRE completion rather than a general dominator-tree load CSE: only a word the
-;; bypass-edge insertion put in front of the two sibling guards may retire a
-;; re-derivation. The general form is a loss: it retires intra-block duplicate
-;; descriptor loads, but two short live ranges the allocator could overlap
-;; become one long one spanning both use regions. A word this pass hoisted has
-;; no such twin: the arm's copy
-;; is gone, so nothing but the single moved definition is live either way.
-(define (opt-guard-dedup-gep-blocks-fill!
-  [blocks : (& ir.CompilerIrBlockList)]
-  [index : (& index OptCfgIndex)]
-  [block-count : i64]
-  [out : (&mut out (__tl_dyn-array i64))]) : unit
-  (for [id (iterator.range 0 block-count)]
-    (match (opt-cfg-index-block-in blocks index id)
-      [(No) unit]
-      [(Some block)
-        (match block
-          [(Block _ instrs)
-            (let
-              [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
-              (for [cursor (iterator.range 0 count)]
-                (match (ir.compiler-ir-instr-seq-borrow instrs cursor)
-                  [(Gep dst _ _ _)
-                    (if (and (>= dst 0) (< dst (array-length out)))
-                      (set! (array-ref out dst) (+ id 1))
-                      unit)]
-                  [_ unit])))])])))
-
-(define (opt-guard-dedup-moved-fill!
-  [blocks : (& ir.CompilerIrBlockList)]
-  [index : (& index OptCfgIndex)]
-  [block-count : i64]
-  [before : (& (__tl_dyn-array i64))]
-  [moved : (&mut moved (__tl_dyn-array bool))]) : unit
-  (for [id (iterator.range 0 block-count)]
-    (match (opt-cfg-index-block-in blocks index id)
-      [(No) unit]
-      [(Some block)
-        (match block
-          [(Block _ instrs)
-            (let
-              [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
-              (for [cursor (iterator.range 0 count)]
-                (match (ir.compiler-ir-instr-seq-borrow instrs cursor)
-                  [(Gep dst _ _ _)
-                    (if (and
-                      (>= dst 0)
-                      (< dst (array-length moved))
-                      (> (array-ref before dst) 0)
-                      (not (= (array-ref before dst) (+ id 1))))
-                      (set! (array-ref moved dst) true)
-                      unit)]
-                  [_ unit])))])])))
-
-;; Bucket chain over a site key, so the pairing scan visits only the sites that
-;; can possibly match instead of every earlier site.
-(define (opt-guard-dedup-chain-build
-  [keys : (& keys (__tl_dyn-array i64))]
-  [chain : (&mut chain (__tl_dyn-array i64))]
-  [count : i64]) : opt_i64_i64_map.Map
-  (let
-    [heads : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 32)]
-    (for [slot (iterator.range 0 count)]
-      (set!
-        (array-ref chain slot)
-        (- (opt_i64_i64_map.get-value-or (& heads) (array-ref keys slot) 0) 1))
-      (opt_i64_i64_map.insert-ref!
-        (&mut heads)
-        (array-ref keys slot)
-        (+ slot 1)))
-    heads))
-
-(define (opt-guard-dedup-find-dominator
-  [doms : (& doms OptDomInfo)]
-  [moved : (& moved (__tl_dyn-array bool))]
-  [sites : (& sites (__tl_dyn-array i64))]
-  [chain : (& chain (__tl_dyn-array i64))]
-  [head : i64]
-  [self : i64]) : i64
-  (let
-    [cursor : i64 head]
-    [found : i64 (- 0 1)]
-    [self-block : i64 (array-ref sites (* self 6))]
-    [self-index : i64 (array-ref sites (+ (* self 6) 1))]
-    (while (>= cursor 0)
-      (let
-        [other-block : i64 (array-ref sites (* cursor 6))]
-        [other-index : i64 (array-ref sites (+ (* cursor 6) 1))]
-        (if (and
-          (< found 0)
-          (not (= cursor self))
-          (array-ref moved (array-ref sites (+ (* cursor 6) 4)))
-          (if (= other-block self-block)
-            (< other-index self-index)
-            (opt-dom-info-dominates-id? doms other-block self-block)))
-          (set! found cursor)
-          unit)
-        (set! cursor (array-ref chain cursor))))
-    found))
-
-;; Do these two blocks sit at the same natural-loop nesting? The CSE below
-;; keeps ONE definition live from the surviving site to the retired one, and a
-;; descriptor word is cheap to re-derive (`mov 8(%r)`) and expensive to keep
-;; live: crossing a loop boundary trades one load per execution for a value the
-;; allocator has to carry through the whole loop. Without this rule the pass
-;; retires duplicate descriptor loads whose surviving definitions then sit in
-;; a round loop's preheader and are read from the deepest inlined region: fewer
-;; instructions statically, many more dynamically. Equal membership still
-;; admits the shape the packet targets, whose two sites are both OUTSIDE every
-;; loop of `it-hash-words` even though the path between them runs the words
-;; loop.
-(define (opt-guard-dedup-same-loops?
-  [loops : (& loops (Slice OptNaturalLoop))]
-  [a : i64]
-  [b : i64]) : bool
-  (for [li (iterator.range 0 (array-length loops))]
-    (let
-      [loop (& (array-ref loops li))]
-      [in-a : bool (opt-natural-loop-body-contains-id? loop a)]
-      [in-b : bool (opt-natural-loop-body-contains-id? loop b)]
-      (unless (= in-a in-b) (return false))))
-  true)
-
-;; Resolve a match chain to the site that is never itself retired.
-(define (opt-guard-dedup-resolve-root
-  [matched : (& matched (__tl_dyn-array i64))]
-  [site-init : i64]
-  [fuel-init : i64]) : i64
-  (let
-    [site : i64 site-init]
-    [fuel : i64 fuel-init]
-    (while (> fuel 0)
-      (let
-        [next : i64 (array-ref matched site)]
-        (if (< next 0)
-          (return site)
-          (begin
-            (set! site next)
-            (-= fuel 1)))))
-    site))
-
-(define (opt-guard-defs-fill-seq!
-  [defs : (&mut defs (__tl_dyn-array OptBoolBranchDef))]
-  [label : i64]
-  [instrs : (& ir.CompilerIrInstrSeq)]
-  [memory? : bool]) : unit
-  (let
-    [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
-    (for [index (iterator.range 0 count)]
-      (let
-        [instr (ir.compiler-ir-instr-seq-ref instrs index)]
-        [dst : i64
-          (match (& instr)
-            [(or (BinOp d _ _ _ _) (UnOp d _ _ _) (Mov d _ _) (Cast d _ _ _)) d]
-            [(or (Load d _ _) (Gep d _ _ _))
-              (if memory?
-                d
-                (- 0 1))]
-            [_ (- 0 1)])]
-        (when
-          (and (>= dst 0) (< dst (array-length defs)))
-          (set! (array-ref defs dst) (OptBoolBranchDef.Some instr label)))))))
-
-(define (opt-guard-defs-fill!
-  [defs : (&mut defs (__tl_dyn-array OptBoolBranchDef))]
-  [blocks : (& ir.CompilerIrBlockList)]
-  [index : (& index OptCfgIndex)]
-  [block-count : i64]
-  [memory? : bool]) : unit
-  (for [id (iterator.range 0 block-count)]
-    (match (opt-cfg-index-block-in blocks index id)
-      [(No) unit]
-      [(Some block)
-        (match block
-          [(Block label instrs)
-            (opt-guard-defs-fill-seq! defs label instrs memory?)])])))
-
-;; Follow `Mov` copies to the var that actually holds the value.
-(define (opt-guard-dedup-resolve-var
-  [defs : (& defs (__tl_dyn-array OptBoolBranchDef))]
-  [var : i64]
-  [fuel : i64]) : i64
-  ;; A copy of an address-taken var holds its value at the copy; a store
-  ;; through its address may have changed the var since, so the chain stops
-  ;; there.
-  (if (or
-    (<= fuel 0)
-    (opt-addr-taken-var? (& opt-function-addr-taken.marks) var))
-    var
-    (match (opt-bool-branch-def defs var)
-      [(No) var]
-      [(Some instr _)
-        (match instr
-          [(Mov _ src _)
-            (match src
-              [(Var next) (opt-guard-dedup-resolve-var defs next (- fuel 1))]
-              [_ var])]
-          [_ var])])))
-
-(define (opt-guard-dedup-instr-eq?
-  [type-segment-bases : i64]
-  [defs : (& defs (__tl_dyn-array OptBoolBranchDef))]
-  [a : (& ir.CompilerIrInstr)]
-  [b : (& ir.CompilerIrInstr)]
-  [fuel : i64]) : bool
-  (match a
-    [(BinOp _ a-op a-lhs a-rhs a-ty)
-      (match b
-        [(BinOp _ b-op b-lhs b-rhs b-ty)
-          (and
-            (opt-binop-eq (& a-op) (& b-op))
-            (opt-type-eq type-segment-bases a-ty (& b-ty))
-            (opt-guard-dedup-value-eq?
-              type-segment-bases
-              defs
-              (& a-lhs)
-              (& b-lhs)
-              fuel)
-            (opt-guard-dedup-value-eq?
-              type-segment-bases
-              defs
-              (& a-rhs)
-              (& b-rhs)
-              fuel))]
-        [_ false])]
-    [(UnOp _ a-op a-src a-ty)
-      (match b
-        [(UnOp _ b-op b-src b-ty)
-          (and
-            (opt-unop-eq a-op b-op)
-            (opt-type-eq type-segment-bases a-ty (& b-ty))
-            (opt-guard-dedup-value-eq?
-              type-segment-bases
-              defs
-              (& a-src)
-              (& b-src)
-              fuel))]
-        [_ false])]
-    [(Cast _ a-src a-from a-to)
-      (match b
-        [(Cast _ b-src b-from b-to)
-          (and
-            (opt-type-eq type-segment-bases a-from (& b-from))
-            (opt-type-eq type-segment-bases a-to (& b-to))
-            (opt-guard-dedup-value-eq?
-              type-segment-bases
-              defs
-              (& a-src)
-              (& b-src)
-              fuel))]
-        [_ false])]
-    [_ false]))
-
-(define (opt-guard-dedup-value-eq?
-  [type-segment-bases : i64]
-  [defs : (& defs (__tl_dyn-array OptBoolBranchDef))]
-  [a : (& ir.CompilerIrValue)]
-  [b : (& ir.CompilerIrValue)]
-  [fuel : i64]) : bool
-  (match a
-    [(Var a-var)
-      (match b
-        [(Var b-var)
-          (let
-            [a-root : i64
-              (opt-guard-dedup-resolve-var defs a-var (opt-guard-dedup-eq-fuel))]
-            [b-root : i64
-              (opt-guard-dedup-resolve-var defs b-var (opt-guard-dedup-eq-fuel))]
-            (if (= a-root b-root)
-              true
-              (if (<= fuel 0)
-                false
-                (match (opt-bool-branch-def defs a-root)
-                  [(No) false]
-                  [(Some a-instr _)
-                    (match (opt-bool-branch-def defs b-root)
-                      [(No) false]
-                      [(Some b-instr _)
-                        (opt-guard-dedup-instr-eq?
-                          type-segment-bases
-                          defs
-                          (& a-instr)
-                          (& b-instr)
-                          (- fuel 1))])]))))]
-        [_ false])]
-    [(I64 a-lit)
-      (match b
-        [(I64 b-lit) (= a-lit b-lit)]
-        [_ false])]
-    [(Bool a-lit)
-      (match b
-        [(Bool b-lit) (or (and a-lit b-lit) (and (not a-lit) (not b-lit)))]
-        [_ false])]
-    [(Char a-lit)
-      (match b
-        [(Char b-lit) (= (cast a-lit : i64) (cast b-lit : i64))]
-        [_ false])]
-    [(Unit)
-      (match b
-        [(Unit) true]
-        [_ false])]
-    [_ false]))
-
-;; At most this many distinct leaf vars in a condition tree; a wider tree is
-;; refused rather than analysed.
-(define (opt-guard-dedup-leaf-cap) : i64
-  8)
-
-;; The condition tree's LEAF vars -- what the fact's validity actually depends
-;; on. Interior BinOp/UnOp/Cast nodes are recomputed from the leaves at the
-;; dominated branch, so only a leaf being REDEFINED between the two branches
-;; can make the two conditions name different values. An address-taken leaf is
-;; redefined by any store through its address, which names no var, so a tree
-;; with one is refused (#8785). Returns the number written, or -1 when the tree
-;; is wider than the cap or is refused.
-(define (opt-guard-dedup-collect-leaves
-  [defs : (& defs (__tl_dyn-array OptBoolBranchDef))]
-  [leaves : (&mut leaves (__tl_dyn-array i64))]
-  [written : i64]
-  [value : (& ir.CompilerIrValue)]
-  [fuel : i64]) : i64
-  (if (< written 0)
-    written
-    (match value
-      [(Var var)
-        (let
-          [root : i64
-            (opt-guard-dedup-resolve-var defs var (opt-guard-dedup-eq-fuel))]
-          (match (if (or
-            (<= fuel 0)
-            (opt-addr-taken-var? (& opt-function-addr-taken.marks) root))
-            (OptBoolBranchDef.No)
-            (opt-bool-branch-def defs root))
-            [(No)
-              (if (or
-                (>= written (opt-guard-dedup-leaf-cap))
-                (opt-addr-taken-var? (& opt-function-addr-taken.marks) root))
-                (- 0 1)
-                (begin
-                  (set! (array-ref leaves written) root)
-                  (+ written 1)))]
-            [(Some instr _)
-              (match instr
-                [(BinOp _ _ lhs rhs _)
-                  (opt-guard-dedup-collect-leaves
-                    defs
-                    leaves
-                    (opt-guard-dedup-collect-leaves
-                      defs
-                      leaves
-                      written
-                      (& lhs)
-                      (- fuel 1))
-                    (& rhs)
-                    (- fuel 1))]
-                [(or (UnOp _ _ src _) (Cast _ src _ _))
-                  (opt-guard-dedup-collect-leaves
-                    defs
-                    leaves
-                    written
-                    (& src)
-                    (- fuel 1))]
-                [_
-                  (if (>= written (opt-guard-dedup-leaf-cap))
-                    (- 0 1)
-                    (begin
-                      (set! (array-ref leaves written) root)
-                      (+ written 1)))])]))]
-      [_ written])))
-
-;; Every instruction destination's block, as `block id + 1` (0 = a parameter or
-;; an id no instruction defines). The same walk installs the function's
-;; address-taken set, which the leaf collection reads.
-(define (opt-guard-dedup-def-blocks-fill-installing!
-  [blocks : (& blocks ir.CompilerIrBlockList)]
-  [index : (& index OptCfgIndex)]
-  [block-count : i64]
-  [out : (&mut out (__tl_dyn-array i64))]) : unit
-  (let
-    [scan : OptFunctionAddrTakenScan
-      (opt-function-addr-taken-scan-new (array-length out))]
-    (for [id (iterator.range 0 block-count)]
-      (match (opt-cfg-index-block-in blocks index id)
-        [(No) unit]
-        [(Some block)
-          (match block
-            [(Block _ instrs)
-              (let
-                [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
-                (for [cursor (iterator.range 0 count)]
-                  (let
-                    [dst : i64
-                      (let
-                        [instr (ir.compiler-ir-instr-seq-borrow instrs cursor)]
-                        (match instr
-                          [(AddrOf _ src _)
-                            (opt-function-addr-taken-scan-note! (&mut scan) src)]
-                          [_ unit])
-                        (ir.compiler-ir-instr-dst instr))]
-                    (if (and (>= dst 0) (< dst (array-length out)))
-                      (set! (array-ref out dst) (+ id 1))
-                      unit))))])]))
-    (opt-function-addr-taken-install-scan! scan)))
-
-(defstruct OptGuardLivePath
-  (blocked i64)
-  (from i64)
-  (to i64))
-
-;; Does the dominating branch's fact still describe the SAME values where the
-;; dominated branch reads them?
-;;
-;; Dominance alone does NOT answer this, and the counter-example is not exotic:
-;; `opt-load-cell-apply-inserts!` is an outer `while (< first total)` whose body
-;; runs an inner `while (and (< last total) ...)` seeded with `last = first`.
-;; After SSA construction the OUTER latch's test and the INNER header's test
-;; read the SAME phi var, and the outer latch's taken successor (the outer
-;; body) dominates the inner header -- so a dominance-only rule retires the
-;; inner loop's own bound and the `and`'s second conjunct then indexes at
-;; `last == total`.
-;;
-;; The fact is valid at the dominated branch when, between the dominating
-;; branch's taken EDGE and the dominated branch, no leaf var of the condition
-;; is redefined. Paths that run the dominating branch again are not a problem
-;; -- they re-establish the fact -- so the region is the set of blocks on some
-;; path from the taken successor to the dominated branch that AVOIDS the
-;; dominating branch. Because the taken successor has exactly one predecessor
-;; and dominates the dominated branch, every execution of the dominated branch
-;; is preceded by a traversal of that edge, and the segment after the LAST such
-;; traversal is exactly a path through this region.
-(define (opt-guard-dedup-fact-live?
-  [index : (& index OptCfgIndex)]
-  [block-count : i64]
-  [fwd : (&mut fwd (__tl_dyn-array bool))]
-  [bwd : (&mut bwd (__tl_dyn-array bool))]
-  [stack : (&mut stack (__tl_dyn-array i64))]
-  [def-blocks : (& def-blocks (__tl_dyn-array i64))]
-  [leaves : (& leaves (__tl_dyn-array i64))]
-  [leaf-count : i64]
-  [path : OptGuardLivePath]) : bool
-  (let
-    [live : bool true]
-    (opt-guard-dedup-clear-bools! fwd block-count)
-    (opt-guard-dedup-clear-bools! bwd block-count)
-    (opt-guard-dedup-reach-fill!
-      index.succs
-      path.from
-      path.blocked
-      block-count
-      fwd
-      stack)
-    (opt-guard-dedup-reach-fill!
-      index.preds
-      path.to
-      path.blocked
-      block-count
-      bwd
-      stack)
-    (for [slot (iterator.range 0 leaf-count)]
-      (let
-        [var : i64 (array-ref leaves slot)]
-        [def-block : i64
-          (if (and (>= var 0) (< var (array-length def-blocks)))
-            (- (array-ref def-blocks var) 1)
-            (- 0 1))]
-        (if (and
-          (>= def-block 0)
-          (< def-block block-count)
-          (array-ref fwd def-block)
-          (array-ref bwd def-block))
-          (set! live false)
-          unit)))
-    live))
-
-;; A one-level shape hash of the condition tree: enough to bucket the branch
-;; sites so the pairing scan is not quadratic in a large function.
-(define (opt-guard-dedup-cond-hash
-  [defs : (& defs (__tl_dyn-array OptBoolBranchDef))]
-  [var : i64]) : i64
-  (let
-    [root : i64
-      (opt-guard-dedup-resolve-var defs var (opt-guard-dedup-eq-fuel))]
-    (match (opt-bool-branch-def defs root)
-      [(No) (hash.combine 31 (hash.i64 root))]
-      [(Some instr _)
-        (match instr
-          [(BinOp _ op lhs rhs _)
-            (hash.combine
-              (opt-binop-tag op)
-              (hash.combine
-                (opt-guard-dedup-leaf-hash defs (& lhs))
-                (opt-guard-dedup-leaf-hash defs (& rhs))))]
-          [(UnOp _ op src _)
-            (hash.combine
-              (+ 64 (opt-unop-tag op))
-              (opt-guard-dedup-leaf-hash defs (& src)))]
-          [(Cast _ src _ _)
-            (hash.combine 97 (opt-guard-dedup-leaf-hash defs (& src)))]
-          [_ (hash.combine 31 (hash.i64 root))])])))
-
-;; Hash of one operand, one level deep: the operand's own root instruction's
-;; operator when it has one, so two structurally equal trees whose leaves are
-;; different vars still land in one bucket.
-(define (opt-guard-dedup-leaf-hash
-  [defs : (& defs (__tl_dyn-array OptBoolBranchDef))]
-  [value : (& ir.CompilerIrValue)]) : i64
-  (match value
-    [(Var var)
-      (let
-        [root : i64
-          (opt-guard-dedup-resolve-var defs var (opt-guard-dedup-eq-fuel))]
-        (match (opt-bool-branch-def defs root)
-          [(No) (hash.combine 5 (hash.i64 root))]
-          [(Some instr _)
-            (match instr
-              [(BinOp _ op _ _ _) (hash.combine 7 (opt-binop-tag op))]
-              [(UnOp _ op _ _) (hash.combine 11 (opt-unop-tag op))]
-              [(Cast _ _ _ _) (hash.combine 13 1)]
-              [_ (hash.combine 5 (hash.i64 root))])]))]
-    [_ (opt-value-hash value)]))
-
-;; --- CK-5: dominating-guard implication --------------------------------------
-;;
-;; (2) above retires a guard whose condition is STRUCTURALLY EQUAL to a
-;; dominating one. That test decides only the spelling the versioner happened to
-;; emit twice. The guard chains `bce_version` mints are conjunctions of
-;; comparisons over lengths, offsets and trip bounds, and two chains that state
-;; the SAME fact routinely differ in spelling: the length word is loaded once per
-;; loop, so two guards over one container compare against two different vars, and
-;; a trip bound is written `count - 1` here and `count` there. This section reads
-;; a condition as a canonical triple instead and asks the implication question.
-;;
-;; CANONICAL CONJUNCT. A two-way branch's condition is read as
-;;
-;;     base(L) + cL   OP   base(R) + cR
-;;
-;; with OP one of the signed and unsigned `<` and `<=`; `>` and `>=` are the
-;; mirrored spelling and normalise by swapping the sides. Each side is a TERM: a
-;; base KEY and a literal offset inside `opt-bounds-dom-offset-max`, split off
-;; the same literal-affine Add/Sub `opt-bounds-dom-term` splits, through the same
-;; `Mov` resolution and the same same-width integer cast strip.
-;;
-;; The KEY is what makes two spellings of one value compare equal:
-;;   - a plain SSA var is its own key -- one var is one value, which is what the
-;;     verifier gate below buys;
-;;   - `load (gep (load (gep ROOT, 0)), k)`, the container-descriptor word
-;;     spelling `opt-len-eq-loaded-word` recovers for global cells, is keyed on
-;;     (ROOT, k), so the length word a function loads once per loop has ONE key.
-;;     ROOT is a var (a `&Vec` parameter) or a global cell;
-;;   - a scalar global cell read is keyed on the cell.
-;; The last two are the length-family swap: they are the only keys one of which
-;; can cover two DIFFERENT vars, and they are exactly the ones that carry a
-;; memory obligation -- discharged by the same region test mechanism (1) uses,
-;; with the same call-memory and IAG-2 storage rows.
-;;
-;; IMPLICATION. Write a conjunct as `D <= B` with D = base(L) - base(R) and
-;; B = (cR - cL) for `<=`, (cR - cL) - 1 for `<`. A fact `D <= Bf` implies a
-;; query `D <= Bq` exactly when Bf <= Bq. That is the whole table -- LLVM's
-;; isImpliedCondition for the same-operand case, no Fourier-Motzkin system --
-;; and it covers the three shapes the packet names: the exact triple (equal
-;; keys, equal offsets, equal or stronger comparison), the length-family swap
-;; (equal keys over different vars), and the literal-offset weakening (equal
-;; keys, offsets moved in the direction the comparison allows).
-;;
-;; WRAP. D is never computed: the machine compares the two sides. When a fact and
-;; a query carry the SAME offsets on both sides they compare the same two runtime
-;; values, so the table applies with no arithmetic argument at all, signed or
-;; unsigned. When the offsets DIFFER, `base + c` has to BE the integer sum rather
-;; than a wrapped one, and this pass admits that for
-;;   - a constant term, whose value IS the literal, and
-;;   - a SIGNED comparison whose term has `-offset-max <= c <= 0` over a base a
-;;     dominating fact proves `>= 0`: then `base + c` lies in [-2^30, i64 MAX]
-;;     and the subtraction neither overflows nor underflows.
-;; An unsigned comparison whose offsets differ is refused outright -- constant
-;; terms included: below zero is the top of the unsigned range, so neither an
-;; offset move nor a literal ORDERING carries over to it.
-;;
-;; THE EMPTY FACT. A conjunct whose two keys are equal is decided by the same
-;; table with D = 0: `len <= len` (the versioner's spelling when a trip bound and
-;; a length are one value) needs no fact and no wrap argument, and `len - 16 <=
-;; len` needs only the non-negativity the loop's own trip test already states.
-;;
-;; WHAT DOES NOT CHANGE. Facts live on the FAST (taken) edge only, that edge must
-;; be the taken successor's single entry, dominance is the real dominator tree,
-;; the fact must still be live -- no leaf of either side redefined between the
-;; edge and the query, by the region walk (2) documents -- and retirement stays
-;; ALL-OR-NOTHING over the conjunct chain (see (2)). Nothing here widens
-;; a guard, moves one, or reuses a value across the fold: the decided branch gets
-;; a `true` literal and both successors, exactly as (2) leaves it.
-;; Beyond this many two-way branches a function skips the implication scan and
-;; keeps (2)'s bucketed equality test alone: the scan is linear in the branch
-;; count per chain member, and the cap is what keeps that product bounded on the
-;; compiler's largest bodies.
-(define (opt-guard-imply-branch-cap) : i64
-  512)
-
-(define (opt-guard-imply-kind-var) : i64
-  0)
-
-(define (opt-guard-imply-kind-desc) : i64
-  1)
-
-(define (opt-guard-imply-kind-cell) : i64
-  2)
-
-(define (opt-guard-imply-kind-global) : i64
-  3)
-
-(define (opt-guard-imply-kind-lit) : i64
-  4)
-
-;; One side of a conjunct: the base key (kind, a, b), the literal offset, and the
-;; var the key was read from (-1 for a constant). `ok` false means "not a shape
-;; this table reads", and every rule below refuses on it.
-;; `var` is the var the key was read from, or -1 when the value is not named by
-;; one at all -- a constant, or a `Global` OPERAND, which is a memory read the IR
-;; spells inline. `site` is the block that read it, and is what the memory
-;; obligation uses in place of a definition block for those.
-(defstruct OptGuardImplyTerm
-  (kind i64)
-  (a i64)
-  (b i64)
-  (offset i64)
-  (var i64)
-  (site i64)
-  (ok bool))
-
-(defstruct OptGuardImplyCond
-  (strict bool)
-  (unsigned bool)
-  (lhs OptGuardImplyTerm)
-  (rhs OptGuardImplyTerm)
-  (ok bool))
-
-(define (opt-guard-imply-term-none) : OptGuardImplyTerm
-  (OptGuardImplyTerm 0 (- 0 1) 0 0 (- 0 1) (- 0 1) false))
-
-(define (opt-guard-imply-cond-none) : OptGuardImplyCond
-  (OptGuardImplyCond
-    false
-    false
-    (opt-guard-imply-term-none)
-    (opt-guard-imply-term-none)
-    false))
-
-;; `Mov` copies and the same-width integer cast, to the var that holds the value.
-(define (opt-guard-imply-resolve
-  [type-segment-bases : i64]
-  [defs : (& defs (__tl_dyn-array OptBoolBranchDef))]
-  [var : i64]
-  [fuel : i64]) : i64
-  (if (<= fuel 0)
-    var
-    (match (opt-bool-branch-def defs var)
-      [(No) var]
-      [(Some instr _)
-        (match instr
-          [(Mov _ src _)
-            (match src
-              [(Var next)
-                (opt-guard-imply-resolve
-                  type-segment-bases
-                  defs
-                  next
-                  (- fuel 1))]
-              [_ var])]
-          [(Cast _ src from to)
-            (if (opt-bounds-dom-int-cast-transparent?
-              type-segment-bases
-              (& from)
-              (& to))
-              (match src
-                [(Var next)
-                  (opt-guard-imply-resolve
-                    type-segment-bases
-                    defs
-                    next
-                    (- fuel 1))]
-                [_ var])
-              var)]
-          [_ var])])))
-
-;; `gep BASE, k` over a var base with a literal `k` whose word is eight bytes
-;; wide: the outer half of the descriptor spelling.
-(define (opt-guard-imply-gep-word
-  [type-segment-bases : i64]
-  [defs : (& defs (__tl_dyn-array OptBoolBranchDef))]
-  [var : i64]) : OptGuardImplyTerm
-  (match (opt-bool-branch-def defs var)
-    [(No) (opt-guard-imply-term-none)]
-    [(Some instr _)
-      (match instr
-        [(Gep _ base offset ty)
-          (match offset
-            [(I64 k)
-              (if (not (= (opt-load-loc-type-size type-segment-bases (& ty)) 8))
-                (opt-guard-imply-term-none)
-                (match base
-                  [(Var bvar)
-                    (OptGuardImplyTerm
-                      (opt-guard-imply-kind-var)
-                      bvar
-                      k
-                      0
-                      bvar
-                      (- 0 1)
-                      true)]
-                  [_ (opt-guard-imply-term-none)]))]
-            [_ (opt-guard-imply-term-none)])]
-        [_ (opt-guard-imply-term-none)])]))
-
-;; The container-descriptor word `load (gep (load (gep ROOT, 0)), k)`, keyed on
-;; its root and word index so two loads of one length compare equal.
-(define (opt-guard-imply-desc-term
-  [type-segment-bases : i64]
-  [defs : (& defs (__tl_dyn-array OptBoolBranchDef))]
-  [var : i64]) : OptGuardImplyTerm
-  (match (opt-bool-branch-def defs var)
-    [(No) (opt-guard-imply-term-none)]
-    [(Some instr _)
-      (match instr
-        [(Load _ src ty)
-          (if (not (= (opt-load-loc-type-size type-segment-bases (& ty)) 8))
-            (opt-guard-imply-term-none)
-            (match src
-              [(Var gvar)
-                (let
-                  [word : OptGuardImplyTerm
-                    (opt-guard-imply-gep-word type-segment-bases defs gvar)]
-                  (if (not word.ok)
-                    (opt-guard-imply-term-none)
-                    (opt-guard-imply-desc-root defs word.a word.b var)))]
-              [_ (opt-guard-imply-term-none)]))]
-        [_ (opt-guard-imply-term-none)])]))
-
-;; The inner half: `descriptor = load (gep ROOT, 0)`.
-(define (opt-guard-imply-desc-root
-  [defs : (& defs (__tl_dyn-array OptBoolBranchDef))]
-  [desc-var : i64]
-  [word : i64]
-  [self : i64]) : OptGuardImplyTerm
-  (match (opt-bool-branch-def defs desc-var)
-    [(No) (opt-guard-imply-term-none)]
-    [(Some instr _)
-      (match instr
-        [(Load _ src _)
-          (match src
-            [(Var gvar)
-              (match (opt-bool-branch-def defs gvar)
-                [(No) (opt-guard-imply-term-none)]
-                [(Some gep-instr _)
-                  (match gep-instr
-                    [(Gep _ base offset _)
-                      (match offset
-                        [(I64 k)
-                          (if (not (= k 0))
-                            (opt-guard-imply-term-none)
-                            (match base
-                              [(Var root)
-                                (OptGuardImplyTerm
-                                  (opt-guard-imply-kind-desc)
-                                  root
-                                  word
-                                  0
-                                  self
-                                  (- 0 1)
-                                  true)]
-                              [(or (Global sym) (GlobalAddr sym))
-                                (OptGuardImplyTerm
-                                  (opt-guard-imply-kind-cell)
-                                  sym
-                                  word
-                                  0
-                                  self
-                                  (- 0 1)
-                                  true)]
-                              [_ (opt-guard-imply-term-none)]))]
-                        [_ (opt-guard-imply-term-none)])]
-                    [_ (opt-guard-imply-term-none)])])]
-            [_ (opt-guard-imply-term-none)])]
-        [_ (opt-guard-imply-term-none)])]))
-
-;; The base key of a var, once copies and casts are resolved.
-(define (opt-guard-imply-base-term
-  [type-segment-bases : i64]
-  [defs : (& defs (__tl_dyn-array OptBoolBranchDef))]
-  [var : i64]) : OptGuardImplyTerm
-  (let
-    [desc : OptGuardImplyTerm
-      (opt-guard-imply-desc-term type-segment-bases defs var)]
-    (if desc.ok
-      desc
-      (match (opt-bool-branch-def defs var)
-        [(No)
-          (OptGuardImplyTerm
-            (opt-guard-imply-kind-var)
-            var
-            0
-            0
-            var
-            (- 0 1)
-            true)]
-        [(Some instr _)
-          (match instr
-            [(Mov _ src _)
-              (match src
-                [(Global sym)
-                  (OptGuardImplyTerm
-                    (opt-guard-imply-kind-global)
-                    sym
-                    0
-                    0
-                    var
-                    (- 0 1)
-                    true)]
-                [_
-                  (OptGuardImplyTerm
-                    (opt-guard-imply-kind-var)
-                    var
-                    0
-                    0
-                    var
-                    (- 0 1)
-                    true)])]
-            [_
-              (OptGuardImplyTerm
-                (opt-guard-imply-kind-var)
-                var
-                0
-                0
-                var
-                (- 0 1)
-                true)])]))))
-
-;; `value` as (key, literal offset).
-(define (opt-guard-imply-term
-  [type-segment-bases : i64]
-  [defs : (& defs (__tl_dyn-array OptBoolBranchDef))]
-  [value : (& ir.CompilerIrValue)]
-  [block : i64]
-  [fuel : i64]) : OptGuardImplyTerm
-  (match value
-    [(I64 k)
-      (OptGuardImplyTerm (opt-guard-imply-kind-lit) 0 0 k (- 0 1) (- 0 1) true)]
-    [(Global sym)
-      ;; A `Global` operand is a memory READ the IR spells inline: two of them
-      ;; are two reads, and only the region test can say they are one value.
-      (OptGuardImplyTerm
-        (opt-guard-imply-kind-global)
-        sym
-        0
-        0
-        (- 0 1)
-        block
-        true)]
-    [(Var raw)
-      (let
-        [var : i64
-          (opt-guard-imply-resolve
-            type-segment-bases
-            defs
-            raw
-            (opt-guard-dedup-eq-fuel))]
-        (match (opt-bool-branch-def defs var)
-          [(No) (opt-guard-imply-base-term type-segment-bases defs var)]
-          [(Some instr _)
-            (match instr
-              [(BinOp _ op lhs rhs ty)
-                (if (or (<= fuel 0) (not (opt-affine-64bit-type? ty)))
-                  (opt-guard-imply-base-term type-segment-bases defs var)
-                  (match (opt-bounds-dom-affine-parts (& op) (& lhs) (& rhs))
-                    [(No)
-                      (opt-guard-imply-base-term type-segment-bases defs var)]
-                    [(Some base offset)
-                      (let
-                        [inner : OptGuardImplyTerm
-                          (opt-guard-imply-term
-                            type-segment-bases
-                            defs
-                            (& base)
-                            block
-                            (- fuel 1))]
-                        [sum : i64 (+ inner.offset offset)]
-                        (if (and
-                          inner.ok
-                          (not (= inner.kind (opt-guard-imply-kind-lit)))
-                          (<= sum (opt-bounds-dom-offset-max))
-                          (>= sum (- 0 (opt-bounds-dom-offset-max))))
-                          (OptGuardImplyTerm
-                            inner.kind
-                            inner.a
-                            inner.b
-                            sum
-                            inner.var
-                            inner.site
-                            true)
-                          (opt-guard-imply-base-term
-                            type-segment-bases
-                            defs
-                            var)))]))]
-              [_ (opt-guard-imply-base-term type-segment-bases defs var)])]))]
-    [_ (opt-guard-imply-term-none)]))
-
-(define (opt-guard-imply-make
-  [type-segment-bases : i64]
-  [defs : (& defs (__tl_dyn-array OptBoolBranchDef))]
-  [strict : bool]
-  [unsigned : bool]
-  [lhs : (& ir.CompilerIrValue)]
-  [rhs : (& ir.CompilerIrValue)]
-  [block : i64]) : OptGuardImplyCond
-  (let
-    [left : OptGuardImplyTerm
-      (opt-guard-imply-term type-segment-bases defs lhs block 4)]
-    [right : OptGuardImplyTerm
-      (opt-guard-imply-term type-segment-bases defs rhs block 4)]
-    (OptGuardImplyCond strict unsigned left right (and left.ok right.ok))))
-
-;; The canonical conjunct of a branch condition var.
-(define (opt-guard-imply-cond
-  [type-segment-bases : i64]
-  [defs : (& defs (__tl_dyn-array OptBoolBranchDef))]
-  [cond-var : i64]
-  [block : i64]) : OptGuardImplyCond
-  (let
-    [var : i64
-      (opt-guard-imply-resolve
-        type-segment-bases
-        defs
-        cond-var
-        (opt-guard-dedup-eq-fuel))]
-    (match (opt-bool-branch-def defs var)
-      [(No) (opt-guard-imply-cond-none)]
-      [(Some instr _)
-        (match instr
-          [(BinOp _ op lhs rhs ty)
-            (if (not (opt-affine-64bit-type? ty))
-              (opt-guard-imply-cond-none)
-              (let
-                [unsigned : bool (opt-unsigned-integer-type? ty)]
-                (cond
-                  [(opt-binop-eq (& op) (& (Lt)))
-                    (opt-guard-imply-make
-                      type-segment-bases
-                      defs
-                      true
-                      unsigned
-                      (& lhs)
-                      (& rhs)
-                      block)]
-                  [(opt-binop-eq (& op) (& (Le)))
-                    (opt-guard-imply-make
-                      type-segment-bases
-                      defs
-                      false
-                      unsigned
-                      (& lhs)
-                      (& rhs)
-                      block)]
-                  [(opt-binop-eq (& op) (& (Gt)))
-                    (opt-guard-imply-make
-                      type-segment-bases
-                      defs
-                      true
-                      unsigned
-                      (& rhs)
-                      (& lhs)
-                      block)]
-                  [(opt-binop-eq (& op) (& (Ge)))
-                    (opt-guard-imply-make
-                      type-segment-bases
-                      defs
-                      false
-                      unsigned
-                      (& rhs)
-                      (& lhs)
-                      block)]
-                  [else (opt-guard-imply-cond-none)])))]
-          [_ (opt-guard-imply-cond-none)])])))
-
-;; `D <= B`.
-(define (opt-guard-imply-bound [cond : (& cond OptGuardImplyCond)]) : i64
-  (if cond.strict
-    (- (- cond.rhs.offset cond.lhs.offset) 1)
-    (- cond.rhs.offset cond.lhs.offset)))
-
-(define (opt-guard-imply-key-eq?
-  [a : (& a OptGuardImplyTerm)]
-  [b : (& b OptGuardImplyTerm)]) : bool
-  (and a.ok b.ok (= a.kind b.kind) (= a.a b.a) (= a.b b.b)))
-
-;; Does an equal key here name ONE var, or two reads of one memory word? The
-;; second is the length-family swap, and it is the case that owes a memory proof.
-(define (opt-guard-imply-alias?
-  [a : (& a OptGuardImplyTerm)]
-  [b : (& b OptGuardImplyTerm)]) : bool
-  (and
-    (not (= a.kind (opt-guard-imply-kind-lit)))
-    (not (and (>= a.var 0) (= a.var b.var)))))
-
-;; Where a term's value was READ: the block that defines its var, or the block
-;; whose instruction spelled the `Global` operand. -1 means "a parameter, or an
-;; id no instruction defines" -- nothing to place, and the memory obligation
-;; refuses rather than guessing.
-(define (opt-guard-imply-term-block
-  [term : (& term OptGuardImplyTerm)]
-  [def-blocks : (& def-blocks (__tl_dyn-array i64))]) : i64
-  (if (< term.var 0)
-    term.site
-    (if (< term.var (array-length def-blocks))
-      (- (array-ref def-blocks term.var) 1)
-      (- 0 1))))
-
-;; May a term's `base + offset` be read as the integer sum? A zero offset and a
-;; constant term always may; a moved offset only on a SIGNED comparison, inside
-;; the offset cap, in the direction that cannot underflow, over a base a
-;; dominating fact proves non-negative.
-(define (opt-guard-imply-term-exact?
-  [term : (& term OptGuardImplyTerm)]
-  [unsigned : bool]
-  [nonneg : bool]) : bool
-  (and
-    term.ok
-    (or
-      (= term.offset 0)
-      (= term.kind (opt-guard-imply-kind-lit))
-      (and
-        (not unsigned)
-        nonneg
-        (<= term.offset 0)
-        (>= term.offset (- 0 (opt-bounds-dom-offset-max)))))))
-
-;; The scan tables: one canonical conjunct per block, the two-way branch blocks
-;; in index order, and the per-block "may write" row the memory obligation reads.
-(defstruct OptGuardImplyScan
-  (conds (__tl_dyn-array OptGuardImplyCond))
-  (branch-ids (__tl_dyn-array i64))
-  (branch-count i64)
-  (writes (__tl_dyn-array bool))
-  (write-count i64)
-  (on bool)
-  ;; The scratch every query in this family reads: the def table and the block
-  ;; that defines each var, each block's condition var and taken successor, the
-  ;; leaf scratch, the reachability scratch and its stack, and the block count.
-  ;; A by-value view shares the storage, so a callee writes the caller's arrays.
-  (defs (__tl_dyn-array OptBoolBranchDef))
-  (cond-var (__tl_dyn-array i64))
-  (taken (__tl_dyn-array i64))
-  (def-blocks (__tl_dyn-array i64))
-  (leaves (__tl_dyn-array i64))
-  (fwd (__tl_dyn-array bool))
-  (bwd (__tl_dyn-array bool))
-  (stack (__tl_dyn-array i64))
-  (block-count i64))
-
-;; Is the condition at `cond-var` still about the same values at `to`? Same
-;; region rule as (2): no leaf redefined on a path from `from` to `to` that
-;; avoids `blocked`.
-(define (opt-guard-imply-cond-live?
-  [index : (& index OptCfgIndex)]
-  [scan : (&mut scan OptGuardImplyScan)]
-  [cond-var : i64]
-  [blocked : i64]
-  [from : i64]
-  [to : i64]) : bool
-  (let
-    [leaf-count : i64
-      (opt-guard-dedup-collect-leaves
-        scan.defs
-        (&mut scan.leaves)
-        0
-        (& (Var cond-var))
-        (opt-guard-dedup-eq-fuel))]
-    (and
-      (>= leaf-count 0)
-      (opt-guard-dedup-fact-live?
-        index
-        scan.block-count
-        (&mut scan.fwd)
-        (&mut scan.bwd)
-        (&mut scan.stack)
-        scan.def-blocks
-        scan.leaves
-        leaf-count
-        (OptGuardLivePath blocked from to)))))
-
-;; The same test for ONE var -- the root a descriptor key dereferences, which is
-;; not a leaf of either condition and still has to name one object across the
-;; two reads.
-(define (opt-guard-imply-var-live?
-  [index : (& index OptCfgIndex)]
-  [scan : (&mut scan OptGuardImplyScan)]
-  [var : i64]
-  [blocked : i64]
-  [from : i64]
-  [to : i64]) : bool
-  (set! (array-ref scan.leaves 0) var)
-  (opt-guard-dedup-fact-live?
-    index
-    scan.block-count
-    (&mut scan.fwd)
-    (&mut scan.bwd)
-    (&mut scan.stack)
-    scan.def-blocks
-    scan.leaves
-    1
-    (OptGuardLivePath blocked from to)))
-
-;; The memory obligation of a length-family swap: the two reads name one word,
-;; so no block between them may write anything the word could be. The region and
-;; its admission are (1)'s, verbatim -- a store of any kind refuses, and a call
-;; refuses unless both whole-program rows prove it writes nothing.
-(define (opt-guard-imply-region-clean?
-  [index : (& index OptCfgIndex)]
-  [scan : (&mut scan OptGuardImplyScan)]
-  [from : i64]
-  [to : i64]) : bool
-  (or
-    (= scan.write-count 0)
-    (opt-guard-dedup-region-clean?
-      index
-      scan.block-count
-      scan.writes
-      (&mut scan.fwd)
-      (&mut scan.bwd)
-      (&mut scan.stack)
-      from
-      to)))
-
-;; Two vars that a shared key claims read one word: the earlier definition must
-;; dominate the later one and the region between them must be write-free, and
-;; the root the key dereferences must not be redefined in it.
-(define (opt-guard-imply-alias-ok?
-  [index : (& index OptCfgIndex)]
-  [doms : (& doms OptDomInfo)]
-  [scan : (&mut scan OptGuardImplyScan)]
-  [fact-term : (& fact-term OptGuardImplyTerm)]
-  [query-term : (& query-term OptGuardImplyTerm)]) : bool
-  (if (not (opt-guard-imply-alias? fact-term query-term))
-    true
-    (let
-      [a : i64 (opt-guard-imply-term-block fact-term scan.def-blocks)]
-      [b : i64 (opt-guard-imply-term-block query-term scan.def-blocks)]
-      (if (or (< a 0) (< b 0) (>= a scan.block-count) (>= b scan.block-count))
-        false
-        (let
-          ;; `a = b` is admitted through the same region test, not around it:
-          ;; two `Global` operands inside ONE block are two reads, and the
-          ;; block's own write row is what decides them.
-          [first : i64
-            (if (opt-dom-info-dominates-id? doms a b)
-              a
-              (if (opt-dom-info-dominates-id? doms b a)
-                b
-                (- 0 1)))]
-          [second : i64
-            (if (= first a)
-              b
-              a)]
-          (and
-            (>= first 0)
-            (opt-guard-imply-region-clean? index (&mut scan) first second)
-            (or
-              (not (= fact-term.kind (opt-guard-imply-kind-desc)))
-              (opt-guard-imply-var-live?
-                index
-                (&mut scan)
-                fact-term.a
-                (- 0 1)
-                first
-                second))))))))
-
-;; Fill the canonical conjunct of every block and list the two-way branch blocks
-;; in index order. Returns how many there are; the scan walks that list, so a
-;; function's cost is quadratic in its BRANCHES, not in its blocks.
-(define (opt-guard-imply-scan-fill!
-  [type-segment-bases : i64]
-  [defs : (& defs (__tl_dyn-array OptBoolBranchDef))]
-  [cond-var : (& cond-var (__tl_dyn-array i64))]
-  [block-count : i64]
-  [conds : (&mut conds (__tl_dyn-array OptGuardImplyCond))]
-  [branch-ids : (&mut branch-ids (__tl_dyn-array i64))]) : i64
-  (let
-    [written : i64 0]
-    (for [id (iterator.range 0 block-count)]
-      (if (>= (array-ref cond-var id) 0)
-        (begin
-          (set!
-            (array-ref conds id)
-            (opt-guard-imply-cond
-              type-segment-bases
-              defs
-              (array-ref cond-var id)
-              id))
-          (set! (array-ref branch-ids written) id)
-          (+= written 1))
-        (set! (array-ref conds id) (opt-guard-imply-cond-none))))
-    written))
-
-;; Is this conjunct decided at its own block? The verdict is a reason code so
-;; the tracer can name the clause: 0 refused, 1 decided by the table with no
-;; fact at all, 2 by an exact dominating fact, 3 by a weakened one.
-(define (opt-guard-imply-decide
-  [index : (& index OptCfgIndex)]
-  [doms : (& doms OptDomInfo)]
-  [scan : (&mut scan OptGuardImplyScan)]
-  [id : i64]) : i64
-  (if (not scan.on)
-    0
-    (let
-      [query : OptGuardImplyCond (array-ref scan.conds id)]
-      (if (not query.ok)
-        0
-        (let
-          [left-nonneg : bool
-            (>
-              (opt-guard-imply-scan
-                index
-                doms
-                (&mut scan)
-                true
-                query.lhs
-                (OptGuardImplicationBounds false false false false)
-                id)
-              0)]
-          [right-nonneg : bool
-            (>
-              (opt-guard-imply-scan
-                index
-                doms
-                (&mut scan)
-                true
-                query.rhs
-                (OptGuardImplicationBounds false false false false)
-                id)
-              0)]
-          [left-exact : bool
-            (opt-guard-imply-term-exact? query.lhs query.unsigned left-nonneg)]
-          [right-exact : bool
-            (opt-guard-imply-term-exact? query.rhs query.unsigned right-nonneg)]
-          (if (and
-            (opt-guard-imply-key-eq? query.lhs query.rhs)
-            (>= (opt-guard-imply-bound query) 0)
-            (or
-              (= query.lhs.offset query.rhs.offset)
-              ;; An offset move is a SIGNED argument: below zero is the top of
-              ;; the unsigned range, so no offset ordering survives there, and
-              ;; a negative literal is a huge unsigned operand rather than a
-              ;; small one.
-              (and (not query.unsigned) left-exact right-exact))
-            (opt-guard-imply-alias-ok?
-              index
-              doms
-              (&mut scan)
-              query.lhs
-              query.rhs))
-            1
-            (opt-guard-imply-scan
-              index
-              doms
-              (&mut scan)
-              false
-              query.lhs
-              (OptGuardImplicationBounds
-                left-nonneg
-                right-nonneg
-                left-exact
-                right-exact)
-              id)))))))
-
-(defstruct OptGuardImplicationBounds
-  (left-nonneg bool)
-  (right-nonneg bool)
-  (left-exact bool)
-  (right-exact bool))
-
-;; The fact scan both queries run: walk the function's two-way branch blocks in
-;; index order and stop at the first fact that settles the query. `nonneg?`
-;; asks the narrower question -- does a dominating fast edge state `0 <= base`
-;; (or `0 < base`) for `term`'s key? -- and only that consumer passes a term.
-;; Otherwise the query is the conjunct at `id` and the caller's four derived
-;; flags decide whether a weakened fact still covers it. The verdict is the
-;; tracer's reason code: 1 for a fact that decides the non-negativity question
-;; outright, 2 for an exact fact and 3 for a weakened one.
-(define (opt-guard-imply-scan
-  [index : (& index OptCfgIndex)]
-  [doms : (& doms OptDomInfo)]
-  [scan : (&mut scan OptGuardImplyScan)]
-  [nonneg? : bool]
-  [term : (& term OptGuardImplyTerm)]
-  [bounds : OptGuardImplicationBounds]
-  [id : i64]) : i64
-  (let
-    [query : OptGuardImplyCond (array-ref scan.conds id)]
-    [verdict : i64 0]
-    [slot : i64 0]
-    (while (and (= verdict 0) (< slot scan.branch-count))
-      (let
-        [other : i64 (array-ref scan.branch-ids slot)]
-        [fact : OptGuardImplyCond (array-ref scan.conds other)]
-        [same-offsets : bool
-          (and
-            (= fact.lhs.offset query.lhs.offset)
-            (= fact.rhs.offset query.rhs.offset))]
-        (if (and
-          (not (= other id))
-          fact.ok
-          (if nonneg?
-            (and
-              (not fact.unsigned)
-              (= fact.lhs.kind (opt-guard-imply-kind-lit))
-              (= fact.lhs.offset 0)
-              (= fact.rhs.offset 0)
-              (opt-guard-imply-key-eq? fact.rhs term)
-              (not (opt-guard-imply-alias? fact.rhs term))
-              (<= (opt-guard-imply-bound fact) 0))
-            (and
-              (or
-                (and fact.unsigned query.unsigned)
-                (and (not fact.unsigned) (not query.unsigned)))
-              (opt-guard-imply-key-eq? fact.lhs query.lhs)
-              (opt-guard-imply-key-eq? fact.rhs query.rhs)
-              (<= (opt-guard-imply-bound fact) (opt-guard-imply-bound query))
-              (or
-                same-offsets
-                (and
-                  (not query.unsigned)
-                  bounds.left-exact
-                  bounds.right-exact
-                  (opt-guard-imply-term-exact?
-                    fact.lhs
-                    query.unsigned
-                    bounds.left-nonneg)
-                  (opt-guard-imply-term-exact?
-                    fact.rhs
-                    query.unsigned
-                    bounds.right-nonneg)))))
-          (>= (array-ref scan.taken other) 0)
-          ;; The taken successor must be entered by this edge ALONE, or
-          ;; reaching it proves nothing about the condition.
-          (= (opt-guard-dedup-pred-count index (array-ref scan.taken other)) 1)
-          (opt-dom-info-dominates-id? doms (array-ref scan.taken other) id)
-          ;; Only the FACT's leaves are tested for staleness. (2) tests
-          ;; the query's because there the two conditions are one tree and
-          ;; one leaf set; here they are not, and the query's leaves are
-          ;; its own values at its own point -- what the implication needs
-          ;; is that the fact still describes them, which is the fact's
-          ;; leaves for a shared var key and the alias test below for a
-          ;; shared memory key.
-          (opt-guard-imply-cond-live?
-            index
-            (&mut scan)
-            (array-ref scan.cond-var other)
-            other
-            (array-ref scan.taken other)
-            id)
-          (if nonneg?
-            true
-            (and
-              (opt-guard-imply-alias-ok?
-                index
-                doms
-                (&mut scan)
-                fact.lhs
-                query.lhs)
-              (opt-guard-imply-alias-ok?
-                index
-                doms
-                (&mut scan)
-                fact.rhs
-                query.rhs))))
-          (set!
-            verdict
-            (if nonneg?
-              1
-              (if same-offsets
-                2
-                3)))
-          unit)
-        (+= slot 1)))
-    verdict))
-
-;; `--trace-passes` observability: one line per guard-chain member, naming the
-;; function, the block, the conjunct's canonical shape and the clause that
-;; decided it (or that nothing did). Built inside the guard, so a compile
-;; without the flag pays one boolean test per member.
-(define (opt-guard-imply-reason-text [reason : i64]) : String
-  (cond
-    [(= reason 4) "equal"]
-    [(= reason 1) "self"]
-    [(= reason 2) "exact"]
-    [(= reason 3) "weakened"]
-    [else "none"]))
-
-(define (opt-guard-imply-term-text [term : (& term OptGuardImplyTerm)]) : String
-  (if (not term.ok)
-    (string.copy "?")
-    (str_cat.str-cat
-      (str_cat.str-cat
-        (cond
-          [(= term.kind (opt-guard-imply-kind-lit)) "lit"]
-          [(= term.kind (opt-guard-imply-kind-global)) "cell"]
-          [(= term.kind (opt-guard-imply-kind-cell)) "cellword"]
-          [(= term.kind (opt-guard-imply-kind-desc)) "descword"]
-          [else "var"])
-        (str_cat.str-cat ":" (string.int->string term.a)))
-      (str_cat.str-cat
-        (str_cat.str-cat "." (string.int->string term.b))
-        (str_cat.str-cat "+" (string.int->string term.offset))))))
-
-(define (opt-guard-imply-trace-member!
-  [name : i64]
-  [label : i64]
-  [cond : (& cond OptGuardImplyCond)]
-  [reason : i64]) : unit
-  (if (and compiler-opt-debug-trace-passes (not compiler-opt-debug-suppressed?))
-    (io.print-error
-      (str_cat.str-cat
-        (str_cat.str-cat
-          (str_cat.str-cat "guard-imply|" (ir.compiler-ir-symbol-text name))
-          (str_cat.str-cat "|block=" (ir.compiler-ir-label-text label)))
-        (str_cat.str-cat
-          (str_cat.str-cat
-            (str_cat.str-cat
-              "|op="
-              (if cond.strict
-                (if cond.unsigned
-                  "ult"
-                  "slt")
-                (if cond.unsigned
-                  "ule"
-                  "sle")))
-            (str_cat.str-cat "|lhs=" (opt-guard-imply-term-text cond.lhs)))
-          (str_cat.str-cat
-            (str_cat.str-cat "|rhs=" (opt-guard-imply-term-text cond.rhs))
-            (str_cat.str-cat
-              (str_cat.str-cat "|decided=" (opt-guard-imply-reason-text reason))
-              "\n")))))
-    unit))
-
-(define (opt-guard-imply-trace-chain!
-  [name : i64]
-  [label : i64]
-  [links : i64]
-  [folded : bool]) : unit
-  (if (and compiler-opt-debug-trace-passes (not compiler-opt-debug-suppressed?))
-    (io.print-error
-      (str_cat.str-cat
-        (str_cat.str-cat
-          (str_cat.str-cat
-            "guard-imply-chain|"
-            (ir.compiler-ir-symbol-text name))
-          (str_cat.str-cat "|head=" (ir.compiler-ir-label-text label)))
-        (str_cat.str-cat
-          (str_cat.str-cat "|links=" (string.int->string links))
-          (str_cat.str-cat
-            (str_cat.str-cat
-              "|verdict="
-              (if folded
-                "fold"
-                "keep"))
-            "\n"))))
-    unit))
-
-;; --- (2b) branch sites, conjunct chains, retirement --------------------------
-;;
-;; Per-block rows: the condition var of a two-way branch (-1 when the block does
-;; not end in one), and the ids of its taken and false successors.
-(define (opt-guard-dedup-fill-i64!
-  [items : (&mut items (__tl_dyn-array i64))]
-  [count : i64]
-  [value : i64]) : unit
-  (for [index (iterator.range 0 count)]
-    (set! (array-ref items index) value)))
-
-(define (opt-guard-dedup-label-id [index : (& index OptCfgIndex)] [label : i64]) : i64
-  (match (opt-cfg-index-id index label)
-    [(Some id) id]
-    [(None) (- 0 1)]))
-
-(define (opt-guard-dedup-scan-branches!
-  [blocks : (& ir.CompilerIrBlockList)]
-  [index : (& index OptCfgIndex)]
-  [block-count : i64]
-  [cond-var : (&mut cond-var (__tl_dyn-array i64))]
-  [taken : (&mut taken (__tl_dyn-array i64))]
-  [other : (&mut other (__tl_dyn-array i64))]) : i64
-  (let
-    [found : i64 0]
-    (for [id (iterator.range 0 block-count)]
-      (if (array-ref index.reachable id)
-        (match (opt-cfg-index-block-in blocks index id)
-          [(No) unit]
-          [(Some block)
-            (match block
-              [(Block _ instrs)
-                (let
-                  [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
-                  (if (< count 1)
-                    unit
-                    (match (ir.compiler-ir-instr-seq-borrow instrs (- count 1))
-                      [(Branch value true-label false-label)
-                        (match value
-                          [(Var var)
-                            (let
-                              [true-id : i64
-                                (opt-guard-dedup-label-id index true-label)]
-                              [false-id : i64
-                                (opt-guard-dedup-label-id index false-label)]
-                              (when
-                                (and
-                                  (>= true-id 0)
-                                  (>= false-id 0)
-                                  (not (= true-id false-id)))
-                                (set! (array-ref cond-var id) var)
-                                (set! (array-ref taken id) true-id)
-                                (set! (array-ref other id) false-id)
-                                (+= found 1)))]
-                          [_ unit])]
-                      [_ unit])))])])
-        unit))
-    found))
-
-(define (opt-guard-dedup-pred-count [index : (& index OptCfgIndex)] [id : i64]) : i64
-  (let
-    [preds (& index.preds)]
-    (- (array-ref preds.offsets (+ id 1)) (array-ref preds.offsets id))))
-
-(define (opt-guard-dedup-sole-pred [index : (& index OptCfgIndex)] [id : i64]) : i64
-  (let
-    [preds (& index.preds)]
-    (if (=
-      (- (array-ref preds.offsets (+ id 1)) (array-ref preds.offsets id))
-      1)
-      (array-ref preds.edges (array-ref preds.offsets id))
-      (- 0 1))))
-
-;; Head of the `and` chain this branch block belongs to: a chain link is a
-;; branch whose ONLY predecessor is another branch that reaches it on its taken
-;; edge and shares its false target, which is exactly how `bce_version` and the
-;; branch-chain lowering spell a conjunction.
-(define (opt-guard-dedup-chain-head?
-  [index : (& index OptCfgIndex)]
-  [cond-var : (& cond-var (__tl_dyn-array i64))]
-  [taken : (& taken (__tl_dyn-array i64))]
-  [other : (& other (__tl_dyn-array i64))]
-  [id : i64]) : bool
-  (let
-    [pred : i64 (opt-guard-dedup-sole-pred index id)]
-    (if (< pred 0)
-      true
-      (not
-        (and
-          (>= (array-ref cond-var pred) 0)
-          (= (array-ref taken pred) id)
-          (= (array-ref other pred) (array-ref other id)))))))
-
-;; Next link of the chain, or -1.
-(define (opt-guard-dedup-chain-next
-  [index : (& index OptCfgIndex)]
-  [cond-var : (& cond-var (__tl_dyn-array i64))]
-  [taken : (& taken (__tl_dyn-array i64))]
-  [other : (& other (__tl_dyn-array i64))]
-  [id : i64]) : i64
-  (let
-    [next : i64 (array-ref taken id)]
-    (if (< next 0)
-      (- 0 1)
-      (if (and
-        (>= (array-ref cond-var next) 0)
-        (= (opt-guard-dedup-pred-count index next) 1)
-        (= (array-ref other next) (array-ref other id)))
-        next
-        (- 0 1)))))
-
-(defstruct OptGuardDedupScratch
-  (block-count i64)
-  (leaves (__tl_dyn-array i64))
-  (fwd (__tl_dyn-array bool))
-  (bwd (__tl_dyn-array bool))
-  (stack (__tl_dyn-array i64)))
-
-(defstruct OptGuardDedupBranches
-  (other (__tl_dyn-array i64))
-  (bhash (__tl_dyn-array i64))
-  (bchain (__tl_dyn-array i64))
-  (heads opt_i64_i64_map.Map))
-
-;; Is this branch decided by a dominating branch on a structurally equal
-;; condition, reached on that branch's TAKEN edge?
-(define (opt-guard-dedup-retirable?
-  [type-segment-bases : i64]
-  [index : (& index OptCfgIndex)]
-  [doms : (& doms OptDomInfo)]
-  [scan : (&mut scan OptGuardImplyScan)]
-  [br : (& br OptGuardDedupBranches)]
-  [id : i64]) : bool
-  (let
-    [cursor : i64
-      (-
-        (opt_i64_i64_map.get-value-or (& br.heads) (array-ref br.bhash id) 0)
-        1)]
-    [found : bool false]
-    [remaining : i64
-      (opt-whole-function-lookup-count scan.block-count scan.block-count)]
-    (while (and (not found) (>= cursor 0) (> remaining 0))
-      (when
-        (and
-          (not (= cursor id))
-          (>= (array-ref scan.cond-var cursor) 0)
-          ;; The taken successor must be entered by this edge ALONE, or
-          ;; reaching it proves nothing about the condition.
-          (= (opt-guard-dedup-pred-count index (array-ref scan.taken cursor)) 1)
-          (opt-dom-info-dominates-id? doms (array-ref scan.taken cursor) id)
-          (opt-guard-dedup-value-eq?
-            type-segment-bases
-            (& scan.defs)
-            (& (Var (array-ref scan.cond-var cursor)))
-            (& (Var (array-ref scan.cond-var id)))
-            (opt-guard-dedup-eq-fuel))
-          (let
-            [leaf-count : i64
-              (opt-guard-dedup-collect-leaves
-                (& scan.defs)
-                (&mut scan.leaves)
-                0
-                (& (Var (array-ref scan.cond-var id)))
-                (opt-guard-dedup-eq-fuel))]
-            (and
-              (>= leaf-count 0)
-              (opt-guard-dedup-fact-live?
-                index
-                scan.block-count
-                (&mut scan.fwd)
-                (&mut scan.bwd)
-                (&mut scan.stack)
-                (& scan.def-blocks)
-                (& scan.leaves)
-                leaf-count
-                (OptGuardLivePath cursor (array-ref scan.taken cursor) id)))))
-        (set! found true))
-      (-= remaining 1)
-      (set! cursor (array-ref br.bchain cursor)))
-    found))
-
-;; All-or-nothing over one conjunct chain.
-(define (opt-guard-dedup-mark-chains!
-  [type-segment-bases : i64]
-  [index : (& index OptCfgIndex)]
-  [doms : (& doms OptDomInfo)]
-  [br : (& br OptGuardDedupBranches)]
-  [fold : (&mut fold (__tl_dyn-array bool))]
-  [name : i64]
-  [scan : (&mut scan OptGuardImplyScan)]) : i64
-  (let
-    [total : i64 0]
-    (for [id (iterator.range 0 scan.block-count)]
-      (when
-        (and
-          (>= (array-ref scan.cond-var id) 0)
-          (opt-guard-dedup-chain-head?
-            index
-            (& scan.cond-var)
-            (& scan.taken)
-            (& br.other)
-            id))
-        (let
-          [cursor : i64 id]
-          [links : i64 0]
-          [all? : bool true]
-          (while (>= cursor 0)
-            (let
-              [reason : i64
-                (if (opt-guard-dedup-retirable?
-                  type-segment-bases
-                  index
-                  doms
-                  (&mut scan)
-                  br
-                  cursor)
-                  4
-                  (opt-guard-imply-decide index doms (&mut scan) cursor))]
-              (opt-guard-imply-trace-member!
-                name
-                (opt-cfg-index-label index cursor)
-                (array-ref scan.conds cursor)
-                reason)
-              (unless (> reason 0) (set! all? false))
-              (+= links 1)
-              (set!
-                cursor
-                (opt-guard-dedup-chain-next
-                  index
-                  (& scan.cond-var)
-                  (& scan.taken)
-                  (& br.other)
-                  cursor))))
-          (opt-guard-imply-trace-chain!
-            name
-            (opt-cfg-index-label index id)
-            links
-            all?)
-          (when
-            all?
-            (let
-              [apply-cursor : i64 id]
-              (while (>= apply-cursor 0)
-                (set! (array-ref fold apply-cursor) true)
-                (+= total 1)
-                (set!
-                  apply-cursor
-                  (opt-guard-dedup-chain-next
-                    index
-                    (& scan.cond-var)
-                    (& scan.taken)
-                    (& br.other)
-                    apply-cursor))))))))
-    total))
-
-;; --- block rewriting ---------------------------------------------------------
-(define (opt-guard-dedup-block-drops
-  [instrs : (& instrs ir.CompilerIrInstrSeq)]
-  [dropvar : (& dropvar (__tl_dyn-array bool))]) : i64
-  (let
-    [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
-    [drops : i64 0]
-    (for [index (iterator.range 0 count)]
-      (let
-        [dst : i64
-          (ir.compiler-ir-instr-dst
-            (ir.compiler-ir-instr-seq-borrow instrs index))]
-        (when
-          (and
-            (>= dst 0)
-            (< dst (array-length dropvar))
-            (array-ref dropvar dst))
-          (+= drops 1))))
-    drops))
-
-(define (opt-guard-dedup-apply-seq
-  [env : (& OptCopyEnv)]
-  [dropvar : (& dropvar (__tl_dyn-array bool))]
-  [drops : i64]
-  [fold? : bool]
-  [instrs : (& ir.CompilerIrInstrSeq)]) : ir.CompilerIrInstrSeq
-  (let
-    [rw : ir.CompilerIrInstrRewrite (ir.compiler-ir-instr-rewrite-new)]
-    [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
-    [slots : (__tl_dyn-array ir.CompilerIrInstr)
-      (__tl_make-array ir.CompilerIrInstr (- count drops))]
-    [write : i64 0]
-    (for [index (iterator.range 0 count)]
-      (let
-        [instr : ir.CompilerIrInstr
-          (opt-copy-subst-instr
-            (&mut rw)
-            env
-            (ir.compiler-ir-instr-seq-ref instrs index))]
-        [dst : i64 (ir.compiler-ir-instr-dst (& instr))]
-        (unless
-          (and
-            (>= dst 0)
-            (< dst (array-length dropvar))
-            (array-ref dropvar dst))
-          (set!
-            (array-ref slots write)
-            (if (and fold? (= index (- count 1)))
-              (match (& instr)
-                [(Branch _ true-label false-label)
-                  (ir.CompilerIrInstr.Branch (Bool true) true-label false-label)]
-                [_ instr])
-              instr))
-          (+= write 1))))
-    (ir.CompilerIrInstrSeq slots write)))
-
-(define (opt-guard-dedup-apply-blocks
-  [index : (& index OptCfgIndex)]
-  [env : (& OptCopyEnv)]
-  [dropvar : (& dropvar (__tl_dyn-array bool))]
-  [fold : (& fold (__tl_dyn-array bool))]
-  [blocks : (& ir.CompilerIrBlockList)]) : ir.CompilerIrBlockList
-  (match blocks
-    [(Array seq)
-      (let
-        [count : i64 (ir.compiler-ir-block-seq-count seq)]
-        [slots : (__tl_dyn-array ir.CompilerIrBlock)
-          (__tl_make-array ir.CompilerIrBlock count)]
-        (for [bi (iterator.range 0 count)]
-          (match (ir.compiler-ir-block-seq-borrow seq bi)
-            [(Block label instrs)
-              (let
-                [id : i64 (opt-guard-dedup-label-id index label)]
-                (set!
-                  (array-ref slots bi)
-                  (ir.CompilerIrBlock.Block
-                    label
-                    (opt-guard-dedup-apply-seq
-                      env
-                      dropvar
-                      (opt-guard-dedup-block-drops (& instrs) dropvar)
-                      (and
-                        (>= id 0)
-                        (< id (array-length fold))
-                        (array-ref fold id))
-                      (& instrs)))))]))
-        (Array (ir.CompilerIrBlockSeq slots count)))]))
-
-;; --- the sweep ---------------------------------------------------------------
-(defstruct OptGuardCseInputs
-  (:lifetimes summaries blocks context hs sources loops moved uses def-blocks)
-  (type-segment-bases i64)
-  (summaries (& summaries OptProgramSummaries))
-  (blocks (& blocks ir.CompilerIrBlockList))
-  (context (& context OptCfgContext))
-  (hs (& hs OptLoadHeaderSet))
-  (sources (& sources OptValueSources))
-  (loops (& loops opt_natural_loop_vec.Vec))
-  (moved (& moved (__tl_dyn-array bool)))
-  (uses (& uses (__tl_dyn-array i64)))
-  (def-blocks (& def-blocks (__tl_dyn-array i64))))
-
-(define (opt-guard-dedup-mark-cse!
-  [inputs
-    : (OptGuardCseInputs
-      summaries
-      blocks
-      context
-      hs
-      sources
-      loops
-      moved
-      uses
-      def-blocks)]
-  [scratch : (&mut scratch OptGuardDedupScratch)]
-  [dropvar : (&mut dropvar (__tl_dyn-array bool))]
-  [pairs : (&mut pairs (__tl_dyn-array i64))]) : i64
-  (let
-    [index (& inputs.context.index)]
-    [block-count : i64 scratch.block-count]
-    [sites : (__tl_dyn-array i64)
-      (__tl_make-array i64 (* (opt-guard-dedup-site-cap) 6))]
-    [site-count : i64
-      (opt-guard-dedup-collect-sites
-        inputs.type-segment-bases
-        inputs.blocks
-        index
-        inputs.hs
-        inputs.sources
-        inputs.uses
-        block-count
-        (&mut sites))]
-    [applied : i64 0]
-    (if (< site-count 2)
-      0
-      (let
-        [keys : (__tl_dyn-array i64) (__tl_make-array i64 site-count)]
-        [chain : (__tl_dyn-array i64) (__tl_make-array i64 site-count)]
-        [matched : (__tl_dyn-array i64) (__tl_make-array i64 site-count)]
-        [writes : (__tl_dyn-array bool) (__tl_make-array bool block-count)]
-        (for [slot (iterator.range 0 site-count)]
-          (set!
-            (array-ref keys slot)
-            (opt-load-pre-site-key
-              (array-ref sites (+ (* slot 6) 2))
-              (array-ref sites (+ (* slot 6) 3)))))
-        (let
-          [heads : opt_i64_i64_map.Map
-            (opt-guard-dedup-chain-build (& keys) (&mut chain) site-count)]
-          [write-count : i64
-            (opt-guard-dedup-writes-fill!
-              (& inputs.summaries.call-memory)
-              (& inputs.summaries.global-cell.obj-mod-ref)
-              inputs.blocks
-              index
-              block-count
-              (&mut writes))]
-          (for [pass (iterator.range 0 site-count)]
-            (set!
-              (array-ref matched pass)
-              (opt-guard-dedup-find-dominator
-                (& inputs.context.doms)
-                inputs.moved
-                (& sites)
-                (& chain)
-                (-
-                  (opt_i64_i64_map.get-value-or
-                    (& heads)
-                    (array-ref keys pass)
-                    0)
-                  1)
-                pass)))
-          (for [pass (iterator.range 0 site-count)]
-            (when
-              (>= (array-ref matched pass) 0)
-              (let
-                [root : i64
-                  (opt-guard-dedup-resolve-root (& matched) pass site-count)]
-                [root-blk : i64 (array-ref sites (* root 6))]
-                [pass-blk : i64 (array-ref sites (* pass 6))]
-                (when
-                  (and
-                    (not (= root pass))
-                    (opt-guard-dedup-same-loops?
-                      (opt_natural_loop_vec.view (deref inputs.loops))
-                      root-blk
-                      pass-blk)
-                    (begin
-                      (set!
-                        (array-ref scratch.leaves 0)
-                        (array-ref sites (+ (* root 6) 2)))
-                      (opt-guard-dedup-fact-live?
-                        index
-                        block-count
-                        (&mut scratch.fwd)
-                        (&mut scratch.bwd)
-                        (&mut scratch.stack)
-                        inputs.def-blocks
-                        (& scratch.leaves)
-                        1
-                        (OptGuardLivePath root-blk root-blk pass-blk)))
-                    (or
-                      (= write-count 0)
-                      (opt-guard-dedup-region-clean?
-                        index
-                        block-count
-                        (& writes)
-                        (&mut scratch.fwd)
-                        (&mut scratch.bwd)
-                        (&mut scratch.stack)
-                        root-blk
-                        pass-blk)))
-                  (set!
-                    (array-ref dropvar (array-ref sites (+ (* pass 6) 4)))
-                    true)
-                  (set!
-                    (array-ref dropvar (array-ref sites (+ (* pass 6) 5)))
-                    true)
-                  (set!
-                    (array-ref pairs (* applied 2))
-                    (array-ref sites (+ (* pass 6) 5)))
-                  (set!
-                    (array-ref pairs (+ (* applied 2) 1))
-                    (array-ref sites (+ (* root 6) 5)))
-                  (+= applied 1)))))
-          applied)))))
-
-;; The substitution list the apply walk reads, built from the retired loads.
-(define (opt-guard-dedup-subst-env
-  [pairs : (& (__tl_dyn-array i64))]
-  [count : i64]) : OptCopyEnv
-  (let
-    [env : OptCopyEnv (opt-copy-env-empty)]
-    [slot : i64 (- count 1)]
-    (while (>= slot 0)
-      (set!
-        env
-        (opt-copy-env-push
-          env
-          (OptCopyEntry.Copy
-            (array-ref pairs (* slot 2))
-            (Var (array-ref pairs (+ (* slot 2) 1))))))
-      (-= slot 1))
-    env))
-
-;; Does this function have a block that ends in a two-way branch AND a second
-;; block that could decide it?
-(define (opt-guard-dedup-any-branch?
-  [index : (& index OptCfgIndex)]
-  [block-count : i64]) : bool
-  (let
-    [succs (& index.succs)]
-    [reachable (& index.reachable)]
-    [id : i64 0]
-    [count : i64 0]
-    (while (and (< count 2) (< id block-count))
-      (when
-        (and
-          (array-ref reachable id)
-          (=
-            (- (array-ref succs.offsets (+ id 1)) (array-ref succs.offsets id))
-            2))
-        (+= count 1))
-      (+= id 1))
-    (>= count 2)))
-
-;; IT-2's slot. Runs once per function, below the level-2 fixpoint and beside
-;; `opt-arg-global-final-sweep`.
-(define (opt-guard-dedup-final-sweep
-  [type-segment-bases : i64]
-  [summaries : (& summaries OptProgramSummaries)]
-  [func : ir.CompilerIrFunction]) : ir.CompilerIrFunction
-  (match (compiler-opt-global-shared-view func)
-    [(Function name params ret-ty frame blocks function-abi cold?)
-      (let
-        [_frame-ok : unit (when (< frame 1) (return func))]
-        [context : OptCfgContext (opt-cfg-context-build-borrowed (& blocks))]
-        [index (& context.index)]
-        [block-count : i64 (opt-cfg-index-block-count index)]
-        [_eligible : unit
-          (when
-            (or
-              (< block-count 2)
-              (not (opt-guard-dedup-any-branch? index block-count))
-              (not (opt-verify-entry? "guard_dedup" func (& context))))
-            (return func))]
-        [sources : OptValueSources
-          (opt-gvn-sources-blocks
-            (& blocks)
-            (& (opt-gvn-sources-params (& params) (opt-value-sources-new))))]
-        [hs : OptLoadHeaderSet
-          (opt-load-header-set-from-function-with-size
-            type-segment-bases
-            (& params)
-            (& blocks)
-            frame)]
-        [loops : opt_natural_loop_vec.Vec
-          (opt-cfg-natural-loops-with-context (& blocks) (& context))]
-        [before-gep : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
-        [_before : unit
-          (opt-guard-dedup-gep-blocks-fill!
-            (& blocks)
-            index
-            block-count
-            (&mut before-gep))]
-        [hoisted : ir.CompilerIrBlockList
-          (opt-load-pre-hoist-blocks
-            type-segment-bases
-            (& context)
-            (& sources)
-            (& hs)
-            (& loops)
-            true
-            frame
-            blocks)]
-        [_refresh : unit (opt-cfg-index-refresh-blocks! index (& hoisted))]
-        [moved : (__tl_dyn-array bool) (__tl_make-array bool frame)]
-        [_moved : unit
-          (opt-guard-dedup-moved-fill!
-            (& hoisted)
-            index
-            block-count
-            (& before-gep)
-            (&mut moved))]
-        [uses : (__tl_dyn-array i64)
-          (opt-collect-blocks-uses-array frame (& hoisted))]
-        [dropvar : (__tl_dyn-array bool) (__tl_make-array bool frame)]
-        [pairs : (__tl_dyn-array i64)
-          (__tl_make-array i64 (* (opt-guard-dedup-site-cap) 2))]
-        [def-blocks : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
-        [scratch : OptGuardDedupScratch
-          (OptGuardDedupScratch
-            block-count
-            (__tl_make-array i64 (opt-guard-dedup-leaf-cap))
-            (__tl_make-array bool block-count)
-            (__tl_make-array bool block-count)
-            (__tl_make-array i64 block-count))]
-        [_def-blocks : unit
-          (opt-guard-dedup-def-blocks-fill-installing!
-            (& hoisted)
-            index
-            block-count
-            (&mut def-blocks))]
-        [substituted : i64
-          (opt-guard-dedup-mark-cse!
-            (OptGuardCseInputs
-              type-segment-bases
-              summaries
-              (& hoisted)
-              (& context)
-              (& hs)
-              (& sources)
-              (& loops)
-              (& moved)
-              (& uses)
-              (& def-blocks))
-            (&mut scratch)
-            (&mut dropvar)
-            (&mut pairs))]
-        [defs : (__tl_dyn-array OptBoolBranchDef)
-          (__tl_make-array OptBoolBranchDef frame)]
-        [cond-var : (__tl_dyn-array i64) (__tl_make-array i64 block-count)]
-        [taken : (__tl_dyn-array i64) (__tl_make-array i64 block-count)]
-        [other : (__tl_dyn-array i64) (__tl_make-array i64 block-count)]
-        [bhash : (__tl_dyn-array i64) (__tl_make-array i64 block-count)]
-        [bchain : (__tl_dyn-array i64) (__tl_make-array i64 block-count)]
-        [fold : (__tl_dyn-array bool) (__tl_make-array bool block-count)]
-        [_defs : unit
-          (opt-guard-defs-fill! (&mut defs) (& hoisted) index block-count false)]
-        [_clear : unit
-          (opt-guard-dedup-fill-i64! (&mut cond-var) block-count (- 0 1))]
-        [branch-count : i64
-          (opt-guard-dedup-scan-branches!
-            (& hoisted)
-            index
-            block-count
-            (&mut cond-var)
-            (&mut taken)
-            (&mut other))]
-        [retired : i64
-          (if (< branch-count 2)
-            0
-            (begin
-              (for [id (iterator.range 0 block-count)]
-                (set!
-                  (array-ref bhash id)
-                  (if (>= (array-ref cond-var id) 0)
-                    (opt-guard-dedup-cond-hash (& defs) (array-ref cond-var id))
-                    0)))
-              (let
-                [heads : opt_i64_i64_map.Map
-                  (opt-guard-dedup-branch-chain-build
-                    (& cond-var)
-                    (& bhash)
-                    (&mut bchain)
-                    block-count)]
-                [imply-defs : (__tl_dyn-array OptBoolBranchDef)
-                  (__tl_make-array OptBoolBranchDef frame)]
-                [_imply-defs : unit
-                  (opt-guard-defs-fill!
-                    (&mut imply-defs)
-                    (& hoisted)
-                    index
-                    block-count
-                    true)]
-                [imply-conds : (__tl_dyn-array OptGuardImplyCond)
-                  (__tl_make-array OptGuardImplyCond block-count)]
-                [branch-ids : (__tl_dyn-array i64)
-                  (__tl_make-array i64 block-count)]
-                [imply-writes : (__tl_dyn-array bool)
-                  (__tl_make-array bool block-count)]
-                [imply-write-count : i64
-                  (opt-guard-dedup-writes-fill!
-                    (& summaries.call-memory)
-                    (& summaries.global-cell.obj-mod-ref)
-                    (& hoisted)
-                    index
-                    block-count
-                    (&mut imply-writes))]
-                [imply-branches : i64
-                  (opt-guard-imply-scan-fill!
-                    type-segment-bases
-                    (& imply-defs)
-                    (& cond-var)
-                    block-count
-                    (&mut imply-conds)
-                    (&mut branch-ids))]
-                [scan : OptGuardImplyScan
-                  (OptGuardImplyScan
-                    imply-conds
-                    branch-ids
-                    imply-branches
-                    imply-writes
-                    imply-write-count
-                    (<= imply-branches (opt-guard-imply-branch-cap))
-                    defs
-                    cond-var
-                    taken
-                    def-blocks
-                    scratch.leaves
-                    scratch.fwd
-                    scratch.bwd
-                    scratch.stack
-                    block-count)]
-                [br : OptGuardDedupBranches
-                  (OptGuardDedupBranches other bhash bchain heads)]
-                (opt-guard-dedup-mark-chains!
-                  type-segment-bases
-                  index
-                  (& context.doms)
-                  (& br)
-                  (&mut fold)
-                  (ir.compiler-ir-symbol-id name)
-                  (&mut scan)))))]
-        [final-blocks : ir.CompilerIrBlockList
-          (if (= substituted 0)
-            blocks
-            hoisted)]
-        (if (and (= substituted 0) (= retired 0))
-          func
-          (compiler-opt-debug-observe-function
-            type-segment-bases
-            "guard_dedup"
-            (Function
-              name
-              params
-              ret-ty
-              frame
-              (opt-guard-dedup-apply-blocks
-                index
-                (& (opt-guard-dedup-subst-env (& pairs) substituted))
-                (& dropvar)
-                (& fold)
-                (& final-blocks))
-              function-abi
-              cold?))))]))
-
-;; Bucket chain over the branch-condition shape hash, over BLOCK ids.
-(define (opt-guard-dedup-branch-chain-build
-  [cond-var : (& cond-var (__tl_dyn-array i64))]
-  [bhash : (& bhash (__tl_dyn-array i64))]
-  [bchain : (&mut bchain (__tl_dyn-array i64))]
-  [block-count : i64]) : opt_i64_i64_map.Map
-  (let
-    [heads : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 32)]
-    (for [id (iterator.range 0 block-count)]
-      (set! (array-ref bchain id) (- 0 1))
-      (when
-        (>= (array-ref cond-var id) 0)
-        (set!
-          (array-ref bchain id)
-          (- (opt_i64_i64_map.get-value-or (& heads) (array-ref bhash id) 0) 1))
-        (opt_i64_i64_map.insert-ref! (&mut heads) (array-ref bhash id) (+ id 1))))
-    heads))
 
 (define (opt-load-gvn-instr-seq
   [load : (& (OptLoadFacts headers sources calls cells))]
@@ -134618,7 +129330,6 @@
           load.sources
           load.headers
           loops
-          false
           frame
           blocks)]
       [rewrite : OptLoadGvnBlocks

@@ -16090,14 +16090,16 @@
           (hash.combine
             (opt-value-hash (& value))
             (opt-type-hash type-segment-bases (& ty)))))]
-    [(WordKey value index ty _ _)
+    [(WordKey value index ty block calls)
       (hash.combine
         7
         (hash.combine
-          (hash.i64 index)
+          (hash.combine (hash.i64 block) (hash.i64 calls))
           (hash.combine
-            (opt-value-hash (& value))
-            (opt-type-hash type-segment-bases (& ty)))))]))
+            (hash.i64 index)
+            (hash.combine
+              (opt-value-hash (& value))
+              (opt-type-hash type-segment-bases (& ty))))))]))
 
 ;; Key operands must hold a single unchanging value for the fact's lifetime.
 ;; An `CompilerIrValue.Global` operand is a hidden LOAD of a mutable global (the backend
@@ -16297,7 +16299,7 @@
               (if late?
                 (opt-dce-late-precopy-body-end instrs)
                 instrs.len)]
-            [calls : i64 (opt-global-calls-before instrs start)]
+            [calls : i64 0]
             (for [at (iterator.range start end)]
               (let
                 [instr (ir.compiler-ir-instr-seq-borrow instrs at)]
@@ -16319,18 +16321,6 @@
                   instr)
                 (when (opt-inline-instr-call? instr) (+= calls 1)))))]))
     (OptGlobalFacts items)))
-
-;; The calls among the first `end` instructions of `instrs`.
-(define (opt-global-calls-before
-  [instrs : (& instrs ir.CompilerIrInstrSeq)]
-  [end : i64]) : i64
-  (let
-    [calls : i64 0]
-    (for [at (iterator.range 0 end)]
-      (when
-        (opt-inline-instr-call? (ir.compiler-ir-instr-seq-borrow instrs at))
-        (+= calls 1)))
-    calls))
 
 (define (opt-global-facts-from-blocks
   [kind : OptGlobalFactKind]

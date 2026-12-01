@@ -8,10 +8,6 @@
 (import stdlib.serialize)
 (import (serialize.serialize wire n.NativeLinkManifest) as manifest_codec)
 
-(defenum NativeManifestResult
-  (NativeManifest n.NativeLinkManifest)
-  (NativeManifestFailed codec.NativeCodecError))
-
 (define (normalize-manifest [value : n.NativeLinkManifest]) : n.NativeLinkManifest
   (set! value.roots (codec.sort-roots value.roots))
   value)
@@ -32,20 +28,3 @@
         [(binary.Encoded data) (codec.NativeBytes data)]
         [(binary.EncodeFailed error)
           (codec.NativeEncodeFailed (codec.WireError error))]))))
-
-(define (decode-manifest-record
-  [data : (& b (__tl_dyn-array u8))]
-  [limits : (& l binary.Limits)]) : NativeManifestResult
-  (match (binary.decode data (binary.ManifestDocument) limits)
-    [(binary.DecodeFailed error) (NativeManifestFailed (codec.WireError error))]
-    [(binary.Decoded tree)
-      (match (manifest_codec.decode tree)
-        [(manifest_codec.Err error)
-          (NativeManifestFailed (codec.SchemaError error))]
-        [(manifest_codec.Ok value)
-          (match (encode-manifest-record (& value) limits)
-            [(codec.NativeEncodeFailed error) (NativeManifestFailed error)]
-            [(codec.NativeBytes canonical)
-              (if (codec.bytes-equal? data (& canonical))
-                (NativeManifest value)
-                (NativeManifestFailed (codec.NonCanonicalRecord)))])])]))

@@ -5,6 +5,7 @@
 (import native_link_manifest_codec as codec)
 (import native_link_manifest_input_codec as input_codec)
 (import native_link_manifest_binary as binary)
+(import native_link_manifest_binary_reader as reader)
 (import native_link_manifest_render as render)
 
 (defenum NativeSemanticError
@@ -89,13 +90,13 @@
   (match (encode input limits)
     [(NativeCanonicalRejected error) (NativeRenderRejected error)]
     [(NativeCanonicalBytes bytes)
-      (match (binary.decode
+      (match (reader.decode
         (& bytes)
         (binary.SemanticInputDocument)
         (& limits.wire))
-        [(binary.DecodeFailed error)
+        [(reader.DecodeFailed error)
           (NativeRenderRejected (NativeCodecFailure (codec.WireError error)))]
-        [(binary.Decoded tree)
+        [(reader.Decoded tree)
           (let
             [decision : core.NativeCapabilityDecision
               (core.classify input (core.AutoBackend) limits)]

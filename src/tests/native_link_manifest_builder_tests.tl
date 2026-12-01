@@ -1,5 +1,6 @@
 (import native_link_manifest_types as n)
 (import native_link_manifest_builder as builder)
+(import native_link_manifest_dependencies as dependencies)
 (import native_link_manifest_core as core)
 (import tests.native_link_manifest_test_support as support)
 (import stdlib.clone)
@@ -102,36 +103,36 @@
   native-link-dependency-requirements-one-linux-group
   (let
     [limits : core.NativeLinkLimits (core.default-limits)]
-    [rows : (__tl_dyn-array builder.NativeDependencyRequirement)
-      (__tl_make-array builder.NativeDependencyRequirement 4)]
+    [rows : (__tl_dyn-array dependencies.NativeDependencyRequirement)
+      (__tl_make-array dependencies.NativeDependencyRequirement 4)]
     [linux : builder.NativeEventBuilder (builder.event-builder 6)]
     [windows : builder.NativeEventBuilder (builder.event-builder 4)]
     (for [i (iterator.range 0 4)]
       (set!
         (array-ref rows i)
-        (builder.NativeDependencyRequirement
+        (dependencies.NativeDependencyRequirement
           "app"
           "dep"
           (path (n.PackageManifestFile) "dep/typelisp.pkg")
           "linux-libraries"
           (cast i : u64)
           (match i
-            [0 (builder.RequirementLibrary "m")]
-            [1 (builder.RequirementSearchRoot "sdk")]
+            [0 (dependencies.RequirementLibrary "m")]
+            [1 (dependencies.RequirementSearchRoot "sdk")]
             [2
-              (builder.RequirementExternalArgument
+              (dependencies.RequirementExternalArgument
                 (n.ExternalCompatibilityArg "-Wl,--literal @x"))]
             [_
-              (builder.RequirementArchive
+              (dependencies.RequirementArchive
                 (path (n.StaticArchiveFile) "dep/libdep.a"))]))))
-    (builder.append-dependency-requirements!
+    (dependencies.append-dependency-requirements!
       (&mut linux)
       (n.LinuxX86_64)
       (& rows)
       (cast 9 : u64)
       (n.CompilerRuntimeOrigin "dependency-group" (cast 0 : u64))
       (& limits))
-    (builder.append-dependency-requirements!
+    (dependencies.append-dependency-requirements!
       (&mut windows)
       (n.WindowsX86_64)
       (& rows)
@@ -176,19 +177,20 @@
   native-link-dependency-archive-cannot-change-input-class
   (let
     [limits : core.NativeLinkLimits (core.default-limits)]
-    [rows : (__tl_dyn-array builder.NativeDependencyRequirement)
-      (__tl_make-array builder.NativeDependencyRequirement 1)]
+    [rows : (__tl_dyn-array dependencies.NativeDependencyRequirement)
+      (__tl_make-array dependencies.NativeDependencyRequirement 1)]
     [events : builder.NativeEventBuilder (builder.event-builder 3)]
     (set!
       (array-ref rows 0)
-      (builder.NativeDependencyRequirement
+      (dependencies.NativeDependencyRequirement
         "app"
         "dep"
         (path (n.PackageManifestFile) "typelisp.pkg")
         "archives"
         (cast 0 : u64)
-        (builder.RequirementArchive (path (n.ObjectFile) "not-an-archive.o"))))
-    (builder.append-dependency-requirements!
+        (dependencies.RequirementArchive
+          (path (n.ObjectFile) "not-an-archive.o"))))
+    (dependencies.append-dependency-requirements!
       (&mut events)
       (n.LinuxX86_64)
       (& rows)

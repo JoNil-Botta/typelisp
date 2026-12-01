@@ -6,6 +6,7 @@
 (import native_link_manifest_budget as budget)
 (import native_link_manifest_codec as codec)
 (import native_link_manifest_profiles as profiles)
+(import native_link_manifest_windows_imports as windows_imports)
 (import stdlib.clone)
 (import stdlib.eq)
 (import stdlib.string)
@@ -1286,7 +1287,7 @@
               -1
               "Linux freestanding has no system imports"))
           (let
-            [expected (profiles.windows-system-imports)]
+            [expected (windows_imports.windows-system-imports)]
             (when
               (!= (array-length (& p.imports)) (array-length expected))
               (diagnose!

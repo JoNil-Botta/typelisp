@@ -1,0 +1,122 @@
+;# System import providers shared by the Windows profile and PE resolver.
+(import native_link_manifest_types as n)
+(import compiler_runtime_bindings as runtime)
+(import stdlib.iterator)
+(import stdlib.string)
+
+;; Additional kernel32 functions declared by the Windows stdlib, CLI and TLCI runtime.
+(define stdlib-kernel-functions : (Array String 65)
+  (array
+    "AreFileApisANSI"
+    "CloseHandle"
+    "CompareStringOrdinal"
+    "CreateDirectoryA"
+    "CreateFileA"
+    "CreatePipe"
+    "CreateProcessA"
+    "CreateSemaphoreA"
+    "CreateThread"
+    "DeleteFileA"
+    "DeleteProcThreadAttributeList"
+    "DuplicateHandle"
+    "FindClose"
+    "FindFirstFileA"
+    "FindNextFileA"
+    "FlushFileBuffers"
+    "FreeEnvironmentStringsA"
+    "FreeLibrary"
+    "GetActiveProcessorCount"
+    "GetCurrentDirectoryA"
+    "GetCurrentProcess"
+    "GetCurrentProcessId"
+    "GetCurrentThreadId"
+    "GetEnvironmentStringsA"
+    "GetExitCodeProcess"
+    "GetFileAttributesA"
+    "GetFileAttributesExA"
+    "GetFullPathNameW"
+    "GetModuleFileNameW"
+    "GetProcAddress"
+    "GetProcessHeap"
+    "GetSystemDirectoryW"
+    "GetSystemTimeAsFileTime"
+    "GetTempFileNameA"
+    "GetTempPathA"
+    "HeapAlloc"
+    "HeapFree"
+    "InitializeProcThreadAttributeList"
+    "LoadLibraryA"
+    "LoadLibraryExW"
+    "LockFileEx"
+    "MoveFileExA"
+    "MultiByteToWideChar"
+    "QueryPerformanceFrequency"
+    "ReadFile"
+    "ReleaseSemaphore"
+    "RemoveDirectoryA"
+    "RtlCaptureStackBackTrace"
+    "SetEnvironmentVariableA"
+    "SetFileInformationByHandle"
+    "SetFilePointerEx"
+    "SetHandleInformation"
+    "SetLastError"
+    "SetNamedPipeHandleState"
+    "Sleep"
+    "SwitchToThread"
+    "TerminateProcess"
+    "TlsAlloc"
+    "TlsGetValue"
+    "TlsSetValue"
+    "UnlockFileEx"
+    "UpdateProcThreadAttribute"
+    "VirtualProtect"
+    "WaitForSingleObject"
+    "WideCharToMultiByte"))
+
+(define (windows-system-imports-from-bindings [text : (& str)]) : (__tl_dyn-array
+    n.SystemImport)
+  (let
+    [length (string.string-length text)]
+    [count (array-length stdlib-kernel-functions)]
+    [at : i64 0]
+    (while (< at length)
+      (let
+        [end (runtime.compiler-runtime-binding-line-end text at)]
+        (when
+          (string.eq
+            (runtime.compiler-runtime-binding-field text at end 0)
+            "windows-x86_64")
+          (+= count 1))
+        (set! at (+ end 1))))
+    (let
+      [imports (__tl_make-array n.SystemImport count)]
+      [index : i64 0]
+      (set! at 0)
+      (while (< at length)
+        (let
+          [end (runtime.compiler-runtime-binding-line-end text at)]
+          (when
+            (string.eq
+              (runtime.compiler-runtime-binding-field text at end 0)
+              "windows-x86_64")
+            (set!
+              (array-ref imports index)
+              (n.SystemImport
+                (runtime.compiler-runtime-binding-field text at end 1)
+                (match (runtime.compiler-runtime-binding-field text at end 3)
+                  ["kernel32.lib" "kernel32.dll"]
+                  ["ntdll.lib" "ntdll.dll"]
+                  [_ ""])))
+            (+= index 1))
+          (set! at (+ end 1))))
+      (for [i (iterator.range 0 (array-length stdlib-kernel-functions))]
+        (set!
+          (array-ref imports (+ index i))
+          (n.SystemImport
+            (string.copy (& (array-ref stdlib-kernel-functions i)))
+            "kernel32.dll")))
+      imports)))
+
+(define (windows-system-imports) : (__tl_dyn-array n.SystemImport)
+  (windows-system-imports-from-bindings
+    (& runtime.compiler-runtime-bindings-text)))

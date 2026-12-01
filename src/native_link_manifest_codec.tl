@@ -28,10 +28,6 @@
   (NativeBytes (__tl_dyn-array u8))
   (NativeEncodeFailed NativeCodecError))
 
-(defenum NativeProfileResult
-  (NativeProfile n.NativeToolchainProfile)
-  (NativeProfileFailed NativeCodecError))
-
 (defenum NativeDigestResult
   (NativeDigest n.ContentIdentity)
   (NativeDigestFailed NativeCodecError))
@@ -310,22 +306,6 @@
       (match (binary.encode (& tree) (binary.ProfileDocument) limits)
         [(binary.Encoded data) (NativeBytes data)]
         [(binary.EncodeFailed error) (NativeEncodeFailed (WireError error))]))))
-
-(define (decode-profile-record
-  [data : (& b (__tl_dyn-array u8))]
-  [limits : (& l binary.Limits)]) : NativeProfileResult
-  (match (binary.decode data (binary.ProfileDocument) limits)
-    [(binary.DecodeFailed error) (NativeProfileFailed (WireError error))]
-    [(binary.Decoded tree)
-      (match (profile_codec.decode tree)
-        [(profile_codec.Err error) (NativeProfileFailed (SchemaError error))]
-        [(profile_codec.Ok value)
-          (match (encode-profile-record (& value) limits)
-            [(NativeEncodeFailed error) (NativeProfileFailed error)]
-            [(NativeBytes canonical)
-              (if (bytes-equal? data (& canonical))
-                (NativeProfile value)
-                (NativeProfileFailed (NonCanonicalRecord)))])])]))
 
 (define (digest-bytes [data : (__tl_dyn-array u8)]) : NativeDigestResult
   (let

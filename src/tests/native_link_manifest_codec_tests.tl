@@ -6,6 +6,7 @@
 (import native_link_manifest_input_codec as input_codec)
 (import native_link_manifest_wire as wire)
 (import native_link_manifest_binary as binary)
+(import native_link_manifest_binary_reader as reader)
 (import tests.native_link_manifest_test_support as support)
 (import tests.native_link_manifest_oracle as oracle)
 (import stdlib.clone)
@@ -264,11 +265,11 @@
         [(binary.Encoded bytes)
           (when
             (not
-              (match (binary.decode
+              (match (reader.decode
                 (& bytes)
                 (binary.SemanticInputDocument)
                 (& decoding))
-                [(binary.Decoded _) true]
+                [(reader.Decoded _) true]
                 [_ false]))
             (set! ok false))
           (for [i (iterator.range 0 7)]
@@ -306,11 +307,11 @@
                   [_ false])
                 (set! ok false))
               (when
-                (match (binary.decode
+                (match (reader.decode
                   (& bytes)
                   (binary.SemanticInputDocument)
                   (& b))
-                  [(binary.Decoded _) true]
+                  [(reader.Decoded _) true]
                   [_ false])
                 (set! ok false))))]
         [_ (set! ok false)])
@@ -336,11 +337,11 @@
               (for [i (iterator.range 0 length)]
                 (set! (array-ref short i) (array-ref bytes i)))
               (when
-                (match (binary.decode
+                (match (reader.decode
                   (& short)
                   (binary.SemanticInputDocument)
                   (& limits))
-                  [(binary.Decoded _) true]
+                  [(reader.Decoded _) true]
                   [_ false])
                 (set! ok false))
               (when
@@ -377,11 +378,11 @@
         (let
           [accepted : bool false]
           [independent : bool false]
-          (match (binary.decode
+          (match (reader.decode
             (& data)
             (binary.SemanticInputDocument)
             (& limits))
-            [(binary.Decoded tree)
+            [(reader.Decoded tree)
               (set! accepted true)
               (match (binary.encode
                 (& tree)

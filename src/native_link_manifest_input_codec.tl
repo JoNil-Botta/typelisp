@@ -2,6 +2,7 @@
 (import native_link_manifest_types as n)
 (import native_link_manifest_wire as wire)
 (import native_link_manifest_binary as binary)
+(import native_link_manifest_binary_reader as reader)
 (import native_link_manifest_budget as budget)
 (import native_link_manifest_codec as codec)
 (import stdlib.clone)
@@ -38,9 +39,9 @@
 (define (decode-input-record
   [data : (& b (__tl_dyn-array u8))]
   [limits : (& l binary.Limits)]) : NativeInputResult
-  (match (binary.decode data (binary.SemanticInputDocument) limits)
-    [(binary.DecodeFailed error) (NativeInputFailed (codec.WireError error))]
-    [(binary.Decoded tree)
+  (match (reader.decode data (binary.SemanticInputDocument) limits)
+    [(reader.DecodeFailed error) (NativeInputFailed (codec.WireError error))]
+    [(reader.Decoded tree)
       (match (input_codec.decode tree)
         [(input_codec.Err error) (NativeInputFailed (codec.SchemaError error))]
         [(input_codec.Ok value)

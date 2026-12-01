@@ -1,7 +1,7 @@
 ;; The freestanding profile supplies named Win32 providers without SDK discovery.
 ;; Explicit short-import members retain the DLL, ordinal/name and code/data kind
 ;; validated by the COFF reader. Every row here was demanded by a live edge.
-(import native_link_manifest_profiles as profiles)
+(import native_link_manifest_windows_imports as windows_imports)
 (import native_link_manifest_types as native)
 (import linker_coff_import_member_writer as imp)
 (import linker_pe_input as input)
@@ -256,7 +256,7 @@
 
 (define (new) : State
   (let
-    [imports (profiles.windows-system-imports)]
+    [imports (windows_imports.windows-system-imports)]
     [s
       (State
         (rows.new)

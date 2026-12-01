@@ -270,7 +270,7 @@ emit_src_core_tli() {
 # src/ boundaries as well as the size bound: compiler sources receive the union
 # of normal, deprecated-concat and redundant-begin rules in one parse/traversal,
 # while the other source units retain their existing opt-in rule scope.
-# Compiler importers outside src/ need the same import root as their builds.
+# Compiler importers outside src/ need the same import root and target as their builds.
 LINT_CHUNK_DIR="$WORKDIR/chunks"
 rm -rf "$LINT_CHUNK_DIR"
 mkdir -p "$LINT_CHUNK_DIR"
@@ -281,7 +281,11 @@ awk -v outdir="$LINT_CHUNK_DIR" -v size="$LINT_BATCH_SIZE" -v tli="$SRC_CORE_TLI
     }
     {
         source_rules = ($0 ~ /^src\//)
-        compiler_consumer = ($0 == "tools/embedded-stdlib-tli/roundtrip.tl" || $0 == "tools/build-stdlib-sysroot/main.tl" || $0 == "tests/integration/compiler_arena_debug.tl")
+        windows_compiler_consumer = ($0 == "tests/fixtures/archive_cancel_windows.tl")
+        compiler_consumer = ($0 == "tools/embedded-stdlib-tli/roundtrip.tl" ||
+                             $0 == "tools/build-stdlib-sysroot/main.tl" ||
+                             $0 == "tests/integration/compiler_arena_debug.tl" ||
+                             windows_compiler_consumer)
         test_cfg = ($0 in test_cfg_files)
         # These compiler integration tests load larger test-only dependency
         # graphs in addition to the compiler interfaces.
@@ -300,7 +304,8 @@ awk -v outdir="$LINT_CHUNK_DIR" -v size="$LINT_BATCH_SIZE" -v tli="$SRC_CORE_TLI
             next
         }
         if (count == 0 || count == size || source_rules != previous_rules ||
-            compiler_consumer != previous_consumer || test_cfg != previous_test_cfg) {
+            compiler_consumer != previous_consumer ||
+            windows_compiler_consumer != previous_windows_consumer || test_cfg != previous_test_cfg) {
             if (count != 0) close(path)
             chunk++
             count = 0
@@ -309,11 +314,16 @@ awk -v outdir="$LINT_CHUNK_DIR" -v size="$LINT_BATCH_SIZE" -v tli="$SRC_CORE_TLI
                 print "" > (path ".compiler")
                 close(path ".compiler")
             }
+            if (windows_compiler_consumer) {
+                print "" > (path ".windows")
+                close(path ".windows")
+            }
         }
         print $0 >> path
         count++
         previous_rules = source_rules
         previous_consumer = compiler_consumer
+        previous_windows_consumer = windows_compiler_consumer
         previous_test_cfg = test_cfg
     }
 ' "$FILES"
@@ -424,7 +434,10 @@ bounded_pool_run_job() {
     elif [ -f "$_lint_chunk.compiler" ]; then
         set -- --stdlib-root "$ROOT/src" "$@"
     fi
-    if [ -n "$SRC_CORE_TLI" ] &&
+    if [ -f "$_lint_chunk.windows" ]; then
+        # Host-target interfaces cannot be used for a cross-target lint.
+        set -- --target windows-x86_64 --cfg windows --cfg target-windows --cfg os-windows "$@"
+    elif [ -n "$SRC_CORE_TLI" ] &&
         { [ "$_src_rules" -eq 1 ] || [ -f "$_lint_chunk.compiler" ]; }; then
         set -- --extra-tli "$SRC_CORE_TLI" --extra-tli "$SRC_CORE_TEST_TLI" "$@"
     fi

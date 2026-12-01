@@ -20,7 +20,7 @@ Linux and Windows.
 | App | What it is | Workflows |
 | --- | --- | --- |
 | `csvstat` | Summarizes the columns of a CSV file from a path or stdin. It reports malformed input as `PATH:LINE:COL: error: ...`. | check, fmt, lint, inline tests, doctests, docs site, build, file, stdin and CRLF input, `run --`, bad-input diagnostics and exit codes, no-op rebuild, clean, byte-identical rebuild from clean, edit and rebuild, type-error recovery, paths with spaces |
-| `dimmer` | Converts a sequence of lighting cue digits to 8-bit PWM duty cycles. The app computes the limit at comptime and stores the converted values in a generated vector. The local `levels` static library supplies the scalar conversion. | check, fmt, lint, inline test, package doctest and docs site, build and run from outside the package with a spaced manifest path, empty and boundary input, input diagnostics, no-op build, dependency edit and repair |
+| `dimmer` | Converts a sequence of lighting cue digits to 8-bit PWM duty cycles. The app computes the limit at comptime and stores the converted values in a generated vector. The local `levels` static library supplies the scalar conversion. | check, fmt, lint, inline test, package doctest and docs site, build and run from outside the package with a spaced manifest path, empty and boundary input, input diagnostics, no-op build, missing dependency recovery, dependency edit and repair |
 
 ## Running
 
@@ -96,18 +96,16 @@ TYPELISP_BIN=target/bootstrap-fixpoint/stage3 sh scripts/verify-codegen-cases.sh
     --only 'csvstat-*' tests/apps/csvstat.cases
 ```
 
-Use `stage3.exe` on Windows. The recheck opens a fresh session because Linux
-replays with published stage0 `c7caac03e8b8` and bootstrapped
-`ea05f7086891` produced E0201 for generated `push-ref!` bindings when
-`didChange` replaced the typo with the repaired source in the open session.
+Use `stage3.exe` on Windows. Two gaps remain in the editor and diagnostic
+workflows:
 
-The Linux corpus run with bootstrapped `ea05f7086891` and GNU Binutils 2.47
-passed all 11 csvstat cases. The editor, macro diagnostic and backtrace
-cases took 1100, 430 and 2010 ms in the corpus runner. All four scenarios
-are scheduled on Windows too. Native Windows results are pending. A
-Windows-target debug build on the Linux host reached `lld-link`, which
-reported missing `kernel32.lib` and `ntdll.lib`. Record the host, compiler and
-per-scenario times from `identity.tsv` and `results.tsv` for each native run.
+- The quick-fix case reopens the saved source in a fresh LSP session. In the
+  original session, `textDocument/didChange` with the repaired source can
+  report E0201 for generated `push-ref!` bindings. [#10388](https://github.com/JoNil-Botta/typelisp/issues/10388)
+- The macro diagnostic case checks an operand in a `cond` arm body. An
+  integer `cond` predicate fails with E0206, but its primary location is in
+  `stdlib/core_macros.tl`. The expansion frame points to the user's `cond`
+  invocation. [#10389](https://github.com/JoNil-Botta/typelisp/issues/10389)
 
 ## Extending the corpus
 

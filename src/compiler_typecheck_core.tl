@@ -115048,78 +115048,77 @@
       (>= (macro-hygiene-module-declaration-index symbols module-id name) 0)
       (macro-hygiene-import-binds-bare? ctx module-id name))))
 
-;; The use module binds `name` bare: by a declaration or an import. A
-;; declaration that the output enclosing this expansion generated (a generated
-;; module's own body) belongs to the same generated scope.
-(define (macro-hygiene-use-site-bare-binding?
-  [ctx : TcContext]
-  [module-id : i64]
-  [name : i64]) : bool
-  (let
-    [symbols : (& ctx csym.CompilerSymbols) (tc-context-symbols ctx)]
-    [index : i64
-      (macro-hygiene-module-declaration-index symbols module-id name)]
-    (if (>= index 0)
-      (match (csym.compiler-symbols-decl-at-index symbols index)
-        [(Ok decl)
-          (let
-            [key-id : i64 (macro-decl-generated-key-id (& decl))]
-            (or
-              (< key-id 0)
-              (!=
-                key-id
-                (tc-macro-call-site-state-active-decl
-                  (tc-job-state-macro-call-sites (tc-context-job-state ctx))).key-id)))]
-        [(Err _) true])
-      (macro-hygiene-import-binds-bare? ctx module-id name))))
+;; A spelling the compiler itself gives a meaning: a builtin form, type or
+;; comptime operation, a comptime syntax type, a declaration-macro result kind,
+;; or `else`, which `cond` reads.
+(define (macro-hygiene-builtin-spelling? [id : i64]) : bool
+  (or
+    (= id cbi.compiler-builtin-id-fix-else)
+    (tc-macro-result-decl-emitting? (& (ast.AstType.Var id)))
+    (match (tc-stdlib-comptime-syntax-base-type id)
+      [(Some _) true]
+      [(No) false])
+    (any? [index
+      (iterator.range 0 (array-length cbi.compiler-builtin-ctfe-ids))]
+      (= (cbi.compiler-builtin-ctfe-ref index) id))))
 
-;; A free name of a Decls output that names nothing at the definition site but
-;; that a use-site binding could capture keeps a free-name identity until its
-;; output scope is complete; the walk then settles it
-;; (`macro-decl-output-settle-id`, SPEC section 3.7.2). Other names, builtins
-;; and spellings a receiving form reads (`...`, `else`) included, stay plain.
+;; A free name of a Decls output that names nothing at the definition site
+;; keeps a free-name identity whatever the use site declares, before or after
+;; this expansion; the walk settles it against its output scope
+;; (`macro-decl-output-settle-id`, SPEC section 3.7.2). A builtin spelling stays
+;; plain, as does a path into the definition module or a module it imports, and
+;; a call head may still mean a builtin or prelude macro. In its definition
+;; module an output shares the use site's names, later declarations included.
 (define (macro-hygiene-output-free-reference-id
   [env : MacroHygieneEnv]
   [macro-name : MacroHygieneContext]
   [depth : i64]
   [leading-id : i64]
   [source-id : i64]) : i64
-  (let
-    [ctx : TcContext macro-name.use-context]
-    [module-id : i64 (tc-context-module-id ctx)]
-    [name : i64
-      (if (>= leading-id 0)
-        leading-id
-        source-id)]
-    [captured? : bool
-      (or
-        (macro-hygiene-use-site-bare-binding? ctx module-id name)
-        (and
-          (>= leading-id 0)
-          (match (tc-lazy-import-stub-target-id-for-state
-            env.state
-            (macro-source-module-id module-id)
-            leading-id)
-            [(Some _) true]
-            [(No) false])))]
-    (cond
-      [(not captured?) source-id]
-      [(>= leading-id 0)
-        (tc-dotted-name-with-source-id
-          (macro-hygiene-env-structural-session env)
-          (macro-hygiene-free-local-id env macro-name depth leading-id)
-          source-id)]
-      [(and
-          tc-macro-hygiene-call-head?
-          (>=
-            (macro-hygiene-definition-builtin-id
+  (cond
+    [(or
+        (macro-hygiene-builtin-spelling? source-id)
+        (not (macro-hygiene-cross-module? macro-name.use-context macro-name)))
+      source-id]
+    [(and
+        (>= leading-id 0)
+        (let
+          [module-path : i64 (ci.intern-dotted-prefix-id source-id)]
+          (or
+            (=
+              module-path
+              (macro-source-module-id macro-name.definition-module-id))
+            (tc-imported-module-identity-id?
               (macro-hygiene-definition-context
-                ctx
+                macro-name.use-context
                 macro-name.definition-module-id)
-              source-id)
-            0))
-        source-id]
-      [else (macro-hygiene-free-local-id env macro-name depth source-id)])))
+              module-path))))
+      source-id]
+    [(>= leading-id 0)
+      (tc-dotted-name-with-source-id
+        (macro-hygiene-env-structural-session env)
+        (macro-hygiene-free-local-id env macro-name depth leading-id)
+        source-id)]
+    [(and
+        tc-macro-hygiene-call-head?
+        (let
+          [ctx : TcContext macro-name.use-context]
+          (or
+            (>=
+              (macro-hygiene-definition-builtin-id
+                (macro-hygiene-definition-context
+                  ctx
+                  macro-name.definition-module-id)
+                source-id)
+              0)
+            (csym.compiler-symbols-handle-found?
+              (csym.compiler-symbols-lookup-macro-in-module-id-or
+                (tc-context-symbols ctx)
+                cbi.compiler-builtin-id-core-macros-module
+                source-id
+                (csym.compiler-symbols-missing-handle))))))
+      source-id]
+    [else (macro-hygiene-free-local-id env macro-name depth source-id)]))
 
 ;; Caller syntax keeps its identity. A free name an enclosing Decls output
 ;; forwarded as a declaration name is bound to its spelling in this output.
@@ -115127,16 +115126,18 @@
   [env : MacroHygieneEnv]
   [reference-depth : i64]
   [name-id : i64]) : i64
+  (if (>= reference-depth 0)
+    (macro-hygiene-settle-operand-id env name-id)
+    (macro-hygiene-forwarded-id env name-id)))
+
+(define (macro-hygiene-forwarded-id [env : MacroHygieneEnv] [name-id : i64]) : i64
   (match (if (and
     env.output?
     (macro-hygiene-local-id? (macro-hygiene-env-structural-session env) name-id))
     (macro-hygiene-env-lookup env name-id)
     (MacroMaybeHygieneName.No))
     [(Some renamed-id) renamed-id]
-    [(No)
-      (if (>= reference-depth 0)
-        (macro-hygiene-settle-operand-id env name-id)
-        name-id)]))
+    [(No) name-id]))
 
 ;; Only references with an explicit expression origin cross a splicing
 ;; boundary. Caller syntax and explicit declaration identities are unchanged.
@@ -115144,7 +115145,10 @@
   (let
     [session : cis.InternStructuralSessionHandle
       (macro-hygiene-env-structural-session env)]
-    (match (cis.intern-expression-name-record session name)
+    [forwarded : i64 (macro-hygiene-forwarded-id env name)]
+    (match (if (= forwarded name)
+      (cis.intern-expression-name-record session name)
+      (cis.InternMaybeExpressionNameRecord.No))
       [(Some record)
         (if (= record.origin-id 0)
           name
@@ -115160,7 +115164,7 @@
                   record.source-name-id)
                 binding)]
             [(No) name]))]
-      [(No) name])))
+      [(No) forwarded])))
 
 (define (macro-hygiene-settle-tracked-name
   [env : MacroHygieneEnv]
@@ -115940,6 +115944,28 @@
           env)]
       [_ env])))
 
+;; A cfg predicate holds configuration names, which keep their spelling.
+(define (macro-hygiene-output-cfg-env
+  [expr : ast.AstExpr]
+  [env : MacroHygieneEnv]) : MacroHygieneEnv
+  (match (ast.ast-expr-unspan-with-segment-bases
+    (macro-hygiene-expr-segment-bases env)
+    (& expr))
+    [(Var name-id) (macro-hygiene-output-bind-id env name-id)]
+    [(Call _ args)
+      (let
+        [next : MacroHygieneEnv env]
+        (for [index (iterator.range 0 args.len)]
+          (set!
+            next
+            (macro-hygiene-output-cfg-env
+              (macro-hygiene-expr-get
+                next
+                (ast.ast-expr-list-get (& args) index 0))
+              next)))
+        next)]
+    [_ env]))
+
 (define (macro-hygiene-output-call-env
   [expr-bases : i64]
   [func : (& func ast.AstExpr)]
@@ -115959,6 +115985,16 @@
         (cond
           [(= tag (parser.compiler-parse-tag-decl-import))
             (macro-hygiene-output-import-env args env)]
+          [(and
+              (=
+                (cis.intern-expression-name-fallback-id
+                  (macro-hygiene-env-structural-session env)
+                  source-head-id)
+                (cbi.compiler-builtin-ctfe "cfg"))
+              (> count 0))
+            (macro-hygiene-output-cfg-env
+              (macro-hygiene-expr-get env (ast.ast-expr-list-get args 0 0))
+              env)]
           [(or
               (= tag (parser.compiler-parse-tag-decl-defenum))
               (= tag (parser.compiler-parse-tag-decl-defstruct)))
@@ -133491,14 +133527,14 @@
 ;; output scope -- the defining module, the output's own imports and the
 ;; declarations it and its nested outputs generate -- never at the use site.
 ;; The expansion walk records one scope per output and module. `scopes` holds
-;; (module, start, rest, end, pending imports) words per scope, `keys` pairs each
-;; generated key with its scope, and `active` is a stack whose word 0 is its
+;; (module, start, rest, end, pending imports, call key) words per scope, `keys`
+;; pairs each generated key with its scope, and `active` is a stack whose word 0 is its
 ;; depth. Positions are logical positions of the walk's emitted rows.
 (define (macro-decl-output-scope-word
   [scopes : (& scopes effect_words.Vec)]
   [scope : i64]
   [field : i64]) : i64
-  (effect_words.get scopes (+ (* scope 5) field) -1))
+  (effect_words.get scopes (+ (* scope 6) field) -1))
 
 (define (macro-decl-output-active-new) : effect_words.Vec
   (let
@@ -133544,13 +133580,15 @@
 ;; A Decls splice opens a scope, or joins the open scope of its module: a nested
 ;; output publishes into its enclosing output. `rest` is the queue length
 ;; after the splice's own rows. The scope counts its imports and nested outputs
-;; that the walk has yet to publish.
+;; that the walk has yet to publish. It records the key of the output that
+;; generated the splice's call (`call-key`): the body of a generated module.
 (define (macro-decl-output-scope-enter!
   [state : TcMacroState]
   [scopes : (&mut scopes effect_words.Vec)]
   [keys : (&mut keys effect_words.Vec)]
   [active : (&mut active effect_words.Vec)]
   [expanded : (& expanded ast.AstDeclList)]
+  [call-key : i64]
   [module-id : i64]
   [position : i64]
   [rest : i64]) : unit
@@ -133571,16 +133609,17 @@
           (begin
             (effect_words.set-ref!
               scopes
-              (+ (* top 5) 4)
+              (+ (* top 6) 4)
               (+ (macro-decl-output-scope-word scopes top 4) imports))
             top)
           (let
-            [fresh : i64 (/ (effect_words.len scopes) 5)]
+            [fresh : i64 (/ (effect_words.len scopes) 6)]
             (effect_words.push-ref! scopes module-id)
             (effect_words.push-ref! scopes position)
             (effect_words.push-ref! scopes rest)
             (effect_words.push-ref! scopes -1)
             (effect_words.push-ref! scopes imports)
+            (effect_words.push-ref! scopes call-key)
             (if (< (+ depth 1) (effect_words.len active))
               (effect_words.set-ref! active (+ depth 1) fresh)
               (effect_words.push-ref! active fresh))
@@ -133610,7 +133649,7 @@
         (and (>= scope 0) (> (macro-decl-output-scope-word scopes scope 4) 0))
         (effect_words.set-ref!
           scopes
-          (+ (* scope 5) 4)
+          (+ (* scope 6) 4)
           (- (macro-decl-output-scope-word scopes scope 4) 1))))))
 
 ;; Close every open scope whose rows the walk has passed.
@@ -133631,7 +133670,7 @@
           2)))
       (effect_words.set-ref!
         scopes
-        (+ (* (effect_words.get active depth -1) 5) 3)
+        (+ (* (effect_words.get active depth -1) 6) 3)
         position)
       (set! depth (- depth 1)))
     (effect_words.set-ref! active 0 depth)))
@@ -133696,11 +133735,13 @@
 (define (macro-hygiene-free-local-scope? [scope-id : i64]) : bool
   (and (>= scope-id 1024) (< scope-id (ci.intern-structural-key-base))))
 
-;; A declaration the scope generated, here or in a nested output.
+;; A declaration the scope generated, here or in a nested output, or that the
+;; output generating its call did.
 (define (macro-decl-output-generated?
   [symbols : (& symbols csym.CompilerSymbols)]
   [keys : (& keys effect_words.Vec)]
   [scope : i64]
+  [call-key : i64]
   [module-id : i64]
   [index : i64]) : bool
   (and
@@ -133710,22 +133751,22 @@
       (macro-source-module-id module-id))
     (match (csym.compiler-symbols-decl-at-index symbols index)
       [(Ok decl)
-        (=
-          (macro-decl-output-scope-of-key
-            keys
-            (macro-decl-generated-key-id (& decl)))
-          scope)]
+        (let
+          [key-id : i64 (macro-decl-generated-key-id (& decl))]
+          (or
+            (and (>= key-id 0) (= key-id call-key))
+            (= (macro-decl-output-scope-of-key keys key-id) scope)))]
       [(Err _) false])))
 
 ;; The meaning of a free name of the scope once its imports are published: an
-;; export of one of its flat imports, a name its own imports or declarations
-;; bind (the plain spelling), or a name nothing at the use site binds. A
-;; use-site binding keeps the free-name identity, which reports as unbound at
-;; the template.
+;; export of one of its flat imports, or a name its own imports or declarations
+;; bind (the plain spelling). Any other name keeps its free-name identity, which
+;; reports as unbound at the template: the use site's names never decide it.
 (define (macro-decl-output-settle-id
   [ctx : TcContext]
   [keys : (& keys effect_words.Vec)]
   [scope : i64]
+  [call-key : i64]
   [module-id : i64]
   [imports : (& imports effect_words.Vec)]
   [id : i64]) : i64
@@ -133744,6 +133785,15 @@
               (if (>= leading 0)
                 leading
                 source)]
+            ;; The canonical path of the scope's own module names it.
+            (when
+              (and
+                (>= leading 0)
+                (tc-module-identity-id-eq?
+                  session
+                  module-id
+                  (ci.intern-dotted-prefix-id source)))
+              (return source))
             (for [index (iterator.range 0 (/ (effect_words.len imports) 3))]
               (let
                 [kind : i64 (effect_words.get imports (* index 3) -1)]
@@ -133774,108 +133824,461 @@
             (let
               [index : i64
                 (macro-hygiene-module-declaration-index symbols module-id name)]
-              (cond
-                [(>= index 0)
-                  (if (macro-decl-output-generated?
-                    symbols
-                    keys
-                    scope
-                    module-id
-                    index)
-                    source
-                    id)]
-                [(and
-                    (>= leading 0)
-                    (match (tc-lazy-import-stub-target-id-for-state
-                      (tc-context-macro-state ctx)
-                      (macro-source-module-id module-id)
-                      leading)
-                      [(Some _) true]
-                      [(No) false]))
-                  id]
-                [(macro-hygiene-import-binds-bare? ctx module-id name) id]
-                [else source]))))]
+              (if (and
+                (>= index 0)
+                (macro-decl-output-generated?
+                  symbols
+                  keys
+                  scope
+                  call-key
+                  module-id
+                  index))
+                source
+                id))))]
       [(No) id])))
 
+(define (macro-decl-output-free-name? [ctx : TcContext] [name : i64]) : bool
+  (match (cis.intern-structural-session-macro-local-record-for-raw
+    (tc-context-structural-session ctx)
+    name)
+    [(Some record) (macro-hygiene-free-local-scope? record.scope-id)]
+    [(No) false]))
+
+;; The output scope a settlement walk resolves free names in. A negative scope
+;; only notes that a free name occurs.
+(defstruct MacroDeclOutputScope
+  (keys effect_words.Vec)
+  (imports effect_words.Vec)
+  (scope i64)
+  (call-key i64)
+  (module-id i64))
+
+(define (macro-decl-output-scope-new
+  [scopes : (& scopes effect_words.Vec)]
+  [keys : (& keys effect_words.Vec)]
+  [imports : effect_words.Vec]
+  [scope : i64]
+  [module-id : i64]) : MacroDeclOutputScope
+  (MacroDeclOutputScope
+    (macro-decl-output-words-copy keys)
+    imports
+    scope
+    (macro-decl-output-scope-word scopes scope 5)
+    module-id))
+
+(define (macro-decl-output-words-copy [words : (& words effect_words.Vec)]) : effect_words.Vec
+  (let
+    [copy : effect_words.Vec (effect_words.new)]
+    (for [index (iterator.range 0 (effect_words.len words))]
+      (effect_words.push-ref! (&mut copy) (effect_words.get words index -1)))
+    copy))
+
+;; The settlement walk of a generated declaration covers every name position:
+;; its body, its signature, the types and patterns the body embeds. It sets
+;; `found` when a free name occurs.
+(define (macro-decl-output-settle-name
+  [ctx : TcContext]
+  [s : (& s MacroDeclOutputScope)]
+  [found : (&mut bool)]
+  [id : i64]) : i64
+  (cond
+    [(not (macro-decl-output-free-name? ctx id)) id]
+    [else
+      (set! (deref found) true)
+      (if (< s.scope 0)
+        id
+        (macro-decl-output-settle-id
+          ctx
+          (& s.keys)
+          s.scope
+          s.call-key
+          s.module-id
+          (& s.imports)
+          id))]))
+
+(define (macro-decl-output-settle-type
+  [ctx : TcContext]
+  [s : (& s MacroDeclOutputScope)]
+  [found : (&mut bool)]
+  [ty : ast.AstType]) : ast.AstType
+  (let
+    [name : i64
+      (match (& ty)
+        [(Var id) id]
+        [(Struct id) id]
+        [(Enum id) id]
+        [(VarArgs id _) id]
+        [(StructArgs id _) id]
+        [(EnumArgs id _) id]
+        [_ -1])]
+    [settled : i64
+      (if (< name 0)
+        name
+        (macro-decl-output-settle-name ctx s found name))]
+    (cond
+      [(< name 0)
+        (ast.ast-type-map-children
+          ty
+          macro-decl-output-settle-type-id
+          ctx
+          s
+          found)]
+      [(= settled name) ty]
+      [else
+        (match ty
+          [(Struct _) (Struct settled)]
+          [(Enum _) (Enum settled)]
+          [(VarArgs _ lifetimes) (VarArgs settled lifetimes)]
+          [(StructArgs _ lifetimes) (StructArgs settled lifetimes)]
+          [(EnumArgs _ lifetimes) (EnumArgs settled lifetimes)]
+          [_ (Var settled)])])))
+
+;; A pooled type with a free name settles into a new row.
+(define (macro-decl-output-settle-type-id
+  [ctx : TcContext]
+  [s : (& s MacroDeclOutputScope)]
+  [found : (&mut bool)]
+  [id : i64]) : i64
+  (let
+    [seen : bool false]
+    [settled : ast.AstType
+      (macro-decl-output-settle-type ctx s (&mut seen) (ast.ty-node-get id))]
+    (cond
+      [(not seen) id]
+      [else
+        (set! (deref found) true)
+        (if (< s.scope 0)
+          id
+          (ast.ast-node-pool-context-type-push
+            (tc-context-pools-live ctx)
+            settled))])))
+
+;; A pattern's constructor and binder names; a field name names a struct field.
+(define (macro-decl-output-settle-pattern
+  [ctx : TcContext]
+  [s : (& s MacroDeclOutputScope)]
+  [found : (&mut bool)]
+  [pattern : ast.AstPattern]) : ast.AstPattern
+  (match pattern
+    [(Var name maybe-ty)
+      (Var
+        (macro-decl-output-settle-name ctx s found name)
+        (ast.ast-maybe-type-map
+          maybe-ty
+          macro-decl-output-settle-type
+          ctx
+          s
+          found))]
+    [(Binding name) (Binding (macro-decl-output-settle-name ctx s found name))]
+    [(Variant name items)
+      (Variant
+        (macro-decl-output-settle-name ctx s found name)
+        (box (macro-decl-output-settle-patterns ctx s found (deref items))))]
+    [(Tuple items)
+      (Tuple
+        (box (macro-decl-output-settle-patterns ctx s found (deref items))))]
+    [(Array items)
+      (Array
+        (box (macro-decl-output-settle-patterns ctx s found (deref items))))]
+    [(Slice items rest?)
+      (Slice
+        (box (macro-decl-output-settle-patterns ctx s found (deref items)))
+        rest?)]
+    [(Or items)
+      (Or (box (macro-decl-output-settle-patterns ctx s found (deref items))))]
+    [(Fields items)
+      (Fields
+        (box (macro-decl-output-settle-patterns ctx s found (deref items))))]
+    [(Field name items)
+      (Field
+        name
+        (box (macro-decl-output-settle-patterns ctx s found (deref items))))]
+    [(Literal literal) (Literal literal)]
+    [(Wildcard) Wildcard]))
+
+(define (macro-decl-output-settle-patterns
+  [ctx : TcContext]
+  [s : (& s MacroDeclOutputScope)]
+  [found : (&mut bool)]
+  [items : ast.AstPatternList]) : ast.AstPatternList
+  (let
+    [out : ast.AstPatternList (ast.ast-pattern-list-with-capacity items.len)]
+    (for [index (iterator.range 0 items.len)]
+      (ast.ast-pattern-list-push
+        (&mut out)
+        (macro-decl-output-settle-pattern
+          ctx
+          s
+          found
+          (ast.ast-pattern-list-get (& items) index (ast.ast-pattern-fallback)))))
+    out))
+
+;; Marks that an expression embeds a type or a pattern.
+(defmacro (macro-decl-output-mark [embeds : Expr] [_child : Expr]) : Expr
+  `(set! ,embeds true))
+
+(define (macro-decl-output-replace-expr!
+  [ctx : TcContext]
+  [id : i64]
+  [node : ast.AstExpr]) : unit
+  (when
+    (>
+      (tc-macro-walk-field
+        (tc-context-macro-state ctx)
+        dotted-macro-journal-depth)
+      0)
+    (tc-dotted-macro-journal-record!
+      (tc-context-macro-state ctx)
+      id
+      (tc-context-expr-get ctx id)))
+  (ast.ast-node-pool-context-expr-set! (tc-context-pools-live ctx) id (& node)))
+
+;; An expression settles in place: its name, or the types and patterns it
+;; embeds, then its children.
 (define (macro-decl-output-settle-expr!
   [ctx : TcContext]
-  [keys : (& keys effect_words.Vec)]
-  [scope : i64]
-  [module-id : i64]
-  [imports : (& imports effect_words.Vec)]
+  [s : (& s MacroDeclOutputScope)]
+  [found : (&mut bool)]
   [id : i64]) : unit
   (let
     [expr : ast.AstExpr (tc-context-expr-get ctx id)]
     (match (& expr)
       [(or (Var name) (Set name _))
         (let
-          [settled : i64
-            (macro-decl-output-settle-id ctx keys scope module-id imports name)]
-          (unless
-            (= settled name)
-            (when
-              (>
-                (tc-macro-walk-field
-                  (tc-context-macro-state ctx)
-                  dotted-macro-journal-depth)
-                0)
-              (tc-dotted-macro-journal-record!
-                (tc-context-macro-state ctx)
-                id
-                (tc-context-expr-get ctx id)))
-            (ast.ast-node-pool-context-expr-set!
-              (tc-context-pools-live ctx)
+          [settled : i64 (macro-decl-output-settle-name ctx s found name)]
+          (when
+            (and (>= s.scope 0) (!= settled name))
+            (macro-decl-output-replace-expr!
+              ctx
               id
-              (&
-                (match (& expr)
-                  [(Set _ value) (ast.AstExpr.Set settled value)]
-                  [_ (ast.AstExpr.Var settled)]))))
+              (match (& expr)
+                [(Set _ value) (ast.AstExpr.Set settled value)]
+                [_ (ast.AstExpr.Var settled)])))
           (match (& expr)
-            [(Set _ value)
-              (macro-decl-output-settle-expr!
-                ctx
-                keys
-                scope
-                module-id
-                imports
-                value)]
+            [(Set _ value) (macro-decl-output-settle-expr! ctx s found value)]
             [_ unit]))]
       [(or (Quote _) (Quasiquote _)) unit]
       [_
         (let
+          [embeds : bool false]
           [children : ast.AstExprList (ast.ast-expr-child-ids expr)]
+          (ast.ast-expr-for-each-child
+            (tc-context-expr-get ctx id)
+            ast.ast-child-unit
+            macro-decl-output-mark
+            macro-decl-output-mark
+            macro-decl-output-mark
+            embeds)
+          (when
+            embeds
+            (let
+              [seen : bool false]
+              [node : ast.AstExpr
+                (ast.ast-expr-map-children
+                  (tc-context-expr-get ctx id)
+                  ast.ast-child-keep
+                  macro-decl-output-settle-type-id
+                  macro-decl-output-settle-type
+                  macro-decl-output-settle-pattern
+                  ast.ast-child-keep
+                  ast.ast-child-keep
+                  ctx
+                  s
+                  (&mut seen))]
+              (when
+                seen
+                (set! (deref found) true)
+                (when
+                  (>= s.scope 0)
+                  (macro-decl-output-replace-expr! ctx id node)))))
           (for [index (iterator.range 0 children.len)]
             (macro-decl-output-settle-expr!
               ctx
-              keys
-              scope
-              module-id
-              imports
+              s
+              found
               (ast.ast-expr-list-get (& children) index -1))))])))
 
-(define (macro-decl-output-free-name-in? [ctx : TcContext] [id : i64]) : bool
-  (let
-    [expr : ast.AstExpr (tc-context-expr-get ctx id)]
-    (match (& expr)
-      [(Var name)
-        (macro-hygiene-local-id? (tc-context-structural-session ctx) name)]
-      [(Set name value)
-        (or
-          (macro-hygiene-local-id? (tc-context-structural-session ctx) name)
-          (macro-decl-output-free-name-in? ctx value))]
-      [(or (Quote _) (Quasiquote _)) false]
-      [_
+;; A generated declaration settled: its body in place, its signature, field and
+;; payload types into the result. Other declarations hold no free names.
+(define (macro-decl-output-settle-decl
+  [ctx : TcContext]
+  [s : (& s MacroDeclOutputScope)]
+  [found : (&mut bool)]
+  [decl : ast.AstDecl]) : ast.AstDecl
+  (match decl
+    [(Def meta name maybe-ty body)
+      (macro-decl-output-settle-expr! ctx s found body)
+      (Def
+        meta
+        name
+        (ast.ast-maybe-type-map
+          maybe-ty
+          macro-decl-output-settle-type
+          ctx
+          s
+          found)
+        body)]
+    [(DefFn meta name params ret body metadata)
+      (macro-decl-output-settle-expr! ctx s found body)
+      (DefFn
+        meta
+        name
+        (ast.ast-param-list-map
+          params
+          macro-decl-output-settle-type
+          ctx
+          s
+          found)
+        (macro-decl-output-settle-type ctx s found ret)
+        body
+        metadata)]
+    [(DefMacro meta name params ret body)
+      (macro-decl-output-settle-expr! ctx s found body)
+      (DefMacro meta name params ret body)]
+    [(DefStruct meta name repr cleanup fields)
+      (DefStruct
+        meta
+        name
+        repr
+        cleanup
+        (macro-decl-output-settle-fields ctx s found fields))]
+    [(DefStructLifetimes meta name lifetimes repr cleanup fields)
+      (DefStructLifetimes
+        meta
+        name
+        lifetimes
+        repr
+        cleanup
+        (macro-decl-output-settle-fields ctx s found fields))]
+    [(DefEnum meta name cleanup variants)
+      (DefEnum
+        meta
+        name
+        cleanup
+        (macro-decl-output-settle-variants ctx s found variants))]
+    [(DefEnumLifetimes meta name lifetimes cleanup variants)
+      (DefEnumLifetimes
+        meta
+        name
+        lifetimes
+        cleanup
+        (macro-decl-output-settle-variants ctx s found variants))]
+    [(Unsafe inner)
+      (Unsafe (box (macro-decl-output-settle-decl ctx s found (deref inner))))]
+    [_ (ast.ast-decl-fallback)]))
+
+(define (macro-decl-output-settle-fields
+  [ctx : TcContext]
+  [s : (& s MacroDeclOutputScope)]
+  [found : (&mut bool)]
+  [fields : ast.AstFieldDefList]) : ast.AstFieldDefList
+  (for [index (iterator.range 0 fields.len)]
+    (match (ast.ast-field-def-list-get
+      (& fields)
+      index
+      (ast.ast-field-def-fallback))
+      [(Def field-name ty cleanup aligned?)
         (let
-          [children : ast.AstExprList (ast.ast-expr-child-ids expr)]
-          (any? [index (iterator.range 0 children.len)]
-            (macro-decl-output-free-name-in?
-              ctx
-              (ast.ast-expr-list-get (& children) index -1))))])))
+          [settled : ast.AstType (macro-decl-output-settle-type ctx s found ty)]
+          (when
+            (>= s.scope 0)
+            (set!
+              (array-ref fields.slots index)
+              (ast.AstFieldDef.Def field-name settled cleanup aligned?))))]))
+  fields)
 
-;; Settle a generated declaration of a recorded scope before the walk expands
-;; it. A value body that precedes some of the scope's imports or nested outputs
-;; waits for them, since it may call their macros: it is recorded as (position,
-;; module, scope) and true.
+(define (macro-decl-output-settle-variants
+  [ctx : TcContext]
+  [s : (& s MacroDeclOutputScope)]
+  [found : (&mut bool)]
+  [variants : ast.AstVariantDefList]) : ast.AstVariantDefList
+  (for [index (iterator.range 0 variants.len)]
+    (match (ast.ast-variant-def-list-get
+      (& variants)
+      index
+      (ast.ast-variant-def-fallback))
+      [(Def variant-name types cleanups)
+        (let
+          [settled : ast.AstTypeList
+            (ast.ast-type-id-list-map
+              types
+              macro-decl-output-settle-type-id
+              ctx
+              s
+              found)]
+          (when
+            (>= s.scope 0)
+            (set!
+              (array-ref variants.slots index)
+              (ast.AstVariantDef.Def variant-name settled cleanups))))]))
+  variants)
+
+;; A free name occurs in a generated declaration.
+(define (macro-decl-output-free-name-in? [ctx : TcContext] [decl : ast.AstDecl]) : bool
+  (let
+    [found : bool false]
+    [detect : MacroDeclOutputScope
+      (MacroDeclOutputScope (effect_words.new) (effect_words.new) -1 -1 -1)]
+    [_decl : ast.AstDecl
+      (macro-decl-output-settle-decl ctx (& detect) (&mut found) decl)]
+    found))
+
+;; A splice's declarations settle what their scope already binds before the
+;; walk publishes their symbols, so a compile-time query of a generated
+;; signature during the walk sees its settled types.
+(define (macro-decl-output-settle-splice!
+  [ctx : TcContext]
+  [scopes : (& scopes effect_words.Vec)]
+  [keys : (& keys effect_words.Vec)]
+  [emitted : (& emitted ast.AstDeclList)]
+  [decls : (&mut decls ast.AstDeclList)]
+  [module-id : i64]) : unit
+  (let
+    [scope : i64
+      (if (= (ast.ast-decl-list-len decls) 0)
+        -1
+        (macro-decl-output-scope-of-key
+          keys
+          (macro-decl-generated-key-id (ast.ast-decl-list-ref-borrowed decls 0))))]
+    [scratch : arena.Arena
+      (unsafe
+        (arena.from-raw-handle
+          (macro-expand-scratch-arena-get (tc-context-macro-state ctx))))]
+    (when
+      (and
+        (>= scope 0)
+        (= (macro-decl-output-scope-word scopes scope 0) module-id))
+      (let
+        [output-scope : MacroDeclOutputScope
+          (macro-decl-output-scope-new
+            scopes
+            keys
+            (macro-decl-output-scope-imports emitted true scopes scope)
+            scope
+            module-id)]
+        (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
+          (when
+            (in-arena
+              scratch
+              (macro-decl-output-free-name-in?
+                ctx
+                (ast.ast-decl-unwrapped
+                  (ast.ast-decl-list-ref-borrowed decls index))))
+            (let
+              [found : bool false]
+              (set!
+                (array-ref decls.slots (+ decls.offset index))
+                (macro-decl-output-settle-decl
+                  ctx
+                  (& output-scope)
+                  (&mut found)
+                  (ast.ast-decl-list-get decls index (ast.ast-decl-fallback)))))))))))
+
+;; A generated declaration of a recorded scope with free names waits for the
+;; end of the walk, when every scope is complete, and is recorded as (position,
+;; module, scope) and true; so does a value body that precedes some of its
+;; scope's imports or nested outputs, since it may call their macros. A macro
+;; body is settled at once.
 (define (macro-decl-output-prepare!
   [ctx : TcContext]
   [scopes : (& scopes effect_words.Vec)]
@@ -133894,41 +134297,52 @@
       (< scope 0)
       (not (= (macro-decl-output-scope-word scopes scope 0) module-id)))
       false
-      (match (ast.ast-decl-unwrapped decl)
-        [(or (Def _ _ _ body) (DefFn _ _ _ _ body _))
-          (cond
-            [(> (macro-decl-output-scope-word scopes scope 4) 0)
-              (in-arena
-                (unsafe
-                  (arena.from-raw-handle
-                    (macro-expand-scratch-arena-get
-                      (tc-context-macro-state ctx))))
-                (effect_words.push-ref! deferred position)
-                (effect_words.push-ref! deferred module-id)
-                (effect_words.push-ref! deferred scope))
-              true]
-            [(not (macro-decl-output-free-name-in? ctx body)) false]
-            [else
-              (macro-decl-output-settle-expr!
-                ctx
-                keys
-                scope
-                module-id
-                (& (macro-decl-output-scope-imports emitted true scopes scope))
-                body)
-              false])]
-        [(DefMacro _ _ _ _ body)
-          (when
-            (macro-decl-output-free-name-in? ctx body)
-            (macro-decl-output-settle-expr!
-              ctx
-              keys
-              scope
-              module-id
-              (& (macro-decl-output-scope-imports emitted true scopes scope))
-              body))
-          false]
-        [_ false]))))
+      (let
+        [scratch : arena.Arena
+          (unsafe
+            (arena.from-raw-handle
+              (macro-expand-scratch-arena-get (tc-context-macro-state ctx))))]
+        [free? : bool
+          (in-arena
+            scratch
+            (macro-decl-output-free-name-in? ctx (ast.ast-decl-unwrapped decl)))]
+        (match (ast.ast-decl-unwrapped decl)
+          [(DefMacro _ _ _ _ _)
+            (when
+              free?
+              (let
+                [found : bool false]
+                [output-scope : MacroDeclOutputScope
+                  (macro-decl-output-scope-new
+                    scopes
+                    keys
+                    (macro-decl-output-scope-imports emitted true scopes scope)
+                    scope
+                    module-id)]
+                [_settled : ast.AstDecl
+                  (macro-decl-output-settle-decl
+                    ctx
+                    (& output-scope)
+                    (&mut found)
+                    (ast.ast-decl-unwrapped decl))]
+                unit))
+            false]
+          [_
+            (and
+              (or
+                free?
+                (and
+                  (match (ast.ast-decl-unwrapped decl)
+                    [(or (Def _ _ _ _) (DefFn _ _ _ _ _ _)) true]
+                    [_ false])
+                  (> (macro-decl-output-scope-word scopes scope 4) 0)))
+              (begin
+                (in-arena
+                  scratch
+                  (effect_words.push-ref! deferred position)
+                  (effect_words.push-ref! deferred module-id)
+                  (effect_words.push-ref! deferred scope))
+                true))])))))
 
 ;; Expand one value declaration of `module` in its own generation.
 (define (macro-expand-value-decl
@@ -133955,8 +134369,8 @@
     [(Err message)
       (Err (box (tc-decl-diag (tc-context-expr-bases ctx) decl message)))]))
 
-;; Settle and expand the deferred bodies once the walk has published every
-;; scope. Their declarations keep their original slots.
+;; Settle the deferred declarations once the walk has published every scope,
+;; and expand their value bodies. They keep their original slots.
 (define (macro-decl-output-finish
   [ctx : TcContext]
   [env : TcTypeEnv]
@@ -133991,31 +134405,40 @@
           (ast.ast-decl-path-list-owner-id (& paths) index -1))
         (tc-macro-walk-set! state macro-active-decl-provenance-id provider)
         (tc-context-set-provenance-id! ctx provider)
+        (let
+          [found : bool false]
+          [output-scope : MacroDeclOutputScope
+            (macro-decl-output-scope-new
+              scopes
+              keys
+              (macro-decl-output-words-copy (& imports))
+              scope
+              module-id)]
+          [settled : ast.AstDecl
+            (macro-decl-output-settle-decl
+              ctx
+              (& output-scope)
+              (&mut found)
+              (ast.ast-decl-list-get (& decls) index (ast.ast-decl-fallback)))]
+          (set! (array-ref decls.slots (+ decls.offset index)) settled))
         (match (ast.ast-decl-unwrapped
           (ast.ast-decl-list-ref-borrowed (& decls) index))
-          [(or (Def _ _ _ body) (DefFn _ _ _ _ body _))
-            (macro-decl-output-settle-expr!
+          [(or (Def _ _ _ _) (DefFn _ _ _ _ _ _))
+            (match (macro-expand-value-decl
               ctx
-              keys
-              scope
+              env
+              orig-decls
+              (tc-env-key-name-text module-id)
               module-id
-              (& imports)
-              body)]
-          [_ unit])
-        (match (macro-expand-value-decl
-          ctx
-          env
-          orig-decls
-          (tc-env-key-name-text module-id)
-          module-id
-          (ast.ast-decl-list-get (& decls) index (ast.ast-decl-fallback))
-          cfgs
-          path)
-          [(Ok expanded _)
-            (set!
-              (array-ref decls.slots (+ decls.offset index))
-              (ast.ast-decl-list-get (& expanded) 0 (ast.ast-decl-fallback)))]
-          [(Err diag) (return (Err diag))])))
+              (ast.ast-decl-list-get (& decls) index (ast.ast-decl-fallback))
+              cfgs
+              path)
+              [(Ok expanded _)
+                (set!
+                  (array-ref decls.slots (+ decls.offset index))
+                  (ast.ast-decl-list-get (& expanded) 0 (ast.ast-decl-fallback)))]
+              [(Err diag) (return (Err diag))])]
+          [_ unit])))
     (Ok decls paths)))
 
 ;; The single demand-driven expansion walk. Every macro placeholder is expanded
@@ -134132,6 +134555,7 @@
                   (ast.ast-decl-list-len (& out-rev)))]
               [decls-placeholder? : bool
                 (macro-decl-decls-placeholder? (& decl))]
+              [decl-key : i64 (macro-decl-generated-key-id (& decl))]
               [_import-walked : unit
                 (macro-decl-output-import-walked!
                   (&mut output-scopes)
@@ -134342,12 +134766,20 @@
                                           (&mut output-keys)
                                           (&mut output-active)
                                           (& expanded)
+                                          decl-key
                                           cur-module-id
                                           (ast.ast-decl-list-len (& out-rev))
                                           (-
                                             (macro-segmented-program-queue-len
                                               walk-state)
-                                            1)))]
+                                            1))
+                                        (macro-decl-output-settle-splice!
+                                          cur-ctx
+                                          (& output-scopes)
+                                          (& output-keys)
+                                          (& out-rev)
+                                          (&mut expanded)
+                                          cur-module-id))]
                                     [_segment-splice : unit
                                       (macro-segmented-program-splice-current!
                                         walk-state

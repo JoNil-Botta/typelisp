@@ -1,0 +1,14 @@
+# Declaration-macro output scope (SPEC 3.7.2, #10287): a name the use module defines after an expansion, here by a later Decls output, never captures a template's free name.
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+# #10287 reproducer and its twin, whose later output defines a name the template does not use.
+lec_capture|all|-|tests/integration/lec_capture.tl|11|-|-|dmh_um.tl dmh_gm.tl stdlib/comptime.tl|-
+lec_control|all|-|tests/integration/lec_control.tl|11|-|-|dmh_um.tl dmh_gm.tl stdlib/comptime.tl|-
+# A generated signature type, a constructor pattern, an operand handed to a nested Decls output and a dotted name resolve in the output scope.
+lec_type|all|-|tests/integration/lec_type.tl|11|-|-|lec_um.tl lec_gm.tl dmh_dep.tl stdlib/comptime.tl|-
+lec_pattern|all|-|tests/integration/lec_pattern.tl|11|-|-|lec_um.tl lec_gm.tl dmh_dep.tl stdlib/comptime.tl|-
+lec_forwarded|all|-|tests/integration/lec_forwarded.tl|11|-|-|lec_um.tl lec_gm.tl dmh_dep.tl stdlib/comptime.tl|-
+lec_dotted|all|-|tests/integration/lec_dotted.tl|11|-|-|lec_um.tl lec_gm.tl dmh_dep.tl stdlib/comptime.tl|-
+# A nested output in a generated module names the module's own declarations.
+lec_module_body|all|-|tests/integration/lec_module_body.tl|11|-|-|lec_gn.tl lec_gx.tl stdlib/comptime.tl|-
+# A cfg predicate in a declaration template reads its names as configuration names.
+lec_cfg|all|-|tests/integration/lec_cfg.tl|11|-|-|lec_um.tl lec_gm.tl dmh_dep.tl stdlib/comptime.tl|-

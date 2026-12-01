@@ -53394,13 +53394,44 @@
 ;; A lifetime as a diagnostic names it, with its role: a signature's elided
 ;; lifetime has a synthesized name no source can spell, so it is described
 ;; instead (Rust's "anonymous lifetime").
+;; A lifetime that macro hygiene made local to a template keeps its source
+;; spelling, so name the macro it came from; otherwise it would read as a
+;; caller lifetime of the same spelling (#9722).
+(define (tc-lifetime-template-origin-suffix [name : i64])
+  (:cold) : String
+  (let
+    [definition : i64 (ci.intern-active-macro-local-definition-id-or name -1)]
+    (if (< definition 0)
+      ""
+      (let
+        [module-id : i64 (ci.intern-composite-left-id-unchecked definition)]
+        [module-name : String
+          (if (ci.intern-renderable-id? module-id)
+            (ci.intern-str module-id)
+            "")]
+        [macro-name : String
+          (tc-macro-expansion-frame-name
+            (ci.intern-composite-right-id-unchecked definition))]
+        ;; A root-module macro has no module qualifier.
+        (str_cat.str-cat
+          " (from macro `"
+          (if (= (string.string-length module-name) 0)
+            macro-name
+            (str_cat.str-cat module-name "/" macro-name))
+          "`)")))))
+
 (define (tc-lifetime-diagnostic-name [role : String] [name : i64])
   (:cold) : String
   (cond
     [(tc-elaborated-lifetime-hidden? name) "an elided lifetime"]
     [(= name (tc-unconstrained-lifetime-id)) "an unconstrained lifetime"]
     [else
-      (str_cat.str-cat role " lifetime `" (tc-lifetime-name-render name) "`")]))
+      (str_cat.str-cat
+        role
+        " lifetime `"
+        (tc-lifetime-name-render name)
+        "`"
+        (tc-lifetime-template-origin-suffix name))]))
 
 (define (tc-lifetime-coercion-outlives-detail [source : i64] [required : i64]) : String
   (str_cat.str-cat
@@ -114138,6 +114169,79 @@
             (+ index 1)
             (macro-hygiene-env-bind-raw env template-id name-id)))])))
 
+;; A generated declaration's signature spells its lifetimes in two forms: the
+;; operand of `(& a T)` and an operand of a nominal type `(RB a)`. Both must
+;; name one lifetime, so the signature binds each spelling once, as a defstruct
+;; `(:lifetimes a)` does (#9722). `lifetime?` says `expr` is a nominal type's
+;; operand; a built-in type constructor's operands are types.
+(define (macro-hygiene-output-type-lifetimes-env
+  [expr-bases : i64]
+  [expr : ast.AstExpr]
+  [lifetime? : bool]
+  [env : MacroHygieneEnv]) : MacroHygieneEnv
+  (match (ast.ast-expr-unspan-with-segment-bases expr-bases (& expr))
+    [(Var name-id)
+      (if lifetime?
+        (macro-hygiene-output-bind-id env name-id)
+        env)]
+    [(Borrow _ lifetime-id place)
+      (macro-hygiene-output-type-lifetimes-env
+        expr-bases
+        (ast.ast-expr-segment-bases-get expr-bases place)
+        false
+        (if (< lifetime-id 0)
+          env
+          (macro-hygiene-output-bind-id env lifetime-id)))]
+    [(Call func-box args)
+      (match (ast.ast-expr-unspan-with-segment-bases
+        expr-bases
+        (& (ast.ast-expr-segment-bases-get expr-bases func-box)))
+        [(Var head-id)
+          (let
+            [session : cis.InternStructuralSessionHandle
+              (macro-hygiene-env-structural-session env)]
+            [source-head-id : i64
+              (tc-hygiene-template-source-id-or
+                session
+                head-id
+                (cis.intern-expression-name-fallback-id session head-id))]
+            [tag : i64
+              (parser.compiler-parse-default-dispatch-tag-id source-head-id)]
+            (if (ci.intern-colon-keyword-id? source-head-id)
+              env
+              (macro-hygiene-output-type-list-lifetimes-env
+                expr-bases
+                (& args)
+                0
+                (not
+                  (and
+                    (>= tag (parser.compiler-parse-tag-ty-i64))
+                    (<= tag (parser.compiler-parse-tag-ty-c-func))))
+                env)))]
+        [_ env])]
+    [_ env]))
+
+(define (macro-hygiene-output-type-list-lifetimes-env
+  [expr-bases : i64]
+  [items : (& items ast.AstExprList)]
+  [index : i64]
+  [lifetime? : bool]
+  [env : MacroHygieneEnv]) : MacroHygieneEnv
+  (if (>= index items.len)
+    env
+    (macro-hygiene-output-type-list-lifetimes-env
+      expr-bases
+      items
+      (+ index 1)
+      lifetime?
+      (macro-hygiene-output-type-lifetimes-env
+        expr-bases
+        (ast.ast-expr-segment-bases-get
+          expr-bases
+          (ast.ast-expr-list-get items index 0))
+        lifetime?
+        env))))
+
 (define (macro-hygiene-output-param-env
   [expr-bases : i64]
   [expr : ast.AstExpr]
@@ -114145,14 +114249,19 @@
   (match (ast.ast-expr-unspan-with-segment-bases expr-bases (& expr))
     [(BracketClause items)
       (if (> items.len 0)
-        (match (ast.ast-expr-unspan-with-segment-bases
+        (macro-hygiene-output-type-list-lifetimes-env
           expr-bases
-          (&
-            (ast.ast-expr-segment-bases-get
-              expr-bases
-              (ast.ast-expr-list-get (& items) 0 0))))
-          [(Var name-id) (macro-hygiene-output-bind-id env name-id)]
-          [_ env])
+          (& items)
+          1
+          false
+          (match (ast.ast-expr-unspan-with-segment-bases
+            expr-bases
+            (&
+              (ast.ast-expr-segment-bases-get
+                expr-bases
+                (ast.ast-expr-list-get (& items) 0 0))))
+            [(Var name-id) (macro-hygiene-output-bind-id env name-id)]
+            [_ env]))
         env)]
     [_ env]))
 
@@ -115800,6 +115909,37 @@
             depth))))
     out))
 
+;; The return type after a signature's `:` binds its lifetimes with the
+;; parameter types' (see `macro-hygiene-output-type-lifetimes-env`).
+(define (macro-hygiene-output-return-type-env
+  [expr-bases : i64]
+  [args : (& args ast.AstExprList)]
+  [env : MacroHygieneEnv]) : MacroHygieneEnv
+  (if (< args.len 3)
+    env
+    (match (ast.ast-expr-unspan-with-segment-bases
+      expr-bases
+      (&
+        (ast.ast-expr-segment-bases-get
+          expr-bases
+          (ast.ast-expr-list-get args 1 0))))
+      [(Var colon-id)
+        (if (=
+          (tc-hygiene-template-source-id-or
+            (macro-hygiene-env-structural-session env)
+            colon-id
+            colon-id)
+          (cbi.compiler-builtin-ctfe ":"))
+          (macro-hygiene-output-type-lifetimes-env
+            expr-bases
+            (ast.ast-expr-segment-bases-get
+              expr-bases
+              (ast.ast-expr-list-get args 2 0))
+            false
+            env)
+          env)]
+      [_ env])))
+
 (define (macro-hygiene-output-call-env
   [expr-bases : i64]
   [func : (& func ast.AstExpr)]
@@ -115840,12 +115980,15 @@
               (= tag (parser.compiler-parse-tag-decl-defmacro))
               (= tag (parser.compiler-parse-tag-decl-defdispatch)))
             (if (> count 0)
-              (macro-hygiene-output-signature-env
+              (macro-hygiene-output-return-type-env
                 expr-bases
-                (ast.ast-expr-segment-bases-get
+                args
+                (macro-hygiene-output-signature-env
                   expr-bases
-                  (ast.ast-expr-list-get args 0 0))
-                env)
+                  (ast.ast-expr-segment-bases-get
+                    expr-bases
+                    (ast.ast-expr-list-get args 0 0))
+                  env))
               env)]
           [else env]))]
     [_ env]))
@@ -115869,6 +116012,14 @@
             (ast.ast-lifetime-fallback)))))
     out))
 
+;; Lifetime names follow SPEC 3.7.2 by provenance (#9722). Quasiquote marks a
+;; template lifetime as template source, so a template binder or a
+;; definition-site global resolves it as it resolves a template name, and a
+;; template lifetime that names nothing at the definition site becomes a
+;; hygienic local no caller lifetime can capture. A lifetime without the mark
+;; came from caller syntax (a spliced operand) and keeps the caller's meaning.
+;; A free template lifetime is renamed in one scope per macro, so every
+;; occurrence of its spelling in an expansion names the same lifetime.
 (define (macro-hygiene-rename-lifetime-id
   [env : MacroHygieneEnv]
   [macro-name : MacroHygieneContext]
@@ -115876,16 +116027,21 @@
   (match (macro-hygiene-env-lookup env name-id)
     [(Some renamed-id) renamed-id]
     [(No)
-      (if (and (>= name-id 0) (< name-id (ci.intern-capacity)))
-        (match (macro-hygiene-env-lookup
-          env
-          (cis.intern-template-source-identity-raw
-            (cis.intern-structural-session-template-source-identity
-              (macro-hygiene-env-structural-session env)
-              name-id)))
-          [(Some renamed-id) renamed-id]
-          [(No) (macro-hygiene-rename-var-id env macro-name -1 name-id)])
-        (macro-hygiene-rename-var-id env macro-name -1 name-id))]))
+      (let
+        [session : cis.InternStructuralSessionHandle
+          (macro-hygiene-env-structural-session env)]
+        [renamed : i64 (macro-hygiene-rename-var-id env macro-name -1 name-id)]
+        (if (and
+          (cis.intern-structural-session-template-source-id? session name-id)
+          (=
+            renamed
+            (cis.intern-structural-session-template-source-name-id-or
+              session
+              name-id
+              -1))
+          (not (= renamed (tc-program-lifetime-name-id))))
+          (macro-hygiene-free-local-id env macro-name -1 renamed)
+          renamed))]))
 
 (define (macro-hygiene-type-list
   [types : ast.AstTypeList]

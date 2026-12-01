@@ -10879,6 +10879,626 @@
         (be_operand.compiler-backend-reg-part dst-home 1)
         "\n1:\n"))))
 
+;; --- scalar f32/f64 select ----------------------------------------------------
+;;
+;; A scalar float `select` (the empty-arm join of opt-join-select-instr) never
+;; branches. When its mask is a float compare read nowhere else it may be one
+;; `mins`/`maxs` (`ss` for f32, `sd` for f64). x86 `mins d, s` is
+;; `d < s ? d : s` and `maxs d, s` is `d > s ? d : s`: both return the SECOND
+;; operand `s` when the operands are unordered (either is NaN) or equal (which
+;; includes -0.0 against +0.0). IR `<`/`<=`/`>`/`>=` are false on NaN, so with
+;; `x > y` read as the swapped `y < x` the compare is `x < y` and:
+;;
+;;   select            lowering      NaN operand    x == y (-0.0 / +0.0)
+;;   x < y ? x : y     mins x, y     y  = y         y  = y            exact
+;;   x < y ? y : x     maxs y, x     x  = x         x  = x            exact
+;;   x <= y ? x : y    blend         y  = y         x != mins' y      not exact
+;;   x <= y ? y : x    blend         x  = x         y != maxs' x      not exact
+;;   == / !=, or arms that are not the compare's operands: blend.
+;;
+;; Every other select is the bitwise blend `r = ((other ^ base) & m) ^ base`,
+;; `m` all-ones exactly when `other` is chosen, so NaN payloads and signed zeros
+;; pass through untouched. A float compare builds `m` with `cmps $p`:
+;; eq 0 / lt 1 / le 2 are false on NaN like IR `==`/`<`/`<=`, neq 4 is true on
+;; NaN like IR `!=`, and neq / nlt 5 / nle 6 / eq are their exact complements
+;; for a mask that must pick the false arm. Any other mask is a bool in a
+;; general register: `neg ; sbb` (or `cmp $1 ; sbb` for the complement) widens
+;; it to all-ones and `movd`/`movq` moves it across.
+;; `ps` / `pd`: the bitwise forms matching the float width.
+(define (compiler-backend-float-select-packed-suffix
+  [fty : (& fty compiler_ast_types.AstType)]) : String
+  (if (be_state.compiler-backend-f64-type? fty)
+    "pd"
+    "ps"))
+
+;; `ss` / `sd`: the scalar forms matching the float width.
+(define (compiler-backend-float-select-scalar-suffix
+  [fty : (& fty compiler_ast_types.AstType)]) : String
+  (if (be_state.compiler-backend-f64-type? fty)
+    "sd"
+    "ss"))
+
+;; A fresh copy of a compare operator.
+(define (compiler-backend-float-select-op-copy
+  [op : (& op compiler_ir_types.CompilerIrBinOp)]) : compiler_ir_types.CompilerIrBinOp
+  (match op
+    [(Eq) (Eq)]
+    [(Ne) (Ne)]
+    [(Lt) (Lt)]
+    [(Le) (Le)]
+    [(Gt) (Gt)]
+    [_ (Ge)]))
+
+;; A select or compare operand the float loaders can read: a var, a global, or
+;; a float literal.
+(define (compiler-backend-float-select-operand?
+  [value : (& value compiler_ir_types.CompilerIrValue)]) : bool
+  (match value
+    [(or (Var _) (Global _) (F64 _)) true]
+    [_ false]))
+
+;; True when select arm `arm` is compare operand `operand`: the same var, or
+;; two vars in one xmm register at the fused compare. Both are live there (the
+;; select reads `arm` right after the compare reads `operand`), so a shared
+;; register means the allocator coalesced a copy of one into the other.
+(define (compiler-backend-float-select-same-value?
+  [assignments : compiler_regalloc.CompilerRegAssignmentTable]
+  [arm : (& arm compiler_ir_types.CompilerIrValue)]
+  [operand : (& operand compiler_ir_types.CompilerIrValue)]
+  [backend-state : be_state.CompilerBackendState]) : bool
+  (match arm
+    [(Var x)
+      (match operand
+        [(Var y)
+          (or
+            (= x y)
+            (let
+              [arm-reg : String
+                (compiler-backend-float-value-register
+                  backend-state
+                  assignments
+                  arm)]
+              (and
+                (not (string.eq arm-reg ""))
+                (string.eq
+                  arm-reg
+                  (compiler-backend-float-value-register
+                    backend-state
+                    assignments
+                    operand)))))]
+        [_ false])]
+    [_ false]))
+
+;; True when `reg` is a real register and none of the first `n` of `homes`.
+(define (compiler-backend-float-select-reg-clear?
+  [reg : (& reg str)]
+  [homes : (& homes (__tl_dyn-array String))]
+  [n : i64]) : bool
+  (if (string.eq reg "")
+    false
+    (let
+      [clear : bool true]
+      (for [index (iterator.range 0 n)]
+        (when (string.eq reg (& (array-ref homes index))) (set! clear false)))
+      clear)))
+
+;; The `cmps` predicate for compare `op`, or its exact complement when
+;; `complement?`; -1 for a compare it cannot spell. `>`/`>=` arrive with their
+;; operands already swapped, so they are spelled as `<`/`<=`.
+(define (compiler-backend-float-select-predicate
+  [op : (& op compiler_ir_types.CompilerIrBinOp)]
+  [complement? : bool]) : i64
+  (match op
+    [(Eq)
+      (if complement?
+        4
+        0)]
+    [(Ne)
+      (if complement?
+        0
+        4)]
+    [(or (Lt) (Gt))
+      (if complement?
+        5
+        1)]
+    [(or (Le) (Ge))
+      (if complement?
+        6
+        2)]
+    [_ (- 0 1)]))
+
+;; Pick a scalar-compute xmm staging register off `homes`.
+(define (compiler-backend-float-select-scratch
+  [dst : i64]
+  [homes : (& homes (__tl_dyn-array String))]
+  [n : i64]
+  [backend-state : be_state.CompilerBackendState]) : String
+  (let
+    [exclude : (__tl_dyn-array String) (__tl_make-array String n)]
+    (for [index (iterator.range 0 n)]
+      (set! (array-ref exclude index) (string.copy (& (array-ref homes index)))))
+    (be_operand.compiler-backend-scavenge-xmm-reg-for-staging
+      dst
+      exclude
+      n
+      "%xmm2"
+      be_operand.CompilerBackendXmmStaging.ScalarCompute
+      backend-state)))
+
+;; The register or memory operand a float instruction reads `value` from; ""
+;; when it has neither.
+(define (compiler-backend-float-select-source-operand
+  [assignments : compiler_regalloc.CompilerRegAssignmentTable]
+  [value : (& value compiler_ir_types.CompilerIrValue)]
+  [fty : (& fty compiler_ast_types.AstType)]
+  [backend-state : be_state.CompilerBackendState]) : String
+  (let
+    [reg : String
+      (compiler-backend-float-value-register backend-state assignments value)]
+    (if (string.eq reg "")
+      (compiler-backend-float-value-memory-operand
+        assignments
+        (compiler_ir_types.compiler-ir-clone-value value)
+        fty
+        backend-state)
+      reg)))
+
+;; `dst = m ? other : base`, `mask-reg` holding `m` and `base-reg` the base
+;; arm. The result is built in dst's own xmm home -- or, when the base already
+;; lives there, the last `xor` lands in the base register itself. A scratch
+;; work register stays off every one of `homes`.
+(define (compiler-backend-emit-float-select-blend
+  [assignments : compiler_regalloc.CompilerRegAssignmentTable]
+  [dst : i64]
+  [other : (& other compiler_ir_types.CompilerIrValue)]
+  [base-reg : (& base-reg str)]
+  [mask-reg : (& mask-reg str)]
+  [homes : (& homes (__tl_dyn-array String))]
+  [n : i64]
+  [fty : (& fty compiler_ast_types.AstType)]
+  [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
+  (let
+    [dst-home : String
+      (compiler-backend-float-value-register
+        backend-state
+        assignments
+        (& (Var dst)))]
+    [into-base? : bool (string.eq dst-home base-reg)]
+    [work : String
+      (if (and (not (string.eq dst-home "")) (not into-base?))
+        (string.copy (& dst-home))
+        (compiler-backend-float-select-scratch dst homes n backend-state))]
+    [packed : String (compiler-backend-float-select-packed-suffix fty)]
+    ;; The work register is written first by `other` itself, so only the base
+    ;; and the mask -- read after that write -- must not share it.
+    (when
+      (or
+        (string.eq work "")
+        (string.eq work base-reg)
+        (string.eq work mask-reg))
+      (return
+        (be_state.compiler-backend-instr-error
+          (compiler_diagnostic.compiler-diagnostic-at-start "" "")
+          "backend: float select staging conflict")))
+    (let
+      [load-other
+        (try
+          (be_operand.compiler-backend-emit-load-float-value
+            assignments
+            other
+            fty
+            (string.copy (& work))
+            backend-state))]
+      (Ok
+        (str_cat.str-cat
+          load-other
+          "    xor"
+          packed
+          " "
+          base-reg
+          ", "
+          work
+          "\n    and"
+          packed
+          " "
+          mask-reg
+          ", "
+          work
+          "\n    xor"
+          packed
+          " "
+          (if into-base?
+            (str_cat.str-cat work ", " base-reg "\n")
+            (str_cat.str-cat
+              base-reg
+              ", "
+              work
+              "\n"
+              (if (string.eq work dst-home)
+                ""
+                (be_operand.compiler-backend-emit-store-float-var
+                  assignments
+                  dst
+                  (string.copy (& work))
+                  fty
+                  backend-state)))))))))
+
+;; How a blend builds its mask: from a bool `Flag` in a general register, or
+;; from the float compare `Compare op x y` (`>`/`>=` already swapped to read
+;; `x < y` / `x <= y`).
+(defenum CompilerBackendFloatSelectMask
+  (Flag compiler_ir_types.CompilerIrValue)
+  (Compare
+    compiler_ir_types.CompilerIrBinOp
+    compiler_ir_types.CompilerIrValue
+    compiler_ir_types.CompilerIrValue))
+
+;; The mask into `mask-reg`, all-ones when the arm the blend calls `other` is
+;; chosen: the true arm when `picks-true?`, the false arm otherwise.
+(define (compiler-backend-emit-float-select-mask
+  [assignments : compiler_regalloc.CompilerRegAssignmentTable]
+  [dst : i64]
+  [mask : (& mask CompilerBackendFloatSelectMask)]
+  [picks-true? : bool]
+  [mask-reg : (& mask-reg str)]
+  [fty : (& fty compiler_ast_types.AstType)]
+  [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
+  (match mask
+    [(Flag condition)
+      (let
+        [gp : String
+          (be_operand.compiler-backend-scavenge-reg
+            dst
+            (__tl_make-array String 0)
+            0
+            "%r10"
+            backend-state)]
+        (Ok
+          (str_cat.str-cat
+            (be_operand.compiler-backend-load-value-asm
+              assignments
+              (compiler_ir_types.compiler-ir-clone-value condition)
+              (string.copy (& gp))
+              backend-state)
+            (if picks-true?
+              "    negq "
+              "    cmpq $1, ")
+            gp
+            "\n    sbbq "
+            gp
+            ", "
+            gp
+            "\n"
+            (if (be_state.compiler-backend-f64-type? fty)
+              (str_cat.str-cat "    movq " gp ", " mask-reg "\n")
+              (str_cat.str-cat
+                "    movd "
+                (be_operand.compiler-backend-reg-part (string.copy (& gp)) 4)
+                ", "
+                mask-reg
+                "\n")))))]
+    [(Compare op x y)
+      (let
+        [load-x
+          (try
+            (be_operand.compiler-backend-emit-load-float-value
+              assignments
+              x
+              fty
+              (string.copy mask-reg)
+              backend-state))]
+        (Ok
+          (str_cat.str-cat
+            load-x
+            "    cmp"
+            (compiler-backend-float-select-scalar-suffix fty)
+            " $"
+            (string.int->string
+              (compiler-backend-float-select-predicate op (not picks-true?)))
+            ", "
+            (compiler-backend-float-select-source-operand
+              assignments
+              y
+              fty
+              backend-state)
+            ", "
+            mask-reg
+            "\n")))]))
+
+;; The branchless blend. Its base arm is `on-false` when that is register-homed
+;; (the mask then picks `on-true`), else `on-true` when that is (the mask picks
+;; `on-false`), else `on-false` staged into a scratch. Every staging register
+;; stays off the arm and compare operand homes, so no operand is overwritten
+;; before it is read.
+(define (compiler-backend-emit-float-select-core
+  [assignments : compiler_regalloc.CompilerRegAssignmentTable]
+  [dst : i64]
+  [on-true : (& on-true compiler_ir_types.CompilerIrValue)]
+  [on-false : (& on-false compiler_ir_types.CompilerIrValue)]
+  [mask : (& mask CompilerBackendFloatSelectMask)]
+  [fty : (& fty compiler_ast_types.AstType)]
+  [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
+  (let
+    [true-reg : String
+      (compiler-backend-float-value-register backend-state assignments on-true)]
+    [false-reg : String
+      (compiler-backend-float-value-register backend-state assignments on-false)]
+    [homes : (__tl_dyn-array String) (__tl_make-array String 6)]
+    (set! (array-ref homes 0) (string.copy (& true-reg)))
+    (set! (array-ref homes 1) (string.copy (& false-reg)))
+    (match mask
+      [(Compare _ x y)
+        (set!
+          (array-ref homes 2)
+          (compiler-backend-float-value-register backend-state assignments x))
+        (set!
+          (array-ref homes 3)
+          (compiler-backend-float-value-register backend-state assignments y))]
+      [(Flag _) unit])
+    (let
+      [picks-true? : bool
+        (or (not (string.eq false-reg "")) (string.eq true-reg ""))]
+      [base-reg : String
+        (cond
+          [(not (string.eq false-reg "")) (string.copy (& false-reg))]
+          [(not (string.eq true-reg "")) (string.copy (& true-reg))]
+          [else
+            (compiler-backend-float-select-scratch
+              dst
+              (& homes)
+              4
+              backend-state)])]
+      [base-asm
+        (if (or (not (string.eq false-reg "")) (not (string.eq true-reg "")))
+          ""
+          (try
+            (be_operand.compiler-backend-emit-load-float-value
+              assignments
+              on-false
+              fty
+              (string.copy (& base-reg))
+              backend-state)))]
+      (set! (array-ref homes 4) (string.copy (& base-reg)))
+      (let
+        [mask-reg : String
+          (compiler-backend-float-select-scratch dst (& homes) 5 backend-state)]
+        (when
+          (or
+            (and
+              (string.eq false-reg "")
+              (string.eq true-reg "")
+              (not
+                (compiler-backend-float-select-reg-clear?
+                  (& base-reg)
+                  (& homes)
+                  4)))
+            (not
+              (compiler-backend-float-select-reg-clear?
+                (& mask-reg)
+                (& homes)
+                5)))
+          (return
+            (Err
+              (box
+                (compiler_diagnostic.compiler-diagnostic-at-start
+                  ""
+                  "backend: float select staging conflict")))))
+        (set! (array-ref homes 5) (string.copy (& mask-reg)))
+        (let
+          [mask-asm
+            (try
+              (compiler-backend-emit-float-select-mask
+                assignments
+                dst
+                mask
+                picks-true?
+                (& mask-reg)
+                fty
+                backend-state))]
+          [blend-asm
+            (try
+              (compiler-backend-emit-float-select-blend
+                assignments
+                dst
+                (&
+                  (if picks-true?
+                    (compiler_ir_types.compiler-ir-clone-value on-true)
+                    (compiler_ir_types.compiler-ir-clone-value on-false)))
+                (& base-reg)
+                (& mask-reg)
+                (& homes)
+                6
+                fty
+                backend-state))]
+          (Ok (str_cat.str-cat base-asm mask-asm blend-asm)))))))
+
+;; `dst = d < s ? d : s` as `mins s, d` or `dst = d > s ? d : s` as
+;; `maxs s, d`, per `mnemonic` (see the section table).
+(define (compiler-backend-emit-float-select-minmax
+  [assignments : compiler_regalloc.CompilerRegAssignmentTable]
+  [dst : i64]
+  [mnemonic : (& mnemonic str)]
+  [d : (& d compiler_ir_types.CompilerIrValue)]
+  [s : (& s compiler_ir_types.CompilerIrValue)]
+  [fty : (& fty compiler_ast_types.AstType)]
+  [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
+  (let
+    [s-reg : String
+      (compiler-backend-float-value-register backend-state assignments s)]
+    [dst-home : String
+      (compiler-backend-float-value-register
+        backend-state
+        assignments
+        (& (Var dst)))]
+    [homes : (__tl_dyn-array String) (__tl_make-array (string.copy (& s-reg)))]
+    [work : String
+      (if (and (not (string.eq dst-home "")) (not (string.eq dst-home s-reg)))
+        (string.copy (& dst-home))
+        (compiler-backend-float-select-scratch dst (& homes) 1 backend-state))]
+    (when
+      (not (compiler-backend-float-select-reg-clear? (& work) (& homes) 1))
+      (return
+        (Err
+          (box
+            (compiler_diagnostic.compiler-diagnostic-at-start
+              ""
+              "backend: float select staging conflict")))))
+    (let
+      [load-d
+        (try
+          (be_operand.compiler-backend-emit-load-float-value
+            assignments
+            d
+            fty
+            (string.copy (& work))
+            backend-state))]
+      (Ok
+        (str_cat.str-cat
+          load-d
+          "    "
+          mnemonic
+          (compiler-backend-float-select-scalar-suffix fty)
+          " "
+          (compiler-backend-float-select-source-operand
+            assignments
+            s
+            fty
+            backend-state)
+          ", "
+          work
+          "\n"
+          (if (string.eq work dst-home)
+            ""
+            (be_operand.compiler-backend-emit-store-float-var
+              assignments
+              dst
+              (string.copy (& work))
+              fty
+              backend-state)))))))
+
+;; A scalar f32/f64 select whose mask is a bool value.
+(define (compiler-backend-emit-float-select
+  [assignments : compiler_regalloc.CompilerRegAssignmentTable]
+  [dst : i64]
+  [condition : (& condition compiler_ir_types.CompilerIrValue)]
+  [on-true : (& on-true compiler_ir_types.CompilerIrValue)]
+  [on-false : (& on-false compiler_ir_types.CompilerIrValue)]
+  [fty : (& fty compiler_ast_types.AstType)]
+  [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
+  (compiler-backend-emit-float-select-core
+    assignments
+    dst
+    on-true
+    on-false
+    (& (Flag (compiler_ir_types.compiler-ir-clone-value condition)))
+    fty
+    backend-state))
+
+;; A scalar f32/f64 select whose mask is the float compare `cmp-lhs op cmp-rhs`
+;; immediately in front of it and read nowhere else: `mins`/`maxs` on the two
+;; exact rows of the section table, the compare-mask blend otherwise. `No` when
+;; the types or operand shapes do not fit; the caller then emits both
+;; instructions on their own.
+(define (compiler-backend-emit-float-select-on-compare
+  [assignments : compiler_regalloc.CompilerRegAssignmentTable]
+  [dst : i64]
+  [on-true : (& on-true compiler_ir_types.CompilerIrValue)]
+  [on-false : (& on-false compiler_ir_types.CompilerIrValue)]
+  [fty : (& fty compiler_ast_types.AstType)]
+  [op : (& op compiler_ir_types.CompilerIrBinOp)]
+  [cmp-lhs : (& cmp-lhs compiler_ir_types.CompilerIrValue)]
+  [cmp-rhs : (& cmp-rhs compiler_ir_types.CompilerIrValue)]
+  [cmp-ty : (& cmp-ty compiler_ast_types.AstType)]
+  [backend-state : be_state.CompilerBackendState]) : be_state.CompilerBackendMaybeAsm
+  (let
+    [swap? : bool
+      (match op
+        [(or (Gt) (Ge)) true]
+        [_ false])]
+    [x : compiler_ir_types.CompilerIrValue
+      (if swap?
+        (compiler_ir_types.compiler-ir-clone-value cmp-rhs)
+        (compiler_ir_types.compiler-ir-clone-value cmp-lhs))]
+    [y : compiler_ir_types.CompilerIrValue
+      (if swap?
+        (compiler_ir_types.compiler-ir-clone-value cmp-lhs)
+        (compiler_ir_types.compiler-ir-clone-value cmp-rhs))]
+    [strict? : bool
+      (match op
+        [(or (Lt) (Gt)) true]
+        [_ false])]
+    (when
+      (or
+        (not (be_operand.compiler-backend-float-type? fty))
+        (not (be_operand.compiler-backend-float-type? cmp-ty))
+        (!=
+          (be_state.compiler-backend-f64-type? fty)
+          (be_state.compiler-backend-f64-type? cmp-ty))
+        (< (compiler-backend-float-select-predicate op false) 0)
+        (not (compiler-backend-float-select-operand? on-true))
+        (not (compiler-backend-float-select-operand? on-false))
+        (not (compiler-backend-float-select-operand? (& x)))
+        (string.eq
+          (compiler-backend-float-select-source-operand
+            assignments
+            (& y)
+            fty
+            backend-state)
+          ""))
+      (return (be_state.CompilerBackendMaybeAsm.No)))
+    (match (cond
+      [(and
+          strict?
+          (compiler-backend-float-select-same-value?
+            assignments
+            on-true
+            (& x)
+            backend-state)
+          (compiler-backend-float-select-same-value?
+            assignments
+            on-false
+            (& y)
+            backend-state))
+        (compiler-backend-emit-float-select-minmax
+          assignments
+          dst
+          "min"
+          (& x)
+          (& y)
+          fty
+          backend-state)]
+      [(and
+          strict?
+          (compiler-backend-float-select-same-value?
+            assignments
+            on-true
+            (& y)
+            backend-state)
+          (compiler-backend-float-select-same-value?
+            assignments
+            on-false
+            (& x)
+            backend-state))
+        (compiler-backend-emit-float-select-minmax
+          assignments
+          dst
+          "max"
+          (& y)
+          (& x)
+          fty
+          backend-state)]
+      [else
+        (compiler-backend-emit-float-select-core
+          assignments
+          dst
+          on-true
+          on-false
+          (& (Compare (compiler-backend-float-select-op-copy op) x y))
+          fty
+          backend-state)])
+      [(Ok asm) (be_state.CompilerBackendMaybeAsm.Some asm)]
+      [(Err _) (be_state.CompilerBackendMaybeAsm.No)])))
+
 ;; A scalar home owns the whole register. Copy all lanes to avoid
 ;; MOVSS/MOVSD's dependency on the destination's previous upper lanes.
 (define (compiler-backend-emit-float-register-copy

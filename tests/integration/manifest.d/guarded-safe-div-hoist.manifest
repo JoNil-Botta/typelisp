@@ -1,0 +1,6 @@
+# A guard-proved division is never hoisted or speculated above its guard (#10320).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+guarded_safe_div_hoist_ne_zero|all|0,1,2|tests/integration/guarded_safe_div_hoist.tl|42|-|0 0|stdlib/io.tl stdlib/iterator.tl stdlib/string.tl|-
+guarded_safe_div_hoist_gt_zero|all|0,1,2|tests/integration/guarded_safe_div_hoist.tl|42|-|1 0|stdlib/io.tl stdlib/iterator.tl stdlib/string.tl|-
+guarded_safe_div_hoist_ne_nonzero|all|0,1,2|tests/integration/guarded_safe_div_hoist.tl|30|-|0 7|stdlib/io.tl stdlib/iterator.tl stdlib/string.tl|-
+guarded_safe_div_hoist_gt_nonzero|all|0,1,2|tests/integration/guarded_safe_div_hoist.tl|146|-|1 7|stdlib/io.tl stdlib/iterator.tl stdlib/string.tl|-

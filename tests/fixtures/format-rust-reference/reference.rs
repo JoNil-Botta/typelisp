@@ -1,0 +1,353 @@
+// Inputs paired with tests/format_conformance/runtime/*.tl. Rust writes the
+// bytes from std::fmt and the actual stdio macros, including empty streams.
+use std::cell::Cell;
+use std::fmt;
+use std::fs;
+use std::io::{self, Write};
+use std::path::Path;
+
+fn runtime(output: &Path) -> io::Result<()> {
+    let save = |id, rendered: String| fs::write(output.join(id), rendered);
+
+    save("align-center", format!("[{:^4}]", "x"))?;
+    save("align-default", format!("[{0:4}][{1:4}]", "x", 7))?;
+    save("align-fill", format!("[{:_^5}]", "xy"))?;
+    save("align-left", format!("[{:<4}]", 7))?;
+    save("align-right", format!("[{:>4}]", "x"))?;
+    save("alternate", format!("{:#X}", 171))?;
+    let r#type = 7;
+    save("argument-capture", format!("{type}/{type}"))?;
+    save(
+        "argument-cursor",
+        format!("{1} {name} {} {0} {}", 3, 4, name = 5),
+    )?;
+    let order = Cell::new(0);
+    let record = |digit| {
+        order.set(order.get() * 10 + digit);
+        digit
+    };
+    let rendered = format!(
+        "{1} {0} {1} {name} {name}",
+        record(1),
+        record(2),
+        name = record(3)
+    );
+    save(
+        "argument-evaluation",
+        format!("{rendered}\n{}\n", order.get()),
+    )?;
+    save("argument-implicit", format!("{} {}", 3, 4))?;
+    save("argument-indexed", format!("{01} {0} {01}", 3, 4))?;
+    save("argument-named", format!("{name}/{name}", name = 7))?;
+    save("escape-close", format!("{}}}", 7))?;
+    save("escape-open", format!("{{{}", 7))?;
+    save(
+        "precision-half-even",
+        format!("{:.0} {:.0} {:.1}", 2.5, 3.5, 1.25),
+    )?;
+    save("precision-indexed", format!("[{:1$.1$}] {}", "abc", 2usize))?;
+    save(
+        "precision-literal",
+        format!("[{:>5.2}] [{:.0}]", "abcd", "abcd"),
+    )?;
+    save(
+        "precision-star-implicit",
+        format!("{:.*} {}", 2usize, "abcd", 7),
+    )?;
+    save(
+        "precision-star-indexed",
+        format!("{2:.*} {}", 2usize, "next", "abcd"),
+    )?;
+    save(
+        "precision-star-named",
+        format!("{value:.*} {}", 2usize, "next", value = "abcd"),
+    )?;
+
+    let arguments = format_args!("inner={:#06X}/{:.2}", 42i64, "text");
+    save("replay-debug", format!("{arguments:?}"))?;
+    save("replay-display", format!("{arguments}"))?;
+    save("replay-lower-hex", format!("{arguments:x?}"))?;
+    save("replay-outer-options", format!("{arguments:_^+#24.0X?}"))?;
+    save("replay-pretty", format!("{arguments:#?}"))?;
+    save("replay-upper-hex", format!("{arguments:X?}"))?;
+
+    let value = 7i64;
+    let arguments = format_args!("{name}/{name}", name = value);
+    save("replay-named", fmt::format(arguments))?;
+
+    let arguments = format_args!("inner={:03}", 7i64);
+    let mut writer = Vec::with_capacity(64);
+    writer.write_fmt(arguments)?;
+    writeln!(writer, "[{arguments:#20X?}]")?;
+    fs::write(output.join("replay-writer"), writer)?;
+
+    save("selector-binary", format!("{:b}", 42))?;
+    save("selector-lower-exp", format!("{:e}", 1250))?;
+    save("selector-lower-hex", format!("{:x}", -16i8))?;
+    save("selector-octal", format!("{:o}", 42))?;
+    save("selector-upper-exp", format!("{:E}", 1250))?;
+    save("selector-upper-hex", format!("{:X}", -16i8))?;
+    save("sign-minus", format!("{:-} {:-}", 7, -7))?;
+    save("sign-plus", format!("{:+}", 7))?;
+    save("text-empty", format!(""))?;
+    save("text-literal", format!("hello world\n"))?;
+    save("whitespace-trailing", format!("{0 \t\n\r}", 7))?;
+    save("width-indexed", format!("[{:1$}] {}", "x", 4usize))?;
+    save("width-literal", format!("[{0:2}][{0:5}]", "abc"))?;
+    save("zero-padding", format!("{:_<+#08x} {:06}", 42, -42))?;
+
+    documented_examples(output)
+}
+
+fn approved_differences(output: &Path) -> io::Result<()> {
+    let save = |id, rendered: String| fs::write(output.join(id), rendered);
+    save("rust-doc-format", documented_format())?;
+    save("precision-bytes", format!("{:.1}", "é"))?;
+    save(
+        "precision-named",
+        format!("{value:.limit$}", value = "abc", limit = 2usize),
+    )?;
+    save("selector-pointer", format!("{:p}", std::ptr::null::<i64>()))?;
+    save(
+        "width-named",
+        format!("[{name:width$}]", name = "x", width = 4usize),
+    )?;
+
+    let value = format!("{}", "held");
+    let inner = format_args!("inner={:>6}", value);
+    let outer = format_args!("[{inner:X?}]");
+    save("replay-nested", format!("{outer}{outer}"))
+}
+
+fn documented_format() -> String {
+    fn make_string(a: u32, b: &str) -> String {
+        format!("{b} {a}")
+    }
+    let people = "Rustaceans";
+    let argument = 2 + 2;
+    let (x, y) = (1, 2);
+    [
+        format!("Hello"),
+        format!("Hello, {}!", "world"),
+        format!("The number is {}", 1),
+        format!("{value}", value = 4),
+        format!("Hello {people}!"),
+        format!("{1} {} {0} {}", 1, 2),
+        format!("{argument}", argument = "test"),
+        format!("{name} {}", 1, name = 2),
+        format!("{a} {c} {b}", a = "a", b = 'b', c = 3),
+        format!("{argument}"),
+        make_string(927, "label"),
+        format!("test"),
+        format!("hello {}", "world!"),
+        format!("x = {}, y = {val}", 10, val = 30),
+        format!("{x} + {y} = 3"),
+    ]
+    .join("\n")
+        + "\n"
+}
+
+fn documented_examples(output: &Path) -> io::Result<()> {
+    let save_lines = |id, lines: &[String]| fs::write(output.join(id), lines.join("\n") + "\n");
+    save_lines(
+        "rust-doc-fill-alignment",
+        &[
+            format!("Hello {:<5}!", "x"),
+            format!("Hello {:-<5}!", "x"),
+            format!("Hello {:^5}!", "x"),
+            format!("Hello {:>5}!", "x"),
+        ],
+    )?;
+    save_lines(
+        "rust-doc-sign-zero",
+        &[
+            format!("Hello {:+}!", 5),
+            format!("{:#x}!", 27),
+            format!("{:04}", 42),
+            format!("Hello {:05}!", 5),
+            format!("Hello {:05}!", -5),
+            format!("{:#010x}!", 27),
+        ],
+    )?;
+    save_lines(
+        "rust-doc-escaping",
+        &[format!("Hello {{}}"), format!("{{ Hello")],
+    )?;
+    save_lines(
+        "rust-doc-primitive-traits",
+        &[
+            format!("{} {:?}", 3, 4),
+            format!("{} {:?}", 'a', 'b'),
+            format!("{} {:?}", "foo\n", "bar\n"),
+            format!("The value is {}", 1.5),
+        ],
+    )?;
+    let args = format_args!("{} foo {:?}", 1, 2);
+    save_lines(
+        "rust-doc-format-args",
+        &[
+            format!("{args:?}"),
+            format!("{args}"),
+            fmt::format(format_args!("hello {}", "world")),
+        ],
+    )?;
+
+    struct Vector2D {
+        x: isize,
+        y: isize,
+    }
+
+    impl fmt::Display for Vector2D {
+        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            write!(f, "({}, {})", self.x, self.y)
+        }
+    }
+    let vector = Vector2D { x: 3, y: 4 };
+    save_lines("rust-doc-owner-display", &[format!("{vector}")])?;
+
+    let mut writer = Vec::new();
+    write!(writer, "Hello {}!", "world")?;
+    writeln!(writer)?;
+    write!(writer, "test")?;
+    write!(writer, "formatted {}", "arguments")?;
+    writeln!(writer)?;
+    writeln!(writer, "test")?;
+    writeln!(writer, "formatted {}", "arguments")?;
+    let mut text = String::new();
+    use std::fmt::Write as _;
+    write!(text, "{} {}", "abc", 123).expect("write to String");
+    write!(writer, "s = {text:?}")?;
+    fs::write(output.join("rust-doc-writer"), writer)?;
+    let mut writer = Vec::new();
+    writeln!(writer)?;
+    fs::write(output.join("rust-doc-writer-empty"), writer)?;
+    fs::write(
+        output.join("rust-doc-raw-text"),
+        format!("a{}é  \r\n", "\0"),
+    )
+}
+
+fn replay_evaluation() {
+    let order = Cell::new(0);
+    let record = |digit| {
+        order.set(order.get() * 10 + digit);
+        digit
+    };
+    let args = format_args!("{1}/{0}/{1}", record(1), record(2));
+    println!("{}", order.get());
+    println!("{args}");
+    println!("{args}");
+    println!("{}", order.get());
+}
+
+fn documented_width() {
+    println!("Hello {:5}!", "x");
+    println!("Hello {:1$}!", "x", 5);
+    println!("Hello {1:0$}!", 5, "x");
+    println!("Hello {:width$}!", "x", width = 5);
+    let width = 5;
+    println!("Hello {:width$}!", "x");
+}
+
+fn documented_precision() {
+    println!("Hello {0} is {1:.5}", "x", 0.01);
+    println!("Hello {1} is {2:.0$}", 5, "x", 0.01);
+    println!("Hello {0} is {2:.1$}", "x", 5, 0.01);
+    println!("Hello {} is {:.*}", "x", 5, 0.01);
+    println!("Hello {1} is {2:.*}", 5, "x", 0.01);
+    println!("Hello {} is {2:.*}", "x", 5, 0.01);
+    println!("Hello {} is {number:.prec$}", "x", prec = 5, number = 0.01);
+    println!(
+        "{}, `{name:.*}` has 3 fractional digits",
+        "Hello",
+        3,
+        name = 1234.56
+    );
+    println!(
+        "{}, `{name:.*}` has 3 characters",
+        "Hello",
+        3,
+        name = "1234.56"
+    );
+    println!(
+        "{}, `{name:>8.*}` has 3 right-aligned characters",
+        "Hello",
+        3,
+        name = "1234.56"
+    );
+}
+
+fn documented_stdout() -> io::Result<()> {
+    print!("Hello {}!", "world");
+    println!("I have a newline {}", "character at the end");
+    for word in ["this ", "will ", "be ", "on ", "the ", "same ", "line "] {
+        print!("{word}");
+    }
+    io::stdout().flush()?;
+    print!("this string has a newline, why not choose println! instead?\n");
+    println!("hello there!");
+    println!("format {} arguments", "some");
+    let local_variable = "some";
+    println!("format {local_variable} arguments");
+    write!(io::stdout(), "{}", format_args!("print with a {}", "macro"))?;
+
+    fn my_fmt_fn(args: fmt::Arguments<'_>) -> io::Result<()> {
+        write!(io::stdout(), "{args}")
+    }
+    my_fmt_fn(format_args!(", or a {} too", "function"))
+}
+
+fn main() -> io::Result<()> {
+    let mut args = std::env::args_os().skip(1);
+    let mode = args.next().expect("reference mode");
+    match mode.to_str().expect("UTF-8 mode") {
+        "runtime" => runtime(Path::new(&args.next().expect("output directory"))),
+        "approved-differences" => {
+            approved_differences(Path::new(&args.next().expect("output directory")))
+        }
+        "replay-stdout" => {
+            let arguments = format_args!("<{:03}>", 7i64);
+            print!("{arguments}");
+            println!("{arguments:#20?}");
+            Ok(())
+        }
+        "replay-stderr" => {
+            let arguments = format_args!("<{:03}>", 7i64);
+            eprint!("{arguments}");
+            eprintln!("{arguments:#20x?}");
+            Ok(())
+        }
+        "replay-evaluation" => {
+            replay_evaluation();
+            Ok(())
+        }
+        "rust-doc-width" => {
+            documented_width();
+            Ok(())
+        }
+        "rust-doc-precision" => {
+            documented_precision();
+            Ok(())
+        }
+        "rust-doc-exponent" => {
+            print!("{0:.1$e}", 12345, 3);
+            print!("{0:.1$e}", 12355, 3);
+            Ok(())
+        }
+        "rust-doc-stdout" => documented_stdout(),
+        "rust-doc-stdout-empty" => {
+            println!();
+            Ok(())
+        }
+        "rust-doc-stderr" => {
+            eprint!("Error: Could not complete task");
+            eprintln!("Error: Could not complete task");
+            Ok(())
+        }
+        "rust-doc-stderr-empty" => {
+            eprintln!();
+            Ok(())
+        }
+        _ => panic!("unknown reference mode"),
+    }
+}

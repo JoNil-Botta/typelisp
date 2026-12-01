@@ -6,9 +6,9 @@ shared options, and retained Arguments replay. Production code for these
 rows lives in [stdlib.format](../stdlib/format.tl), with stdout and stderr
 entry points in [stdlib.io](../stdlib/io.tl).
 
-The open tracker owns full grammar and example coverage, additional selectors
-and type categories, package and bootstrap coverage, seeded properties,
-allocation measurements and the optional Rust reference generator. Owner
+The open tracker owns remaining grammar and example coverage, additional
+selectors and type categories, package and bootstrap coverage, seeded
+properties and allocation measurements. Owner
 Debug, structural Debug and collection integrations follow #6748, #6749,
 #6833 and #6897–#6899. Each allocation class below describes the tested
 destination and path. The gate compares output and diagnostics.
@@ -36,6 +36,35 @@ indices, widths and precisions. Rust dynamic counts use `usize` values.
 Use `--inventory-only` to check the inventory without running the corpus
 and `--self-test` for fail-closed manifest, matrix, CLI registration, fixture
 and oracle mutations in a temporary copy.
+
+### Replay against Rust 1.98.0
+
+The normal conformance gate runs offline with the checked fixtures and a
+TypeLisp compiler. To reproduce the reference separately, use the installed
+Rust 1.98.0 toolchain:
+
+```sh
+RUSTUP_TOOLCHAIN=1.98.0 scripts/generate-format-rust-reference.sh
+```
+
+The maintainer script checks the full `rustc --version` string. It saves
+raw outputs and source SHA-256 values below
+`target/exp/format-rust-reference/` and compares them with the checked
+artifacts. Pass `--emit` to refresh green runtime goldens and the Rust
+reference artifacts. The Rust inputs contain independent formatting
+expressions and compile probes. The TypeLisp semantic diagnostics and TypeLisp
+goldens for approved differences are maintained separately. The Rust precision
+example emits both UTF-8 bytes of `é`, while TypeLisp emits its leading byte.
+The other approved runtime adaptations exercise matching bytes after using
+Rust's count types, pointer safety rules or Arguments borrowing rules.
+
+The documented example that returns a formatted String from two parameters
+uses an owned String parameter in TypeLisp. The direct translation with
+a borrowed `str` parameter currently raises E0205 when returning the
+formatted String. Examples that require structural Debug, Debug collections,
+or a user-defined Binary selector remain outside this reference slice.
+
+### Extend the corpus
 
 Add rows in feature ID order to this table and
 [`manifest.tsv`](format_conformance/manifest.tsv). Update the manifest count,
@@ -99,6 +128,23 @@ the tested TypeLisp adaptation there.
 | replay-stdout | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#print) | Direct stdout replay and pretty Debug use the same inner plan | #6650 | format-conformance-replay-stdout | stdout | source+embedded | portable | plan-and-direct-sink | green | - |
 | replay-upper-hex | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/struct.Arguments.html#method.fmt) | Upper-hex Debug preserves the inner plan | #6747 | format-conformance-replay-upper-hex | Arguments-replay | source+embedded | portable | plan-and-string | green | - |
 | replay-writer | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#write) | Retained Arguments and nested outer Debug replay into a caller-owned ByteBuf | #6650 | format-conformance-replay-writer | caller-writer | source+embedded | portable | plan-and-direct-sink | green | - |
+| rust-doc-escaping | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#escaping) | Rust documented literal-only brace examples emit doubled braces as individual bytes | #6643 | format-conformance-rust-doc-escaping | String | source+embedded | portable | string-materialization | green | - |
+| rust-doc-exponent | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#precision) | Rust documented exponent precision examples distinguish half-even rounding on both sides of a tie | #6783 | format-conformance-rust-doc-exponent | stdout | source+embedded | portable | direct-sink | green | - |
+| rust-doc-fill-alignment | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#fillalignment) | Rust documented left, custom fill, center and right examples retain exact space counts | #6646 | format-conformance-rust-doc-fill-alignment | String | source+embedded | portable | string-materialization | green | - |
+| rust-doc-format | [Rust](https://doc.rust-lang.org/1.98.0/std/macro.format.html#examples) | Rust format examples and std::fmt usage examples cover composed literal, positional, named and captured operands | #6644 | format-conformance-rust-doc-format | String | source+embedded | portable | string-materialization | approved-difference | TypeLisp uses an owned String in make-string. Returning the formatted String from a borrowed str parameter raises E0205. |
+| rust-doc-format-args | [Rust](https://doc.rust-lang.org/1.98.0/std/macro.format_args.html#examples) | Rust documented Arguments example produces the same inner bytes under Debug and Display and materializes a String | #6650 | format-conformance-rust-doc-format-args | Arguments-replay | source+embedded | portable | plan-and-string | green | - |
+| rust-doc-owner-display | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#formatting-traits) | The documented Vector2D Display example writes through the owner formatter hook | #6650 | format-conformance-rust-doc-owner-display | String | source+embedded | portable | string-materialization | green | - |
+| rust-doc-precision | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#precision) | Rust documented precision examples mix indexed, named and star counts with float and text arguments | #6647 | format-conformance-rust-doc-precision | stdout | source+embedded | portable | direct-sink | green | - |
+| rust-doc-primitive-traits | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#formatting-traits) | Rust documented primitive Display and Debug contrast and locale-independent float Display | #6747 | format-conformance-rust-doc-primitive-traits | String | source+embedded | portable | string-materialization | green | - |
+| rust-doc-raw-text | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#usage) | Display output preserves NUL, high UTF-8 bytes, trailing spaces and CRLF | #6643 | format-conformance-rust-doc-raw-text | String | source+embedded | portable | string-materialization | green | - |
+| rust-doc-sign-zero | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#sign0) | Rust documented sign and zero-padding examples include negative values and a hexadecimal prefix | #6646 | format-conformance-rust-doc-sign-zero | String | source+embedded | portable | string-materialization | green | - |
+| rust-doc-stderr | [Rust](https://doc.rust-lang.org/1.98.0/std/macro.eprintln.html#examples) | Rust documented eprint and eprintln examples preserve a shared stderr stream | #6650 | format-conformance-rust-doc-stderr | stderr | source+embedded | portable | direct-sink | green | - |
+| rust-doc-stderr-empty | [Rust](https://doc.rust-lang.org/1.98.0/std/macro.eprintln.html#examples) | The empty eprintln form writes one raw LF byte | #6985 | format-conformance-rust-doc-stderr-empty | stderr | source+embedded | portable | direct-sink | green | - |
+| rust-doc-stdout | [Rust](https://doc.rust-lang.org/1.98.0/std/macro.println.html#examples) | Rust documented stdout examples cover literal text, interpolation, lexical capture and retained Arguments | #6650 | format-conformance-rust-doc-stdout | stdout | source+embedded | portable | plan-and-direct-sink | green | - |
+| rust-doc-stdout-empty | [Rust](https://doc.rust-lang.org/1.98.0/std/macro.println.html#examples) | The documented empty println form writes one raw LF byte | #6985 | format-conformance-rust-doc-stdout-empty | stdout | source+embedded | portable | direct-sink | green | - |
+| rust-doc-width | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#width) | Rust documented width examples include indexing the count before the argument and capturing a named count | #6647 | format-conformance-rust-doc-width | stdout | source+embedded | portable | direct-sink | green | - |
+| rust-doc-writer | [Rust](https://doc.rust-lang.org/1.98.0/std/macro.write.html#examples) | Rust documented write and writeln examples cover byte and text sinks, literal and interpolated writes and LF bytes | #6650 | format-conformance-rust-doc-writer | caller-writer | source+embedded | portable | direct-sink | green | - |
+| rust-doc-writer-empty | [Rust](https://doc.rust-lang.org/1.98.0/std/macro.writeln.html#examples) | The documented writer-only form writes one raw LF byte | #6985 | format-conformance-rust-doc-writer-empty | caller-writer | source+embedded | portable | direct-sink | green | - |
 | selector-binary | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#formatting-traits) | Binary selector formats an integer in base two | #6781 | format-conformance-selector-binary | String | source+embedded | portable | string-materialization | green | - |
 | selector-lower-exp | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#formatting-traits) | Lower exponent selector normalizes the significand | #6783 | format-conformance-selector-lower-exp | String | source+embedded | portable | string-materialization | green | - |
 | selector-lower-hex | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#formatting-traits) | Lower hexadecimal preserves the nominal width of negative i8 | #6781 | format-conformance-selector-lower-hex | String | source+embedded | portable | string-materialization | green | - |

@@ -88,6 +88,9 @@ Path exceptions:
 - **`scripts/*.ps1`** - Windows PowerShell wrappers and benchmark helpers.
 - **`benchmarks/**` C sources and headers** - comparison baselines; the
   benchmark harness exists to compare TypeLisp *against* clang-compiled C.
+- **`tests/fixtures/format-rust-reference/reference.rs`** - input to the
+  optional maintainer replay against the pinned upstream Rust formatter.
+  Builds and CI use the checked byte oracles and have no Rust dependency.
 - **`tools/vs-code-extension/**`** - editor-API client code.
 
 The `scripts/check-implementation-languages.sh` CI gate honors the path

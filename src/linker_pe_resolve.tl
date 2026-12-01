@@ -91,6 +91,7 @@
                 ;; Microsoft's second linker member provides a sorted view of
                 ;; the same definitions. C84 checks its member offsets, names
                 ;; and ordinals against the physical first-index identities.
+                ;; LLVM can include a NUL in the payload to align it to 2 bytes.
                 (when
                   (and
                     (> n 1)
@@ -113,7 +114,8 @@
                       (& directory)
                       (& hints)
                       prefix
-                      true)
+                      true
+                      2)
                     (unless
                       check.ok
                       (return (Err "inconsistent COFF archive linker members")))))

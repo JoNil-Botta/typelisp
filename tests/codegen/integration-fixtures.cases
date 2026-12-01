@@ -7,48 +7,6 @@ do none
 target -
 opt -
 
-# The direct backend fixtures bypass the driver-owned runtime prelude, so they
-# link freestanding stand-ins for the runtime calls they can emit; the happy
-# paths must not execute them.
-file runtime_abort.s
-    .text
-    .globl tl_oom_abort
-tl_oom_abort:
-    movq $60, %rax
-    movq $134, %rdi
-    syscall
-    .globl tl_substring
-tl_substring:
-    xorl %eax, %eax
-    ret
-    .globl tl_string_concat
-tl_string_concat:
-    xorl %eax, %eax
-    ret
-end-file
-
-file raw_pointer_abort.s
-    .text
-    .globl tl_oob_abort
-tl_oob_abort:
-    movq $60, %rax
-    movq $134, %rdi
-    syscall
-
-    .globl tl_oob_abort_at
-tl_oob_abort_at:
-    movq $60, %rax
-    movq $134, %rdi
-    syscall
-
-    .globl tl_oom_abort
-tl_oom_abort:
-    movq $60, %rax
-    movq $134, %rdi
-    syscall
-
-end-file
-
 # Named TLS offsets and the FS:0 self pointer must survive every runtime layout.
 case thread-local-word-profile
 source tests/integration/thread_local_word.tl
@@ -192,7 +150,25 @@ stderr contains stack backtrace:
 # Each driver emits its fixture's assembly through the backend directly.
 # Drivers compile the source stdlib so their plain `ld` links need no
 # prebuilt libstdlib.a.
+# These fixtures bypass the driver-owned prelude. Each keeps its own
+# freestanding runtime stand-ins so independent fixtures can run concurrently.
 case backend-runtime
+file runtime_abort.s
+    .text
+    .globl tl_oom_abort
+tl_oom_abort:
+    movq $60, %rax
+    movq $134, %rdi
+    syscall
+    .globl tl_substring
+tl_substring:
+    xorl %eax, %eax
+    ret
+    .globl tl_string_concat
+tl_string_concat:
+    xorl %eax, %eax
+    ret
+end-file
 run compile src/tests/compiler_backend_runtime_fixture.tl --stdlib-root src --no-prebuilt-stdlib -o "{{dir}}/driver.s"
 sh as "{{dir}}/driver.s" -o "{{dir}}/driver.o" && ld -static -e _tl_start "{{dir}}/driver.o" -o "{{dir}}/driver"
 exec "{{dir}}/driver" "{{dir}}/runtime_helpers.s"
@@ -255,7 +231,7 @@ not-contains .L_tl_process_read_all:
 not-contains .L_tl_process_exec_marker:
 not-contains .L_tl_substring_copy_loop:
 not-contains .L_tl_string_concat_copy_a:
-sh as "{{dir}}/runtime_helpers.s" -o "{{dir}}/runtime_helpers.o" && as "{{work}}/runtime_abort.s" -o "{{dir}}/runtime_abort.o"
+sh as "{{dir}}/runtime_helpers.s" -o "{{dir}}/runtime_helpers.o" && as "{{dir}}/runtime_abort.s" -o "{{dir}}/runtime_abort.o"
 sh CCV_entry=$(linux_entry_symbol_for_asm "{{dir}}/runtime_helpers.s") || exit $?; ld "{{dir}}/runtime_helpers.o" "{{dir}}/runtime_abort.o" -o "{{dir}}/runtime" -e "$CCV_entry"
 exec "{{dir}}/runtime" < /dev/null
 exit 42
@@ -285,6 +261,27 @@ stdout empty
 stderr empty
 
 case backend-raw-pointer
+file raw_pointer_abort.s
+    .text
+    .globl tl_oob_abort
+tl_oob_abort:
+    movq $60, %rax
+    movq $134, %rdi
+    syscall
+
+    .globl tl_oob_abort_at
+tl_oob_abort_at:
+    movq $60, %rax
+    movq $134, %rdi
+    syscall
+
+    .globl tl_oom_abort
+tl_oom_abort:
+    movq $60, %rax
+    movq $134, %rdi
+    syscall
+
+end-file
 run compile src/tests/compiler_backend_raw_pointer_fixture.tl --stdlib-root src --no-prebuilt-stdlib -o "{{dir}}/driver.s"
 sh as "{{dir}}/driver.s" -o "{{dir}}/driver.o" && ld -static -e _tl_start "{{dir}}/driver.o" -o "{{dir}}/driver"
 exec "{{dir}}/driver" "{{dir}}/raw_pointer.s" linux-x86_64
@@ -297,7 +294,7 @@ contains call tl_alloc
 contains tl_alloc:
 match ^[[:space:]]+movq \(%r(ax|bx|cx|dx|si|di|8|9|10|11|12|13|14|15)\), %r(ax|bx|cx|dx|si|di|8|9|10|11|12|13|14|15)$
 not-contains # TODO
-sh as "{{dir}}/raw_pointer.s" -o "{{dir}}/raw_pointer.o" && as "{{work}}/raw_pointer_abort.s" -o "{{dir}}/raw_pointer_abort.o"
+sh as "{{dir}}/raw_pointer.s" -o "{{dir}}/raw_pointer.o" && as "{{dir}}/raw_pointer_abort.s" -o "{{dir}}/raw_pointer_abort.o"
 sh CCV_entry=$(linux_entry_symbol_for_asm "{{dir}}/raw_pointer.s") || exit $?; ld "{{dir}}/raw_pointer.o" "{{dir}}/raw_pointer_abort.o" -o "{{dir}}/raw_pointer" -e "$CCV_entry"
 exec "{{dir}}/raw_pointer" < /dev/null
 exit 42

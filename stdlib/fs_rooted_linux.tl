@@ -65,7 +65,8 @@
   (LinuxRootedSourceChanged)
   (LinuxRootedInvalidPermissions)
   (LinuxRootedModeMismatch)
-  (LinuxRootedLockConflict))
+  (LinuxRootedLockConflict)
+  (LinuxRootedNameTooLong))
 
 ;: Portable file-mode intent owned by the Linux leaf.
 (defenum FsLinuxRootedFileMode
@@ -1573,7 +1574,7 @@
     [(or (= code 20) (= code 21)) LinuxRootedWrongKind]
     [(or (= code 1) (= code 13) (= code 30)) LinuxRootedPermissionDenied]
     [(or (= code 7) (= code 22) (= code 38) (= code 95)) LinuxRootedUnsupported]
-    [(= code 36) LinuxRootedInvalidComponent]
+    [(= code 36) LinuxRootedNameTooLong]
     [else LinuxRootedIoFailure]))
 
 ;: Convert a raw negative syscall result to the stable taxonomy.
@@ -3440,7 +3441,8 @@
       [(LinuxRootedSourceChanged) 21]
       [(LinuxRootedInvalidPermissions) 22]
       [(LinuxRootedModeMismatch) 23]
-      [(LinuxRootedLockConflict) 24])))
+      [(LinuxRootedLockConflict) 24]
+      [(LinuxRootedNameTooLong) 25])))
 
 (cfg
   test
@@ -3969,8 +3971,8 @@
         "EINVAL for rejected open_how policy is unsupported")
       (test.assert-i64-eq
         (linux-rooted-test-result-code (linux-rooted-result-from-errno 36))
-        1
-        "ENAMETOOLONG is invalid component")
+        25
+        "ENAMETOOLONG is name too long")
       (test.assert-i64-eq
         (linux-rooted-test-result-code (linux-rooted-result-from-errno 5))
         8

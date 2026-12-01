@@ -94,7 +94,13 @@ that view's loan (`opaque-route-loans`, `normalize-opaque-referent-of!`), so a w
 through a binding follows the same rule and makes the matched path exclusive,
 and lowering binds the patterns of such a match to the viewed storage
 (`lower-state-view-match?`). A `&mut` payload bound through a shared view is
-downgraded like any other `&mut` reached through a `&`. A read through a
+downgraded like any other `&mut` reached through a `&`. Moved out of its
+binding, it keeps the binding's route (`normalize-carry-route!`): through a
+`let`, a join or a reassigned binder it still writes through the view, and
+anywhere else (returned, passed, stored or built into a value) it writes
+through the view at once (#10309). A store through a view of a `&mut` writes
+the referent behind that reference (`normalize-access-referents!`). A read
+through a
 reference that may point to several places sees the loans of all of them, so
 writing a place only one of them borrows can be rejected while another is
 read (main rejects that too; Rust accepts it). A raw address
@@ -808,6 +814,33 @@ the arena's lifetime, and a closure's capture
 (`arena_invalidate_call_held_ref_reject`, `..._held_struct_reject`,
 `..._held_field_reject`, `..._held_capture_reject`). A value of another arena
 passes (`arena_invalidate_call_other_arena_defined`).
+
+The invalidated operand is compared with itself the same way (#10324): a
+position whose formal lifetime is outside that set may hold no lender that a
+position inside it holds. `st.val` of `[st : (Store r q) (:invalidate r)]`
+is read after `st.arena` is destroyed, so `(g (Store ar (& (deref cell))))`
+with `cell` in `ar` is rejected with the same E0212, as is the field
+shortened to a local lifetime and a helper forwarding its own `:invalidate`
+argument (`arena_invalidate_call_own_field_reject`, `..._direct_reject`,
+`..._forward_reject`). A field of another arena or of a local, and a field
+typed with the arena's own lifetime, pass
+(`arena_invalidate_call_own_field_defined`). A shape too long to be flat
+is laid out position by position as a borrow pairing it with a flat one lays
+it out (`normalize-shape-names-past!`, up to 256 positions); only past that
+does the operand count whole (`..._wide_reject`, `..._wide15_reject`,
+`..._wide_defined`). This comparison takes its
+lenders from a second solve of the lane that leaves out the well-formedness
+edges within each `:invalidate` call's instance: there every lifetime of the
+formal outlives the parameter's own, so the operand's `q` lenders would
+return at its `r` positions through the formal (`normalize-lender-own-bits!`).
+
+The comparison is by position and lifetime, not by which fields the callee
+reads after the end, so it rejects a sound shape: a field
+`(val (& q (RefBox o)))` of `[st : (Store2 r q) (:invalidate r)]` holds the
+arena's lender at its `q` position (the referent's `o` outlives `q`), and the
+call is rejected even when the callee reads `st.val` only before the destroy.
+Telling it apart from the same field read after the destroy needs a per-field
+analysis of the callee.
 
 For that comparison the lane relates an operand with its `:invalidate` formal
 as an identity past the formal's head position (`NormalizeShapes.call-ends`).

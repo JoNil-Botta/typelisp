@@ -32980,7 +32980,7 @@
 (define (lower-string-concat
   [scope : LowerExprScope]
   [state : LowerState]
-  [source-id : i64]
+  [callee-id : i64]
   [name : String]
   [args : ast.AstExprList]
   [result-ty : ast.AstType]
@@ -32998,7 +32998,7 @@
     ;; the fused runtime batches. Legacy intrinsics have always used the runtime
     ;; path, including their two-leaf form.
     (if (and (lower-string-concat-public-target? name) (= exprs.len 2))
-      (lower-direct-call-id scope state source-id name args result-ty origin)
+      (lower-direct-call-id scope state callee-id name args result-ty origin)
       (lower-string-concat-exprs scope state exprs))))
 
 (define (lower-c-abi-runtime-handle-extern? [name : String]) : bool
@@ -35905,14 +35905,14 @@
 (define (lower-string-concat-call
   [scope : LowerExprScope]
   [state : LowerState]
-  [source-id : i64]
+  [callee-id : i64]
   [name : String]
   [args : ast.AstExprList]
   [result-ty : ast.AstType]
   [origin : ast.AstExpr]) : ResultLowerExpr
   (if (= args.len 2)
-    (lower-string-concat scope state source-id name args result-ty origin)
-    (lower-direct-call-id scope state source-id name args result-ty origin)))
+    (lower-string-concat scope state callee-id name args result-ty origin)
+    (lower-direct-call-id scope state callee-id name args result-ty origin)))
 
 (define (lower-string-runtime-call
   [scope : LowerExprScope]
@@ -37981,7 +37981,7 @@
                           (lower-string-concat-call
                             (LowerExprScope ctx env type-env)
                             state
-                            source-id
+                            lookup-name-id
                             name
                             args
                             result-ty

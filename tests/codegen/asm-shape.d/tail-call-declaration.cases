@@ -9,6 +9,7 @@ file tail-call-declaration/use.tl
 (cfg (not helper-before) (import bag))
 (import bag as b)
 (import branch.maker)
+(import stdlib.string as txt)
 
 (defstruct Ops
   (make (-> i64 i64)))
@@ -24,6 +25,15 @@ file tail-call-declaration/use.tl
 
 (define (marker-ordinary [n : i64]) : i64
   (+ 1 (bag.marker n)))
+
+(define (txt.append [left : (& left str)] [right : (& right str)]) : String
+  "local")
+
+(define (take [s : String]) : i64
+  (length s))
+
+(define (append-length) : i64
+  (take (txt.append "a" "bc")))
 
 (define (full-path [n : i64]) : i64
   (branch.maker.make n))
@@ -128,6 +138,8 @@ in fn _tl_use_marker_tail
 count = 1 ^[[:space:]]+jmp _tl_bag_bag_marker$
 in fn _tl_use_marker_ordinary
 count = 1 ^[[:space:]]+call _tl_bag_bag_marker$
+in fn _tl_use_append_length
+count = 1 ^[[:space:]]+call _tl_stdlib_string_stdlib_string_append$
 in fn _tl_use_full_path
 count = 1 ^[[:space:]]+call _tl_branch_maker_branch_maker_make$
 in fn _tl_use_imported_member

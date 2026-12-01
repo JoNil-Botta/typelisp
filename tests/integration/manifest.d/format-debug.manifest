@@ -1,0 +1,5 @@
+# Debug owner dispatch, builder layouts, and shared destinations.
+format_debug_owner|all|-|tests/integration/format_debug_owner.tl|42|Item {\n    name: "a\\n",\n    value: 0x2A,\n}|-|format_debug_owner_alpha.tl format_debug_owner_beta.tl stdlib/byte_buf.tl stdlib/comptime.tl stdlib/format.tl stdlib/io.tl stdlib/string.tl|stage-stdlib+expected-stderr:Item {\n    name: "a\\n",\n    value: 0x2A,\n}
+format_debug_builders|all|-|tests/integration/format_debug_builders.tl|42|-|-|stdlib/format.tl stdlib/string.tl|stage-stdlib
+format_debug_depth|all|-|tests/integration/format_debug_depth.tl|42|-|-|stdlib/format.tl stdlib/string.tl|stage-stdlib
+format_debug_failure|all|-|tests/integration/format_debug_failure.tl|42|-|-|stdlib/format.tl|stage-stdlib

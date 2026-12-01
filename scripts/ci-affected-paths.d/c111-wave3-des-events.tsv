@@ -1,0 +1,2 @@
+path	required	advisory	reason
+benchmarks/sim_des_events/*	linux-instruction-count-baseline,stage2-benchmark-comparison-correctness,stage2-optimization-corpus-correctness,stage2-optimization-corpus-opt2-runtime-correctness	-	C111 Wave 3 realistic-kernel benchmark pair in instruction-main.

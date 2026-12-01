@@ -1,0 +1,13 @@
+# The COFF leaves contain an empty line ahead of their distinct tail jumps.
+# An independent source declaration sharing the entire up body still folds.
+case icf-tail-wrappers-retain-targets
+source tests/integration/icf_tail.tl
+args --stdlib-root {{root}}/stdlib --cfg closed-executable-image --no-prebuilt-stdlib
+target windows-x86_64
+opt 2
+assemble
+after ^_tl_icf_tail_forward_up:$
+next-line ^_tl_icf_tail_also_up:$
+in fn _tl_icf_tail_forward_down
+contains jmp _tl_icf_tail_down
+not-contains jmp _tl_icf_tail_up

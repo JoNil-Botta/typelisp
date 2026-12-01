@@ -116,5 +116,8 @@ for suite in source-fixtures protocol-fixtures; do
 done
 [ "$smoke_status" -eq 0 ] || exit "$smoke_status"
 
-"$WORKDIR/check$NL_BIN_EXT" "$WORKDIR/inspect$NL_BIN_EXT" \
+# The fixture suites are finished. Eight inspectors in the sole remaining
+# check fit its gate reservation and keep four CPUs busy between waves.
+TYPELISP_CORE_IR_BOUNDARY_WORKERS=${TYPELISP_CORE_IR_BOUNDARY_WORKERS-8} \
+    "$WORKDIR/check$NL_BIN_EXT" "$WORKDIR/inspect$NL_BIN_EXT" \
     src/compiler_ir_types.tl tools/compiler-dependency-boundary/policy.json

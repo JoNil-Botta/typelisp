@@ -39211,7 +39211,7 @@
 ;; id, `a` also its comptime helper aliases), then one type per parameter and
 ;; the result type, each one character of `tc-macro-helper-type-codes`. A table
 ;; instead of one binding call per row keeps this cold, cached setup small.
-(define tc-macro-helper-slots : (Array i64 134)
+(define tc-macro-helper-slots : (Array i64 135)
   (array
     (cbi.compiler-builtin-ctfe-slot "string-append")
     (cbi.compiler-builtin-ctfe-slot "string-append")
@@ -39274,6 +39274,7 @@
     (cbi.compiler-builtin-ctfe-slot "module-hook")
     (cbi.compiler-builtin-ctfe-slot "module-hook")
     (cbi.compiler-builtin-ctfe-slot "module-value?")
+    (cbi.compiler-builtin-ctfe-slot "borrowed-owner-hook")
     (cbi.compiler-builtin-ctfe-slot "module-value-type")
     (cbi.compiler-builtin-ctfe-slot "module-value-expr")
     (cbi.compiler-builtin-ctfe-slot "function-shared-borrow-returns-string?")
@@ -39348,7 +39349,7 @@
     (cbi.compiler-builtin-ctfe-slot "expr-binding-clause-list->expr-list")
     (cbi.compiler-builtin-ctfe-slot "expr-binding-clause-list->expr-list")))
 (define tc-macro-helper-signatures : String
-  "isss|asss|isss|asss|isi|isi|isic|isic|issb|issb|isi|asi|iis|ais|ibe|abe|iie|aie|ase|ise|ase|iese|aese|ieie|aeie|iesee|aesee|iee|aee|iexe|aexe|ieee|ieeee|ieeeee|ix|ax|iexx|aexx|ieeee|aeeee|ip|isp|isPp|iP|ipPP|isiP|ipem|iM|imMM|ieMe|iee|aee|iee|aee|aee|aet|ass|assb|isse|asse|assb|asse|asse|aeeb|aeee|iee|aee|asn|isn|ies|ies|ieb|ies|ies|ies|iei|ieis|ieie|iei|ieii|iei|ieis|ieii|ieiie|iee|iee|aee|iei|ieb|iei|ieie|iei|ieie|iee|ieb|aeb|ieb|aeb|ieb|aeb|iee|aee|iee|aee|iee|aee|ixi|axi|ixie|axie|iCe|aCe|iCe|aCe|iDi|aDi|iDiC|aDiC|iDx|aDx|iBs|aBs|iBb|aBb|iBe|aBe|iBe|aBe|iFi|aFi|iFiB|aFiB|iFx|aFx|")
+  "isss|asss|isss|asss|isi|isi|isic|isic|issb|issb|isi|asi|iis|ais|ibe|abe|iie|aie|ase|ise|ase|iese|aese|ieie|aeie|iesee|aesee|iee|aee|iexe|aexe|ieee|ieeee|ieeeee|ix|ax|iexx|aexx|ieeee|aeeee|ip|isp|isPp|iP|ipPP|isiP|ipem|iM|imMM|ieMe|iee|aee|iee|aee|aee|aet|ass|assb|isse|asse|assb|aesex|asse|asse|aeeb|aeee|iee|aee|asn|isn|ies|ies|ieb|ies|ies|ies|iei|ieis|ieie|iei|ieii|iei|ieis|ieii|ieiie|iee|iee|aee|iei|ieb|iei|ieie|iei|ieie|iee|ieb|aeb|ieb|aeb|ieb|aeb|iee|aee|iee|aee|iee|aee|ixi|axi|ixie|axie|iCe|aCe|iCe|aCe|iDi|aDi|iDiC|aDiC|iDx|aDx|iBs|aBs|iBb|aBb|iBe|aBe|iBe|aBe|iFi|aFi|iFiB|aFiB|iFx|aFx|")
 
 ;; e Expr, x ExprList, s String, i i64, b bool, c char, n Never, C clause,
 ;; D clause list, B binding clause, F binding clause list, p pattern,
@@ -43675,7 +43676,7 @@
         (tc-global-shared-view params)
         Nil)]
     [cursor : TcNameIdList
-      (tc-type-collect-reference-lifetimes (tc-resolve-type ctx ret))]
+      (tc-type-collect-free-reference-lifetimes (tc-resolve-type ctx ret))]
     [found : i64 -1]
     (while (and (< found 0) (not (tc-name-id-list-empty? cursor)))
       (let
@@ -43857,6 +43858,17 @@
       (set! bound (tc-name-id-list-rest bound)))
     out))
 
+;; A callable stored in a returned aggregate or field binds the lifetimes
+;; introduced by its own signature. Only free reference lifetimes need to
+;; satisfy the containing declaration's lifetime policy.
+(define (tc-type-collect-free-reference-lifetimes [ty : ast.AstType]) : TcNameIdList
+  (let
+    [free : TcNameIdList (tc-type-collect-unbound-regions-into (& ty) Nil Nil)]
+    (tc-name-id-list-filter-membership
+      (tc-type-collect-reference-lifetimes ty)
+      free
+      true)))
+
 ;; A returned reference lifetime must be tied to an input parameter or be the
 ;; reserved `program` lifetime (SPEC 3.10, lifetime-parameterized aggregates).
 (define (tc-reference-return-lifetimes-allowed?
@@ -43870,7 +43882,7 @@
     [allowed : TcNameIdList
       (tc-param-list-reference-return-lifetimes-into ctx params Nil)]
     [cursor : TcNameIdList
-      (tc-type-collect-reference-lifetimes (tc-resolve-type ctx ret))]
+      (tc-type-collect-free-reference-lifetimes (tc-resolve-type ctx ret))]
     [ok : bool true]
     (while (and ok (not (tc-name-id-list-empty? cursor)))
       (let
@@ -50997,7 +51009,7 @@
   [ty : ast.AstType]) : ResultTcUnit
   (let
     [lifetimes : TcNameIdList
-      (tc-type-collect-reference-lifetimes (tc-resolve-type ctx ty))]
+      (tc-type-collect-free-reference-lifetimes (tc-resolve-type ctx ty))]
     (if (tc-decl-lifetime-id-list-all-in? lifetimes params)
       Ok
       (Err "typecheck: unknown aggregate lifetime parameter"))))
@@ -57234,7 +57246,8 @@
             (tc-context-ctfe-macro-state ctx)
             module-id
             name
-            (& constructor-ty))
+            (& constructor-ty)
+            false)
           (tc-bind-enum-variants-in-module-id-at
             ctx
             (tc-bind-alias-id-if-free
@@ -57321,7 +57334,8 @@
                 (tc-context-ctfe-macro-state ctx)
                 module-id
                 name
-                (& ty))
+                (& ty)
+                true)
               (Ok
                 (tc-bind-unsafe-id
                   env
@@ -57336,7 +57350,8 @@
                 (tc-context-ctfe-macro-state ctx)
                 module-id
                 name
-                (& ty))
+                (& ty)
+                true)
               (Ok
                 (tc-bind-unsafe-id
                   env
@@ -57355,7 +57370,8 @@
           (tc-context-ctfe-macro-state ctx)
           module-id
           name
-          (& ty))
+          (& ty)
+          false)
         (Ok (tc-bind-id env (tc-module-name-id-by-id module-id name) ty)))]
     [(or (DefFn _ name _ _ _ _) (DefDispatch _ name _))
       (let
@@ -57368,7 +57384,8 @@
           (tc-context-ctfe-macro-state ctx)
           module-id
           name
-          (& ty))
+          (& ty)
+          false)
         (Ok (tc-bind-id env (tc-module-name-id-by-id module-id name) ty)))]
     [(Extern decl-meta name kind _ _)
       (let
@@ -57379,7 +57396,8 @@
           (tc-context-ctfe-macro-state ctx)
           module-id
           name
-          (& ty))
+          (& ty)
+          false)
         (Ok (tc-bind-id env (tc-module-name-id-by-id module-id name) ty)))]
     [(DefEnum decl-meta name cleanup variants)
       (let
@@ -57434,7 +57452,8 @@
           (tc-context-ctfe-macro-state ctx)
           module-id
           name
-          (& constructor-ty))
+          (& constructor-ty)
+          false)
         (Ok
           (tc-bind-struct-cleanup-module-id
             (tc-bind-id
@@ -57460,7 +57479,8 @@
           (tc-context-ctfe-macro-state ctx)
           module-id
           name
-          (& constructor-ty))
+          (& constructor-ty)
+          false)
         (Ok
           (tc-bind-struct-cleanup-module-id
             (tc-bind-id

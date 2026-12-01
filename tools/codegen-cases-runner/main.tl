@@ -9,6 +9,7 @@
 (import stdlib.str_cat)
 (import stdlib.string)
 (import stdlib.thread)
+(import stdlib.time)
 (import stdlib.vector)
 (import (vector.vector String) as svec)
 (import (vector.vector i64) as ivec)
@@ -32,14 +33,22 @@
   (opt String)
   (mode String)
   (each String)
-  (needs-barrier bool))
+  (needs-barrier bool)
+  (needs-repo-barrier bool))
 
 (import (vector.vector VariantJob core) as jobvec)
 (import (vector.vector exec.VariantResult core) as resvec)
 (import (vector.vector thread.ThreadString core) as thvec)
 
-;; Read-only wave context shared across worker threads (initialized before spawn,
-;; never mutated while workers run).
+(defstruct FragmentWork
+  (next i64)
+  (end i64)
+  (active i64)
+  (exclusive bool))
+
+(import (vector.vector FragmentWork core) as workvec)
+
+;; Only the dispatcher mutates the work queues, under the wave spinlock.
 (define wave-cfg : exec.RunnerConfig
   (exec.RunnerConfig
     ""
@@ -63,10 +72,73 @@
   (fragments.new))
 (define wave-jobs : jobvec.Vec
   (jobvec.new))
-(define wave-end-idx : i64
+(define wave-work : workvec.Vec
+  (workvec.new))
+(define wave-lock : i64
   0)
-(define wave-next-idx : i64
+(define wave-unclaimed : i64
   0)
+
+(define (prepare-wave-work! [start : i64] [end : i64] [nf : i64]) : unit
+  (let
+    [work : workvec.Vec (workvec.with-capacity nf)]
+    [fi : i64 0]
+    [i : i64 start]
+    (while (< fi nf)
+      (let
+        [first : i64 i]
+        (while (and (< i end) (= (array-ref wave-jobs.slots i).fragment-idx fi))
+          (set! i (+ i 1)))
+        (workvec.push-ref! (&mut work) (FragmentWork first i 0 false)))
+      (set! fi (+ fi 1)))
+    (set! wave-work work)
+    (set! wave-unclaimed (- end start))))
+
+;; Return a job index, -1 if all jobs have been claimed, or -2 if a fragment
+;; barrier needs an active job to finish before any more work can be claimed.
+(define (claim-wave-job!) : i64
+  (unsafe
+    (exec.spinlock-acquire! (ptr-addr-of wave-lock)))
+  (let
+    [fi : i64 0]
+    [nf : i64 (workvec.len (& wave-work))]
+    [job : i64
+      (if (= wave-unclaimed 0)
+        -1
+        -2)]
+    (while (and (= job -2) (< fi nf))
+      (let
+        [next : i64 (array-ref wave-work.slots fi).next]
+        (when
+          (and
+            (< next (array-ref wave-work.slots fi).end)
+            (not (array-ref wave-work.slots fi).exclusive))
+          (let
+            [barrier : bool (array-ref wave-jobs.slots next).needs-barrier]
+            [active : i64 (array-ref wave-work.slots fi).active]
+            (when
+              (or (not barrier) (= active 0))
+              (set! job next)
+              (set! (array-ref wave-work.slots fi).next (+ next 1))
+              (set! (array-ref wave-work.slots fi).active (+ active 1))
+              (set! (array-ref wave-work.slots fi).exclusive barrier)
+              (set! wave-unclaimed (- wave-unclaimed 1))))))
+      (set! fi (+ fi 1)))
+    (unsafe
+      (exec.spinlock-release! (ptr-addr-of wave-lock)))
+    job))
+
+(define (finish-wave-job! [index : i64]) : unit
+  (let
+    [fi : i64 (array-ref wave-jobs.slots index).fragment-idx]
+    (unsafe
+      (exec.spinlock-acquire! (ptr-addr-of wave-lock)))
+    (set!
+      (array-ref wave-work.slots fi).active
+      (- (array-ref wave-work.slots fi).active 1))
+    (set! (array-ref wave-work.slots fi).exclusive false)
+    (unsafe
+      (exec.spinlock-release! (ptr-addr-of wave-lock)))))
 
 (define (env-or [name : (& name str)] [fallback : (& fallback str)]) : String
   (match (env.get name)
@@ -303,14 +375,19 @@
     [done : bool false]
     (while (not done)
       (let
-        [jidx : i64
-          (unsafe
-            (atomic-fetch-add! (ptr-addr-of wave-next-idx) 1))]
-        (if (>= jidx wave-end-idx)
-          (set! done true)
-          (bbc.byte-buf-builder-append-string
-            (&mut out)
-            (run-job-in-scratch jidx)))))
+        [jidx : i64 (claim-wave-job!)]
+        (cond
+          [(= jidx -1) (set! done true)]
+          [(= jidx -2)
+            (with-scratch
+              (let
+                [_ (time.sleep-ms 2)]
+                unit))]
+          [else
+            (bbc.byte-buf-builder-append-string
+              (&mut out)
+              (run-job-in-scratch jidx))
+            (finish-wave-job! jidx)])))
     (bbc.byte-buf-builder-finish-string (& out))))
 
 ;; Run jobs [start, end) using up to `workers` threads, returning results in order.
@@ -335,8 +412,6 @@
         (while (< ci count)
           (ivec.push-ref! (&mut completed) 0)
           (set! ci (+ ci 1)))
-        (set! wave-next-idx start)
-        (set! wave-end-idx end)
         (if (<= w 1)
           (let
             [i : i64 start]
@@ -356,6 +431,7 @@
           (let
             [handles : thvec.Vec (thvec.with-capacity w)]
             [i : i64 0]
+            (prepare-wave-work! start end (fragments.len (& wave-fragments)))
             (while (< i w)
               (match (thread.spawn-string
                 (lambda () : String
@@ -450,6 +526,44 @@
           "\n"))
       1)
     0))
+
+(define (self-test-fragment-dispatch) : i64
+  (set! wave-jobs (jobvec.new))
+  (jobvec.push-ref! (&mut wave-jobs) (VariantJob 0 0 "" "" "" "" false false))
+  (jobvec.push-ref! (&mut wave-jobs) (VariantJob 0 1 "" "" "" "" true false))
+  (jobvec.push-ref! (&mut wave-jobs) (VariantJob 0 2 "" "" "" "" false false))
+  (jobvec.push-ref! (&mut wave-jobs) (VariantJob 1 0 "" "" "" "" false false))
+  (prepare-wave-work! 0 4 2)
+  (let
+    [a : i64 (claim-wave-job!)]
+    [b : i64 (claim-wave-job!)]
+    [blocked-before : i64 (claim-wave-job!)]
+    (finish-wave-job! 0)
+    (let
+      [barrier : i64 (claim-wave-job!)]
+      [blocked-after : i64 (claim-wave-job!)]
+      (finish-wave-job! 1)
+      (let
+        [after : i64 (claim-wave-job!)]
+        [done : i64 (claim-wave-job!)]
+        (finish-wave-job! 2)
+        (finish-wave-job! 3)
+        (set! wave-jobs (jobvec.new))
+        (set! wave-work (workvec.new))
+        (+
+          (assert-eq-i64 "first fragment starts" a 0)
+          (assert-eq-i64 "busy fragment lets the next fragment start" b 3)
+          (assert-eq-i64
+            "fragment barrier waits for previous jobs"
+            blocked-before
+            -2)
+          (assert-eq-i64
+            "fragment barrier starts with other fragment active"
+            barrier
+            1)
+          (assert-eq-i64 "fragment barrier delays later jobs" blocked-after -2)
+          (assert-eq-i64 "fragment continues after barrier" after 2)
+          (assert-eq-i64 "no jobs claimed twice" done -1))))))
 
 (define (self-test-find-case [pf : (& pf parser.ParsedFile)] [id : (& id str)]) : parser.CaseDef
   (let
@@ -547,7 +661,10 @@
                 "case setup-prefile\nsetup dummy {{work}}/pre.tl\ndo none\n\n"
                 "case file-prefile\ndo none\nfile {{work}}/pre.tl\noverwrite\nend-file\n\n"
                 "case sh-prefile\ndo none\nsh rm {{work}}/pre.tl\n\n"
-                "case sh-native-prefile\ndo none\nsh rm {{native-work}}/pre.tl\n")]
+                "case sh-native-prefile\ndo none\nsh rm {{native-work}}/pre.tl\n\n"
+                "case repo-copy\ndo none\nsh cp -R \"{{root}}/src\" \"{{dir}}/src\"\n\n"
+                "case repo-edit\ndo none\nsh cp \"{{dir}}/new\" \"{{root}}/target/file\"\n\n"
+                "case repo-cwd\ndo none\ncwd {{root}}\nrun build\n")]
             (util.write-file! (& b-path) (& b-text))
             (let
               [pf : parser.ParsedFile
@@ -676,7 +793,93 @@
                     (assert-eq-bool
                       "barrier sh-native-prefile"
                       (self-test-find-case (& pf) "sh-native-prefile").needs-barrier
+                      true)))
+                (set!
+                  fails
+                  (+
+                    fails
+                    (assert-eq-bool
+                      "copy from repo to variant stays local"
+                      (parser.case-needs-repo-barrier?
+                        (& (self-test-find-case (& pf) "repo-copy")))
+                      false)
+                    (assert-eq-bool
+                      "copy into repo drains the queue"
+                      (parser.case-needs-repo-barrier?
+                        (& (self-test-find-case (& pf) "repo-edit")))
+                      true)
+                    (assert-eq-bool
+                      "repo cwd drains the queue"
+                      (parser.case-needs-repo-barrier?
+                        (& (self-test-find-case (& pf) "repo-cwd")))
                       true))))))
+          (let
+            [shell-path : String
+              (str_cat.str-cat (string.copy (& tmp-dir)) "/native-shell.cases")]
+            [shell-text : String
+              (str_cat.str-cat
+                "case native-chain\ndo none\n"
+                "sh mkdir -p \"{{dir}}/chain\" && printf '%s\\n' 'a&&b' 'c' > \"{{dir}}/chain/out\" && printf 'd%%\\n' >> \"{{dir}}/chain/out\"\n"
+                "file expected\na&&b\nc\nd%\nend-file\nsame {{dir}}/expected {{dir}}/chain/out\n\n"
+                "case failed-native-chain\ndo none\n"
+                "sh mkdir \"{{dir}}\" && printf 'unreachable' > \"{{dir}}/wrong\"\n"
+                "test ! -e \"{{dir}}/wrong\"\n\n"
+                "case chain-fallback\ndo none\n"
+                "sh mkdir \"{{dir}}/from-sh\" && printf '%b' 'made' > \"{{dir}}/from-sh/out\"\n"
+                "in file {{dir}}/from-sh/out\ncontains made\n")]
+            (util.write-file! (& shell-path) (& shell-text))
+            (let
+              [pf : parser.ParsedFile
+                (parser.parse-cases-file (& shell-path) (& tmp-dir) false)]
+              (set!
+                fails
+                (+
+                  fails
+                  (assert-eq-bool "parse native shell fixtures" pf.ok true)))
+              (when
+                pf.ok
+                (set! cfg.sh-bin "codegen-cases-no-such-shell")
+                (let
+                  [native : exec.VariantResult
+                    (self-test-run-case
+                      (& cfg)
+                      (& pf)
+                      (& work-dir)
+                      "native-chain")]
+                  [failed : exec.VariantResult
+                    (self-test-run-case
+                      (& cfg)
+                      (& pf)
+                      (& work-dir)
+                      "failed-native-chain")]
+                  (set!
+                    fails
+                    (+
+                      fails
+                      (assert-eq-i64
+                        "native printf chain works without sh"
+                        native.failures
+                        0)
+                      (assert-eq-i64
+                        "native chain stops after first failure"
+                        failed.failures
+                        1))))
+                (set! cfg.sh-bin (string.copy (& sh-bin)))
+                (let
+                  [fallback : exec.VariantResult
+                    (self-test-run-case
+                      (& cfg)
+                      (& pf)
+                      (& work-dir)
+                      "chain-fallback")]
+                  (set!
+                    fails
+                    (+
+                      fails
+                      (assert-eq-i64
+                        "unsupported chain falls back before any effects"
+                        fallback.failures
+                        0)))))))
           ;; Finding 2: same-metric fails closed on unknown metrics / missing fns and splits NAME:ARG.
           (let
             [asm-a : String
@@ -1876,6 +2079,7 @@
             "C:/Program Files/Git")
           "/OUT:foo.exe")))
     (set! fails (+ fails (self-test-runner-fixes)))
+    (set! fails (+ fails (self-test-fragment-dispatch)))
     (set! fails (+ fails (self-test-directory-loading)))
     (if (= fails 0)
       (begin
@@ -1912,12 +2116,12 @@
     (while (< index count)
       (let
         [end : i64 (+ index 1)]
-        [barrier : bool (array-ref wave-jobs.slots index).needs-barrier]
+        [barrier : bool (array-ref wave-jobs.slots index).needs-repo-barrier]
         (unless
           barrier
           (while (and
             (< end count)
-            (not (array-ref wave-jobs.slots end).needs-barrier))
+            (not (array-ref wave-jobs.slots end).needs-repo-barrier))
             (set! end (+ end 1))))
         (run-wave!
           index
@@ -1950,6 +2154,7 @@
           (set! totals.simd-skipped (+ totals.simd-skipped result.simd-skipped)))
         (set! index (+ index 1)))
       (set! wave-jobs (jobvec.new))
+      (set! wave-work (workvec.new))
       (set! wave-fragments (fragments.new))
       totals)))
 
@@ -2240,6 +2445,9 @@
                                                   (string.copy (& cdef.hosts))
                                                   ")\n")))
                                             (let
+                                              [repo-barrier : bool
+                                                (parser.case-needs-repo-barrier?
+                                                  (& cdef))]
                                               [ts : svec.Vec
                                                 (util.split-words-blank
                                                   (& cdef.target))]
@@ -2338,7 +2546,8 @@
                                                                       (string.copy
                                                                         (& m))
                                                                       e
-                                                                      cdef.needs-barrier)))))
+                                                                      cdef.needs-barrier
+                                                                      repo-barrier)))))
                                                             (set! ei (+ ei 1))))
                                                         (set! mi (+ mi 1))))
                                                     (set! oi (+ oi 1))))

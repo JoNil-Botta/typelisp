@@ -17530,6 +17530,7 @@
   [nodes : (& nodes NormalizeNodes)]
   [edges : (& edges NormalizeRegionEdges)]
   [bits : (& bits (__tl_dyn-array i64))]
+  [own-bits : (& own-bits (__tl_dyn-array i64))]
   [rows : (& rows (__tl_dyn-array i64))]
   [words : i64]
   [lender : (&mut lender i64)]) : NormalizeInt
@@ -17553,6 +17554,7 @@
                     nodes
                     edges
                     bits
+                    own-bits
                     rows
                     words
                     call
@@ -17567,15 +17569,19 @@
     (NormalizeInt.Ok -1)))
 
 ;; For call `call`, whose operand `operand` an `:invalidate` parameter of
-;; lifetime `lifetime` takes: the first other operand that holds one of that
-;; operand's lenders under a lifetime the callee takes to outlive the call
-;; (`normalize-lender-outlives?`), with that lender in `lender`, or -1.
+;; lifetime `lifetime` takes: the first operand that holds one of that
+;; operand's lenders under a lifetime the callee takes to outlive the call,
+;; with that lender in `lender`, or -1. Another operand counts by
+;; `normalize-lender-outlives?`; the operand itself by
+;; `normalize-lender-self-held`, which compares its positions with one
+;; another (#10324).
 (define (normalize-lender-outlived!
   [state : (&mut state NormalizeState)]
   [shapes : (& shapes NormalizeShapes)]
   [nodes : (& nodes NormalizeNodes)]
   [edges : (& edges NormalizeRegionEdges)]
   [bits : (& bits (__tl_dyn-array i64))]
+  [own-bits : (& own-bits (__tl_dyn-array i64))]
   [rows : (& rows (__tl_dyn-array i64))]
   [words : i64]
   [call : i64]
@@ -17595,7 +17601,7 @@
       (let
         [place : i64 (array-ref state.call-operands.items (+ start other))]
         [held : i64
-          (if (or (= other operand) (< place 0))
+          (if (< place 0)
             -1
             (normalize-rows-meet
               rows
@@ -17613,22 +17619,262 @@
               (try
                 (normalize-lender-under! state shapes nodes edges call lifetime))))
           (when
-            (normalize-lender-outlives?
-              (& state)
-              shapes
-              nodes
-              bits
-              rows
-              words
-              call
-              (& under)
-              place
-              (array-ref shapes.call-shapes.items (+ start other))
-              (* ended words))
+            (= other operand)
+            (try
+              (normalize-charge!
+                state
+                0
+                (*
+                  2
+                  words
+                  (+
+                    (normalize-shape-len
+                      shapes
+                      (array-ref shapes.place-shapes place))
+                    1))
+                0))
+            (let
+              [formal : i64
+                (array-ref shapes.call-shapes.items (+ start other))]
+              [len : i64
+                (normalize-shape-len
+                  shapes
+                  (array-ref shapes.place-shapes place))]
+              [skip : i64 (- (normalize-shape-len shapes formal) len)]
+              [lines-up? : bool (and (> len 0) (or (= skip 0) (= skip 1)))]
+              [mine : (__tl_dyn-array i64)
+                (if lines-up?
+                  (try
+                    (normalize-shape-names-past!
+                      state
+                      shapes
+                      (array-ref shapes.place-shapes place)
+                      0))
+                  (normalize-no-i64s))]
+              [theirs : (__tl_dyn-array i64)
+                (if lines-up?
+                  (try (normalize-shape-names-past! state shapes formal skip))
+                  (normalize-no-i64s))]
+              [own : i64
+                (normalize-lender-self-held
+                  (& state)
+                  shapes
+                  nodes
+                  own-bits
+                  rows
+                  words
+                  call
+                  (& under)
+                  place
+                  formal
+                  (& mine)
+                  (& theirs))]
+              (when
+                (>= own 0)
+                (set! (deref lender) own)
+                (return (NormalizeInt.Ok place)))))
+          (when
+            (and
+              (!= other operand)
+              (normalize-lender-outlives?
+                (& state)
+                shapes
+                nodes
+                bits
+                rows
+                words
+                call
+                (& under)
+                place
+                (array-ref shapes.call-shapes.items (+ start other))
+                (* ended words)))
             (set! (deref lender) held)
             (return (NormalizeInt.Ok place)))))
       (set! other (+ other 1)))
     (NormalizeInt.Ok -1)))
+
+;; The position count of shape `shape`, 0 for none.
+(define (normalize-shape-len
+  [shapes : (& shapes NormalizeShapes)]
+  [shape : i64]) : i64
+  (if (< shape 0)
+    0
+    (array-ref shapes.lens.items shape)))
+
+;; Whether node `node` of call `call`'s instance is in `under`.
+(define (normalize-lender-under?
+  [nodes : (& nodes NormalizeNodes)]
+  [call : i64]
+  [under : (& under (__tl_dyn-array i64))]
+  [node : i64]) : bool
+  (let
+    [at : i64 (- node (array-ref nodes.call-first call))]
+    (and
+      (>= node 0)
+      (>= at 0)
+      (< at (array-length under))
+      (= (array-ref under at) 1))))
+
+;; At most this many positions of an `:invalidate` operand are compared one
+;; by one (`normalize-lender-self-held`), and a DAG shape's layout takes at
+;; most `normalize-self-walk` steps; past either the operand counts whole.
+(define normalize-self-limit : i64
+  256)
+(define normalize-self-walk : i64
+  8192)
+
+;; Shape `shape`'s position names past its first `skip`: a flat shape's own,
+;; a DAG's laid out as a borrow pairing it with a flat shape lays them out
+;; (`normalize-flat-scratch!`). None when there are none or more than
+;; `normalize-self-limit`, or when the layout does not fit its walk.
+(define (normalize-shape-names-past!
+  [state : (&mut state NormalizeState)]
+  [shapes : (& shapes NormalizeShapes)]
+  [shape : i64]
+  [skip : i64]) : NormalizeWords
+  (let
+    [count : i64 (- (normalize-shape-len shapes shape) skip)]
+    [out : (__tl_dyn-array i64) (normalize-no-i64s)]
+    [index : i64 0]
+    (when
+      (or (<= count 0) (> count normalize-self-limit))
+      (return (NormalizeWords.Ok out)))
+    (try (normalize-charge! state count count 0))
+    (if (normalize-shape-flat? shapes shape)
+      (begin
+        (set! out (__tl_make-array i64 count))
+        (while (< index count)
+          (set!
+            (array-ref out index)
+            (array-ref
+              shapes.flat-names.items
+              (+ (array-ref shapes.flat-first.items shape) skip index)))
+          (set! index (+ index 1))))
+      (let
+        [edges : NormalizeRegionEdges
+          (normalize-region-edges-empty
+            (if (< (- state.limits.work state.work) normalize-self-walk)
+              (- state.limits.work state.work)
+              normalize-self-walk)
+            (if (<
+              (- state.limits.records state.records)
+              (* 4 normalize-self-walk))
+              (- state.limits.records state.records)
+              (* 4 normalize-self-walk)))]
+        (normalize-flat-scratch!
+          (&mut edges)
+          shapes
+          (normalize-shape-root shapes shape)
+          skip)
+        (try (normalize-charge! state edges.records edges.work 0))
+        (when
+          (and (not edges.exhausted) (= edges.scratch-names.len count))
+          (set! out (__tl_make-array i64 count))
+          (while (< index count)
+            (set!
+              (array-ref out index)
+              (array-ref edges.scratch-names.items index))
+            (set! index (+ index 1))))))
+    (NormalizeWords.Ok out)))
+
+;; The invalidated operand `place` of call `call` against its `:invalidate`
+;; formal of shape `formal` (#10324): the first lender that the operand
+;; holds at a position whose formal lifetime is outside `under` and also at
+;; one inside it, or -1. The callee ends the arena of the positions inside
+;; `under` (the parameter's lifetime and those its types place over it) and
+;; may read every other position after that end: `st.val` of
+;; `[st : (Store r q) (:invalidate r)]`, a reference into the arena `st`
+;; owns. `mine` are the operand's position names and `theirs` the formal's
+;; past its head (`NormalizeShapes.call-ends`), or past none when the
+;; operand is such a parameter itself (`normalize-shape-names-past!`). A
+;; position with no node of its own counts as holding every lender of the
+;; operand. Without names that line up the operand counts whole unless every
+;; lifetime the formal names is in `under`.
+(define (normalize-lender-self-held
+  [state : (& state NormalizeState)]
+  [shapes : (& shapes NormalizeShapes)]
+  [nodes : (& nodes NormalizeNodes)]
+  [bits : (& bits (__tl_dyn-array i64))]
+  [rows : (& rows (__tl_dyn-array i64))]
+  [words : i64]
+  [call : i64]
+  [under : (& under (__tl_dyn-array i64))]
+  [place : i64]
+  [formal : i64]
+  [mine : (& mine (__tl_dyn-array i64))]
+  [theirs : (& theirs (__tl_dyn-array i64))]) : i64
+  (let
+    [root : i64 (normalize-region-root state place)]
+    [len : i64 (array-length mine)]
+    [row : i64 (* place words)]
+    [ended : (__tl_dyn-array i64) (__tl_make-array i64 words)]
+    [index : i64 0]
+    (unless
+      (and (> len 0) (= len (array-length theirs)))
+      (while (< index (normalize-shape-name-count shapes formal false))
+        (unless
+          (normalize-lender-under?
+            nodes
+            call
+            under
+            (normalize-node-of
+              nodes
+              shapes
+              (- -2 call)
+              (normalize-shape-name-at shapes formal false index)))
+          (return (normalize-rows-meet rows row rows row words)))
+        (set! index (+ index 1)))
+      (return -1))
+    ;; The lenders the call ends: those held inside `under`.
+    (while (< index len)
+      (let
+        [held : i64
+          (normalize-node-of nodes shapes root (array-ref mine index))]
+        (when
+          (and
+            (>= held 0)
+            (normalize-lender-under?
+              nodes
+              call
+              under
+              (normalize-node-of
+                nodes
+                shapes
+                (- -2 call)
+                (array-ref theirs index))))
+          (let
+            [word : i64 0]
+            (while (< word words)
+              (set!
+                (array-ref ended word)
+                (bit-or
+                  (array-ref ended word)
+                  (array-ref bits (+ (* held words) word))))
+              (set! word (+ word 1))))))
+      (set! index (+ index 1)))
+    (set! index 0)
+    (while (< index len)
+      (let
+        [held : i64
+          (normalize-node-of nodes shapes root (array-ref mine index))]
+        (unless
+          (normalize-lender-under?
+            nodes
+            call
+            under
+            (normalize-node-of
+              nodes
+              shapes
+              (- -2 call)
+              (array-ref theirs index)))
+          (let
+            [lender : i64
+              (if (< held 0)
+                (normalize-rows-meet rows row ended 0 words)
+                (normalize-rows-meet bits (* held words) ended 0 words))]
+            (when (>= lender 0) (return lender)))))
+      (set! index (+ index 1)))
+    -1))
 
 ;; Per node of call `call`'s instance: whether it is lifetime `lifetime`'s or
 ;; one that lifetime's loans flow into within the instance, the outlives edges
@@ -17772,6 +18018,97 @@
           (set! index (+ index 1)))
         true))))
 
+;; Whether call `call` passes an operand to an `:invalidate` parameter.
+(define (normalize-lender-ends?
+  [state : (& state NormalizeState)]
+  [shapes : (& shapes NormalizeShapes)]
+  [call : i64]) : bool
+  (let
+    [start : i64 (array-ref state.call-starts.items call)]
+    [operand : i64 0]
+    (while (< operand (array-ref state.call-counts.items call))
+      (when
+        (and
+          (array-ref shapes.call-ends.items (+ start operand))
+          (>= (array-ref state.call-operands.items (+ start operand)) 0))
+        (return true))
+      (set! operand (+ operand 1)))
+    false))
+
+;; The lane's node loans for comparing an `:invalidate` operand's positions
+;; with one another (`normalize-lender-self-held`), or none when no call
+;; ends an arena. The solve leaves out each such call's well-formedness
+;; edges within its instance: there every lifetime of the formal outlives
+;; the parameter's own (`q` the head `r` in `(:invalidate r (Store r q))`),
+;; so the operand's `q` lenders would come back at its `r` positions through
+;; the formal, as lenders the call ends. Each such edge is made a self loop
+;; for the solve and restored after it.
+(define (normalize-lender-own-bits!
+  [state : (&mut state NormalizeState)]
+  [shapes : (& shapes NormalizeShapes)]
+  [nodes : (& nodes NormalizeNodes)]
+  [edges : (&mut edges NormalizeRegionEdges)]
+  [words : i64]) : NormalizeWords
+  (let
+    ;; Per node, 1 + the ending call whose instance it is in, or 0.
+    [owner : (__tl_dyn-array i64) (normalize-no-i64s)]
+    [saved : (__tl_dyn-array i64) (normalize-no-i64s)]
+    [index : i64 0]
+    (try (normalize-charge! state 0 state.call-sigs.len 0))
+    (while (< index state.call-sigs.len)
+      (when
+        (normalize-lender-ends? (& state) shapes index)
+        (when
+          (= (array-length owner) 0)
+          (try
+            (normalize-charge!
+              state
+              nodes.keys.len
+              (+ nodes.keys.len edges.from.len)
+              0))
+          (set! owner (__tl_make-array i64 nodes.keys.len)))
+        (let
+          [node : i64 (array-ref nodes.call-first index)]
+          (while (<
+            node
+            (+
+              (array-ref nodes.call-first index)
+              (array-ref nodes.call-count index)))
+            (set! (array-ref owner node) (+ index 1))
+            (set! node (+ node 1)))))
+      (set! index (+ index 1)))
+    (when
+      (= (array-length owner) 0)
+      (return (NormalizeWords.Ok (normalize-no-i64s))))
+    (set! index 0)
+    (while (< index edges.from.len)
+      (let
+        [from : i64 (array-ref edges.from.items index)]
+        [to : i64 (array-ref edges.to.items index)]
+        (when
+          (and
+            (array-ref edges.outlives.items index)
+            (>= from 0)
+            (>= to 0)
+            (< from (array-length owner))
+            (< to (array-length owner))
+            (> (array-ref owner from) 0)
+            (= (array-ref owner from) (array-ref owner to)))
+          (normalize-push-i64! (&mut saved) index)
+          (normalize-push-i64! (&mut saved) to)
+          (set! (array-ref edges.to.items index) from)))
+      (set! index (+ index 1)))
+    (let
+      [solved : NormalizeWords
+        (normalize-region-loans! state shapes nodes (& edges) words true)]
+      (set! index 0)
+      (while (< index (array-length saved))
+        (set!
+          (array-ref edges.to.items (array-ref saved index))
+          (array-ref saved (+ index 1)))
+        (set! index (+ index 2)))
+      solved)))
+
 ;; The lane's per-place rows (`rows`, and `pointed` for referents) over the
 ;; current notes, solved with the lane's seeds as the origins; the notes'
 ;; own origins are kept.
@@ -17890,42 +18227,51 @@
       (replace! state.origin-loans (normalize-clone-i64-array seeded))]
     [bits : NormalizeWords
       (normalize-region-loans! state (& shapes) (& nodes) (& edges) words true)]
+    [own-bits : NormalizeWords
+      (normalize-lender-own-bits! state (& shapes) (& nodes) (&mut edges) words)]
     (set! state.origin-places places)
     (set! state.origin-loans loans)
     (match bits
       [(NormalizeWords.Ok bits)
-        (set! index 0)
-        (while (< index (array-length rows))
-          (set! (array-ref rows index) 0)
-          (set! (array-ref pointed index) 0)
-          (set! index (+ index 1)))
-        (set! index 0)
-        (while (< index state.place-count)
-          (normalize-place-rows-or!
-            (& state)
-            (& shapes)
-            (& nodes)
-            (& bits)
-            (& nodes)
-            (& bits)
-            index
-            words
-            rows
-            pointed)
-          (set! index (+ index 1)))
-        (set!
-          (deref passed)
-          (try
-            (normalize-lender-passed!
-              state
+        (let
+          [own-bits : (__tl_dyn-array i64)
+            (match own-bits
+              [(NormalizeWords.Ok own-bits) own-bits]
+              [(NormalizeWords.Err failure)
+                (return (NormalizeUnit.Err failure))])]
+          (set! index 0)
+          (while (< index (array-length rows))
+            (set! (array-ref rows index) 0)
+            (set! (array-ref pointed index) 0)
+            (set! index (+ index 1)))
+          (set! index 0)
+          (while (< index state.place-count)
+            (normalize-place-rows-or!
+              (& state)
               (& shapes)
               (& nodes)
-              (& edges)
               (& bits)
-              rows
+              (& nodes)
+              (& bits)
+              index
               words
-              passed-lender)))
-        (NormalizeUnit.Ok unit)]
+              rows
+              pointed)
+            (set! index (+ index 1)))
+          (set!
+            (deref passed)
+            (try
+              (normalize-lender-passed!
+                state
+                (& shapes)
+                (& nodes)
+                (& edges)
+                (& bits)
+                (& own-bits)
+                rows
+                words
+                passed-lender)))
+          (NormalizeUnit.Ok unit))]
       [(NormalizeWords.Err failure) (NormalizeUnit.Err failure)])))
 
 ;; Lender-only edges: R4, a borrow of an arena root's interior (a scalar

@@ -3150,8 +3150,8 @@
             program-index
             (+ index 1)))])))
 
-;; Close the emitted body and keep its line table with it for runtime pruning.
-(define (compiler-backend-debug-cv-function-end
+;; Keep the line table with its body so optional runtime pruning removes both.
+(define (compiler-backend-debug-cv-line-table
   [target : be_state.CompilerBackendTarget]
   [program-index : be_state.CompilerBackendProgramIndex]
   [name : i64]
@@ -3163,17 +3163,13 @@
       [(LookupFound function-id)
         (let
           [id : String (string.int->string function-id)]
-          [end-label : String
-            (str_cat.str-cat ".Lcv_func_end_" (string.copy (& id)))]
           (str_cat.str-cat
-            (string.copy (& end-label))
-            ":\n"
             "    .pushsection .debug$S,\"dr\"\n    .cv_linetable "
-            id
+            (string.copy (& id))
             ", "
             (string.copy symbol)
-            ", "
-            end-label
+            ", .Lcv_func_end_"
+            id
             "\n    .popsection\n"))]
       [(LookupMissing) ""])
     ""))

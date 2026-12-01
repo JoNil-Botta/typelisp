@@ -10215,8 +10215,7 @@
 (define (compiler-backend-emit-inline-memory-helper-function
   [target : be_state.CompilerBackendTarget]
   [symbol : String]
-  [inline-name : String]
-  [location : String]) : String
+  [inline-name : String]) : String
   (str_cat.str-cat
     ;; These finite atomic/volatile leaves use at most three shared GP argument
     ;; slots and common volatile registers. Both ABIs can enter the same bytes;
@@ -10230,7 +10229,6 @@
     (be_operand.compiler-backend-emit-function-type-directive target symbol)
     symbol
     ":\n"
-    location
     (compiler-backend-inline-memory-call-asm target (Internal) inline-name)
     "    ret\n"
     (be_operand.compiler-backend-emit-function-size-directive target symbol)))

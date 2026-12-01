@@ -20852,7 +20852,7 @@ entry:
         (unless
           (asm-has?
             asm
-            "tl_atomic_i64_load_ptr:\n    .cv_loc 0 1 119 3\n    movq (%rcx), %rax\n    ret\n.Lcv_func_end_0:\n    .pushsection .debug$S,\"dr\"\n    .cv_linetable 0, tl_atomic_i64_load_ptr, .Lcv_func_end_0\n    .popsection\n")
+            "    .cv_loc 0 1 119 3\n.globl tl_atomic_i64_load_ptr\ntl_atomic_i64_load_ptr:\n    movq (%rcx), %rax\n    ret\n.Lcv_func_end_0:\n    .pushsection .debug$S,\"dr\"\n    .cv_linetable 0, tl_atomic_i64_load_ptr, .Lcv_func_end_0\n    .popsection\n")
           (io.panic
             "CodeView line table must cover the inline memory helper body"))]
       [(Err _) (io.panic "failed to emit the inline memory helper fixture")])))

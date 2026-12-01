@@ -409,6 +409,24 @@
         function-state
         be_state.compiler-backend-scratch-i64-simd-scratch-used-bytes))))
 
+(define (compiler-backend-debug-function-end-label
+  [target : be_state.CompilerBackendTarget]
+  [program-index : be_state.CompilerBackendProgramIndex]
+  [function : i64]) : String
+  (if (and
+    (be_state.compiler-backend-state-debug-info? program-index.backend-state)
+    (be_state.compiler-backend-target-coff? target))
+    (match (be_operand.compiler-backend-index-function-slot
+      program-index
+      function)
+      [(LookupFound function-id)
+        (str_cat.str-cat
+          ".Lcv_func_end_"
+          (string.int->string function-id)
+          ":\n")]
+      [(LookupMissing) ""])
+    ""))
+
 ;; Record the addressed object's extent for the sweep's precise leaq poison.
 ;; A register-resident group is two words; every other object is its declared
 ;; storage words (an `AddrOf`'s storage operand), never less than one slot.
@@ -25539,27 +25557,33 @@
               (if (> (string.string-length inline-memory-name) 0)
                 inline-memory-name
                 (string.copy (& symbol)))]
-            [debug-end : String
-              (be_scalar.compiler-backend-debug-cv-function-end
+            [line-table : String
+              (be_scalar.compiler-backend-debug-cv-line-table
                 target
                 program-index
                 name
                 (& symbol))]
             (Ok
               (str_cat.str-cat
+                ;; The helper's globals and labels, including any C alias,
+                ;; leave the location at the first instruction's address.
+                (if target-policy.windows
+                  (be_scalar.compiler-backend-debug-function-location
+                    target
+                    program-index
+                    span-index
+                    spans
+                    name)
+                  "")
                 (be_calls.compiler-backend-emit-inline-memory-helper-function
                   target
                   symbol
-                  helper-name
-                  (if target-policy.windows
-                    (be_scalar.compiler-backend-debug-function-location
-                      target
-                      program-index
-                      span-index
-                      spans
-                      name)
-                    ""))
-                debug-end)))
+                  helper-name)
+                (compiler-backend-debug-function-end-label
+                  target
+                  program-index
+                  name)
+                line-table)))
           (let
             [_phi-targets : unit
               (be_facts.compiler-backend-function-state-install-phi-targets!
@@ -26802,6 +26826,10 @@
                                   ;; later, folded into the streaming
                                   ;; records parse, over the same bytes.
                                   described-body
+                                  (compiler-backend-debug-function-end-label
+                                    target
+                                    program-index
+                                    name)
                                   (be_scalar.compiler-backend-backtrace-function-end-label
                                     program-index
                                     name)
@@ -26819,13 +26847,13 @@
                                   (be_operand.compiler-backend-emit-function-size-directive
                                     target
                                     symbol)
-                                  (be_scalar.compiler-backend-debug-cv-function-end
+                                  c-entry
+                                  "\n"
+                                  (be_scalar.compiler-backend-debug-cv-line-table
                                     target
                                     program-index
                                     name
                                     (& symbol))
-                                  c-entry
-                                  "\n"
                                   (be_scalar.compiler-backend-backtrace-function-entry
                                     target
                                     program-index

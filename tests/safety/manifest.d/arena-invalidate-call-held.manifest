@@ -10,3 +10,6 @@ arena_invalidate_call_own_field_reject|check-fail|tests/safety/arena_invalidate_
 arena_invalidate_call_own_field_direct_reject|check-fail|tests/safety/arena_invalidate_call_own_field_direct_reject.tl|tests/safety/arena_invalidate_call_own_field_direct_reject.tl:29:8|an :invalidate call cannot pass a value tied to the arena it destroys
 arena_invalidate_call_own_field_forward_reject|check-fail|tests/safety/arena_invalidate_call_own_field_forward_reject.tl|tests/safety/arena_invalidate_call_own_field_forward_reject.tl:34:8|an :invalidate call cannot pass a value tied to the arena it destroys
 arena_invalidate_call_own_field_defined|run-exit|tests/safety/arena_invalidate_call_own_field_defined.tl|26|-
+arena_invalidate_call_own_field_wide_reject|check-fail|tests/safety/arena_invalidate_call_own_field_wide_reject.tl|tests/safety/arena_invalidate_call_own_field_wide_reject.tl:51:7|an :invalidate call cannot pass a value tied to the arena it destroys
+arena_invalidate_call_own_field_wide15_reject|check-fail|tests/safety/arena_invalidate_call_own_field_wide15_reject.tl|tests/safety/arena_invalidate_call_own_field_wide15_reject.tl:48:7|an :invalidate call cannot pass a value tied to the arena it destroys
+arena_invalidate_call_own_field_wide_defined|run-exit|tests/safety/arena_invalidate_call_own_field_wide_defined.tl|27|-

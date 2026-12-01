@@ -17634,6 +17634,27 @@
                     1))
                 0))
             (let
+              [formal : i64
+                (array-ref shapes.call-shapes.items (+ start other))]
+              [len : i64
+                (normalize-shape-len
+                  shapes
+                  (array-ref shapes.place-shapes place))]
+              [skip : i64 (- (normalize-shape-len shapes formal) len)]
+              [lines-up? : bool (and (> len 0) (or (= skip 0) (= skip 1)))]
+              [mine : (__tl_dyn-array i64)
+                (if lines-up?
+                  (try
+                    (normalize-shape-names-past!
+                      state
+                      shapes
+                      (array-ref shapes.place-shapes place)
+                      0))
+                  (normalize-no-i64s))]
+              [theirs : (__tl_dyn-array i64)
+                (if lines-up?
+                  (try (normalize-shape-names-past! state shapes formal skip))
+                  (normalize-no-i64s))]
               [own : i64
                 (normalize-lender-self-held
                   (& state)
@@ -17645,7 +17666,9 @@
                   call
                   (& under)
                   place
-                  (array-ref shapes.call-shapes.items (+ start other)))]
+                  formal
+                  (& mine)
+                  (& theirs))]
               (when
                 (>= own 0)
                 (set! (deref lender) own)
@@ -17678,27 +17701,6 @@
     0
     (array-ref shapes.lens.items shape)))
 
-;; Whether the formal of shape `formal` names a lifetime in `under` at its
-;; position `index` (call `call`'s instance).
-(define (normalize-lender-formal-under?
-  [nodes : (& nodes NormalizeNodes)]
-  [shapes : (& shapes NormalizeShapes)]
-  [call : i64]
-  [under : (& under (__tl_dyn-array i64))]
-  [formal : i64]
-  [index : i64]) : bool
-  (normalize-lender-under?
-    nodes
-    call
-    under
-    (normalize-node-of
-      nodes
-      shapes
-      (- -2 call)
-      (array-ref
-        shapes.flat-names.items
-        (+ (array-ref shapes.flat-first.items formal) index)))))
-
 ;; Whether node `node` of call `call`'s instance is in `under`.
 (define (normalize-lender-under?
   [nodes : (& nodes NormalizeNodes)]
@@ -17713,6 +17715,68 @@
       (< at (array-length under))
       (= (array-ref under at) 1))))
 
+;; At most this many positions of an `:invalidate` operand are compared one
+;; by one (`normalize-lender-self-held`), and a DAG shape's layout takes at
+;; most `normalize-self-walk` steps; past either the operand counts whole.
+(define normalize-self-limit : i64
+  256)
+(define normalize-self-walk : i64
+  8192)
+
+;; Shape `shape`'s position names past its first `skip`: a flat shape's own,
+;; a DAG's laid out as a borrow pairing it with a flat shape lays them out
+;; (`normalize-flat-scratch!`). None when there are none or more than
+;; `normalize-self-limit`, or when the layout does not fit its walk.
+(define (normalize-shape-names-past!
+  [state : (&mut state NormalizeState)]
+  [shapes : (& shapes NormalizeShapes)]
+  [shape : i64]
+  [skip : i64]) : NormalizeWords
+  (let
+    [count : i64 (- (normalize-shape-len shapes shape) skip)]
+    [out : (__tl_dyn-array i64) (normalize-no-i64s)]
+    [index : i64 0]
+    (when
+      (or (<= count 0) (> count normalize-self-limit))
+      (return (NormalizeWords.Ok out)))
+    (try (normalize-charge! state count count 0))
+    (if (normalize-shape-flat? shapes shape)
+      (begin
+        (set! out (__tl_make-array i64 count))
+        (while (< index count)
+          (set!
+            (array-ref out index)
+            (array-ref
+              shapes.flat-names.items
+              (+ (array-ref shapes.flat-first.items shape) skip index)))
+          (set! index (+ index 1))))
+      (let
+        [edges : NormalizeRegionEdges
+          (normalize-region-edges-empty
+            (if (< (- state.limits.work state.work) normalize-self-walk)
+              (- state.limits.work state.work)
+              normalize-self-walk)
+            (if (<
+              (- state.limits.records state.records)
+              (* 4 normalize-self-walk))
+              (- state.limits.records state.records)
+              (* 4 normalize-self-walk)))]
+        (normalize-flat-scratch!
+          (&mut edges)
+          shapes
+          (normalize-shape-root shapes shape)
+          skip)
+        (try (normalize-charge! state edges.records edges.work 0))
+        (when
+          (and (not edges.exhausted) (= edges.scratch-names.len count))
+          (set! out (__tl_make-array i64 count))
+          (while (< index count)
+            (set!
+              (array-ref out index)
+              (array-ref edges.scratch-names.items index))
+            (set! index (+ index 1))))))
+    (NormalizeWords.Ok out)))
+
 ;; The invalidated operand `place` of call `call` against its `:invalidate`
 ;; formal of shape `formal` (#10324): the first lender that the operand
 ;; holds at a position whose formal lifetime is outside `under` and also at
@@ -17720,11 +17784,12 @@
 ;; `under` (the parameter's lifetime and those its types place over it) and
 ;; may read every other position after that end: `st.val` of
 ;; `[st : (Store r q) (:invalidate r)]`, a reference into the arena `st`
-;; owns. The operand lines up with the formal past the formal's head
-;; (`NormalizeShapes.call-ends`), or whole when it is such a parameter
-;; itself. A position with no node of its own counts as holding every
-;; lender of the operand. Shapes that do not line up count whole unless
-;; every lifetime the formal names is in `under`.
+;; owns. `mine` are the operand's position names and `theirs` the formal's
+;; past its head (`NormalizeShapes.call-ends`), or past none when the
+;; operand is such a parameter itself (`normalize-shape-names-past!`). A
+;; position with no node of its own counts as holding every lender of the
+;; operand. Without names that line up the operand counts whole unless every
+;; lifetime the formal names is in `under`.
 (define (normalize-lender-self-held
   [state : (& state NormalizeState)]
   [shapes : (& shapes NormalizeShapes)]
@@ -17735,21 +17800,17 @@
   [call : i64]
   [under : (& under (__tl_dyn-array i64))]
   [place : i64]
-  [formal : i64]) : i64
+  [formal : i64]
+  [mine : (& mine (__tl_dyn-array i64))]
+  [theirs : (& theirs (__tl_dyn-array i64))]) : i64
   (let
-    [shape : i64 (array-ref shapes.place-shapes place)]
     [root : i64 (normalize-region-root state place)]
-    [len : i64 (normalize-shape-len shapes shape)]
-    [skip : i64 (- (normalize-shape-len shapes formal) len)]
+    [len : i64 (array-length mine)]
     [row : i64 (* place words)]
     [ended : (__tl_dyn-array i64) (__tl_make-array i64 words)]
     [index : i64 0]
     (unless
-      (and
-        (normalize-shape-flat? shapes formal)
-        (normalize-shape-flat? shapes shape)
-        (> len 0)
-        (or (= skip 0) (= skip 1)))
+      (and (> len 0) (= len (array-length theirs)))
       (while (< index (normalize-shape-name-count shapes formal false))
         (unless
           (normalize-lender-under?
@@ -17768,23 +17829,19 @@
     (while (< index len)
       (let
         [held : i64
-          (normalize-node-of
-            nodes
-            shapes
-            root
-            (array-ref
-              shapes.flat-names.items
-              (+ (array-ref shapes.flat-first.items shape) index)))]
+          (normalize-node-of nodes shapes root (array-ref mine index))]
         (when
           (and
             (>= held 0)
-            (normalize-lender-formal-under?
+            (normalize-lender-under?
               nodes
-              shapes
               call
               under
-              formal
-              (+ skip index)))
+              (normalize-node-of
+                nodes
+                shapes
+                (- -2 call)
+                (array-ref theirs index))))
           (let
             [word : i64 0]
             (while (< word words)
@@ -17799,21 +17856,17 @@
     (while (< index len)
       (let
         [held : i64
-          (normalize-node-of
-            nodes
-            shapes
-            root
-            (array-ref
-              shapes.flat-names.items
-              (+ (array-ref shapes.flat-first.items shape) index)))]
+          (normalize-node-of nodes shapes root (array-ref mine index))]
         (unless
-          (normalize-lender-formal-under?
+          (normalize-lender-under?
             nodes
-            shapes
             call
             under
-            formal
-            (+ skip index))
+            (normalize-node-of
+              nodes
+              shapes
+              (- -2 call)
+              (array-ref theirs index)))
           (let
             [lender : i64
               (if (< held 0)

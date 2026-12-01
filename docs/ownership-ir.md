@@ -818,11 +818,23 @@ shortened to a local lifetime and a helper forwarding its own `:invalidate`
 argument (`arena_invalidate_call_own_field_reject`, `..._direct_reject`,
 `..._forward_reject`). A field of another arena or of a local, and a field
 typed with the arena's own lifetime, pass
-(`arena_invalidate_call_own_field_defined`). This comparison takes its
+(`arena_invalidate_call_own_field_defined`). A shape too long to be flat
+is laid out position by position as a borrow pairing it with a flat one lays
+it out (`normalize-shape-names-past!`, up to 256 positions); only past that
+does the operand count whole (`..._wide_reject`, `..._wide15_reject`,
+`..._wide_defined`). This comparison takes its
 lenders from a second solve of the lane that leaves out the well-formedness
 edges within each `:invalidate` call's instance: there every lifetime of the
 formal outlives the parameter's own, so the operand's `q` lenders would
 return at its `r` positions through the formal (`normalize-lender-own-bits!`).
+
+The comparison is by position and lifetime, not by which fields the callee
+reads after the end, so it rejects a sound shape: a field
+`(val (& q (RefBox o)))` of `[st : (Store2 r q) (:invalidate r)]` holds the
+arena's lender at its `q` position (the referent's `o` outlives `q`), and the
+call is rejected even when the callee reads `st.val` only before the destroy.
+Telling it apart from the same field read after the destroy needs a per-field
+analysis of the callee.
 
 For that comparison the lane relates an operand with its `:invalidate` formal
 as an identity past the formal's head position (`NormalizeShapes.call-ends`).

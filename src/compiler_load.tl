@@ -3792,7 +3792,7 @@
           [path-id : i64
             (compiler-load-session-state-intern
               (owned_view.compiler-owned-shared-view state)
-              (string.copy path))]
+              (compiler-load-normalize-path path))]
           (unless
             (sym_i64_env.sym-i64-contains-id (& paths) path-id)
             (set!
@@ -5721,23 +5721,7 @@
   (RuntimeString)
   (ComptimeString)
   (LzssString)
-  (PackedStdlibSource)
   (Binary))
-
-;; The first non-import declaration of the compiler's payload manifest opts
-;; its compressed source inputs into canonical source packing.
-(define (compiler-load-lzss-include-kind
-  [importer-scan-decls : (& ast.AstDeclList)]) : CompilerLoadIncludeKind
-  (if (= (ast.ast-decl-list-len importer-scan-decls) 0)
-    LzssString
-    (match (ast.ast-decl-list-ref-borrowed importer-scan-decls 0)
-      [(Def _ name _ _)
-        (if (string.eq
-          (ci.intern-str name)
-          "compiler-pack-embedded-stdlib-sources")
-          PackedStdlibSource
-          LzssString)]
-      [_ LzssString])))
 
 (define (compiler-load-include-str-def-with-pools
   [pools : ast.AstNodePoolContext]
@@ -5858,7 +5842,7 @@
         (compiler-load-include-str-def-with-pools pools name contents)]
       [(ComptimeString)
         (compiler-load-include-str-comptime-def-with-pools pools name contents)]
-      [(or (LzssString) (PackedStdlibSource))
+      [(LzssString)
         (compiler-load-include-str-lzss-def-with-pools
           pools
           name
@@ -5956,12 +5940,23 @@
   (let
     [state : CompilerLoadSessionState
       (compiler-load-active-session-state-shared-view)]
-    [pack? : bool
+    [lzss-source? : bool
       (and
         (compiler-load-tl-path? (& include-path))
         (match kind
-          [(PackedStdlibSource) true]
+          [(LzssString) true]
           [_ false]))]
+    ;; The build selects one resolved manifest for this invocation.
+    [pack? : bool
+      (and
+        lzss-source?
+        (not
+          (string.eq state.invocation-paths.embedded-stdlib-source-manifest ""))
+        (let
+          [canonical : String (compiler-load-canonical-path (& importer-path))]
+          (string.eq
+            (& state.invocation-paths.embedded-stdlib-source-manifest)
+            (& canonical))))]
     [contents : io.ResultIoString
       (if (compiler-load-source-absent? (& resolved))
         (compiler-load-include-embedded-contents
@@ -5980,11 +5975,7 @@
             (OkIoString
               (cond
                 [pack? (ces.compiler-embedded-stdlib-source-views (& source))]
-                [(and
-                    (compiler-load-tl-path? (& include-path))
-                    (match kind
-                      [(LzssString) true]
-                      [_ false]))
+                [lzss-source?
                   (ces.compiler-embedded-stdlib-payload-source source)]
                 [else source]))]
           [(ErrIoString error) (ErrIoString error)]))]
@@ -6099,7 +6090,7 @@
       (Ok
         (match kind
           ;; Preserve the existing LZSS declaration-origin policy.
-          [(or (LzssString) (PackedStdlibSource))
+          [(LzssString)
             (ast.ast-decl-list-prepend-builder
               (owned_view.compiler-owned-reference-shared-view expanded)
               decls)]
@@ -11907,8 +11898,7 @@
               [expanded
                 (try
                   (compiler-load-expand-include-with-pools
-                    (compiler-load-lzss-include-kind
-                      (& traversal.importer-scan-decls))
+                    LzssString
                     decls
                     (string.copy importer-path)
                     (string.copy include-path)
@@ -15012,7 +15002,7 @@
               [expanded
                 (try
                   (compiler-load-package-expand-include
-                    (compiler-load-lzss-include-kind importer-scan-decls)
+                    LzssString
                     decls
                     (string.copy importer-path)
                     (string.copy include-path)
@@ -18819,7 +18809,7 @@
           (CanonicalUnavailable (IoNotFound (string.copy path)))])
       (match (compiler-load-session-state-try-read-source-text
         state
-        (& (compiler-load-prelude-source-path path false)))
+        (& (compiler-load-prelude-source-path (& normalized) false)))
         [(OkIoString text) (CanonicalDisk text)]
         [(ErrIoString error) (CanonicalUnavailable error)]))))
 

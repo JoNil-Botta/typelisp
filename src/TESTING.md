@@ -2604,7 +2604,10 @@ and embedded-source paths converge.
 ### Embedded stdlib and TLCI gates
 
 `src/compiler_embedded_stdlib_payload.tl` is the canonical explicit build-input
-list. Editing a listed stdlib source changes the next compiler build directly;
+list. Bootstrap and stage0 publication select it with
+`TYPELISP_EMBEDDED_STDLIB_SOURCE_MANIFEST`. Set this to the manifest's path
+when building a compiler with canonical source outside those scripts.
+Editing a listed stdlib source changes the next compiler build directly;
 there is no generated source to refresh. Run
 `scripts/verify-embedded-stdlib-payload.sh` to check declaration completeness,
 deterministic output, one-byte source mutation propagation, and byte-for-byte

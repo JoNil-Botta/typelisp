@@ -1546,7 +1546,7 @@
 (define (compiler-semantic-canonical-column
   [ranges : (& ces.CompilerEmbeddedStdlibTestRanges)]
   [starts : (& starts (__tl_dyn-array i64))]
-  [source-len : i64]
+  [source : (& source str)]
   [line : i64]
   [col : i64]
   [start? : bool])
@@ -1560,22 +1560,25 @@
         [limit : i64
           (if (< line (array-length starts))
             (- (array-ref starts line) 1)
-            source-len)]
+            (string.string-length source))]
         [offset : i64 (+ first col -1)]
         (for [index (iterator.range 0 count)]
           (let
             [at : i64 (array-ref omitted (* index 2))]
             [end : i64 (+ (array-ref omitted (+ (* index 2) 1)) 1)]
-            [left : i64
+            [byte : i64
               (if (< at first)
                 first
                 at)]
-            (when
-              (or (> left offset) (and (= left offset) (not start?)))
-              (return (+ (- offset first) 1)))
-            (when
-              (> end left)
-              (+= offset (- (compiler-semantic-i64-min end limit) left)))))
+            (while (< byte (compiler-semantic-i64-min end limit))
+              (when
+                (or (> byte offset) (and (= byte offset) (not start?)))
+                (return (+ (- offset first) 1)))
+              (unless
+                (ces.compiler-embedded-stdlib-omission-retains-byte?
+                  (string.string-ref source byte))
+                (+= offset 1))
+              (+= byte 1))))
         (+ (- offset first) 1))]))
 
 (define (compiler-semantic-canonical-origin
@@ -1589,13 +1592,12 @@
       (let
         [start-line : i64 (ast.ast-source-span-start-line origin)]
         [end-line : i64 (ast.ast-source-span-end-line origin)]
-        [len : i64 (string.string-length (& state.source))]
         (ast.ast-source-span
           start-line
           (compiler-semantic-canonical-column
             ranges
             (& state.line-starts)
-            len
+            (& state.source)
             start-line
             (ast.ast-source-span-start-col origin)
             true)
@@ -1603,7 +1605,7 @@
           (compiler-semantic-canonical-column
             ranges
             (& state.line-starts)
-            len
+            (& state.source)
             end-line
             (ast.ast-source-span-end-col origin)
             false)))]))

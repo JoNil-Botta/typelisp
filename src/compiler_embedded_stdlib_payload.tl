@@ -2,10 +2,6 @@
 (import stdlib.string)
 (import compiler_embedded_stdlib_payload_dictionary as dictionary)
 
-;; The loader recognizes this build marker as the first non-import declaration.
-(define compiler-pack-embedded-stdlib-sources : bool
-  true)
-
 (include-str-lzss payload-arena "../stdlib/arena.tl")
 
 (include-str-lzss payload-atomic "../stdlib/atomic.tl")

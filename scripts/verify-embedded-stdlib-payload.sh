@@ -94,7 +94,8 @@ fi
 "$COMPILER" check src/compiler_embedded_stdlib_payload.tl \
     --stdlib-root stdlib --stdlib-root src
 set +e
-"$COMPILER" run tools/embedded-stdlib-payload/verify.tl \
+TYPELISP_EMBEDDED_STDLIB_SOURCE_MANIFEST=src/compiler_embedded_stdlib_payload.tl \
+    "$COMPILER" run tools/embedded-stdlib-payload/verify.tl \
     --stdlib-root stdlib --stdlib-root src -- "$NORMALIZED_MANIFEST"
 status=$?
 set -e
@@ -128,27 +129,33 @@ if cmp -s "$MUTATION_DIR/a.s" "$MUTATION_DIR/b.s"; then
     exit 1
 fi
 
-# An ordinary module can share the manifest's filename. The build selection
-# travels with the declaration even when the manifest is at a different path.
+# The producer selects a resolved path. The default filename and two
+# ordinary bindings with the old spelling must have no effect.
 SELECTION_DIR="$WORKDIR/packing-selection"
-mkdir -p "$SELECTION_DIR/src" "$SELECTION_DIR/offline/src"
+mkdir -p "$SELECTION_DIR/src" "$SELECTION_DIR/ordinary" "$SELECTION_DIR/offline/src"
 cp stdlib/string.tl "$SELECTION_DIR/canonical-string.tl"
 printf ';: Canonical prose.\n(define value : i64 42)\n' > "$SELECTION_DIR/input.tl"
 cat > "$SELECTION_DIR/src/compiler_embedded_stdlib_payload.tl" <<'EOF'
 (include-str-lzss witness "../input.tl")
 EOF
 cat > "$SELECTION_DIR/alternate_manifest.tl" <<'EOF'
-(define compiler-pack-embedded-stdlib-sources : bool true)
 (include-str-lzss witness "input.tl")
 EOF
 cat > "$SELECTION_DIR/offline/src/manifest.tl" <<'EOF'
-(define compiler-pack-embedded-stdlib-sources : bool true)
 (include-str-lzss witness "../stdlib/string.tl")
 EOF
+for boolean in false true; do
+    cat > "$SELECTION_DIR/ordinary/marker_$boolean.tl" <<EOF
+(define compiler-pack-embedded-stdlib-sources : bool $boolean)
+(include-str-lzss witness "../input.tl")
+EOF
+done
 cat > "$SELECTION_DIR/main.tl" <<'EOF'
 (import src.compiler_embedded_stdlib_payload as ordinary)
+(import ordinary.marker_false as marker_false)
+(import ordinary.marker_true as marker_true)
 (import alternate_manifest as manifest)
-(import offline.src.manifest as offline)
+(cfg offline (import offline.src.manifest as offline))
 (import compiler_embedded_stdlib as embedded)
 (import stdlib.string)
 
@@ -160,20 +167,56 @@ cat > "$SELECTION_DIR/main.tl" <<'EOF'
     [(CompilerEmbeddedStdlibSomeSource source) (string.eq source original)]
     [(CompilerEmbeddedStdlibNoSource) false]))
 
+(define (projects? [frame : (& frame (__tl_dyn-array u8))]) : bool
+  (and
+    (match (embedded.compiler-embedded-stdlib-source-view frame true)
+      [(CompilerEmbeddedStdlibSomeSource _) false]
+      [(CompilerEmbeddedStdlibNoSource) true])
+    (match (embedded.compiler-embedded-stdlib-source-view frame false)
+      [(CompilerEmbeddedStdlibSomeSource source)
+        (string.eq source "\n(define value : i64 42)\n")]
+      [(CompilerEmbeddedStdlibNoSource) false])))
+
 (define (main) : i64
-  (match (embedded.compiler-embedded-stdlib-source-view (& ordinary.witness) true)
-    [(CompilerEmbeddedStdlibSomeSource _) 1]
-    [(CompilerEmbeddedStdlibNoSource)
-      (if (and (restores? (& manifest.witness) (& original))
-               (restores? (& offline.witness) (& canonical-string)))
-        42
-        2)]))
+  (if (and (projects? (& ordinary.witness))
+           (projects? (& marker_false.witness))
+           (projects? (& marker_true.witness))
+           (cfg offline
+             (and (projects? (& manifest.witness))
+                  (restores? (& offline.witness) (& canonical-string)))
+             (restores? (& manifest.witness) (& original))))
+    42
+    1))
 EOF
+for route in disk embedded; do
+    manifest="$SELECTION_DIR/./alternate_manifest.tl"
+    set --
+    if [ "$route" = embedded ]; then
+        manifest="$SELECTION_DIR/offline/src/manifest.tl"
+        set -- --cfg offline
+    fi
+    status=0
+    TYPELISP_EMBEDDED_STDLIB_SOURCE_MANIFEST="$manifest" \
+        "$COMPILER" run "$SELECTION_DIR/main.tl" --stdlib-root stdlib --stdlib-root src "$@" || status=$?
+    if [ "$status" -ne 42 ]; then
+        fail "embedded stdlib $route packing-selection verifier exited $status, expected 42"
+    fi
+done
+
+gate_compiler_absolute
+ORIGIN_DIR="$WORKDIR/source-origin"
+mkdir -p "$ORIGIN_DIR/stdlib"
+rm -f "$ORIGIN_DIR/stdlib/string.tl"
 status=0
-"$COMPILER" run "$SELECTION_DIR/main.tl" --stdlib-root stdlib --stdlib-root src || status=$?
+(
+    cd "$ORIGIN_DIR"
+    unset TYPELISP_STDLIB_ROOT
+    TYPELISP_SYSROOT=none \
+    TYPELISP_EMBEDDED_STDLIB_SOURCE_MANIFEST=../../../src/compiler_embedded_stdlib_payload.tl \
+        "$COMPILER" run "$ROOT/tools/embedded-stdlib-payload/source-origin.tl" --stdlib-root "$ROOT/src"
+) || status=$?
 if [ "$status" -ne 42 ]; then
-    echo "embedded stdlib packing-selection verifier exited $status, expected 42" >&2
-    exit 1
+    fail "embedded stdlib source-origin verifier exited $status, expected 42"
 fi
 
 echo "embedded stdlib build payload is complete and exact"

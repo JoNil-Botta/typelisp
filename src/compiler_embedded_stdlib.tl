@@ -507,6 +507,9 @@
     projection
     patch))
 
+(define (compiler-embedded-stdlib-omission-retains-byte? [b : char]) : bool
+  (or (= b '\n') (= b '\r')))
+
 (define (compiler-embedded-stdlib-project [src : String] [pack? : bool]) : String
   (match (compiler-embedded-stdlib-inline-test-ranges (& src))
     [(Unscannable)
@@ -537,7 +540,7 @@
               (let
                 [b : char (__tl_string_ref (& src) j)]
                 (when
-                  (or (= b '\n') (= b '\r'))
+                  (compiler-embedded-stdlib-omission-retains-byte? b)
                   (text_buf.append! out (string.substring (& src) j 1)))))
             (set! copied end)))
         (text_buf.append! out (string.substring (& src) copied (- n copied)))
@@ -609,7 +612,7 @@
     (for [j (iterator.range 0 n)]
       (let
         [b : char (__tl_string_ref text j)]
-        (when (or (= b '\n') (= b '\r')) (+= breaks 1))))
+        (when (compiler-embedded-stdlib-omission-retains-byte? b) (+= breaks 1))))
     breaks))
 
 ;: Whether `src` is exactly the text `dropped` was taken from, given that
@@ -690,7 +693,7 @@
               (let
                 [b : char (__tl_string_ref src j)]
                 (when
-                  (or (= b '\n') (= b '\r'))
+                  (compiler-embedded-stdlib-omission-retains-byte? b)
                   (if (< at m)
                     (if (= (__tl_string_ref blanked at) b)
                       (+= at 1)

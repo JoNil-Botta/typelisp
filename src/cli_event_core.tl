@@ -154,6 +154,57 @@
 (define (remote-path-separator? [byte : char]) : bool
   (or (= byte '/') (= byte '\\')))
 
+;; A slot component may encode any URL recorded in a lock. Also recognize
+;; encoded scheme URLs when the path ends before the slot's revision suffix.
+(define (private-cache-component-end
+  [value : (& str)]
+  [start : i64]
+  [limit : i64]) : i64
+  (let
+    [end : i64 start]
+    [encoded-url? : bool false]
+    (while (and
+      (< end limit)
+      (package_cache.package-cache-safe-code?
+        (cast (string.string-ref value end) : i64)))
+      (when
+        (string.is-string-prefix-at value "_x3a__x2f__x2f_" end)
+        (set! encoded-url? true))
+      (+= end 1))
+    (unless
+      (and
+        (> end start)
+        (or
+          (= end limit)
+          (remote-path-separator? (string.string-ref value end))))
+      (return 0))
+    (when encoded-url? (return end))
+    (unless
+      (and
+        (>= start 4)
+        (or
+          (= start 4)
+          (remote-path-separator? (string.string-ref value (- start 5))))
+        (string.is-string-prefix-at value "git" (- start 4))
+        (< (+ end 5) limit)
+        (string.is-string-prefix-at value "rev" (+ end 1))
+        (remote-path-separator? (string.string-ref value (+ end 4))))
+      (return 0))
+    (let
+      [revision-start : i64 (+ end 5)]
+      [revision-end : i64 revision-start]
+      (while (and
+        (< revision-end limit)
+        (not (remote-path-separator? (string.string-ref value revision-end))))
+        (+= revision-end 1))
+      (if (package_cache.package-cache-canonical-commit?
+        (string.substring-view
+          value
+          revision-start
+          (- revision-end revision-start)))
+        end
+        0))))
+
 ;; Filesystem normalization can collapse the slashes in a URL that was
 ;; interpreted as a path. Look for credentials in either spelling.
 (define (credentialed-url-end [value : (& str)] [colon : i64] [limit : i64]) : i64
@@ -234,6 +285,12 @@
                 (public-github-cache-component? value remote-start remote-end))
                 (set! index (- remote-end 1))
                 (set! end remote-end)))]
+          [(and
+              cache-path?
+              (or
+                (= index 0)
+                (remote-path-separator? (string.string-ref value (- index 1)))))
+            (set! end (private-cache-component-end value index limit))]
           [else unit])
         (if (> end index)
           (begin
@@ -252,6 +309,48 @@
 (define (json-quote [out : (&mut EventRecord)] [value : (& str)]) : unit
   (json-quote-with-cache-path out value false))
 
+(define (quoted-text-with-cache-path [value : (& str)] [cache-path? : bool]) : String
+  (let
+    [out : EventRecord (EventRecord (buf.byte-buf-builder-with-capacity 64))]
+    (json-quote-with-cache-path (&mut out) value cache-path?)
+    (let
+      [quoted : String (buf.byte-buf-builder-finish-string (& out.bytes))]
+      [safe : EventRecord (EventRecord (buf.byte-buf-builder-with-capacity 64))]
+      [length : i64 (string.string-length (& quoted))]
+      [start : i64 0]
+      [index : i64 0]
+      (while (< index length)
+        (match (utf8.decode-prefix-at (& quoted) index length)
+          [(Scalar scalar next)
+            (let
+              [code : i64 (cast scalar.value : i64)]
+              (when
+                (or
+                  (and (>= code 0x7f) (<= code 0x9f))
+                  (= code 0x061c)
+                  (and (>= code 0x200b) (<= code 0x200f))
+                  (and (>= code 0x2028) (<= code 0x202e))
+                  (and (>= code 0x2060) (<= code 0x206f))
+                  (= code 0xfeff))
+                (append
+                  (&mut safe)
+                  (string.substring (& quoted) start (- index start)))
+                (append (&mut safe) "\\u")
+                (append (&mut safe) (json.hex-digit (/ code 4096)))
+                (append (&mut safe) (json.hex-digit (% (/ code 256) 16)))
+                (append (&mut safe) (json.hex-digit (% (/ code 16) 16)))
+                (append (&mut safe) (json.hex-digit (% code 16)))
+                (set! start next))
+              (set! index next))]
+          [_ (set! index length)]))
+      (if (= start 0)
+        quoted
+        (begin
+          (append
+            (&mut safe)
+            (string.substring (& quoted) start (- length start)))
+          (buf.byte-buf-builder-finish-string (& safe.bytes)))))))
+
 (define (begin-record [kind : (& str)]) : EventRecord
   (let
     [out : EventRecord (EventRecord (buf.byte-buf-builder-with-capacity 256))]
@@ -267,6 +366,12 @@
   (append out ",")
   (json-quote out key)
   (append out ":"))
+
+(define (quoted-text [value : (& str)]) : String
+  (quoted-text-with-cache-path value false))
+
+(define (quoted-cache-path [value : (& str)]) : String
+  (quoted-text-with-cache-path value true))
 
 (define (string-field
   [out : (&mut EventRecord)]

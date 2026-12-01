@@ -1,0 +1,24 @@
+# Declaration-macro output scope (SPEC 3.7.2, #9721, #9723): free template names resolve in the output scope, never at the use site.
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+# #9723 reproducer and its control: the output's flat import supplies `get`.
+dmh_flat_capture|all|-|tests/integration/dmh_flat_capture.tl|11|-|-|dmh_um.tl dmh_gm.tl stdlib/comptime.tl|-
+dmh_flat_control|all|-|tests/integration/dmh_flat_control.tl|11|-|-|dmh_um.tl dmh_gm.tl stdlib/comptime.tl|-
+# A definition-site binding wins over a same-spelling use-site global.
+dmh_defsite_wins|all|-|tests/integration/dmh_defsite_wins.tl|7|-|-|dmh_um.tl dmh_gm.tl stdlib/comptime.tl|-
+# A caller splice keeps the caller's binding.
+dmh_caller_splice|all|-|tests/integration/dmh_caller_splice.tl|11|-|-|dmh_um.tl dmh_gm.tl stdlib/comptime.tl|-
+# #10203 failure shapes: imports the output publishes after, or through a nested output.
+dmh_canonical_direct|all|-|tests/integration/dmh_canonical_direct.tl|11|-|-|dmh_provider.tl dmh_dep.tl stdlib/comptime.tl|-
+dmh_canonical_nested|all|-|tests/integration/dmh_canonical_nested.tl|11|-|-|dmh_provider.tl dmh_dep.tl stdlib/comptime.tl|-
+dmh_macro_before|all|-|tests/integration/dmh_macro_before.tl|11|-|-|dmh_provider.tl dmh_dep.tl stdlib/comptime.tl|-
+dmh_macro_after|all|-|tests/integration/dmh_macro_after.tl|11|-|-|dmh_provider.tl dmh_dep.tl stdlib/comptime.tl|-
+dmh_macro_nested|all|-|tests/integration/dmh_macro_nested.tl|11|-|-|dmh_provider.tl dmh_dep.tl stdlib/comptime.tl|-
+dmh_qualified_nested|all|-|tests/integration/dmh_qualified_nested.tl|11|-|-|dmh_provider.tl dmh_dep.tl stdlib/comptime.tl|-
+dmh_selected_direct|all|-|tests/integration/dmh_selected_direct.tl|11|-|-|dmh_provider.tl dmh_dep.tl stdlib/comptime.tl|-
+dmh_selected_nested|all|-|tests/integration/dmh_selected_nested.tl|11|-|-|dmh_provider.tl dmh_dep.tl stdlib/comptime.tl|-
+dmh_forwarded|all|-|tests/integration/dmh_forwarded.tl|11|-|-|dmh_provider.tl dmh_dep.tl stdlib/comptime.tl|-
+# A name the definition site reaches only qualified comes from the output's flat import.
+dmh_defsite_qualified|all|-|tests/integration/dmh_defsite_qualified.tl|11|-|-|stdlib/vector.tl stdlib/byte_buf.tl|-
+# A use-site selected or flat import never captures: the output's flat import supplies `get`.
+dmh_selected_import|all|-|tests/integration/dmh_selected_import.tl|11|-|-|dmh_um.tl dmh_gm.tl dmh_sel.tl stdlib/comptime.tl|-
+dmh_flat_import|all|-|tests/integration/dmh_flat_import.tl|11|-|-|dmh_um.tl dmh_gm.tl dmh_gl.tl stdlib/comptime.tl|-

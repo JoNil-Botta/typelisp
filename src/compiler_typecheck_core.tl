@@ -65751,6 +65751,15 @@
       [_ unit]))
   false)
 
+;; An `:invalidate` call's argument that would outlive the arena the call
+;; ends: by its type (`tc-check-invalidate-call`), or by the arenas its value
+;; holds, which the ownership graph decides (#9256).
+(define (tc-invalidate-call-passed-message)
+  (:cold) : String
+  (tc-kind-message
+    (ArenaOwnership)
+    "typecheck: an :invalidate call cannot pass a value tied to the arena it destroys under a formal that does not name the arena's lifetime"))
+
 ;; A call through `:invalidate` parameters (#6670). After lifetime
 ;; substitution each invalidated brand must be one the caller may end (a local
 ;; arena's brand, or a lifetime the caller itself invalidates), no two
@@ -65869,9 +65878,7 @@
                   (tc-locate-error-at-expr
                     (tc-context-expr-bases ctx)
                     (tc-global-shared-view arg)
-                    (tc-kind-message
-                      (ArenaOwnership)
-                      "typecheck: an :invalidate call cannot pass a value tied to the arena it destroys under a formal that does not name the arena's lifetime"))))
+                    (tc-invalidate-call-passed-message))))
               (set! brand-cursor (tc-name-id-list-rest brand-cursor))
               (set! lifetime-cursor (tc-name-id-list-rest lifetime-cursor))))])
       (+= index 1))
@@ -140325,6 +140332,20 @@
                         (& diagnostic.fields))
                       "` ends here while a value allocated in it is used later"))
                   "use the value before the arena ends, or clone it out of the arena first"
+                  (tc-selected-source-span (& diagnostic.borrow))
+                  "the arena begins here")))))
+        ;; An `:invalidate` call's argument holds the arena the call ends
+        ;; (#9256), whatever its type names.
+        (when
+          (= diagnostic.access 9)
+          (return
+            (ResultTcUnit.Err
+              (tc-selected-expansion-framed
+                core.source.expansion
+                (tc-rich-error-one-secondary
+                  (tc-selected-source-span (& core.source))
+                  (tc-invalidate-call-passed-message)
+                  "pass a value that does not depend on the arena, or clone it out of the arena first"
                   (tc-selected-source-span (& diagnostic.borrow))
                   "the arena begins here")))))
         (let

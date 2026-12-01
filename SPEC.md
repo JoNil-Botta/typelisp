@@ -7517,7 +7517,10 @@ arena's brand or a lifetime the caller itself invalidates, two arguments cannot
 invalidate the same brand, the call cannot run inside that arena through
 `in-arena`, and the call's result type cannot contain the brand. No other
 argument can carry the brand either, unless its declared formal type names
-`r`: any other formal lifetime outlives the call, which ends the arena. After the
+`r`: any other formal lifetime outlives the call, which ends the arena. The same
+holds by identity (section 5.16): an argument whose value depends on the arena
+the call ends is rejected (E0212) when it is passed under such a lifetime,
+whatever brand its type carries. After the
 arguments move, every caller local, reference, borrow, closure capture, and
 aggregate or container value carrying the brand becomes unusable; atomic users
 must already be joined or released and no live `with` cleanup owner may carry

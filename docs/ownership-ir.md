@@ -789,6 +789,33 @@ an owner can be replaced whole, the context is invariant already. A call
 `(keep (& b) text)` with `text` allocated in `a` therefore gives its result
 the lenders of both arenas and leaves `b` with its own.
 
+An `:invalidate` call also checks its other operands by identity
+(`normalize-lender-passed!`). The callee was checked taking every lifetime of
+its signature to outlive the arena the `:invalidate` parameter ends, except
+that parameter's own lifetime and those its types place over it (`y` in
+`(& y (RefBox r))`): only values of those hold the brand's lender in its body.
+So no other operand may hold a lender the invalidated operand holds under any
+other lifetime. An operand whose shape lines up with its formal's is compared
+position by position, by its own region node at each; any other operand, and
+an indirect call's callee value, counts whole. Typing's check of the
+argument's type (`tc-check-invalidate-call`) cannot see a value whose brand
+was shortened to a local lifetime, as `w` in `[w : (& y i64) v]` passed to
+`[w : (& y i64)]`: the callee would read it after destroying the arena. Such a
+call is rejected at the operand with the same E0212, "an :invalidate call
+cannot pass a value tied to the arena it destroys", and the place the arena
+begins: a reference, a struct, one field of a struct whose formal also names
+the arena's lifetime, and a closure's capture
+(`arena_invalidate_call_held_ref_reject`, `..._held_struct_reject`,
+`..._held_field_reject`, `..._held_capture_reject`). A value of another arena
+passes (`arena_invalidate_call_other_arena_defined`).
+
+For that comparison the lane relates an operand with its `:invalidate` formal
+as an identity past the formal's head position (`NormalizeShapes.call-ends`).
+The two shapes do not line up otherwise, and a transfer that does not line up
+relates every region both ways: the ended owner's lenders would lie under
+every lifetime of the call, and a result the call returns from another arena
+would hold the ended one.
+
 Not ended by identity: `arena.rewind-safe!` (a phase has no lender: a value
 allocated before the phase must stay usable after the rewind, so the owner's
 loan cannot end there). It keeps its end by brand, as the previous section

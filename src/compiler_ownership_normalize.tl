@@ -117,7 +117,9 @@
   ;; borrow through a shared reference, 6 a call that may assign the global
   ;; (`callee` and `global` name the effect-graph nodes, else -1), 8 an end
   ;; of the arena `name` holds while a value allocated in it is used later
-  ;; (`borrow` is where that arena's lender was made).
+  ;; (`borrow` is where that arena's lender was made), 9 an `:invalidate`
+  ;; call's argument that holds the arena the call ends under a lifetime the
+  ;; callee takes to outlive it (`borrow` as for 8).
   (access i64)
   (borrow own.OwnershipSource)
   (callee i64)
@@ -10740,6 +10742,9 @@
   ;; Lender lane, per call: its result place carries a caller-added
   ;; allocation tag, one position the signature's result does not have.
   (call-result-tags NormalizeBools)
+  ;; Lender lane, per call operand: its formal is an `(:invalidate r T)`
+  ;; type, whose head position an operand typed `T` does not have.
+  (call-ends NormalizeBools)
   (return-shape i64)
   ;; The signature's lifetime names: universal regions.
   (universal (__tl_dyn-array i64))
@@ -10948,6 +10953,14 @@
           shapes
           shapes.call-result-tags.len
           (array-length shapes.call-result-tags.items)
+          1)))
+    (when
+      (and (not ret?) shapes.lender?)
+      (try
+        (normalize-shape-column!
+          shapes
+          shapes.call-ends.len
+          (array-length shapes.call-ends.items)
           1)))
     (normalize-shape-column! shapes len cap 1)))
 
@@ -12339,6 +12352,7 @@
     (normalize-i64s)
     (normalize-i64s)
     (normalize-bools)
+    (normalize-bools)
     -1
     (normalize-no-i64s)
     (__tl_make-array i64 cache-size)
@@ -12447,7 +12461,20 @@
                                 (ast.ast-type-id-fallback)))))
                         -1)]
                     (try (normalize-shape-call-room! (&mut shapes) false))
-                    (normalize-i64s-push! (&mut shapes.call-shapes) shape))
+                    (normalize-i64s-push! (&mut shapes.call-shapes) shape)
+                    (when
+                      lender?
+                      (normalize-bools-push!
+                        (&mut shapes.call-ends)
+                        (and
+                          (>= shape 0)
+                          (match (ast.ty-node-get
+                            (ast.ast-type-list-get
+                              (& params)
+                              (- operand first)
+                              (ast.ast-type-id-fallback)))
+                            [(ast.AstType.Invalidate _ _) true]
+                            [_ false])))))
                   (set! operand (+ operand 1)))
                 (let
                   [shape : i64
@@ -12494,6 +12521,9 @@
                 (while (< operand (array-ref state.call-counts.items index))
                   (try (normalize-shape-call-room! (&mut shapes) false))
                   (normalize-i64s-push! (&mut shapes.call-shapes) -1)
+                  (when
+                    lender?
+                    (normalize-bools-push! (&mut shapes.call-ends) false))
                   (set! operand (+ operand 1)))
                 (try (normalize-shape-call-room! (&mut shapes) true))
                 (normalize-i64s-push! (&mut shapes.call-ret-shapes) -1)
@@ -13765,17 +13795,36 @@
                       (>= pshape 0)
                       (= (array-ref shapes.lens.items pshape) 0)
                       (= (array-ref shapes.lens.items formal) 0))
-                    (normalize-relate!
-                      (&mut edges)
-                      nodes
-                      shapes
-                      (normalize-region-root state place)
-                      pshape
-                      0
-                      key
-                      formal
-                      0
-                      false))))))
+                    (let
+                      ;; An `:invalidate` formal has a head position that an
+                      ;; operand which is not itself such a parameter lacks,
+                      ;; and makes the rest invariant. The lane relates the
+                      ;; rest as an identity: a transfer whose shapes do not
+                      ;; line up would put the ended owner's lenders under
+                      ;; every lifetime of the call
+                      ;; (`normalize-lender-passed!`).
+                      [ended? : bool
+                        (and
+                          shapes.lender?
+                          (array-ref shapes.call-ends.items slot)
+                          (>= pshape 0)
+                          (> (array-ref shapes.lens.items pshape) 0)
+                          (=
+                            (+ (array-ref shapes.lens.items pshape) 1)
+                            (array-ref shapes.lens.items formal)))]
+                      (normalize-relate!
+                        (&mut edges)
+                        nodes
+                        shapes
+                        (normalize-region-root state place)
+                        pshape
+                        0
+                        key
+                        formal
+                        (if ended?
+                          1
+                          0)
+                        ended?)))))))
           (set! operand (+ operand 1)))
         (let
           [res-place : i64 (array-ref state.call-results.items index)]
@@ -16325,7 +16374,12 @@
   (use-blocks (__tl_dyn-array i64))
   (use-indices (__tl_dyn-array i64))
   (use-places (__tl_dyn-array i64))
-  (use-rows (__tl_dyn-array i64)))
+  (use-rows (__tl_dyn-array i64))
+  ;; An `:invalidate` call's operand that holds a lender the call ends under
+  ;; a lifetime its callee takes to outlive the call, and that lender
+  ;; (`normalize-lender-passed!`); -1 each for none.
+  (passed i64)
+  (passed-lender i64))
 
 (defenum OwnershipNormalizedLenders
   (Clear)
@@ -17082,12 +17136,16 @@
             (normalize-no-i64s)
             (normalize-no-i64s)
             (normalize-no-i64s)
-            (normalize-no-i64s)))))
+            (normalize-no-i64s)
+            -1
+            -1))))
     (let
       [rows : (__tl_dyn-array i64)
         (__tl_make-array i64 (* state.place-count words))]
       [pointed : (__tl_dyn-array i64)
         (__tl_make-array i64 (* state.place-count words))]
+      [passed : i64 -1]
+      [passed-lender : i64 -1]
       [demand : (__tl_dyn-array i64) (__tl_make-array i64 (* uses words))]
       [one : (__tl_dyn-array i64) (__tl_make-array i64 words)]
       [keep : (__tl_dyn-array bool) (__tl_make-array bool state.place-count)]
@@ -17105,7 +17163,9 @@
           uses
           words
           (&mut rows)
-          (&mut pointed)))
+          (&mut pointed)
+          (&mut passed)
+          (&mut passed-lender)))
       ;; Splitting a reassigned place redirects its reads and uses to its
       ;; definitions' values. Where the unsplit lane gives neither the place
       ;; nor any value it is defined from a lender, that changes no row, so
@@ -17172,7 +17232,9 @@
             uses
             words
             (&mut rows)
-            (&mut pointed))))
+            (&mut pointed)
+            (&mut passed)
+            (&mut passed-lender))))
       ;; An invalidated parameter's brand is discharged at its exit.
       (set! index 0)
       (while (and (>= state.exit-holder 0) (< index loans))
@@ -17215,7 +17277,9 @@
           (normalize-clone-i64-array (& state.use-blocks))
           (normalize-clone-i64-array (& state.use-indices))
           (normalize-clone-i64-array (& state.use-places))
-          demand)))))
+          demand
+          passed
+          passed-lender)))))
 
 ;; Whether place `place` may hold a lender (`normalize-lender-rows!`).
 (define (normalize-lender-row?
@@ -17232,6 +17296,279 @@
       (set! word (+ word 1)))
     false))
 
+;; The first lender both the row at `a` of `left` and the row at `b` of
+;; `right` hold (rows of `words` words), or -1.
+(define (normalize-rows-meet
+  [left : (& left (__tl_dyn-array i64))]
+  [a : i64]
+  [right : (& right (__tl_dyn-array i64))]
+  [b : i64]
+  [words : i64]) : i64
+  (let
+    [word : i64 0]
+    (while (< word words)
+      (let
+        [both : i64
+          (bit-and (array-ref left (+ a word)) (array-ref right (+ b word)))]
+        (when (!= both 0) (return (+ (* word 64) (normalize-low-bit both 0)))))
+      (set! word (+ word 1)))
+    -1))
+
+;; An `:invalidate` call's operand that its callee would read after the arena
+;; ends (#9256). A callee takes every lifetime of its signature to outlive the
+;; arena an `:invalidate` parameter ends, except that parameter's own lifetime
+;; and those its types place over it (`normalize-lender-under!`): its checked
+;; body reads no value of those after the end. So no other operand may hold a
+;; lender the invalidated operand holds under any other lifetime, whatever its
+;; type says. Returns the first operand that does and sets `lender`, or -1.
+(define (normalize-lender-passed!
+  [state : (&mut state NormalizeState)]
+  [shapes : (& shapes NormalizeShapes)]
+  [nodes : (& nodes NormalizeNodes)]
+  [edges : (& edges NormalizeRegionEdges)]
+  [bits : (& bits (__tl_dyn-array i64))]
+  [rows : (& rows (__tl_dyn-array i64))]
+  [words : i64]
+  [lender : (&mut lender i64)]) : NormalizeInt
+  (let
+    [call : i64 0]
+    (while (< call state.call-sigs.len)
+      (let
+        [start : i64 (array-ref state.call-starts.items call)]
+        [operand : i64 0]
+        (try
+          (normalize-charge! state 0 (array-ref state.call-counts.items call) 0))
+        (while (< operand (array-ref state.call-counts.items call))
+          (when
+            (array-ref shapes.call-ends.items (+ start operand))
+            (let
+              [passed : i64
+                (try
+                  (normalize-lender-outlived!
+                    state
+                    shapes
+                    nodes
+                    edges
+                    bits
+                    rows
+                    words
+                    call
+                    operand
+                    (normalize-shape-first
+                      shapes
+                      (array-ref shapes.call-shapes.items (+ start operand)))
+                    lender))]
+              (when (>= passed 0) (return (NormalizeInt.Ok passed)))))
+          (set! operand (+ operand 1))))
+      (set! call (+ call 1)))
+    (NormalizeInt.Ok -1)))
+
+;; For call `call`, whose operand `operand` an `:invalidate` parameter of
+;; lifetime `lifetime` takes: the first other operand that holds one of that
+;; operand's lenders under a lifetime the callee takes to outlive the call
+;; (`normalize-lender-outlives?`), with that lender in `lender`, or -1.
+(define (normalize-lender-outlived!
+  [state : (&mut state NormalizeState)]
+  [shapes : (& shapes NormalizeShapes)]
+  [nodes : (& nodes NormalizeNodes)]
+  [edges : (& edges NormalizeRegionEdges)]
+  [bits : (& bits (__tl_dyn-array i64))]
+  [rows : (& rows (__tl_dyn-array i64))]
+  [words : i64]
+  [call : i64]
+  [operand : i64]
+  [lifetime : i64]
+  [lender : (&mut lender i64)]) : NormalizeInt
+  (let
+    [start : i64 (array-ref state.call-starts.items call)]
+    [operands : i64 (array-ref state.call-counts.items call)]
+    [ended : i64 (array-ref state.call-operands.items (+ start operand))]
+    [under : (__tl_dyn-array i64) (normalize-no-i64s)]
+    [solved? : bool false]
+    [other : i64 0]
+    (when (< ended 0) (return (NormalizeInt.Ok -1)))
+    (try (normalize-charge! state 0 (* operands words) 0))
+    (while (< other operands)
+      (let
+        [place : i64 (array-ref state.call-operands.items (+ start other))]
+        [held : i64
+          (if (or (= other operand) (< place 0))
+            -1
+            (normalize-rows-meet
+              rows
+              (* place words)
+              rows
+              (* ended words)
+              words))]
+        (when
+          (>= held 0)
+          (unless
+            solved?
+            (set! solved? true)
+            (set!
+              under
+              (try
+                (normalize-lender-under! state shapes nodes edges call lifetime))))
+          (when
+            (normalize-lender-outlives?
+              (& state)
+              shapes
+              nodes
+              bits
+              rows
+              words
+              call
+              (& under)
+              place
+              (array-ref shapes.call-shapes.items (+ start other))
+              (* ended words))
+            (set! (deref lender) held)
+            (return (NormalizeInt.Ok place)))))
+      (set! other (+ other 1)))
+    (NormalizeInt.Ok -1)))
+
+;; Per node of call `call`'s instance: whether it is lifetime `lifetime`'s or
+;; one that lifetime's loans flow into within the instance, the outlives edges
+;; of the signature's own types (`y` in `(& y (RefBox r))` for `r`).
+(define (normalize-lender-under!
+  [state : (&mut state NormalizeState)]
+  [shapes : (& shapes NormalizeShapes)]
+  [nodes : (& nodes NormalizeNodes)]
+  [edges : (& edges NormalizeRegionEdges)]
+  [call : i64]
+  [lifetime : i64]) : NormalizeWords
+  (let
+    [first : i64 (array-ref nodes.call-first call)]
+    [count : i64 (array-ref nodes.call-count call)]
+    [ended : i64 (normalize-node-of nodes shapes (- -2 call) lifetime)]
+    [under : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+    [changed? : bool (>= ended 0)]
+    (when changed? (set! (array-ref under (- ended first)) 1))
+    (while changed?
+      (let
+        [edge : i64 0]
+        (set! changed? false)
+        (try (normalize-charge! state 0 edges.from.len 0))
+        (while (< edge edges.from.len)
+          (let
+            [from : i64 (- (array-ref edges.from.items edge) first)]
+            [to : i64 (- (array-ref edges.to.items edge) first)]
+            (when
+              (and
+                (>= from 0)
+                (< from count)
+                (>= to 0)
+                (< to count)
+                (= (array-ref under from) 1)
+                (= (array-ref under to) 0))
+              (set! (array-ref under to) 1)
+              (set! changed? true)))
+          (set! edge (+ edge 1)))))
+    (NormalizeWords.Ok under)))
+
+;; Whether operand `place` of call `call`, passed to the formal of shape
+;; `formal` (-1 the callee value of an indirect call), holds a lender of the
+;; row at `ended` under a lifetime outside `under`. Shapes that line up are compared position
+;; by position, by the operand's own node at each; otherwise the whole operand
+;; counts unless every lifetime the formal names is in `under`. A callee value
+;; counts when no lifetime in `under` relates it with the call's operands.
+(define (normalize-lender-outlives?
+  [state : (& state NormalizeState)]
+  [shapes : (& shapes NormalizeShapes)]
+  [nodes : (& nodes NormalizeNodes)]
+  [bits : (& bits (__tl_dyn-array i64))]
+  [rows : (& rows (__tl_dyn-array i64))]
+  [words : i64]
+  [call : i64]
+  [under : (& under (__tl_dyn-array i64))]
+  [place : i64]
+  [formal : i64]
+  [ended : i64]) : bool
+  (let
+    [first : i64 (array-ref nodes.call-first call)]
+    [shape : i64 (array-ref shapes.place-shapes place)]
+    [root : i64 (normalize-region-root state place)]
+    [names : i64 (normalize-shape-name-count shapes formal false)]
+    [index : i64 0]
+    (if (and
+      (normalize-shape-flat? shapes formal)
+      (normalize-shape-flat? shapes shape)
+      (> (array-ref shapes.lens.items shape) 0)
+      (=
+        (array-ref shapes.lens.items shape)
+        (array-ref shapes.lens.items formal)))
+      (begin
+        (while (< index (array-ref shapes.lens.items shape))
+          (let
+            [node : i64
+              (-
+                (normalize-node-of
+                  nodes
+                  shapes
+                  (- -2 call)
+                  (array-ref
+                    shapes.flat-names.items
+                    (+ (array-ref shapes.flat-first.items formal) index)))
+                first)]
+            [held : i64
+              (normalize-node-of
+                nodes
+                shapes
+                root
+                (array-ref
+                  shapes.flat-names.items
+                  (+ (array-ref shapes.flat-first.items shape) index)))]
+            (when
+              (and
+                (not
+                  (and
+                    (>= node 0)
+                    (< node (array-length under))
+                    (= (array-ref under node) 1)))
+                (or
+                  (< held 0)
+                  (>=
+                    (normalize-rows-meet bits (* held words) rows ended words)
+                    0)))
+              (return true)))
+          (set! index (+ index 1)))
+        false)
+      (begin
+        (while (< index names)
+          (let
+            [node : i64
+              (-
+                (normalize-node-of
+                  nodes
+                  shapes
+                  (- -2 call)
+                  (normalize-shape-name-at shapes formal false index))
+                first)]
+            (unless
+              (and
+                (>= node 0)
+                (< node (array-length under))
+                (= (array-ref under node) 1))
+              (return true)))
+          (set! index (+ index 1)))
+        (when (>= formal 0) (return (= names 0)))
+        ;; An indirect call's callee value relates both ways with every
+        ;; region of the instance that the call does not choose
+        ;; (`normalize-relate-callee!`): where the ended lifetime's is one, the
+        ;; callee holds the operand's lenders through this very call, and
+        ;; what it captured cannot be told apart.
+        (set! index 0)
+        (while (< index (array-length under))
+          (when
+            (and
+              (= (array-ref under index) 1)
+              (not
+                (normalize-call-owned-lifetime?
+                  (array-ref nodes.names.items (+ first index)))))
+            (return false))
+          (set! index (+ index 1)))
+        true))))
+
 ;; The lane's per-place rows (`rows`, and `pointed` for referents) over the
 ;; current notes, solved with the lane's seeds as the origins; the notes'
 ;; own origins are kept.
@@ -17247,7 +17584,9 @@
   [uses : i64]
   [words : i64]
   [rows : (&mut rows (__tl_dyn-array i64))]
-  [pointed : (&mut pointed (__tl_dyn-array i64))]) : NormalizeUnit
+  [pointed : (&mut pointed (__tl_dyn-array i64))]
+  [passed : (&mut passed i64)]
+  [passed-lender : (&mut passed-lender i64)]) : NormalizeUnit
   (let
     [index : i64 0]
     [shapes : NormalizeShapes
@@ -17371,6 +17710,18 @@
             rows
             pointed)
           (set! index (+ index 1)))
+        (set!
+          (deref passed)
+          (try
+            (normalize-lender-passed!
+              state
+              (& shapes)
+              (& nodes)
+              (& edges)
+              (& bits)
+              rows
+              words
+              passed-lender)))
         (NormalizeUnit.Ok unit)]
       [(NormalizeWords.Err failure) (NormalizeUnit.Err failure)])))
 
@@ -17543,12 +17894,49 @@
           0)))
     1))
 
+;; The failure of an `:invalidate` call whose operand `arena.passed` holds
+;; the arena the call ends (`normalize-lender-passed!`), reported at that
+;; operand with where the arena's lender was made.
+(define (normalize-passed-failure
+  [state : (& state NormalizeState)]
+  [arena : (& arena OwnershipNormalizedArena)])
+  (:cold) : NormalizeUnit
+  (let
+    [loan : i64 (normalize-lender-loan state arena arena.passed-lender)]
+    [source : (& state own.OwnershipSource)
+      (& (array-ref state.body.places arena.passed).source)]
+    (NormalizeUnit.Err
+      (box
+        (OwnershipNormalizeFailure.Borrowed
+          (own.OwnershipFailure
+            own.OwnershipFailureKind.Loan
+            -1
+            -1
+            arena.passed
+            -1
+            loan
+            (own.ownership-source-copy source)
+            "an :invalidate call passes a value of the arena it ends")
+          (OwnershipBorrowDiagnostic
+            (normalize-binder-name
+              state
+              (normalize-place-root state arena.passed))
+            (normalize-no-i64s)
+            9
+            (own.ownership-source-copy
+              (if (>= loan 0)
+                (& (array-ref state.body.loans loan).source)
+                source))
+            -1
+            -1))))))
+
 ;; G1 use rows refer to points before the ordinary liveness pass inserts
 ;; instructions. Bucket them at those exact points, emit holder-keyed demands,
 ;; and relocate the ordinary notes to the same original instructions.
 (define (normalize-authority-uses!
   [state : (&mut state NormalizeState)]
   [arena : (& arena OwnershipNormalizedArena)]) : NormalizeUnit
+  (when (>= arena.passed 0) (return (normalize-passed-failure (& state) arena)))
   (when
     (= (array-length state.arena-loans.cells) 0)
     (return (NormalizeUnit.Ok unit)))

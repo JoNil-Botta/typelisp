@@ -71831,8 +71831,8 @@
   [sret-var : i64]) : ResultLowerState
   (lower-tail-expr-at ctx state env type-env expr (No) ret-ty sret-var))
 
-;; Keep the span-bearing view through a tail dispatch in an imported
-;; expansion. The normal tail cases still see the same unwrapped syntax.
+;; Keep the span-bearing view through a tail dispatch in a foreign template.
+;; Operands from the declaration file resume its ordinary tail span selection.
 (define (lower-tail-expr-at
   [ctx : tc_core.TcContext]
   [state : LowerState]
@@ -71967,19 +71967,21 @@
     [_
       (match origin
         [(Some view)
-          (if (>=
-            (compiler-lower-state-expression-source-path-id
-              (lower-state-owner state))
-            0)
-            (lower-return-expr-generic
-              ctx
-              state
-              env
-              type-env
-              (& expr)
-              (& view)
-              ret-ty)
-            (lower-return-expr ctx state env type-env expr ret-ty sret-var))]
+          (let
+            [owner : CompilerLowerState (lower-state-owner state)]
+            [path : i64 (compiler-lower-state-expression-source-path-id owner)]
+            (if (and
+              (>= path 0)
+              (!= path (compiler-lower-state-current-source-path-id owner)))
+              (lower-return-expr-generic
+                ctx
+                state
+                env
+                type-env
+                (& expr)
+                (& view)
+                ret-ty)
+              (lower-return-expr ctx state env type-env expr ret-ty sret-var)))]
         [(No) (lower-return-expr ctx state env type-env expr ret-ty sret-var)])]))
 
 (define (lower-param-count [params : (& params ast.AstParamList)]) : i64

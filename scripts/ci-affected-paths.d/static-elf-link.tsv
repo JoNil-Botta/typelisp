@@ -1,6 +1,6 @@
 path	required	advisory	reason
-src/linker_elf_static*.tl	stage2-static-elf-link	-	Input to the static ELF build and execution oracle.
-src/linker_static_graph.tl	stage2-static-elf-link,stage2-static-pe-link	-	Input to the static ELF build and execution oracle.
+src/linker_elf_static*.tl	stage2-static-elf-link,stage2-linker-benchmark-smoke	-	Input to the static ELF build, execution oracle, and linker benchmark driver.
+src/linker_static_graph.tl	stage2-static-elf-link,stage2-static-pe-link,stage2-linker-benchmark-smoke	-	Input to the static ELF/PE build oracles and linker benchmark driver.
 tools/elf-static-oracle/*	stage2-static-elf-link	-	Input to the static ELF build and execution oracle.
 scripts/verify-static-elf-link.sh	stage2-static-elf-link	-	Input to the static ELF build and execution oracle.
 tests/integration/sync_mutex_thread_runtime.tl	stage2-static-elf-link	-	Input to the static ELF build and execution oracle.

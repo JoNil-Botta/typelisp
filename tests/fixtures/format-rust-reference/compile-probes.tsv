@@ -1,0 +1,26 @@
+# feature-id	Rust verdict	Rust primary error (if rejected)	Rust statements
+align-fill-multibyte	accept	-	format!("{:é>5}", "x");
+argument-bare-underscore	reject	invalid format string: invalid argument name `_`	format!("{_}");
+argument-duplicate-name	reject	duplicate argument named `name`	format!("{name}", name = 7, name = 8);
+argument-index-overflow	reject	invalid format string: integer `65536` does not fit into the type `u16` whose range is `0..=65535`	format!("{65536}", 7);
+argument-index-range	reject	invalid reference to positional argument 1 (there is 1 argument)	format!("{1}", 7);
+argument-missing-implicit	reject	2 positional arguments in format string, but there is 1 argument	format!("{} {}", 7);
+argument-positional-after-named	reject	positional arguments cannot follow named arguments	format!("{} {name}", name = 7, 8);
+argument-raw-name	reject	invalid format string: raw identifiers are not supported	let r#type = 7; format!("{r#type}");
+argument-unknown-capture	reject	cannot find value `missing` in this scope	format!("{missing}");
+argument-unused-named	reject	named argument never used	format!("{}", 7, name = 8);
+argument-unused-positional	reject	argument never used	format!("{0}", 7, 8);
+option-duplicated	reject	invalid format string: expected `}`, found `#`	format!("{:##x}", 7);
+option-order	reject	invalid format string: the `+` sign flag must appear after `:` in a format string	format!("{:5+}", 7);
+precision-duplicate-dollar	reject	invalid format string: expected `}`, found `2`	format!("{:.1$2$}", 7, 2usize, 3usize);
+precision-duplicate-star	reject	invalid format string: expected `}`, found `.`	format!("{:.*.*}", 2usize, 7);
+precision-missing	accept	-	format!("{:.}", 7);
+precision-overflow	reject	invalid format string: integer `65536` does not fit into the type `u16` whose range is `0..=65535`	format!("{:.65536}", 7);
+replay-lifetime-escape	reject	`value` does not live long enough	let arguments = { let value = String::from("value"); format_args!("{}", value) }; println!("{arguments}");
+selector-unknown	reject	unknown format trait `q`	format!("{:q}", 7);
+unmatched-close	reject	invalid format string: unmatched `}` found	format!("prefix }");
+unmatched-open	reject	invalid format string: expected `}` but string was terminated	format!("prefix {");
+whitespace-interior	reject	invalid format string: expected `}`, found `h`	format!("{name here}");
+whitespace-unicode	accept	-	let name = 7; format!("{name }");
+width-count-type	reject	mismatched types	format!("{:1$}", "x", 4i32);
+width-overflow	reject	invalid format string: integer `65536` does not fit into the type `u16` whose range is `0..=65535`	format!("{:65536}", "x");

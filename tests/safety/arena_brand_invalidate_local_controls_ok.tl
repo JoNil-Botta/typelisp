@@ -1,6 +1,5 @@
-;; #9612: a brand the call invalidates outlives no lifetime of the body other
-;; than a nested lambda's own, and values typed with the brand itself stay
-;; usable until it ends.
+;; #9612: values typed with a brand the call invalidates stay usable until it
+;; ends, in the body and in a nested lambda.
 (import stdlib.arena)
 
 (defstruct RefBox

@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tools/embedded-stdlib-payload/verify.tl	embedded-stdlib-build-payload	@compiler	Verifies both source views for every embedded stdlib payload.

@@ -1,8 +1,9 @@
+(import compiler_embedded_stdlib as ces)
+
 ;; compiler_semantic_index.tl - Owned semantic source index for compiler tooling.
 (import stdlib.iterator)
 (import compiler_owned_view as owned_view)
 (import stdlib.str_cat_runtime as str_cat)
-(import stdlib.byte_buf)
 (import stdlib.io)
 (import stdlib.arena)
 (import stdlib.string)
@@ -1539,6 +1540,76 @@
           start
           (+ start (compiler-semantic-i64-min (- target-col 1) (- limit start)))))]))
 
+;; Omitted ranges retain their newlines. Within each line, advance over the
+;; removed bytes that precede the projected position. At a collapsed boundary
+;; a start belongs to the text on its right and an exclusive end to its left.
+(define (compiler-semantic-canonical-column
+  [ranges : (& ces.CompilerEmbeddedStdlibTestRanges)]
+  [starts : (& starts (__tl_dyn-array i64))]
+  [source : (& source str)]
+  [line : i64]
+  [col : i64]
+  [start? : bool])
+  (:cold) : i64
+  (match ranges
+    [(Unscannable) col]
+    [(Ranges omitted count)
+      (when (or (<= line 0) (> line (array-length starts))) (return col))
+      (let
+        [first : i64 (array-ref starts (- line 1))]
+        [limit : i64
+          (if (< line (array-length starts))
+            (- (array-ref starts line) 1)
+            (string.string-length source))]
+        [offset : i64 (+ first col -1)]
+        (for [index (iterator.range 0 count)]
+          (let
+            [at : i64 (array-ref omitted (* index 2))]
+            [end : i64 (+ (array-ref omitted (+ (* index 2) 1)) 1)]
+            [byte : i64
+              (if (< at first)
+                first
+                at)]
+            (while (< byte (compiler-semantic-i64-min end limit))
+              (when
+                (or (> byte offset) (and (= byte offset) (not start?)))
+                (return (+ (- offset first) 1)))
+              (unless
+                (ces.compiler-embedded-stdlib-omission-retains-byte?
+                  (string.string-ref source byte))
+                (+= offset 1))
+              (+= byte 1))))
+        (+ (- offset first) 1))]))
+
+(define (compiler-semantic-canonical-origin
+  [ranges : (& ces.CompilerEmbeddedStdlibTestRanges)]
+  [state : (& state CompilerSemanticWalkState)]
+  [origin : ast.AstSourceSpan])
+  (:cold) : ast.AstSourceSpan
+  (match ranges
+    [(Unscannable) origin]
+    [_
+      (let
+        [start-line : i64 (ast.ast-source-span-start-line origin)]
+        [end-line : i64 (ast.ast-source-span-end-line origin)]
+        (ast.ast-source-span
+          start-line
+          (compiler-semantic-canonical-column
+            ranges
+            (& state.line-starts)
+            (& state.source)
+            start-line
+            (ast.ast-source-span-start-col origin)
+            true)
+          end-line
+          (compiler-semantic-canonical-column
+            ranges
+            (& state.line-starts)
+            (& state.source)
+            end-line
+            (ast.ast-source-span-end-col origin)
+            false)))]))
+
 (define (compiler-semantic-state-source-offset
   [state : (& state CompilerSemanticWalkState)]
   [target-line : i64]
@@ -1885,10 +1956,18 @@
           (compiler-semantic-decl-type ctx env (deref inner) kind name-id name)]
         [_ "macro"])]
     [_
-      (match (tc.tc-lookup-visible-id ctx env name-id)
+      ;; Render the resolved declaration's own type. A visibility lookup can
+      ;; find an unrelated binding with the same name at the use site.
+      (match (tc.tc-top-decl-type ctx decl)
         [(Ok ty) (tc.tc-type-render ty)]
         [(Err _)
-          (match (tc.tc-top-decl-type ctx decl)
+          (match (tc.tc-lookup-persistent-key-id
+            env
+            (tc.tc-module-name-id-by-id-for-session
+              (tc.tc-context-structural-session ctx)
+              (tc.tc-context-module-id ctx)
+              name-id)
+            name-id)
             [(Ok ty) (tc.tc-type-render ty)]
             [(Err _) ""])])]))
 
@@ -5893,17 +5972,14 @@
     [_ unit]))
 
 (define (compiler-semantic-source-for-path
-  [path : String]
+  [path : (& path str)]
   [entry-path : (& entry-path str)]
   [entry-source : (& entry-source str)])
-  (:cold) : String
+  (:cold) : cload.CompilerLoadCanonicalSource
   (cond
-    [(string.eq path entry-path) (string.copy entry-source)]
-    [(and
-        (not (string.eq path ""))
-        (io.file-exists? (owned_view.compiler-owned-shared-view path)))
-      (byte_buf.to-string (io.read-file path))]
-    [else ""]))
+    [(string.eq path entry-path) (CanonicalDisk (string.copy entry-source))]
+    [(string.eq path "") (CanonicalDisk "")]
+    [else (cload.compiler-load-canonical-source path)]))
 
 (define (compiler-semantic-record-macro-call-site!
   [state : CompilerSemanticWalkState]
@@ -6017,7 +6093,12 @@
           (set! cached-path (string.copy (& path)))
           (set!
             cached-source
-            (compiler-semantic-source-for-path path entry-path entry-source))
+            (match (compiler-semantic-source-for-path
+              (& path)
+              entry-path
+              entry-source)
+              [(CanonicalDisk source) source]
+              [_ ""]))
           (set!
             cached-starts
             (source_text.source-text-line-starts (& cached-source)))
@@ -6884,6 +6965,8 @@
             (__tl_make-array i64 13))]
         [cached-path : String ""]
         [cached-source : String ""]
+        [cached-embedded? : bool false]
+        [cached-omissions : ces.CompilerEmbeddedStdlibTestRanges (Unscannable)]
         [form-search-start : i64 0]
         (for [index (iterator.range 0 (ast.ast-decl-list-len (& decls)))]
           (let
@@ -6923,18 +7006,24 @@
               path-changed
               (set! cached-path (string.copy (& path)))
               (set! form-search-start 0)
+              (set! cached-embedded? false)
               (set!
                 cached-source
-                (cond
-                  [(string.eq path entry-path) (string.copy (& entry-source))]
-                  [(and
-                      (not (string.eq path ""))
-                      (io.file-exists?
-                        (owned_view.compiler-owned-shared-view path)))
-                    (byte_buf.to-string
-                      (io.read-file
-                        (owned_view.compiler-owned-shared-view path)))]
-                  [else ""]))
+                (match (compiler-semantic-source-for-path
+                  (& path)
+                  (& entry-path)
+                  (& entry-source))
+                  [(CanonicalDisk text) text]
+                  [(CanonicalEmbedded text)
+                    (set! cached-embedded? true)
+                    text]
+                  [_ ""]))
+              (set!
+                cached-omissions
+                (if cached-embedded?
+                  (ces.compiler-embedded-stdlib-inline-test-ranges
+                    (& cached-source))
+                  (Unscannable)))
               (set! walk-state.path (string.copy (& path)))
               (set! walk-state.source (string.copy (& cached-source)))
               (set!
@@ -6993,6 +7082,11 @@
                   (owned_view.compiler-owned-shared-view decl))
                   [(Some origin)
                     (let
+                      [origin : ast.AstSourceSpan
+                        (compiler-semantic-canonical-origin
+                          (& cached-omissions)
+                          (& walk-state)
+                          origin)]
                       [form-start : i64
                         (if (or generated (string.eq cached-source ""))
                           -1
@@ -7021,10 +7115,17 @@
                       (tc.tc-context-structural-session walk-state.ctx)
                       name-id)]
                   [maybe-origin : parse_core.CompilerParseMaybeDeclSpan
-                    (compiler-semantic-decl-origin
+                    (match (compiler-semantic-decl-origin
                       (& decls)
                       index
-                      (owned_view.compiler-owned-shared-view decl))]
+                      (owned_view.compiler-owned-shared-view decl))
+                      [(Some origin)
+                        (Some
+                          (compiler-semantic-canonical-origin
+                            (& cached-omissions)
+                            (& walk-state)
+                            origin))]
+                      [(None) None])]
                   [semantic-origin : CompilerSemanticMaybeOrigin
                     (match kind
                       [(or (Struct) (Enum))
@@ -7065,7 +7166,14 @@
                       [(Some origin)
                         (compiler-semantic-exact-span-from-origin
                           walk-state
-                          origin)]
+                          (parse_core.CompilerParseSemanticOrigin
+                            origin.kind
+                            origin.written-name
+                            (compiler-semantic-canonical-origin
+                              (& cached-omissions)
+                              (& walk-state)
+                              origin.span)
+                            origin.ordinal))]
                       [(None)
                         (match maybe-origin
                           [(Some origin)
@@ -7178,6 +7286,7 @@
                           (owned_view.compiler-owned-shared-view span)
                           (and
                             (not generated)
+                            (not cached-embedded?)
                             has-origin
                             (>= span.start-byte 0))
                           provenance))]
@@ -7191,9 +7300,11 @@
                         (+ record-index 1))
                       unit)))]
               [(None) unit])
-            (compiler-semantic-walk-decl!
-              (owned_view.compiler-owned-shared-view walk-state)
-              decl)))
+            (unless
+              cached-embedded?
+              (compiler-semantic-walk-decl!
+                (owned_view.compiler-owned-shared-view walk-state)
+                decl))))
         (tc.tc-context-restore-provider!
           ctx
           previous-provider

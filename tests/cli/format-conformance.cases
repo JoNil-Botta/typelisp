@@ -372,6 +372,125 @@ exec sh "{{root}}/scripts/verify-format-conformance.sh" --case "{{compiler}}" "{
 exit 0
 stderr empty
 
+case format-conformance-rust-doc-escaping
+source tests/format_conformance/runtime/rust-doc-escaping.tl
+each source embedded
+exec sh "{{root}}/scripts/verify-format-conformance.sh" --case "{{compiler}}" "{{dir}}" "{{root}}/tests/format_conformance/runtime/rust-doc-escaping.tl" "{{root}}/tests/format_conformance/runtime/rust-doc-escaping.expected" runtime-success String "{{each}}"
+exit 0
+stderr empty
+
+case format-conformance-rust-doc-exponent
+source tests/format_conformance/runtime/rust-doc-exponent.tl
+each source embedded
+exec sh "{{root}}/scripts/verify-format-conformance.sh" --case "{{compiler}}" "{{dir}}" "{{root}}/tests/format_conformance/runtime/rust-doc-exponent.tl" "{{root}}/tests/format_conformance/runtime/rust-doc-exponent.expected" runtime-success stdout "{{each}}"
+exit 0
+stderr empty
+
+case format-conformance-rust-doc-fill-alignment
+source tests/format_conformance/runtime/rust-doc-fill-alignment.tl
+each source embedded
+exec sh "{{root}}/scripts/verify-format-conformance.sh" --case "{{compiler}}" "{{dir}}" "{{root}}/tests/format_conformance/runtime/rust-doc-fill-alignment.tl" "{{root}}/tests/format_conformance/runtime/rust-doc-fill-alignment.expected" runtime-success String "{{each}}"
+exit 0
+stderr empty
+
+case format-conformance-rust-doc-format
+source tests/format_conformance/runtime/rust-doc-format.tl
+each source embedded
+exec sh "{{root}}/scripts/verify-format-conformance.sh" --case "{{compiler}}" "{{dir}}" "{{root}}/tests/format_conformance/runtime/rust-doc-format.tl" "{{root}}/tests/format_conformance/runtime/rust-doc-format.expected" runtime-success String "{{each}}"
+exit 0
+stderr empty
+
+case format-conformance-rust-doc-format-args
+source tests/format_conformance/runtime/rust-doc-format-args.tl
+each source embedded
+exec sh "{{root}}/scripts/verify-format-conformance.sh" --case "{{compiler}}" "{{dir}}" "{{root}}/tests/format_conformance/runtime/rust-doc-format-args.tl" "{{root}}/tests/format_conformance/runtime/rust-doc-format-args.expected" runtime-success Arguments-replay "{{each}}"
+exit 0
+stderr empty
+
+case format-conformance-rust-doc-owner-display
+source tests/format_conformance/runtime/rust-doc-owner-display.tl
+each source embedded
+exec sh "{{root}}/scripts/verify-format-conformance.sh" --case "{{compiler}}" "{{dir}}" "{{root}}/tests/format_conformance/runtime/rust-doc-owner-display.tl" "{{root}}/tests/format_conformance/runtime/rust-doc-owner-display.expected" runtime-success String "{{each}}"
+exit 0
+stderr empty
+
+case format-conformance-rust-doc-precision
+source tests/format_conformance/runtime/rust-doc-precision.tl
+each source embedded
+exec sh "{{root}}/scripts/verify-format-conformance.sh" --case "{{compiler}}" "{{dir}}" "{{root}}/tests/format_conformance/runtime/rust-doc-precision.tl" "{{root}}/tests/format_conformance/runtime/rust-doc-precision.expected" runtime-success stdout "{{each}}"
+exit 0
+stderr empty
+
+case format-conformance-rust-doc-primitive-traits
+source tests/format_conformance/runtime/rust-doc-primitive-traits.tl
+each source embedded
+exec sh "{{root}}/scripts/verify-format-conformance.sh" --case "{{compiler}}" "{{dir}}" "{{root}}/tests/format_conformance/runtime/rust-doc-primitive-traits.tl" "{{root}}/tests/format_conformance/runtime/rust-doc-primitive-traits.expected" runtime-success String "{{each}}"
+exit 0
+stderr empty
+
+case format-conformance-rust-doc-raw-text
+source tests/format_conformance/runtime/rust-doc-raw-text.tl
+each source embedded
+exec sh "{{root}}/scripts/verify-format-conformance.sh" --case "{{compiler}}" "{{dir}}" "{{root}}/tests/format_conformance/runtime/rust-doc-raw-text.tl" "{{root}}/tests/format_conformance/runtime/rust-doc-raw-text.expected" runtime-success String "{{each}}"
+exit 0
+stderr empty
+
+case format-conformance-rust-doc-sign-zero
+source tests/format_conformance/runtime/rust-doc-sign-zero.tl
+each source embedded
+exec sh "{{root}}/scripts/verify-format-conformance.sh" --case "{{compiler}}" "{{dir}}" "{{root}}/tests/format_conformance/runtime/rust-doc-sign-zero.tl" "{{root}}/tests/format_conformance/runtime/rust-doc-sign-zero.expected" runtime-success String "{{each}}"
+exit 0
+stderr empty
+
+case format-conformance-rust-doc-stderr
+source tests/format_conformance/runtime/rust-doc-stderr.tl
+each source embedded
+exec sh "{{root}}/scripts/verify-format-conformance.sh" --case "{{compiler}}" "{{dir}}" "{{root}}/tests/format_conformance/runtime/rust-doc-stderr.tl" "{{root}}/tests/format_conformance/runtime/rust-doc-stderr.expected" runtime-success stderr "{{each}}"
+exit 0
+stderr empty
+
+case format-conformance-rust-doc-stderr-empty
+source tests/format_conformance/runtime/rust-doc-stderr-empty.tl
+each source embedded
+exec sh "{{root}}/scripts/verify-format-conformance.sh" --case "{{compiler}}" "{{dir}}" "{{root}}/tests/format_conformance/runtime/rust-doc-stderr-empty.tl" "{{root}}/tests/format_conformance/runtime/rust-doc-stderr-empty.expected" runtime-success stderr "{{each}}"
+exit 0
+stderr empty
+
+case format-conformance-rust-doc-stdout
+source tests/format_conformance/runtime/rust-doc-stdout.tl
+each source embedded
+exec sh "{{root}}/scripts/verify-format-conformance.sh" --case "{{compiler}}" "{{dir}}" "{{root}}/tests/format_conformance/runtime/rust-doc-stdout.tl" "{{root}}/tests/format_conformance/runtime/rust-doc-stdout.expected" runtime-success stdout "{{each}}"
+exit 0
+stderr empty
+
+case format-conformance-rust-doc-stdout-empty
+source tests/format_conformance/runtime/rust-doc-stdout-empty.tl
+each source embedded
+exec sh "{{root}}/scripts/verify-format-conformance.sh" --case "{{compiler}}" "{{dir}}" "{{root}}/tests/format_conformance/runtime/rust-doc-stdout-empty.tl" "{{root}}/tests/format_conformance/runtime/rust-doc-stdout-empty.expected" runtime-success stdout "{{each}}"
+exit 0
+stderr empty
+
+case format-conformance-rust-doc-width
+source tests/format_conformance/runtime/rust-doc-width.tl
+each source embedded
+exec sh "{{root}}/scripts/verify-format-conformance.sh" --case "{{compiler}}" "{{dir}}" "{{root}}/tests/format_conformance/runtime/rust-doc-width.tl" "{{root}}/tests/format_conformance/runtime/rust-doc-width.expected" runtime-success stdout "{{each}}"
+exit 0
+stderr empty
+
+case format-conformance-rust-doc-writer
+source tests/format_conformance/runtime/rust-doc-writer.tl
+each source embedded
+exec sh "{{root}}/scripts/verify-format-conformance.sh" --case "{{compiler}}" "{{dir}}" "{{root}}/tests/format_conformance/runtime/rust-doc-writer.tl" "{{root}}/tests/format_conformance/runtime/rust-doc-writer.expected" runtime-success caller-writer "{{each}}"
+exit 0
+stderr empty
+
+case format-conformance-rust-doc-writer-empty
+source tests/format_conformance/runtime/rust-doc-writer-empty.tl
+each source embedded
+exec sh "{{root}}/scripts/verify-format-conformance.sh" --case "{{compiler}}" "{{dir}}" "{{root}}/tests/format_conformance/runtime/rust-doc-writer-empty.tl" "{{root}}/tests/format_conformance/runtime/rust-doc-writer-empty.expected" runtime-success caller-writer "{{each}}"
+exit 0
+stderr empty
+
 case format-conformance-selector-binary
 source tests/format_conformance/runtime/selector-binary.tl
 each source embedded

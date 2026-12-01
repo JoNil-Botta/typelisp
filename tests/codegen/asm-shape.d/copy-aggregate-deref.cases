@@ -1,0 +1,14 @@
+# Whole Copy aggregate reads through references (#8585): a scalar field read
+# `(deref p).d` from a memory-class struct still loads the one field at its
+# offset, copying nothing. See tests/integration/copy_aggregate_deref.tl.
+
+args --stdlib-root {{root}}/stdlib --stdlib-root {{root}}/src
+
+case copy-aggregate-deref-scalar-field
+source tests/integration/copy_aggregate_deref.tl
+opt 0 1 2
+in fn tl_copy_read_last
+count = 1 ^[[:space:]]+movq 24\(%r[a-z0-9]+\), %r[a-z0-9]+$
+not-contains movups
+not-contains tl_memcpy
+not-match ^[[:space:]]+call

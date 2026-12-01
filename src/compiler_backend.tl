@@ -16334,6 +16334,15 @@
         [_ false])]
     [(No) true]))
 
+;; True when `var` is the variable of one of `params`.
+(define (compiler-backend-direct-stack-param-var?
+  [params : (& compiler_ir_types.CompilerIrParamSeq)]
+  [var : i64]) : bool
+  (for [param-index (iterator.range 0 params.len)]
+    (match (compiler_ir_types.compiler-ir-param-seq-borrow params param-index)
+      [(Param _ _ var-id) (when (= var-id var) (return true))]))
+  false)
+
 ;; A `word k` of a direct-home group parameter needs no copy of its own: an
 ;; 8-byte extracted word that would be stack-homed reads the parameter's k-th
 ;; incoming slot instead (`offsets[w] = offsets[p] + 8k`). `parents[w] = p`
@@ -16343,6 +16352,7 @@
   [plan-assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [fn-group-vars : (& compiler_liveness.CompilerLiveI64Set)]
   [slot-candidate-vars : i64]
+  [params : (& compiler_ir_types.CompilerIrParamSeq)]
   [instrs : (& compiler_ir_types.CompilerIrInstrSeq)]
   [offsets : (&mut offsets (__tl_dyn-array i64))]
   [parents : (&mut parents (__tl_dyn-array i64))]
@@ -16366,6 +16376,9 @@
             (not
               (compiler_liveness.compiler-live-set-contains? fn-group-vars dst))
             (compiler-backend-direct-stack-plan-home? plan-assignments dst)
+            ;; A reassigned parameter would take the group's slot as its home
+            ;; and its prologue spill would overwrite the slot.
+            (not (compiler-backend-direct-stack-param-var? params dst))
             (=
               (be_operand.compiler-backend-type-size type-segment-bases (& ty))
               8))
@@ -16529,6 +16542,7 @@
                             plan-assignments
                             fn-group-vars
                             slot-candidate-vars
+                            params
                             (& instrs)
                             (&mut offsets)
                             (&mut parents)

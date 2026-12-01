@@ -575,6 +575,16 @@
   (test.assert-true (!= (close-event last-socket) 0) "release fixture event"))
 
 (define (run-cases) : unit
+  (cfg
+    windows
+    (match (core.create-error (ws.WinsockLoadUnavailable 126))
+      [(Failed e)
+        (test.assert-i64-eq e.code 126 "loader-provided GetLastError")
+        (match e.domain
+          [(WindowsKernel) unit]
+          [_ (io.panic "loader code domain")])]
+      [_ (io.panic "loader failure")])
+    unit)
   (reused-handle)
   (set! fault setup-expiry)
   (match (net.udp-bind

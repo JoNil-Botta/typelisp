@@ -86,6 +86,15 @@
   (match (udp.sent 4 0 5)
     [(Data 4 false) unit]
     [_ (test.assert-true false "short send count")])
+  (match (core.wsa-error 10091).kind
+    [(Unavailable) unit]
+    [_ (test.assert-true false "WSASYSNOTREADY")])
+  (match (core.wsa-error 10092).kind
+    [(Unavailable) unit]
+    [_ (test.assert-true false "WSAVERNOTSUPPORTED")])
+  (match (core.wsa-error 10067).kind
+    [(ResourceExhausted) unit]
+    [_ (test.assert-true false "WSAEPROCLIM")])
   (match (udp.sent 65507 0 65507)
     [(Data 65507 false) unit]
     [_ (test.assert-true false "maximum send")])

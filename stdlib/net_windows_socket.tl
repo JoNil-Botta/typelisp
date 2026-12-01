@@ -87,12 +87,14 @@
         [(= code 10049) (net.AddressNotAvailable)]
         [(or (= code 10051) (= code 10065)) (net.NetworkUnreachable)]
         [(= code 10054) (net.ConnectionReset)]
-        [(or (= code 10055) (= code 10024)) (net.ResourceExhausted)]
+        [(or (= code 10024) (= code 10055) (= code 10067))
+          (net.ResourceExhausted)]
         [(= code 10056) (net.AlreadyConnected)]
         [(= code 10057) (net.NotConnected)]
         [(= code 10060) (net.TimedOut)]
         [(= code 10061) (net.ConnectionRefused)]
-        [(or (= code 10050) (= code 10093)) (net.Unavailable)]
+        [(or (= code 10050) (= code 10091) (= code 10092) (= code 10093))
+          (net.Unavailable)]
         [else (net.HostFailure)])]
     (net.NetError kind (net.WindowsWsa) (cast (cast code : u32) : i64))))
 
@@ -216,6 +218,9 @@
   windows
   (define (create-error [failure : ws.WinsockError]) : net.NetStep
     (match failure
+      [(WinsockLoadUnavailable code)
+        (net.Failed
+          (net.NetError (net.Unavailable) (net.WindowsKernel) (cast code : i64)))]
       [(WinsockSocketCallFailed code)
         (net.Failed
           (if (or (= code 10022) (= code 10045))

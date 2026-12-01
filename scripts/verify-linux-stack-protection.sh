@@ -41,19 +41,61 @@ bounded_with_timeout() {
 bounded() {
     bounded_with_timeout 120 "$@"
 }
+. "$ROOT/scripts/lib-bounded-pool.sh"
+BOUNDED_POOL_LABEL=linux-stack
+STACK_POOL="$WORK/pool"
+STACK_QUEUE="$WORK/pool.queue"
+
+run_stack_pool() {
+    # Each cell has its own files. Admit at most three 2 GiB GDB sessions
+    # or four smaller jobs within the gate's 6 GiB reservation.
+    bounded_pool_init "$STACK_POOL" 6144 "$STACK_QUEUE"
+    bounded_pool_start "$STACK_POOL" 4
+    if ! bounded_pool_join "$STACK_POOL"; then
+        while IFS='|' read -r job job_cap; do
+            [ -f "$STACK_POOL/results/$job" ] || continue
+            [ "$(cat "$STACK_POOL/results/$job")" != 0 ] || continue
+            echo "[$BOUNDED_POOL_LABEL] $job failed (cap ${job_cap} MiB)" >&2
+            cat "$WORK/$job.check.log" >&2
+            if [ -f "$WORK/$job.gdb.log" ]; then
+                cat "$WORK/$job.gdb.log" >&2
+            fi
+        done < "$STACK_QUEUE"
+        exit 1
+    fi
+}
+
+check_encoding() {
+    stem=$1
+    kind=${stem%-*}
+    size=${stem##*-}
+    bounded "$stem" "$2" "$WORK/oracle" "$kind" "$size" "$WORK/$stem.s" "$WORK/$stem.internal.o"
+    objcopy -O binary --only-section=.text "$WORK/$stem.internal.o" "$WORK/$stem.bytes"
+    as "$WORK/$stem.s" -o "$WORK/$stem.o"
+    objcopy -O binary --only-section=.text "$WORK/$stem.o" "$WORK/$stem.assembled"
+    cmp "$WORK/$stem.bytes" "$WORK/$stem.assembled"
+    objdump -dr "$WORK/$stem.o" > "$WORK/$stem.dump"
+}
+
+bounded_pool_run_job() {
+    {
+        case "$1" in
+            plan-* | transient-*) check_encoding "$@" ;;
+            text-* | object-*) check_overflow "$@" ;;
+        esac
+    } > "$WORK/$1.check.log" 2>&1
+}
+
 # Building the oracle compiles the backend while other CI gates can be compiling.
 bounded_with_timeout 300 oracle-build 6144 "$COMPILER" build tools/linux-stack-protection/main.tl \
     --stdlib-root stdlib --stdlib-root src --opt-level 1 -o "$WORK/oracle"
+: > "$STACK_QUEUE"
 for size in 0 128 4080 4096 4104 8192 8200 32760 32768 32776 65536 262144 1048576 1073741808 1073741824; do
     for kind in plan transient; do
-        bounded "$kind-$size" 512 "$WORK/oracle" "$kind" "$size" "$WORK/$kind-$size.s" "$WORK/$kind-$size.internal.o"
-        objcopy -O binary --only-section=.text "$WORK/$kind-$size.internal.o" "$WORK/$kind-$size.bytes"
-        as "$WORK/$kind-$size.s" -o "$WORK/$kind-$size.o"
-        objcopy -O binary --only-section=.text "$WORK/$kind-$size.o" "$WORK/$kind-$size.assembled"
-        cmp "$WORK/$kind-$size.bytes" "$WORK/$kind-$size.assembled"
-        objdump -dr "$WORK/$kind-$size.o" > "$WORK/$kind-$size.dump"
+        printf '%s|512\n' "$kind-$size" >> "$STACK_QUEUE"
     done
 done
+run_stack_pool
 . "$ROOT/scripts/verify-linux-stack-combinations.sh"
 "$WORK/oracle" generate-small "$WORK/small.tl"
 fixture_inventory_require "$WORK/fixtures.tsv" tests/fixtures/linux_stack_large.tl
@@ -81,7 +123,7 @@ continue
 EOF
 observe_overflow() {
     cell=$1
-    bounded "$cell-run" 2048 gdb -q -nx -batch -x "$WORK/overflow.gdb" --args "$WORK/$cell" \
+    bounded "$cell-run" "$2" gdb -q -nx -batch -x "$WORK/overflow.gdb" --args "$WORK/$cell" \
         > "$WORK/$cell.gdb.log" 2>&1
     grep -F 'GUARD_FAULT=1' "$WORK/$cell.gdb.log" >/dev/null || fail "$cell missed its guard"
     grep -F 'terminated with signal SIGSEGV' "$WORK/$cell.gdb.log" >/dev/null || fail "$cell did not terminate through SIGSEGV"
@@ -99,34 +141,43 @@ require_recursion() {
         END {exit !found}
     ' "$1" || fail "missing recursive call inside stack_dive: $1"
 }
-for opt in 0 1 2; do
-    for size in small large; do
-        case "$size" in
-            small) source="$WORK/small.tl" ;;
-            large) source=tests/fixtures/linux_stack_large.tl ;;
-        esac
-        case "$source" in tests/*) fixture_inventory_require "$WORK/fixtures.tsv" "$source" ;; esac
-        cell="text-$size-o$opt"
+check_overflow() {
+    cell=$1
+    opt=${cell##*-o}
+    case "$cell" in
+        *-small-*) source="$WORK/small.tl" ;;
+        *-large-*)
+            source=tests/fixtures/linux_stack_large.tl
+            fixture_inventory_require "$WORK/fixtures.tsv" "$source"
+            ;;
+    esac
+    if [ "${cell%%-*}" = text ]; then
         bounded "$cell-compile" 512 "$COMPILER" compile "$source" \
             --stdlib-root stdlib --stdlib-root src --opt-level "$opt" -o "$WORK/$cell.s"
         as "$WORK/$cell.s" -o "$WORK/$cell.o"
         link_linux_bin "$WORK/$cell.s" "$WORK/$cell.o" "$WORK/$cell"
         objdump -dr "$WORK/$cell" > "$WORK/$cell.dump"
         require_recursion "$WORK/$cell.dump"
-        if [ "$size" = large ]; then
+        if [ "$source" = tests/fixtures/linux_stack_large.tl ]; then
             grep -x '997:' "$WORK/$cell.s" >/dev/null || fail "$cell lacks a probe loop"
         fi
-        observe_overflow "$cell"
+    else
         # Use the same live local array for the in-process assembler witness.
         # The final emitter can keep a large expression tree in a small frame.
-        cell="object-$size-o$opt"
         bounded "$cell-compile" 512 "$WORK/oracle" object "$source" "$opt" "$WORK/$cell.o"
         ld -e _tl_start "$WORK/$cell.o" -o "$WORK/$cell"
         objdump -dr "$WORK/$cell" > "$WORK/$cell.dump"
         require_recursion "$WORK/$cell.dump"
-        observe_overflow "$cell"
+    fi
+    observe_overflow "$cell" "$2"
+}
+: > "$STACK_QUEUE"
+for opt in 0 1 2; do
+    for size in small large; do
+        printf '%s|2048\n' "text-$size-o$opt" "object-$size-o$opt" >> "$STACK_QUEUE"
     done
 done
+run_stack_pool
 for fixture in lifetime canary observations; do
     cell="worker-$fixture"
     fixture_inventory_require "$WORK/fixtures.tsv" "tests/fixtures/linux_stack_$fixture.tl"

@@ -9,7 +9,15 @@ case "$TL" in /*|?:/*) ;; *) TL="$ROOT/$TL";; esac
 WORK=target/exp/static-pe
 mkdir -p "$WORK"
 RUN=$(mktemp -d "$WORK/run.XXXXXX")
-trap 'rm -rf "$RUN"' EXIT
+. "$ROOT/scripts/lib-bounded-pool.sh"
+BOUNDED_POOL_LABEL=static-pe
+trap '
+    if [ -n "${BOUNDED_POOL_PIDS:-}" ]; then
+        bounded_pool_stop "$RUN/pool"
+    fi
+    rm -rf "$RUN"
+' EXIT
+trap 'exit 1' HUP INT TERM
 mkdir "$RUN/no-tools"
 case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) windows=1;; *) windows=0;; esac
 
@@ -29,9 +37,12 @@ if ! command -v llvm-readobj >/dev/null 2>&1; then
 fi
 
 build() {
+    events=$1
+    shift
     PATH="$ROOT/$RUN/no-tools" TYPELISP_WINDOWS_LINK=__typelisp_denied_linker__.exe "$TL" build "$@" \
-        --target windows-x86_64 --message-format json > "$RUN/events" || { cat "$RUN/events" >&2; return 1; }
-    grep -F '"tool":"typelisp-static-pe-v1","exit_code":0' "$RUN/events" >/dev/null || { cat "$RUN/events" >&2; return 1; }
+        --target windows-x86_64 --message-format json > "$RUN/$events.events" || { cat "$RUN/$events.events" >&2; return 1; }
+    grep -F '"tool":"typelisp-static-pe-v1","exit_code":0' "$RUN/$events.events" >/dev/null ||
+        { cat "$RUN/$events.events" >&2; return 1; }
 }
 
 execute() {
@@ -42,8 +53,92 @@ execute() {
     fi
 }
 
-build tests/integration/hello.tl --no-prebuilt-stdlib -o "$RUN/main.exe"
-build tests/integration/hello.tl --no-prebuilt-stdlib -o "$RUN/again.exe"
+# A closed package dependency supplies a real indexed .lib in the normal
+# package transaction. A fresh build must reuse the verified output.
+check_package() {
+    mkdir -p "$RUN/pkg/src" "$RUN/pkg/dep/src"
+    cat > "$RUN/pkg/typelisp.pkg" <<'PKG'
+(package (name "pe_app") (version "0.1.0") (kind "bin") (entry "src/app.tl")
+  (dependencies (dep "dep")))
+PKG
+    cat > "$RUN/pkg/dep/typelisp.pkg" <<'PKG'
+(package (name "pe_dep") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
+PKG
+    printf '%s\n' '(define (answer [x : i64]) : i64 (+ x 1))' > "$RUN/pkg/dep/src/lib.tl"
+    printf '%s\n' '(import dep.src.lib as dep)' '(define (main) : i64 (dep.answer 41))' > "$RUN/pkg/src/app.tl"
+    build package --manifest-path "$RUN/pkg/typelisp.pkg" --no-prebuilt-stdlib
+    execute "$RUN/pkg/target/dev/pe_app.exe"
+    PATH="$ROOT/$RUN/no-tools" TYPELISP_WINDOWS_LINK=__typelisp_denied_linker__.exe "$TL" build \
+        --manifest-path "$RUN/pkg/typelisp.pkg" --no-prebuilt-stdlib --target windows-x86_64 --message-format json > "$RUN/fresh"
+    grep -F '"state":"fresh"' "$RUN/fresh" >/dev/null || { cat "$RUN/fresh" >&2; exit 1; }
+}
+
+# Request a real standard library call whose definition lives in the archive.
+# The Windows host can produce the native TLCI companion. Linux cross runs
+# can use the matching Windows-target sysroot when one is installed.
+sysroot=${TYPELISP_PE_TEST_SYSROOT:-}
+if [ "$windows" = 1 ]; then
+    sysroot="$RUN/sysroot"
+fi
+check_hydrated() {
+    cat > "$RUN/hydrated.tl" <<'SRC'
+(import stdlib.string)
+(define (main) : i64 (+ 38 (string.index-of-byte "hello" 0 (cast 111 : u8))))
+SRC
+    printf '%s|%s|%s\n' "$RUN/hydrated.tl" "$RUN/hydrated.obj" "$RUN/hydrated.s" > "$RUN/jobs"
+    "$TL" compile --batch "$RUN/jobs" --windows-coff-plan "$RUN/plan" --target windows-x86_64 --sysroot "$sysroot"
+    tr -d '\r' < "$RUN/plan" | grep -F '|none|stdlib-archive' >/dev/null
+    llvm-nm -u "$RUN/hydrated.obj" | grep -F '_tl_stdlib_string_stdlib_string_index_of_byte' >/dev/null
+    build hydrated "$RUN/hydrated.tl" --sysroot "$sysroot" -o "$RUN/hydrated.exe"
+    execute "$RUN/hydrated.exe"
+}
+
+# Keep both generations ordered while overlapping them with the independent
+# sysroot build. Each package, binary and event stream has one writer.
+check_generations() (
+    set -- src/main.tl --no-prebuilt-stdlib --cfg windows --cfg target-windows --cfg os-windows \
+        --stdlib-root stdlib --stdlib-root src --cfg compiler-build-identity --cfg embedded-stdlib-tlci --opt-level 2
+    build gen1 "$@" -o "$RUN/gen1.exe"
+    TL="$ROOT/$RUN/gen1.exe"
+    build gen2 "$@" -o "$RUN/gen2.exe"
+    cmp "$RUN/gen1.exe" "$RUN/gen2.exe"
+)
+
+bounded_pool_run_job() {
+    {
+        case "$1" in
+            main | again) build "$1" tests/integration/hello.tl --no-prebuilt-stdlib -o "$RUN/$1.exe" ;;
+            package) check_package ;;
+            sysroot) scripts/build-stdlib-sysroot.sh "$TL" "$sysroot" --target windows-x86_64 --jobs 4 ;;
+            hydrated) check_hydrated ;;
+            generations) check_generations ;;
+            oracle)
+                "$TL" build tools/pe-static-oracle/main.tl --no-prebuilt-stdlib \
+                    --stdlib-root stdlib --stdlib-root src -o "$RUN/oracle.exe"
+                ;;
+        esac
+    } > "$RUN/$1.log" 2>&1
+}
+
+PE_QUEUE="$RUN/queue"
+: > "$PE_QUEUE"
+if [ "$windows" = 1 ]; then
+    printf '%s\n' 'generations|4096' 'sysroot|2048' 'hydrated|512|sysroot' >> "$PE_QUEUE"
+elif [ -n "$sysroot" ]; then
+    printf '%s\n' 'hydrated|512' >> "$PE_QUEUE"
+fi
+printf '%s\n' 'oracle|1024' 'main|256' 'again|256' 'package|512' >> "$PE_QUEUE"
+bounded_pool_init "$RUN/pool" 6144 "$PE_QUEUE"
+bounded_pool_start "$RUN/pool" 4
+pool_status=0
+bounded_pool_join "$RUN/pool" || pool_status=$?
+while IFS='|' read -r job rest; do
+    [ ! -f "$RUN/$job.log" ] || cat "$RUN/$job.log"
+    [ ! -f "$RUN/pool/results/$job" ] || [ "$(cat "$RUN/pool/results/$job")" = 0 ] ||
+        echo "[static-pe] $job failed" >&2
+done < "$PE_QUEUE"
+[ "$pool_status" = 0 ] || exit "$pool_status"
+
 cmp "$RUN/main.exe" "$RUN/again.exe"
 execute "$RUN/main.exe"
 llvm-readobj --file-headers --unwind --coff-imports --coff-resources "$RUN/main.exe" > "$RUN/readobj"
@@ -54,48 +149,8 @@ grep -F 'Total Number of Resources: 1' "$RUN/readobj" >/dev/null
 grep -F 'IMAGE_DLL_CHARACTERISTICS_NX_COMPAT' "$RUN/readobj" >/dev/null
 if grep -E 'DYNAMIC_BASE|HIGH_ENTROPY_VA|GUARD_CF' "$RUN/readobj"; then exit 1; fi
 
-# A closed package dependency supplies a real indexed .lib in the normal
-# package transaction. A fresh build must reuse the verified output.
-mkdir -p "$RUN/pkg/src" "$RUN/pkg/dep/src"
-cat > "$RUN/pkg/typelisp.pkg" <<'PKG'
-(package (name "pe_app") (version "0.1.0") (kind "bin") (entry "src/app.tl")
-  (dependencies (dep "dep")))
-PKG
-cat > "$RUN/pkg/dep/typelisp.pkg" <<'PKG'
-(package (name "pe_dep") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
-PKG
-printf '%s\n' '(define (answer [x : i64]) : i64 (+ x 1))' > "$RUN/pkg/dep/src/lib.tl"
-printf '%s\n' '(import dep.src.lib as dep)' '(define (main) : i64 (dep.answer 41))' > "$RUN/pkg/src/app.tl"
-build --manifest-path "$RUN/pkg/typelisp.pkg" --no-prebuilt-stdlib
-execute "$RUN/pkg/target/dev/pe_app.exe"
-PATH="$ROOT/$RUN/no-tools" TYPELISP_WINDOWS_LINK=__typelisp_denied_linker__.exe "$TL" build \
-    --manifest-path "$RUN/pkg/typelisp.pkg" --no-prebuilt-stdlib --target windows-x86_64 --message-format json > "$RUN/fresh"
-grep -F '"state":"fresh"' "$RUN/fresh" >/dev/null || { cat "$RUN/fresh" >&2; exit 1; }
-
-# Request a real standard library call whose definition lives in the archive.
-# The Windows host can produce the native TLCI companion. Linux cross runs
-# can use the matching Windows-target sysroot when one is installed.
-sysroot=${TYPELISP_PE_TEST_SYSROOT:-}
-if [ "$windows" = 1 ]; then
-    sysroot="$RUN/sysroot"
-    scripts/build-stdlib-sysroot.sh "$TL" "$sysroot" --target windows-x86_64 --jobs 1
-fi
-if [ -n "$sysroot" ]; then
-    cat > "$RUN/hydrated.tl" <<'SRC'
-(import stdlib.string)
-(define (main) : i64 (+ 38 (string.index-of-byte "hello" 0 (cast 111 : u8))))
-SRC
-    printf '%s|%s|%s\n' "$RUN/hydrated.tl" "$RUN/hydrated.obj" "$RUN/hydrated.s" > "$RUN/jobs"
-    "$TL" compile --batch "$RUN/jobs" --windows-coff-plan "$RUN/plan" --target windows-x86_64 --sysroot "$sysroot"
-    tr -d '\r' < "$RUN/plan" | grep -F '|none|stdlib-archive' >/dev/null
-    llvm-nm -u "$RUN/hydrated.obj" | grep -F '_tl_stdlib_string_stdlib_string_index_of_byte' >/dev/null
-    build "$RUN/hydrated.tl" --sysroot "$sysroot" -o "$RUN/hydrated.exe"
-    execute "$RUN/hydrated.exe"
-fi
-
 # A host-native test access point admits the ordinary COFF wire format. The
 # public compiler still supplies the normal entry and source-route fixtures.
-"$TL" build tools/pe-static-oracle/main.tl --no-prebuilt-stdlib --stdlib-root stdlib --stdlib-root src -o "$RUN/oracle.exe"
 printf '%s|%s|%s\n' tests/integration/hello.tl "$RUN/main.obj" "$RUN/main.s" > "$RUN/jobs"
 "$TL" compile --batch "$RUN/jobs" --windows-coff-plan "$RUN/plan" --no-prebuilt-stdlib --target windows-x86_64
 "$RUN/oracle.exe" --mutations "$RUN/main.obj"
@@ -332,19 +387,10 @@ if TYPELISP_WINDOWS_LINK=__typelisp_denied_linker__.exe "$TL" build "$RUN/missin
     --no-prebuilt-stdlib --message-format json -o "$RUN/main.exe" > "$RUN/failure" 2>&1; then exit 1; fi
 grep -F '"external_reason":"unresolved external: intentionally_missing_pe_symbol"' "$RUN/failure" >/dev/null
 cmp "$RUN/main.exe" "$RUN/again.exe"
-# The produced Windows compiler must link the same image itself and retain
-# a working public build command in the second generation.
+# The second generation must retain a working public build command.
 if [ "$windows" = 1 ]; then
-    (
-        set -- src/main.tl --no-prebuilt-stdlib --cfg windows --cfg target-windows --cfg os-windows \
-            --stdlib-root stdlib --stdlib-root src --cfg compiler-build-identity --cfg embedded-stdlib-tlci --opt-level 2
-        build "$@" -o "$RUN/gen1.exe"
-        TL="$ROOT/$RUN/gen1.exe"
-        build "$@" -o "$RUN/gen2.exe"
-        cmp "$RUN/gen1.exe" "$RUN/gen2.exe"
-        TL="$ROOT/$RUN/gen2.exe"
-        build "$RUN/hydrated.tl" --sysroot "$sysroot" -o "$RUN/from-gen2.exe"
-        execute "$RUN/from-gen2.exe"
-    )
+    TL="$ROOT/$RUN/gen2.exe"
+    build from-gen2 "$RUN/hydrated.tl" --sysroot "$sysroot" -o "$RUN/from-gen2.exe"
+    execute "$RUN/from-gen2.exe"
 fi
 echo 'Static PE build, archive selection, import, unwind, TLS and publication checks passed.'

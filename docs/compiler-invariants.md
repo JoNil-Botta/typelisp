@@ -2196,7 +2196,7 @@ constant fact naming such a var, as destination or source.
   marks over the whole function before filtering candidates (#8913). Standalone
   collectors borrow instructions and keep functions without `addr_of`
   allocation-free; integrated pass walks collect the same marks in place (#9436).
-- BCE versioning and its clone-free hoist and bound tightening, ubound,
+- BCE versioning and its clone-free hoist and bound tightening, bounds_narrow,
   unrolling, fill/copy-call recognition and LFTR refuse, at their entry, a
   loop that reads or writes a TAINTED value: an address-taken local, or a
   value whose definition reads a tainted one, transitively and through phis.

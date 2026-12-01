@@ -93,13 +93,6 @@
   (OkHandshake TlsHandshake (:owned))
   (ErrHandshake TlsScheduleError))
 
-;: Owns all three application-stage secrets on success.
-(defenum TlsApplicationResult
-  (:cleanup close-application-result)
-  (:must-use)
-  (OkApplication TlsApplication (:owned))
-  (ErrApplication TlsScheduleError))
-
 ;: Owns the new application and pending client Finished state, or the input on rejection.
 (defenum TlsApplicationTransition
   (:cleanup close-application-transition)
@@ -176,15 +169,14 @@
         (return (ErrExpand (BadOutputLength length))))
       (let
         [info-length : i64 (+ 10 (+ label-length context-length))]
-        [plan : hkdf.HkdfSha256Plan
-          (match (hkdf.expand-plan info-length length (& limits))
-            [(HkdfSha256PlanErr error)
-              (return (ErrExpand (ScheduleHkdfError error)))]
-            [(HkdfSha256PlanOk value) value])]
         [key : (Ptr u8)
           (match read-key
             [(SecretReadErr error)
-              (return (ErrExpand (ScheduleSecretError error)))]
+              (match (hkdf.expand-plan info-length length (& limits))
+                [(HkdfSha256PlanErr invalid)
+                  (return (ErrExpand (ScheduleHkdfError invalid)))]
+                [(HkdfSha256PlanOk _)
+                  (return (ErrExpand (ScheduleSecretError error)))])]
             [(SecretReadOk value) value])]
         [info : (Array u8 514) (make-array u8 514)]
         (set! (array-ref info 0) (cast (/ length 256) : u8))
@@ -202,12 +194,11 @@
             (array-ref info (+ (+ 10 label-length) index))
             (buf.bytes-ref context index)))
         (match (unsafe
-          (hkdf.expand-with-plan
+          (hkdf.expand-from-pointer
             key
             (__tl_bytes-view info 0 info-length)
             length
-            plan
-            limits.hmac-limits))
+            limits))
           [(HkdfSha256ExpandErr error) (ErrExpand (ScheduleHkdfError error))]
           [(HkdfSha256ExpandOk value) (OkExpand value)])))))
 
@@ -366,25 +357,6 @@
       [(TlsTranscriptDigestErr error)
         (ErrDigest (ScheduleTranscriptError error))])))
 
-;: Derive both handshake directions and the master secret from the handshake PRK.
-(define (handshake-traffic
-  [handshake : (& handshake hkdf.HkdfSha256Prk)]
-  [digest : (& digest sha.Sha256Digest)]) : TlsHandshakeResult
-  (let
-    [client : hkdf.HkdfSha256Okm
-      (try (derive-secret handshake (buf.str-as-bytes "c hs traffic") digest))]
-    (match (derive-secret handshake (buf.str-as-bytes "s hs traffic") digest)
-      [(ErrExpand error)
-        (hkdf.close-okm client)
-        (ErrHandshake error)]
-      [(OkExpand server)
-        (match (master-secret handshake)
-          [(ErrExtract error)
-            (hkdf.close-okm server)
-            (hkdf.close-okm client)
-            (ErrHandshake error)]
-          [(OkExtract master) (OkHandshake (TlsHandshake client server master))])])))
-
 ;: Begin a no-PSK schedule with an exact 32-byte P-256 or X25519 shared
 ;: secret and a ThroughServerHello snapshot from the live transcript arena.
 (unsafe
@@ -413,31 +385,28 @@
                 (unsafe
                   (handshake-secret ikm)))
               hkdf.close-prk])
-          (handshake-traffic (& handshake) (& hash)))))))
-
-;: Derive both application directions and the exporter master secret.
-(define (application-traffic
-  [master : (& master hkdf.HkdfSha256Prk)]
-  [digest : (& digest sha.Sha256Digest)]) : TlsApplicationResult
-  (let
-    [client : hkdf.HkdfSha256Okm
-      (try (derive-secret master (buf.str-as-bytes "c ap traffic") digest))]
-    (match (derive-secret master (buf.str-as-bytes "s ap traffic") digest)
-      [(ErrExpand error)
-        (hkdf.close-okm client)
-        (ErrApplication error)]
-      [(OkExpand server)
-        (match (derive-secret master (buf.str-as-bytes "exp master") digest)
-          [(ErrExpand error)
-            (hkdf.close-okm server)
-            (hkdf.close-okm client)
-            (ErrApplication error)]
-          [(OkExpand exporter)
-            (OkApplication
-              (TlsApplication
-                (TlsApplicationTraffic client)
-                (TlsApplicationTraffic server)
-                exporter))])])))
+          (let
+            [client : hkdf.HkdfSha256Okm
+              (try
+                (derive-secret
+                  (& handshake)
+                  (buf.str-as-bytes "c hs traffic")
+                  (& hash)))]
+            (match (derive-secret
+              (& handshake)
+              (buf.str-as-bytes "s hs traffic")
+              (& hash))
+              [(ErrExpand error)
+                (hkdf.close-okm client)
+                (ErrHandshake error)]
+              [(OkExpand server)
+                (match (master-secret (& handshake))
+                  [(ErrExtract error)
+                    (hkdf.close-okm server)
+                    (hkdf.close-okm client)
+                    (ErrHandshake error)]
+                  [(OkExtract master)
+                    (OkHandshake (TlsHandshake client server master))])])))))))
 
 ;: Advance at ThroughServerFinished, after the caller authenticates the
 ;: server's Finished. The separate client owner survives for its Finished.
@@ -450,14 +419,39 @@
       (boundary-hash through-server-finished (transcript.ThroughServerFinished)))
       [(ErrDigest error) (ApplicationRejected error input.state)]
       [(OkDigest hash)
-        (match (application-traffic (& input.state.master) (& hash))
-          [(ErrApplication error) (ApplicationRejected error input.state)]
-          [(OkApplication value)
-            (match input.state
-              [(TlsHandshake client server master)
-                (hkdf.close-prk master)
-                (hkdf.close-okm server)
-                (ApplicationReady (TlsClientHandshake client) value)])])])))
+        (match (derive-secret
+          (& input.state.master)
+          (buf.str-as-bytes "c ap traffic")
+          (& hash))
+          [(ErrExpand error) (ApplicationRejected error input.state)]
+          [(OkExpand client)
+            (match (derive-secret
+              (& input.state.master)
+              (buf.str-as-bytes "s ap traffic")
+              (& hash))
+              [(ErrExpand error)
+                (hkdf.close-okm client)
+                (ApplicationRejected error input.state)]
+              [(OkExpand server)
+                (match (derive-secret
+                  (& input.state.master)
+                  (buf.str-as-bytes "exp master")
+                  (& hash))
+                  [(ErrExpand error)
+                    (hkdf.close-okm server)
+                    (hkdf.close-okm client)
+                    (ApplicationRejected error input.state)]
+                  [(OkExpand exporter)
+                    (match input.state
+                      [(TlsHandshake pending retired-server master)
+                        (hkdf.close-prk master)
+                        (hkdf.close-okm retired-server)
+                        (ApplicationReady
+                          (TlsClientHandshake pending)
+                          (TlsApplication
+                            (TlsApplicationTraffic client)
+                            (TlsApplicationTraffic server)
+                            exporter))])])])])])))
 
 ;: Move a handshake owner into the transition using the ThroughServerFinished snapshot.
 (defmacro (advance-application [state : Expr] [snapshot : Expr]) : TlsApplicationTransition

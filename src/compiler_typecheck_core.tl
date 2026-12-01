@@ -135607,10 +135607,14 @@
         seen)]
     [(Some kind import-path expected alias span _)
       (let
-        [import-root : String (cload.compiler-load-dirname decl-path)]
+        [source-path : String
+          (cload.compiler-load-generated-import-source-path
+            (string.copy (& decl-path))
+            decl-provenance-id)]
+        [import-root : String (cload.compiler-load-dirname source-path)]
         (match (macro-resolve-generated-import
           (tc-global-shared-view load-state)
-          (tc-global-shared-view decl-path)
+          source-path
           (tc-global-shared-view import-root)
           kind
           import-path

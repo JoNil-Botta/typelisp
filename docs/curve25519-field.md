@@ -58,7 +58,8 @@ bit 255. This maps exactly the 19 representatives at or above p to 0..18.
 The common power is $z=x^{2^{252}-3}$. Starting with five one-bits,
 the chain doubles or concatenates fixed blocks to obtain runs of 10,
 20, 40, 50, 100, 200 and 250 one-bits, then squares twice and multiplies
-by x. Inversion computes $z^8 x^3$. Square-root ratio computes
+by x. Inversion computes $z^8 x^3$ and masks every result digit with the
+nonzero mask, so both tight representations of zero return ten zero digits. Square-root ratio computes
 $r=uv^3(uv^7)^{(p-5)/8}$, compares $vr^2$ with both $u$ and
 $-u$, conditionally multiplies by the fixed square root of −1, and
 selects the even sign. A zero denominator or a failed pair of comparisons
@@ -119,15 +120,23 @@ cmp target/exp/field/replay.bin tests/integration/curve25519_vectors.bin
 ```
 
 Add each reviewed production importer's path to
-`tests/fixtures/curve25519/importers.expected`. The safety
-fixtures require separate canonical admission, reject its construction
+`tests/fixtures/curve25519/importers.expected`.
+The gate checks qualified field members and single-item imports against
+the adapter API. Only `left`, `right` and `result-slot` expose tight
+workspace operands, at word offsets 90, 100 and 110. The loose operand
+starts at word 120. The kernel constructs its scratch
+handles at literal offsets within the first 90 words.
+
+The safety fixtures require separate canonical admission, reject its construction
 outside the module, and reject loose operands for square and 31- or
 33-byte codec inputs.
 
 The no-entry x86-64 fixture retains individual function bodies even when a
 consumer inlines them. At opt1 and opt2 the checker propagates secret-data
 taint from operand loads and mask arguments through registers, spills and
-control-flow joins. It checks memory addresses, conditional branches,
+control-flow joins. If a body forms a stack address, an indirect store or
+call taints its entire frame. Calls to field helpers that form stack addresses
+require a new audit. The checker verifies memory addresses, conditional branches,
 shift counts and the public parameters of direct calls. Unknown
 instructions and callees in the audited bodies fail the check. The same
 walk bounds retired field frames along each direct kernel call chain.

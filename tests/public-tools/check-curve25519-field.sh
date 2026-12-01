@@ -17,6 +17,53 @@ if [ "$importers" != "$expected" ]; then
     exit 1
 fi
 
+# Every declaration is language-visible. Check the actual member names, even
+# for a reviewed path, a renamed module, a selected import or a function value.
+check_api() {
+    LC_ALL=C awk '
+    BEGIN {
+        module="stdlib.crypto_curve25519_field"
+        aliases[module]=aliases["crypto_curve25519_field"]=1
+        n=split("FieldWorkspace Tight Loose CanonicalAdmission left right result-slot loose-result with-public-field! with-secret-field! add! subtract! negate! carry! multiply! square! multiply-121665! freeze! select! swap! equal-mask zero-mask parity-mask encode! decode-canonical! canonical-mask decode-rfc7748! invert-or-zero! sqrt-ratio! zero!", names)
+        for(i=1;i<=n;i++) allowed[names[i]]=1
+    }
+    # Module imports are formatted on one line. Reject any other bare use
+    # of the module name below so an unrecognized alias cannot go unchecked.
+    /^[[:space:]]*\(import[[:space:]]+(stdlib\.)?crypto_curve25519_field([[:space:]]+as[[:space:]]+[^()[:space:];]+)?\)[[:space:]]*(;.*)?$/ {
+        sub(/;.*/,""); gsub(/[()]/," ")
+        if(NF==4) aliases[$4]=1
+        next
+    }
+    {
+        # Inspect symbol tokens conservatively, including quoted names.
+        gsub(/[^[:alnum:]_.*+!?<>=&%\/-]+/," ")
+        for(i=1;i<=NF;i++) {
+            if($i==module || $i=="crypto_curve25519_field") {
+                print "unrecognized field module import" > "/dev/stderr"; exit 1
+            }
+            if(index($i,".")) uses[$i]=1
+        }
+    }
+    END {
+        for(t in uses) for(alias in aliases) if(index(t,alias ".")==1) {
+            if(!(substr(t,length(alias)+2) in allowed)) {
+                print "unreviewed field API: " t > "/dev/stderr"; exit 1
+            }
+        }
+    }
+    ' "$@"
+}
+for importer in $importers; do check_api "$importer"; done
+check_api tests/integration/curve25519_field.tl
+for forbidden in 'adapter.slot' 'adapter.with-field-storage!' 'stdlib.crypto_curve25519_field.unpack!' 'stdlib.crypto_curve25519_field.*'; do
+    if printf '(import crypto_curve25519_field as adapter)\n%s\n' "$forbidden" |
+        check_api 2>/dev/null; then
+        echo "accepted internal field API: $forbidden" >&2
+        exit 1
+    fi
+done
+
+audit() {
 LC_ALL=C awk -v target="$target" '
 # Forward may-taint on the field kernel emitted x86-64 control-flow graph.
 # A P argument is a public address/index; S is a secret scalar. All reads
@@ -33,7 +80,7 @@ function signature(names, args,    n,a,i) {
 BEGIN {
     prefix="_tl_crypto_curve25519_field_"
     signature("width digit_mask subtraction_bias","P")
-    sig["slot"]="PP"
+    sig["mask_digits_bang"]="PS"
     signature("add_bang subtract_bang","PPP")
     signature("negate_bang carry_bang balance_bang multiply_121665_bang freeze_bang","PP")
     sig["multiply_bang"]="PPPP"; sig["square_bang"]="PPP"
@@ -68,8 +115,12 @@ function addr(x,    t,r,v) {
 }
 function stackloc(x) {
     if ((sp+int(x))%8) fail("unaligned stack access")
+    if (sp+int(x) < -frame || sp+int(x) > 32) fail("stack access outside modeled frame")
     recorddepth(-(sp+int(x)))
     return "stack" (sp+int(x))
+}
+function invalidate(low,high,    k) {
+    for(k=low;k<=high;k+=8) state["stack" k]=1
 }
 function value(x) {
     if(x ~ /^\$/) return 0
@@ -81,13 +132,18 @@ function value(x) {
 }
 function writeval(x,v,op) {
     if(x ~ /^%/) {
+        if(reg(x)=="rsp") fail("unsupported stack pointer write")
         if(x ~ /(%[abcd]l|%[ds]il|%bpl|%r[0-9]+[bw])$/) v=(v || state[reg(x)])
         state[reg(x)]=v; return
     }
     if(x !~ /\(/ || addr(x)) fail("invalid or secret-dependent store address")
     if(x ~ /^-?[0-9]*\(%rsp\)$/) {
         if(op !~ /q$/) fail("unsupported partial stack store")
+        if (sp+int(x)>=0) fail("store outside private frame")
         state[stackloc(x)]=v
+    } else if(frameAlias) {
+        # An unknown pointer can overwrite any byte of an address-taken frame.
+        invalidate(-frame,32)
     }
 }
 function edge(n,    k,b,change,key) {
@@ -107,6 +163,9 @@ function calltree(f,    i,parts,d,best) {
     for(i in calls) {
         split(i,parts,SUBSEP)
         if(parts[1]!=f) continue
+        # No interprocedural alias summaries: a callee that materializes
+        # rsp could use it to reach storage owned by this caller.
+        if(addressTaken[parts[2]]) fail("callee with unbounded stack aliases: " parts[2])
         d=calls[i]+calltree(parts[2])
         if(d>best) best=d
     }
@@ -114,7 +173,7 @@ function calltree(f,    i,parts,d,best) {
     return totaldepth[f]=best
 }
 function publicresult(name) {
-    return name ~ /^(width|digit_mask|subtraction_bias|slot|decode_rfc7748_bang)$/
+    return name ~ /^(width|digit_mask|subtraction_bias|decode_rfc7748_bang)$/
 }
 function checkcall(name,op,    args,i,key,ret,gap) {
     if(name ~ /^tl_abort_thunk\./ || name==".L_tl_abort_tl_shift_abort_at") return -1
@@ -141,12 +200,19 @@ function analyze(    i,k,op,ops,n,a,d,v,ret,t) {
     state["flags"]=1; sp=tail=0
     # Stack slots can retain earlier calls’ secrets. Pre-taint the finite
     # frame interval before propagating stores and joins.
-    frame=128
+    frameAlias=0; frame=128
     for(k=1;k<=last;k++) {
+        # Outside a fixed displacement load/store or a static adjustment,
+        # using rsp can form an alias. It may escape via registers or memory.
+        t=code[k]
+        if(t !~ /^leaq /) gsub(/-?[0-9]*\(%rsp\)/,"",t)
+        if(t ~ /%(r|e)sp/ && t !~ /^(subq|addq) \$[0-9]+, %rsp$/) frameAlias=1
         if(code[k] ~ /^subq \$[0-9]+, %rsp$/) frame+=int(substr(code[k],7))
         if(code[k] ~ /^pushq /) frame+=8
     }
-    for(k=-frame;k<=32;k+=8) state["stack" k]=1
+    addressTaken[fun]=frameAlias
+    if(frame%8) fail("unaligned frame")
+    invalidate(-frame,32)
     edge(1)
     for(i=1;i<=tail;i++) {
         pc=queue[i]; queued[pc]=0; sp=depth[pc]; delete state
@@ -154,6 +220,7 @@ function analyze(    i,k,op,ops,n,a,d,v,ret,t) {
         t=code[pc]; op=t; sub(/ .*/,"",op)
         sub(/^[^ ]+ */, "",t); n=split(t,a,/, /); d=a[n]
         if(op=="ret") {
+            if(sp!=0) fail("unbalanced frame at return")
             if(publicresult(fun) && state["rax"]) fail("secret pointer or metadata result")
             continue
         }
@@ -169,6 +236,9 @@ function analyze(    i,k,op,ops,n,a,d,v,ret,t) {
         } else if(op=="call") {
             ret=checkcall(d,op)
             if(ret<0) continue
+            # The analyzed internal callees store below their entry rsp.
+            # An escaped frame address also permits writes to caller locals.
+            invalidate(-frame,frameAlias ? 32 : sp-8)
             for(k in volatile) state[volatile[k]]=1
             state["rax"]=ret; state["flags"]=1
         } else if(op=="pushq") {
@@ -190,6 +260,7 @@ function analyze(    i,k,op,ops,n,a,d,v,ret,t) {
             if(op ~ /^sh/) state["flags"]=(state["flags"] || v)
             else if(op!="notq") state["flags"]=v
         } else fail("unreviewed instruction")
+        if(sp < -frame || sp > 0 || sp%8) fail("stack pointer outside modeled frame")
         recorddepth(-sp)
         edge(pc+1)
     }
@@ -223,4 +294,27 @@ END {
         }
     }
 }
-' "$assembly"
+' "$1"
+}
+
+# Feed small synthetic bodies through the same analysis. Require the precise
+# diagnostic so an incomplete fixture cannot pass via the missing-symbol check.
+case "$target" in *windows*) arg=%rcx; mask=%rdx ;; *) arg=%rdi; mask=%rsi ;; esac
+for effect in "movq $mask, (%rax)" "call _tl_crypto_curve25519_field_zero_bang"; do
+    if diagnostic=$(audit - 2>&1 <<EOF
+_tl_crypto_curve25519_field_select_bang:
+    subq \$136, %rsp
+    movq \$0, 40(%rsp)
+    leaq 40(%rsp), %rax
+    movq %rax, $arg
+    $effect
+    cmpq \$0, 40(%rsp)
+    jne .Ldone
+.Ldone:
+    addq \$136, %rsp
+    ret
+EOF
+    ); then exit 1; fi
+    case "$diagnostic" in *"secret-dependent branch"*) ;; *) echo "$diagnostic" >&2; exit 1 ;; esac
+done
+audit "$assembly"

@@ -220,11 +220,6 @@
           (set! i (+ i 1)))))))
 
 (unsafe
-  (define (slot [work : FieldWorkspace] [index : i64]) : Tight
-    (unsafe
-      (Tight (ptr-offset work.base (* 10 index))))))
-
-(unsafe
   (define (zero! [dst : Tight]) : unit
     (unsafe
       (let
@@ -237,8 +232,8 @@
   (define (equal-mask [a : Tight] [b : Tight] [work : FieldWorkspace]) : u64
     (unsafe
       (let
-        [x : Tight (slot work 0)]
-        [y : Tight (slot work 1)]
+        [x : Tight (Tight work.base)]
+        [y : Tight (Tight (ptr-offset work.base 10))]
         [diff : u64 (cast 0 : u64)]
         (freeze! x a)
         (freeze! y b)
@@ -259,7 +254,7 @@
   (define (zero-mask [a : Tight] [work : FieldWorkspace]) : u64
     (unsafe
       (let
-        [x : Tight (slot work 0)]
+        [x : Tight (Tight work.base)]
         [bits : u64 (cast 0 : u64)]
         (freeze! x a)
         (let
@@ -273,7 +268,7 @@
   (define (parity-mask [a : Tight] [work : FieldWorkspace]) : u64
     (unsafe
       (let
-        [x : Tight (slot work 0)]
+        [x : Tight (Tight work.base)]
         (freeze! x a)
         (secret.mask-u64 (ptr-read x.words))))))
 
@@ -309,6 +304,17 @@
       dst)))
 
 (unsafe
+  (define (mask-digits! [dst : Tight] [mask : u64]) : unit
+    (unsafe
+      (let
+        [i : i64 0]
+        (while (< i 10)
+          (ptr-write!
+            (ptr-offset dst.words i)
+            (bit-and mask (ptr-read (ptr-offset dst.words i))))
+          (set! i (+ i 1)))))))
+
+(unsafe
   (define (decode-canonical! [dst : Tight] [bytes : (Ptr (Array u8 32))]) : CanonicalAdmission
     (unsafe
       (unpack! dst (ptr-cast bytes : (Ptr u8)))
@@ -322,13 +328,7 @@
                 : u64)
               (cast 7 : u64)))]
         [mask : u64 (bit-not (secret.mask-u64 invalid))]
-        (let
-          [i : i64 0]
-          (while (< i 10)
-            (ptr-write!
-              (ptr-offset dst.words i)
-              (bit-and mask (ptr-read (ptr-offset dst.words i))))
-            (set! i (+ i 1))))
+        (mask-digits! dst mask)
         (CanonicalAdmission mask)))))
 
 ;: All ones exactly when the original bytes were canonical.
@@ -342,7 +342,7 @@
     [work : FieldWorkspace]) : unit
     (unsafe
       (let
-        [x : Tight (slot work 0)]
+        [x : Tight (Tight work.base)]
         [buf : u64 (cast 0 : u64)]
         [bits : u64 (cast 0 : u64)]
         [index : i64 0]
@@ -385,9 +385,9 @@
   (define (pow22523! [dst : Tight] [a : Tight] [work : FieldWorkspace]) : unit
     (unsafe
       (let
-        [t : Tight (slot work 1)]
-        [s : Tight (slot work 2)]
-        [fifty : Tight (slot work 3)]
+        [t : Tight (Tight (ptr-offset work.base 10))]
+        [s : Tight (Tight (ptr-offset work.base 20))]
+        [fifty : Tight (Tight (ptr-offset work.base 30))]
         (square! t a work)
         (square-times! s t 2 work)
         (multiply! s s a work)
@@ -416,14 +416,15 @@
   (define (invert-or-zero! [dst : Tight] [a : Tight] [work : FieldWorkspace]) : u64
     (unsafe
       (let
-        [power : Tight (slot work 4)]
-        [cube : Tight (slot work 5)]
+        [power : Tight (Tight (ptr-offset work.base 40))]
+        [cube : Tight (Tight (ptr-offset work.base 50))]
         [mask : u64 (bit-not (zero-mask a work))]
         (pow22523! power a work)
         (square-times! power power 3 work)
         (square! cube a work)
         (multiply! cube cube a work)
         (multiply! dst power cube work)
+        (mask-digits! dst mask)
         mask))))
 
 (unsafe
@@ -448,11 +449,11 @@
     [work : FieldWorkspace]) : u64
     (unsafe
       (let
-        [x : Tight (slot work 4)]
-        [vthree : Tight (slot work 5)]
-        [candidate : Tight (slot work 6)]
-        [check : Tight (slot work 7)]
-        [neg : Tight (slot work 8)]
+        [x : Tight (Tight (ptr-offset work.base 40))]
+        [vthree : Tight (Tight (ptr-offset work.base 50))]
+        [candidate : Tight (Tight (ptr-offset work.base 60))]
+        [check : Tight (Tight (ptr-offset work.base 70))]
+        [neg : Tight (Tight (ptr-offset work.base 80))]
         (square! x v work)
         (multiply! vthree x v work)
         (square! x vthree work)
@@ -533,17 +534,17 @@
 (unsafe
   (define (left [work : FieldWorkspace]) : Tight
     (unsafe
-      (slot work 9))))
+      (Tight (ptr-offset work.base 90)))))
 
 (unsafe
   (define (right [work : FieldWorkspace]) : Tight
     (unsafe
-      (slot work 10))))
+      (Tight (ptr-offset work.base 100)))))
 
 (unsafe
   (define (result-slot [work : FieldWorkspace]) : Tight
     (unsafe
-      (slot work 11))))
+      (Tight (ptr-offset work.base 110)))))
 
 (unsafe
   (define (loose-result [work : FieldWorkspace]) : Loose
@@ -744,3 +745,38 @@
               0)
             "p+n zero")
           (set! n (+ n 1)))))))
+
+(test
+  field-invert-zero-representatives
+  (let
+    [memory : (Array u64 130) (make-array u64 130)]
+    (unsafe
+      (let
+        [work : FieldWorkspace
+          (FieldWorkspace (ptr-cast (ptr-addr-of memory) : (MutPtr u64)))]
+        [a : Tight (left work)]
+        [loose : Loose (loose-result work)]
+        [round : i64 0]
+        (zero! a)
+        (while (< round 2)
+          (when
+            (= round 1)
+            (negate! loose a)
+            (carry! a loose)
+            (test.assert-i64-eq
+              (cast (ptr-read a.words) : i64)
+              67108845
+              "low limb of p"))
+          (test.assert-i64-eq
+            (cast (invert-or-zero! a a work) : i64)
+            0
+            "zero inversion mask")
+          (let
+            [i : i64 0]
+            (while (< i 10)
+              (test.assert-i64-eq
+                (cast (ptr-read (ptr-offset a.words i)) : i64)
+                0
+                "raw zero limb")
+              (set! i (+ i 1))))
+          (set! round (+ round 1)))))))

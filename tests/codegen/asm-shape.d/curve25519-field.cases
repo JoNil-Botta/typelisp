@@ -5,6 +5,7 @@ source stdlib/crypto_curve25519_field.tl
 args --no-entry --stdlib-root {{root}}/stdlib
 target linux-x86_64 windows-x86_64
 opt 1 2
+count = 0 ^_tl_crypto_curve25519_field_slot:$
 in fn _tl_crypto_curve25519_field_multiply_bang
 match ^[[:space:]]+imulq
 in fn _tl_crypto_curve25519_field_pow22523_bang

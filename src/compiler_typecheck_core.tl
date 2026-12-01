@@ -41788,13 +41788,17 @@
   [subst : TcLifetimeSubst]
   [items : (& items ast.AstLifetimeList)]
   [index : i64]) : ast.AstLifetimeList
-  (if (>= index (ast.ast-lifetime-list-len items))
-    (ast.ast-lifetime-list-new)
-    (ast.ast-lifetime-cons
-      (tc-lifetime-subst-apply
-        subst
-        (ast.ast-lifetime-list-get items index (ast.ast-lifetime-fallback)))
-      (& (tc-lifetime-subst-list-at subst items (+ index 1))))))
+  (let
+    [len : i64 (ast.ast-lifetime-list-len items)]
+    [out : ast.AstLifetimeList
+      (ast.ast-lifetime-list-with-capacity (- len index))]
+    (for [pos (iterator.range index len)]
+      (ast.ast-lifetime-list-push
+        (&mut out)
+        (tc-lifetime-subst-apply
+          subst
+          (ast.ast-lifetime-list-get items pos (ast.ast-lifetime-fallback)))))
+    out))
 
 ;; V1 lifetime names are owner names. Normal environment bindings own stack
 ;; slots, and the synthetic region marker owns a with-arena scope. Environment
@@ -63278,15 +63282,14 @@
   [subst : TcLifetimeSubst]
   [items : (& items ast.AstLifetimeList)]
   [index : i64]) : bool
-  (cond
-    [(>= index (ast.ast-lifetime-list-len items)) false]
-    [(match (tc-lifetime-subst-lookup
-        subst
-        (ast.ast-lifetime-list-get items index (ast.ast-lifetime-fallback)))
-        [(Some _) true]
-        [(No) false])
-      true]
-    [else (tc-lifetime-subst-list-changes? subst items (+ index 1))]))
+  (for [pos (iterator.range index (ast.ast-lifetime-list-len items))]
+    (let
+      [original : i64
+        (ast.ast-lifetime-list-get items pos (ast.ast-lifetime-fallback))]
+      (when
+        (!= original (tc-lifetime-subst-apply subst original))
+        (return true))))
+  false)
 
 (define (tc-call-lifetime-subst-mismatch-message) : String
   "typecheck: internal call lifetime substitution mismatch")

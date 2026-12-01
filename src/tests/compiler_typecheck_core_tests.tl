@@ -6820,6 +6820,43 @@
         (tc_core.tc-lifetime-diagnostic-name "source" free)
         "an unconstrained lifetime"))))
 
+(define (tc-wide-nominal-context-ok?) : bool
+  (let
+    [lifetimes : ast.AstLifetimeList (ast.ast-lifetime-list-with-capacity 128)]
+    [fields : ast.AstTypeList (ast.ast-type-list-with-capacity 1)]
+    (for [i (iterator.range 0 128)]
+      (ast.ast-lifetime-list-push (&mut lifetimes) i))
+    (let
+      [node : i64
+        (ast.ty-node-push-raw
+          (& (ast.ast-ty-struct-args (ci.intern "Inner") lifetimes)))]
+      (ast.ast-type-list-push (&mut fields) node)
+      (let
+        [same : ast.AstTypeList
+          (tc_core.tc-constructor-context-params
+            (tc_core.tc-lifetime-subst-push Nil 127 127)
+            (& fields))]
+        [renamed : ast.AstTypeList
+          (tc_core.tc-constructor-context-params
+            (tc_core.tc-lifetime-subst-push Nil 127 128)
+            (& fields))]
+        (and
+          (= node (ast.ast-type-list-get (& same) 0 -1))
+          (match (ast.ty-node-get (ast.ast-type-list-get (& renamed) 0 -1))
+            [(StructArgs _ args)
+              (let
+                [ok : bool (= 128 (ast.ast-lifetime-list-len (& (deref args))))]
+                (for [i (iterator.range 0 128)]
+                  (unless
+                    (=
+                      (ast.ast-lifetime-list-get (& (deref args)) i -1)
+                      (if (= i 127)
+                        128
+                        i))
+                    (set! ok false)))
+                ok)]
+            [_ false]))))))
+
 ;; #8998: the hidden-collision substitution expands each distinct node of a
 ;; shared type graph once and keeps shared children shared: over
 ;; `T0 = (& r i64)`, `Td = (Tuple T(d-1) T(d-1))` (d + 2 distinct nodes) it
@@ -7048,7 +7085,7 @@
     (tc-type-env-scoped-stack-smoke?)
     (tc-type-env-carrier-shadow-cache-smoke?)
     (tc-unconstrained-lifetime-order-smoke?)
-    (tc-lifetime-subst-shared-dag-smoke?)
+    (and (tc-wide-nominal-context-ok?) (tc-lifetime-subst-shared-dag-smoke?))
     (tc-lifetime-lookup-paths-agree-smoke?)
     (tc-type-env-walker-api-smoke?)))
 

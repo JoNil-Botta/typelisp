@@ -1,6 +1,7 @@
 ;; .cases DSL parser, --list / --list-fixtures emitter, and static barrier analyzer.
 ;; Keep the shell inventory parser in scripts/verify-codegen-cases.sh in sync.
 (import stdlib.byte_buf_core as bbc)
+(import stdlib.fs)
 (import stdlib.str_cat)
 (import stdlib.string)
 (import stdlib.vector)
@@ -391,6 +392,86 @@
   (or
     (>= (util.index-of-str-from text "{{work}}" 0) 0)
     (>= (util.index-of-str-from text "{{native-work}}" 0) 0)))
+
+(define (text-touches-repo? [text : (& text str)]) : bool
+  (or
+    (string.contains text "{{root}}")
+    (string.contains text "{{native-root}}")))
+
+(define (literal-relative-operand?
+  [word : (& word str)]
+  [prefix : (& prefix str)]) : bool
+  (if (and (util.starts-with? word prefix) (util.ends-with? word "\""))
+    (let
+      [start : i64 (string.string-length prefix)]
+      [length : i64 (- (string.string-length word) (+ start 1))]
+      [path : String (string.substring word start length)]
+      (and
+        (> length 0)
+        (fs.path-safe-relative? (& path))
+        (not
+          (or
+            (string.contains (& path) "\"")
+            (string.contains (& path) "\\")
+            (string.contains (& path) "$")
+            (string.contains (& path) "`")
+            (string.contains (& path) "{{")))))
+    false))
+
+;; Only accept a literal copy from the repo to this variant's directory.
+;; Shell expansions and additional commands must keep the repo barrier.
+(define (repo-copy-to-variant? [raw : (& raw str)]) : bool
+  (let
+    [words : svec.Vec (util.split-words-blank raw)]
+    [count : i64 (svec.len (& words))]
+    [source : String (svec.get (& words) (- count 2) "")]
+    [dest : String (svec.get (& words) (- count 1) "")]
+    [flag : String (svec.get (& words) 1 "")]
+    (and
+      (string.eq (svec.get (& words) 0 "") "cp")
+      (or
+        (= count 3)
+        (and
+          (= count 4)
+          (or (string.eq (& flag) "-R") (string.eq (& flag) "-r"))))
+      (or
+        (literal-relative-operand? (& source) "\"{{root}}/")
+        (literal-relative-operand? (& source) "\"{{native-root}}/"))
+      (or
+        (literal-relative-operand? (& dest) "\"{{dir}}/")
+        (literal-relative-operand? (& dest) "\"{{native-dir}}/")))))
+
+;; The caller only shares workers across audited fragments. Still drain the
+;; whole queue for commands that can write through an explicit repo path.
+(define (case-needs-repo-barrier? [cdef : (& cdef CaseDef)]) : bool
+  (let
+    [i : i64 0]
+    (while (< i (svec.len (& cdef.setups)))
+      (when (text-touches-repo? (svec.get (& cdef.setups) i "")) (return true))
+      (set! i (+ i 1)))
+    (let
+      [rows : (& cdef (Slice CaseRow)) (rowvec.view (& cdef.rows))]
+      (set! i 0)
+      (while (< i (array-length rows))
+        (let
+          [row : (& cdef CaseRow) (& (array-ref rows i))]
+          (when
+            (cond
+              [(or (= row.kind rk-cwd) (= row.kind rk-file))
+                (text-touches-repo? (& row.a))]
+              [(= row.kind rk-sh)
+                (and
+                  (text-touches-repo? (& row.a))
+                  (not (repo-copy-to-variant? (& row.a))))]
+              [else
+                (and
+                  (or (= row.kind rk-run) (= row.kind rk-exec))
+                  (or
+                    (string.contains (& row.a) "{{root}}/target")
+                    (string.contains (& row.a) "{{native-root}}/target")))])
+            (return true)))
+        (set! i (+ i 1))))
+    false))
 
 (define (text-has-non-prefile-work-token?
   [text : (& text str)]

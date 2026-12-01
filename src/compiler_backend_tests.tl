@@ -269,6 +269,7 @@
           emit-entry
           false
           false
+          (&mut (__tl_make-array i64 0))
           (profile_state.compiler-profile-state-new)))]
     (Ok (text_buf.render buf))))
 
@@ -11591,6 +11592,7 @@ high:
               true
               false
               false
+              (&mut (__tl_make-array i64 0))
               (profile_state.compiler-profile-state-new))
               [(Ok raw)
                 (let
@@ -17080,6 +17082,7 @@ f:
           false
           false
           false
+          (&mut (__tl_make-array i64 0))
           (profile_state.compiler-profile-state-new)))]
     [normal-b1 : be_state.ResultCompilerBackendBuffer
       (begin
@@ -17094,6 +17097,7 @@ f:
           false
           false
           false
+          (&mut (__tl_make-array i64 0))
           (profile_state.compiler-profile-state-new)))]
     [normal-a2 : be_state.ResultCompilerBackendBuffer
       (begin
@@ -17108,6 +17112,7 @@ f:
           false
           false
           false
+          (&mut (__tl_make-array i64 0))
           (profile_state.compiler-profile-state-new)))]
     [normal-b2 : be_state.ResultCompilerBackendBuffer
       (begin
@@ -17122,6 +17127,7 @@ f:
           false
           false
           false
+          (&mut (__tl_make-array i64 0))
           (profile_state.compiler-profile-state-new)))]
     [final-a1 : be_state.ResultCompilerBackendBuffer
       (begin
@@ -17333,6 +17339,7 @@ f:
         false
         false
         false
+        (&mut (__tl_make-array i64 0))
         (profile_state.compiler-profile-state-new))]
     [_windows-result : be_state.ResultCompilerBackendBuffer
       (backend.compiler-backend-emit-program-target-with-mode-buffer-with-type-segment-bases-and-crt-and-profile-state-backend-state
@@ -17345,6 +17352,7 @@ f:
         false
         false
         false
+        (&mut (__tl_make-array i64 0))
         (profile_state.compiler-profile-state-new))]
     [_pic-result : be_state.ResultCompilerBackendPic
       (backend.compiler-backend-emit-program-pic-target-with-mode-with-type-segment-bases-and-crt-and-profile-state-backend-state
@@ -40968,6 +40976,7 @@ b_keep:
         false
         false
         false
+        (&mut (__tl_make-array i64 0))
         (profile_state.compiler-profile-state-new))]
     [failure-ok : bool
       (match failure-result

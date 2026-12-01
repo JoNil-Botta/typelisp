@@ -6,6 +6,7 @@
 ;; for `libstdlib.a`.
 (import compiler_archive as archive)
 (import compiler_object_archive as object)
+(import linker_ar_dialect_reader as ar)
 (import linker_archive_core as archive_core)
 (import compiler_ast_types as ast)
 (import compiler_backend_state as be_state)
@@ -25,7 +26,6 @@
 (import stdlib.fs)
 (import stdlib.iterator)
 (import stdlib.str_cat)
-(import stdlib.str_cat_runtime as cat)
 (import stdlib.string)
 (import stdlib.vector)
 (import (vector.vector String) as strings)
@@ -304,12 +304,16 @@
   (symbols i64)
   (names i64))
 
+(define (archive-failure [reason : String]) : never
+  (io.panic (str_cat.str-cat "build-stdlib-sysroot: " reason)))
+
 (define (read-owned-archive [path : (& str)] [limit : i64]) : String
   (let
     [size (fs.file-size path)]
     (unless
       (and (>= size 8) (<= size archive.max-archive-bytes) (<= size limit))
-      (io.panic "build-stdlib-sysroot: invalid staged archive size"))
+      (archive-failure
+        (ar.diagnostic path -1 -1 0 "invalid staged archive size")))
     (byte_buf.to-string (io.read-file (string.copy path)))))
 
 (define (collect-member
@@ -331,36 +335,47 @@
       target
       (archive_core.ArchiveIdentity 0 0)
       limits)
-      [(DecodeFailed error)
-        (io.panic
-          (cat.str-cat
-            "build-stdlib-sysroot: invalid member result "
-            (string.copy path)
-            " at byte "
-            (string.int->string error.offset)))]
+      [(DecodeFailed error) (archive-failure (ar.error-message path (& error)))]
       [(Decoded decoded)
         (unless
           (= (array-length decoded.members) 1)
-          (io.panic
-            "build-stdlib-sysroot: expected one member per worker result"))
+          (archive-failure
+            (ar.diagnostic path -1 -1 8 "expected one member per worker result")))
         (let
           [row (& (array-ref decoded.members 0))]
+          [member (- (array-length decoded.directory.members) 1)]
           [count (array-length decoded.first)]
           (unless
-            (and
-              (string.eq (& name) (archive.member-name (& decoded) row))
-              (<= row.content-size budget.bytes)
-              (<= count budget.symbols))
-            (io.panic
-              "build-stdlib-sysroot: member identity or aggregate archive limit"))
+            (string.eq (& name) (archive.member-name (& decoded) row))
+            (archive-failure
+              (ar.diagnostic
+                path
+                member
+                -1
+                row.name-offset
+                "unexpected worker member name")))
+          (unless
+            (and (<= row.content-size budget.bytes) (<= count budget.symbols))
+            (archive-failure
+              (ar.diagnostic
+                path
+                member
+                -1
+                row.content-offset
+                "aggregate archive limit")))
           (let
             [names : i64 0]
             (for [i (iterator.range 0 count)]
               (+= names (array-ref decoded.first i).name-size))
             (when
               (> names budget.names)
-              (io.panic
-                "build-stdlib-sysroot: aggregate archive export name limit"))
+              (archive-failure
+                (ar.diagnostic
+                  path
+                  0
+                  -1
+                  (array-ref decoded.directory.members 0).payload-offset
+                  "aggregate archive export name limit")))
             (-= budget.bytes row.content-size)
             (-= budget.symbols count)
             (-= budget.names names))
@@ -374,7 +389,14 @@
                   (& (array-ref decoded.first i)))
                 i)
                 [(Ok) unit]
-                [(Err reason) (io.panic reason)]))
+                [(Err reason)
+                  (archive-failure
+                    (ar.diagnostic
+                      path
+                      0
+                      i
+                      (array-ref decoded.first i).name-offset
+                      reason))]))
             (object.Member
               name
               target
@@ -451,12 +473,8 @@
       [(Decoded decoded)
         (when
           (= (array-length decoded.members) 0)
-          (io.panic "build-stdlib-sysroot: empty staged archive"))]
-      [(DecodeFailed error)
-        (io.panic
-          (cat.str-cat
-            "build-stdlib-sysroot: invalid staged archive at byte "
-            (string.int->string error.offset)))])))
+          (archive-failure (ar.diagnostic path -1 -1 8 "empty staged archive")))]
+      [(DecodeFailed error) (archive-failure (ar.error-message path (& error)))])))
 
 (define (main) : i64
   (let

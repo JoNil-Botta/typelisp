@@ -8089,13 +8089,18 @@
                         ;; One point before the injection block's first
                         ;; instruction: the magic is written ahead of it, so a
                         ;; value that instruction reads (and that dies there)
-                        ;; still occupies its register at the injection.
+                        ;; still occupies its register at the injection. The
+                        ;; entry block starts at point 0 and nothing precedes
+                        ;; it; a negative start would drop the synthetic
+                        ;; interval from scratch occupancy altogether.
+                        [first-point : i64
+                          (if (and (>= site 0) (< site rlo))
+                            (array-ref points site)
+                            (array-ref points rlo))]
                         [lo : i64
-                          (-
-                            (if (and (>= site 0) (< site rlo))
-                              (array-ref points site)
-                              (array-ref points rlo))
-                            1)]
+                          (if (> first-point 0)
+                            (- first-point 1)
+                            0)]
                         [hi : i64 (array-ref points (+ le 1))]
                         [inject-label : i64
                           (if (= h 0)

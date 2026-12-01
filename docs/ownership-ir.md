@@ -809,6 +809,21 @@ the arena's lifetime, and a closure's capture
 `..._held_field_reject`, `..._held_capture_reject`). A value of another arena
 passes (`arena_invalidate_call_other_arena_defined`).
 
+The invalidated operand is compared with itself the same way (#10324): a
+position whose formal lifetime is outside that set may hold no lender that a
+position inside it holds. `st.val` of `[st : (Store r q) (:invalidate r)]`
+is read after `st.arena` is destroyed, so `(g (Store ar (& (deref cell))))`
+with `cell` in `ar` is rejected with the same E0212, as is the field
+shortened to a local lifetime and a helper forwarding its own `:invalidate`
+argument (`arena_invalidate_call_own_field_reject`, `..._direct_reject`,
+`..._forward_reject`). A field of another arena or of a local, and a field
+typed with the arena's own lifetime, pass
+(`arena_invalidate_call_own_field_defined`). This comparison takes its
+lenders from a second solve of the lane that leaves out the well-formedness
+edges within each `:invalidate` call's instance: there every lifetime of the
+formal outlives the parameter's own, so the operand's `q` lenders would
+return at its `r` positions through the formal (`normalize-lender-own-bits!`).
+
 For that comparison the lane relates an operand with its `:invalidate` formal
 as an identity past the formal's head position (`NormalizeShapes.call-ends`).
 The two shapes do not line up otherwise, and a transfer that does not line up

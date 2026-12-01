@@ -1,4 +1,4 @@
-# Safety corpus cases: an `:invalidate` call's other arguments by the arenas their values hold (#9256). An argument that holds the arena the call ends, under a lifetime the callee takes to outlive the call, is rejected whatever its type names; a value of another arena passes.
+# Safety corpus cases: an `:invalidate` call's arguments by the arenas their values hold (#9256, #10324). An argument that holds the arena the call ends, under a lifetime the callee takes to outlive the call, is rejected whatever its type names, and so is a field of the invalidated argument itself; a value of another arena passes.
 # Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
 
 arena_invalidate_call_held_ref_reject|check-fail|tests/safety/arena_invalidate_call_held_ref_reject.tl|tests/safety/arena_invalidate_call_held_ref_reject.tl:19:11|an :invalidate call cannot pass a value tied to the arena it destroys
@@ -6,3 +6,7 @@ arena_invalidate_call_held_struct_reject|check-fail|tests/safety/arena_invalidat
 arena_invalidate_call_held_field_reject|check-fail|tests/safety/arena_invalidate_call_held_field_reject.tl|tests/safety/arena_invalidate_call_held_field_reject.tl:27:12|an :invalidate call cannot pass a value tied to the arena it destroys
 arena_invalidate_call_held_capture_reject|check-fail|tests/safety/arena_invalidate_call_held_capture_reject.tl|tests/safety/arena_invalidate_call_held_capture_reject.tl:17:5|an :invalidate call cannot pass a value tied to the arena it destroys
 arena_invalidate_call_other_arena_defined|run-exit|tests/safety/arena_invalidate_call_other_arena_defined.tl|42|-
+arena_invalidate_call_own_field_reject|check-fail|tests/safety/arena_invalidate_call_own_field_reject.tl|tests/safety/arena_invalidate_call_own_field_reject.tl:31:8|an :invalidate call cannot pass a value tied to the arena it destroys
+arena_invalidate_call_own_field_direct_reject|check-fail|tests/safety/arena_invalidate_call_own_field_direct_reject.tl|tests/safety/arena_invalidate_call_own_field_direct_reject.tl:29:8|an :invalidate call cannot pass a value tied to the arena it destroys
+arena_invalidate_call_own_field_forward_reject|check-fail|tests/safety/arena_invalidate_call_own_field_forward_reject.tl|tests/safety/arena_invalidate_call_own_field_forward_reject.tl:34:8|an :invalidate call cannot pass a value tied to the arena it destroys
+arena_invalidate_call_own_field_defined|run-exit|tests/safety/arena_invalidate_call_own_field_defined.tl|26|-

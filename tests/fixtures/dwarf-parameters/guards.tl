@@ -1,4 +1,4 @@
-(define (constant [unused : i64]) : i64
+(define (constant [_unused : i64]) : i64
   0)
 
 (define (probe [data : (Tuple u8)] [mutable : i64] [keep : u64]) : i64

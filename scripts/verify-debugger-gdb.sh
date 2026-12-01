@@ -66,6 +66,14 @@ grep -E 'starts at address.*<.*probe' "$WORK/gdb.txt" |
 gdb -nx -q -batch -ex 'break *_tl_helper_helper_probe' -ex run -ex 'info args' \
     --args "$WORK/debug" > "$WORK/entry.txt" 2>&1
 grep -Fx 'a = <optimized out>' "$WORK/entry.txt"
+# At the return instruction, leave has already restored the caller's frame.
+gdb -nx -q -batch -ex "disassemble 'helper.tl::helper/probe'" \
+    --args "$WORK/debug" > "$WORK/disassembly.txt" 2>&1
+return_pc=$(awk '/[[:space:]]ret[q]?[[:space:]]*$/ {print $1; exit}' "$WORK/disassembly.txt")
+[ -n "$return_pc" ] || fail "could not find the fixture return instruction"
+gdb -nx -q -batch -ex "break *$return_pc" -ex run -ex 'info args' \
+    --args "$WORK/debug" > "$WORK/return.txt" 2>&1
+grep -Fx 'a = <optimized out>' "$WORK/return.txt"
 
 "$COMPILER" build "$FIXTURES/guards.tl" --debug --opt-level 0 -o "$WORK/guards"
 readelf --debug-dump=info "$WORK/guards" > "$WORK/guards.info"
@@ -76,7 +84,7 @@ gdb -nx -q -batch \
     -ex 'break __tl_lambda_main_0' \
     -ex run -ex 'info args' -ex continue -ex 'info args' -ex continue -ex 'info args' \
     --args "$WORK/guards" > "$WORK/guards.txt" 2>&1
-grep -Fx 'unused = 712345' "$WORK/guards.txt"
+grep -Fx '_unused = 712345' "$WORK/guards.txt"
 grep -Fx 'delta = 10' "$WORK/guards.txt"
 grep -Fx 'data = <optimized out>' "$WORK/guards.txt"
 grep -Fx 'mutable = <optimized out>' "$WORK/guards.txt"

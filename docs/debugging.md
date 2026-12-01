@@ -1,7 +1,10 @@
 # Debugging Linux executables
 
 Build an executable with `typelisp build main.tl --debug --opt-level 0` and
-open it with GDB. The same flags work for Linux executable packages.
+open it with GDB. For Linux executable packages, use the package-qualified
+function names listed by `info functions`. Package builds can record logical
+package paths. Use `set substitute-path` to map the recorded package directory
+to the source checkout when GDB needs it.
 
 ```text
 (gdb) break 'helper.tl::helper/probe'

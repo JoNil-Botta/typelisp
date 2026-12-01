@@ -54,8 +54,7 @@
     [owner : String "abcdefghijklmnopqrstuvwxyz"]
     [empty : (Views owner)
       (Views (ann (__tl_make-array) : (__tl_dyn-array (& owner str))) 0)]
-    [grown : (Views owner)
-      (Views (ann (__tl_make-array) : (__tl_dyn-array (& owner str))) 0)]
+    [grown : (Views owner) (Views (__tl_make-array) 0)]
     [index : i64 0]
     [y : i64 2]
     [z : i64 40]

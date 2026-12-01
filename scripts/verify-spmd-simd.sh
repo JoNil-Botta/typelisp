@@ -236,7 +236,14 @@ BATCH_OUTPUT_ROOT=$(ci_gate_runner_path "$WORKDIR")
 RUNNER_COMPILER=$(ci_gate_runner_tool "$COMPILER")
 RUNNER_ARCHIVE=$(ci_gate_runner_path "$STDLIB_ARCHIVE_PATH")
 RUNNER_SDE=$(ci_gate_runner_tool "$SIMDEX_SDE_BIN")
+RUNNER_COFF_PLANS=
+RUNNER_AWK=
+RUNNER_COFF_VALIDATOR=
 if [ "$HOST_OS" = windows ]; then
+    RUNNER_COFF_PLANS="$BATCH_OUTPUT_ROOT/coff-plans"
+    RUNNER_AWK=$(ci_gate_runner_tool "$(command -v awk)")
+    RUNNER_COFF_VALIDATOR=$(ci_gate_runner_path "$ROOT/scripts/validate-windows-coff-plan.awk")
+    : > "$WORKDIR/coff-plans"
     RUNNER_LD=$(ci_gate_runner_tool "$TYPELISP_WINDOWS_LINK_POSIX")
     RUNNER_WATCHDOG=
 fi
@@ -267,7 +274,11 @@ for opt in 1 0 2; do
             native_base="$BATCH_OUTPUT_ROOT/$stem"
             route=$mode_route
             if [ -z "$expected_diag" ]; then
-                printf '%s|%s.s\n' "$prog" "$native_base" >> "$job_dir/batch.list"
+                if [ "$HOST_OS" = windows ]; then
+                    printf '%s|%s.obj|%s.s\n' "$prog" "$native_base" "$native_base" >> "$job_dir/batch.list"
+                else
+                    printf '%s|%s.s\n' "$prog" "$native_base" >> "$job_dir/batch.list"
+                fi
                 if spmd_mode_compile_only_reason "$prog" "$mode" >/dev/null; then
                     route=compile-only
                 fi
@@ -275,6 +286,9 @@ for opt in 1 0 2; do
             printf '%s|%s|%s|%s|%s\n' "$prog" "$native_base" "$expected_diag" "$route" "$cell" >> "$WORKDIR/rows"
             printf '%s|%s|%s\n' "$prog" "$base" "$route" >> "$job_dir/rows"
         done < "$CORPUS"
+        if [ "$HOST_OS" = windows ] && [ -s "$job_dir/batch.list" ]; then
+            printf '%s/batch.list|%s/batch.plan|%s\n' "$native_job" "$native_job" "$job" >> "$WORKDIR/coff-plans"
+        fi
         cell=$((cell + 1))
     done
 done
@@ -285,16 +299,41 @@ ci_timing_run native-runner build ci_gate_runner_build || fail "spmd-simd: canno
 if [ "$HOST_OS" = linux ]; then
     sh scripts/verify-ci-gate-runner-entry.sh "$CI_GATE_RUNNER" "$WORKDIR/entry-probe" spmd "$RUNNER_WATCHDOG"
 fi
+run_spmd_shapes() {
+    ci_timing_run native-runner shapes env TYPELISP_BIN="$COMPILER" \
+        TYPELISP_CODEGEN_CASES_SHARE_FRAGMENTS=1 CODEGEN_CASES_WORKDIR="$WORKDIR/cases" \
+        sh "$ROOT/scripts/verify-codegen-cases.sh" tests/spmd/simd.d
+}
+
+# These assertions use their own workdir and producer. Let the independent
+# queues overlap on Linux when the matrix is configured for multiple workers.
+shape_pid=
+shape_status=0
+if [ "$HOST_OS" = linux ] && [ "$SPMD_SIMD_WORKERS" -gt 1 ]; then
+    run_spmd_shapes > "$WORKDIR/shapes.log" 2>&1 &
+    shape_pid=$!
+fi
 pool_status=0
 ci_timing_run native-runner matrix env MSYS2_ARG_CONV_EXCL='*' "$CI_GATE_RUNNER" spmd \
     "$BATCH_OUTPUT_ROOT/cells" "$BATCH_OUTPUT_ROOT/rows" "$RUNNER_COMPILER" "$TYPELISP_SYSROOT" \
     "$SPMD_SIMD_WORKERS" "$SPMD_BATCH_SECONDS" "$SPMD_STEP_SECONDS" \
-    "$RUNNER_COMPILER" "$RUNNER_LD" "$RUNNER_ARCHIVE" "${NL_WINDOWS_STACK_RESERVE:-268435456}" "$RUNNER_SDE" "$RUNNER_WATCHDOG" ||
+    "$RUNNER_COMPILER" "$RUNNER_LD" "$RUNNER_ARCHIVE" "${NL_WINDOWS_STACK_RESERVE:-268435456}" "$RUNNER_SDE" "$RUNNER_WATCHDOG" \
+    "$RUNNER_COFF_PLANS" "$RUNNER_AWK" "$RUNNER_COFF_VALIDATOR" ||
     pool_status=$?
+
+if [ -n "$shape_pid" ]; then
+    wait "$shape_pid" || shape_status=$?
+    cat "$WORKDIR/shapes.log"
+else
+    run_spmd_shapes || shape_status=$?
+fi
 
 POOL_QUEUE="$WORKDIR/pool.queue"
 FAILURES="$WORKDIR/failures.txt"
 : > "$FAILURES"
+if [ "$shape_status" -ne 0 ]; then
+    echo "tests/spmd/simd.d" >> "$FAILURES"
+fi
 : > "$WORKDIR/counts.tsv"
 while IFS='|' read -r job unused; do
     job_dir="$WORKDIR/jobs/$job"
@@ -396,11 +435,6 @@ while IFS='|' read -r prog tag; do
     done < "$POOL_QUEUE"
 done < "$CORPUS"
 
-if ! ci_timing_run native-runner shapes env TYPELISP_BIN="$COMPILER" \
-    TYPELISP_CODEGEN_CASES_SHARE_FRAGMENTS=1 CODEGEN_CASES_WORKDIR="$WORKDIR/cases" \
-    sh "$ROOT/scripts/verify-codegen-cases.sh" tests/spmd/simd.d; then
-    echo "tests/spmd/simd.d" >> "$FAILURES"
-fi
 
 simd_execution_summary spmd-simd
 if [ "$pool_status" -ne 0 ] || [ -s "$FAILURES" ]; then

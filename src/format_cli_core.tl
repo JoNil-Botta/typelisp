@@ -16,10 +16,12 @@
 (import format_rules)
 (import unified_diff_core as unified_diff)
 (import package_source_core)
+(import compiler_load as load)
+(import compiler_target_cfg_core as target_cfg)
 
 (defenum FmtConfig
   (File bool fmt_svec.Vec)
-  (Package bool String bool))
+  (Package bool String bool cli_option.CliCompileOptions))
 
 (defenum ResultFmtConfig
   (Ok FmtConfig)
@@ -98,10 +100,13 @@
         [(cli_option.cli-flag? args.arg)
           (cli_option.cli-args-fail-arg! (&mut args) "fmt: unknown flag ")]
         [else (fmt_svec.push-ref! (&mut paths) (string.copy (& args.arg)))]))
+    (unless
+      (fmt_svec.is-empty? (& paths))
+      (cli_option.cli-option-validate-target-cfg! (&mut args) (& options) false))
     (cond
       [args.failed (Err args.error)]
       [(fmt_svec.is-empty? (& paths))
-        (Ok (Package check manifest-path has-manifest))]
+        (Ok (Package check manifest-path has-manifest options))]
       [has-manifest
         (Err "fmt: cannot combine input paths with --manifest-path")]
       [else (Ok (File check paths))])))
@@ -203,7 +208,8 @@
 (define (fmt-package
   [check : bool]
   [manifest-path : String]
-  [has-manifest : bool])
+  [has-manifest : bool]
+  [options : (& cli_option.CliCompileOptions)])
   (:cold) : i64
   (match (package_source_core.package-source-discover-diagnostic-for
     "fmt"
@@ -213,7 +219,22 @@
       (io.print-error
         (package_source_core.package-source-render-tool-failure failure))
       1]
-    [(Ok source-set) (fmt-package-files check source-set.sources 0)]))
+    [(Ok source-set)
+      (match (target_cfg.compiler-target-cfg-conflict
+        (load.compiler-pkg-graph-target
+          (& source-set.manifest.settings)
+          options)
+        (& options.cfgs))
+        [(None) (fmt-package-files check source-set.sources 0)]
+        [(OpposingAlias alias target required-target)
+          (io.print-error
+            (load.compiler-load-render-package-diagnostic
+              (load.compiler-package-target-cfg-diagnostic
+                (& source-set.manifest-path)
+                alias
+                target
+                required-target)))
+          1])]))
 
 ;; Run the `fmt` command over arguments starting at `start` (the index of the
 ;; first argument after any subcommand name); `count` is `(arg-count)`.
@@ -223,8 +244,8 @@
     [(Ok config)
       (match config
         [(File check paths) (fmt-files check paths 0)]
-        [(Package check manifest-path has-manifest)
-          (fmt-package check manifest-path has-manifest)])]
+        [(Package check manifest-path has-manifest options)
+          (fmt-package check manifest-path has-manifest (& options))])]
     [(Err message)
       (io.print-error
         (cdiag.compiler-diagnostic-tool-message

@@ -98,7 +98,12 @@ downgraded like any other `&mut` reached through a `&`. Moved out of its
 binding, it keeps the binding's route (`normalize-carry-route!`): through a
 `let`, a join or a reassigned binder it still writes through the view, and
 anywhere else (returned, passed, stored or built into a value) it writes
-through the view at once (#10309). A store through a view of a `&mut` writes
+through the view at once (#10309). A part of a binding keeps its route too
+(`normalize-place-route`): a `&mut` in a field of it, or behind a `Box` it
+holds (the box contents are reached through the box binder), is reached
+through the view as well, and a field of a binding typing leaves unshaped (a
+struct holding a `&mut`) is a part of its opaque referent, so moving it out is
+a move out of borrowed content (#10331, #10332). A store through a view of a `&mut` writes
 the referent behind that reference (`normalize-access-referents!`). A read
 through a
 reference that may point to several places sees the loans of all of them, so

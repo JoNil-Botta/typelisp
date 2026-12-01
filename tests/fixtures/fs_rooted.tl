@@ -1,0 +1,244 @@
+;; One caller for both native targets. The runner gives each pair a fresh tree.
+(import stdlib.byte_buf)
+(import stdlib.fs)
+(import stdlib.fs_rooted as rooted)
+(import stdlib.io)
+(import stdlib.string)
+(cfg linux (import stdlib.fs_rooted_linux as native))
+(cfg windows (import stdlib.fs_rooted_windows as native))
+
+(define (cancel) : bool
+  true)
+
+(define (close-count) : i64
+  (cfg
+    windows
+    native.test-close-count
+    (native.linux-rooted-test-call-count
+      native.fs-linux-rooted-syscall-kind-close)))
+
+(define (closed? [outcome : rooted.Outcome]) : bool
+  (match outcome
+    [(Closed) true]
+    [_ false]))
+
+(define (write-file
+  [file : (&mut rooted.File)]
+  [length : i64]
+  [executable : bool]
+  [cancel-check : (-> bool)]) : rooted.Finished
+  (let
+    [contents : String "payload"]
+    (rooted.finish!
+      file
+      (byte_buf.str-as-bytes (& contents))
+      length
+      executable
+      true
+      cancel-check)))
+
+(define (no-write [dir : (& rooted.Directory)]) : bool
+  (with
+    ([file
+        (rooted.create-file dir "early" rooted.never-cancelled)
+        rooted.drop-file])
+    (return (rooted.ok? (rooted.file-status (& file)).operation))))
+
+(define (finish-tests [dir : (& rooted.Directory)]) : i64
+  (let
+    [before : i64 (close-count)]
+    (with
+      ([file
+          (rooted.create-file dir "length" rooted.never-cancelled)
+          rooted.drop-file])
+      (let
+        [r : rooted.Finished
+          (write-file (&mut file) 8 false rooted.never-cancelled)]
+        (unless
+          (and
+            (rooted.ok? r.status.close)
+            (match r.status.operation
+              [(LengthMismatch) true]
+              [_ false])
+            (match (rooted.file-status (& file)).operation
+              [(LengthMismatch) true]
+              [_ false])
+            (closed? (rooted.close-file! (&mut file))))
+          (return 11))))
+    (with
+      ([file
+          (rooted.create-file dir "cancelled" rooted.never-cancelled)
+          rooted.drop-file])
+      (let
+        [r : rooted.Finished (write-file (&mut file) 7 false cancel)]
+        (unless
+          (and
+            (match r.status.operation
+              [(Cancelled) true]
+              [_ false])
+            (rooted.ok? r.status.close))
+          (return 12))))
+    (with
+      ([file
+          (rooted.create-file dir "fault" rooted.never-cancelled)
+          rooted.drop-file])
+      (unless (rooted.ok? (rooted.file-status (& file)).operation) (return 13))
+      (cfg
+        windows
+        (native.inject! native.FlushAndClose)
+        (native.linux-rooted-test-fail-on!
+          native.fs-linux-rooted-syscall-kind-close
+          (+ (close-count) 1)
+          5))
+      (let
+        [r : rooted.Finished
+          (write-file (&mut file) 8 false rooted.never-cancelled)]
+        (cfg windows (native.inject! native.Normal))
+        (unless
+          (and
+            (match r.status.operation
+              [(LengthMismatch) true]
+              [_ false])
+            (match r.status.close
+              [(CloseFailure) true]
+              [_ false])
+            (closed?
+              (write-file (&mut file) 7 false rooted.never-cancelled).status.operation))
+          (return 14))))
+    (with
+      ([file
+          (rooted.create-file dir "unfinished" rooted.never-cancelled)
+          rooted.drop-file])
+      (unless
+        (and
+          (rooted.ok? (rooted.file-status (& file)).operation)
+          (rooted.ok? (rooted.close-file! (&mut file)))
+          (closed? (rooted.close-file! (&mut file))))
+        (return 19)))
+    (unless (and (no-write dir) (= (close-count) (+ before 5))) (return 15))
+    0))
+
+(define (component-tests [dir : (& rooted.Directory)]) : i64
+  (let
+    [contents : byte_buf.ByteBuf
+      (byte_buf.push
+        (byte_buf.push (byte_buf.new) (cast 65 : u8))
+        (cast 255 : u8))]
+    [invalid : String (byte_buf.to-string contents)]
+    [long : byte_buf.ByteBuf (byte_buf.with-capacity 256)]
+    [index : i64 0]
+    (while (< index 256)
+      (set! long (byte_buf.push long (cast 65 : u8)))
+      (+= index 1))
+    (with
+      ([file
+          (rooted.create-file dir (& invalid) rooted.never-cancelled)
+          rooted.drop-file])
+      (unless
+        (match (rooted.file-status (& file)).operation
+          [(InvalidUtf8 offset) (= offset 1)]
+          [_ false])
+        (return 16)))
+    (with
+      ([child
+          (rooted.create-directory
+            dir
+            (& (byte_buf.to-string long))
+            rooted.never-cancelled)
+          rooted.drop-directory])
+      (unless
+        (match (rooted.directory-status (& child)).operation
+          [(NameTooLong) true]
+          [_ false])
+        (return 17)))
+    (with
+      ([file
+          (rooted.create-file dir "leaf:part" rooted.never-cancelled)
+          rooted.drop-file])
+      (unless
+        (match (rooted.file-status (& file)).operation
+          [(InvalidComponent) true]
+          [_ false])
+        (return 18)))
+    0))
+
+(define (materialize [dir : (& rooted.Directory)]) : i64
+  (when (!= (fs.rename-status "claim/child" "claim/moved") 0) (return 3))
+  (with
+    ([file
+        (rooted.create-file dir "é😀" rooted.never-cancelled)
+        rooted.drop-file])
+    (unless (rooted.ok? (rooted.file-status (& file)).operation) (return 4))
+    (cfg
+      windows
+      (native.inject! native.ShortWrite)
+      (native.linux-rooted-test-set-write-max! 2))
+    (let
+      [r : rooted.Finished
+        (write-file (&mut file) 7 true rooted.never-cancelled)]
+      (cfg
+        windows
+        (native.inject! native.Normal)
+        (native.linux-rooted-test-set-write-max! 0))
+      (unless (and (rooted.finished? r) r.executable) (return 5))))
+  (with
+    ([file
+        (rooted.create-file dir "regular" rooted.never-cancelled)
+        rooted.drop-file])
+    (let
+      [r : rooted.Finished
+        (write-file (&mut file) 7 false rooted.never-cancelled)]
+      (unless (and (rooted.finished? r) (not r.executable)) (return 6))))
+  (let
+    [component-code : i64 (component-tests dir)]
+    (unless (= component-code 0) (return component-code)))
+  (finish-tests dir))
+
+(define (main) : i64
+  (with
+    ([root (rooted.open-root "." rooted.never-cancelled) rooted.drop-directory])
+    (unless
+      (rooted.ok? (rooted.directory-status (& root)).operation)
+      (return 1))
+    (if (string.eq (io.arg 1) "file")
+      (with
+        ([file
+            (rooted.create-file (& root) "claim" rooted.never-cancelled)
+            rooted.drop-file])
+        (match (rooted.file-status (& file)).operation
+          [(AlreadyExists) 43]
+          [(Ok)
+            (let
+              [r : rooted.Finished
+                (write-file (&mut file) 7 false rooted.never-cancelled)]
+              (if (rooted.finished? r)
+                42
+                7))]
+          [_ 2]))
+      (with
+        ([child
+            (rooted.create-directory (& root) "claim" rooted.never-cancelled)
+            rooted.drop-directory])
+        (match (rooted.directory-status (& child)).operation
+          [(AlreadyExists) 43]
+          [(Ok)
+            (let
+              [code : i64
+                (with
+                  ([nested
+                      (rooted.create-directory
+                        (& child)
+                        "child"
+                        rooted.never-cancelled)
+                      rooted.drop-directory])
+                  (unless
+                    (rooted.ok? (rooted.directory-status (& nested)).operation)
+                    (return 9))
+                  (materialize (& nested)))]
+              (unless (= code 0) (return code))
+              (if (and
+                (rooted.ok? (rooted.close-directory! (&mut child)))
+                (closed? (rooted.close-directory! (&mut child))))
+                42
+                8))]
+          [_ 2])))))

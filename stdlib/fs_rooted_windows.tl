@@ -225,6 +225,11 @@
   (unsafe
     (deref file.state).status))
 
+;: Close an unfinished file once without writing it.
+(define (close-file! [file : (&mut File)]) : Outcome
+  (unsafe
+    (close-state! file.state)))
+
 ;: Close once and report the close outcome. A subsequent close returns Closed.
 (define (close-directory! [dir : (&mut Directory)]) : Outcome
   (unsafe

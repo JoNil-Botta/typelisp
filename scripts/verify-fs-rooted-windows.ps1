@@ -1,20 +1,27 @@
 # Run both native artifacts in fresh, separate trees. A single exclusive file
 # elects the caller that performs the remainder of the contract tests.
-param([Parameter(Mandatory)][string]$Executable, [Parameter(Mandatory)][string]$Directory)
+param(
+    [Parameter(Mandatory)][string]$Executable,
+    [Parameter(Mandatory)][string]$Directory,
+    [ValidateSet('leaf', 'directory', 'file')][string]$Scenario = 'leaf'
+)
 $ErrorActionPreference = 'Stop'
 $root = (New-Item -ItemType Directory -Path $Directory).FullName
-$target = (New-Item -ItemType Directory -Path (Join-Path $root 'target')).FullName
-[IO.File]::WriteAllText((Join-Path $root 'plain'), 'original')
-try {
-    $null = New-Item -ItemType Junction -Path (Join-Path $root 'junction') -Target $target
-} catch {
-    throw "Cannot create the unprivileged directory junction in $root. Use an NTFS temporary directory. $_"
+if ($Scenario -eq 'leaf') {
+    $target = (New-Item -ItemType Directory -Path (Join-Path $root 'target')).FullName
+    [IO.File]::WriteAllText((Join-Path $root 'plain'), 'original')
+    try {
+        $null = New-Item -ItemType Junction -Path (Join-Path $root 'junction') -Target $target
+    } catch {
+        throw "Cannot create the unprivileged directory junction in $root. Use an NTFS temporary directory. $_"
+    }
 }
 
 $info = New-Object Diagnostics.ProcessStartInfo
 $info.FileName = $Executable
 $info.WorkingDirectory = $root
 $info.UseShellExecute = $false
+if ($Scenario -ne 'leaf') { $info.Arguments = $Scenario }
 $processes = @([Diagnostics.Process]::Start($info), [Diagnostics.Process]::Start($info))
 try {
     $codes = foreach ($process in $processes) {
@@ -32,9 +39,26 @@ try {
 }
 
 # Construct the supplementary scalar independently of the shell's code page.
+if ($Scenario -eq 'file') {
+    if ([IO.File]::ReadAllText((Join-Path $root 'claim')) -cne 'payload') { throw 'Incorrect file bytes' }
+    return
+}
 $name = [string][char]0xe9 + [char]::ConvertFromUtf32(0x1f600)
-$bytes = [IO.File]::ReadAllBytes((Join-Path (Join-Path $root 'moved') $name))
+$moved = Join-Path $root $(if ($Scenario -eq 'directory') { 'claim/moved' } else { 'moved' })
+$bytes = [IO.File]::ReadAllBytes((Join-Path $moved $name))
 if ([BitConverter]::ToString($bytes) -ne '70-61-79-6C-6F-61-64') { throw 'Incorrect file bytes' }
+if ($Scenario -eq 'directory') {
+    if (!(Test-Path -LiteralPath (Join-Path $root 'claim') -PathType Container) -or
+        (Test-Path -LiteralPath (Join-Path $root 'claim/child'))) {
+        throw 'Portable rename did not retain the expected directory'
+    }
+    if ([IO.File]::ReadAllText((Join-Path $moved 'regular')) -cne 'payload') { throw 'Incorrect regular file bytes' }
+    foreach ($entry in @('cancelled', 'early', 'fault', 'length', 'unfinished')) {
+        if ((Get-Item -LiteralPath (Join-Path $moved $entry)).Length -ne 0) { throw "Portable $entry should be empty" }
+    }
+    if (Test-Path -LiteralPath (Join-Path $moved 'leaf')) { throw 'Invalid component was created' }
+    return
+}
 if ((Test-Path (Join-Path $root 'child')) -or (Test-Path (Join-Path $root 'stream'))) {
     throw 'Unexpected child or stream base file'
 }

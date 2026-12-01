@@ -1,5 +1,5 @@
 case-id	feature-id	kind	owner-issue	source-fixture	expected-fixture	destination	route	platform	allocation-class	status	non-equivalence
-# cases: 92
+# cases: 93
 format-conformance-align-center	align-center	runtime-success	#6646	tests/format_conformance/runtime/align-center.tl	tests/format_conformance/runtime/align-center.expected	String	source+embedded	portable	string-materialization	green	-
 format-conformance-align-default	align-default	runtime-success	#6646	tests/format_conformance/runtime/align-default.tl	tests/format_conformance/runtime/align-default.expected	String	source+embedded	portable	string-materialization	green	-
 format-conformance-align-fill	align-fill	runtime-success	#6646	tests/format_conformance/runtime/align-fill.tl	tests/format_conformance/runtime/align-fill.expected	String	source+embedded	portable	string-materialization	green	-
@@ -69,6 +69,7 @@ format-conformance-rust-doc-stdout-empty	rust-doc-stdout-empty	runtime-success	#
 format-conformance-rust-doc-width	rust-doc-width	runtime-success	#6647	tests/format_conformance/runtime/rust-doc-width.tl	tests/format_conformance/runtime/rust-doc-width.expected	stdout	source+embedded	portable	direct-sink	green	-
 format-conformance-rust-doc-writer	rust-doc-writer	runtime-success	#6650	tests/format_conformance/runtime/rust-doc-writer.tl	tests/format_conformance/runtime/rust-doc-writer.expected	caller-writer	source+embedded	portable	direct-sink	green	-
 format-conformance-rust-doc-writer-empty	rust-doc-writer-empty	runtime-success	#6985	tests/format_conformance/runtime/rust-doc-writer-empty.tl	tests/format_conformance/runtime/rust-doc-writer-empty.expected	caller-writer	source+embedded	portable	direct-sink	green	-
+format-conformance-seeded-templates	seeded-templates	property	#6651	tests/format_conformance/property/seeded-templates.in	tests/format_conformance/property/seeded-templates.expected	String	source+embedded	portable	string-materialization	green	-
 format-conformance-selector-binary	selector-binary	runtime-success	#6781	tests/format_conformance/runtime/selector-binary.tl	tests/format_conformance/runtime/selector-binary.expected	String	source+embedded	portable	string-materialization	green	-
 format-conformance-selector-lower-exp	selector-lower-exp	runtime-success	#6783	tests/format_conformance/runtime/selector-lower-exp.tl	tests/format_conformance/runtime/selector-lower-exp.expected	String	source+embedded	portable	string-materialization	green	-
 format-conformance-selector-lower-hex	selector-lower-hex	runtime-success	#6781	tests/format_conformance/runtime/selector-lower-hex.tl	tests/format_conformance/runtime/selector-lower-hex.expected	String	source+embedded	portable	string-materialization	green	-

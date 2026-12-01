@@ -11,6 +11,9 @@ MATRIX=tests/FORMAT_CONFORMANCE.md
 CASES=tests/cli/format-conformance.cases
 RUNTIME=tests/format_conformance/runtime
 DIAGNOSTICS=tests/diagnostics/format
+PROPERTY=tests/format_conformance/property
+PROPERTY_SEEDS=$PROPERTY/seeded-templates.in
+PROPERTY_EXPECTED=$PROPERTY/seeded-templates.expected
 WORK_ROOT=$ROOT/target/exp/format-conformance
 BIN_EXT=
 case "$(uname -s)" in
@@ -99,14 +102,98 @@ execute_case() {
     fi
 }
 
+validate_seeds() {
+    [ "$(wc -c < "$1")" -le 160 ] &&
+        LC_ALL=C awk -v count="$2" '
+            !/^[1-9][0-9]*$/ || length > 9 || seen[$0]++ { exit 1 }
+            END { if (NR != count) exit 1 }
+        ' "$1"
+}
+
+property_worker() {
+    property_compiler=$1 property_work=$2 seeds_file=$3 coverage_file=$4 seed_count=$5
+    validate_seeds "$seeds_file" "$seed_count" || fail "invalid property seed list"
+    property_seeds=$(cat "$seeds_file")
+    generator=$property_work/generator$BIN_EXT
+    isolated_cli "$property_work" "$property_compiler" build "$ROOT/tools/format-conformance/properties.tl" \
+        --no-prebuilt-stdlib --stdlib-root "$ROOT/stdlib" -o "$generator" \
+        > "$property_work/generator.log" 2>&1 || {
+        cat "$property_work/generator.log" >&2
+        fail "could not build the property generator"
+    }
+
+    for pass in first repeat; do
+        mkdir "$property_work/$pass"
+        for seed in $property_seeds; do
+            mkdir "$property_work/$pass/$seed"
+        done
+        (cd "$property_work/$pass" && "$generator" . $property_seeds) ||
+            fail "property generation failed for $pass"
+    done
+    diff -ru "$property_work/first" "$property_work/repeat" ||
+        fail "property regeneration drift"
+
+    for seed in $property_seeds; do
+        same_bytes "$coverage_file" "$property_work/first/$seed/coverage.tsv" \
+            "seed $seed property coverage drift"
+    done
+    tab=$(printf '\t')
+    for pass in first repeat; do
+        for property_route in source embedded; do
+            route_work=$property_work/$pass-$property_route
+            mkdir -p "$route_work"
+            (execute_case "$property_compiler" "$route_work" "$property_work/$pass/valid.tl" \
+                "$property_work/$pass/valid.expected" runtime-success String "$property_route")
+            for seed in $property_seeds; do
+                while IFS="$tab" read -r property_kind id; do
+                    [ "$property_kind" = compile-fail ] || continue
+                    (
+                        GATE_FAIL_PREFIX="format-conformance: seed $seed/$pass "
+                        execute_case "$property_compiler" "$route_work" "$property_work/$pass/$seed/$id.tl" \
+                            "$ROOT/$DIAGNOSTICS/$id.expected" compile-fail none "$property_route"
+                    )
+                done < "$coverage_file"
+            done
+        done
+    done
+    valid_count=$(awk '$1 == "runtime-success" { count++ } END { print count }' "$coverage_file")
+    reject_count=$(awk '$1 == "compile-fail" { count++ } END { print count }' "$coverage_file")
+    printf 'format-conformance: %s seeds, %s valid templates and %s rejections per seed, both routes twice\n' \
+        "$seed_count" "$valid_count" "$reject_count"
+}
+
+bounded_properties() {
+    seconds=$1
+    shift
+    property_status=0
+    timeout --kill-after=5s "${seconds}s" sh "$ROOT/scripts/verify-format-conformance.sh" \
+        --property-worker "$@" || property_status=$?
+    case "$property_status" in
+        0) ;;
+        124 | 137) fail "property run exceeded ${seconds}s or was killed (exit $property_status)" ;;
+        *) fail "property run failed (exit $property_status)" ;;
+    esac
+}
+
 # CLI transcript variants call this adapter to retain binary streams and strict
 # NDJSON comparisons outside the runner's text assertions.
-if [ "$#" -gt 0 ] && [ "$1" = --case ]; then
-    [ "$#" -eq 8 ] || fail "invalid CLI transcript invocation"
-    shift
-    execute_case "$@"
-    exit 0
-fi
+case "${1:-}" in
+    --case)
+        [ "$#" -eq 8 ] || fail "invalid CLI transcript invocation"
+        shift
+        execute_case "$@"
+        exit 0 ;;
+    --property-case)
+        [ "$#" -eq 5 ] || fail "invalid property transcript invocation"
+        shift
+        bounded_properties 120 "$@" 2
+        exit 0 ;;
+    --property-worker)
+        [ "$#" -eq 6 ] || fail "invalid property worker invocation"
+        shift
+        property_worker "$@"
+        exit 0 ;;
+esac
 
 # Only consume a compiler already on disk. CI supplies the converged compiler.
 case "${TYPELISP_BIN:-}" in
@@ -144,16 +231,25 @@ CASES_HEADER
     tab=$(printf '\t')
     tail -n +3 "$1" |
         while IFS="$tab" read -r case_id feature kind owner source expected destination rest; do
-            printf '\ncase %s\nsource %s\neach source embedded\n' "$case_id" "$source"
-            printf 'exec sh "{{root}}/scripts/verify-format-conformance.sh" --case "{{compiler}}" "{{dir}}" "{{root}}/%s" "{{root}}/%s" %s %s "{{each}}"\n' \
-                "$source" "$expected" "$kind" "$destination"
+            printf '\ncase %s\n' "$case_id"
+            if [ "$kind" = property ]; then
+                printf 'exec sh "{{root}}/scripts/verify-format-conformance.sh" --property-case "{{compiler}}" "{{dir}}" "{{root}}/%s" "{{root}}/%s"\n' \
+                    "$source" "$expected"
+            else
+                printf 'source %s\neach source embedded\n' "$source"
+                printf 'exec sh "{{root}}/scripts/verify-format-conformance.sh" --case "{{compiler}}" "{{dir}}" "{{root}}/%s" "{{root}}/%s" %s %s "{{each}}"\n' \
+                    "$source" "$expected" "$kind" "$destination"
+            fi
             printf 'exit 0\nstderr empty\n'
+            if [ "$kind" = property ]; then
+                printf 'stdout contains both routes twice\n'
+            fi
         done
 }
 
 verify_inventory() (
     cd "$1" || exit 1
-    for path in tests tests/format_conformance tests/diagnostics tests/cli "$RUNTIME" "$DIAGNOSTICS"; do
+    for path in tests tests/format_conformance tests/diagnostics tests/cli "$RUNTIME" "$DIAGNOSTICS" "$PROPERTY"; do
         [ -d "$path" ] && [ ! -L "$path" ] || fail "missing or unsafe directory: $path"
     done
     for path in "$MANIFEST" "$MATRIX" "$CASES"; do
@@ -165,7 +261,8 @@ verify_inventory() (
     while IFS= read -r path; do
         [ -f "$path" ] && [ ! -L "$path" ] || fail "missing or unsafe fixture: $path"
     done < "$WORK/declared"
-    printf '%s\n' "$MANIFEST" "$RUNTIME" >> "$WORK/declared" || exit 1
+    validate_seeds "$PROPERTY_SEEDS" 2 || fail "invalid property seed list"
+    printf '%s\n' "$MANIFEST" "$RUNTIME" "$PROPERTY" >> "$WORK/declared" || exit 1
     find tests/format_conformance "$DIAGNOSTICS" -mindepth 1 -print > "$WORK/on-disk" || exit 1
     LC_ALL=C sort "$WORK/declared" > "$WORK/declared.sorted" || exit 1
     LC_ALL=C sort "$WORK/on-disk" > "$WORK/on-disk.sorted" || exit 1
@@ -194,6 +291,7 @@ self_test() {
     cp "$MANIFEST" "$mutant/$MANIFEST"
     cp "$CASES" "$mutant/$CASES"
     cp -R "$RUNTIME" "$mutant/tests/format_conformance/"
+    cp -R "$PROPERTY" "$mutant/tests/format_conformance/"
     cp "$DIAGNOSTICS"/* "$mutant/$DIAGNOSTICS/"
     verify_inventory "$mutant"
 
@@ -226,6 +324,10 @@ self_test() {
     touch "$mutant/$RUNTIME/orphan.expected"
     expect_inventory_failure orphan-golden "missing or orphan fixture"
     rm "$mutant/$RUNTIME/orphan.expected"
+
+    printf '1729\n1729\n' > "$mutant/$PROPERTY_SEEDS"
+    expect_inventory_failure duplicate-property-seed "invalid property seed list"
+    cp "$PROPERTY_SEEDS" "$mutant/$PROPERTY_SEEDS"
     verify_inventory "$mutant"
 
     mkdir -p "$WORK/bad-output" "$WORK/bad-diagnostic"
@@ -243,7 +345,7 @@ self_test() {
         cat "$WORK/mutation.log" >&2
         fail "self-test did not catch changed diagnostic"
     fi
-    echo "format-conformance: 14 fail-closed checks passed"
+    echo "format-conformance: 15 fail-closed checks passed"
 }
 
 verify_inventory "$ROOT"
@@ -252,10 +354,15 @@ if [ "$#" -gt 0 ]; then mode=$1; fi
 case "$mode" in
     --inventory-only) [ "$#" -eq 1 ] || fail "unexpected arguments" ;;
     --self-test) [ "$#" -eq 1 ] || fail "unexpected arguments"; self_test ;;
+    --property-sweep)
+        [ "$#" -eq 1 ] || fail "unexpected arguments"
+        mkdir "$WORK/sweep"
+        seq 1001 1016 > "$WORK/sweep.seeds"
+        bounded_properties 360 "$COMPILER" "$WORK/sweep" "$WORK/sweep.seeds" "$ROOT/$PROPERTY_EXPECTED" 16 ;;
     '')
         [ "$#" -eq 0 ] || fail "unexpected arguments"
         self_test
         TYPELISP_BIN="$COMPILER" CODEGEN_CASES_WORKDIR="$WORK/cli" \
             scripts/verify-codegen-cases.sh "$CASES" ;;
-    *) fail "usage: scripts/verify-format-conformance.sh [--inventory-only | --self-test]" ;;
+    *) fail "usage: scripts/verify-format-conformance.sh [--inventory-only | --self-test | --property-sweep]" ;;
 esac

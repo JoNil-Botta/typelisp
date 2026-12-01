@@ -21,6 +21,77 @@ export XDG_CONFIG_HOME="$WORK/config"
 export TMPDIR="$WORK/tmp"
 printf '{"version":1,"jobs":2}\n' > "$XDG_CONFIG_HOME/typelisp/config.json"
 
+check_guard_setup() {
+    # Query SIGINT successfully, then fail the second disposition query.
+    # The real query has no side effects. Change only its result.
+    cat > "$case_dir/fault.gdb" <<'GDB'
+set confirm off
+set disable-randomization off
+set debuginfod enabled off
+set startup-with-shell off
+set $locked = 0
+set $queried_int = 0
+set $injected = 0
+catch syscall flock
+commands
+  silent
+  if $rsi == 2 && (long) $rax == 0
+    set $locked = 1
+  end
+  continue
+end
+catch syscall rt_sigaction
+commands
+  silent
+  if $locked && $rsi == 0 && (long) $rax == 0
+    if $rdi == 2
+      set $queried_int = 1
+    end
+    if $rdi == 15 && $queried_int
+      set $rax = -5
+      set $injected = 1
+    end
+  end
+  continue
+end
+catch syscall rename
+commands
+  silent
+  if $locked
+    printf "renamed after guard setup failed\n"
+    quit 1
+  end
+  continue
+end
+run
+if !$injected || $_exitcode != 1
+  quit 1
+end
+GDB
+    fault_log="$case_dir/fault.log"
+    timeout 30s env --default-signal=INT,TERM gdb -nx -batch \
+        -x "$case_dir/fault.gdb" --args "$@" > "$fault_log" 2>&1 ||
+        fail "disposition fault did not fail before public rename (see $fault_log)"
+    grep -F 'failed to defer cancellation during archive publication' "$fault_log"
+    grep -F '"kind":"command-status","command":"build","exit_code":1}' "$fault_log"
+    if grep -F '"kind":"artifact"' "$fault_log"; then
+        fail "guard setup failure reported an artifact"
+    fi
+    diff -r "$case_dir/before-lib" "$lib/target"
+
+    # An unopenable lock must also leave the generation intact.
+    guard="$out/archive_cancel.tli.writer-lock"
+    mv "$guard" "$case_dir/saved-lock"
+    mkdir "$guard"
+    status=0
+    "$@" > "$case_dir/lock-failure.ndjson" || status=$?
+    rmdir "$guard"
+    mv "$case_dir/saved-lock" "$guard"
+    [ "$status" -eq 1 ] || fail "build continued without the publication lock"
+    grep -F 'failed to acquire package archive publication lock' "$case_dir/lock-failure.ndjson"
+    diff -r "$case_dir/before-lib" "$lib/target"
+}
+
 probe() {
     mode=$1
     signal=$2
@@ -68,6 +139,10 @@ TL
 (define (answer) : i64 43)
 (define (another-export) : i64 9)
 TL
+
+    if [ "$mode" = foreground ]; then
+        check_guard_setup "$@"
+    fi
 
     debugger="$case_dir/cancel.gdb"
     cat > "$debugger" <<GDB
@@ -163,7 +238,169 @@ GDB
     grep '"artifact_kind":"static-library".*"state":"fresh"' "$case_dir/fresh.ndjson"
 }
 
+probe_concurrent() {
+    concurrent="$WORK/concurrent"
+    mkdir -p "$concurrent/src" "$concurrent/committed"
+    out="$concurrent/target/dev"
+    cat > "$concurrent/typelisp.pkg" <<'PKG'
+(package (name "archive_cancel") (version "1") (kind staticlib))
+PKG
+    source="$concurrent/src/lib.tl"
+    printf '(define (answer) : i64 40)\n' > "$source"
+    cp "$source" "$concurrent/cancel.tl"
+    set -- "$COMPILER" build --manifest-path "$concurrent/typelisp.pkg" \
+        --target linux-x86_64 --no-prebuilt-stdlib --opt-level 0 --message-format json
+    "$@" > "$concurrent/initial.ndjson"
+    cp "$out/libarchive_cancel.a" "$concurrent/old.a"
+    cat > "$source" <<'TL'
+(defmacro (unused-transform [value : Expr]) : Expr `(+ ,value 2))
+(define (answer) : i64 42)
+TL
+    cp "$source" "$concurrent/success.tl"
+
+    # Start the second build after the first backed up a public file. Observe
+    # its actual blocked flock before letting the first publisher proceed.
+    cat > "$concurrent/start-peer.sh" <<'SH'
+#!/bin/sh
+set -eu
+cd "$1"
+cp cancel.tl src/lib.tl
+touch start-peer
+attempt=0
+while [ "$attempt" -lt 200 ]; do
+    if [ -s peer.pid ] &&
+        awk -v pid="$(cat peer.pid)" '$2 == "->" && $6 == pid { found = 1 } END { exit !found }' /proc/locks
+    then
+        exit 0
+    fi
+    sleep 0.05
+    attempt=$((attempt + 1))
+done
+exit 1
+SH
+    cat > "$concurrent/success.gdb" <<GDB
+set confirm off
+set disable-randomization off
+set debuginfod enabled off
+set startup-with-shell off
+set \$paused = 0
+set \$saved = 0
+catch syscall rename
+commands
+  silent
+  if !\$paused && (long) \$rax == 0
+    shell sh "$concurrent/start-peer.sh" "$concurrent"
+    if \$_shell_exitcode != 0
+      printf "second publisher did not wait for the output lock\n"
+      quit 1
+    end
+    set \$paused = 1
+  end
+  continue
+end
+catch syscall flock
+commands
+  silent
+  if \$paused && \$rsi == 8 && (long) \$rax == -38
+    shell cd "$out" && cp archive_cancel.s archive_cancel.tli archive_cancel.tlci libarchive_cancel.a libarchive_cancel.a.runtime-inputs "$concurrent/committed/"
+    if \$_shell_exitcode != 0
+      quit 1
+    end
+    set \$saved = 1
+  end
+  continue
+end
+run
+if !\$saved || \$_exitcode != 0
+  quit 1
+end
+GDB
+    cat > "$concurrent/cancel.gdb" <<GDB
+set confirm off
+set disable-randomization off
+set debuginfod enabled off
+set startup-with-shell off
+handle SIGTERM nostop noprint pass
+set \$at_fingerprint = 0
+set \$sent = 0
+catch syscall flock
+commands
+  silent
+  if \$rsi == 2 && (long) \$rax == -38
+    pipe info inferiors | awk '\$1 == "*" && \$3 == "process" { print \$4 }' > "$concurrent/peer.pid"
+  end
+  continue
+end
+catch syscall rename
+commands
+  silent
+  if !\$sent
+    if (long) \$rax == -38
+      set \$at_fingerprint = \$_regex((char *) \$rdi, ".*/f[.]runtime-inputs\$")
+    else
+      if \$at_fingerprint && (long) \$rax == 0
+        shell test ! -e "$out/archive_cancel.tlci"
+        if \$_shell_exitcode != 0
+          printf "second publisher did not retire the first publisher's TLCI\n"
+          quit 1
+        end
+        pipe info inferiors | awk '\$1 == "*" && \$3 == "process" { print \$4 }' | xargs -r kill -s TERM
+        set \$sent = 1
+      end
+      set \$at_fingerprint = 0
+    end
+  end
+  continue
+end
+run
+if !\$sent
+  quit 1
+end
+GDB
+    (
+        attempt=0
+        until [ -e "$concurrent/start-peer" ]; do
+            [ "$attempt" -lt 400 ] || exit 1
+            sleep 0.05
+            attempt=$((attempt + 1))
+        done
+        timeout 30s env --default-signal=INT,TERM gdb -nx -batch \
+            -x "$concurrent/cancel.gdb" --args "$@" > "$concurrent/cancel.log" 2>&1
+    ) &
+    peer=$!
+    status=0
+    timeout 30s env --default-signal=INT,TERM gdb -nx -batch \
+        -x "$concurrent/success.gdb" --args "$@" > "$concurrent/success.log" 2>&1 ||
+        status=$?
+    wait "$peer" || fail "concurrent cancellation probe failed (see $concurrent)"
+    [ "$status" -eq 0 ] || fail "concurrent successful build failed (see $concurrent)"
+    grep -F "Program terminated with signal SIGTERM" "$concurrent/cancel.log"
+    grep -F "package archive publication cancelled" "$concurrent/cancel.log"
+    if grep -F '"kind":"artifact"' "$concurrent/cancel.log"; then
+        fail "concurrent cancelled build reported an artifact"
+    fi
+    cmp -s "$concurrent/old.a" "$out/libarchive_cancel.a" &&
+        fail "concurrent successful build left the old archive"
+    for file in "$concurrent/committed/"*; do
+        cmp "$file" "$out/$(basename "$file")"
+    done
+    [ -z "$(find "$out" -name '.t[0-9]*')" ] || fail "concurrent build left a stage"
+    cp "$concurrent/success.tl" "$source"
+    "$@" > "$concurrent/fresh.ndjson"
+    grep '"artifact_kind":"static-library".*"state":"fresh"' "$concurrent/fresh.ndjson"
+}
+
+probe_signal_mask() {
+    fixture="$WORK/signal-mask"
+    "$COMPILER" build --direct "$ROOT/tests/fixtures/archive_cancel_linux.tl" \
+        -o "$fixture" --target linux-x86_64 --opt-level 0 \
+        --stdlib-root "$ROOT/stdlib" --stdlib-root "$ROOT/src" --no-prebuilt-stdlib
+    env --default-signal=INT,TERM,PIPE "$fixture"
+}
+
 probe foreground INT 'r[.]a' linux-x86_64
 probe batch TERM 'f[.]runtime-inputs' linux-x86_64
 probe coff INT 'r[.]lib' windows-x86_64
+probe_concurrent
+probe_signal_mask
 printf 'Archive cancellation checks passed. Logs in %s\n' "$WORK"

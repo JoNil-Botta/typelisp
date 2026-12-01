@@ -5622,11 +5622,11 @@
     (unsafe
       (let
         [action : (Array i64 4) (make-array i64 4)]
-        (if (and
-          (= (syscall 13 signal 0 (ptr->int (__tl_array-data action)) 8) 0)
-          (= (array-ref action 0) 0))
-          (shl 1 (- signal 1))
-          0)))))
+        (cond
+          [(!= (syscall 13 signal 0 (ptr->int (__tl_array-data action)) 8) 0)
+            -1]
+          [(= (array-ref action 0) 0) (shl 1 (- signal 1))]
+          [else 0])))))
 
 (cfg
   (not windows)
@@ -5634,41 +5634,43 @@
     (:cold) : i64
     (unsafe
       (let
-        [signals : i64
-          (bit-or
-            (build-package-publication-signal-bit 2)
-            (build-package-publication-signal-bit 15))]
-        [previous : i64 0]
-        (if (=
-          (syscall
-            14
-            0
-            (ptr->int (ptr-addr-of signals))
-            (ptr->int (ptr-addr-of previous))
-            8)
-          0)
-          previous
-          -1)))))
+        [interrupt : i64 (build-package-publication-signal-bit 2)]
+        [terminate : i64 (build-package-publication-signal-bit 15)]
+        ;; Query both dispositions before changing the thread mask.
+        (when (or (< interrupt 0) (< terminate 0)) (return -1))
+        (let
+          [signals : i64 (bit-or interrupt terminate)]
+          [previous : i64 0]
+          (if (=
+            (syscall
+              14
+              0
+              (ptr->int (ptr-addr-of signals))
+              (ptr->int (ptr-addr-of previous))
+              8)
+            0)
+            (bit-and signals (bit-not previous))
+            -1))))))
 
 (cfg
   (not windows)
-  (define (build-package-publication-cancelled? [previous : i64])
+  (define (build-package-publication-cancelled? [added : i64])
     (:cold) : bool
     (unsafe
       (let
         [pending : i64 0]
         (or
           (!= (syscall 127 (ptr->int (ptr-addr-of pending)) 8) 0)
-          (!= (bit-and pending (bit-and 0x4002 (bit-not previous))) 0))))))
+          (!= (bit-and pending added) 0))))))
 
 (cfg
   (not windows)
-  (define (build-package-publication-cancel-leave [previous : i64])
+  (define (build-package-publication-cancel-leave [added : i64])
     (:cold) : i64
     (unsafe
       (let
-        [mask : i64 previous]
-        (if (= (syscall 14 2 (ptr->int (ptr-addr-of mask)) 0 8) 0)
+        [mask : i64 added]
+        (if (= (syscall 14 1 (ptr->int (ptr-addr-of mask)) 0 8) 0)
           0
           1)))))
 
@@ -5861,43 +5863,6 @@
           (Err
             error
             (build-package-commit-plan-rollback plan installed backed-up))))]))
-
-(define (build-package-commit-library-plan
-  [plan : BuildPackageCommitPlan]
-  [stage : BuildPackageStagePaths])
-  (:cold) : i64
-  (let
-    [cancel-mask : i64 (build-package-publication-cancel-enter)]
-    (when
-      (= cancel-mask -1)
-      (build-package-clean-stage stage)
-      (events.report-error
-        "build: failed to defer cancellation during archive publication")
-      (return 1))
-    (match (build-package-commit-plan-run-checked
-      plan
-      fs.try-rename
-      cancel-mask)
-      [(Err message rollback)
-        (build-package-clean-stage-after-rollback
-          (& stage)
-          (owned_view.compiler-owned-shared-view rollback))
-        (events.report-error
-          (build-package-commit-error-message message rollback stage.dir))
-        (let
-          [status : i64 (build-package-publication-cancel-leave cancel-mask)]
-          (if (= status 0)
-            1
-            status))]
-      [(Ok)
-        (build-package-clean-stage stage)
-        (let
-          [status : i64 (build-package-publication-cancel-leave cancel-mask)]
-          (when
-            (= status 1)
-            (events.report-error
-              "build: failed to restore cancellation delivery"))
-          status)])))
 
 (define (build-package-write-tlci [path : (& path str)] [text : String])
   (:cold) : build_run_core.SourceToolCommandStatus
@@ -6639,49 +6604,6 @@
     [(Linux) (cfg windows false true)]
     [(Windows) (cfg windows true false)]))
 
-(cfg
-  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
-  (define (build-package-lib-commit-interface-only!
-    [stage : BuildPackageStagePaths]
-    [tli-path : (& str)]
-    [tlci-path : (& str)]
-    [tlci-text : String]
-    [has-tlci : bool]
-    [tlci-dirty : bool])
-    (:cold) : i64
-    (when
-      tlci-dirty
-      (match (build-package-write-tlci (& stage.tlci) tlci-text)
-        [(Ok) unit]
-        [(Err message)
-          (build-package-clean-stage stage)
-          (events.report-error message)
-          (return 1)]))
-    (let
-      [plan : BuildPackageCommitPlan
-        (build-package-commit-plan-add
-          (build-package-commit-plan-new)
-          (string.copy tli-path)
-          (string.copy (& stage.tli)))]
-      (compiler_driver_core.compiler-driver-reset-file-state!)
-      (match (build-package-commit-plan-run
-        (build-package-commit-plan-add-tlci
-          plan
-          tlci-path
-          (& stage.tlci)
-          has-tlci
-          tlci-dirty))
-        [(Err message rollback)
-          (build-package-clean-stage-after-rollback
-            (& stage)
-            (owned_view.compiler-owned-shared-view rollback))
-          (events.report-error
-            (build-package-commit-error-message message rollback stage.dir))
-          1]
-        [(Ok)
-          (build-package-clean-stage stage)
-          0]))))
-
 ;; The expanded program carries owned package paths; the export capture
 ;; selects declarations by the raw source paths of the package source set.
 ;; Generated declarations keep the owned path of the file that expanded them.
@@ -6864,6 +6786,214 @@
                 [(Err message) (BuildPackageLibCode.Failed message)]
                 [(Ok emitted) (BuildPackageLibCode.Emitted emitted)]))])))))
 
+(defenum ResultBuildPackageLibraryPlan
+  (Ok BuildPackageCommitPlan String bool)
+  (Err String))
+
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (define (build-package-lib-prepare-publication
+    [request : (& BuildPackageEmitRequest)]
+    [stage : (& BuildPackageStagePaths)]
+    [input-transcript : String]
+    [fingerprint-path : (& str)]
+    [tlci-text : String]
+    [has-tlci : bool])
+    (:cold) : ResultBuildPackageLibraryPlan
+    (let
+      [tlci-dirty : bool
+        (and
+          has-tlci
+          (not
+            (build-package-file-text-eq?
+              (string.copy (& request.tlci-path))
+              (string.copy (& tlci-text)))))]
+      (when
+        tlci-dirty
+        (match (build-package-write-tlci (& stage.tlci) tlci-text)
+          [(Err message) (return (Err message))]
+          [(Ok) unit]))
+      (let
+        [interface-plan : BuildPackageCommitPlan
+          (build-package-commit-plan-add
+            (build-package-commit-plan-new)
+            (string.copy (& request.tli-path))
+            (string.copy (& stage.tli)))]
+        [plan : BuildPackageCommitPlan
+          (build-package-commit-plan-add-tlci
+            (if request.interface-only
+              interface-plan
+              (build-package-commit-plan-add
+                (build-package-commit-plan-add
+                  interface-plan
+                  (string.copy (& request.asm-path))
+                  (string.copy (& stage.asm)))
+                (string.copy (& request.artifact-path))
+                (string.copy (& stage.artifact))))
+            (& request.tlci-path)
+            (& stage.tlci)
+            has-tlci
+            tlci-dirty)]
+        (when request.interface-only (return (Ok plan "" tlci-dirty)))
+        (match (build-package-lib-output-fingerprint
+          input-transcript
+          (& stage.tli)
+          (& stage.asm)
+          (& stage.artifact)
+          (&
+            (cond
+              [tlci-dirty (string.copy (& stage.tlci))]
+              [has-tlci (string.copy (& request.tlci-path))]
+              [else ""])))
+          [(Err message) (Err message)]
+          [(Ok text digest)
+            (match (build_run_core.source-tool-write-file
+              (& stage.fingerprint)
+              (& text)
+              "build: failed to stage package runtime fingerprint")
+              [(Err message) (Err message)]
+              [(Ok)
+                (Ok
+                  (build-package-commit-plan-add
+                    plan
+                    (string.copy fingerprint-path)
+                    (string.copy (& stage.fingerprint)))
+                  digest
+                  tlci-dirty)])])))))
+
+(defenum ResultBuildPackageLibraryPublication
+  (Ok String bool)
+  (Err String))
+
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (define (build-package-lib-commit-under-lock
+    [request : (& BuildPackageEmitRequest)]
+    [stage : BuildPackageStagePaths]
+    [input-transcript : String]
+    [fingerprint-path : (& str)]
+    [tlci-text : String]
+    [has-tlci : bool]
+    [cancel-mask : i64])
+    (:cold) : ResultBuildPackageLibraryPublication
+    (match (build-package-lib-prepare-publication
+      request
+      (& stage)
+      input-transcript
+      fingerprint-path
+      tlci-text
+      has-tlci)
+      [(Err message)
+        (build-package-clean-stage stage)
+        (Err message)]
+      [(Ok plan digest tlci-dirty)
+        (compiler_driver_core.compiler-driver-reset-file-state!)
+        (match (build-package-commit-plan-run-checked
+          plan
+          fs.try-rename
+          cancel-mask)
+          [(Err message rollback)
+            (build-package-clean-stage-after-rollback
+              (& stage)
+              (owned_view.compiler-owned-shared-view rollback))
+            (Err
+              (build-package-commit-error-message message rollback stage.dir))]
+          [(Ok)
+            (build-package-clean-stage stage)
+            (Ok digest tlci-dirty)])])))
+
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (define (build-package-lib-publish-staged!
+    [request : (& BuildPackageEmitRequest)]
+    [stage : BuildPackageStagePaths]
+    [input-transcript : String]
+    [fingerprint-path : (& str)]
+    [tlci-text : String]
+    [has-tlci : bool])
+    (:cold) : i64
+    (let
+      ;; The interface path is shared by Linux/COFF outputs and interface-only
+      ;; builds. Keep this coordination file stable across all publishers.
+      [guard : String
+        (str_cat.str-cat (string.copy (& request.tli-path)) ".writer-lock")]
+      (match (fs.file-lock-acquire (& guard))
+        [(ErrFsFileLock error)
+          (build-package-clean-stage stage)
+          (events.report-error
+            (str_cat.str-cat
+              "build: failed to acquire package archive publication lock: "
+              (io.error-message error)))
+          1]
+        [(OkFsFileLock lock)
+          (let
+            ;; Wait for the lock with normal cancellation delivery. Once
+            ;; protected, recheck the public TLCI before preparing the plan.
+            [archive? : bool (not request.interface-only)]
+            [cancel-mask : i64
+              (if archive?
+                (build-package-publication-cancel-enter)
+                -1)]
+            [result : ResultBuildPackageLibraryPublication
+              (if (and archive? (= cancel-mask -1))
+                (begin
+                  (build-package-clean-stage stage)
+                  (Err
+                    "build: failed to defer cancellation during archive publication"))
+                (build-package-lib-commit-under-lock
+                  request
+                  stage
+                  input-transcript
+                  fingerprint-path
+                  tlci-text
+                  has-tlci
+                  cancel-mask))]
+            [release-status : i64
+              (match (fs.file-lock-release lock)
+                [(OkIoUnit) 0]
+                [(ErrIoUnit error)
+                  (events.report-error
+                    (str_cat.str-cat
+                      "build: failed to release package archive publication lock: "
+                      (io.error-message error)))
+                  1])]
+            (match (& result)
+              [(Err message) (events.report-error (string.copy message))]
+              [_ unit])
+            (let
+              [status : i64
+                (if (= cancel-mask -1)
+                  0
+                  (build-package-publication-cancel-leave cancel-mask))]
+              (when
+                (= status 1)
+                (events.report-error
+                  "build: failed to restore cancellation delivery"))
+              (cond
+                [(!= status 0) status]
+                [(!= release-status 0) release-status]
+                [else
+                  (match result
+                    [(Err _) 1]
+                    [(Ok digest tlci-dirty)
+                      (build-package-library-artifacts!
+                        request
+                        (& digest)
+                        archive?
+                        true
+                        has-tlci
+                        tlci-dirty)
+                      (if archive?
+                        (build-package-announce-freshness
+                          (string.copy (& request.artifact-path))
+                          (if has-tlci
+                            (string.copy (& request.tlci-path))
+                            "")
+                          true
+                          tlci-dirty
+                          request.announce)
+                        0)])])))]))))
+
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (define (build-package-lib-finish-archive!
@@ -6875,8 +7005,7 @@
     [target : be_state.CompilerBackendTarget]
     [fingerprint-path : String]
     [tlci-text : String]
-    [has-tlci : bool]
-    [tlci-dirty : bool])
+    [has-tlci : bool])
     (:cold) : i64
     (let
       [combined-asm : text_buf.TextBuf (text_buf.empty)]
@@ -6930,81 +7059,13 @@
         1]
       [(Ok)
         (build-package-lib-clean-mods-dir! (& mods-dir))
-        (when
-          tlci-dirty
-          (match (build-package-write-tlci (& stage.tlci) tlci-text)
-            [(Ok) unit]
-            [(Err message)
-              (build-package-clean-stage stage)
-              (events.report-error message)
-              (return 1)]))
-        (match (build-package-lib-output-fingerprint
+        (build-package-lib-publish-staged!
+          request
+          stage
           input-transcript
-          (& stage.tli)
-          (& stage.asm)
-          (& stage.artifact)
-          (&
-            (if has-tlci
-              (if tlci-dirty
-                (string.copy (& stage.tlci))
-                (string.copy (& request.tlci-path)))
-              "")))
-          [(Err message)
-            (build-package-clean-stage stage)
-            (events.report-error message)
-            1]
-          [(Ok fp-text archive-digest)
-            (match (build_run_core.source-tool-write-file
-              (& stage.fingerprint)
-              (& fp-text)
-              "build: failed to stage package runtime fingerprint")
-              [(Err message)
-                (build-package-clean-stage stage)
-                (events.report-error message)
-                1]
-              [(Ok)
-                (let
-                  [plan : BuildPackageCommitPlan
-                    (build-package-commit-plan-add
-                      (build-package-commit-plan-add-tlci
-                        (build-package-commit-plan-add
-                          (build-package-commit-plan-add
-                            (build-package-commit-plan-add
-                              (build-package-commit-plan-new)
-                              (string.copy (& request.asm-path))
-                              (string.copy (& stage.asm)))
-                            (string.copy (& request.tli-path))
-                            (string.copy (& stage.tli)))
-                          (string.copy (& request.artifact-path))
-                          (string.copy (& stage.artifact)))
-                        (& request.tlci-path)
-                        (& stage.tlci)
-                        has-tlci
-                        tlci-dirty)
-                      (string.copy (& fingerprint-path))
-                      (string.copy (& stage.fingerprint)))]
-                  (compiler_driver_core.compiler-driver-reset-file-state!)
-                  (let
-                    [status : i64
-                      (build-package-commit-library-plan plan stage)]
-                    (if (!= status 0)
-                      status
-                      (begin
-                        (build-package-library-artifacts!
-                          request
-                          (& archive-digest)
-                          true
-                          true
-                          has-tlci
-                          tlci-dirty)
-                        (build-package-announce-freshness
-                          (string.copy (& request.artifact-path))
-                          (if has-tlci
-                            (string.copy (& request.tlci-path))
-                            "")
-                          true
-                          tlci-dirty
-                          request.announce)))))])])])))
+          (& fingerprint-path)
+          tlci-text
+          has-tlci)])))
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
@@ -7299,13 +7360,6 @@
                           (match tlci-emitted
                             [(SomeTlci text _) text]
                             [_ ""])]
-                        [tlci-dirty : bool
-                          (and
-                            has-tlci
-                            (not
-                              (build-package-file-text-eq?
-                                (string.copy (& request.tlci-path))
-                                (string.copy (& tlci-text)))))]
                         (match stamped
                           [(Err message)
                             (build-package-lib-clean-mods-dir! (& mods-dir))
@@ -7340,29 +7394,16 @@
                               target
                               fingerprint-path
                               tlci-text
-                              has-tlci
-                              tlci-dirty)]
+                              has-tlci)]
                           [_
                             (build-package-lib-clean-mods-dir! (& mods-dir))
-                            (let
-                              [status : i64
-                                (build-package-lib-commit-interface-only!
-                                  stage
-                                  (& request.tli-path)
-                                  (& request.tlci-path)
-                                  tlci-text
-                                  has-tlci
-                                  tlci-dirty)]
-                              (when
-                                (= status 0)
-                                (build-package-library-artifacts!
-                                  request
-                                  ""
-                                  false
-                                  true
-                                  has-tlci
-                                  tlci-dirty))
-                              status)]))]))))])))))
+                            (build-package-lib-publish-staged!
+                              request
+                              stage
+                              ""
+                              ""
+                              tlci-text
+                              has-tlci)]))]))))])))))
 
 (define (build-package-doctest-paths
   [owner : String]

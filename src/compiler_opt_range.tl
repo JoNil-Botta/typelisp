@@ -901,7 +901,9 @@
         [_ false])]
     [_ false]))
 
-;; Both operands name one value: the same var after copy resolution.
+;; Both operands name one value: the same var after copy resolution, and that
+;; var is a tracked single-definition value. A storage-backed root is no value
+;; fact.
 (define (opt-range-same-var?
   [st : (& OptRangeState)]
   [lhs : (& ir.CompilerIrValue)]
@@ -910,7 +912,11 @@
     [(Var a)
       (match rhs
         [(Var b)
-          (= (opt-range-resolve-copy st a) (opt-range-resolve-copy st b))]
+          (let
+            [root : i64 (opt-range-resolve-copy st a)]
+            (and
+              (= root (opt-range-resolve-copy st b))
+              (opt-range-var-trackable? st root)))]
         [_ false])]
     [_ false]))
 

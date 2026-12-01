@@ -77046,6 +77046,175 @@ done:
     42
     "the cfg stage merges a straight-line loop whose blocks between header and latch hold only register arithmetic back into one block, and a split-off top test into its header, only when asked for the loop shapes; a call between header and latch keeps the loop as it is"))
 
+;; --- cfg stage: a block concatenated into its unique predecessor ------------
+;;
+;; `p` ends in `jump b` and is `b`'s only predecessor, so the cfg stage folds
+;; `b` into `p` and re-keys the successors' phis from `b` onto `p`. A loop header
+;; and a block whose phi still names two predecessors stay where they are.
+;; The value the "real" arm carries into the merge: var 3, a copy of param 1.
+(define (opt-pcf-arm-value) : ir.CompilerIrInstr
+  (Mov 3 (Var 1) (I64)))
+
+;; Is instruction `index` of `label` the moved compare `dst = op src, literal`?
+(define (opt-pcf-moved-compare?
+  [blocks : (& blocks ir.CompilerIrBlockList)]
+  [label : String]
+  [index : i64]
+  [dst : i64]
+  [op : ir.CompilerIrBinOp]
+  [src : i64]
+  [literal : i64]) : bool
+  (let
+    [block : ir.CompilerIrBlock (opt-pcf-block-of blocks label)]
+    (if (<= (opt-block-instr-count block) index)
+      false
+      (match (opt-block-instr-at block index)
+        [(BinOp found-dst found-op lhs rhs _)
+          (and
+            (= found-dst dst)
+            (opt.opt-binop-eq (& found-op) (& op))
+            (match lhs
+              [(Var var) (= var src)]
+              [_ false])
+            (match rhs
+              [(I64 value) (= value literal)]
+              [_ false]))]
+        [_ false]))))
+
+(define (opt-pcf-input-is-i64?
+  [inputs : ir.CompilerIrPhiInputSeq]
+  [label : String]
+  [literal : i64]) : bool
+  (match (opt.opt-thread-phi-input-value
+    inputs
+    (ir.compiler-ir-label (& label)))
+    [(Some value)
+      (match value
+        [(I64 found) (= found literal)]
+        [_ false])]
+    [(No) false]))
+
+;; `p` ends in `jump b`, `b` is reached from nowhere else, and `yes` phis on
+;; the block `b` is about to stop being.
+(define (opt-pcm-blocks-pair) : ir.CompilerIrBlockList
+  (ir.compiler-ir-blocks-with-tail
+    (irt.blocks
+      "b:
+           %5 = eq %3, 37 : i64
+           branch %5, yes, no
+         other:
+           jump yes
+         yes:
+           %6 = phi [11, b], [22, other] : i64
+           return true
+         no:
+           return false")
+    (opt-pcf-block "entry" (opt-test-instrs (opt-pcf-branch "p" "other")))
+    (opt-pcf-block "p" (opt-test-instrs (opt-pcf-arm-value) (opt-pcf-jump "b")))))
+
+;; The whole run `a -> m -> n`, with `m` holding the one-input phi the `cfg`
+;; cleanup leaves behind: it becomes a mov inside `a`.
+(define (opt-pcm-blocks-run) : ir.CompilerIrBlockList
+  (ir.compiler-ir-blocks-with-tail
+    (irt.blocks
+      "m:
+           %4 = phi [%3, a] : i64
+           jump n
+         n:
+           %5 = eq %4, 37 : i64
+           branch %5, yes, no
+         other:
+           jump no
+         yes:
+           return true
+         no:
+           return false")
+    (opt-pcf-block "entry" (opt-test-instrs (opt-pcf-branch "a" "other")))
+    (opt-pcf-block "a" (opt-test-instrs (opt-pcf-arm-value) (opt-pcf-jump "m")))))
+
+;; `h` is a loop header: `body` is its second predecessor, so nothing may be
+;; concatenated onto its preheader.
+(define (opt-pcm-blocks-loop-header) : ir.CompilerIrBlockList
+  (ir.compiler-ir-blocks-with-tail
+    (irt.blocks
+      "h:
+           %5 = lt %3, 37 : i64
+           branch %5, body, exit
+         body:
+           %7 = mov %1 : i64
+           jump h
+         exit:
+           return true")
+    (opt-pcf-block "entry" (opt-test-instrs (opt-pcf-branch "p" "exit")))
+    (opt-pcf-block "p" (opt-test-instrs (opt-pcf-arm-value) (opt-pcf-jump "h")))))
+
+;; `b` has one predecessor but a phi that still names two: malformed, and
+;; refused rather than folded to whichever input came first.
+(define (opt-pcm-blocks-two-input-phi) : ir.CompilerIrBlockList
+  (ir.compiler-ir-blocks-with-tail
+    (irt.blocks
+      "other:
+           return false
+         b:
+           %4 = phi [%3, p], [%1, other] : i64
+           %5 = eq %4, 37 : i64
+           branch %5, yes, no
+         yes:
+           return true
+         no:
+           return false")
+    (opt-pcf-block "entry" (opt-test-instrs (opt-pcf-branch "p" "other")))
+    (opt-pcf-block "p" (opt-test-instrs (opt-pcf-arm-value) (opt-pcf-jump "b")))))
+
+(define (opt-pcm-run [blocks : ir.CompilerIrBlockList]) : opt.OptBlockListPassResult
+  (opt.opt-cfg-merge-blocks blocks 16 true (opt.opt-cfg-merge-blocks-fuel)))
+
+(define (opt-pcm-changed? [blocks : ir.CompilerIrBlockList]) : bool
+  (match (opt-pcm-run blocks)
+    [(Result _ changed) changed]))
+
+(define (opt-pcm-result [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrBlockList
+  (match (opt-pcm-run blocks)
+    [(Result next _) next]))
+
+;; Returns 42 only when every merge and every refusal holds.
+(define (compiler-optimize-cfg-merge-blocks-self-test) : i64
+  (let
+    [pair : ir.CompilerIrBlockList (opt-pcm-result (opt-pcm-blocks-pair))]
+    [run : ir.CompilerIrBlockList (opt-pcm-result (opt-pcm-blocks-run))]
+    (cond
+      ;; `b` is concatenated onto `p`, and `yes`, which phied on `b`, is
+      ;; re-keyed onto `p` without gaining or losing an input.
+      [(not (opt-pcm-changed? (opt-pcm-blocks-pair))) 1]
+      [(opt-pcm-has-block? pair "b") 2]
+      [(not (= (opt-pcf-count pair "p") 3)) 3]
+      [(not (opt-pcf-moved-compare? pair "p" 1 5 (Eq) 3 37)) 4]
+      [(not (= (opt-pcf-input-count (opt-pcf-phi-inputs pair "yes" 0)) 2)) 5]
+      [(not (opt-pcf-input-is-i64? (opt-pcf-phi-inputs pair "yes" 0) "p" 11)) 6]
+      [(not
+          (opt-pcf-input-is-i64? (opt-pcf-phi-inputs pair "yes" 0) "other" 22))
+        7]
+      ;; The whole run collapses in one round, and `m`'s one-input phi becomes
+      ;; the mov that the copy propagator downstream deletes.
+      [(not (opt-pcm-changed? (opt-pcm-blocks-run))) 8]
+      [(opt-pcm-has-block? run "m") 9]
+      [(opt-pcm-has-block? run "n") 10]
+      [(not (= (opt-pcf-count run "a") 4)) 11]
+      [(not (opt-pcf-moved-compare? run "a" 2 5 (Eq) 4 37)) 12]
+      ;; A loop header keeps its own block, and so does the preheader that
+      ;; would otherwise have absorbed it.
+      [(opt-pcm-changed? (opt-pcm-blocks-loop-header)) 13]
+      ;; A block whose phi still names two predecessors is refused.
+      [(opt-pcm-changed? (opt-pcm-blocks-two-input-phi)) 14]
+      [else 42])))
+
+(test
+  cfg-merge-blocks-unique-predecessor
+  (test.assert-i64-eq
+    (compiler-optimize-cfg-merge-blocks-self-test)
+    42
+    "the cfg stage concatenates a block into its unique predecessor, re-keying the successors' phis; a loop header and a block whose phi names two predecessors are refused"))
+
 ;; --- GVN-RA: reassociation onto an available sibling ------------------------
 ;;
 ;; `a + (b + 1)` in a block the definition of `a + b` dominates reads as
@@ -85888,6 +86057,10 @@ done:
     (compiler-optimize-thread-phi-chain-self-test)
     42
     "compiler-optimize-thread-phi-chain-self-test")
+  (test.assert-i64-eq
+    (compiler-optimize-cfg-merge-blocks-self-test)
+    42
+    "compiler-optimize-cfg-merge-blocks-self-test")
   (test.assert-i64-eq
     (compiler-optimize-cfg-loop-merge-self-test)
     42

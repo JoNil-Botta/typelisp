@@ -1825,7 +1825,7 @@ verify_residual_route vector-core-residual "$ROOT/tests/integration/compile_prof
 # The borrowed TextBuf family is the production consumer of unresolved
 # lifetime-parameterized nominal type templates.
 verify_residual_route text-buf-borrowed-lifetime-residual "$ROOT/tests/integration/stdlib_text_buf.tl" \
-    stdlib.text_buf_family/borrowed
+    stdlib.text_buf_borrowed/borrowed
 # The module generator's malformed-capability diagnostic on both routes. Native
 # callback diagnostics are anchored at the invocation; the interpreted route can
 # keep a transformer-expression primary span, so the headlines must match and

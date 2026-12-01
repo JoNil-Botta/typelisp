@@ -14,10 +14,11 @@ mkdir "$RUN/no-tools"
 case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) windows=1;; *) windows=0;; esac
 
 # Ubuntu's versioned LLVM packages install the tools together under /usr/lib.
+# Prefer the newest suite because llvm-lib before LLVM 17 writes GNU archives.
 if [ "$windows" = 0 ] && ! command -v llvm-readobj >/dev/null 2>&1; then
-    for reader in /usr/lib/llvm-*/bin/llvm-readobj; do
+    for reader in $(printf '%s\n' /usr/lib/llvm-*/bin/llvm-readobj | LC_ALL=C sort -Vr); do
         if [ -x "$reader" ]; then
-            PATH="$PATH:${reader%/*}"
+            PATH="${reader%/*}:$PATH"
             break
         fi
     done
@@ -127,7 +128,41 @@ clang --target=x86_64-pc-windows-msvc -c "$RUN/unused-member.s" -o "$RUN/unused-
 clang --target=x86_64-pc-windows-msvc -c "$RUN/tls-start.s" -o "$RUN/tls-start.obj"
 clang --target=x86_64-pc-windows-msvc -Wa,-defsym,archive_tls=1 \
     -c tools/pe-static-oracle/static-tls.s -o "$RUN/tls-member.obj"
-llvm-ar --format=gnu rcsD "$RUN/tls.lib" "$RUN/tls-member.obj" "$RUN/unused-member.obj"
+# Some llvm-lib versions write a GNU archive even for COFF objects. Check
+# for Microsoft's second "/" member independently of the TypeLisp reader.
+write_coff_archive() (
+    prefix=$1
+    cd "$RUN" || return 1
+    rm -f tls.lib
+    if "$prefix"llvm-ar --help 2>/dev/null | grep -q '=coff'; then
+        "$prefix"llvm-ar --format=coff rcsD tls.lib tls-member.obj unused-member.obj
+    elif command -v "$prefix"llvm-lib >/dev/null 2>&1; then
+        MSYS2_ARG_CONV_EXCL='/out:' "$prefix"llvm-lib /out:tls.lib tls-member.obj unused-member.obj
+    else
+        return 1
+    fi || return 1
+    # The first member starts at byte 8 with a 60-byte header; the size
+    # field is decimal and its payload is padded to an even boundary.
+    size=$(dd if=tls.lib bs=1 skip=56 count=10 2>/dev/null | tr -d ' ')
+    case "$size" in ''|*[!0-9]*) return 1 ;; esac
+    next=$((68 + size + size % 2))
+    [ "$(dd if=tls.lib bs=1 skip="$next" count=16 2>/dev/null)" = '/               ' ]
+)
+
+if ! write_coff_archive ''; then
+    found=0
+    for suite in /usr/lib/llvm-*/bin; do
+        if [ -d "$suite" ] && write_coff_archive "$suite/"; then
+            found=1
+            break
+        fi
+    done
+    if [ "$found" = 0 ]; then
+        echo 'Win64 PE verification requires an LLVM archiver that writes a COFF second linker member.' >&2
+        exit 1
+    fi
+fi
+"$RUN/oracle.exe" --archive-padding "$RUN/tls.lib"
 "$RUN/oracle.exe" "$RUN/tls-start.obj" "$RUN/tls-archive.exe" "$RUN/tls.lib"
 llvm-readobj --coff-tls-directory --sections "$RUN/tls-archive.exe" > "$RUN/tls-archive.txt"
 grep -E 'AddressOfCallBacks: 0x[1-9a-fA-F]' "$RUN/tls-archive.txt" >/dev/null

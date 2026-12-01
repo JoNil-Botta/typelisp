@@ -1,0 +1,27 @@
+# Safety corpus cases: a `&mut` reached through a field, a `Box` or a nested `&mut` of a payload matched through `&` stays reached through it (#10331, #10332); the same shapes matched through `&mut`, or only read, stay accepted.
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+borrowed_payload_struct_field_alias_reject|check-fail|tests/safety/borrowed_payload_struct_field_alias_reject.tl|tests/safety/borrowed_payload_struct_field_alias_reject.tl:22:12|error[E0208]: typecheck: cannot move a `(&mut r i64)` out of a shared reference
+borrowed_payload_struct_field_alias_mut_reject|check-fail|tests/safety/borrowed_payload_struct_field_alias_mut_reject.tl|tests/safety/borrowed_payload_struct_field_alias_mut_reject.tl:23:12|error[E0208]: typecheck: cannot move a `(&mut r i64)` out of a mutable reference
+borrowed_payload_struct_field_direct_reject|check-fail|tests/safety/borrowed_payload_struct_field_direct_reject.tl|tests/safety/borrowed_payload_struct_field_direct_reject.tl:20:33|error[E0207]: typecheck: mutable borrow through a shared reference
+borrowed_payload_struct_pattern_reject|check-fail|tests/safety/borrowed_payload_struct_pattern_reject.tl|tests/safety/borrowed_payload_struct_pattern_reject.tl:24:22|error[E0207]: typecheck: mutable borrow through a shared reference
+borrowed_payload_struct_whole_alias_reject|check-fail|tests/safety/borrowed_payload_struct_whole_alias_reject.tl|tests/safety/borrowed_payload_struct_whole_alias_reject.tl:23:22|error[E0207]: typecheck: mutable borrow through a shared reference
+borrowed_payload_struct_field_reborrow_reject|check-fail|tests/safety/borrowed_payload_struct_field_reborrow_reject.tl|tests/safety/borrowed_payload_struct_field_reborrow_reject.tl:22:12|error[E0207]: typecheck: mutable borrow through a shared reference
+borrowed_payload_double_ref_alias_reject|check-fail|tests/safety/borrowed_payload_double_ref_alias_reject.tl|tests/safety/borrowed_payload_double_ref_alias_reject.tl:19:22|error[E0207]: typecheck: mutable borrow through a shared reference
+borrowed_payload_double_ref_direct_reject|check-fail|tests/safety/borrowed_payload_double_ref_direct_reject.tl|tests/safety/borrowed_payload_double_ref_direct_reject.tl:16:33|error[E0207]: typecheck: mutable borrow through a shared reference
+borrowed_payload_double_ref_inner_alias_reject|check-fail|tests/safety/borrowed_payload_double_ref_inner_alias_reject.tl|tests/safety/borrowed_payload_double_ref_inner_alias_reject.tl:19:12|error[E0207]: typecheck: mutable borrow through a shared reference
+borrowed_payload_double_ref_inner_move_reject|check-fail|tests/safety/borrowed_payload_double_ref_inner_move_reject.tl|tests/safety/borrowed_payload_double_ref_inner_move_reject.tl:18:12|error[E0208]: typecheck: cannot move a `(&mut r i64)` out of a shared reference
+borrowed_payload_box_payload_reject|check-fail|tests/safety/borrowed_payload_box_payload_reject.tl|tests/safety/borrowed_payload_box_payload_reject.tl:16:33|error[E0207]: typecheck: mutable borrow through a shared reference
+borrowed_payload_box_alias_move_reject|check-fail|tests/safety/borrowed_payload_box_alias_move_reject.tl|tests/safety/borrowed_payload_box_alias_move_reject.tl:19:22|error[E0207]: typecheck: mutable borrow through a shared reference
+borrowed_payload_box_join_reject|check-fail|tests/safety/borrowed_payload_box_join_reject.tl|tests/safety/borrowed_payload_box_join_reject.tl:22:22|error[E0207]: typecheck: mutable borrow through a shared reference
+borrowed_payload_box_struct_direct_reject|check-fail|tests/safety/borrowed_payload_box_struct_direct_reject.tl|tests/safety/borrowed_payload_box_struct_direct_reject.tl:20:33|error[E0207]: typecheck: mutable borrow through a shared reference
+borrowed_payload_box_struct_alias_reject|check-fail|tests/safety/borrowed_payload_box_struct_alias_reject.tl|tests/safety/borrowed_payload_box_struct_alias_reject.tl:23:22|error[E0207]: typecheck: mutable borrow through a shared reference
+borrowed_payload_struct_field_direct_mut_ok|check-ok|tests/safety/borrowed_payload_struct_field_direct_mut_ok.tl|-|-
+borrowed_payload_struct_whole_alias_mut_ok|check-ok|tests/safety/borrowed_payload_struct_whole_alias_mut_ok.tl|-|-
+borrowed_payload_double_ref_alias_mut_ok|check-ok|tests/safety/borrowed_payload_double_ref_alias_mut_ok.tl|-|-
+borrowed_payload_box_payload_mut_ok|check-ok|tests/safety/borrowed_payload_box_payload_mut_ok.tl|-|-
+borrowed_payload_box_alias_move_mut_ok|check-ok|tests/safety/borrowed_payload_box_alias_move_mut_ok.tl|-|-
+borrowed_payload_box_join_mut_ok|check-ok|tests/safety/borrowed_payload_box_join_mut_ok.tl|-|-
+borrowed_payload_box_struct_alias_mut_ok|check-ok|tests/safety/borrowed_payload_box_struct_alias_mut_ok.tl|-|-
+borrowed_payload_box_read_ok|check-ok|tests/safety/borrowed_payload_box_read_ok.tl|-|-
+borrowed_payload_box_struct_read_ok|check-ok|tests/safety/borrowed_payload_box_struct_read_ok.tl|-|-

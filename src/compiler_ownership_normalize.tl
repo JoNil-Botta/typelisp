@@ -6181,10 +6181,15 @@
   [reference-kind : i64]) : NormalizeRouteResult
   (let
     [none : NormalizePlaceRoute (NormalizePlaceRoute -1 -1 -1 false false)]
+    ;; A `&` held in a part of a view binder is no view, as a binder of one
+    ;; is not (`normalize-note-view-binder!`): its referent is outside the
+    ;; viewed place, so only a `&mut` takes its holder's route.
     [via : i64
-      (if (>= route.loan 0)
-        route.loan
-        (normalize-route-parent (& state) (- -2 route.place)))]
+      (cond
+        [(>= route.loan 0) route.loan]
+        [(= reference-kind 1)
+          (normalize-route-parent (& state) (- -2 route.place))]
+        [else (normalize-place-route (& state) route.place)])]
     [kind : i64
       (if (and
         (= reference-kind 2)
@@ -6604,49 +6609,67 @@
               (let
                 [own : i64
                   (try (normalize-field-place! state route.place step.ordinal))]
-                (if (and
-                  (!= (array-ref state.body.places own).type.index type)
-                  (normalize-view-route? (& state) (& route) step.container))
-                  ;; The field of a view (a struct read through a reference)
-                  ;; whose own part is a view of it: the referent's field,
-                  ;; reached through the view's loan as a dereference is.
-                  (let
-                    [referent-type : i64
-                      (try
-                        (normalize-class-referent-type!
-                          state
-                          store
-                          lease
-                          step.container))]
-                    [found : NormalizePlaceRoute
-                      (normalize-deref-route state (& route))]
-                    ;; The view's loan may hold a larger place (a parameter's
-                    ;; whole referent): its part is then reached opaquely.
-                    [derefed : NormalizePlaceRoute
-                      (if (and
-                        (>= found.place 0)
-                        (=
-                          (array-ref state.body.places found.place).type.index
-                          referent-type))
-                        found
+                (cond
+                  ;; A view without fields of its own (typing gives a view of
+                  ;; a struct holding a `&mut` no shape, as a binder of a
+                  ;; payload matched through `&` is, #10332): its field is a
+                  ;; part of its referent, reached through the view's loan.
+                  [(< own 0)
+                    (if (normalize-view-route?
+                      (& state)
+                      (& route)
+                      step.container)
+                      (try (normalize-opaque-referent! state (& route) type))
+                      (NormalizePlaceRoute -1 -1 -1 false false))]
+                  [(and
+                      (!= (array-ref state.body.places own).type.index type)
+                      (normalize-view-route? (& state) (& route) step.container))
+                    ;; The field of a view (a struct read through a reference)
+                    ;; whose own part is a view of it: the referent's field,
+                    ;; reached through the view's loan as a dereference is.
+                    (let
+                      [referent-type : i64
                         (try
-                          (normalize-opaque-referent!
+                          (normalize-class-referent-type!
                             state
-                            (& route)
-                            referent-type)))]
-                    (if (< derefed.place 0)
-                      (NormalizePlaceRoute -1 -1 -1 false false)
-                      (NormalizePlaceRoute
-                        (try
-                          (normalize-field-place!
-                            state
-                            derefed.place
-                            step.ordinal))
-                        derefed.loan
-                        derefed.binder
-                        false
-                        false)))
-                  (NormalizePlaceRoute own route.loan route.binder false false)))]
+                            store
+                            lease
+                            step.container))]
+                      [found : NormalizePlaceRoute
+                        (normalize-deref-route state (& route))]
+                      ;; The view's loan may hold a larger place (a parameter's
+                      ;; whole referent): its part is then reached opaquely.
+                      [derefed : NormalizePlaceRoute
+                        (if (and
+                          (>= found.place 0)
+                          (=
+                            (array-ref state.body.places found.place).type.index
+                            referent-type))
+                          found
+                          (try
+                            (normalize-opaque-referent!
+                              state
+                              (& route)
+                              referent-type)))]
+                      (if (< derefed.place 0)
+                        (NormalizePlaceRoute -1 -1 -1 false false)
+                        (NormalizePlaceRoute
+                          (try
+                            (normalize-field-place!
+                              state
+                              derefed.place
+                              step.ordinal))
+                          derefed.loan
+                          derefed.binder
+                          false
+                          false)))]
+                  [else
+                    (NormalizePlaceRoute
+                      own
+                      route.loan
+                      route.binder
+                      false
+                      false)]))]
             ;; A reference whose loan holds a larger place (box contents, an
             ;; element) reaches a part of it.
             [(= step.ordinal -1)
@@ -7667,6 +7690,29 @@
       -1
       (array-ref state.opaque-route-parents index))))
 
+;; The view loan `place` is reached through when it or a place holding it is
+;; routed (`normalize-note-view-binder!`, `normalize-carry-route!`), or -1: a
+;; field is reached through the place holding it, and an arena box's contents
+;; through the box binder (`normalize-arena-box-referent!`), so a `&mut` in a
+;; field or behind a `Box` of a payload matched through `&` stays reached
+;; through that `&` (#10331).
+(define (normalize-place-route [state : (& state NormalizeState)] [place : i64]) : i64
+  (let
+    [current : i64 place]
+    [found : i64 -1]
+    (while (>= current 0)
+      (set! found (normalize-route-parent state (- -2 current)))
+      (set!
+        current
+        (cond
+          [(>= found 0) -1]
+          [(>=
+              (own.ownership-parent (& (array-ref state.body.places current)))
+              0)
+            (own.ownership-parent (& (array-ref state.body.places current)))]
+          [else (normalize-arena-box-binder state current)])))
+    found))
+
 ;; A `&mut` moved out of a view binder (`normalize-note-view-binder!`) still
 ;; writes through that view wherever it goes (#10309): `dest` takes
 ;; `source-place`'s route, so its referent is reached through the view's loan
@@ -7680,7 +7726,7 @@
   [source-place : i64]
   [dest : i64]) : unit
   (let
-    [view : i64 (normalize-route-parent (& state) (- -2 source-place))]
+    [view : i64 (normalize-place-route (& state) source-place)]
     [slot : i64 (normalize-route-index (& state) (- -2 dest))]
     [index : i64 0]
     (when
@@ -7808,7 +7854,7 @@
         [through-mut? : bool
           (or
             (normalize-downgraded-loan? (& state) blocked)
-            (>= (normalize-route-parent (& state) (- -2 place)) 0))]
+            (>= (normalize-place-route (& state) place) 0))]
         (NormalizeUnit.Err
           (box
             (OwnershipNormalizeFailure.Borrowed

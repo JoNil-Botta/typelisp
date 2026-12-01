@@ -119315,7 +119315,11 @@
 ;; stale -1 (or the unused -5) decodes to the conservative Invalidated.
 ;; Deep-copy the fact table. The dominator-scoped load CSE retains each block's
 ;; exit state for the blocks it dominates, so a block entered with that state
-;; must not alias (and then mutate) it.
+;; must not alias (and then mutate) it. The copy leaves out MayAlias and
+;; Invalidated vars: every reader answers an absent var as it answers those two
+;; (opt-alias-copy-var, opt-alias-root-from-kind, opt-scratch-var-derived?), and
+;; a state carried down a long dominator chain would otherwise hold, and copy at
+;; every block, one entry per copied scalar above it.
 (define (opt-alias-clone [facts : (& OptAliasFacts)]) : OptAliasFacts
   (match facts
     [(Facts map)
@@ -119328,7 +119332,9 @@
         (while (< i capacity)
           (match (opt_i64_i64_map.entry-at (& map) i)
             [(EntrySome var value)
-              (opt_i64_i64_map.insert-ref! (&mut out) var value)]
+              (match (opt-alias-kind-decode value)
+                [(or (MayAlias) (Invalidated)) unit]
+                [_ (opt_i64_i64_map.insert-ref! (&mut out) var value)])]
             [(EntryNone) unit])
           (set! i (opt_i64_i64_map.next-occupied (& map) (+ i 1))))
         (Facts out))]))

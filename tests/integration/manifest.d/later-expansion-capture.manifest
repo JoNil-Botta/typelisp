@@ -12,3 +12,6 @@ lec_dotted|all|-|tests/integration/lec_dotted.tl|11|-|-|lec_um.tl lec_gm.tl dmh_
 lec_module_body|all|-|tests/integration/lec_module_body.tl|11|-|-|lec_gn.tl lec_gx.tl stdlib/comptime.tl|-
 # A cfg predicate in a declaration template reads its names as configuration names.
 lec_cfg|all|-|tests/integration/lec_cfg.tl|11|-|-|lec_um.tl lec_gm.tl dmh_dep.tl stdlib/comptime.tl|-
+# A generated signature or payload names what a nested output of its scope publishes.
+lec_nested_alias|all|-|tests/integration/lec_nested_alias.tl|11|-|-|lec_um.tl lec_gm.tl dmh_dep.tl lec_dep.tl stdlib/comptime.tl|-
+lec_nested_payload|all|-|tests/integration/lec_nested_payload.tl|11|-|-|lec_um.tl lec_gm.tl dmh_dep.tl stdlib/comptime.tl|-

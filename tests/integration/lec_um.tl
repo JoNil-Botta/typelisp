@@ -44,3 +44,33 @@
       (any linux windows)
       (define (go) : i64
         11))))
+
+(defmacro (gen-alias) : Decls
+  `(import lec_dep as d))
+
+(defmacro (gen-inner) : Decls
+  `(defstruct Inner
+    (v i64)))
+
+;; Generated signatures name a type through an alias a nested output imports.
+(defmacro (nested-alias) : Decls
+  `(begin
+    (define (mk) : d.Cell
+      (d.Cell 11))
+    (define (rd [c : d.Cell]) : i64
+      c.v)
+    (define (go) : i64
+      (rd (mk)))
+    (gen-alias)))
+
+;; A generated payload names a type a nested output declares.
+(defmacro (nested-payload) : Decls
+  `(begin
+    (defenum Choice
+      (Has Inner)
+      (Nope i64))
+    (gen-inner)
+    (define (go) : i64
+      (match (Has (Inner 11))
+        [(Has i) i.v]
+        [(Nope n) n]))))

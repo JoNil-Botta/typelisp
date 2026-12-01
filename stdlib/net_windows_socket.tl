@@ -187,17 +187,23 @@
   (define (capacity) : i64
     256))
 
+;: Keep the backing pointer private even though module globals are assignable.
+(cfg
+  windows
+  (defstruct Registry
+    (slots (MutPtr Slot) (:opaque))))
+
 ;: Process-lifetime slots with a separate lock and generation per owner.
 (cfg
   windows
-  (define slots : (MutPtr Slot)
+  (define registry : Registry
     (let
       [words : (__tl_dyn-array u64)
         (__tl_make-array
           u64
           (* (capacity) (/ (+ (comptime (size-of (type Slot))) 7) 8)))]
       (unsafe
-        (ptr-cast (__tl_array-data words) : (MutPtr Slot))))))
+        (Registry (ptr-cast (__tl_array-data words) : (MutPtr Slot)))))))
 
 ;: The host could not establish the required socket capability.
 (cfg
@@ -237,7 +243,7 @@
           (let
             [p : (MutPtr Slot)
               (unsafe
-                (ptr-offset slots i))]
+                (ptr-offset registry.slots i))]
             [lock : (MutPtr i64)
               (unsafe
                 (ptr-cast p : (MutPtr i64)))]
@@ -315,7 +321,7 @@
       (let
         [p : (MutPtr Slot)
           (unsafe
-            (ptr-offset slots (% token (capacity))))]
+            (ptr-offset registry.slots (% token (capacity))))]
         [lock : (MutPtr i64)
           (unsafe
             (ptr-cast p : (MutPtr i64)))]

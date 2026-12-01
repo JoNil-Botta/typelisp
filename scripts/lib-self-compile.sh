@@ -527,7 +527,8 @@ sc_reference_runs_state() {
 # sc_select_reference_run RUNS_JSON REPO COMMIT
 #   RUNS_JSON is the reference workflow's runs list for head_sha=COMMIT. Prints
 #   `id<TAB>attempt<TAB>status<TAB>conclusion` of the newest run that is a push
-#   to main of the reviewed workflow in this repository, or nothing.
+#   to main of the reviewed workflow in this repository, or nothing. A run's
+#   status can be in_progress before the named reference job has started.
 sc_select_reference_run() {
     _ssrr_result=$(jq -r --arg repo "$2" --arg sha "$3" --arg path "$SC_REFERENCE_WORKFLOW" '
         [.workflow_runs[]
@@ -548,10 +549,9 @@ sc_select_reference_run() {
 # nothing. "Re-run failed jobs" copies every job it does not re-run into the
 # new attempt, with that attempt's number but the original runner, start and
 # completion; such a copy uploaded nothing, so it resolves to the instance it
-# copies. A later instance that really ran (pending, failed or succeeded)
-# replaces earlier ones.
+# copies. A later instance, including a queued re-run, replaces earlier ones.
 sc_job_latest() {
-    jq -r --arg name "$2" '
+    _sjl_result=$(jq -r --arg name "$2" '
         def executed(j):
             if (j | length) > 1
                and j[-1].started_at != null
@@ -561,7 +561,29 @@ sc_job_latest() {
             then executed(j[:-1]) else j[-1] end;
         [.jobs[] | select(.name == $name)] | sort_by(.run_attempt)
         | if length == 0 then empty else executed(.) end
-        | [(.run_attempt | tostring), .status, (.conclusion // "")] | @tsv' "$1" | tr -d '\r'
+        | [(.run_attempt | tostring), .status, (.conclusion // "")] | @tsv' "$1") || return 1
+    [ -z "$_sjl_result" ] || printf '%s\n' "$_sjl_result" | tr -d '\r'
+}
+
+# sc_reference_poll_delay STATUS WAITED WAIT_LIMIT QUEUED_LIMIT INTERVAL
+#   Print the next sleep duration, or return 1 when polling should stop.
+#   Both limits are measured from the first lookup. Only a running reference
+#   can use the full budget, since a queued job may need this runner's slot.
+sc_reference_poll_delay() {
+    _srpd_left=$(($3 - $2))
+    case "$1" in
+        queued)
+            _srpd_queue_left=$(($4 - $2))
+            [ "$_srpd_left" -le "$_srpd_queue_left" ] || _srpd_left=$_srpd_queue_left
+            ;;
+        in_progress) ;;
+        *) return 1 ;;
+    esac
+    [ "$_srpd_left" -gt 0 ] || return 1
+    _srpd_delay=$5
+    [ "$_srpd_delay" -gt 0 ] || _srpd_delay=1
+    [ "$_srpd_delay" -le "$_srpd_left" ] || _srpd_delay=$_srpd_left
+    printf '%s\n' "$_srpd_delay"
 }
 
 # sc_select_artifact LISTING NAME RUN  ->  the id of the newest unexpired

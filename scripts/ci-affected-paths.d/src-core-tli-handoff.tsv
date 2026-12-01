@@ -1,0 +1,2 @@
+path	required	advisory	reason
+scripts/lib-src-core-tli.sh	stage2-opt1-opt2-build-invariance,typelisp-source-lint	-	Receipt shared by the interface producer and source lint.

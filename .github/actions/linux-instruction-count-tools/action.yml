@@ -39,9 +39,13 @@ runs:
         sudo apt-get -o APT::Get::AllowUnauthenticated=false \
           -o Acquire::AllowInsecureRepositories=false \
           -o Acquire::AllowDowngradeToInsecureRepositories=false \
-          -y --no-install-recommends install gdb llvm
+          -y --no-install-recommends install gdb llvm-18
+        # Expose the verifier without changing tool selection in other gates.
+        mkdir -p "$RUNNER_TEMP/dwarf-tools"
+        ln -sf "$(command -v llvm-dwarfdump-18)" "$RUNNER_TEMP/dwarf-tools/llvm-dwarfdump"
+        echo "$RUNNER_TEMP/dwarf-tools" >> "$GITHUB_PATH"
         gdb --version
-        llvm-dwarfdump --version
+        "$RUNNER_TEMP/dwarf-tools/llvm-dwarfdump" --version
     - name: Start package-cache save timer
       shell: bash
       run: echo "LINUX_TOOLS_SAVE_START=$(date +%s%3N)" >> "$GITHUB_ENV"

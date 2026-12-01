@@ -1,0 +1,187 @@
+# Shared cfg validation and source doctest preflight.
+do none
+target -
+opt -
+
+file probe.tl
+;: ```typelisp
+;: (cfg selected (define (probe) : i64 42))
+;: (define (use) : i64 (probe))
+;: ```
+;: ```typelisp
+;: (cfg selected (define (second-probe) : i64 7))
+;: (define (second-use) : i64 (second-probe))
+;: ```
+(define (main) : i64 0)
+end-file
+
+case source-doctest-cfg
+sh cp "{{work}}/probe.tl" "{{dir}}/repeated.tl"
+sh printf '%s|%s\n' "{{native-work}}/probe.tl" "{{native-dir}}/first.s" "{{native-dir}}/repeated.tl" "{{native-dir}}/second.s" > "{{dir}}/batch.txt"
+step check-selected
+run check "{{work}}/probe.tl" --cfg selected
+step compile-selected
+run compile "{{work}}/probe.tl" --cfg selected -o "{{dir}}/single.s"
+step batch-selected
+run compile --batch "{{dir}}/batch.txt" --cfg selected
+test -f "{{dir}}/first.s"
+test -f "{{dir}}/second.s"
+step run-selected
+run run "{{work}}/probe.tl" --cfg selected
+step check-unselected
+run check "{{work}}/probe.tl"
+exit 1
+stderr contains unbound name probe
+step compile-unselected
+run compile "{{work}}/probe.tl" -o "{{dir}}/unselected.s"
+exit 1
+stderr contains unbound name probe
+test ! -e "{{dir}}/unselected.s"
+step batch-unselected
+run compile --batch "{{dir}}/batch.txt"
+exit 1
+stderr contains unbound name probe
+step run-unselected
+run run "{{work}}/probe.tl"
+exit 1
+stderr contains unbound name probe
+step missing-source
+run compile "{{dir}}/missing.tl" --cfg selected -o "{{dir}}/missing.s"
+exit 1
+stderr contains error[E0301]: compiler-load: cannot read import
+test ! -e "{{dir}}/missing.s"
+
+case source-doctest-debug
+file debug.tl
+;: ```typelisp
+;: (cfg compiler-backtrace (define (debug-probe) : i64 42))
+;: (define (use) : i64 (debug-probe))
+;: ```
+;: ```typelisp
+;: (cfg compiler-backtrace (define (second-debug-probe) : i64 7))
+;: (define (second-use) : i64 (second-debug-probe))
+;: ```
+(define (main) : i64 0)
+end-file
+sh cp "{{dir}}/debug.tl" "{{dir}}/repeated.tl"
+sh printf '%s|%s\n' "{{native-dir}}/debug.tl" "{{native-dir}}/first.s" "{{native-dir}}/repeated.tl" "{{native-dir}}/second.s" > "{{dir}}/batch.txt"
+step compile-debug
+run compile "{{dir}}/debug.tl" --debug -o "{{dir}}/debug.s"
+test -f "{{dir}}/debug.s"
+step compile-default
+run compile "{{dir}}/debug.tl" -o "{{dir}}/rejected.s"
+exit 1
+stderr contains unbound name debug-probe
+test ! -e "{{dir}}/rejected.s"
+step compile-explicit-cfg
+run compile "{{dir}}/debug.tl" --cfg compiler-backtrace -o "{{dir}}/rejected.s"
+exit 1
+stderr contains unbound name debug-probe
+test ! -e "{{dir}}/rejected.s"
+step batch-explicit-cfg
+run compile --batch "{{dir}}/batch.txt" --cfg compiler-backtrace
+exit 1
+stderr contains unbound name debug-probe
+test ! -e "{{dir}}/first.s"
+test ! -e "{{dir}}/second.s"
+step batch-debug
+run compile --batch "{{dir}}/batch.txt" --debug
+test -f "{{dir}}/first.s"
+test -f "{{dir}}/second.s"
+step run-debug
+run run "{{dir}}/debug.tl" --debug
+step run-explicit-cfg
+run run "{{dir}}/debug.tl" --cfg compiler-backtrace
+exit 1
+stderr contains unbound name debug-probe
+
+case source-doctest-target
+target linux-x86_64 windows-x86_64
+file cross-target.tl
+;: ```typelisp
+;: (cfg (any (all linux linux-x86_64) (all windows windows-x86_64))
+;:   (define (probe) : i64 1))
+;: (define (use) : i64 (probe))
+;: ```
+(define (main) : i64 0)
+end-file
+run compile "{{dir}}/cross-target.tl" --target {{target}} --cfg {{target}} -o "{{dir}}/cross-target.s"
+stderr empty
+
+case opposite-linux-aliases
+each linux unix target-linux os-linux
+run check "{{dir}}/missing.tl" --cfg {{each}} --target windows-x86_64
+exit 1
+stderr contains error[E0601]:
+stderr contains cfg alias '{{each}}' contradicts selected target windows-x86_64
+stderr contains remove the cfg override or select --target linux-x86_64
+
+case opposite-windows-aliases
+each windows target-windows os-windows
+run compile "{{dir}}/missing.tl" --target linux-x86_64 --cfg {{each}} -o "{{dir}}/rejected.s"
+exit 1
+stderr contains error[E0601]:
+stderr contains cfg alias '{{each}}' contradicts selected target linux-x86_64
+stderr contains remove the cfg override or select --target windows-x86_64
+test ! -e "{{dir}}/rejected.s"
+
+case coherent-target-aliases
+step linux
+run check "{{work}}/probe.tl" --target linux-x86_64 --cfg linux --cfg unix --cfg target-linux --cfg os-linux --cfg unix --cfg selected
+stderr empty
+step windows
+run check "{{work}}/probe.tl" --target windows-x86_64 --cfg windows --cfg target-windows --cfg os-windows --cfg windows --cfg selected
+stderr empty
+
+case opposite-default-host
+if-host linux
+run run "{{dir}}/missing.tl" --cfg windows
+exit 1
+stderr contains cfg alias 'windows' contradicts selected target linux-x86_64
+end-if
+
+case opposite-default-windows-host
+if-host windows
+run run "{{dir}}/missing.tl" --cfg linux
+exit 1
+stderr contains cfg alias 'linux' contradicts selected target windows-x86_64
+end-if
+
+case source-doctest-coff-batch
+file coff.tl
+;: ```typelisp
+;: (cfg (all windows selected compiler-backtrace) (define (probe) : i64 1))
+;: (define (use) : i64 (probe))
+;: ```
+(define (main) : i64 0)
+end-file
+sh printf '%s|%s|%s\n' "{{native-dir}}/coff.tl" "{{native-dir}}/coff.obj" "{{native-dir}}/coff.s" > "{{dir}}/batch.txt"
+run compile --batch "{{dir}}/batch.txt" --windows-coff-plan "{{dir}}/coff.plan" --target windows-x86_64 --cfg selected --debug
+in file {{dir}}/coff.plan
+contains |coff-object|
+
+case package-worker-target-cfg
+if-host linux
+file worker/resolved.pkg
+package metadata is supplied by the worker arguments
+end-file
+file worker/src/lib.tl
+(cfg (all linux (any windows worker-selected))
+  (define (worker-value) : i64 23))
+(define (value) : i64 (worker-value))
+end-file
+step opposing-cfg
+run build --package-worker --manifest-path "{{dir}}/worker/resolved.pkg" --package-metadata worker 0.1.0 lib src/lib.tl 58aaa7133b000cffa43f7ddd40dbbe827b9d8dedfe252b60f25cdae6f8f4c9a9 --target linux-x86_64 --cfg windows
+exit 1
+stderr contains cfg alias 'windows' contradicts selected target linux-x86_64
+test ! -e "{{dir}}/worker/target/dev/worker.s"
+step opposing-graph-cfg
+run build --package-worker --manifest-path "{{dir}}/worker/resolved.pkg" --package-metadata worker 0.1.0 lib src/lib.tl 58aaa7133b000cffa43f7ddd40dbbe827b9d8dedfe252b60f25cdae6f8f4c9a9 --target linux-x86_64 --cfg worker-selected --graph-cfg os-windows
+exit 1
+stderr contains cfg alias 'os-windows' contradicts selected target linux-x86_64
+test ! -e "{{dir}}/worker/target/dev/worker.s"
+step coherent-cfgs
+run build --package-worker --manifest-path "{{dir}}/worker/resolved.pkg" --package-metadata worker 0.1.0 lib src/lib.tl 58aaa7133b000cffa43f7ddd40dbbe827b9d8dedfe252b60f25cdae6f8f4c9a9 --target linux-x86_64 --cfg linux --cfg worker-selected --graph-cfg unix
+stderr empty
+test -f "{{dir}}/worker/target/dev/worker.s"
+end-if

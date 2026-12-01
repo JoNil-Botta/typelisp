@@ -70,6 +70,17 @@ bounded_pool_init "$BUILD_POOL" 1536 "$BUILD_QUEUE" || exit 1
 bounded_pool_start "$BUILD_POOL" 3
 bounded_pool_join "$BUILD_POOL" || exit 1
 
+# The inspector must reject the cfg before it attempts to read the root.
+if "$WORKDIR/inspect$NL_BIN_EXT" "$WORKDIR/missing-root.tl" linux-x86_64 windows \
+    > "$WORKDIR/opposing-cfg.stdout" 2> "$WORKDIR/opposing-cfg.stderr"; then
+    fail "dependency boundary: accepted an opposing target cfg"
+fi
+[ ! -s "$WORKDIR/opposing-cfg.stdout" ] ||
+    fail "dependency boundary: emitted frontend facts for a rejected cfg"
+grep -F "cfg alias 'windows' contradicts selected target linux-x86_64" \
+    "$WORKDIR/opposing-cfg.stderr" >/dev/null ||
+    fail "dependency boundary: missing opposing target cfg diagnostic"
+
 SMOKE_POOL="$WORKDIR/smoke-pool"
 SMOKE_QUEUE="$WORKDIR/smoke-pool.queue"
 cat > "$SMOKE_QUEUE" <<'EOF'

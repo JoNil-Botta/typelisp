@@ -82,7 +82,9 @@ artifacts for both profiles.
 A manifest can declare each field once per scope, each named profile once,
 and each target settings section once. The compiler derives the platform cfgs
 and `compiler-backtrace` from target and debug settings. These cfg names are
-reserved in manifests.
+reserved in manifests. CLI and editor cfgs may repeat aliases of the selected
+target. An alias of the other target is rejected after resolving target
+precedence.
 
 `--target` takes precedence over the root package's `target`. A dependency's
 `target` is its default when built as a root. Each node in the graph applies

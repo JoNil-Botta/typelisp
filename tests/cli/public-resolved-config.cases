@@ -80,6 +80,10 @@ check 3
 update '{"target":"windows-x86_64"}'
 check 4
 check 5
+update '{"cfg":["editor","linux"]}'
+check 15
+update '{"cfg":["editor","windows","windows"]}'
+check 16
 update '{"cfg":[]}'
 check 6
 check 7
@@ -96,6 +100,12 @@ update '{"debug":false}'
 check 13
 update '{"debug":true}'
 check 14
+update '{"target":"linux-x86_64","cfg":["windows"]}'
+check 17
+frame '{"jsonrpc":"2.0","id":18,"method":"shutdown"}'
+frame '{"jsonrpc":"2.0","method":"exit"}'
+# A server that ignores exit would respond to this request.
+check 19
 end-file
 
 file worker-parent.pkg
@@ -233,6 +243,19 @@ stderr empty
 step cli-explicit-target
 run check --target windows-x86_64 --cfg editor --no-prebuilt-stdlib
 stderr empty
+step cli-opposite-manifest-target
+run check --cfg editor --cfg os-windows
+exit 1
+stderr contains error[E0403]:
+stderr contains cfg alias 'os-windows' contradicts selected target linux-x86_64
+step build-opposite-manifest-target
+run build --cfg os-windows
+exit 1
+stderr contains cfg alias 'os-windows' contradicts selected target linux-x86_64
+step deps-only-opposite-manifest-target
+run build --deps-only --cfg os-windows
+exit 1
+stderr contains cfg alias 'os-windows' contradicts selected target linux-x86_64
 step cli-removes-editor-cfg
 run check --target windows-x86_64 --no-prebuilt-stdlib
 exit 1
@@ -246,6 +269,8 @@ stdout contains "id":2,"result":{"success":true}
 stdout contains "id":3,"result":{"success":true}
 stdout contains "id":4,"result":{"success":true}
 stdout contains "id":5,"result":{"success":true}
+stdout contains cfg alias 'linux' contradicts selected target windows-x86_64
+stdout contains "id":16,"result":{"success":true}
 stdout contains "id":6,"result":{"success":false
 stdout contains "id":7,"result":{"success":false
 stdout contains "id":8,"result":{"success":true}
@@ -255,6 +280,10 @@ stdout contains "id":11,"result":{"success":true}
 stdout contains "id":12,"result":{"success":false
 stdout contains "id":13,"result":{"success":true}
 stdout contains "id":14,"result":{"success":false
+stdout contains "id":17,"error":{"code":-32602
+stdout contains cfg alias 'windows' contradicts selected target linux-x86_64
+stdout contains "id":18,"result":null
+stdout not-contains "id":19,
 
 case resolved-config-frozen-native-worker
 if-host linux

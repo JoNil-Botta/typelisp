@@ -19074,7 +19074,7 @@
     false
     (match instr
       [(or (Mov _ _ _) (Cast _ _ _ _) (Bitcast _ _ _ _) (UnOp _ _ _ _)) true]
-      [(BinOp _ op _ _ _) (ir.compiler-ir-binop-speculatable? (& op))]
+      [(BinOp _ op _ rhs _) (ir.compiler-ir-binop-speculatable? (& op) (& rhs))]
       [_ false])))
 
 (define (opt-loop-rotation-header-prefix-ok?
@@ -26547,7 +26547,7 @@
     [(BinOp dst op lhs rhs _)
       (and
         (opt-used-array-contains (& cfg.loop.hot-uses) dst)
-        (ir.compiler-ir-binop-speculatable? (& op))
+        (ir.compiler-ir-binop-speculatable? (& op) (& rhs))
         (opt-licm-global-values-invariant?
           (& cfg.loop.globals)
           (& cfg.loop.loop-defs)
@@ -26573,7 +26573,7 @@
         (opt-used-array-contains (& cfg.loop.hot-uses) payload.dst)
         ;; A checked vector div/mod/shift may still trap when executed.  Do
         ;; not speculate it into a preheader for a zero-trip loop.
-        (ir.compiler-ir-binop-speculatable? (& payload.op))
+        (ir.compiler-ir-binop-speculatable? (& payload.op) (& payload.rhs))
         (opt-licm-global-values-invariant?
           (& cfg.loop.globals)
           (& cfg.loop.loop-defs)
@@ -26770,7 +26770,7 @@
     [(or (Phi _ _ _) (Mov _ _ _) (Cast _ _ _ _) (Bitcast _ _ _ _) (Word _ _ _ _)
          (Gep _ _ _ _) (UnOp _ _ _ _) (Splat _ _ _ _))
       true]
-    [(BinOp _ op _ _ _) (ir.compiler-ir-binop-speculatable? (& op))]
+    [(BinOp _ op _ rhs _) (ir.compiler-ir-binop-speculatable? (& op) (& rhs))]
     [_ false]))
 
 (define (opt-licm-filter-instr-seq
@@ -29028,11 +29028,11 @@
       (opt-licm-seed-value? loop-defs (& src))]
     [(BinOp _ op lhs rhs _)
       (and
-        (ir.compiler-ir-binop-speculatable? (& op))
+        (ir.compiler-ir-binop-speculatable? (& op) (& rhs))
         (opt-licm-seed-values? loop-defs (& lhs) (& rhs)))]
     [(VectorBinOp payload)
       (and
-        (ir.compiler-ir-binop-speculatable? (& payload.op))
+        (ir.compiler-ir-binop-speculatable? (& payload.op) (& payload.rhs))
         (opt-licm-seed-values? loop-defs (& payload.lhs) (& payload.rhs)))]
     [(VectorCompare payload)
       (opt-licm-seed-values? loop-defs (& payload.lhs) (& payload.rhs))]
@@ -62794,7 +62794,7 @@
   [ty : (& ast.AstType)]) : bool
   (not
     (or
-      (ir.compiler-ir-binop-guard-proven? op)
+      (ir.compiler-ir-binop-guard-proven? op rhs)
       (opt-dce-binop-traps? op rhs ty))))
 
 ;; Locate `ptr-var`'s defining `gep base, iphi` and check the base is
@@ -86452,7 +86452,7 @@
         (opt-successor-sink-read-clear? index last-barrier true))]
     [(BinOp _ op lhs rhs _)
       (and
-        (ir.compiler-ir-binop-speculatable? (& op))
+        (ir.compiler-ir-binop-speculatable? (& op) (& rhs))
         (opt-successor-sink-operand-ok? (<= last-barrier index) (& lhs))
         (opt-successor-sink-operand-ok? (<= last-barrier index) (& rhs))
         (opt-successor-sink-read-clear?
@@ -86491,7 +86491,7 @@
           (opt-successor-sink-remat-value? clear? (& offset)))]
       [(BinOp _ op lhs rhs _)
         (and
-          (ir.compiler-ir-binop-speculatable? (& op))
+          (ir.compiler-ir-binop-speculatable? (& op) (& rhs))
           (opt-successor-sink-remat-value? clear? (& lhs))
           (opt-successor-sink-remat-value? clear? (& rhs)))]
       [_ false])))
@@ -91176,7 +91176,7 @@
          (Bitcast _ _ _ _) (UnOp _ _ _ _) (Select _) (Pack _ _ _)
          (Word _ _ _ _))
       true]
-    [(BinOp _ op _ _ _) (ir.compiler-ir-binop-speculatable? (& op))]
+    [(BinOp _ op _ rhs _) (ir.compiler-ir-binop-speculatable? (& op) (& rhs))]
     [_ false]))
 
 ;; The group rooted at `start`: every later check on the same base, up to the

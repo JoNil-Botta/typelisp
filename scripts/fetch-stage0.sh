@@ -46,6 +46,14 @@ AT_COMMIT=
 if [ "${1:-}" = --at-commit ]; then
     [ "$#" -ge 2 ] || { usage; exit 2; }
     AT_COMMIT=$2
+    case "$AT_COMMIT" in
+        *[!0-9a-f]*) valid_commit=0 ;;
+        *) valid_commit=1 ;;
+    esac
+    if [ "$valid_commit" -eq 0 ] || [ "${#AT_COMMIT}" -ne 40 ]; then
+        echo "--at-commit needs a lowercase 40-digit commit id: $AT_COMMIT" >&2
+        exit 2
+    fi
     shift 2
     [ "$#" -le 1 ] || { usage; exit 2; }
     TAG=
@@ -55,19 +63,6 @@ else
     TAG=${1:-${TYPELISP_STAGE0_TAG:-stage0-latest}}
     OUT_DIR=${2:-${TYPELISP_STAGE0_DIR:-target/stage0}}
 fi
-case "$AT_COMMIT" in
-    "") ;;
-    *[!0-9a-f]*)
-        echo "--at-commit needs a lowercase 40-digit commit id: $AT_COMMIT" >&2
-        exit 2
-        ;;
-    *)
-        if [ "${#AT_COMMIT}" -ne 40 ]; then
-            echo "--at-commit needs a lowercase 40-digit commit id: $AT_COMMIT" >&2
-            exit 2
-        fi
-        ;;
-esac
 REQUESTED_TAG=$TAG
 REQUIRE_SUMS=0
 [ "$TAG" != stage0-latest ] || REQUIRE_SUMS=1
@@ -237,7 +232,7 @@ fetch_and_verify() {
     else
         [ "$sums_status" != 404 ] || RELEASE_MISSING=1
         if [ "$REQUIRE_SUMS" -eq 1 ]; then
-            echo "[stage0] SHA256SUMS is not visible for stage0-latest yet" >&2
+            echo "[stage0] SHA256SUMS is not visible for $TAG yet" >&2
             return 1
         fi
         echo "[stage0] warning: SHA256SUMS not found for $TAG; verified non-empty asset only" >&2

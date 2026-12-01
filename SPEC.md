@@ -7234,6 +7234,32 @@ whether or not it is used afterwards:
   or an `(in q T)` parameter tied to the region is admitted under §3.9's
   confinement rule; any other exemption in the checker is not a guarantee.
 
+**Ends and types, the division of the checks:** Every arena end is decided by
+identity, by the values a use holds: the exit of a scoped arena, an owner's
+`arena.destroy-safe!`, an `:invalidate` call and a `with` cleanup's destroy
+(E0205 for a later use, E0212 for an `:invalidate` call's argument or result
+that holds the arena). The typechecker keeps the rules about types: a type
+that names an arena or brand cannot flow into a place, result or capture typed
+with a wider region (the list above, which rejects an escape even when it is
+never read), signatures, the callee-store summaries (a callee that stores an
+argument under a scoped arena, which a check of one body cannot see), and the
+name rule below. Each is kept because the identity rule does not decide it:
+
+- the `with-arena` result carries the arena: a type that names the arena
+  leaves the form, though nothing allocated in it may be held;
+- an early exit (`return`, `break`, `try`) crossing an arena: leaving a
+  function does not end a first-class owner made in it, so a value of the
+  function's own atomic owner returned is caught only here;
+- stores into an outer place, and constructor fields: an escape that is never
+  read, a bare arena parameter (#8173), a scratch body's store into a global;
+- lambda captures and lambda results, and by-value plain parameters: the type
+  of the closure or argument outlives the region whatever is later called;
+- the clone-out result of a scratch form: a type-level rule on the result;
+- the declared-result flow at every exit (#9442): an arena brand activated or
+  left untied in the body cannot reach the declared result type;
+- callee stores (#8681): the identity rule is decided per body;
+- the name rule: types compare arenas by name.
+
 **Nested regions:** Inner and outer regions are distinct arenas. A value
 allocated in an inner region may not escape to the outer region, and a value
 from an outer region may be used inside an inner region (it does not gain the
@@ -7523,12 +7549,16 @@ At a call, the checker substitutes `r` from the argument's type and applies the
 same checks as a direct `arena.destroy-safe!` of that brand: it must be a local
 arena's brand or a lifetime the caller itself invalidates, two arguments cannot
 invalidate the same brand, the call cannot run inside that arena through
-`in-arena`, and the call's result type cannot contain the brand. No other
-argument can carry the brand either, unless its declared formal type names
-`r`: any other formal lifetime outlives the call, which ends the arena. The same
-holds by identity (section 5.16): an argument whose value depends on the arena
-the call ends is rejected (E0212) when it is passed under such a lifetime,
-whatever brand its type carries. After the
+`in-arena`. What the other arguments and the result hold is decided by
+identity (section 5.16), not by their types: an argument whose value depends on
+the arena the call ends is rejected (E0212) when it is passed under a formal
+lifetime other than `r` and those the signature places over it, since any such
+lifetime outlives the call, which ends the arena. The same applies to the
+invalidated argument's own positions under such lifetimes (a field `val` of
+`[st : (Store r q) (:invalidate r)]` holding a value of the arena). A result
+can depend on the arena only through such an argument, because a signature
+cannot name `r` in its result, so the call's result needs no check of its own.
+After the
 arguments move, every caller local, reference, borrow, closure capture, and
 aggregate or container value carrying the brand becomes unusable; atomic users
 must already be joined or released and no live `with` cleanup owner may carry

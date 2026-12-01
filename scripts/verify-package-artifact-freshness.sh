@@ -552,6 +552,7 @@ SERIAL_RUNTIME="$SERIAL_OUT/${LIB_PREFIX}fresh_serial$LIB_SUFFIX"
 [ ! -e "$SERIAL_OUT/fresh_serial.tlci" ] || fail "pure library fresh_serial unexpectedly emitted .tlci"
 snapshot "$WORK/serial.before" \
     "$SERIAL_TLI" \
+    "$SERIAL_OUT/fresh_serial.s" \
     "$SERIAL_RUNTIME" \
     "$SERIAL_RUNTIME.runtime-inputs"
 sleep 1
@@ -560,6 +561,7 @@ run_serial serial-noop
 assert_artifact_role "$out" Fresh "${LIB_PREFIX}fresh_serial$LIB_SUFFIX"
 snapshot "$WORK/serial.after" \
     "$SERIAL_TLI" \
+    "$SERIAL_OUT/fresh_serial.s" \
     "$SERIAL_RUNTIME" \
     "$SERIAL_RUNTIME.runtime-inputs"
 assert_same "$WORK/serial.before" "$WORK/serial.after"
@@ -576,6 +578,7 @@ grep -F 'invalid archive export name at symbol' "$err" >/dev/null ||
     fail "archive failure did not report the export limit: $(cat "$err")"
 snapshot "$WORK/serial.failure" \
     "$SERIAL_TLI" \
+    "$SERIAL_OUT/fresh_serial.s" \
     "$SERIAL_RUNTIME" \
     "$SERIAL_RUNTIME.runtime-inputs"
 assert_same "$WORK/serial.before" "$WORK/serial.failure"

@@ -7085,7 +7085,8 @@
     (tc-type-env-scoped-stack-smoke?)
     (tc-type-env-carrier-shadow-cache-smoke?)
     (tc-unconstrained-lifetime-order-smoke?)
-    (and (tc-wide-nominal-context-ok?) (tc-lifetime-subst-shared-dag-smoke?))
+    (tc-wide-nominal-context-ok?)
+    (tc-lifetime-subst-shared-dag-smoke?)
     (tc-lifetime-lookup-paths-agree-smoke?)
     (tc-type-env-walker-api-smoke?)))
 

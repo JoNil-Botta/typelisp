@@ -714,7 +714,7 @@
           (= mutable 0))
         "bound tightening refuses a loop on a mutable bound"))))
 
-;; ubound's accepted loop: a guarded rotation whose latch compares against
+;; bounds_narrow's accepted loop: a guarded rotation whose latch compares against
 ;; the bound %0. `mutable` takes %0's address and stores 2 through it first.
 (define (ubound-function [mutable : bool]) : ir.CompilerIrFunction
   (irt.func
@@ -751,20 +751,22 @@
        }")))
 
 (test
-  loop-addr-taken-gate-ubound
+  loop-addr-taken-gate-bounds-narrow
   (for [mutable (iterator.range 0 2)]
     (let
       [func (ubound-function (= mutable 1))]
       [_reset (reset!)]
       [_addr-taken (install-addr-taken (& func))]
       [_valid
-        (test.assert-true (valid? (& func)) "the ubound fixture is valid IR")]
+        (test.assert-true
+          (valid? (& func))
+          "the bounds_narrow fixture is valid IR")]
       (test.assert-true
         (=
-          (match (opt.opt-ubound-function-pass 0 func)
+          (match (opt.opt-bounds-narrow-function-pass 0 func)
             [(Result _ changed) changed])
           (= mutable 0))
-        "ubound refuses a loop on a mutable bound"))))
+        "bounds_narrow refuses a loop on a mutable bound"))))
 
 (test
   loop-addr-taken-gate-value-flow

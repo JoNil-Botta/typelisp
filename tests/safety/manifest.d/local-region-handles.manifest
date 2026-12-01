@@ -1,0 +1,16 @@
+# Safety corpus cases: a local binder that owns an arena-branded `(in r (&mut r T))` handle is the reference itself (#10288).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+local_region_handle_after_destroy_reject|check-fail|tests/safety/local_region_handle_after_destroy_reject.tl|tests/safety/local_region_handle_after_destroy_reject.tl:10:5|error[E0208]: typecheck: use of moved value `y`
+local_region_handle_alias_borrow_write_reject|check-fail|tests/safety/local_region_handle_alias_borrow_write_reject.tl|tests/safety/local_region_handle_alias_borrow_write_reject.tl:8:18|error[E0207]: typecheck: cannot assign to borrowed place `y`
+local_region_handle_borrow_write_reject|check-fail|tests/safety/local_region_handle_borrow_write_reject.tl|tests/safety/local_region_handle_borrow_write_reject.tl:10:18|error[E0207]: typecheck: cannot assign to borrowed place `y`
+local_region_handle_call_result_borrow_write_reject|check-fail|tests/safety/local_region_handle_call_result_borrow_write_reject.tl|tests/safety/local_region_handle_call_result_borrow_write_reject.tl:15:18|error[E0207]: typecheck: cannot assign to borrowed place `c`
+local_region_handle_field_move_ok|check-ok|tests/safety/local_region_handle_field_move_ok.tl|-|-
+local_region_handle_join_borrow_write_reject|check-fail|tests/safety/local_region_handle_join_borrow_write_reject.tl|tests/safety/local_region_handle_join_borrow_write_reject.tl:16:18|error[E0207]: typecheck: cannot assign to borrowed place `y`
+local_region_handle_owned_payload_move_ok|check-ok|tests/safety/local_region_handle_owned_payload_move_ok.tl|-|-
+local_region_handle_owner_local_borrow_write_reject|check-fail|tests/safety/local_region_handle_owner_local_borrow_write_reject.tl|tests/safety/local_region_handle_owner_local_borrow_write_reject.tl:15:18|error[E0207]: typecheck: cannot assign to borrowed place `c`
+local_region_handle_payload_borrow_write_reject|check-fail|tests/safety/local_region_handle_payload_borrow_write_reject.tl|tests/safety/local_region_handle_payload_borrow_write_reject.tl:15:22|error[E0207]: typecheck: cannot assign to borrowed place `p`
+local_region_handle_reborrow_borrowed_reject|check-fail|tests/safety/local_region_handle_reborrow_borrowed_reject.tl|tests/safety/local_region_handle_reborrow_borrowed_reject.tl:9:8|error[E0207]: typecheck: cannot mutably borrow borrowed place `y`
+local_region_handle_second_move_reject|check-fail|tests/safety/local_region_handle_second_move_reject.tl|tests/safety/local_region_handle_second_move_reject.tl:8:23|error[E0208]: typecheck: use of moved value `y`
+local_region_handle_view_alias_move_reject|check-fail|tests/safety/local_region_handle_view_alias_move_reject.tl|tests/safety/local_region_handle_view_alias_move_reject.tl:19:31|error[E0208]: typecheck: cannot move a `(&mut r i64)` out of a mutable reference; `(&mut r i64)` is not Copy
+local_region_handle_view_join_move_reject|check-fail|tests/safety/local_region_handle_view_join_move_reject.tl|tests/safety/local_region_handle_view_join_move_reject.tl:26:31|error[E0208]: typecheck: cannot move a `(&mut r i64)` out of a mutable reference; `(&mut r i64)` is not Copy

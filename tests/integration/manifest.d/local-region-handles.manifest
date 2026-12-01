@@ -1,0 +1,6 @@
+# Native integration cases: a local binder that owns an arena-branded `(in r (&mut r T))` handle is the reference itself (#10288).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+local_region_handle_alias_move|all|0,1,2|tests/integration/local_region_handle_alias_move.tl|42|-|-|stdlib/arena.tl|-
+local_region_handle_call_result_move|all|0,1,2|tests/integration/local_region_handle_call_result_move.tl|42|-|-|stdlib/arena.tl|-
+local_region_handle_join_write|all|0,1,2|tests/integration/local_region_handle_join_write.tl|42|-|-|stdlib/arena.tl|-

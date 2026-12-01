@@ -3,11 +3,13 @@
 (import linker_archive_core as archive)
 (import stdlib.byte_reader as reader)
 (import stdlib.string)
+(import stdlib.str_cat as cat)
 
 ;; BSD ranlib words are native-endian on disk. The caller selects the input
 ;; ABI explicitly; neither the host nor a file/path spelling selects it.
 (defenum ArDialect
   (GnuSystemV)
+  (MicrosoftCoff)
   (BsdLittleEndian)
   (BsdBigEndian))
 
@@ -37,6 +39,9 @@
   (session archive.ArchiveSession)
   (members (__tl_dyn-array ArMember))
   (index-member i64)
+  (second-index-member i64)
+  (long-table-member i64)
+  (retained-left i64)
   (hints (__tl_dyn-array ArSymbolHint)))
 
 (defenum ArErrorKind
@@ -85,6 +90,66 @@
     error.offset
     (cast error.offset : u64)))
 
+(define (diagnostic
+  [path : (& str)]
+  [member : i64]
+  [entry : i64]
+  [offset : i64]
+  [reason : String]) : String
+  (cat.str-cat
+    (string.copy path)
+    (if (< member 0)
+      ""
+      (cat.str-cat " member " (string.int->string member)))
+    (if (< entry 0)
+      ""
+      (cat.str-cat " index entry " (string.int->string entry)))
+    " at byte "
+    (string.int->string offset)
+    ": "
+    reason))
+
+(define (error-message [path : (& str)] [e : (& ArError)]) : String
+  (diagnostic
+    path
+    e.member
+    e.entry
+    e.offset
+    (match e.kind
+      [(Container kind)
+        (match kind
+          [(InputLimit) "archive exceeds input limit"]
+          [(MemberLimit) "archive exceeds member limit"]
+          [(RetainedLimit) "archive exceeds reader storage limit"]
+          [(SpecialLimit) "archive exceeds special member limit"]
+          [(IndexLimit) "archive exceeds index entry limit"]
+          [(WorkLimit) "archive exceeds reader work limit"]
+          [(BadSignature) "unsupported archive signature"]
+          [(TruncatedHeader) "truncated archive member header"]
+          [(BadTerminator) "invalid archive header terminator"]
+          [(BadNumeric) "invalid archive numeric field"]
+          [(NumericOverflow) "archive numeric field out of range"]
+          [(BadName) "invalid archive header name"]
+          [(BadPadding) "invalid archive member padding"]
+          [(PayloadRange) "archive member payload is out of range"]
+          [(InvalidMember) "unsupported archive member"]
+          [(InvalidIndexTarget)
+            "archive index offset does not name a member header"]
+          [(SpecialTarget) "archive index refers to a special member"]
+          [_ "invalid archive directory"])]
+      [(WrongDialect) "unsupported archive member format"]
+      [(BadName) "invalid archive member name"]
+      [(NameReference) "invalid archive long-name reference"]
+      [(NameLength) "archive name exceeds member size"]
+      [(UnterminatedName) "unterminated archive long name"]
+      [(SpecialOrder) "unexpected archive index or long-name member"]
+      [(IndexSize) "invalid archive index size or mapping"]
+      [(NumberOverflow) "archive index word out of range"]
+      [(StringOffset) "archive index string offset out of range"]
+      [(UnterminatedSymbol) "unterminated archive index symbol"]
+      [(TrailingData) "invalid archive index padding"]
+      [(UnsortedIndex) "archive index symbols are out of order"])))
+
 (define (fail!
   [check : (&mut c ArCheck)]
   [kind : ArErrorKind]
@@ -117,9 +182,14 @@
     (set! check.retained-left (- check.retained-left (* count width))))
   check.ok)
 
-(define (gnu? [dialect : ArDialect]) : bool
+(define (coff? [dialect : ArDialect]) : bool
   (match dialect
-    [(GnuSystemV) true]
+    [(MicrosoftCoff) true]
+    [_ false]))
+
+(define (slash-names? [dialect : ArDialect]) : bool
+  (match dialect
+    [(or (GnuSystemV) (MicrosoftCoff)) true]
     [_ false]))
 
 (define (profile [dialect : ArDialect]) : archive.ArchiveProfile
@@ -127,7 +197,8 @@
     (match dialect
       [(GnuSystemV) (cast 83010 : u64)]
       [(BsdLittleEndian) (cast 83011 : u64)]
-      [(BsdBigEndian) (cast 83012 : u64)])
+      [(BsdBigEndian) (cast 83012 : u64)]
+      [(MicrosoftCoff) (cast 83013 : u64)])
     (array
       (archive.ArchiveNumberRule 10 true 999999999999)
       (archive.ArchiveNumberRule 10 true 999999)
@@ -136,7 +207,8 @@
       (archive.ArchiveNumberRule 10 false 9999999999))
     ;; BSD extended names are classified after resolution, before index maps.
     (__tl_make-array String 0)
-    false
+    (coff? dialect)
+    (coff? dialect)
     false))
 
 (define (name-is?
@@ -201,11 +273,26 @@
     (fail! check (UnterminatedName) end (cast 0 : u64))
     start))
 
+(define (nul-end!
+  [check : (&mut ArCheck)]
+  [data : (& str)]
+  [start : i64]
+  [end : i64]
+  [kind : ArErrorKind]) : i64
+  (let
+    [at : i64 start]
+    (while (and (< at end) (charge! check 1 at))
+      (when (= (string.string-ref data at) '\0') (return at))
+      (+= at 1))
+    (fail! check kind end (cast 0 : u64))
+    start))
+
 (define (check-long-table!
   [check : (&mut c ArCheck)]
   [data : (& d str)]
   [start : i64]
-  [size : i64]) : unit
+  [size : i64]
+  [coff : bool]) : unit
   (let
     [at : i64 start]
     [end : i64 (+ start size)]
@@ -218,9 +305,19 @@
         (unless (charge! check 1 at) (return unit))
         (return unit))
       (let
-        [last : i64 (long-name-end! check data at end)]
+        [last : i64
+          (if coff
+            (nul-end! check data at end (UnterminatedName))
+            (long-name-end! check data at end))]
         (unless check.ok (return unit))
-        (set! at (+ last 2))))))
+        (when (and coff (= last at)) (fail! check (BadName) at (cast 0 : u64)))
+        (set!
+          at
+          (+
+            last
+            (if coff
+              1
+              2)))))))
 
 (define (resolve-name!
   [check : (&mut c ArCheck)]
@@ -235,7 +332,8 @@
     [content : i64 raw.payload-offset]
     [content-size : i64 raw.payload-size]
     [short-name : bool true]
-    [gnu-reference : bool false]
+    [long-reference : bool false]
+    [coff : bool (coff? dialect)]
     (unless
       (charge! check 192 start)
       (return (ArMember (Ordinary) start 0 content content-size)))
@@ -246,7 +344,9 @@
     (cond
       [(and (>= size 3) (string.is-string-prefix-at data "#1/" start))
         (set! short-name false)
-        (when (gnu? dialect) (fail! check (WrongDialect) start (cast 0 : u64)))
+        (when
+          (slash-names? dialect)
+          (fail! check (WrongDialect) start (cast 0 : u64)))
         (let
           [length : i64 (decimal! check data (+ start 3) (- size 3))]
           (when
@@ -273,9 +373,9 @@
           [(Ordinary) true]
           [_ false]))
         (set! short-name false)
-        (set! gnu-reference true)
+        (set! long-reference true)
         (unless
-          (gnu? dialect)
+          (slash-names? dialect)
           (fail! check (WrongDialect) start (cast 0 : u64)))
         (let
           [relative : i64 (decimal! check data (+ start 1) (- size 1))]
@@ -285,14 +385,17 @@
               (>= relative table-size)
               (and
                 (> relative 0)
-                (or
-                  (< relative 2)
+                (if coff
                   (!=
                     (string.string-ref data (+ table-start (- relative 1)))
-                    '\n')
-                  (!=
-                    (string.string-ref data (+ table-start (- relative 2)))
-                    '/'))))
+                    '\0')
+                  (or
+                    (< relative 2)
+                    (not
+                      (string.is-string-prefix-at
+                        data
+                        "/\n"
+                        (+ table-start (- relative 2))))))))
             (fail! check (NameReference) start (cast relative : u64)))
           (unless
             check.ok
@@ -301,14 +404,24 @@
           (set!
             size
             (-
-              (long-name-end! check data start (+ table-start table-size))
-              start)))]
+              (if coff
+                (nul-end!
+                  check
+                  data
+                  start
+                  (+ table-start table-size)
+                  (UnterminatedName))
+                (long-name-end! check data start (+ table-start table-size)))
+              start))
+          (when
+            (and coff (= size 0))
+            (fail! check (BadName) start (cast 0 : u64))))]
       [else unit])
     (let
-      ;; A GNU /N is an ordinary member even when its resolved filename has
+      ;; A /N reference is ordinary even when its resolved filename has
       ;; a reserved spelling. Only the raw short field carries that policy.
       [kind : ArMemberKind
-        (if gnu-reference
+        (if long-reference
           (Ordinary)
           (classify data start size))]
       (match kind
@@ -316,7 +429,7 @@
           (when
             (and
               short-name
-              (gnu? dialect)
+              (slash-names? dialect)
               (> size 0)
               (= (string.string-ref data (+ start (- size 1))) '/'))
             (set! size (- size 1)))]
@@ -372,13 +485,7 @@
   [data : (& d str)]
   [start : i64]
   [end : i64]) : i64
-  (let
-    [at : i64 start]
-    (while (and (< at end) (charge! check 1 at))
-      (when (= (string.string-ref data at) '\0') (return at))
-      (set! at (+ at 1)))
-    (fail! check (UnterminatedSymbol) end (cast 0 : u64))
-    start))
+  (nul-end! check data start end (UnterminatedSymbol)))
 
 (define (check-tail!
   [check : (&mut c ArCheck)]
@@ -581,6 +688,8 @@
           [members : (__tl_dyn-array ArMember) (__tl_make-array ArMember count)]
           [at : i64 0]
           [index-member : i64 -1]
+          [second-index-member : i64 -1]
+          [long-table-member : i64 -1]
           [table-start : i64 -1]
           [table-size : i64 0]
           [specials : i64 0]
@@ -621,10 +730,28 @@
                     (cast at : u64)))
                 (set! specials (+ specials 1)))
               (match member.kind
-                [(Ordinary) (set! ordinary true)]
+                [(Ordinary)
+                  (set! ordinary true)
+                  (when
+                    (and
+                      (>= member.content-size 8)
+                      (or
+                        (string.is-string-prefix-at
+                          directory.bytes
+                          "!<arch>\n"
+                          member.content-offset)
+                        (string.is-string-prefix-at
+                          directory.bytes
+                          "!<thin>\n"
+                          member.content-offset)))
+                    (fail!
+                      (&mut check)
+                      (Container (InvalidMember))
+                      member.content-offset
+                      (cast 0 : u64)))]
                 [(LongNames)
                   (unless
-                    (gnu? dialect)
+                    (slash-names? dialect)
                     (fail!
                       (&mut check)
                       (WrongDialect)
@@ -639,27 +766,33 @@
                       (cast at : u64)))
                   (set! table-start member.content-offset)
                   (set! table-size member.content-size)
+                  (set! long-table-member at)
                   (check-long-table!
                     (&mut check)
                     directory.bytes
                     table-start
-                    table-size)]
-                [(SymbolIndex _ bsd _)
+                    table-size
+                    (coff? dialect))]
+                [(SymbolIndex width bsd _)
                   (when
-                    (= bsd (gnu? dialect))
+                    (or
+                      (= bsd (slash-names? dialect))
+                      (and (coff? dialect) (!= width 4)))
                     (fail!
                       (&mut check)
                       (WrongDialect)
                       raw.id.header-offset
                       (cast 0 : u64)))
-                  (when
-                    (or (!= at 0) (>= index-member 0))
-                    (fail!
-                      (&mut check)
-                      (SpecialOrder)
-                      raw.id.header-offset
-                      (cast at : u64)))
-                  (set! index-member at)])
+                  (cond
+                    [(= at 0) (set! index-member at)]
+                    [(and (coff? dialect) (= at 1) (= index-member 0))
+                      (set! second-index-member at)]
+                    [else
+                      (fail!
+                        (&mut check)
+                        (SpecialOrder)
+                        raw.id.header-offset
+                        (cast at : u64))])])
               (set! (array-ref members at) member)
               (set! (array-ref directory.members at).special special))
             (set! at (+ at 1)))
@@ -679,7 +812,15 @@
               (begin
                 (set! session.work-left check.work-left)
                 (ReadArchive
-                  (ArArchive directory session members index-member hints)))
+                  (ArArchive
+                    directory
+                    session
+                    members
+                    index-member
+                    second-index-member
+                    long-table-member
+                    check.retained-left
+                    hints)))
               (ReadFailed check.error))))])))
 
 (define (read

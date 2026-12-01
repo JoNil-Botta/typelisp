@@ -49,6 +49,7 @@
         (core.ArchiveNumberRule 10 false 4294967295))
       names
       true
+      false
       false)))
 
 (defstruct SymbolPosition
@@ -1000,6 +1001,7 @@
   (let
     [count (array-length first)]
     [empty (__tl_make-array i64 0)]
+    (set! check.error.member 0)
     (unless
       (and (ar.charge! check count 0) (ar.reserve! check count order-bytes 0))
       (return empty))
@@ -1055,6 +1057,7 @@
             (and
               (= a.target.ordinal b.target.ordinal)
               (ar.ordered! check bytes b a))
+            (set! check.error.entry (array-ref order i))
             (ar.fail! check (IndexSize) b.name-offset (cast i : u64)))
           (unless check.ok (return empty))))
       order)))
@@ -1065,13 +1068,15 @@
   [first : (& rows (__tl_dyn-array ar.ArSymbolHint))]
   [prefix : i64]
   [windows? : bool]
-  [second-alignment : i64]) : (__tl_dyn-array ar.ArSymbolHint)
+  [second-alignment : i64]
+  [canonical? : bool]) : (__tl_dyn-array ar.ArSymbolHint)
   (let
     [empty (__tl_make-array ar.ArSymbolHint 0)]
     [count (array-length first)]
     [bytes : (& input str) directory.bytes]
     [order (index-order! check bytes first)]
     (unless (and check.ok windows?) (return empty))
+    (set! check.error.member 1)
     (let
       [row : (& dir core.ArchiveMember) (& (array-ref directory.members 1))]
       [ordinary (- (array-length directory.members) prefix)]
@@ -1083,33 +1088,75 @@
       [indices (+ count-at 4)]
       [name (+ indices (* 2 count))]
       (unless
-        (and
-          (= members ordinary)
-          (<= name end)
-          (= count (ar.word! check bytes count-at end 4 true)))
+        (= members ordinary)
         (ar.fail! check (IndexSize) start (cast members : u64)))
+      (when
+        check.ok
+        (unless
+          (and
+            (<= name end)
+            (= count (ar.word! check bytes count-at end 4 true)))
+          (ar.fail! check (IndexSize) count-at (cast count : u64))))
       (unless
         (and
           (ar.charge! check count start)
-          (ar.reserve! check count hint-bytes start))
+          (if canonical?
+            (ar.reserve! check count hint-bytes start)
+            (ar.reserve! check ordinary 9 offsets)))
         (return empty))
-      (for [i (iterator.range 0 ordinary)]
-        (let
-          [at (+ offsets (* 4 i))]
-          [offset (ar.word! check bytes at end 4 true)]
-          (unless
-            (=
-              offset
-              (array-ref directory.members (+ prefix i)).id.header-offset)
-            (ar.fail!
-              check
-              (Container (InvalidIndexTarget))
-              at
-              (cast offset : u64)))
-          (unless check.ok (return empty))))
       (let
-        [second (__tl_make-array ar.ArSymbolHint count)]
+        ;; SDK linker members may list the physical headers in another order.
+        [mapped
+          (__tl_make-array
+            i64
+            (if canonical?
+              0
+              ordinary))]
+        [seen (__tl_make-array bool (array-length mapped))]
+        [second
+          (__tl_make-array
+            ar.ArSymbolHint
+            (if canonical?
+              count
+              0))]
+        (for [i (iterator.range 0 ordinary)]
+          (set! check.error.entry i)
+          (let
+            [at (+ offsets (* 4 i))]
+            [offset (ar.word! check bytes at end 4 true)]
+            (unless check.ok (return empty))
+            (if canonical?
+              (unless
+                (=
+                  offset
+                  (array-ref directory.members (+ prefix i)).id.header-offset)
+                (ar.fail!
+                  check
+                  (Container (InvalidIndexTarget))
+                  at
+                  (cast offset : u64)))
+              (match (core.map-offset!
+                directory
+                (&mut check.work-left)
+                offset
+                true)
+                [(IndexFailed error)
+                  (ar.fail! check (Container error.kind) at (cast offset : u64))]
+                [(IndexMapped id)
+                  (let
+                    [slot (- id.ordinal prefix)]
+                    (when
+                      (array-ref seen slot)
+                      (ar.fail!
+                        check
+                        (Container (InvalidIndexTarget))
+                        at
+                        (cast offset : u64)))
+                    (set! (array-ref seen slot) true)
+                    (set! (array-ref mapped i) id.ordinal))]))
+            (unless check.ok (return empty))))
         (for [i (iterator.range 0 count)]
+          (set! check.error.entry i)
           (let
             [at (+ indices (* 2 i))]
             [index (ar.word! check bytes at end 2 true)]
@@ -1117,8 +1164,16 @@
               (& (array-ref first (array-ref order i)))]
             [size hint.name-size]
             (unless
-              (and
+              (if canonical?
                 (= index (+ 1 (- hint.target.ordinal prefix)))
+                (and
+                  (>= index 1)
+                  (<= index ordinary)
+                  (= (array-ref mapped (- index 1)) hint.target.ordinal)))
+              (ar.fail! check (IndexSize) at (cast index : u64))
+              (return empty))
+            (unless
+              (and
                 (< size (- end name))
                 (ar.charge! check (+ 1 size) name)
                 (= (string.string-ref bytes (+ name size)) '\0')
@@ -1126,15 +1181,18 @@
                   bytes
                   (string.substring-view bytes hint.name-offset size)
                   name))
-              (ar.fail! check (IndexSize) at (cast index : u64))
+              (ar.fail! check (IndexSize) name (cast index : u64))
               (return empty))
-            (set!
-              (array-ref second i)
-              (ar.ArSymbolHint
-                name
-                size
-                (core.clone-archive-member-id (& hint.target))))
+            (when
+              canonical?
+              (set!
+                (array-ref second i)
+                (ar.ArSymbolHint
+                  name
+                  size
+                  (core.clone-archive-member-id (& hint.target)))))
             (set! name (+ name size 1))))
+        (set! check.error.entry -1)
         (ar.check-tail! check bytes start name end second-alignment)
         second))))
 
@@ -1309,7 +1367,8 @@
                   (& first)
                   prefix
                   windows?
-                  1)]
+                  1
+                  true)]
               (if check.ok
                 (Decoded (DecodedArchive directory members first second))
                 (DecodeFailed check.error))))]))))

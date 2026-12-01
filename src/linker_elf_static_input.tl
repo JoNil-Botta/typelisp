@@ -302,16 +302,31 @@
       (elf.ElfIdentity (cast identity : u64) (cast 0 : u64))
       limits)))
 
-(define (read-error [g : (&mut graph.Graph)] [error : (& elf.ElfError)]) : graph.Status
-  (match error.kind
-    [(or (InputLimit) (SectionLimit) (SymbolLimit) (RelocationLimit)
-         (GroupLimit) (NoteLimit) (StringLimit) (RetainedLimit) (WorkLimit))
-      (Err (graph.capacity! g "ELF object exceeds reader capacity"))]
-    [_
-      (Err
-        (cat.str-cat
-          "invalid ELF object at byte "
-          (string.int->string error.offset)))]))
+(define (read-error
+  [g : (&mut graph.Graph)]
+  [error : (& elf.ElfError)]
+  [path : (& str)]
+  [member : i64]
+  [base : i64]) : graph.Status
+  (let
+    [capacity
+      (match error.kind
+        [(or (InputLimit) (SectionLimit) (SymbolLimit) (RelocationLimit)
+             (GroupLimit) (NoteLimit) (StringLimit) (RetainedLimit) (WorkLimit))
+          true]
+        [_ false])]
+    [reason
+      (if capacity
+        "ELF object exceeds reader capacity"
+        "invalid ELF object")]
+    [message
+      (if (< member 0)
+        (cat.str-cat reason " at byte " (string.int->string error.offset))
+        (ar.diagnostic path member -1 (+ base error.offset) reason))]
+    (Err
+      (if capacity
+        (graph.capacity! g message)
+        message))))
 
 (define (add-object!
   [g : (&mut graph.Graph)]
@@ -319,7 +334,7 @@
   [bytes : (& b (__tl_dyn-array u8))]) : graph.Status
   (match (elf.read-object bytes (& (compiler-request g.sections.len)))
     [(ReadObject obj) (consume! g signatures (& obj))]
-    [(ReadFailed error) (read-error g (& error))]))
+    [(ReadFailed error) (read-error g (& error) "" -1 0)]))
 
 ;; Heap keys are (archive pass * hint count + index). Demands introduced
 ;; behind the cursor belong to the following pass, as in a sequential scan.
@@ -461,6 +476,7 @@
 (define (extract!
   [g : (&mut graph.Graph)]
   [signatures : (&mut names.Map)]
+  [path : (& str)]
   [bytes : (& input str)]) : graph.Status
   (match (ar.read
     bytes
@@ -477,12 +493,8 @@
               (SpecialLimit)
               (IndexLimit)
               (WorkLimit)))
-          (Err (graph.capacity! g "runtime archive exceeds reader capacity"))]
-        [_
-          (Err
-            (cat.str-cat
-              "invalid runtime archive at byte "
-              (string.int->string error.offset)))])]
+          (Err (graph.capacity! g (ar.error-message path (& error))))]
+        [_ (Err (ar.error-message path (& error)))])]
     [(ReadArchive lib)
       (let
         [count : i64 (array-length lib.hints)]
@@ -497,7 +509,9 @@
             0)]
         (when
           (< lib.index-member 0)
-          (return (Err "runtime archive has no symbol index")))
+          (return
+            (Err
+              (ar.diagnostic path -1 -1 8 "runtime archive has no symbol index"))))
         (for [i (iterator.range 0 count)]
           (let
             [hint : (& lib ar.ArSymbolHint) (& (array-ref lib.hints i))]
@@ -542,7 +556,14 @@
                 (match (elf.read-object
                   (& raw)
                   (& (compiler-request g.sections.len)))
-                  [(ReadFailed error) (return (read-error g (& error)))]
+                  [(ReadFailed error)
+                    (return
+                      (read-error
+                        g
+                        (& error)
+                        path
+                        hint.target.ordinal
+                        m.content-offset))]
                   [(ReadObject obj)
                     (when
                       (and (!= prior graph.undefined) (not state.probed))
@@ -557,14 +578,29 @@
                       (or (= prior graph.undefined) (eligible? state name))
                       (let
                         [start : i64 g.symbols.len]
-                        (try (consume! g signatures (& obj)))
+                        (match (consume! g signatures (& obj))
+                          [(Ok) unit]
+                          [(Err reason)
+                            (return
+                              (Err
+                                (ar.diagnostic
+                                  path
+                                  hint.target.ordinal
+                                  -1
+                                  m.content-offset
+                                  reason)))])
                         (when
                           (< (graph.global g name) 0)
                           (return
                             (Err
-                              (cat.str-cat
-                                "runtime archive index names missing definition: "
-                                (string.copy name)))))
+                              (ar.diagnostic
+                                path
+                                lib.index-member
+                                (% key count)
+                                hint.name-offset
+                                (cat.str-cat
+                                  "runtime archive index names missing definition: "
+                                  (string.copy name))))))
                         (set! state.loaded true)
                         (schedule! (&mut q) g start key)))])))))
         (Ok))]))

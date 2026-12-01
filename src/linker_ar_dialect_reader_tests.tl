@@ -327,6 +327,15 @@
             (test.assert-i64-eq error.member 0 "index member provenance")
             (test.assert-i64-eq error.entry 0 "index entry provenance")
             (test.assert-i64-eq error.offset 72 "offset field provenance")
+            (when
+              (= at 8)
+              (let
+                [message (ar.error-message "deps/libfixture.a" (& error))]
+                (test.assert-true
+                  (string.eq
+                    (& message)
+                    "deps/libfixture.a member 0 index entry 0 at byte 72: archive index refers to a special member")
+                  "logical archive path and index offset")))
             (test.assert-true
               (= error.value (cast at : u64))
               "offending target")])
@@ -627,6 +636,35 @@
         "!<arch>\n"
         (member "__.SYMDEF" (word (cast 0 : u64) 8 false)))]
     (accept (& data) (BsdLittleEndian) (limits))))
+
+(test
+  coff-long-name-contract
+  (let
+    [table
+      (member
+        "//"
+        (cat.str-cat "generated-long-names.obj" (word 0 1 false) "\n"))]
+    [header (+ 8 (string.string-length (& table)))]
+    [data
+      (patch (& (cat.str-cat "!<arch>\n" table (member "/0" "object"))) 24 "-1")]
+    [bad (patch (& data) header (pad "/1" 16))]
+    (match (ar.read (& data) (identity) (MicrosoftCoff) (limits))
+      [(ReadArchive parsed)
+        (let
+          [entry (& (array-ref parsed.members 1))]
+          (test.assert-true
+            (string.eq
+              (text (& data) entry.name-offset entry.name-size)
+              "generated-long-names.obj")
+            "COFF long name with table alignment"))]
+      [_ (test.assert-true false "COFF long name rejected")])
+    (match (ar.read (& bad) (identity) (MicrosoftCoff) (limits))
+      [(ReadFailed error)
+        (test.assert-i64-eq (code error.kind) 3 "not an entry boundary")
+        (test.assert-i64-eq error.member 1 "member provenance")
+        (test.assert-i64-eq error.entry -1 "no index entry")
+        (test.assert-i64-eq error.offset header "name field provenance")]
+      [_ (test.assert-true false "interior long-name reference accepted")])))
 
 (test
   ar-dialects-resolved-names-are-not-header-tags

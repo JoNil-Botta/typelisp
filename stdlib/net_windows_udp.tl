@@ -247,7 +247,7 @@
                 (table.last-error))]
             (if (and preflight? (= req.value 0) (= code 10057))
               (net.Complete)
-              (core.failed code)))
+              (net.Failed (core.wsa-error code))))
           (if (!= rc 0)
             (core.corrupt)
             (match (core.decode name size family)
@@ -275,7 +275,7 @@
         capacity
         (cast rc : i64))]
     (cond
-      [(and (= rc -1) (not truncated?)) (core.failed code)]
+      [(and (= rc -1) (not truncated?)) (net.Failed (core.wsa-error code))]
       [(or (< count 0) (> count capacity)) (core.corrupt)]
       [(not from?) (net.Data count truncated?)]
       [else
@@ -286,7 +286,7 @@
 ;: Return the exact committed count, including short and zero-byte sends.
 (define (sent [rc : i32] [code : i32] [requested : i32]) : net.NetStep
   (cond
-    [(= rc -1) (core.failed code)]
+    [(= rc -1) (net.Failed (core.wsa-error code))]
     [(or (< rc 0) (> rc requested)) (core.corrupt)]
     [else (net.Data (cast rc : i64) false)]))
 
@@ -445,7 +445,7 @@
           (cond
             [(!= rc 0)
               (unsafe
-                (core.status table rc))]
+                (core.terminal-status table rc))]
             [set? (net.Complete)]
             [else (option-value req.option value size)]))))))
 

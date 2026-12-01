@@ -793,13 +793,27 @@
               1).status
               [(Err e)
                 (match e.kind
-                  [(Interrupted) unit]
+                  [(Interrupted)
+                    (test.assert-i64-eq e.code 10004 "WSAEINTR retained")]
                   [_ (io.panic "interrupt kind")])]
               [_ (io.panic "interrupted try succeeded")])
             (test.assert-i64-eq
               data-calls
               (+ before 1)
               "try does not retry interrupt")
+            (set! fault always-blocked)
+            (match (net.udp-try-receive-from!
+              (&mut s)
+              (buf.as-mut-bytes (&mut out))
+              0
+              1).status
+              [(Err e)
+                (match e.kind
+                  [(WouldBlock)
+                    (test.assert-i64-eq e.code 10035 "WSAEWOULDBLOCK retained")]
+                  [_ (io.panic "would-block kind")])]
+              [_ (io.panic "would-block try succeeded")])
+            (test.assert-i64-eq data-calls (+ before 2) "one transfer per try")
             (test.assert-i64-eq waits wait-before "try never polls"))
           (set! fault truncated-bad-name)
           (let

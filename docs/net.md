@@ -75,7 +75,9 @@ interruption retry. UDP first checks the live connected state with a separately
 counted metadata call; this is not a promise of one total syscall. The preflight
 and data attempt share the budget and do not atomically serialize a concurrent
 reconnect. Wait-capable operations retry only bounded interrupted, would-block
-and spurious-readiness transitions. Native sockets are permanently nonblocking;
+and spurious-readiness transitions. A UDP adapter can return a host-coded
+`WouldBlock` or `Interrupted` transfer error. Try operations preserve that code.
+Wait-capable transfers retry it under the original limits. Native sockets are permanently nonblocking;
 mutable per-socket nonblocking modes and read/write timeouts are omitted.
 
 Duplicate, address, option and pending-error queries make one attempt. Their

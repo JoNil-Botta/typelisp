@@ -96,10 +96,24 @@
         [_ (test.assert-true false "send error kind")])]
     [_ (test.assert-true false "oversized send")])
   (match (udp.sent -1 10035 1)
-    [(Blocked) unit]
+    [(Failed e)
+      (test.assert-i64-eq e.code 10035 "original WSA code")
+      (match e.kind
+        [(WouldBlock) unit]
+        [_ (test.assert-true false "retry kind")])
+      (match (net.datagram-retry-step (net.Failed e))
+        [(Blocked) unit]
+        [_ (test.assert-true false "wait control")])]
     [_ (test.assert-true false "would block")])
   (match (udp.sent -1 10004 1)
-    [(Interrupt) unit]
+    [(Failed e)
+      (test.assert-i64-eq e.code 10004 "original WSA code")
+      (match e.kind
+        [(Interrupted) unit]
+        [_ (test.assert-true false "retry kind")])
+      (match (net.datagram-retry-step (net.Failed e))
+        [(Interrupt) unit]
+        [_ (test.assert-true false "wait control")])]
     [_ (test.assert-true false "interrupted")])
   (match (udp.option-value (net.Broadcast) -1 4)
     [(OptionValue 1) unit]

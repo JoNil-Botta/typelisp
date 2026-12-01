@@ -163,20 +163,28 @@
   [T : type]
   [value : comptime.Expr]
   [budget : comptime.Expr]) : comptime.Expr
-  (match (type-key T)
-    ["struct_native_link_manifest_types/NativeLinkSemanticInput"
-      `(native_link_manifest_budget.observe-input! (& ,value) ,budget)]
-    ["struct_native_link_manifest_types/NativeLinkManifest"
-      `(native_link_manifest_budget.observe-manifest! (& ,value) ,budget)]
-    ["struct_native_link_manifest_types/NativeToolchainProfile"
-      `(native_link_manifest_budget.observe-profile! (& ,value) ,budget)]
-    ["struct_native_link_manifest_types/NativeLinkEvent"
-      `(native_link_manifest_budget.observe-event! (& ,value) ,budget)]
-    ["enum_native_link_manifest_types/NativeEventPayload"
-      `(native_link_manifest_budget.observe-payload! (& ,value) ,budget)]
-    ["enum_native_link_manifest_types/NativeControl"
-      `(native_link_manifest_budget.observe-control! (& ,value) ,budget)]
-    [_ `(native_link_manifest_budget.observe-node ,T ,value ,budget)]))
+  (let
+    [name : String
+      (match (type-kind T)
+        [(or "struct" "enum")
+          (if (string-eq (type-nominal-module T) "native_link_manifest_types")
+            (type-nominal-name T)
+            "")]
+        [_ ""])]
+    (match name
+      ["NativeLinkSemanticInput"
+        `(native_link_manifest_budget.observe-input! (& ,value) ,budget)]
+      ["NativeLinkManifest"
+        `(native_link_manifest_budget.observe-manifest! (& ,value) ,budget)]
+      ["NativeToolchainProfile"
+        `(native_link_manifest_budget.observe-profile! (& ,value) ,budget)]
+      ["NativeLinkEvent"
+        `(native_link_manifest_budget.observe-event! (& ,value) ,budget)]
+      ["NativeEventPayload"
+        `(native_link_manifest_budget.observe-payload! (& ,value) ,budget)]
+      ["NativeControl"
+        `(native_link_manifest_budget.observe-control! (& ,value) ,budget)]
+      [_ `(native_link_manifest_budget.observe-node ,T ,value ,budget)])))
 
 (define (observe-input!
   [value : (& n.NativeLinkSemanticInput)]

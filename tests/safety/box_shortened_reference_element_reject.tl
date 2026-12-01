@@ -1,5 +1,5 @@
-;; #9508 (q13): a `box` element keeps its own type, so it cannot take a
-;; longer annotated lifetime than the boxed reference's.
+;; #9508 (q13), #9256: a `box` element holding a reference of an invalidated
+;; brand under a body lifetime cannot be read after the arena ends.
 (import stdlib.arena)
 
 (define (exercise [owner : (arena.Arena r) (:invalidate r)] [x : (& r i64)]) : i64

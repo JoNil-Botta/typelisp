@@ -510,7 +510,7 @@
 
 (defstruct Ball
   (x i64)
-  (y i64))
+  (y (Ptr i64)))
 
 (defstruct Vec
   (slots (__tl_dyn-array Ball))

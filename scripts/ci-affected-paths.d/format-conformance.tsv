@@ -1,0 +1,7 @@
+path	required	advisory	reason
+tests/FORMAT_CONFORMANCE.md	stage2-format-conformance	@docs	Checked human-readable feature matrix.
+tests/format_conformance/*	stage2-format-conformance	@corpus	Checked manifest and exact runtime oracles.
+tests/diagnostics/format/*	stage2-format-conformance	@corpus	Source-located diagnostic cases and semantic goldens.
+tests/cli/format-conformance.cases	stage2-format-conformance	@corpus	Public CLI executions on source and embedded stdlib routes.
+tools/format-conformance/*.tl	stage2-format-conformance	@corpus	Native inventory validator built by the gate.
+scripts/verify-format-conformance.sh	stage2-format-conformance	-	Owns execution of the format conformance CLI corpus and artifact checks.

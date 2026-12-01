@@ -571,9 +571,6 @@
 (define compiler-opt-debug-suppressed? : bool
   false)
 
-(define (compiler-opt-debug-set-suppressed! [on : bool]) : unit
-  (set! compiler-opt-debug-suppressed? on))
-
 ;; Some optimizer passes still use the serial observer. Save its entire
 ;; owner across the job so nested observations and failed jobs cannot retain
 ;; or clear another job's buffer.
@@ -3294,11 +3291,6 @@
   [items : (&mut (__tl_dyn-array i64))]
   [instr : (& ir.CompilerIrInstr)]) : unit
   (opt-add-instr-uses! items instr))
-
-(define (opt-collect-instr-seq-uses-array
-  [items : (__tl_dyn-array i64)]
-  [instrs : (& instrs ir.CompilerIrInstrSeq)]) : unit
-  (opt-count-instr-seq-uses! (&mut items) instrs))
 
 (define (opt-count-instr-seq-uses!
   [items : (&mut (__tl_dyn-array i64))]
@@ -9798,14 +9790,6 @@
           (opt-label-buf-get values (+ slot 2))))
       (+ index len)]))
 
-(define (opt-cfg-row-list-total
-  [rows : (& (__tl_dyn-array OptLabelSet))]
-  [count : i64]
-  [total : i64]) : i64
-  (for [index (iterator.range 0 count)]
-    (set! total (+ total (opt-label-count (array-ref rows index)))))
-  total)
-
 (define (opt-cfg-csr-fill-rows!
   [rows : (& (__tl_dyn-array OptLabelSet))]
   [count : i64]
@@ -10606,25 +10590,8 @@
       (opt-dom-idom-fixpoint! index idom entry-id (- remaining 1))
       unit)))
 
-(define (opt-dom-child-rows-fill!
-  [index : (& OptCfgIndex)]
-  [idom : (& (__tl_dyn-array i64))]
-  [rows : (__tl_dyn-array OptLabelSet)]) : unit
-  (let
-    [count : i64 (opt-cfg-index-block-count index)]
-    (for [id (iterator.range 0 count)]
-      (let
-        [parent : i64 (array-ref idom id)]
-        (if (and (array-ref index.reachable id) (>= parent 0) (!= parent id))
-          (set!
-            (array-ref rows parent)
-            (opt-label-add (array-ref rows parent) id))
-          unit)))
-    unit))
-
 ;; The dom tree's child rows: each reachable id with a parent, under that
-;; parent, in increasing id order -- the rows `opt-dom-child-rows-fill!`'s
-;; `opt-label-add` walk builds, counted into place instead of grown one set
+;; parent, in increasing id order, counted into place instead of grown one set
 ;; per parent.
 (define (opt-dom-children-csr
   [index : (& index OptCfgIndex)]
@@ -12771,17 +12738,6 @@
                   ": "
                   message)))])]))
   (Ok))
-
-(define (opt-verify-function-seq-from
-  [type-segment-bases : i64]
-  [functions : (& ir.CompilerIrFunctionSeq)]) : ResultCompilerOptimizeVerify
-  (let
-    [empty-globals : return_storage.GlobalCells
-      (return_storage.global-cells-none)]
-    (opt-verify-function-seq-with-globals
-      type-segment-bases
-      functions
-      (& empty-globals))))
 
 (define (opt-verify-program-with-owners
   [pools : ast.AstNodePoolContext]
@@ -16780,8 +16736,12 @@
             pos)
             [(Some earlier)
               (match instr
-                [(or (Mov _ _ ty) (Gep _ _ _ ty) (Cast _ _ _ ty)
-                     (UnOp _ _ _ ty))
+                ;; A Gep's type is its ELEMENT type (it scales the index); the
+                ;; result is an address, typed as the allocator types it.
+                [(Gep _ _ _ _)
+                  (Some
+                    (Mov dst earlier (reg.compiler-reg-addr-of-result-type)))]
+                [(or (Mov _ _ ty) (Cast _ _ _ ty) (UnOp _ _ _ ty))
                   (Some (Mov dst earlier (ast.clone-ast-type ty)))]
                 [(BinOp _ op _ _ ty)
                   (Some
@@ -24879,16 +24839,13 @@
   (jumps (__tl_dyn-array i64)))
 
 ;; The facts, and where one loop's hoist lands: the dominator tree, the
-;; preheader's dense id (-1 proves nothing) and the loop header's. `guard?`
-;; admits guarded reads, which the walk records in its plan vector
-;; (opt-licm-guard-plan!).
+;; preheader's dense id (-1 proves nothing) and the loop header's.
 (defstruct OptLicmDerefSite
   (:lifetimes deref context)
   (facts (& deref OptLicmDerefFacts))
   (doms (& context OptDomInfo))
   (at i64)
-  (header i64)
-  (guard? bool))
+  (header i64))
 
 ;; The two passes of the fact scan share one walk. With `fill?` false a row is
 ;; COUNTED -- on `cursor[key + 1]`, or on `literal-cursor[0]` -- and with
@@ -25203,8 +25160,6 @@
             [p : i64 (array-ref preds.edges pi)]
             (cond
               [(= p from) (set! saw-from? true)]
-              [(and opt-licm-guard-on (opt-dom-info-dominates-id? doms id p))
-                unit]
               [else (set! all-ok? false)])))
         (if (and saw-from? all-ok?)
           id
@@ -25590,34 +25545,6 @@
             [_ (No)])]
         [_ (No)]))))
 
-;; The length of a row bounding `index` by the length word of descriptor `key`
-;; that holds at instruction `position` of dense block `at`: the row's block
-;; dominates `at`, and inside `at` the row comes first. A literal index is
-;; bounded by a row of the same descriptor at a literal at least as large.
-;; Map a descriptor handle key (either `-2 - global_id` or a load of word 0
-;; of a global struct cell) to its global symbol id, or -1 if none.
-(define (opt-licm-deref-key-global
-  [facts : (& facts OptLicmDerefFacts)]
-  [key : i64]) : i64
-  (cond
-    [(<= key (- 0 2)) (- (- 0 2) key)]
-    [(>= key 0)
-      (match (opt-licm-deref-def facts.defs facts.sources key)
-        [(Some (Load _ src _) _)
-          (match (opt-licm-deref-resolve
-            facts.defs
-            facts.sources
-            (opt-bce-copy-simple-value (& src))
-            (opt-licm-deref-fuel))
-            [(Var ptr)
-              (match (opt-licm-deref-def facts.defs facts.sources ptr)
-                [(Some (Gep _ (Global g) (I64 0) _) _)
-                  (ir.compiler-ir-symbol-id g)]
-                [_ (- 0 1)])]
-            [_ (- 0 1)])]
-        [_ (- 0 1)])]
-    [else (- 0 1)]))
-
 (define (opt-licm-deref-bound
   [type-segment-bases : i64]
   [types : (& types OptSsaVarTypes)]
@@ -25634,10 +25561,6 @@
     [end : i64 0]
     [found? : bool false]
     [found : ir.CompilerIrMaybeValue (No)]
-    [key-global : i64
-      (if opt-licm-guard-on
-        (opt-licm-deref-key-global facts key)
-        (- 0 1))]
     (if (< at 0)
       unit
       (match (opt-licm-deref-resolve
@@ -25690,17 +25613,7 @@
               (>= (array-ref facts.literal-indexes row) literal))
             (opt-dom-info-dominates-id? doms block at)
             (or (not (= block at)) (< row-position position))
-            (or
-              (= owner key)
-              (and
-                opt-licm-guard-on
-                (>= key-global 0)
-                (not (= owner (- 0 1)))
-                opt-licm-guard-len-eq-on?
-                (opt-len-eq-same-family?
-                  (& facts.cells.len-eq)
-                  (opt-licm-deref-key-global facts owner)
-                  key-global))))
+            (= owner key))
           (set! found? true)
           (set! found (Some len)))
         (+= row 1)))
@@ -26142,10 +26055,7 @@
       (match (opt_i64_i64_map.get
         (& opt-licm-deref-global-masks)
         (ir.compiler-ir-symbol-id name))
-        [(LookupFound mask)
-          (if (and (= mask 0) opt-licm-guard-on opt-licm-guard-outer-loop?)
-            1
-            mask)]
+        [(LookupFound mask) mask]
         [(LookupMissing) 0])]
     [(GlobalAddr name)
       (match (opt_i64_i64_map.get
@@ -26522,45 +26432,6 @@
               0
               width))))]))
 
-;; --- guarded element reads (#7997) -------------------------------------------
-;;
-;; If a dominating row proves the bound at the read and the address, index,
-;; and length are invariant, copy the unsigned comparison to the preheader.
-;; Load only on its true arm and join with a zero on its false arm. The
-;; original check still dominates all uses, so no use observes that zero.
-;; Only non-pointer-root values at most a word wide can move this way.
-;;
-;; Prefer counted loops and reads that run on most trips. Record the plans
-;; during final LICM and build the diamonds after the loop walk, keeping
-;; loop and dominance facts stable while planning.
-(define opt-licm-guard-on : bool
-  false)
-(define opt-licm-guard-outer-loop? : bool
-  false)
-(define opt-licm-guard-hoist-cmp? : bool
-  false)
-(define opt-licm-guard-hoisted-loops : OptLabelSet
-  (Nil))
-
-;; P-B's length families may stand in for one another only in a function no
-;; execution of which writes a member's cell (`len-eq-clean`): elsewhere two
-;; loads of member lengths can see different resets. Set per function by
-;; `opt-licm-guard-final`; the table itself is read from the deref facts.
-(define opt-licm-guard-len-eq-on? : bool
-  false)
-
-(defstruct OptLicmGuardPlan
-  (preheader i64)
-  (header i64)
-  (dst i64)
-  (src ir.CompilerIrValue)
-  (ty ast.AstType)
-  (index ir.CompilerIrValue)
-  (len ir.CompilerIrValue)
-  (len-family i64))
-
-(import (vector.vector OptLicmGuardPlan core) as opt_licm_guard_plan_vec)
-
 (define (opt-licm-guard-copy-resolve-ref
   [env : (& env OptCopyEnv)]
   [value : (& ir.CompilerIrValue)]) : ir.CompilerIrValue
@@ -26593,231 +26464,6 @@
     [(MutPtr inner) (MutPtr inner)]
     [_ (ast.ty-node-persist ty)]))
 
-(define (opt-licm-guard-subst-plans
-  [env : (& env OptCopyEnv)]
-  [plans : (& plans opt_licm_guard_plan_vec.Vec)]) : opt_licm_guard_plan_vec.Vec
-  (let
-    [n : i64 (opt_licm_guard_plan_vec.len plans)]
-    [out : opt_licm_guard_plan_vec.Vec
-      (opt_licm_guard_plan_vec.with-capacity n)]
-    [slots (opt_licm_guard_plan_vec.view plans)]
-    (for [i (iterator.range 0 n)]
-      (let
-        [p (& (array-ref slots i))]
-        (opt_licm_guard_plan_vec.push-ref!
-          (&mut out)
-          (OptLicmGuardPlan
-            p.preheader
-            p.header
-            p.dst
-            (opt-licm-guard-copy-resolve-ref env (& p.src))
-            (opt-licm-guard-copy-type (& p.ty))
-            (opt-licm-guard-copy-resolve-ref env (& p.index))
-            (opt-licm-guard-copy-resolve-ref env (& p.len))
-            p.len-family))))
-    out))
-
-(define (opt-licm-guard-planned?
-  [plans : (& plans (Slice OptLicmGuardPlan))]
-  [dst : i64]) : bool
-  (match plans
-    [(slice) false]
-    [(slice plan & rest)
-      (or (= plan.dst dst) (opt-licm-guard-planned? rest dst))]))
-
-;; Is dense block `block` reached, inside the site's loop, only through the
-;; equal edge of an equality test -- `eq` taken, or `ne` not taken? Such a
-;; test usually fails, so a read there runs on few trips and does not repay
-;; its guard.
-(define (opt-licm-guard-sparse?
-  [site : (& site (OptLicmDerefSite deref context))]
-  [block : i64]) : bool
-  (let
-    [facts (& site.facts)]
-    [index (& site.doms.index)]
-    [count : i64 (opt-cfg-index-block-count index)]
-    [at : i64 block]
-    [steps : i64 0]
-    [found? : bool false]
-    (while (and
-      (not found?)
-      (>= at 0)
-      (< at count)
-      (not (= at site.header))
-      (< steps count))
-      (let
-        [pred : i64 (array-ref site.doms.idom at)]
-        (match (opt-cfg-index-block index pred)
-          [(Some (Block _ instrs))
-            (if (> (ir.compiler-ir-instr-seq-count instrs) 0)
-              (match (ir.compiler-ir-instr-seq-borrow
-                instrs
-                (- (ir.compiler-ir-instr-seq-count instrs) 1))
-                [(Branch cond yes no)
-                  (match (opt-licm-deref-resolve
-                    facts.defs
-                    facts.sources
-                    (ir.compiler-ir-clone-value cond)
-                    (opt-licm-deref-fuel))
-                    [(Var var)
-                      (match (opt-licm-deref-def facts.defs facts.sources var)
-                        [(Some (BinOp _ op _ _ _) _)
-                          (set!
-                            found?
-                            (and
-                              (not (= yes no))
-                              (or
-                                (and
-                                  (opt-binop-eq (& op) (& (Eq)))
-                                  (=
-                                    (opt-licm-deref-edge-target
-                                      site.doms
-                                      index
-                                      pred
-                                      yes)
-                                    at))
-                                (and
-                                  (opt-binop-eq (& op) (& (Ne)))
-                                  (=
-                                    (opt-licm-deref-edge-target
-                                      site.doms
-                                      index
-                                      pred
-                                      no)
-                                    at)))))]
-                        [_ unit])]
-                    [_ unit])]
-                [_ unit])
-              unit)]
-          [_ unit])
-        (set!
-          at
-          (if (= pred at)
-            (- 0 1)
-            pred))
-        (+= steps 1)))
-    found?))
-
-;; Record a guarded read of `instr` in the site's plans when it qualifies.
-;; opt-licm-candidate? admitted it on every question but readability. An
-;; inner loop plans a read first; an enclosing loop does not plan it again.
-(define (opt-licm-guard-plan!
-  [type-segment-bases : i64]
-  [types : (& types OptSsaVarTypes)]
-  [loop-defs : (& loop-defs (__tl_dyn-array i64))]
-  [hoisted : (& hoisted (__tl_dyn-array i64))]
-  [site : (& site (OptLicmDerefSite deref context))]
-  [guard-plans : (&mut opt_licm_guard_plan_vec.Vec)]
-  [instr : (& instr ir.CompilerIrInstr)]) : unit
-  (let
-    [facts (& site.facts)]
-    (match (owned_view.compiler-owned-reference-shared-view instr)
-      [(Load dst src ty)
-        (let
-          [width : i64 (opt-load-loc-type-size type-segment-bases (& ty))]
-          [block : i64
-            (if (and
-              (>= dst 0)
-              (< dst (array-length facts.scan.def-blocks))
-              (opt-gvn-stable-var? facts.sources dst))
-              (array-ref facts.scan.def-blocks dst)
-              (- 0 1))]
-          (if (or
-            (< block 0)
-            (<= width 0)
-            (> width 8)
-            (not (= (opt-licm-deref-type-extent type-segment-bases (& ty)) 0))
-            (opt-licm-guard-planned?
-              (opt_licm_guard_plan_vec.view guard-plans)
-              dst)
-            (and
-              (not opt-licm-guard-outer-loop?)
-              (opt-licm-guard-sparse? site block)))
-            unit
-            (match (opt-licm-deref-address
-              type-segment-bases
-              types
-              facts
-              (& src))
-              [(Element raw-index key stride)
-                (let
-                  [index : ir.CompilerIrValue
-                    (opt-licm-deref-resolve
-                      facts.defs
-                      facts.sources
-                      raw-index
-                      (opt-licm-deref-fuel))]
-                  (match (opt-licm-deref-bound
-                    type-segment-bases
-                    types
-                    facts
-                    site.doms
-                    (& index)
-                    key
-                    block
-                    (array-ref facts.scan.positions dst))
-                    [(Some len)
-                      (if (and
-                        (opt-licm-deref-element-fits?
-                          type-segment-bases
-                          types
-                          facts
-                          key
-                          (& stride)
-                          (& ty))
-                        (opt-licm-value-invariant?
-                          false
-                          loop-defs
-                          hoisted
-                          index)
-                        (opt-licm-value-invariant? false loop-defs hoisted len))
-                        (let
-                          [len-owner : i64
-                            (opt-licm-deref-word-owner
-                              type-segment-bases
-                              types
-                              facts
-                              (& len)
-                              false)]
-                          [len-global : i64
-                            (opt-licm-deref-key-global facts len-owner)]
-                          [len-fam : i64
-                            (if (and
-                              opt-licm-guard-len-eq-on?
-                              (>= len-global 0))
-                              (opt-len-eq-family-of
-                                (& facts.cells.len-eq)
-                                len-global)
-                              (- 0 1))]
-                          (opt_licm_guard_plan_vec.push-ref!
-                            guard-plans
-                            (OptLicmGuardPlan
-                              (opt-cfg-index-label site.doms.index site.at)
-                              (opt-cfg-index-label site.doms.index site.header)
-                              dst
-                              src
-                              ty
-                              index
-                              len
-                              len-fam)))
-                        unit)]
-                    [(No) unit]))]
-              [_ unit])))]
-      [_ unit])))
-
-(define (opt-licm-guard-trace! [plan : (& plan OptLicmGuardPlan)]) : unit
-  (if (and compiler-opt-debug-trace-passes (not compiler-opt-debug-suppressed?))
-    (io.print-error
-      (str_cat.str-cat
-        "licm-guard|"
-        (ir.compiler-ir-symbol-text opt-licm-trace-function)
-        "|"
-        (ir.compiler-ir-label-text plan.header)
-        "|%"
-        (string.int->string plan.dst)
-        "\n"))
-    unit))
-
 (define (opt-licm-guard-zero [ty : (& ty ast.AstType)]) : ir.CompilerIrValue
   (match ty
     [(or (F64) (F32)) (F64 0)]
@@ -26828,396 +26474,8 @@
   (No)
   (Some ir.CompilerIrInstrSeq))
 
-;; Drop every load whose dst is in `batch-dsts` (0..batch-count).
-(define (opt-licm-guard-drop-batch-loads
-  [instrs : (& instrs ir.CompilerIrInstrSeq)]
-  [batch-dsts : (& (__tl_dyn-array i64))]
-  [batch-count : i64]) : OptLicmGuardDropped
-  (let
-    [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
-    [builder : ir.CompilerIrInstrBuilder
-      (ir.compiler-ir-instr-builder-with-capacity count)]
-    [found? : bool false]
-    (for [index (iterator.range 0 count)]
-      (let
-        [instr (ir.compiler-ir-instr-seq-ref instrs index)]
-        [drop? : bool
-          (match (& instr)
-            [(Load load-dst _ _)
-              (let
-                [hit? : bool false]
-                (for [bi (iterator.range 0 batch-count)]
-                  (when (= (array-ref batch-dsts bi) load-dst) (set! hit? true)))
-                hit?)]
-            [_ false])]
-        (if drop?
-          (set! found? true)
-          (ir.compiler-ir-instr-builder-push! (&mut builder) instr))))
-    (if found?
-      (Some (ir.compiler-ir-instr-builder-to-seq builder))
-      (No))))
-
-;; Build one coalesced diamond for a batch of plans sharing `(preheader, header,
-;; index, len)`: one unsigned bounds test, one Load per distinct `(src, ty)` in
-;; the batch, and one Phi per planned dst at the join.
-(define (opt-licm-guard-apply-batch
-  [blocks : (& blocks ir.CompilerIrBlockList)]
-  [plans : (& plans (Slice OptLicmGuardPlan))]
-  [batch-indices : (& (__tl_dyn-array i64))]
-  [batch-count : i64]
-  [tail : i64]
-  [frame-cell : (&mut frame-cell (__tl_dyn-array i64))]) : OptLicmGuardApplied
-  (let
-    [lead (& (array-ref plans (array-ref batch-indices 0)))]
-    [seq : ir.CompilerIrBlockSeq
-      (ir.compiler-ir-block-list-seq
-        (owned_view.compiler-owned-reference-shared-view blocks))]
-    [tail-ok? : bool false]
-    [batch-dsts : (__tl_dyn-array i64) (__tl_make-array i64 batch-count)]
-    [found-flags : (__tl_dyn-array i64) (__tl_make-array i64 batch-count)]
-    [_fill-dsts : unit
-      (for [bi (iterator.range 0 batch-count)]
-        (set!
-          (array-ref batch-dsts bi)
-          (array-ref plans (array-ref batch-indices bi)).dst))]
-    [_scan : unit
-      (for [position (iterator.range 0 seq.len)]
-        (match (ir.compiler-ir-block-seq-borrow seq position)
-          [(Block label instrs)
-            (when
-              (and (= label tail) (> (ir.compiler-ir-instr-seq-count instrs) 0))
-              (match (ir.compiler-ir-instr-seq-borrow
-                instrs
-                (- (ir.compiler-ir-instr-seq-count instrs) 1))
-                [(Jump target) (set! tail-ok? (= target lead.header))]
-                [_ unit]))
-            (for [ii (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
-              (match (ir.compiler-ir-instr-seq-borrow instrs ii)
-                [(Load load-dst _ _)
-                  (for [bi (iterator.range 0 batch-count)]
-                    (when
-                      (= (array-ref batch-dsts bi) load-dst)
-                      (set! (array-ref found-flags bi) 1)))]
-                [_ unit]))]))]
-    [all-loads-ok? : bool
-      (let
-        [ok? : bool (> batch-count 0)]
-        (for [bi (iterator.range 0 batch-count)]
-          (when (= (array-ref found-flags bi) 0) (set! ok? false)))
-        ok?)]
-    (if (not (and tail-ok? all-loads-ok?))
-      (Applied (owned_view.compiler-owned-reference-shared-view blocks) (- 0 1))
-      (let
-        [ok : i64 (array-ref frame-cell 0)]
-        [_inc-ok : unit (set! (array-ref frame-cell 0) (+ ok 1))]
-        [guard-label : i64
-          (ir.compiler-ir-label
-            (&
-              (str_cat.str-cat (ir.compiler-ir-label-text tail) "__licm_guard")))]
-        [join-label : i64
-          (ir.compiler-ir-label
-            (& (str_cat.str-cat (ir.compiler-ir-label-text tail) "__licm_join")))]
-        [out : ir.CompilerIrBlockBuilder
-          (ir.compiler-ir-block-builder-with-capacity (+ seq.len 2))]
-        (for [index (iterator.range 0 seq.len)]
-          (match (ir.compiler-ir-block-seq-ref seq index)
-            [(Block label instrs)
-              (let
-                [kept : ir.CompilerIrInstrSeq
-                  (match (opt-licm-guard-drop-batch-loads
-                    (& instrs)
-                    (& batch-dsts)
-                    batch-count)
-                    [(Some rest) rest]
-                    [(No) instrs])]
-                [entered : ir.CompilerIrInstrSeq
-                  (if (= label lead.header)
-                    (opt-relabel-phi-instrs (& kept) 0 tail join-label)
-                    kept)]
-                (if (= label tail)
-                  (let
-                    [loaded-vars : (__tl_dyn-array i64)
-                      (__tl_make-array i64 batch-count)]
-                    [phi-owners : (__tl_dyn-array i64)
-                      (__tl_make-array i64 batch-count)]
-                    [guard-builder : ir.CompilerIrInstrBuilder
-                      (ir.compiler-ir-instr-builder-with-capacity
-                        (+ batch-count 1))]
-                    [join-builder : ir.CompilerIrInstrBuilder
-                      (ir.compiler-ir-instr-builder-with-capacity
-                        (+ batch-count 1))]
-                    [_build-guard : unit
-                      (begin
-                        (for [bi (iterator.range 0 batch-count)]
-                          (let
-                            [p
-                              (& (array-ref plans (array-ref batch-indices bi)))]
-                            [reuse-idx : i64 (- 0 1)]
-                            (opt-licm-guard-trace! p)
-                            (for [prev (iterator.range 0 bi)]
-                              (let
-                                [pp
-                                  (&
-                                    (array-ref
-                                      plans
-                                      (array-ref batch-indices prev)))]
-                                (when
-                                  (and
-                                    (< reuse-idx 0)
-                                    (opt-value-eq (& p.src) (& pp.src))
-                                    (opt-type-eq-shallow (& p.ty) (& pp.ty)))
-                                  (set! reuse-idx prev))))
-                            (if (>= reuse-idx 0)
-                              (begin
-                                (set!
-                                  (array-ref loaded-vars bi)
-                                  (array-ref loaded-vars reuse-idx))
-                                (set!
-                                  (array-ref phi-owners bi)
-                                  (array-ref phi-owners reuse-idx)))
-                              (let
-                                [lv : i64 (array-ref frame-cell 0)]
-                                (set! (array-ref frame-cell 0) (+ lv 1))
-                                (set! (array-ref loaded-vars bi) lv)
-                                (set! (array-ref phi-owners bi) p.dst)
-                                (ir.compiler-ir-instr-builder-push!
-                                  (&mut guard-builder)
-                                  (Load
-                                    lv
-                                    (ir.compiler-ir-clone-value (& p.src))
-                                    (opt-licm-guard-copy-type (& p.ty))))))))
-                        (ir.compiler-ir-instr-builder-push!
-                          (&mut guard-builder)
-                          (Jump join-label))
-                        (for [bi (iterator.range 0 batch-count)]
-                          (let
-                            [p
-                              (& (array-ref plans (array-ref batch-indices bi)))]
-                            (when
-                              (= (array-ref phi-owners bi) p.dst)
-                              (ir.compiler-ir-instr-builder-push!
-                                (&mut join-builder)
-                                (Phi
-                                  p.dst
-                                  (ir.compiler-ir-phi-input-seq-prepend
-                                    (opt-licm-guard-zero (& p.ty))
-                                    tail
-                                    (&
-                                      (ir.compiler-ir-phi-input-seq-prepend
-                                        (Var (array-ref loaded-vars bi))
-                                        guard-label
-                                        (& (ir.compiler-ir-phi-input-seq-empty)))))
-                                  (opt-licm-guard-copy-type (& p.ty)))))))
-                        ;; A read of the same (src, ty) as an earlier one keeps
-                        ;; its own dst, defined at the join as a copy of the
-                        ;; earlier read's phi (after every phi of the block).
-                        (for [bi (iterator.range 0 batch-count)]
-                          (let
-                            [p
-                              (& (array-ref plans (array-ref batch-indices bi)))]
-                            (when
-                              (not (= (array-ref phi-owners bi) p.dst))
-                              (ir.compiler-ir-instr-builder-push!
-                                (&mut join-builder)
-                                (Mov
-                                  p.dst
-                                  (Var (array-ref phi-owners bi))
-                                  (opt-licm-guard-copy-type (& p.ty)))))))
-                        (ir.compiler-ir-instr-builder-push!
-                          (&mut join-builder)
-                          (Jump lead.header)))]
-                    [count : i64 (ir.compiler-ir-instr-seq-count entered)]
-                    [head : ir.CompilerIrInstrBuilder
-                      (ir.compiler-ir-instr-builder-with-capacity (+ count 1))]
-                    (ir.compiler-ir-instr-builder-append-seq-range!
-                      (&mut head)
-                      entered
-                      0
-                      (- count 1))
-                    (ir.compiler-ir-instr-builder-push!
-                      (&mut head)
-                      (ir.CompilerIrInstr.BinOp
-                        ok
-                        (Lt)
-                        (ir.compiler-ir-clone-value (& lead.index))
-                        (ir.compiler-ir-clone-value (& lead.len))
-                        (U64)))
-                    (ir.compiler-ir-instr-builder-push!
-                      (&mut head)
-                      (ir.CompilerIrInstr.Branch
-                        (Var ok)
-                        guard-label
-                        join-label))
-                    (ir.compiler-ir-block-builder-push!
-                      (&mut out)
-                      (ir.CompilerIrBlock.Block
-                        label
-                        (ir.compiler-ir-instr-builder-to-seq head)))
-                    (ir.compiler-ir-block-builder-push!
-                      (&mut out)
-                      (ir.CompilerIrBlock.Block
-                        guard-label
-                        (ir.compiler-ir-instr-builder-to-seq guard-builder)))
-                    (ir.compiler-ir-block-builder-push!
-                      (&mut out)
-                      (ir.CompilerIrBlock.Block
-                        join-label
-                        (ir.compiler-ir-instr-builder-to-seq join-builder))))
-                  (ir.compiler-ir-block-builder-push!
-                    (&mut out)
-                    (ir.CompilerIrBlock.Block label entered))))]))
-        (Applied (ir.compiler-ir-block-builder-to-list out) join-label)))))
-
-;; Shallow type equality for deduplicating scalar guarded loads in one diamond.
-(define (opt-type-eq-shallow [a : (& ast.AstType)] [b : (& ast.AstType)]) : bool
-  (match a
-    [(I64)
-      (match b
-        [(I64) true]
-        [_ false])]
-    [(U64)
-      (match b
-        [(U64) true]
-        [_ false])]
-    [(I32)
-      (match b
-        [(I32) true]
-        [_ false])]
-    [(U32)
-      (match b
-        [(U32) true]
-        [_ false])]
-    [(I16)
-      (match b
-        [(I16) true]
-        [_ false])]
-    [(U16)
-      (match b
-        [(U16) true]
-        [_ false])]
-    [(I8)
-      (match b
-        [(I8) true]
-        [_ false])]
-    [(U8)
-      (match b
-        [(U8) true]
-        [_ false])]
-    [(Bool)
-      (match b
-        [(Bool) true]
-        [_ false])]
-    [(Char)
-      (match b
-        [(Char) true]
-        [_ false])]
-    [(F64)
-      (match b
-        [(F64) true]
-        [_ false])]
-    [(F32)
-      (match b
-        [(F32) true]
-        [_ false])]
-    [_ false]))
-
 (defenum OptLicmGuardApplied
   (Applied ir.CompilerIrBlockList i64))
-
-;; Build every plan's diamond, newest first, coalescing plans that share the
-;; same `(preheader, header, index, len)` guard condition into one diamond.
-(define (opt-licm-guard-apply-from
-  [blocks : ir.CompilerIrBlockList]
-  [plans : (& plans (Slice OptLicmGuardPlan))]
-  [done : (&mut done (__tl_dyn-array i64))]
-  [index : i64]
-  [tails : opt_i64_i64_map.Map]
-  [changed? : bool]
-  [frame-cell : (&mut frame-cell (__tl_dyn-array i64))]) : OptBlockListPassResult
-  (if (< index 0)
-    (Result blocks changed?)
-    (if (= (array-ref done index) 1)
-      (opt-licm-guard-apply-from
-        blocks
-        plans
-        done
-        (- index 1)
-        tails
-        changed?
-        frame-cell)
-      (let
-        [plan (& (array-ref plans index))]
-        [batch-indices : (__tl_dyn-array i64) (__tl_make-array i64 (+ index 1))]
-        [batch-count : i64 0]
-        [_collect : unit
-          (let
-            [j : i64 index]
-            (while (>= j 0)
-              (when
-                (= (array-ref done j) 0)
-                (let
-                  [other (& (array-ref plans j))]
-                  (when
-                    (and
-                      (= other.preheader plan.preheader)
-                      (= other.header plan.header)
-                      (opt-value-eq (& other.index) (& plan.index))
-                      (or
-                        (opt-value-eq (& other.len) (& plan.len))
-                        (and
-                          (not (= plan.len-family (- 0 1)))
-                          (= other.len-family plan.len-family))))
-                    (set! (array-ref done j) 1)
-                    (set! (array-ref batch-indices batch-count) j)
-                    (+= batch-count 1))))
-              (-= j 1)))]
-        [tail : i64
-          (match (opt_i64_i64_map.get (& tails) plan.preheader)
-            [(LookupFound joined) joined]
-            [(LookupMissing) plan.preheader])]
-        (match (opt-licm-guard-apply-batch
-          (& blocks)
-          plans
-          (& batch-indices)
-          batch-count
-          tail
-          frame-cell)
-          [(Applied next joined)
-            (if (< joined 0)
-              (opt-licm-guard-apply-from
-                next
-                plans
-                done
-                (- index 1)
-                tails
-                changed?
-                frame-cell)
-              (begin
-                (opt_i64_i64_map.insert-ref! (&mut tails) plan.preheader joined)
-                (opt-licm-guard-apply-from
-                  next
-                  plans
-                  done
-                  (- index 1)
-                  tails
-                  true
-                  frame-cell)))])))))
-
-(define (opt-licm-guard-apply
-  [blocks : (& ir.CompilerIrBlockList)]
-  [plans : opt_licm_guard_plan_vec.Vec]
-  [frame-cell : (&mut frame-cell (__tl_dyn-array i64))]) : OptBlockListPassResult
-  (let
-    [n : i64 (opt_licm_guard_plan_vec.len (& plans))]
-    [done : (__tl_dyn-array i64) (__tl_make-array i64 n)]
-    (opt-licm-guard-apply-from
-      (owned_view.compiler-owned-reference-shared-view blocks)
-      (opt_licm_guard_plan_vec.view plans)
-      (&mut done)
-      (- n 1)
-      (opt_i64_i64_map.with-capacity 4)
-      false
-      frame-cell)))
 
 (defstruct OptLicmLoopFacts
   (loop-defs (__tl_dyn-array i64))
@@ -27522,7 +26780,6 @@
 (define (opt-licm-filter-instr-seq
   [cfg : (OptLicmFilterCfg facts analysis context)]
   [instrs : (& ir.CompilerIrInstrSeq)]
-  [guard-plans : (&mut opt_licm_guard_plan_vec.Vec)]
   [is-header? : bool]
   [hoisted : (&mut (__tl_dyn-array i64))]
   [moved : (&mut ir.CompilerIrInstrBuilder)]) : ir.CompilerIrInstrSeq
@@ -27530,7 +26787,7 @@
     [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
     [kept : ir.CompilerIrInstrBuilder
       (ir.compiler-ir-instr-builder-with-capacity count)]
-    [header-prefix-pure? : bool (and is-header? (not opt-licm-guard-on))]
+    [header-prefix-pure? : bool is-header?]
     (for [cursor (iterator.range 0 count)]
       (let
         [instr (ir.compiler-ir-instr-seq-ref instrs cursor)]
@@ -27556,75 +26813,25 @@
               (not header-check?)
               (not (opt-licm-header-check-prefix-safe? (& instr))))
             (set! header-prefix-pure? false))]
-        [load? : bool
-          (match (& instr)
-            [(Load _ _ _) true]
-            [_ false])]
-        [addr-taken-write? : bool (opt-addr-taken-write? (& instr))]
-        [guard-cmp? : bool
-          (and
-            opt-licm-guard-hoist-cmp?
-            (match (& instr)
-              [(BinOp dst op lhs rhs _)
-                (and
-                  (ir.compiler-ir-binop-compare? (& op))
-                  (opt-gvn-stable-var? (& cfg.analysis.sources) dst)
-                  (opt-licm-values-invariant?
-                    false
-                    (& cfg.loop.loop-defs)
-                    hoisted
-                    lhs
-                    rhs))]
-              [_ false]))]
         [ordinary? : bool
           (or
             header-check?
-            guard-cmp?
             (and
-              (or
-                (not opt-licm-guard-on)
-                (and
-                  cfg.deref-site.guard?
-                  (or load? opt-licm-guard-outer-loop?)))
-              (not addr-taken-write?)
+              (not (opt-addr-taken-write? (& instr)))
               (opt-licm-candidate? cfg hoisted true (& instr))))]
-        (if (and
-          ordinary?
-          (or
-            (not opt-licm-guard-on)
-            opt-licm-guard-outer-loop?
-            opt-licm-guard-hoist-cmp?))
+        (if ordinary?
           (begin
             (match (opt-instr-def-var (& instr))
               [(Some dst) (opt-used-array-add hoisted dst)]
               [(None) unit])
             (ir.compiler-ir-instr-builder-push! moved instr))
-          ;; #7997: a read refused only for want of a bound at the
-          ;; preheader may still move behind its own comparison.
-          (begin
-            (when
-              (and
-                cfg.deref-site.guard?
-                load?
-                (not ordinary?)
-                (not addr-taken-write?)
-                (opt-licm-candidate? cfg hoisted false (& instr)))
-              (opt-licm-guard-plan!
-                cfg.type-segment-bases
-                (& cfg.analysis.types)
-                (& cfg.loop.loop-defs)
-                hoisted
-                (& cfg.deref-site)
-                guard-plans
-                instr))
-            (ir.compiler-ir-instr-builder-push! (&mut kept) instr)))))
+          (ir.compiler-ir-instr-builder-push! (&mut kept) instr))))
     (ir.compiler-ir-instr-builder-to-seq kept)))
 
 (define (opt-licm-filter-body-blocks!
   [out : (&mut out ir.CompilerIrBlockBuilder)]
   [cfg : (OptLicmFilterCfg facts analysis context)]
   [blocks : (& blocks (Slice ir.CompilerIrBlock))]
-  [guard-plans : (&mut opt_licm_guard_plan_vec.Vec)]
   [header : i64]) : ir.CompilerIrInstrSeq
   (let
     [moved (ir.compiler-ir-instr-builder-with-capacity 0)]
@@ -27639,7 +26846,6 @@
               (opt-licm-filter-instr-seq
                 cfg
                 instrs
-                guard-plans
                 (= label header)
                 (&mut hoisted)
                 (&mut moved))))]))
@@ -29519,7 +28725,6 @@
   [facts : (& (OptLicmApplyFacts analysis calls cells context loops))]
   [frame-cell : (&mut frame-cell (__tl_dyn-array i64))]
   [pressure : (&mut pressure (__tl_dyn-array OptLicmPressureScratch))]
-  [guard-plans : (&mut opt_licm_guard_plan_vec.Vec)]
   [blocks : ir.CompilerIrBlockList]
   [loop : (& loop OptNaturalLoop)]) : OptBlockListPassResult
   (match (opt-natural-loop-preheader loop)
@@ -29672,28 +28877,6 @@
             (not globals-promote-clean?)
             (not (opt-global-mod-ref-any? cell-writes))
             (<= loop-live-in (opt-licm-global-promote-live-in-budget)))]
-        ;; #7992: where this loop's element loads would land, for their bound.
-        [_outer-guard : unit
-          (set!
-            opt-licm-guard-outer-loop?
-            (and
-              opt-licm-guard-on
-              (let
-                [loop-header : i64 (opt-natural-loop-header loop)]
-                [loop-body : OptLabelSet (opt-natural-loop-body loop)]
-                [loop-slots (opt_natural_loop_vec.slots all-loops)]
-                [has-nested? : bool false]
-                (for [li
-                  (iterator.range 0 (opt_natural_loop_vec.len all-loops))]
-                  (let
-                    [other-header : i64
-                      (opt-natural-loop-header (& (array-ref loop-slots li)))]
-                    (when
-                      (and
-                        (not (= other-header loop-header))
-                        (opt-label-contains loop-body other-header))
-                      (set! has-nested? true))))
-                has-nested?)))]
         [deref-site
           (OptLicmDerefSite
             deref-facts
@@ -29705,22 +28888,7 @@
               context.index
               (opt-natural-loop-header loop))
               [(Some id) id]
-              [(None) (- 0 1)])
-            ;; opt-licm-apply-loops passes the final run only the loops
-            ;; that may take guards (opt-licm-guard-loop?).
-            (and opt-licm-guard-on late?))]
-        [plans-before : i64
-          (if opt-licm-guard-on
-            (opt_licm_guard_plan_vec.len guard-plans)
-            0)]
-        [_hoist-cmp : unit
-          (set!
-            opt-licm-guard-hoist-cmp?
-            (and
-              opt-licm-guard-on
-              (opt-label-contains
-                opt-licm-guard-hoisted-loops
-                (opt-natural-loop-header loop))))]
+              [(None) (- 0 1)]))]
         [filtered-out : ir.CompilerIrBlockBuilder
           (ir.compiler-ir-block-builder-with-capacity
             (ir.compiler-ir-block-list-count body-blocks))]
@@ -29745,15 +28913,12 @@
             (&mut filtered-out)
             filter-cfg
             (ir.compiler-ir-block-list-view body-blocks)
-            guard-plans
             (opt-natural-loop-header loop))]
         ;; Promotion works on the instructions left by the ordered hoist.
         [filtered-body : ir.CompilerIrBlockList
           (ir.compiler-ir-block-builder-to-list filtered-out)]
         [promotion : OptLicmGlobalPromotion
-          (if (and
-            (not opt-licm-guard-on)
-            (or globals-promote-clean? globals-promote-filtered?))
+          (if (or globals-promote-clean? globals-promote-filtered?)
             (opt-licm-global-promote
               global-cells
               frame-cell
@@ -29782,220 +28947,54 @@
             (opt-natural-loop-header loop)
             (& promoted-body)
             (array-ref frame-cell 0))]
-        [guard-plans-added? : bool
-          (and
-            opt-licm-guard-on
-            (> (opt_licm_guard_plan_vec.len guard-plans) plans-before))]
-        [_mark-hoisted-loop : unit
-          (when
-            guard-plans-added?
-            (set!
-              opt-licm-guard-hoisted-loops
-              (opt-label-add
-                opt-licm-guard-hoisted-loops
-                (opt-natural-loop-header loop))))]
         (unless
-          (and
-            (or
-              (not (ir.compiler-ir-instr-seq-empty? hoisted))
-              promotion.changed?)
-            (or
-              (not opt-licm-guard-on)
-              guard-plans-added?
-              opt-licm-guard-hoist-cmp?))
+          (or
+            (not (ir.compiler-ir-instr-seq-empty? hoisted))
+            promotion.changed?)
           (return (Result blocks false)))
         (let
           [dedup-env
             (opt-licm-dedup-env type-segment-bases hoisted (opt-copy-env-empty))]
           [dedup? : bool (not (opt-copy-env-empty? (& dedup-env)))]
-          (when
-            (and
-              dedup?
-              opt-licm-guard-on
-              (> (opt_licm_guard_plan_vec.len guard-plans) 0))
-            (set!
-              (deref guard-plans)
-              (opt-licm-guard-subst-plans (& dedup-env) guard-plans)))
-          (let
-            [body : ir.CompilerIrBlockList
-              (if dedup?
-                (opt-blocks-build
-                  promoted-body
-                  opt-licm-subst-body-blocks!
-                  (& dedup-env))
-                promoted-body)]
-            [preheader-instrs : ir.CompilerIrInstrSeq
-              (opt-instr-seq-concat
-                (if dedup?
-                  (opt-licm-subst-instr-seq (& dedup-env) (& hoisted))
-                  hoisted)
-                preheader-loads)]
-            (Result
+          [body : ir.CompilerIrBlockList
+            (if dedup?
               (opt-blocks-build
-                blocks
-                opt-licm-rewrite-loop-blocks!
-                (ir.compiler-ir-block-list-view body)
-                preheader
-                (& preheader-instrs))
-              true))))]
-    [(No) (Result blocks false)]))
-
-;; A guard must pay for itself. Require a counted loop with only the latch
-;; exit and a load/check shape the guard planner can handle.
-(define (opt-licm-guard-loop?
-  [frame : i64]
-  [type-segment-bases : i64]
-  [blocks : (& blocks ir.CompilerIrBlockList)]
-  [loop : (& loop OptNaturalLoop)]) : bool
-  (match (opt-natural-loop-preheader loop)
-    [(No) false]
-    [(Some preheader)
-      (let
-        [body-blocks : ir.CompilerIrBlockList
-          (opt-natural-loop-current-body-blocks loop blocks)]
-        [loop-defs : (__tl_dyn-array i64)
-          (opt-licm-loop-def-rows (& body-blocks) frame)]
-        (and
-          (= (opt-natural-loop-latch-count loop) 1)
-          (or
-            (opt-label-contains
-              opt-licm-guard-hoisted-loops
-              (opt-natural-loop-header loop))
-            (opt-licm-guard-shape?
-              (& loop-defs)
-              (ir.compiler-ir-block-list-view body-blocks)))
-          (=
-            (opt-licm-loop-side-exit-kind
+                promoted-body
+                opt-licm-subst-body-blocks!
+                (& dedup-env))
+              promoted-body)]
+          [preheader-instrs : ir.CompilerIrInstrSeq
+            (opt-instr-seq-concat
+              (if dedup?
+                (opt-licm-subst-instr-seq (& dedup-env) (& hoisted))
+                hoisted)
+              preheader-loads)]
+          (Result
+            (opt-blocks-build
               blocks
-              (opt-natural-loop-header loop)
-              (opt-natural-loop-latch loop)
-              (opt-natural-loop-body loop)
-              (ir.compiler-ir-block-list-view body-blocks))
-            0)
-          (match (opt-induction-find-fact
-            type-segment-bases
-            (& body-blocks)
-            loop
-            preheader)
-            [(Some _) true]
-            [(No) false])))]))
-
-;; gep_split can re-localize an invariant address before the final LICM run.
-;; Check the local definition when the address has not already been hoisted.
-(define (opt-licm-guard-invariant-gep?
-  [loop-defs : (& loop-defs (__tl_dyn-array i64))]
-  [instrs : (& instrs ir.CompilerIrInstrSeq)]
-  [before : i64]
-  [src : i64]) : bool
-  (for [i (iterator.range 0 before)]
-    (match (ir.compiler-ir-instr-seq-borrow instrs i)
-      [(Gep dst base idx _)
-        (when
-          (= dst src)
-          (return (opt-licm-seed-values? loop-defs (& base) (& idx))))]
-      [_ unit]))
-  false)
-
-(define (opt-licm-guard-shape?
-  [loop-defs : (& loop-defs (__tl_dyn-array i64))]
-  [blocks : (& blocks (Slice ir.CompilerIrBlock))]) : bool
-  (match blocks
-    [(slice) false]
-    [(slice block & rest)
-      (match block
-        [(Block _ instrs)
-          (let
-            [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
-            [index : i64 0]
-            [checked : i64 (- 0 1)]
-            [found? : bool false]
-            (while (and (not found?) (< index count))
-              (match (ir.compiler-ir-instr-seq-borrow instrs index)
-                [(BoundsCheck value len _)
-                  (if (opt-licm-seed-values? loop-defs (& value) (& len))
-                    (set! checked index)
-                    unit)]
-                [(Load _ (Var src) _)
-                  (if (and
-                    (>= checked 0)
-                    (or
-                      (and
-                        (not (opt-used-array-contains loop-defs src))
-                        (not
-                          (opt-licm-guard-defined? (& instrs) checked index src)))
-                      (opt-licm-guard-invariant-gep?
-                        loop-defs
-                        (& instrs)
-                        index
-                        src)))
-                    (set! found? true)
-                    unit)]
-                [_ unit])
-              (+= index 1))
-            (or found? (opt-licm-guard-shape? loop-defs rest)))])]))
-
-;; Does an instruction of `instrs` in `from..to` define `var`?
-(define (opt-licm-guard-defined?
-  [instrs : (& instrs ir.CompilerIrInstrSeq)]
-  [from : i64]
-  [to : i64]
-  [var : i64]) : bool
-  (let
-    [index : i64 from]
-    [found? : bool false]
-    (while (and (not found?) (< index to))
-      (match (opt-instr-def-var (ir.compiler-ir-instr-seq-borrow instrs index))
-        [(Some def) (set! found? (= def var))]
-        [(None) unit])
-      (+= index 1))
-    found?))
-
-;; Whether any block of a function holds that shape, before any loop is known.
-(define (opt-licm-guard-function-shape? [blocks : (& ir.CompilerIrBlockList)]) : bool
-  (let
-    [none : (__tl_dyn-array i64) (opt-used-array-new 0)]
-    (opt-licm-guard-shape? (& none) (ir.compiler-ir-block-list-view blocks))))
-
-;; The final run's analyses run only for a function with a loop it may guard.
-(define (opt-licm-guard-loops?
-  [frame : i64]
-  [type-segment-bases : i64]
-  [blocks : (& blocks ir.CompilerIrBlockList)]
-  [loops : (& loops (Slice OptNaturalLoop))]) : bool
-  (match loops
-    [(slice) false]
-    [(slice loop & rest)
-      (or
-        (opt-licm-guard-loop? frame type-segment-bases blocks loop)
-        (opt-licm-guard-loops? frame type-segment-bases blocks rest))]))
+              opt-licm-rewrite-loop-blocks!
+              (ir.compiler-ir-block-list-view body)
+              preheader
+              (& preheader-instrs))
+            true)))]
+    [(No) (Result blocks false)]))
 
 (define (opt-licm-apply-loops
   [facts : (& (OptLicmApplyFacts analysis calls cells context loops))]
   [frame-cell : (&mut frame-cell (__tl_dyn-array i64))]
   [pressure : (&mut pressure (__tl_dyn-array OptLicmPressureScratch))]
-  [guard-plans : (&mut opt_licm_guard_plan_vec.Vec)]
   [loops : (& loops (Slice OptNaturalLoop))]
   [blocks : ir.CompilerIrBlockList]) : OptBlockListPassResult
   (match loops
     [(slice) (Result blocks false)]
     [(slice loop & rest)
-      (match (if (and
-        opt-licm-guard-on
-        (not
-          (opt-licm-guard-loop?
-            (array-ref frame-cell 0)
-            facts.type-segment-bases
-            (& blocks)
-            loop)))
-        (OptBlockListPassResult.Result blocks false)
-        (opt-licm-apply-loop facts frame-cell pressure guard-plans blocks loop))
+      (match (opt-licm-apply-loop facts frame-cell pressure blocks loop)
         [(Result loop-blocks loop-changed)
           (when loop-changed (set! (array-ref pressure 0).valid? false))
           (match (opt-licm-apply-loops
             facts
             frame-cell
             pressure
-            guard-plans
             rest
             loop-blocks)
             [(Result rest-blocks rest-changed)
@@ -30147,24 +29146,17 @@
             (opt-cfg-natural-loops-with-context (& blocks) context)]
           ;; The loop defs read the installed ids: refresh once there is a loop
           ;; to examine. Off-pipeline callers install for their own function
-          ;; (`opt-licm-function`, `opt-licm-guard-final`,
-          ;; `opt-licm-unswitch-final`, the test drivers).
+          ;; (`opt-licm-function`, `opt-licm-unswitch-final`, the test drivers).
           [_addr-taken : unit
             (when
               (> (opt_natural_loop_vec.len (& loops)) 0)
               (opt-addr-taken-refresh! frame (& blocks)))]
           (if (not
-            (if opt-licm-guard-on
-              (opt-licm-guard-loops?
-                frame
-                type-segment-bases
-                (& blocks)
-                (opt_natural_loop_vec.view loops))
-              (opt-licm-loops-may-change?
-                frame
-                (not (= global-cells.word-cell 0))
-                late?
-                (opt_natural_loop_vec.view loops))))
+            (opt-licm-loops-may-change?
+              frame
+              (not (= global-cells.word-cell 0))
+              late?
+              (opt_natural_loop_vec.view loops)))
             (OptBlockRewriteResult.Result blocks frame false)
             (let
               [sources : OptValueSources
@@ -30197,8 +29189,6 @@
               ;; value back into the rewritten function.
               [frame-cell : (__tl_dyn-array i64) (__tl_make-array i64 1)]
               [_seed-frame : unit (set! (array-ref frame-cell 0) frame)]
-              [guard-plans : opt_licm_guard_plan_vec.Vec
-                (opt_licm_guard_plan_vec.with-capacity 0)]
               [pressure : (__tl_dyn-array OptLicmPressureScratch)
                 (__tl_make-array (opt-licm-pressure-scratch-empty))]
               [analysis
@@ -30221,20 +29211,13 @@
                 (& licm-facts)
                 (&mut frame-cell)
                 (&mut pressure)
-                (&mut guard-plans)
                 (opt_natural_loop_vec.view loops)
                 blocks)
                 [(Result hoisted-blocks licm-changed?)
-                  ;; #7997: the guards, once every loop has been walked.
-                  (match (opt-licm-guard-apply
-                    (& hoisted-blocks)
-                    guard-plans
-                    (&mut frame-cell))
-                    [(Result guarded-blocks guarded?)
-                      (OptBlockRewriteResult.Result
-                        guarded-blocks
-                        (array-ref frame-cell 0)
-                        (or licm-changed? guarded?))])])))))]))
+                  (OptBlockRewriteResult.Result
+                    hoisted-blocks
+                    (array-ref frame-cell 0)
+                    licm-changed?)])))))]))
 
 (define (opt-licm-function
   [type-segment-bases : i64]
@@ -61253,25 +60236,6 @@
     (< value (opt-unroll-literal-cap))
     (> value (- 0 (opt-unroll-literal-cap)))))
 
-;; The largest value a phi can hold, when every one of its inputs is a small
-;; literal. An input that is anything else answers `No`: the bound has to cover
-;; every edge into the phi or it is not a bound.
-(define (opt-unroll-phi-literal-max
-  [inputs : (& inputs ir.CompilerIrPhiInputSeq)]
-  [index : i64]
-  [best : i64]) : OptUnrollMaybeI64
-  (when (< inputs.len 1) (return (No)))
-  (for [slot (iterator.range index inputs.len)]
-    (let
-      [input : (& inputs ir.CompilerIrPhiInput)
-        (ir.compiler-ir-phi-input-seq-borrow inputs slot)]
-      (match (& input.value)
-        [(I64 literal)
-          (unless (opt-unroll-small-literal? literal) (return (No)))
-          (when (> literal best) (set! best literal))]
-        [_ (return (No))])))
-  (Some best))
-
 ;; Relation bitmask (bit 1: <, bit 2: =, bit 4: >) implied by `lhs <op> rhs`
 ;; when the branch takes `taken?`.
 (define (opt-unroll-cmp-fact-mask [op : (& ir.CompilerIrBinOp)] [taken? : bool]) : i64
@@ -63072,14 +62036,6 @@
       (ir.compiler-ir-instr-with-dst
         cloned
         (opt-unroll-clone-dst remap cell dst)))))
-
-(define (opt-unroll-clone-instr
-  [rw : (&mut rw ir.CompilerIrInstrRewrite)]
-  [remap : (__tl_dyn-array ir.CompilerIrValue)]
-  [cell : (&mut cell (__tl_dyn-array i64))]
-  [copy : i64]
-  [instr : (& ir.CompilerIrInstr)]) : ir.CompilerIrInstr
-  (opt-unroll-clone-instr! rw (&mut remap) cell copy instr))
 
 (define (opt-unroll-alloc-ku-ids
   [count : i64]
@@ -67239,8 +66195,10 @@
 (define (opt-unroll-const-guard-def-ty [instr : ir.CompilerIrInstr]) : OptUceDefTy
   (match instr
     [(or (Mov _ _ ty) (Cast _ _ _ ty) (Bitcast _ _ _ ty) (UnOp _ _ _ ty)
-         (Gep _ _ _ ty) (Load _ _ ty))
+         (Load _ _ ty))
       (Some ty)]
+    ;; A Gep's type is its element type; its result is an address.
+    [(Gep _ _ _ _) (Some (reg.compiler-reg-addr-of-result-type))]
     [(BinOp _ op _ _ ty) (Some (ir.compiler-ir-binop-result-type (& op) ty))]
     [_ (No)]))
 
@@ -76474,10 +75432,12 @@
     ;; A direct call's result type is its own carried type, and the clone
     ;; duplicates the call (opt-bce-mb-body-instr-ok?), so a call result used
     ;; outside the loop is exit-wireable exactly like a load's.
-    [(or (Mov _ _ ty) (Cast _ _ _ ty) (Bitcast _ _ _ ty) (BinOp _ _ _ _ ty)
-         (UnOp _ _ _ ty) (Gep _ _ _ ty) (Load _ _ ty) (Phi _ _ ty)
-         (Call _ _ _ ty))
+    [(or (Mov _ _ ty) (Cast _ _ _ ty) (Bitcast _ _ _ ty) (UnOp _ _ _ ty)
+         (Load _ _ ty) (Phi _ _ ty) (Call _ _ _ ty))
       (Some ty)]
+    ;; A Gep's type is its element type; its result is an address.
+    [(Gep _ _ _ _) (Some (reg.compiler-reg-addr-of-result-type))]
+    [(BinOp _ op _ _ ty) (Some (ir.compiler-ir-binop-result-type (& op) ty))]
     [_ (No)]))
 
 ;; One input per predecessor edge, all carrying the same loop def.
@@ -99103,77 +98063,6 @@
               s))]
         s.func)]))
 
-;; #7997's slot: LICM once more with guarded element reads admitted
-;; (opt-licm-guard-instrs). The fixpoint above has moved everything ordinary
-;; LICM moves, so what this run adds is the guarded reads and whatever becomes
-;; invariant through them.
-(define (opt-licm-guard-final-rounds
-  [type-segment-bases : i64]
-  [summaries : (& OptProgramSummaries)]
-  [context : (& OptCfgContext)]
-  [func : (& ir.CompilerIrFunction)]
-  [rounds-left : i64]) : ir.CompilerIrFunction
-  (match (opt-licm-function-with-context-result-and-direct-call-clean
-    type-segment-bases
-    context
-    false
-    (& summaries.direct-call-clean)
-    (& summaries.return-alias)
-    (& summaries.global-cell)
-    true
-    func)
-    [(Result next next-ctx)
-      (if (and
-        (> rounds-left 1)
-        (not (opt-function-eq type-segment-bases func (& next))))
-        (match (& next)
-          [(Function _ _ _ next-frame next-blocks _ _)
-            (let
-              [_at : unit
-                (opt-function-addr-taken-install! next-frame (& next-blocks))]
-              (opt-licm-guard-final-rounds
-                type-segment-bases
-                summaries
-                (& next-ctx)
-                (& next)
-                (- rounds-left 1)))])
-        next)]))
-
-(define (opt-licm-guard-final
-  [type-segment-bases : i64]
-  [summaries : (& OptProgramSummaries)]
-  [context : (& OptCfgContext)]
-  [func : (& ir.CompilerIrFunction)]) : ir.CompilerIrFunction
-  (match func
-    [(Function name _ _ frame blocks _ _)
-      (let
-        ;; Off-pipeline entry: install the set for the function it rewrites.
-        [_addr-taken : unit (opt-function-addr-taken-install! frame (& blocks))]
-        [_len-eq : unit
-          (set!
-            opt-licm-guard-len-eq-on?
-            (opt_i64_i64_map.contains?
-              (& summaries.global-cell.len-eq-clean)
-              (ir.compiler-ir-symbol-id name)))]
-        [_on : unit
-          (begin
-            (set! opt-licm-guard-on true)
-            (set! opt-licm-guard-hoist-cmp? false)
-            (set! opt-licm-guard-hoisted-loops (Nil)))]
-        [next : ir.CompilerIrFunction
-          (opt-licm-guard-final-rounds
-            type-segment-bases
-            summaries
-            context
-            func
-            3)]
-        (set! opt-licm-guard-on false)
-        (set! opt-licm-guard-outer-loop? false)
-        (set! opt-licm-guard-hoist-cmp? false)
-        (set! opt-licm-guard-hoisted-loops (Nil))
-        (set! opt-licm-guard-len-eq-on? false)
-        next)]))
-
 ;; GAP-1's slot: ONE length-equality sweep with the call-site
 ;; global-argument facts in hand, below the whole level-2 fixpoint.
 ;;
@@ -100774,25 +99663,6 @@
                 (opt-pass-with-immutable-func func s))])]
         [if-converted : ir.CompilerIrFunction (opt-pass-func s)]
         [if-converted-gen : i64 s.body-gen]
-        ;; Below every pass that clones a loop (opt-licm-guard-final), placed
-        ;; right before `licm_unswitch` so outer-loop-invariant predicates
-        ;; unlocked by guarded loads unswitch cleanly. The priced pipeline
-        ;; leaves it out so inlining prices what it always did.
-        [s
-          (if (or
-            size-opt?
-            s.priced?
-            (not (opt-licm-guard-function-shape? (& (opt-pass-blocks s)))))
-            s
-            (opt-pass-observed
-              (opt-pass-with-immutable-cfg-func
-                (opt-licm-guard-final
-                  type-segment-bases
-                  (& summaries)
-                  (& (opt-cfg-context-build (opt-pass-blocks s)))
-                  (& (opt-pass-func s)))
-                s)
-              "licm_guard"))]
         [s
           (if size-opt?
             s
@@ -102055,29 +100925,6 @@
           (match (ir.compiler-ir-block-seq-borrow seq i)
             [(Block label _)
               (opt-inline-census-slow-mark-label! label generation)])))]))
-
-(define (opt-inline-census-slow-at [position : i64]) : bool
-  (if (and
-    opt-inline-census-depth-active?
-    (< position opt-inline-census-depth-count))
-    (array-ref opt-inline-census-slow-slots position)
-    false))
-
-;; What one instruction of the block at `position` weighs when the body sits at
-;; depth `offset` in its caller: its depth's rung, a guard at most one rung
-;; below the cap, a slow copy nothing (INL-14).
-(define (opt-inline-census-block-weight [position : i64] [offset : i64]) : i64
-  (let
-    [depth : i64 (+ offset (opt-inline-census-depth-at position))]
-    (cond
-      [(opt-inline-census-slow-at position) 0]
-      [(and
-          opt-inline-census-depth-active?
-          (< position opt-inline-census-depth-count)
-          (array-ref opt-inline-census-guard-slots position)
-          (>= depth (opt-inline-census-depth-cap)))
-        (opt-inline-census-depth-weight (- (opt-inline-census-depth-cap) 1))]
-      [else (opt-inline-census-depth-weight depth)])))
 
 (define (opt-inline-census-bump!
   [map : (&mut opt_i64_i64_map.Map)]

@@ -69,6 +69,36 @@
       (= (tc-lifetime-subst-len forward) count)
       (= (tc-lifetime-subst-len reverse) count))))
 
+(test
+  ordered-nominal-lifetimes
+  (let
+    [formal : ast.AstLifetimeList (ast.ast-lifetime-list-new)]
+    [actual : ast.AstLifetimeList (ast.ast-lifetime-list-new)]
+    [visits : i64 tc_core.tc-lifetime-subst-lookup-visits]
+    (for [index (iterator.range 0 128)]
+      (ast.ast-lifetime-list-push (&mut formal) index)
+      (ast.ast-lifetime-list-push (&mut actual) (- 127 index)))
+    (ast.ast-lifetime-list-push (&mut formal) 0)
+    (match (tc_core.tc-ordered-lifetime-subst (& formal) (& actual))
+      [(Err _) unit]
+      [_ (io.panic "ordered lifetime arity")])
+    (ast.ast-lifetime-list-push (&mut actual) 127)
+    (match (tc_core.tc-ordered-lifetime-subst (& formal) (& actual))
+      [(Ok subst)
+        (for [index (iterator.range 0 128)]
+          (unless
+            (tc-lifetime-subst-lookup-eq? subst index (- 127 index))
+            (io.panic "ordered lifetime binding")))]
+      [(Err message) (io.panic message)])
+    (unless
+      (<= (- tc_core.tc-lifetime-subst-lookup-visits visits) 257)
+      (io.panic "ordered lifetime lookup bound"))
+    (ast.ast-lifetime-list-push (&mut formal) 0)
+    (ast.ast-lifetime-list-push (&mut actual) 0)
+    (match (tc_core.tc-ordered-lifetime-subst (& formal) (& actual))
+      [(Err _) unit]
+      [_ (io.panic "conflicting repeated lifetime")])))
+
 (define (tc-lifetime-subst-list-ok?) : bool
   (let
     [subst : tc_core.TcLifetimeSubst

@@ -343,9 +343,9 @@ library adds a second index sorted by symbol bytes, with ties in first-index
 order. Ordinary members use zero timestamps, user IDs and group IDs and
 fixed member modes. The Microsoft long-name member uses blank metadata.
 
-The package freshness record includes the archive profile, the
-in-process assembler route, and a digest of the published archive bytes,
-including logical member identities, object bytes, and export indexes.
+The package freshness record includes the target, archive profile version,
+in-process assembler route, and a digest of the published archive bytes. The
+digest covers logical member identities, object bytes, and export indexes.
 The producer identity, manifest and source inputs govern when those bytes
 are regenerated. A failed render or staged write preserves the previous
 generation. Publishers that share an interface path take the same exclusive
@@ -378,11 +378,20 @@ the public files for freshness. Abandoned stages remain available for manual
 recovery. The dependency lockfile and sysroot publication contracts are
 described separately below.
 
-Owned archives require no external archiver.
-`TYPELISP_WINDOWS_LIB` remains visible in native-tool
-configuration reports for the external tool binding. Explicit native archives,
-including C-wrapper libraries, are passed to the final linker in manifest
-order.
+Owned archives require no external archiver. The archive producer uses the
+in-process assemblers on both hosts. `TYPELISP_WINDOWS_LIB` remains a
+native-tool configuration reporting setting. Changing it leaves owned
+archive production and freshness unchanged.
+
+Explicit native archives, including C-wrapper libraries, pass through to the
+final linker in manifest order. A Windows executable with a declared native
+library, search path, or linker argument uses the configured external linker.
+With JSON build output, the `link-plan` event names the external-selection
+reason and the `native-tool` event records the linker and its status.
+
+The package path in [#7395](https://github.com/JoNil-Botta/typelisp/issues/7395)
+was proposed for the interim IR-to-object backend, retired in
+[#10193](https://github.com/JoNil-Botta/typelisp/pull/10193).
 
 The owned archive route consumes resolved assembler inventories directly.
 The checked `CompilerObjectImage` adapter is tracked in

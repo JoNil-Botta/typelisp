@@ -580,43 +580,42 @@
 (cfg
   (all test windows)
   (define (test-setup-leases) : unit
-    (begin
-      ;; Warm publication so only per-owner startups enter the counters.
-      (match (ws.winsock-acquire)
-        [(WinsockAcquired lease) (ws.cleanup-winsock-lease lease)]
-        [_ (test.assert-true false "Winsock startup")])
-      (ws.winsock-test-reset-counters!)
-      (let
-        [work : i64 1]
-        (while (< work 5)
-          (match (net.udp-bind
-            (adapter)
-            (net.empty-address)
-            (net.NetLimits (net.NoDeadline) net.never-canceled work))
-            [(UdpError e)
-              (match e.kind
-                [(WorkExhausted) unit]
-                [_ (test.assert-true false "setup error")])]
-            [(UdpOk socket)
-              (net.cleanup-udp-socket socket)
-              (test.assert-true false "unexpected socket")])
+    ;; Warm publication so only per-owner startups enter the counters.
+    (match (ws.winsock-acquire)
+      [(WinsockAcquired lease) (ws.cleanup-winsock-lease lease)]
+      [_ (test.assert-true false "Winsock startup")])
+    (ws.winsock-test-reset-counters!)
+    (let
+      [work : i64 1]
+      (while (< work 5)
+        (match (net.udp-bind
+          (adapter)
+          (net.empty-address)
+          (net.NetLimits (net.NoDeadline) net.never-canceled work))
+          [(UdpError e)
+            (match e.kind
+              [(WorkExhausted) unit]
+              [_ (test.assert-true false "setup error")])]
+          [(UdpOk socket)
+            (net.cleanup-udp-socket socket)
+            (test.assert-true false "unexpected socket")])
+        (test.assert-true
+          (ws.winsock-test-counters-match? 0 0 0 work work)
+          "rollback lease balance")
+        (+= work 1)))
+    (match (net.udp-bind (adapter) (net.empty-address) (net.default-limits))
+      [(UdpError _) (test.assert-true false "UDP owner")]
+      [(UdpOk owner)
+        (with
+          ([socket owner net.cleanup-udp-socket])
+          (match (net.udp-duplicate! (&mut socket))
+            [(UdpError _) (test.assert-true false "UDP duplicate")]
+            [(UdpOk copy) (net.cleanup-udp-socket copy)])
           (test.assert-true
-            (ws.winsock-test-counters-match? 0 0 0 work work)
-            "rollback lease balance")
-          (+= work 1)))
-      (match (net.udp-bind (adapter) (net.empty-address) (net.default-limits))
-        [(UdpError _) (test.assert-true false "UDP owner")]
-        [(UdpOk owner)
-          (with
-            ([socket owner net.cleanup-udp-socket])
-            (match (net.udp-duplicate! (&mut socket))
-              [(UdpError _) (test.assert-true false "UDP duplicate")]
-              [(UdpOk copy) (net.cleanup-udp-socket copy)])
-            (test.assert-true
-              (ws.winsock-test-counters-match? 0 0 0 6 5)
-              "source remains live"))])
-      (test.assert-true
-        (ws.winsock-test-counters-match? 0 0 0 6 6)
-        "last owner close"))))
+            (ws.winsock-test-counters-match? 0 0 0 6 5)
+            "source remains live"))])
+    (test.assert-true
+      (ws.winsock-test-counters-match? 0 0 0 6 6)
+      "last owner close")))
 
 (test windows-udp-setup-leases (cfg windows (test-setup-leases) unit))

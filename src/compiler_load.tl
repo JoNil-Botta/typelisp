@@ -7897,6 +7897,7 @@
   [path : String]
   [source-path-id : i64]
   [expected-module : ast.AstMaybeModuleName]
+  [adopt-declared-module : bool]
   [seen : sym_i64_env.SymI64Env]) : ResultCompilerLoadWithPaths
   (match (compiler-load-session-state-surface-summary-find-source
     state
@@ -7913,7 +7914,10 @@
         (match expected-module
           [(Some expected-id)
             (when
-              (and summary.explicit-module (not (= module-id expected-id)))
+              (and
+                (not adopt-declared-module)
+                summary.explicit-module
+                (not (= module-id expected-id)))
               (return
                 (Err
                   (box
@@ -7930,7 +7934,8 @@
                             "<structural-module>"))))))))]
           [(No) unit])
         (if (match expected-module
-          [(Some expected-id) (= module-id expected-id)]
+          [(Some expected-id)
+            (or adopt-declared-module (= module-id expected-id))]
           [(No) false])
           (Ok
             (ast.ast-decl-cons
@@ -7950,10 +7955,29 @@
             (ast.ast-decl-module-list-new)
             seen)))]))
 
+(define (compiler-load-generated-import-source-path
+  [display-path : String]
+  [provenance-id : i64]) : String
+  ;; Package emission projects paths for symbol ownership, but generated
+  ;; imports still resolve relative to the file that invoked the macro.
+  (when
+    (ci.intern-renderable-id? provenance-id)
+    (let
+      [path : String (ci.intern-str provenance-id)]
+      (unless (compiler-load-source-absent? (& path)) (return path))))
+  display-path)
+
 (define (compiler-load-resolved-path-id-for-generated-import-with-state
   [state : (& CompilerLoadSessionState)]
   [resolved : String]
   [expected-module : ast.AstMaybeModuleName]) : i64
+  (let
+    [source-path-id : i64 (compiler-load-source-path-id resolved)]
+    (match (compiler-load-session-state-surface-summary-find-source
+      state
+      source-path-id)
+      [(CompilerLoadSomeSurfaceSummary _) (return source-path-id)]
+      [(CompilerLoadNoSurfaceSummary) unit]))
   (match expected-module
     [(No) (ci.intern-generated-canonical-name resolved)]
     [(Some module-id)
@@ -12159,6 +12183,7 @@
     seen
     stdlib-roots
     expected-module
+    false
     import-root
     cfgs
     pools
@@ -12174,6 +12199,7 @@
   [seen : sym_i64_env.SymI64Env]
   [stdlib-roots : (& svec.Vec)]
   [expected-module : ast.AstMaybeModuleName]
+  [adopt-declared-module : bool]
   [import-root : String]
   [cfgs : sym_i64_env.SymI64Env]
   [pools : ast.AstNodePoolContext]
@@ -12228,7 +12254,9 @@
               [(Ok module-id module-name-id)
                 (match (compiler-load-check-expected-module
                   (& (string.copy source-path))
-                  expected-module
+                  (if adopt-declared-module
+                    No
+                    expected-module)
                   (string.copy module-id)
                   module-name-id)
                   [(Ok _ _)
@@ -13088,6 +13116,9 @@
     true
     pools))
 
+;; The classified import identity supplies the fallback and dedup policy.
+;; Source imports adopt a declared module, while explicit expect APIs require
+;; their caller's identity.
 (define (compiler-load-file-with-paths-and-roots-expect-cfg-root-import-with-state-and-pools
   [load-state : CompilerLoadSessionState]
   [path : (& str)]
@@ -13123,6 +13154,7 @@
       seen
       stdlib-roots
       expected-module
+      true
       (& (string.copy import-root))
       cfgs
       true
@@ -13159,6 +13191,7 @@
         path
         source-path-id
         expected-module
+        false
         seen)
       (if (and path-dedup (sym_i64_env.sym-i64-contains-id seen path-key-id))
         (Ok
@@ -13255,6 +13288,7 @@
       seen
       stdlib-roots
       expected-module
+      false
       import-root
       cfgs
       cache-current
@@ -13272,6 +13306,7 @@
   [seen : sym_i64_env.SymI64Env]
   [stdlib-roots : (& svec.Vec)]
   [expected-module : ast.AstMaybeModuleName]
+  [adopt-declared-module : bool]
   [import-root : (& str)]
   [cfgs : sym_i64_env.SymI64Env]
   [cache-current : bool]
@@ -13295,6 +13330,7 @@
         path
         source-path-id
         expected-module
+        adopt-declared-module
         seen)
       (if (and path-dedup (sym_i64_env.sym-i64-contains-id seen path-key-id))
         (Ok
@@ -13347,6 +13383,7 @@
                   seen
                   stdlib-roots
                   expected-module
+                  adopt-declared-module
                   (string.copy import-root)
                   parse-cfgs
                   pools
@@ -13388,6 +13425,7 @@
                       seen
                       stdlib-roots
                       expected-module
+                      adopt-declared-module
                       (string.copy import-root)
                       parse-cfgs
                       pools
@@ -13417,6 +13455,7 @@
     seen
     stdlib-roots
     expected-module
+    false
     (& (compiler-load-dirname path))
     cfgs
     true
@@ -14295,6 +14334,7 @@
               seen
               (& effective.stdlib-roots)
               expected-module
+              true
               (& dep-dir)
               (& manifest.deps)
               effective.cfgs
@@ -14721,6 +14761,7 @@
                           seen
                           stdlib-roots
                           expected-module
+                          true
                           (& (string.copy manifest-dir))
                           deps
                           cfgs
@@ -15104,6 +15145,7 @@
   [seen : sym_i64_env.SymI64Env]
   [stdlib-roots : (& svec.Vec)]
   [expected-module : ast.AstMaybeModuleName]
+  [adopt-declared-module : bool]
   [manifest-dir : (& str)]
   [deps : (& CompilerPkgDeps)]
   [cfgs : sym_i64_env.SymI64Env]
@@ -15158,7 +15200,9 @@
               [(Ok module-id module-name-id)
                 (match (compiler-load-check-expected-module
                   (& (string.copy source-path))
-                  expected-module
+                  (if adopt-declared-module
+                    No
+                    expected-module)
                   (string.copy module-id)
                   module-name-id)
                   [(Ok _ _)
@@ -15248,6 +15292,7 @@
     seen
     stdlib-roots
     expected-module
+    false
     manifest-dir
     deps
     cfgs
@@ -15262,6 +15307,7 @@
   [seen : sym_i64_env.SymI64Env]
   [stdlib-roots : (& svec.Vec)]
   [expected-module : ast.AstMaybeModuleName]
+  [adopt-declared-module : bool]
   [manifest-dir : (& str)]
   [deps : (& CompilerPkgDeps)]
   [cfgs : sym_i64_env.SymI64Env]
@@ -15306,6 +15352,7 @@
           seen
           stdlib-roots
           expected-module
+          adopt-declared-module
           (& (string.copy manifest-dir))
           deps
           parse-cfgs
@@ -15337,6 +15384,7 @@
               seen
               stdlib-roots
               expected-module
+              adopt-declared-module
               (& (string.copy manifest-dir))
               deps
               parse-cfgs
@@ -15362,6 +15410,7 @@
     seen
     stdlib-roots
     expected-module
+    false
     manifest-dir
     deps
     cfgs

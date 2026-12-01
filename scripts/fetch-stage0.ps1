@@ -369,6 +369,9 @@ try {
     # Publish a ready-to-execute asset so concurrent readers need no repair
     # window. A refused chmod must not replace the usable seed, so it fails
     # before the move and keeps the existing temporary-state cleanup.
+    # File.Move with overwrite is one rename(2) on Unix and one MoveFileEx
+    # REPLACE_EXISTING on Windows; Move-Item -Force deletes an existing
+    # destination first, so a concurrent reader could find no file (#10336).
     if (-not $IsWindowsHost) {
         & chmod +x $script:AssetTmp
         if ($LASTEXITCODE -ne 0) {
@@ -376,7 +379,7 @@ try {
         }
     }
 
-    Move-Item -LiteralPath $script:AssetTmp -Destination $Dest -Force -Confirm:$false
+    [System.IO.File]::Move($script:AssetTmp, $Dest, $true)
 
     if ($IsWindowsHost) {
         Unblock-File -LiteralPath $Dest -ErrorAction SilentlyContinue
@@ -389,8 +392,8 @@ try {
     $SysrootDir = Join-Path (Join-Path $OutputDirFull "lib") $SysrootTriple
     if ($script:SysrootTliTmp -and $script:SysrootLibTmp) {
         New-Item -ItemType Directory -Path $SysrootDir -Force -Confirm:$false | Out-Null
-        Move-Item -LiteralPath $script:SysrootTliTmp -Destination (Join-Path $SysrootDir "stdlib.tli") -Force -Confirm:$false
-        Move-Item -LiteralPath $script:SysrootLibTmp -Destination (Join-Path $SysrootDir "libstdlib.a") -Force -Confirm:$false
+        [System.IO.File]::Move($script:SysrootTliTmp, (Join-Path $SysrootDir "stdlib.tli"), $true)
+        [System.IO.File]::Move($script:SysrootLibTmp, (Join-Path $SysrootDir "libstdlib.a"), $true)
         Write-Host "[stage0] installed sysroot in $SysrootDir"
     } else {
         Remove-Item -LiteralPath (Join-Path $SysrootDir "stdlib.tli") -Force -ErrorAction SilentlyContinue

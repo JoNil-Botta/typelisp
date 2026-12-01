@@ -1,0 +1,2 @@
+id	priority	hosts	label	needs	compiler	memory	locks	command	linux_lane	windows_lane	input_classes	input_reason
+stage2-coff-literal-sections	1185	windows	stage2 read-only COFF literals	bootstrap-compiler	stage2	256	-	scripts/verify-coff-literal-sections.sh	-	windows-1	compiler,stdlib,corpus	Inspects section characteristics for live literals in clang and direct COFF objects.

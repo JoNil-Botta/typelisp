@@ -2,7 +2,7 @@
 ;;
 ;; This module plans local cache entries for normalized remote package
 ;; dependencies and classifies existing entries as reusable, missing, or
-;; partial/corrupt. It does not fetch, resolve tag/branch pins, or update
+;; partial/corrupt, or unreadable. It does not fetch, resolve tag/branch pins, or update
 ;; lockfiles itself; build_cli_core.tl consumes these helpers for package build
 ;; cache reuse/refetch and lockfile integration.
 (import stdlib.iterator)
@@ -37,6 +37,8 @@
 (defenum PackageCacheEntryState
   (Miss String)
   (CompleteHit String)
+  (MetadataReadFailure io.IoError)
+  (MarkerReadFailure io.IoError)
   (PartialOrCorrupt String String))
 
 (define package-cache-version : String
@@ -253,6 +255,31 @@
     [(OkIoBool exists) exists]
     [(ErrIoBool _) false]))
 
+(define (package-cache-read-entry
+  [entry-path : (& str)]
+  [metadata-path : (& str)]
+  [marker-path : (& str)]
+  [key : (& PackageCacheKey)])
+  (:cold) : PackageCacheEntryState
+  (match (io.try-read-file metadata-path)
+    [(ErrIoBytes error) (MetadataReadFailure error)]
+    [(OkIoBytes metadata)
+      (if (not
+        (string.eq
+          (byte_buf.to-string metadata)
+          (package-cache-metadata-content key)))
+        (PartialOrCorrupt (string.copy entry-path) "metadata mismatch")
+        (match (io.try-read-file marker-path)
+          [(ErrIoBytes error) (MarkerReadFailure error)]
+          [(OkIoBytes marker)
+            (if (string.eq
+              (byte_buf.to-string marker)
+              (package-cache-complete-marker-content))
+              (CompleteHit (string.copy entry-path))
+              (PartialOrCorrupt
+                (string.copy entry-path)
+                "completion marker mismatch"))]))]))
+
 (define (package-cache-entry-state
   [entry-path : (& entry_path str)]
   [key : (& key PackageCacheKey)])
@@ -271,34 +298,11 @@
       [(not has-marker)
         (PartialOrCorrupt (string.copy entry-path) "missing completion marker")]
       [else
-        (match (io.try-read-file (& metadata-path))
-          [(ErrIoBytes error)
-            (PartialOrCorrupt
-              (string.copy entry-path)
-              (str_cat.str-cat
-                "metadata read failed: "
-                (io.error-message error)))]
-          [(OkIoBytes metadata)
-            (if (not
-              (string.eq
-                (byte_buf.to-string metadata)
-                (package-cache-metadata-content key)))
-              (PartialOrCorrupt (string.copy entry-path) "metadata mismatch")
-              (match (io.try-read-file (& marker-path))
-                [(ErrIoBytes error)
-                  (PartialOrCorrupt
-                    (string.copy entry-path)
-                    (str_cat.str-cat
-                      "completion marker read failed: "
-                      (io.error-message error)))]
-                [(OkIoBytes marker)
-                  (if (string.eq
-                    (byte_buf.to-string marker)
-                    (package-cache-complete-marker-content))
-                    (CompleteHit (string.copy entry-path))
-                    (PartialOrCorrupt
-                      (string.copy entry-path)
-                      "completion marker mismatch"))]))])])))
+        (package-cache-read-entry
+          entry-path
+          (& metadata-path)
+          (& marker-path)
+          key)])))
 
 (define (package-cache-then-mkdir [result : io.ResultIoUnit] [path : String])
   (:cold) : io.ResultIoUnit

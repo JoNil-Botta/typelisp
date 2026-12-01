@@ -1262,7 +1262,8 @@
   (define (read-dir-append-bounded-entry!
     [out : (&mut out byte_buf_core.ByteBufBuilder)]
     [name : (Ptr u8)]
-    [capacity : i64]) : bool
+    [capacity : i64]
+    [separator : u8]) : bool
     (if (<= capacity 0)
       false
       (let
@@ -1308,10 +1309,15 @@
                         (c-string-byte name index))
                       : u8))
                   (set! index (+ index 1)))
-                (__tl_array-push! out.slots (cast '\n' : u8))
+                (__tl_array-push! out.slots separator)
                 true))))))))
 
-;: Convert the accumulated newline-delimited bytes into a String.
+;: A complete directory scan payload or the status of a failed scan.
+(defenum FsDirectoryPayload
+  (DirectoryPayload String)
+  (DirectoryError i64))
+
+;: Convert the accumulated directory entry bytes into a String.
 (define (read-dir-bytes-string [out : (&mut out byte_buf_core.ByteBufBuilder)]) : String
   (set! out.len (array-length out.slots))
   (byte_buf_core.byte-buf-builder-finish-string (& out)))
@@ -1372,7 +1378,8 @@
   (define (linux-read-dir-append-page!
     [buf : (__tl_dyn-array u8)]
     [read-count : i64]
-    [out : (&mut out byte_buf_core.ByteBufBuilder)]) : bool
+    [out : (&mut out byte_buf_core.ByteBufBuilder)]
+    [separator : u8]) : bool
     (let
       [buffer-len : i64 (array-length buf)]
       [base : (Ptr u8) (io.array-const-ptr buf)]
@@ -1398,27 +1405,28 @@
                         out
                         (unsafe
                           (linux-dirent-name base offset))
-                        (- reclen fs-linux-dirent-name-offset))))
+                        (- reclen fs-linux-dirent-name-offset)
+                        separator)))
                   (return false))
                 (set! offset (+ offset reclen)))))
           true)))))
 
-;: Return the newline-delimited Linux directory listing payload.
+;: Return the Linux directory listing payload.
 (cfg
   (not windows)
-  (define (linux-read-dir [path : String]) : String
+  (define (linux-read-dir [path : String] [separator : u8]) : FsDirectoryPayload
     (let
       [fd : i64
         (unsafe
           (linux-open-dir-owned path))]
       (if (< fd 0)
-        ""
+        (DirectoryError (io.last-error-code))
         (let
           [buf : (__tl_dyn-array u8)
             (__tl_make-array u8 fs-read-dir-buffer-size)]
           [out : byte_buf_core.ByteBufBuilder
             (byte_buf_core.ByteBufBuilder (__tl_make-array u8 0) 0)]
-          [ok : bool true]
+          [status : i64 io.io-status-ok]
           [done : bool false]
           (while (not done)
             (let
@@ -1430,7 +1438,7 @@
                     fs-read-dir-buffer-size))]
               (if (< read-count 0)
                 (begin
-                  (set! ok false)
+                  (set! status (io.last-error-code))
                   (set! done true))
                 (if (= read-count 0)
                   (set! done true)
@@ -1439,14 +1447,19 @@
                       (linux-read-dir-append-page!
                         (clone.deep buf)
                         read-count
-                        (&mut out)))
-                    (set! ok false)
+                        (&mut out)
+                        separator))
+                    (set! status io.io-status-io-error)
                     (set! done true))))))
-          (unsafe
-            (io.linux-syscall-close fd))
-          (if ok
-            (read-dir-bytes-string (&mut out))
-            ""))))))
+          (let
+            [close-status : i64
+              (status-from-result
+                (unsafe
+                  (io.linux-syscall-close fd)))]
+            (cond
+              [(!= status io.io-status-ok) (DirectoryError status)]
+              [(!= close-status io.io-status-ok) (DirectoryError close-status)]
+              [else (DirectoryPayload (read-dir-bytes-string (&mut out)))])))))))
 
 ;: Map a Windows `GetLastError` value to an errno-style stdlib status.
 (cfg
@@ -1516,10 +1529,10 @@
           (fs-windows-nonzero-status (fs-windows-last-error-status))
           io.io-status-ok)))))
 
-;: Return the newline-delimited Windows directory listing payload.
+;: Return the Windows directory listing payload.
 (cfg
   windows
-  (define (fs-windows-read-dir [path : String]) : String
+  (define (fs-windows-read-dir [path : String] [separator : u8]) : FsDirectoryPayload
     (let
       [pattern : String (fs-windows-read-dir-pattern path)]
       [pattern-bytes : (__tl_dyn-array u8) (io.c-string pattern)]
@@ -1533,31 +1546,46 @@
             (io.array-const-ptr pattern-bytes)
             (io.array-ptr data)))]
       (if (= handle -1)
-        ""
+        (DirectoryError
+          (fs-windows-nonzero-status (fs-windows-last-error-status)))
         (let
           [done : bool false]
-          [ok : bool true]
+          [status : i64 io.io-status-ok]
           (while (not done)
             (if (unsafe
               (read-dir-append-bounded-entry!
                 (&mut out)
                 (unsafe
                   (fs-windows-find-data-name (io.array-ptr data)))
-                fs-windows-find-data-name-capacity))
+                fs-windows-find-data-name-capacity
+                separator))
               (if (=
                 (unsafe
                   (fs-win-find-next-file handle (io.array-ptr data)))
                 (cast 0 : i32))
-                (set! done true)
+                (let
+                  [code : i64 (cast (fs-win-get-last-error) : i64)]
+                  ;; ERROR_NO_MORE_FILES is the normal end of enumeration.
+                  (unless
+                    (= code 18)
+                    (set!
+                      status
+                      (fs-windows-nonzero-status (fs-windows-error-status code))))
+                  (set! done true))
                 unit)
               (begin
-                (set! ok false)
+                (set! status io.io-status-io-error)
                 (set! done true))))
-          (unsafe
-            (fs-win-find-close handle))
-          (if ok
-            (read-dir-bytes-string (&mut out))
-            ""))))))
+          (let
+            [closed : i32
+              (unsafe
+                (fs-win-find-close handle))]
+            (cond
+              [(!= status io.io-status-ok) (DirectoryError status)]
+              [(= closed (cast 0 : i32))
+                (DirectoryError
+                  (fs-windows-nonzero-status (fs-windows-last-error-status)))]
+              [else (DirectoryPayload (read-dir-bytes-string (&mut out)))])))))))
 
 ;: Return the host status code for reading a directory listing.
 (define (read-dir-status [path : String]) : i64
@@ -1565,7 +1593,16 @@
 
 ;: Return the newline-delimited host directory listing payload.
 (define (read-dir [path : String]) : String
-  (cfg windows (fs-windows-read-dir path) (linux-read-dir path)))
+  (match (read-dir-payload path (cast '\n' : u8))
+    [(DirectoryPayload entries) entries]
+    [(DirectoryError _) ""]))
+
+;: Scan a directory once, separating names by the requested byte.
+(define (read-dir-payload [path : String] [separator : u8]) : FsDirectoryPayload
+  (cfg
+    windows
+    (fs-windows-read-dir path separator)
+    (linux-read-dir path separator)))
 
 ;: Status sentinel for regular files returned by `file-kind-status`.
 (define fs-file-kind-regular-code : i64
@@ -2646,6 +2683,18 @@
 (define (metadata-size [metadata : FsMetadata]) : i64
   metadata.size)
 
+;: Probe the node kind and regular-file size together without following links.
+;:
+;: Symbolic links and Windows reparse points have kind `FsFileOther` and size zero.
+(define (try-file-metadata-no-follow [path : (& str)]) : ResultFsMetadata
+  (if (io.empty-path? path)
+    (ErrFsMetadata (io.invalid-path-error path))
+    (let
+      [probe : FsFileMetadataProbe
+        (stdlib.fs.file-metadata-probe-with-links path true)]
+      [kind (try (stdlib.fs.file-kind-status-result path probe.kind))]
+      (OkFsMetadata (FsMetadata kind probe.size)))))
+
 ;: Probe minimal metadata for `path`.
 ;:
 ;: Linux and Windows report the coarse kind and, for regular files, byte size
@@ -2666,15 +2715,15 @@
               (ErrFsMetadata (io.error-from-status path status))))
           (OkFsMetadata (FsMetadata kind 0)))))))
 
-;: Split the runtime's newline-delimited directory payload into entry names.
-(define (read-dir-split-vec [entries : String]) : FsStringVector
+;: Split a directory payload into entry names.
+(define (read-dir-split [entries : String] [separator : char]) : FsStringVector
   (let
     [n : i64 (string-length entries)]
     [items : svec.Vec (svec.new)]
     [start : i64 0]
     [i : i64 0]
     (while (< i n)
-      (if (string.char-eq (string-ref entries i) '\n')
+      (if (string.char-eq (string-ref entries i) separator)
         (begin
           (if (> i start)
             (svec.push-ref!
@@ -2689,6 +2738,10 @@
       unit)
     (FsStringVector items)))
 
+;: Split a newline-delimited legacy directory listing into a vector.
+(define (read-dir-split-vec [entries : String]) : FsStringVector
+  (read-dir-split entries '\n'))
+
 ;: Read one directory and return entry names as a generated String vector.
 ;:
 ;: Entries are names only, not joined paths. The runtime filters `.` and `..`.
@@ -2700,12 +2753,11 @@
     [path-text : String (string.copy path)]
     (if (io.empty-path? path)
       (ErrIoStringVector (io.invalid-path-error path))
-      (let
-        [status : i64 (stdlib.fs.read-dir-status (string.copy path-text))]
-        (if (= status io.io-status-ok)
-          (OkIoStringVector
-            (stdlib.fs.read-dir-split-vec (stdlib.fs.read-dir path-text)))
-          (ErrIoStringVector (io.error-from-status path status)))))))
+      (match (read-dir-payload path-text (cast 0 : u8))
+        [(DirectoryPayload entries)
+          (OkIoStringVector (read-dir-split entries (cast 0 : char)))]
+        [(DirectoryError status)
+          (ErrIoStringVector (io.error-from-status path status))]))))
 
 ;: Compatibility spelling for callers already migrated to the explicit vector
 ;: name before `try-read-dir` became vector-backed.
@@ -3830,7 +3882,11 @@
       [valid-out : byte_buf_core.ByteBufBuilder
         (byte_buf_core.ByteBufBuilder (__tl_make-array u8 0) 0)]
       [valid-result : bool
-        (linux-read-dir-append-page! (clone.deep valid) 24 (&mut valid-out))]
+        (linux-read-dir-append-page!
+          (clone.deep valid)
+          24
+          (&mut valid-out)
+          (cast '\n' : u8))]
       [valid-text : String (read-dir-bytes-string (&mut valid-out))]
       [short : (__tl_dyn-array u8) (fs-test-linux-dirent-page 19 true)]
       [short-out : byte_buf_core.ByteBufBuilder
@@ -3847,13 +3903,21 @@
         "a\n"
         "valid Linux dirent name")
       (test.assert-false
-        (linux-read-dir-append-page! short 24 (&mut short-out))
+        (linux-read-dir-append-page! short 24 (&mut short-out) (cast '\n' : u8))
         "short Linux dirent record rejected")
       (test.assert-false
-        (linux-read-dir-append-page! unterminated 24 (&mut unterminated-out))
+        (linux-read-dir-append-page!
+          unterminated
+          24
+          (&mut unterminated-out)
+          (cast '\n' : u8))
         "unterminated Linux dirent name rejected")
       (test.assert-false
-        (linux-read-dir-append-page! oversized 25 (&mut oversized-out))
+        (linux-read-dir-append-page!
+          oversized
+          25
+          (&mut oversized-out)
+          (cast '\n' : u8))
         "oversized Linux dirent byte count rejected"))))
 
 (cfg

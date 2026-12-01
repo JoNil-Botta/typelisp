@@ -1,0 +1,137 @@
+# The helper defines the exact dotted spellings used by the caller.
+# Loading it in either order must preserve both the target and its call ABI.
+file tail-call-declaration/use.tl
+(cfg helper-before (import helper))
+(cfg helper-before (import bag))
+(import foreign as f)
+(import foreign.*)
+(cfg helper-after (import helper))
+(cfg (not helper-before) (import bag))
+(import bag as b)
+(import branch.maker)
+
+(defstruct Ops
+  (make (-> i64 i64)))
+
+(define (qualified [n : i64]) : bag.Big
+  (bag.make n))
+
+(define (full-path [n : i64]) : i64
+  (branch.maker.make n))
+
+(define (imported-member [n : i64]) : i64
+  (bag.deep.make n))
+
+(define (alias [n : i64]) : b.Big
+  (b.make n))
+
+(define (extern-tail [n : i64]) : i64
+  (f.make n))
+
+(define (wildcard [n : i64]) : i64
+  (make n))
+
+(define (ordinary [n : i64]) : i64
+  (+ 1 (f.make n)))
+
+(define (field [f : Ops] [n : i64]) : i64
+  (f.make n))
+
+(define (cell [n : i64]) : i64
+  (op n))
+
+(define (pointer [n : i64]) : i64
+  (entry n))
+end-file
+
+file tail-call-declaration/bag.tl
+(defstruct Big
+  (a i64)
+  (b i64)
+  (c i64))
+
+(define (make [n : i64]) : Big
+  (Big n n n))
+
+(define (new [n : i64]) : Big
+  (make n))
+
+(define (deep.make [n : i64]) : i64
+  (+ n 1))
+end-file
+
+file tail-call-declaration/foreign.tl
+(extern (make [n : i64]) : i64 (:symbol "other_make"))
+
+(define (invoke [n : i64]) : i64
+  (make n))
+
+(define (identity [n : i64]) : i64
+  n)
+
+(define op : (-> i64 i64)
+  identity)
+
+(extern entry (:symbol "other_pointer") : (CFunc non-null (-> i64 i64)))
+end-file
+
+file tail-call-declaration/helper.tl
+(define (f.make [n : i64]) : i64
+  (+ n 1))
+
+(define (b.make [n : i64]) : i64
+  (+ n 2))
+
+(define (bag.make [n : i64]) : i64
+  (+ n 3))
+
+(define (make [n : i64]) : i64
+  (+ n 4))
+
+(define (op [n : i64]) : i64
+  (+ n 5))
+
+(define (entry [n : i64]) : i64
+  (+ n 6))
+end-file
+
+file tail-call-declaration/branch/maker.tl
+(module branch.maker)
+
+(define (make [n : i64]) : i64
+  (+ n 1))
+end-file
+
+case tail-call-scoped-declaration
+source {{work}}/tail-call-declaration/use.tl
+each no-helper helper-before helper-after
+args --no-entry --cfg {{each}} --stdlib-root {{work}}/tail-call-declaration
+target linux-x86_64 windows-x86_64
+opt 0
+in fn _tl_bag_bag_new
+count = 1 ^[[:space:]]+jmp _tl_bag_bag_make$
+in fn _tl_use_qualified
+count = 1 ^[[:space:]]+jmp _tl_bag_bag_make$
+in fn _tl_use_full_path
+count = 1 ^[[:space:]]+call _tl_branch_maker_branch_maker_make$
+in fn _tl_use_imported_member
+count = 1 ^[[:space:]]+jmp _tl_bag_bag_deep_make$
+in fn _tl_use_alias
+count = 1 ^[[:space:]]+call _tl_bag_bag_make$
+in fn _tl_foreign_foreign_invoke
+count = 1 ^[[:space:]]+call other_make$
+in fn _tl_use_extern_tail
+count = 1 ^[[:space:]]+call other_make$
+in fn _tl_use_wildcard
+count = 1 ^[[:space:]]+call other_make$
+in fn _tl_use_ordinary
+count = 1 ^[[:space:]]+call other_make$
+in fn _tl_use_field
+count = 1 ^[[:space:]]+jmp [*]
+in fn _tl_use_cell
+contains _tl_foreign_foreign_op(%rip)
+count = 1 ^[[:space:]]+call [*]
+in asm
+narrow ranges:^_tl_use_pointer:$~^[[:space:]]+ret$
+contains other_pointer(%rip)
+count = 1 ^[[:space:]]+call [*]

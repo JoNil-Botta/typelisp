@@ -12673,12 +12673,6 @@
     [data : (Box LowerStateData) (lower-state-box state)]
     (__tl-project-field (__tl-box-place data) current-label)))
 
-(define (lower-state-current-function [state : LowerState]) : String
-  (let
-    [data : (Box LowerStateData) (lower-state-box state)]
-    (ir.compiler-ir-symbol-text
-      (__tl-project-field (__tl-box-place data) function))))
-
 (define (lower-state-current-function-id [state : LowerState]) : i64
   (let
     [data : (Box LowerStateData) (lower-state-box state)]
@@ -23868,20 +23862,25 @@
 
 (define (lower-callable-lookup-id
   [ctx : tc_core.TcContext]
+  [state : LowerState]
   [source-id : i64]
   [lookup-id : i64]) : i64
+  (when (not (= source-id lookup-id)) (return lookup-id))
   (let
-    [module : String (tc_core.tc-context-module ctx)]
     [module-id : i64 (tc_core.tc-context-module-id ctx)]
+    ;; The entry module can emit a path-qualified symbol for a declaration
+    ;; registered under its bare key. Keep the owned declaration's key for
+    ;; signature and kind checks; the symbol resolver handles its link name.
     (if (and
-      (> (string.string-length module) 0)
       (not
         (tc_core.tc-name-qualified-id?
           (tc_core.tc-context-structural-session ctx)
           source-id))
-      (lower-top-level-callable-defined-id? ctx source-id))
+      (tc_core.tc-top-level-value-owned-by-module-id? ctx module-id source-id))
       (csym.compiler-symbol-module-key-id-by-id module-id source-id)
-      lookup-id)))
+      (let
+        [names : LowerNameCache (lower-state-names state)]
+        (lower-name-cache-resolve-logical-id (& names) source-id lookup-id)))))
 
 (define (lower-top-level-builtin-shadowed-id?
   [ctx : tc_core.TcContext]
@@ -35486,13 +35485,12 @@
               [first-var : i64 (lower-state-next-var state)]
               [lowered
                 (try
-                  (lower-var-or-nullary-variant-id
+                  (lower-function-value-or-var-id
                     scope.ctx
                     state
                     scope.env
-                    scope.type-env
-                    names.source-id
-                    (& fn-ty)))]
+                    names.lookup-id
+                    (ast.clone-ast-type (& fn-ty))))]
               (match lowered
                 [(Expr value-state value _)
                   (lower-indirect-c-abi-call
@@ -36748,28 +36746,16 @@
       scope.type-env
       names.lookup-id)
       [(Ok fn-ty)
-        (let
-          [first-var : i64 (lower-state-next-var state)]
-          [lowered-func
-            (try
-              (lower-var-or-nullary-variant-id
-                scope.ctx
-                state
-                scope.env
-                scope.type-env
-                names.source-id
-                (& fn-ty)))]
-          (match lowered-func
-            [(Expr func-state func-value _)
-              (lower-indirect-call
-                scope
-                func-state
-                fn-ty
-                func-value
-                (LowerIndirectCallSite names.source-id first-var)
-                args
-                result-ty
-                origin)]))]
+        (lower-indirect-call
+          scope
+          state
+          fn-ty
+          (ir.CompilerIrValue.Global
+            (lower-resolve-name-symbol-id state names.lookup-id))
+          (LowerIndirectCallSite names.source-id (lower-state-next-var state))
+          args
+          result-ty
+          origin)]
       [(Err message)
         (Err (box (lower-diagnostic-at-expr scope.ctx origin message)))])
     (lower-direct-call-id-with-lookup-id
@@ -36806,7 +36792,11 @@
         [source-name : String
           (lower-hygiene-source-name (lower-global-shared-view name))]
         [callable-lookup-id : i64
-          (lower-callable-lookup-id scope.ctx names.source-id names.lookup-id)]
+          (lower-callable-lookup-id
+            scope.ctx
+            state
+            names.source-id
+            names.lookup-id)]
         [function-value : bool
           (lower-top-level-callable-lookup-id? scope.ctx callable-lookup-id)]
         [variant-name : String
@@ -36948,7 +36938,7 @@
           [(Ok _ resolved-id) resolved-id]
           [(Err _) raw-name-id])]
       [callable-lookup-id : i64
-        (lower-callable-lookup-id scope.ctx raw-name-id lookup-name-id)]
+        (lower-callable-lookup-id scope.ctx state raw-name-id lookup-name-id)]
       [function-value : bool
         (lower-top-level-callable-lookup-id? scope.ctx callable-lookup-id)]
       [variant-name : String
@@ -37607,6 +37597,55 @@
         [(Err _) false]))
     false))
 
+(define (lower-call-raw-text [ctx : tc_core.TcContext] [raw-name : i64]) : String
+  (if (or
+    (tc_core.macro-hygiene-global-id?
+      (tc_core.tc-context-structural-session ctx)
+      raw-name)
+    (tc_core.macro-hygiene-local-id?
+      (tc_core.tc-context-structural-session ctx)
+      raw-name))
+    (lower-context-intern-str
+      ctx
+      (tc_core.macro-hygiene-structural-source-name-id
+        (tc_core.tc-context-structural-session ctx)
+        raw-name))
+    (tc_core.tc-env-key-name-text raw-name)))
+
+(define (lower-call-source-lookup
+  [ctx : tc_core.TcContext]
+  [env : sym_i64_env.SymI64Env]
+  [type-env : tc_core.TcTypeEnv]
+  [raw-name : i64]
+  [raw-text : String]
+  [hygiene-global : bool]) : tc_core.TcNameLookup
+  (if hygiene-global
+    (match (tc_core.tc-source-name-lookup-key-with-field-check-lookup
+      ctx
+      type-env
+      (string.copy (& raw-text))
+      raw-name
+      true)
+      [(Ok _ resolved-id)
+        (tc_core.TcNameLookup.Ok
+          (tc_core.tc-hygiene-global-call-name raw-text)
+          (lower-hygiene-root-lookup-id ctx env raw-name resolved-id))]
+      [(Err _)
+        (tc_core.TcNameLookup.Ok
+          (tc_core.tc-hygiene-global-call-name raw-text)
+          raw-name)])
+    (if (tc_core.tc-source-slash-qualified-id?
+      (tc_core.tc-context-structural-session ctx)
+      (& raw-text)
+      raw-name)
+      (tc_core.TcNameLookup.Ok raw-text raw-name)
+      (tc_core.tc-source-name-lookup-key-with-field-check-lookup
+        ctx
+        type-env
+        raw-text
+        raw-name
+        true))))
+
 (define (lower-call
   [ctx : tc_core.TcContext]
   [state : LowerState]
@@ -37671,20 +37710,7 @@
       ;; does for hand-written calls. `raw-name` still keys the local-variable
       ;; lookup, and the generic call path strips the prefix itself.
       (let
-        [raw-text : String
-          (if (or
-            (tc_core.macro-hygiene-global-id?
-              (tc_core.tc-context-structural-session ctx)
-              raw-name)
-            (tc_core.macro-hygiene-local-id?
-              (tc_core.tc-context-structural-session ctx)
-              raw-name))
-            (lower-context-intern-str
-              ctx
-              (tc_core.macro-hygiene-structural-source-name-id
-                (tc_core.tc-context-structural-session ctx)
-                raw-name))
-            (tc_core.tc-env-key-name-text raw-name))]
+        [raw-text : String (lower-call-raw-text ctx raw-name)]
         (if (tc_core.tc-dotted-local-field-name-id? ctx type-env raw-name)
           (let
             [first-var : i64 (lower-state-next-var state)]
@@ -37750,36 +37776,13 @@
                       (tc_core.tc-context-structural-session ctx)
                       raw-name)
                     (tc_core.tc-hygiene-global-name? raw-text))]
-                (match (if hygiene-global
-                  (match (tc_core.tc-source-name-lookup-key-with-field-check-lookup
-                    ctx
-                    type-env
-                    (lower-global-shared-view raw-text)
-                    raw-name
-                    true)
-                    [(Ok _ resolved-id)
-                      (tc_core.TcNameLookup.Ok
-                        (tc_core.tc-hygiene-global-call-name raw-text)
-                        (lower-hygiene-root-lookup-id
-                          ctx
-                          env
-                          raw-name
-                          resolved-id))]
-                    [(Err _)
-                      (tc_core.TcNameLookup.Ok
-                        (tc_core.tc-hygiene-global-call-name raw-text)
-                        raw-name)])
-                  (if (tc_core.tc-source-slash-qualified-id?
-                    (tc_core.tc-context-structural-session ctx)
-                    (lower-global-shared-view raw-text)
-                    raw-name)
-                    (tc_core.TcNameLookup.Ok raw-text raw-name)
-                    (tc_core.tc-source-name-lookup-key-with-field-check-lookup
-                      ctx
-                      type-env
-                      raw-text
-                      raw-name
-                      true)))
+                (match (lower-call-source-lookup
+                  ctx
+                  env
+                  type-env
+                  raw-name
+                  raw-text
+                  hygiene-global)
                   [(Ok name lookup-name-id)
                     ;; `array-length`/`length` on a dynamic array and private
                     ;; string intrinsics load fat-value fields directly instead of
@@ -69800,11 +69803,6 @@
               body))])]
     [_ false]))
 
-(define (lower-tail-call-self-target? [state : LowerState] [name : i64]) : bool
-  (string.eq
-    (lower-resolve-name-id state name)
-    (lower-state-current-function state)))
-
 (define (lower-symbol-function-define-id?
   [ctx : tc_core.TcContext]
   [name-id : i64]) : bool
@@ -69850,92 +69848,6 @@
     (tc_core.tc-type-without-regions (tc_core.tc-resolve-type ctx callee-ret))
     (tc_core.tc-type-without-regions (tc_core.tc-resolve-type ctx ret-ty))))
 
-(define (lower-tail-call-direct-structural-param?
-  [ctx : tc_core.TcContext]
-  [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
-  [name : i64]) : bool
-  (match (lower-lookup-type-id
-    ctx
-    (lower-state-type-cache state)
-    env
-    type-env
-    name)
-    [(Ok fn-ty)
-      (match (tc_core.tc-type-strip-region (tc_core.tc-resolve-type ctx fn-ty))
-        [(Func param-types _)
-          (lower-internal-structural-type-list? ctx (deref param-types))]
-        [_ false])]
-    [(Err _) false]))
-
-(define (lower-tail-call-direct-supported?
-  [ctx : tc_core.TcContext]
-  [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
-  [name : i64]
-  [ret-ty : ast.AstType]) : bool
-  (cond
-    [(and
-        ;; Direct aggregate tail calls also forward the current sret slot. The
-        ;; callee's returned pointer (that slot, or fresh heap storage after a
-        ;; `try` early exit) reaches this function's caller unchanged, so a
-        ;; struct or enum result needs no early-exit guard. Other memory-class
-        ;; results (tuples, fixed arrays) have no nominal slot and keep the
-        ;; conservative guard.
-        (lower-inline-aggregate-abi-copy-needed? ctx ret-ty)
-        (not (lower-type-memory-sret-target? ctx (& ret-ty)))
-        (lower-rvo-callee-has-early-return-id? state env name))
-      false]
-    [(lower-tail-call-direct-structural-param? ctx state env type-env name)
-      false]
-    [(lower-tail-call-self-target? state name) true]
-    [(lower-symbol-function-define-id? ctx name)
-      (match (lower-lookup-type-id
-        ctx
-        (lower-state-type-cache state)
-        env
-        type-env
-        name)
-        [(Ok fn-ty)
-          (match (tc_core.tc-type-strip-region
-            (tc_core.tc-resolve-type ctx fn-ty))
-            [(Func param-types callee-ret)
-              (lower-tail-call-compatible-return?
-                ctx
-                (tc_core.tc-context-type-get ctx callee-ret)
-                ret-ty)]
-            [_ false])]
-        [(Err _) false])]
-    [else false]))
-
-(define (lower-tail-call-args-for-target
-  [ctx : tc_core.TcContext]
-  [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [type-env : tc_core.TcTypeEnv]
-  [name : i64]
-  [args : ast.AstExprList]) : ResultLowerArgs
-  (match (lower-lookup-type-id
-    ctx
-    (lower-state-type-cache state)
-    env
-    type-env
-    name)
-    [(Ok fn-ty)
-      (match (tc_core.tc-type-strip-region (tc_core.tc-resolve-type ctx fn-ty))
-        [(Func param-types _)
-          (lower-args-as
-            ctx
-            state
-            env
-            type-env
-            args
-            (tc_core.tc-resolve-type-list ctx (deref param-types)))]
-        [_ (lower-args ctx state env type-env args)])]
-    [(Err _) (lower-args ctx state env type-env args)]))
-
 (define (lower-tail-call-indirect-supported?
   [ctx : tc_core.TcContext]
   [state : LowerState]
@@ -69945,26 +69857,29 @@
   [args : (& args ast.AstExprList)]
   [ret-ty : ast.AstType]
   [sret-var : i64]) : bool
-  (if (lower-tail-call-frame-risk?
-    ctx
-    state
-    env
-    type-env
-    (lower-global-shared-view func-ty)
-    args
-    (lower-global-shared-view ret-ty)
-    1
-    sret-var)
-    false
-    (match (tc_core.tc-type-strip-region (tc_core.tc-resolve-type ctx func-ty))
-      [(Func param-types callee-ret)
+  (match (tc_core.tc-type-strip-region (tc_core.tc-resolve-type ctx func-ty))
+    [(Func param-types callee-ret)
+      (let
+        [params : ast.AstTypeList
+          (tc_core.tc-resolve-type-list ctx (deref param-types))]
         (and
-          (not (lower-internal-structural-type-list? ctx (deref param-types)))
+          (not
+            (lower-tail-call-frame-risk?
+              ctx
+              state
+              env
+              type-env
+              (& params)
+              args
+              (& ret-ty)
+              1
+              sret-var))
+          (not (lower-internal-structural-type-list-at? ctx (& params)))
           (lower-tail-call-compatible-return?
             ctx
             (tc_core.tc-context-type-get ctx callee-ret)
-            ret-ty))]
-      [_ false])))
+            ret-ty)))]
+    [_ false]))
 
 (define (lower-tail-call-indirect-expr
   [ctx : tc_core.TcContext]
@@ -70019,7 +69934,7 @@
                     ctx
                     args-state
                     values
-                    (lower-global-shared-view ret-ty)
+                    (& ret-ty)
                     sret-var)
                     [(Ok tail-state tail-values)
                       (Ok
@@ -70095,15 +70010,13 @@
 
 (define (lower-rvo-callee-has-early-return-id?
   [state : LowerState]
-  [env : sym_i64_env.SymI64Env]
-  [name-id : i64]) : bool
+  [decl-id : i64]) : bool
   (let
+    ;; The early-return index uses emitted logical identities, including the
+    ;; package entry module's path-qualified names.
+    [names : LowerNameCache (lower-state-names state)]
     [logical-id : i64
-      (if (sym_i64_env.sym-i64-contains-id env name-id)
-        name-id
-        (let
-          [names : LowerNameCache (lower-state-names state)]
-          (lower-name-cache-resolve-logical-id (& names) name-id name-id)))]
+      (lower-name-cache-resolve-logical-id (& names) decl-id decl-id)]
     [early-returns : lower_i64_i64_map.Map
       (compiler-lower-state-rvo-early-return-functions
         (lower-state-owner state))]
@@ -70171,7 +70084,7 @@
     ;; declarations, and -- critically -- top-level function-VALUE globals /
     ;; closures, whose call must go through an INDIRECT load of the variable
     ;; (emitting a direct symbol call there would call into data). Same eligibility
-    ;; rule `lower-tail-call-direct-supported?` uses for direct TCO.
+    ;; rule direct TCO uses for local definitions.
     (not
       (or
         (lower-symbol-function-define-id? ctx name-id)
@@ -70365,7 +70278,7 @@
             env
             type-env
             name
-            lookup-name-id
+            (lower-callable-lookup-id ctx state raw-name-id lookup-name-id)
             args
             ret-ty
             slot
@@ -71056,38 +70969,28 @@
   [state : LowerState]
   [env : sym_i64_env.SymI64Env]
   [type-env : tc_core.TcTypeEnv]
-  [func-ty : ast.AstType]
-  [args : (& args ast.AstExprList)]
-  [ret-ty : ast.AstType]
+  [params : (& ast.AstTypeList)]
+  [args : (& ast.AstExprList)]
+  [ret-ty : (& ast.AstType)]
   [leading-int : i64]
   [sret-var : i64]) : bool
   (or
-    ;; Structural ABI values use explicit materialization/call transforms;
-    ;; tail forwarding must not bypass those steps, even with a leading sret.
-    (lower-internal-structural-type? ctx (& ret-ty))
-    ;; Aggregate returns do not make frame reuse unsafe when the current
-    ;; function has the caller-owned sret slot to forward to the callee.
+    ;; Structural values need materialization. A memory-class result needs
+    ;; the caller-owned slot, and argument storage must outlive this frame.
+    (lower-internal-structural-type? ctx ret-ty)
     (and (< sret-var 0) (lower-inline-aggregate-abi-copy-needed? ctx ret-ty))
-    (match (tc_core.tc-type-strip-region (tc_core.tc-resolve-type ctx func-ty))
-      [(Func param-types _)
-        (let
-          [resolved-params : ast.AstTypeList
-            (tc_core.tc-resolve-type-list ctx (deref param-types))]
-          [outgoing-stack-args? : bool
-            (lower-tail-call-sysv-outgoing-stack-args?
-              ctx
-              (& resolved-params)
-              leading-int
-              sret-var)]
-          (lower-tail-call-unsafe-args?
-            ctx
-            state
-            env
-            type-env
-            args
-            (& resolved-params)
-            outgoing-stack-args?))]
-      [_ true])))
+    (lower-tail-call-unsafe-args?
+      ctx
+      state
+      env
+      type-env
+      args
+      params
+      (lower-tail-call-sysv-outgoing-stack-args?
+        ctx
+        params
+        leading-int
+        sret-var))))
 
 ;; A tail call forwards this function's own caller-owned result slot as the
 ;; callee's leading hidden argument; both return it as `u64`.
@@ -71095,11 +70998,11 @@
   [ctx : tc_core.TcContext]
   [state : LowerState]
   [values : ir.CompilerIrValueSeq]
-  [ret-ty : ast.AstType]
+  [ret-ty : (& ast.AstType)]
   [sret-var : i64]) : ResultLowerArgs
   (if (and
     (>= sret-var 0)
-    (lower-type-memory-sret-target? ctx (& ret-ty))
+    (lower-type-memory-sret-target? ctx ret-ty)
     (lower-inline-aggregate-abi-copy-needed? ctx ret-ty))
     (Ok state (lower-value-seq-prepend-one (Var sret-var) values))
     (Ok state values)))
@@ -71111,6 +71014,162 @@
   (if (>= sret-var 0)
     (ast.AstType.U64)
     (lower-one-word-register-storage-type ctx ret-ty)))
+
+(defenum LowerDirectTailTarget
+  (No)
+  (Target i64 ast.AstTypeList))
+
+(define (lower-direct-tail-target
+  [scope : LowerExprScope]
+  [state : LowerState]
+  [name : i64]
+  [args : (& ast.AstExprList)]
+  [ret-ty : (& ast.AstType)]
+  [sret-var : i64]) : LowerDirectTailTarget
+  (let
+    [raw-text : String (lower-call-raw-text scope.ctx name)]
+    [session : cis.InternStructuralSessionHandle
+      (tc_core.tc-context-structural-session scope.ctx)]
+    [hygiene-global : bool
+      (or
+        (tc_core.macro-hygiene-global-id? session name)
+        (tc_core.tc-hygiene-global-name? raw-text))]
+    (match (lower-call-source-lookup
+      scope.ctx
+      scope.env
+      scope.type-env
+      name
+      raw-text
+      hygiene-global)
+      [(Ok display lookup-id)
+        (let
+          [decl-id : i64
+            (lower-callable-lookup-id scope.ctx state name lookup-id)]
+          [source-id : i64
+            (tc_core.macro-hygiene-global-source-name-id-or session name name)]
+          (unless
+            (lower-symbol-function-define-id? scope.ctx decl-id)
+            (return LowerDirectTailTarget.No))
+          ;; Dotted import lookup treats the leading segment as its alias
+          ;; and the remaining path as its member. Keep rewritten aliases
+          ;; and full-path rewrites on the ordinary path for inlining.
+          (when
+            (and
+              (tc_core.tc-env-key-has-name-id? source-id)
+              (ci.intern-dotted? source-id)
+              (not (= name decl-id))
+              (not
+                (=
+                  (ci.intern-leading-dot-id source-id)
+                  (tc_core.tc-qualified-name-module-id decl-id))))
+            (return LowerDirectTailTarget.No))
+          (when
+            (and
+              (lower-inline-aggregate-abi-copy-needed? scope.ctx ret-ty)
+              (not (lower-type-memory-sret-target? scope.ctx ret-ty))
+              (lower-rvo-callee-has-early-return-id? state decl-id))
+            (return LowerDirectTailTarget.No))
+          (match (lower-lookup-type-id
+            scope.ctx
+            (lower-state-type-cache state)
+            scope.env
+            scope.type-env
+            decl-id)
+            [(Ok fn-ty)
+              (match (tc_core.tc-type-strip-region
+                (tc_core.tc-resolve-type scope.ctx fn-ty))
+                [(Func param-types callee-ret)
+                  (let
+                    [params : ast.AstTypeList
+                      (tc_core.tc-resolve-type-list
+                        scope.ctx
+                        (deref param-types))]
+                    (if (and
+                      (not
+                        (lower-internal-structural-type-list-at?
+                          scope.ctx
+                          (& params)))
+                      (lower-tail-call-compatible-return?
+                        scope.ctx
+                        (tc_core.tc-context-type-get scope.ctx callee-ret)
+                        (ast.clone-ast-type ret-ty))
+                      (not
+                        (lower-tail-call-frame-risk?
+                          scope.ctx
+                          state
+                          scope.env
+                          scope.type-env
+                          (& params)
+                          args
+                          ret-ty
+                          0
+                          sret-var)))
+                      (Target
+                        (lower-resolve-call-name-id-with-display
+                          state
+                          scope.env
+                          decl-id
+                          display)
+                        params)
+                      No))]
+                [_ No])]
+            [(Err _) No]))]
+      [(Err _) No])))
+
+(define (lower-named-tail-call
+  [scope : LowerExprScope]
+  [state : LowerState]
+  [name : i64]
+  [args : ast.AstExprList]
+  [ret-ty : ast.AstType]
+  [sret-var : i64]
+  [origin : ast.AstExpr]) : ResultLowerState
+  (match (lower-direct-tail-target
+    scope
+    state
+    name
+    (& args)
+    (& ret-ty)
+    sret-var)
+    [(Target symbol params)
+      (match (lower-args-as
+        scope.ctx
+        state
+        scope.env
+        scope.type-env
+        (& args)
+        params)
+        [(Ok args-state values)
+          (match (lower-tail-call-prepend-current-sret-arg
+            scope.ctx
+            args-state
+            values
+            (& ret-ty)
+            sret-var)
+            [(Ok tail-state tail-values)
+              (Ok
+                (lower-state-emit-at-expr
+                  scope.ctx
+                  tail-state
+                  (ir.CompilerIrInstr.TailCall
+                    symbol
+                    (ir.compiler-ir-call-args-from-seq (& tail-values))
+                    (lower-tail-call-physical-return-type
+                      scope.ctx
+                      ret-ty
+                      sret-var))
+                  origin))]
+            [(Err message) (Err message)])]
+        [(Err message) (Err message)])]
+    [(No)
+      (lower-return-expr
+        scope.ctx
+        state
+        scope.env
+        scope.type-env
+        origin
+        ret-ty
+        sret-var)]))
 
 (define (lower-tail-call
   [ctx : tc_core.TcContext]
@@ -71150,74 +71209,19 @@
             ;; ordinary expression lowerer before direct-tail-call selection.
             ;; Otherwise a compatible caller-owned shadow can capture the call.
             (lower-return-expr ctx state env type-env origin ret-ty sret-var)]
-          [(and
-              unshadowed
-              ;; Prove argument storage survives this frame's release using
-              ;; the same formal types and implicit borrows as argument lowering.
-              (match (lower-lookup-type-id
-                ctx
-                (lower-state-type-cache state)
-                env
-                type-env
-                name)
-                [(Ok func-ty)
-                  (not
-                    (lower-tail-call-frame-risk?
-                      ctx
-                      state
-                      env
-                      type-env
-                      func-ty
-                      args
-                      (lower-global-shared-view ret-ty)
-                      0
-                      sret-var))]
-                [(Err _) false])
-              (lower-tail-call-direct-supported?
-                ctx
-                state
-                env
-                type-env
-                name
-                (lower-global-shared-view ret-ty))
-              ;; A borrowed temporary lives in this frame until the call
-              ;; returns and may need cleanup afterwards, so the call cannot
-              ;; replace the frame.
-              (not (lower-call-args-borrow-temporary? ctx (& args))))
-            (match (lower-tail-call-args-for-target
-              ctx
-              state
-              env
-              type-env
-              name
-              args)
-              [(ResultLowerArgs.Ok args-state values)
-                (match (lower-tail-call-prepend-current-sret-arg
-                  ctx
-                  args-state
-                  values
-                  (lower-global-shared-view ret-ty)
-                  sret-var)
-                  [(ResultLowerArgs.Ok tail-state tail-values)
-                    (let
-                      [target-id : i64
-                        (lower-resolve-name-symbol-id tail-state name)]
-                      (ResultLowerState.Ok
-                        (lower-state-emit-at-expr
-                          ctx
-                          tail-state
-                          (ir.CompilerIrInstr.TailCall
-                            target-id
-                            (ir.compiler-ir-call-args-from-seq (& tail-values))
-                            (lower-tail-call-physical-return-type
-                              ctx
-                              ret-ty
-                              sret-var))
-                          origin)))]
-                  [(ResultLowerArgs.Err message) (ResultLowerState.Err message)])]
-              [(ResultLowerArgs.Err message) (ResultLowerState.Err message)])]
-          [unshadowed
+          [(or
+              (tc_core.tc-dotted-local-field-name-id? ctx type-env name)
+              (and unshadowed (lower-call-args-borrow-temporary? ctx (& args))))
             (lower-return-expr ctx state env type-env origin ret-ty sret-var)]
+          [unshadowed
+            (lower-named-tail-call
+              (LowerExprScope ctx env type-env)
+              state
+              name
+              args
+              ret-ty
+              sret-var
+              origin)]
           [(and
               (lower-tail-call-local-indirect-safe? env type-env name)
               (not (lower-call-args-borrow-temporary? ctx (& args))))
@@ -71992,7 +71996,7 @@
                       (not (sym_i64_env.sym-i64-contains-id bindings name))
                       (lower-top-level-callable-lookup-id?
                         ctx
-                        (lower-callable-lookup-id ctx name lookup)))]
+                        (lower-callable-lookup-id ctx state name lookup)))]
                   (if callable
                     (DirectCall
                       (ir.compiler-ir-symbol-typed-id

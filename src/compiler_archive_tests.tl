@@ -57,6 +57,37 @@
       (return false)))
   true)
 
+(define (assert-header-diagnostic
+  [data : (& str)]
+  [format : target.CompilerBackendTarget]
+  [member : i64]
+  [at : i64]
+  [leading-zero? : bool]) : unit
+  (let
+    [bad (buf.from-bytes (buf.str-as-bytes data))]
+    (set! bad (buf.set! bad at (cast '0' : u8)))
+    (when leading-zero? (set! bad (buf.set! bad (+ at 1) (cast '3' : u8))))
+    (let
+      [mutated (buf.to-string bad)]
+      (match (archive.decode
+        (& mutated)
+        format
+        (core.ArchiveIdentity 37 91)
+        (archive.default-limits))
+        [(DecodeFailed error)
+          (test.assert-true
+            (match error.kind
+              [(Container (BadNumeric)) true]
+              [_ false])
+            "strict header diagnostic kind")
+          (test.assert-i64-eq
+            error.member
+            member
+            "strict header physical member")
+          (test.assert-i64-eq error.entry -1 "strict header has no index entry")
+          (test.assert-i64-eq error.offset at "first noncanonical header byte")]
+        [(Decoded _) (test.assert-true false "noncanonical header accepted")]))))
+
 (define (assert-round-trip
   [format : target.CompilerBackendTarget]
   [windows? : bool]) : unit
@@ -173,7 +204,26 @@
               (& data)
               "abc\n"
               ordinary.payload-offset)
-            "canonical odd-size padding"))])
+            "canonical odd-size padding")
+          ;; All three fields still pass the ordinary numeric parser.
+          (assert-header-diagnostic
+            (& data)
+            format
+            index
+            (+ ordinary.id.header-offset 42)
+            false)
+          (assert-header-diagnostic
+            (& data)
+            format
+            index
+            (+ ordinary.id.header-offset 48)
+            true)
+          (assert-header-diagnostic
+            (& data)
+            format
+            (+ index 2)
+            (+ (array-ref directory.members (+ index 2)).id.header-offset 49)
+            false))])
     (for [i (iterator.range 0 (string.string-length (& data)))]
       (let
         [prefix (string.substring (& data) 0 i)]
@@ -190,6 +240,8 @@
           [mutated (buf.to-string bad)]
           (match (archive.decode (& mutated) format identity limits)
             [(DecodeFailed failure)
+              (test.assert-i64-eq failure.member 1 "second linker member")
+              (test.assert-i64-eq failure.entry 0 "second index entry")
               (test.assert-i64-eq
                 failure.offset
                 170
@@ -204,7 +256,10 @@
       (let
         [data (buf.to-string bad)]
         (match (archive.decode (& data) format identity limits)
-          [(DecodeFailed _) unit]
+          [(DecodeFailed failure)
+            (test.assert-i64-eq failure.member 0 "first linker member")
+            (test.assert-i64-eq failure.entry 0 "first index entry")
+            (test.assert-i64-eq failure.offset 72 "first index offset field")]
           [(Decoded _)
             (test.assert-true
               false

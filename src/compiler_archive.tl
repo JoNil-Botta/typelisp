@@ -984,6 +984,7 @@
             (< hint.target.ordinal previous)
             (<= hint.name-size 0)
             (> hint.name-size 4096))
+          (set! check.error.entry i)
           (ar.fail! check (IndexSize) hint.name-offset (cast i : u64)))
         (set! previous hint.target.ordinal)))
     (when (= (array-length hints) 0) (+= last 4))
@@ -1196,18 +1197,23 @@
         (ar.check-tail! check bytes start name end second-alignment)
         second))))
 
-(define (strict-header?
+(define (strict-header-mismatch
   [bytes : (& str)]
   [raw : (& core.ArchiveMember)]
-  [metadata : (& str)]) : bool
+  [metadata : (& str)]) : i64
   (let
     [start (+ raw.id.header-offset 16)]
     [at (+ start 32)]
-    (and
-      (string.is-string-prefix-at bytes metadata start)
-      (if (= raw.payload-size 0)
-        (string.is-string-prefix-at bytes "0         " at)
-        (!= (string.string-ref bytes at) '0')))))
+    ;; The container scan has already checked the decimal digits and padding.
+    (cond
+      [(not (string.is-string-prefix-at bytes metadata start))
+        (first-mismatch bytes metadata start)]
+      [(= raw.payload-size 0)
+        (if (string.is-string-prefix-at bytes "0         " at)
+          -1
+          (first-mismatch bytes "0         " at))]
+      [(= (string.string-ref bytes at) '0') at]
+      [else -1])))
 
 (define (decode-directory
   [directory : (core.ArchiveDirectory input)]
@@ -1281,14 +1287,17 @@
               (>= i indices)
               (string.is-string-prefix-at bytes (& directory-name) at)))
           (ar.fail! (&mut check) (SpecialOrder) at (cast i : u64)))
-        (unless
-          (strict-header? bytes raw metadata)
-          (ar.fail!
-            (&mut check)
-            (Container (BadNumeric))
-            (+ at 16)
-            (cast 0 : u64)))
-        (unless check.ok (return (DecodeFailed check.error)))))
+        (unless check.ok (return (DecodeFailed check.error)))
+        (let
+          [mismatch (strict-header-mismatch bytes raw metadata)]
+          (when
+            (>= mismatch 0)
+            (ar.fail!
+              (&mut check)
+              (Container (BadNumeric))
+              mismatch
+              (cast 0 : u64))
+            (return (DecodeFailed check.error))))))
     (let
       [members (__tl_make-array ar.ArMember (- count prefix))]
       [next-long table-start]

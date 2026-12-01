@@ -1,0 +1,5 @@
+path	required	advisory	reason
+scripts/verify-coff-literal-sections.sh	stage2-coff-literal-sections	@compiler	Runs the read-only COFF literal verifier.
+tests/fixtures/coff_literal_sections.tl	stage2-coff-literal-sections	@compiler	Fixture with a live string and float used by the COFF literal verifier.
+src/compiler_backend_operands.tl	stage2-coff-literal-sections	@compiler	Selects the read-only section directive.
+src/compiler_backend_program_data.tl	stage2-coff-literal-sections	@compiler	Emits the string and float literal pools.

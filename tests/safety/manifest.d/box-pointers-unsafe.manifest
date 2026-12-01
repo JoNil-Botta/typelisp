@@ -19,7 +19,7 @@ box_pattern_borrowed_reject|check-fail|tests/safety/box_pattern_borrowed_reject.
 box_deref_copy_projection_reuse_ok|run-exit|tests/safety/box_deref_copy_projection_reuse_ok.tl|42|-
 box_deref_non_copy_projection_move_reject|check-ok|tests/safety/box_deref_non_copy_projection_move_reject.tl|-|-
 box_deref_projection_move_consumes_box_reject|check-fail|tests/safety/box_deref_projection_move_consumes_box_reject.tl|-|use of moved value `b`
-box_shortened_reference_element_reject|check-fail|tests/safety/box_shortened_reference_element_reject.tl|-|let binding `b` type mismatch: expected (Box (& k i64)), found (Box (& r i64))
+box_shortened_reference_element_reject|check-fail|tests/safety/box_shortened_reference_element_reject.tl|tests/safety/box_shortened_reference_element_reject.tl:10:7|arena `owner` ends here while a value allocated in it is used later
 box_field_shared_let_reject|check-fail|tests/safety/box_field_shared_let_reject.tl|tests/safety/box_field_shared_let_reject.tl:10:18|error[E0207]: typecheck: cannot mutably borrow `r.b` behind a shared reference
 box_field_shared_nested_let_reject|check-fail|tests/safety/box_field_shared_nested_let_reject.tl|tests/safety/box_field_shared_nested_let_reject.tl:12:18|error[E0207]: typecheck: cannot mutably borrow `r.inner.b` behind a shared reference
 box_field_shared_local_ref_reject|check-fail|tests/safety/box_field_shared_local_ref_reject.tl|tests/safety/box_field_shared_local_ref_reject.tl:13:22|error[E0207]: typecheck: cannot mutably borrow `h.b` behind a shared reference

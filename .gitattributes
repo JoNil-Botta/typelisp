@@ -46,3 +46,16 @@ tests/fixtures/crypto-aes/stack-residue-mutants.sha256 text eol=lf
 perf/benchmarks/*.tsv text eol=lf
 perf/benchmarks/*.provenance.json text eol=lf
 perf/insn-exec-declarations/*.tsv text eol=lf
+
+# Format-conformance metadata is LF and runtime oracles compare raw bytes.
+tests/FORMAT_CONFORMANCE.md text eol=lf
+tests/cli/format-conformance.cases text eol=lf
+tests/format_conformance/manifest.tsv text eol=lf
+tests/format_conformance/runtime/*.expected binary
+tests/diagnostics/format/*.expected text eol=lf
+
+# The optional upstream Rust replay hashes its sources and compares raw bytes.
+tests/fixtures/format-rust-reference/*.rs text eol=lf
+tests/fixtures/format-rust-reference/*.tsv text eol=lf
+tests/fixtures/format-rust-reference/provenance.txt text eol=lf
+tests/fixtures/format-rust-reference/*.expected binary

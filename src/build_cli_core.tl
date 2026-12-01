@@ -826,6 +826,7 @@
           (cli_option.cli-args-fail-arg!
             (&mut args)
             "build: unexpected package worker argument ")]))
+    (cli_option.cli-option-validate-target-cfg! (&mut args) (& options) true)
     (cond
       [args.failed (Err args.error)]
       [(not has-manifest)
@@ -859,6 +860,11 @@
           [graph-options : cli_option.CliCompileOptions
             (cli_option.clone-cli-compile-options (& options))]
           (set! graph-options.cfgs graph-cfg-names)
+          (cli_option.cli-option-validate-target-cfg!
+            (&mut args)
+            (& graph-options)
+            true)
+          (when args.failed (return (Err args.error)))
           (set!
             graph-options.paths.stdlib-root-spellings
             (cli_svec.clone-vec (& graph-roots)))
@@ -1721,6 +1727,13 @@
               (& package_cache_core.package-cache-version))]
           [_ (io.panic "could not hash package cache namespace")])))))
 
+(define (build-effective-package-cache-root
+  [manifest-dir : (& str)]
+  [configured : (& str)]) : String
+  (if (string.eq configured "")
+    (package_cache_core.package-cache-default-root manifest-dir)
+    (string.copy configured)))
+
 (define (build-ensure-directory-tree? [path : (& str)]) : bool
   (if (build-mkdir-ok? path)
     true
@@ -2016,9 +2029,7 @@
       (package_cache_core.PackageCacheKey remote pin-value)]
     [configured : String (build-configured-package-cache-root (& manifest-dir))]
     [root : String
-      (if (string.eq (& configured) "")
-        (package_cache_core.package-cache-default-root (& manifest-dir))
-        (string.copy (& configured)))]
+      (build-effective-package-cache-root (& manifest-dir) (& configured))]
     [entry-path : String
       (package_cache_core.package-cache-entry-path root (& key))]
     [relative-root : String
@@ -8836,6 +8847,11 @@
         (& graph-options.paths.sysroot)
         (target_cfg.clone-compiler-target-cfg (& resolved.values.target)))]
     (unless
+      (build_run_core.source-tool-validate-package-target-cfg
+        (& normalized-path)
+        (& resolved.values))
+      (return 1))
+    (unless
       (string.eq sysroot-error "")
       (events.report-error sysroot-error)
       (return 1))
@@ -9135,6 +9151,7 @@
         (when
           (> (string.string-length (& sysroot-error)) 0)
           (cli_option.cli-args-fail! (&mut args) sysroot-error))))
+    (cli_option.cli-option-validate-target-cfg! (&mut args) (& options) true)
     (cond
       [args.failed (Err args.error)]
       [has-source
@@ -9218,6 +9235,17 @@
       1]
     [(Ok manifest)
       (let
+        [resolved : load.ResolvedCompilerConfig
+          (load.compiler-pkg-resolve-root-config
+            (& manifest.settings)
+            (& (load.compiler-load-dirname (& manifest-path)))
+            (& options))]
+        [_validated : unit
+          (unless
+            (build_run_core.source-tool-validate-package-target-cfg
+              (& manifest-path)
+              (& resolved.values))
+            (return 1))]
         [graph-options : cli_option.CliCompileOptions
           (build-package-graph-options (& manifest) options)]
         [tools : native_tools.SourceToolBindings

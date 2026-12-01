@@ -276,6 +276,9 @@ read but not parsed as declarations, so they can hide stage- or
 platform-specific code. Target OS predicates are enabled automatically:
 `linux`/`unix`/`target-linux`/`os-linux` and
 `windows`/`target-windows`/`os-windows`.
+CLI and editor cfg options may repeat aliases of the selected target. An alias
+owned by the other target is a configuration error, including when the target
+defaults to the host. Custom cfg names continue to apply to source and doctests.
 
 `check`, `lint`, and `fmt` accept the same `--target` and repeated `--cfg`
 selection (the CST formatter still formats every branch). The LSP uses the

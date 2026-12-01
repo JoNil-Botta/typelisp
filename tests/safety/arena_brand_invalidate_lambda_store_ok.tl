@@ -1,6 +1,6 @@
-;; #9612: a brand the call invalidates may end before any local of the body,
-;; and its destroy reaches only values typed with it, so its data cannot be
-;; held under another lifetime.
+;; #9256: a lambda captures by value, so its store of `v` goes into its own
+;; copy of `bx`. The body's `bx` still refers to `z` when it is read after the
+;; arena ends.
 (import stdlib.arena)
 
 (defstruct RefBox
@@ -10,7 +10,7 @@
 (define (release [owner : (arena.Arena r) (:invalidate r)]) : unit
   (arena.destroy-safe! owner))
 
-; Must fail: a nested lambda cannot store `v` into a slot of the lifetime of `y`.
+; Accepted: `bx.value` is read after the end, but it never held `v`.
 (define (f [ar : (arena.Arena r) (:invalidate r)] [v : (& r i64)]) : i64
   (let
     [z : i64 2]
@@ -26,4 +26,7 @@
       (+ k (deref bx.value)))))
 
 (define (main) : i64
-  0)
+  (let
+    [ar (arena.make)]
+    [cell (in-arena ar (box (ann 7 : i64)))]
+    (+ 40 (f ar (& (deref cell))))))

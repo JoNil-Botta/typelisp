@@ -1,6 +1,6 @@
-;; #9612: a brand the call invalidates may end before any local of the body,
-;; and its destroy reaches only values typed with it, so its data cannot be
-;; held under another lifetime.
+;; #9612, #9256: data of a brand the call invalidates may be held under a
+;; local's lifetime, but the arena's end is decided by identity, so it cannot
+;; be used after the end.
 (import stdlib.arena)
 
 (defstruct RefBox

@@ -46,6 +46,7 @@
   (close (-> i64 unit))
   (transport body.HttpBodyTransport))
 
+;: Release the transport through the close callback registered for this context.
 (define (close-adapter [adapter : HttpExchangeAdapter]) : unit
   (adapter.close adapter.context))
 
@@ -54,6 +55,7 @@
   (:cleanup exchange-close)
   (adapter HttpExchangeAdapter (:opaque) (:cleanup close-adapter)))
 
+;: Bound each transport operation, the number of informational heads, and each response framing stage.
 (defstruct HttpExchangeLimits
   (io-bytes i64)
   (max-informational i64)
@@ -62,6 +64,7 @@
   (chunk body.HttpBodyChunkLimits)
   (trailer trailer.HttpResponseTrailerLimits))
 
+;: Use 16 KiB I/O operations, up to eight informational responses, and the default codec limits.
 (define (default-exchange-limits) : HttpExchangeLimits
   (HttpExchangeLimits
     16384
@@ -71,22 +74,26 @@
     (body.default-body-chunk-limits)
     (trailer.default-response-trailer-limits)))
 
+;: The caller supplies cancellation or deadline expiry when driving the next step.
 (defenum HttpExchangeControl
   (HttpExchangeContinue)
   (HttpExchangeCancel)
   (HttpExchangeTimeout))
 
+;: Advance immediately, wait for the requested transport direction, or supply output space.
 (defenum HttpExchangeInterest
   (HttpExchangeAdvance)
   (HttpExchangeReadable)
   (HttpExchangeWritable)
   (HttpExchangeOutput))
 
+;: Identify the request or response stage that recorded an exchange error.
 (defenum HttpExchangePhase
   (HttpExchangeRequestHead)
   (HttpExchangeResponseHead)
   (HttpExchangeResponseBody))
 
+;: Count accepted request wire bytes and consumed response wire bytes separately for heads and bodies.
 (defstruct HttpExchangeCounts
   (request-head-accepted i64)
   (request-body-accepted i64)
@@ -106,6 +113,7 @@
   (start i64 (:opaque))
   (end i64 (:opaque)))
 
+;: Identify a transport, framing, or state failure after an exchange starts.
 (defenum HttpExchangeFailure
   (HttpExchangeTransport body.HttpBodyTerminalSignal)
   (HttpExchangeInvalidIoCount i64 i64)
@@ -124,6 +132,7 @@
   (counts HttpExchangeCounts)
   (retry-evidence HttpExchangeRetryEvidence))
 
+;: Explain why request setup returned the idle connection to the caller.
 (defenum HttpExchangeRejection
   (HttpExchangeInvalidLimits)
   (HttpExchangeInvalidRequest http.HttpHeadError)
@@ -131,11 +140,13 @@
   (HttpExchangeUnsupportedUpgrade)
   (HttpExchangeUnsupportedConnect))
 
+;: Track pending request bytes or the parser for the next response head.
 (defenum HttpExchangeHeadState
   (HttpExchangeSending byte_buf.ByteBuf)
   (HttpExchangeReceiving head.HttpResponseParser)
   (ExchangeDispatchingHead))
 
+;: Own the connection, receive storage, and framing state until a final head arrives.
 (defstruct HttpExchangeHeadCursor
   (:cleanup close-head-cursor)
   (connection HttpExchangeConnection (:opaque) (:owned))
@@ -148,10 +159,12 @@
   (informational i64 (:opaque))
   (counts HttpExchangeCounts (:opaque)))
 
+;: Move this handle into the next head step. Abandoning it closes the connection.
 (defstruct HttpExchangePending
   (:cleanup exchange-abandon-head)
   (cursor HttpExchangeHeadCursor (:opaque) (:owned)))
 
+;: Own buffered input and the decoder until the response body reaches a terminal disposition.
 (defstruct HttpExchangeBodyCursor
   (:cleanup close-body-cursor)
   (connection HttpExchangeConnection (:opaque) (:owned))
@@ -160,15 +173,18 @@
   (close-requested bool (:opaque))
   (counts HttpExchangeCounts (:opaque)))
 
+;: Move this handle into each body step. Abandoning an unread response closes the connection.
 (defstruct HttpExchangeBody
   (:cleanup exchange-abandon-body)
   (cursor HttpExchangeBodyCursor (:opaque) (:owned)))
 
+;: Return an active exchange or a setup error with the original idle connection.
 (defenum HttpExchangeStart
   (:cleanup exchange-drop-start)
   (HttpExchangeStarted HttpExchangePending (:owned))
   (HttpExchangeRejected HttpExchangeRejection HttpExchangeConnection (:owned)))
 
+;: Return the next I/O interest, an informational head, the final head and body, or an error.
 (defenum HttpExchangeHeadStep
   (:cleanup exchange-drop-head-step)
   (HttpExchangeHeadPending HttpExchangeInterest HttpExchangePending (:owned))
@@ -176,11 +192,13 @@
   (HttpExchangeResponse http.HttpResponseHead HttpExchangeBody (:owned))
   (HttpExchangeHeadFailed HttpExchangeError))
 
+;: Transfer an idle connection to its next caller or report that the exchange closed it.
 (defenum HttpExchangeDisposition
   (:cleanup exchange-drop-disposition)
   (HttpExchangeReusable HttpExchangeConnection (:owned))
   (HttpExchangeClosed))
 
+;: Report progress into caller storage, readiness, completion with connection disposition, or failure.
 (defenum HttpExchangeBodyStep
   (:cleanup exchange-drop-body-step)
   (HttpExchangeBodyPending HttpExchangeInterest HttpExchangeBody (:owned))
@@ -192,6 +210,7 @@
     (:owned))
   (HttpExchangeBodyFailed HttpExchangeError))
 
+;: Pair decoder construction with its exchange-level framing or trailer error.
 (defenum HttpExchangeDecoderResult
   (ExchangeDecoderOk body.HttpBodyDecoder)
   (ExchangeDecoderErr HttpExchangeFailure))
@@ -209,6 +228,7 @@
     receive.start
     (- receive.end receive.start)))
 
+;: Match one token case-insensitively in a comma-separated Connection field value.
 (define (connection-option? [value : (& bytes)] [option : (& bytes)]) : bool
   (let
     [length : i64 (byte_buf.bytes-length value)]
@@ -225,6 +245,7 @@
         (set! cursor (+ (head.skip-ows value end) 1))))
     false))
 
+;: Find an option across bounded Connection fields in header order.
 (define (connection-header-option?
   [headers : (& source http.HttpHeaders)]
   [option : String]
@@ -247,6 +268,7 @@
       (set! index (+ index 1)))
     false))
 
+;: Check the I/O buffer bounds, codec limits, and room to count every accepted head.
 (define (exchange-limits-valid? [limits : (& HttpExchangeLimits)]) : bool
   (and
     (> limits.io-bytes 0)
@@ -261,6 +283,7 @@
     (body.body-chunk-limits-valid? (& limits.chunk))
     (trailer.response-trailer-limits-valid? (& limits.trailer))))
 
+;: Compare method bytes against an exact case-sensitive spelling.
 (define (method-is? [method : (& source http.HttpMethod)] [spelling : String]) : bool
   (let
     [actual : (& source bytes) (http.method-bytes method)]
@@ -358,6 +381,7 @@
                   0
                   (HttpExchangeCounts 0 0 0 0))))])])))
 
+;: Record the failing phase, byte counts, and whether the peer might have observed a request.
 (define (exchange-error
   [phase : HttpExchangePhase]
   [cause : HttpExchangeFailure]
@@ -376,6 +400,7 @@
       (HttpExchangeBytesMayBeObserved)
       (HttpExchangeNoBytesObserved))))
 
+;: Close the active connection and retain the progress recorded before head processing failed.
 (define (fail-head
   [pending : HttpExchangeHeadCursor]
   [phase : HttpExchangePhase]
@@ -386,20 +411,24 @@
     (close-head-cursor pending)
     (HttpExchangeHeadFailed (exchange-error phase cause counts uncertain-write))))
 
+;: Translate an interrupted drive operation into the terminal signal used by the body decoder.
 (define (interruption [control : HttpExchangeControl]) : body.HttpBodyTerminalSignal
   (match control
     [(HttpExchangeCancel) (body.HttpBodyCancelled)]
     [(HttpExchangeTimeout) (body.HttpBodyTimeout)]
     [(HttpExchangeContinue) (body.HttpBodyIoFailure)]))
 
+;: Offer the receive buffer to the adapter for one bounded read.
 (define (exchange-read-once!
   [adapter : (& HttpExchangeAdapter)]
   [receive : (&mut HttpExchangeReceive)]) : HttpExchangeIo
   (adapter.read adapter.context (byte_buf.as-mut-bytes (&mut receive.storage))))
 
+;: Check that the adapter returned a positive count within the offered range.
 (define (valid-progress? [count : i64] [offered : i64]) : bool
   (and (> count 0) (<= count offered)))
 
+;: Construct the decoder selected by the checked head and prepare trailer handling for chunked bodies.
 (define (new-exchange-decoder
   [limits : HttpExchangeLimits]
   [transport : body.HttpBodyTransport]
@@ -429,6 +458,7 @@
       [(HttpBodyDecoderNewErr error)
         (ExchangeDecoderErr (HttpExchangeBodyError error))])))
 
+;: Classify a completed head and hand the connection to the next parser or body owner.
 (define (dispatch-head
   [pending : HttpExchangeHeadCursor]
   [response : http.HttpResponseHead]) : HttpExchangeHeadStep
@@ -502,6 +532,7 @@
                   close-requested
                   pending.counts))))])]))
 
+;: Initialize the response-head parser after the last request-head byte is accepted.
 (define (start-receiving [pending : HttpExchangeHeadCursor]) : HttpExchangeHeadStep
   (match (head.response-parser-new
     pending.limits.head
@@ -519,6 +550,7 @@
         (HttpExchangeAdvance)
         (HttpExchangePending pending))]))
 
+;: Offer one bounded segment of the request head and retain any unwritten suffix.
 (define (send-head-step
   [pending : HttpExchangeHeadCursor]
   [request : byte_buf.ByteBuf]) : HttpExchangeHeadStep
@@ -561,6 +593,7 @@
               (HttpExchangeAdvance)
               (HttpExchangePending pending))))])))
 
+;: Feed available bytes to the head parser and retain the suffix for the next phase.
 (define (receive-head-step
   [pending : HttpExchangeHeadCursor]
   [parser : head.HttpResponseParser]) : HttpExchangeHeadStep
@@ -630,6 +663,7 @@
             (+ pending.counts.response-head-consumed consumed))
           (fail-head pending phase (HttpExchangeHeadError error) false)]))))
 
+;: Dispatch a single send or receive step under the caller's deadline and cancellation decision.
 (define (drive-head
   [pending : HttpExchangeHeadCursor]
   [control : HttpExchangeControl]) : HttpExchangeHeadStep
@@ -666,6 +700,7 @@
   [control : HttpExchangeControl]) : HttpExchangeHeadStep
   (drive-head pending.cursor control))
 
+;: Close the connection and return the body failure with its wire progress.
 (define (fail-body
   [connection : HttpExchangeConnection]
   [cause : HttpExchangeFailure]
@@ -674,6 +709,7 @@
   (HttpExchangeBodyFailed
     (exchange-error (HttpExchangeResponseBody) cause counts false)))
 
+;: Classify buffered surplus, extract verified completion, and return or close the connection.
 (define (complete-body [stream : HttpExchangeBodyCursor]) : HttpExchangeBodyStep
   (when
     (< stream.receive.start stream.receive.end)
@@ -705,6 +741,7 @@
             stream.counts
             (HttpExchangeClosed))))]))
 
+;: Give a transport terminal to the decoder and apply its final disposition.
 (define (finish-body
   [stream : HttpExchangeBodyCursor]
   [signal : body.HttpBodyTerminalSignal]) : HttpExchangeBodyStep
@@ -715,6 +752,7 @@
     [(HttpBodyFinishErr _ error)
       (fail-body stream.connection (HttpExchangeBodyError error) stream.counts)]))
 
+;: Decode a bounded input prefix and copy any representation bytes to caller storage.
 (define (feed-body
   [stream : HttpExchangeBodyCursor]
   [output : (&mut bytes)]
@@ -775,6 +813,7 @@
         (set! stream.receive.start (+ stream.receive.start consumed))
         (complete-body stream)])))
 
+;: Advance the active decoder using buffered bytes, one bounded read, or a terminal signal.
 (define (drive-body
   [stream : HttpExchangeBodyCursor]
   [control : HttpExchangeControl]

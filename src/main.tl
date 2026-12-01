@@ -42,6 +42,7 @@
 (import doc_cli_core)
 (import compile_cli_core)
 (import clean_cli_core)
+(import cache_cli_core as cache_cli)
 (import expand_cli_core)
 (import explain_cli_core)
 (import inspect_cli_core)
@@ -94,6 +95,7 @@ Usage:
 Commands:
     typelisp assemble       Assemble compiler output into an ELF or COFF object
     typelisp build          Build a source file or package artifact
+    typelisp cache          Inspect the package cache
     typelisp check          Type check a source file or package
     typelisp clean          Remove build artifacts
     typelisp config         Show effective build configuration
@@ -117,7 +119,7 @@ Global Options:
 
 Common Command Options:
     --message-format <human|json>  Machine events for build, check, compile,
-                                   doc, lint, run, new, init, and clean
+                                   doc, lint, run, new, init, clean, and cache
     --message-format json-telemetry  Include compiler timings and cache data for build, check, and compile
     --target <target>              linux-x86_64 or windows-x86_64
     --backend-mode <mode>          scalar, sse2, avx2, or avx512
@@ -134,6 +136,22 @@ Environment:
     TYPELISP_REMAP_PATH_PREFIX     FROM=TO mapping for debug and fatal-site paths
 
 Run `typelisp <command> --help` for command-specific usage.
+")
+
+(define (cli-cache-help-text) : String
+  "Usage:
+    typelisp cache location [options]
+    typelisp cache status [options]
+
+Commands:
+    location  Show the effective package cache root
+    status    Observe lock references, cache metadata, sizes and orphan entries
+
+Options:
+    --manifest-path <path>        Select a package manifest
+    --message-format <human|json> Write schema-1 NDJSON with json
+
+Both commands are read-only. Status observes metadata without verifying source integrity.
 ")
 
 (define (cli-config-help-text) : String
@@ -577,6 +595,14 @@ Options:
     (cli-cat (build_identity.compiler-build-producer-identity) "\n"))
   0)
 
+(define (cli-cache-help-request? [count : i64]) : bool
+  (or
+    (cli-subcommand-help-request? count)
+    (and
+      (= count 4)
+      (cache_cli.cache-command? (& (cli_option.cli-argv 2)))
+      (cli-help-flag? (& (cli_option.cli-argv 3))))))
+
 (define (cli-dispatch [command : String] [count : i64])
   (:cold) : i64
   (cond
@@ -598,6 +624,10 @@ Options:
           2
           count
           (build_identity.compiler-build-producer-identity)))]
+    [(cli-eq? command "cache")
+      (if (cli-cache-help-request? count)
+        (cli-print-help-text (cli-cache-help-text) 0)
+        (cache_cli.cache-run-from 2 count))]
     [(cli-eq? command "config")
       (if (or
         (cli-subcommand-help-request? count)
@@ -677,6 +707,12 @@ Options:
 
 (define (cli-message-arguments [command : (& str)] [count : i64]) : bool
   (cond
+    [(cli-eq? command "cache")
+      (cli_option.cli-message-arguments!
+        cache_cli.cache-cli-options
+        2
+        count
+        false)]
     [(cli-eq? command "compile")
       (cli_option.cli-message-arguments!
         compile_cli_core.compile-message-cli-options
@@ -720,6 +756,7 @@ Options:
 (define (cli-run-command [command : String] [count : i64]) : i64
   (if (or
     (cli-subcommand-help-request? count)
+    (and (cli-eq? command "cache") (cli-cache-help-request? count))
     (cli-help-flag? (& command))
     (cli-eq? command "help")
     (cli-eq? command "--version")

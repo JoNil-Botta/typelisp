@@ -1,0 +1,1 @@
+self_compile/compile_cli_opt1	+48763.417	The self-hosted compiler now compiles the ordered native-link manifest, its bounded admission checks and canonical toolchain profile encoder. CI measured +5,555,320,368 Ir from 113,923,935,449 to 119,479,255,817 against reference run 46608293638 attempt 1.

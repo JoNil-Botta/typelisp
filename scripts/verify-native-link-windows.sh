@@ -732,7 +732,11 @@ EOF
         sed 's/^/  /' "$ARCHIVE_WORKDIR/build-consumer.stderr" >&2 || true
         fail "archive package consumer build failed ($ARCHIVE_SMOKE_NAME)"
     fi
-    assert_empty "$ARCHIVE_WORKDIR/build-consumer.stderr"
+    # JSON mode keeps artifact progress on stderr.
+    printf 'Fresh %s\nBuilt %s\n' "$(cygpath -m "$ARCHIVE_LIB")" "$(cygpath -m "$ARCHIVE_APP")" \
+        > "$ARCHIVE_WORKDIR/build-consumer.expected.stderr"
+    diff -u --strip-trailing-cr "$ARCHIVE_WORKDIR/build-consumer.expected.stderr" \
+        "$ARCHIVE_WORKDIR/build-consumer.stderr"
     # The wrapper's native requirement must reach the consumer link and
     # select the intended external linker.
     jq -e --arg linker "$EXPECTED_LINKER" -s '

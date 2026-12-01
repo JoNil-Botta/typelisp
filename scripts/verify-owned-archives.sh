@@ -85,6 +85,10 @@ verify_producer() (
     build "$WORK/lib" "$target" > "$WORK/fresh.log"
     grep -F 'Fresh ' "$WORK/fresh.log" | grep -F "${artifact##*/}"
     cmp "$artifact.runtime-inputs" "$WORK/first.runtime-inputs"
+    archive_bytes=$(wc -c < "$artifact")
+    archive_sha256=$(sha256sum --binary < "$artifact")
+    printf 'owned-archive-artifact\t%s\t%s\t%d\t%s\n' \
+        "$target" "$profile" "$archive_bytes" "${archive_sha256%% *}"
 )
 
 mkdir -p "$WORK/lib/src"

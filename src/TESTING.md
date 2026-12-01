@@ -2594,9 +2594,11 @@ before and after the build.
 The artifact freshness gate injects an oversized export name and checks that
 the previous archive, assembly, interface and freshness record survive.
 The Linux archive gate exercises sysroot publication separately. Hosted
-checks compare clean builds within each host. Cross-host byte comparison,
-package rename-failure injection and cancellation during package commit
-remain open coverage.
+checks compare clean builds within each host. Each stage0 and stage2
+oracle logs one tab-separated `owned-archive-artifact` record per target
+with the target, archive profile, complete byte count and SHA-256 for
+cross-host comparison. Automated cross-host comparison, package rename-failure
+injection and cancellation during package commit remain open coverage.
 
 The bootstrap's embedded-stdlib smoke runs the generated compiler from a
 scratch directory without a colocated `stdlib/`, then checks that

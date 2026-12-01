@@ -32,6 +32,7 @@ fi
 # Each row is "<cli core basename> <help block name>"; they differ only where
 # the command and its module disagree (format/fmt).
 COMMANDS='build build
+cache cache
 check check
 clean clean
 compile compile

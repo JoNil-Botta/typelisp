@@ -2808,203 +2808,251 @@
                     [(comptime.Expr.Call _ named-var-items)
                       (match bindings
                         [(comptime.Expr.Call _ binding-items)
-                          (match argument
-                            [(comptime.Expr.Call callee call-items)
-                              (let
-                                [callee-name : String
-                                  (match callee
-                                    [(comptime.Expr.Var found) found]
-                                    [_ ""])]
-                                [named-wrapper? : bool
-                                  (string.eq
-                                    callee-name
-                                    "__tl_format_named_argument")]
-                                (if named-wrapper?
-                                  (if (!=
-                                    (comptime.expr-list-length call-items)
-                                    2)
-                                    (comptime.comptime-error
-                                      "format: named argument wrapper expects a name and value")
-                                    (let
-                                      [name-expr : comptime.Expr
-                                        (comptime.expr-list-nth call-items 0)]
-                                      [value-expr : comptime.Expr
-                                        (comptime.expr-list-nth call-items 1)]
-                                      [argument-name : String
-                                        (match name-expr
-                                          [(comptime.Expr.Var found) found]
-                                          [_
-                                            (comptime.comptime-error
-                                              "format: named argument name must be an identifier")])]
-                                      [duplicate? : bool false]
-                                      [name-index : i64 0]
-                                      (if (string.eq argument-name "_")
-                                        (comptime.comptime-error
-                                          "format: bare '_' is not a named argument identifier")
-                                        unit)
-                                      (while (<
-                                        name-index
-                                        (comptime.expr-list-length
-                                          named-name-items))
-                                        (if (string.eq
-                                          (comptime.expr-string-value
-                                            (comptime.expr-list-nth
-                                              named-name-items
-                                              name-index))
-                                          argument-name)
-                                          (set! duplicate? true)
-                                          unit)
-                                        (set! name-index (+ name-index 1)))
-                                      (if duplicate?
-                                        (comptime.comptime-error
-                                          (comptime.string-append
-                                            "format: duplicate named argument "
-                                            argument-name))
-                                        unit)
+                          (if (= named-state 2)
+                            ;; The named operand is now a direct macro input,
+                            ;; so its type is available for retention.
+                            (let
+                              [sink-name : String
+                                (match stream-address
+                                  [(comptime.Expr.Var sink-found) sink-found]
+                                  [_ ""])]
+                              [borrow-mode : i64 1]
+                              [fresh-name : String
+                                (comptime.syntax-name-fresh
+                                  (comptime.string-append
+                                    "__tl_format_shared_named_"
+                                    (comptime.int->string index)))]
+                              [fresh-var : comptime.Expr
+                                (comptime.expr-var fresh-name)]
+                              ;; Use the same value binding as a positional
+                              ;; integer in Arguments.
+                              (if (string.eq
+                                sink-name
+                                "__tl_format_retained_sink")
+                                (let
+                                  [value-kind : String
+                                    (type-kind (comptime.expr-type argument))]
+                                  (set!
+                                    borrow-mode
+                                    (match value-kind
+                                      ["i8" 0]
+                                      ["i16" 0]
+                                      ["i32" 0]
+                                      ["i64" 0]
+                                      ["u8" 0]
+                                      ["u16" 0]
+                                      ["u32" 0]
+                                      ["u64" 0]
+                                      [_ 1])))
+                                unit)
+                              (if (= borrow-mode 0)
+                                (set!
+                                  fresh-var
+                                  (comptime.expr-var
+                                    (comptime.syntax-name-fresh
+                                      (comptime.string-append
+                                        "__tl_format_named_"
+                                        (comptime.int->string index)))))
+                                unit)
+                              `(stdlib.format.format-expand
+                                ,plan
+                                ,argument-carrier
+                                ,stream-address
+                                ,(comptime.expr-int (+ index 1))
+                                ,(comptime.expr-int 1)
+                                ,positional-vars
+                                ,named-names
+                                (__tl_format_named_vars
+                                  ,@named-var-items
+                                  ,fresh-var)
+                                (__tl_format_bindings
+                                  ,@binding-items
+                                  ,(comptime.expr-begin-unit
+                                    (comptime.expr-list-cons
+                                      fresh-var
+                                      (comptime.expr-list-cons
+                                        argument
+                                        (comptime.expr-list-empty)))))))
+                            (match argument
+                              [(comptime.Expr.Call callee call-items)
+                                (let
+                                  [callee-name : String
+                                    (match callee
+                                      [(comptime.Expr.Var found) found]
+                                      [_ ""])]
+                                  [named-wrapper? : bool
+                                    (string.eq
+                                      callee-name
+                                      "__tl_format_named_argument")]
+                                  (if named-wrapper?
+                                    (if (!=
+                                      (comptime.expr-list-length call-items)
+                                      2)
+                                      (comptime.comptime-error
+                                        "format: named argument wrapper expects a name and value")
                                       (let
+                                        [name-expr : comptime.Expr
+                                          (comptime.expr-list-nth call-items 0)]
+                                        [value-expr : comptime.Expr
+                                          (comptime.expr-list-nth call-items 1)]
+                                        [argument-name : String
+                                          (match name-expr
+                                            [(comptime.Expr.Var found) found]
+                                            [_
+                                              (comptime.comptime-error
+                                                "format: named argument name must be an identifier")])]
+                                        [duplicate? : bool false]
+                                        [name-index : i64 0]
+                                        (if (string.eq argument-name "_")
+                                          (comptime.comptime-error
+                                            "format: bare '_' is not a named argument identifier")
+                                          unit)
+                                        (while (<
+                                          name-index
+                                          (comptime.expr-list-length
+                                            named-name-items))
+                                          (if (string.eq
+                                            (comptime.expr-string-value
+                                              (comptime.expr-list-nth
+                                                named-name-items
+                                                name-index))
+                                            argument-name)
+                                            (set! duplicate? true)
+                                            unit)
+                                          (set! name-index (+ name-index 1)))
+                                        (if duplicate?
+                                          (comptime.comptime-error
+                                            (comptime.string-append
+                                              "format: duplicate named argument "
+                                              argument-name))
+                                          unit)
+                                        `(stdlib.format.format-expand-call
+                                          ,plan
+                                          ,argument-carrier
+                                          ,stream-address
+                                          ,argument-index
+                                          ,(comptime.expr-int 2)
+                                          ,positional-vars
+                                          (__tl_format_named_names
+                                            ,@named-name-items
+                                            ,(comptime.expr-string
+                                              argument-name))
+                                          ,named-vars
+                                          ,bindings
+                                          ,value-expr)))
+                                    (if (!= named-state 0)
+                                      (comptime.comptime-error
+                                        "format: positional argument follows named argument")
+                                      (let
+                                        [argument-value : comptime.Expr
+                                          `(,callee ,@call-items)]
+                                        [value-kind : String
+                                          (type-kind
+                                            (comptime.expr-type argument-value))]
+                                        [borrow-mode : i64
+                                          (match value-kind
+                                            ["string" 1]
+                                            ["struct" 1]
+                                            ["enum" 1]
+                                            ["region" 1]
+                                            [_ 0])]
                                         [fresh-name : String
                                           (comptime.syntax-name-fresh
                                             (comptime.string-append
-                                              "__tl_format_shared_named_"
+                                              "__tl_format_positional_"
                                               (comptime.int->string index)))]
                                         [fresh-var : comptime.Expr
                                           (comptime.expr-var fresh-name)]
-                                        (begin
-                                          `(stdlib.format.format-expand
-                                            ,plan
-                                            ,argument-carrier
-                                            ,stream-address
-                                            ,(comptime.expr-int (+ index 1))
-                                            ,(comptime.expr-int 1)
-                                            ,positional-vars
-                                            (__tl_format_named_names
-                                              ,@named-name-items
-                                              ,(comptime.expr-string
-                                                argument-name))
-                                            (__tl_format_named_vars
-                                              ,@named-var-items
-                                              ,fresh-var)
-                                            (__tl_format_bindings
-                                              ,@binding-items
-                                              ,(comptime.expr-begin-unit
-                                                (comptime.expr-list-cons
-                                                  fresh-var
-                                                  (comptime.expr-list-cons
-                                                    value-expr
-                                                    (comptime.expr-list-empty))))))))))
-                                  (if (!= named-state 0)
-                                    (comptime.comptime-error
-                                      "format: positional argument follows named argument")
-                                    (let
-                                      [argument-value : comptime.Expr
-                                        `(,callee ,@call-items)]
-                                      [value-kind : String
-                                        (type-kind
-                                          (comptime.expr-type argument-value))]
-                                      [borrow-mode : i64
-                                        (match value-kind
-                                          ["string" 1]
-                                          ["struct" 1]
-                                          ["enum" 1]
-                                          ["region" 1]
-                                          [_ 0])]
-                                      [fresh-name : String
-                                        (comptime.syntax-name-fresh
-                                          (comptime.string-append
-                                            "__tl_format_positional_"
-                                            (comptime.int->string index)))]
-                                      [fresh-var : comptime.Expr
-                                        (comptime.expr-var fresh-name)]
-                                      (if (= borrow-mode 1)
-                                        (set!
-                                          fresh-var
-                                          (comptime.expr-var
-                                            (comptime.string-append
-                                              "__tl_format_shared_"
-                                              fresh-name)))
-                                        unit)
-                                      `(stdlib.format.format-expand
-                                        ,plan
-                                        ,argument-carrier
-                                        ,stream-address
-                                        ,(comptime.expr-int (+ index 1))
-                                        ,(comptime.expr-int 0)
-                                        (__tl_format_positional_vars
-                                          ,@positional-items
-                                          ,fresh-var)
-                                        ,named-names
-                                        ,named-vars
-                                        (__tl_format_bindings
-                                          ,@binding-items
-                                          ,(comptime.expr-begin-unit
-                                            (comptime.expr-list-cons
-                                              fresh-var
+                                        (if (= borrow-mode 1)
+                                          (set!
+                                            fresh-var
+                                            (comptime.expr-var
+                                              (comptime.string-append
+                                                "__tl_format_shared_"
+                                                fresh-name)))
+                                          unit)
+                                        `(stdlib.format.format-expand
+                                          ,plan
+                                          ,argument-carrier
+                                          ,stream-address
+                                          ,(comptime.expr-int (+ index 1))
+                                          ,(comptime.expr-int 0)
+                                          (__tl_format_positional_vars
+                                            ,@positional-items
+                                            ,fresh-var)
+                                          ,named-names
+                                          ,named-vars
+                                          (__tl_format_bindings
+                                            ,@binding-items
+                                            ,(comptime.expr-begin-unit
                                               (comptime.expr-list-cons
-                                                argument-value
-                                                (comptime.expr-list-empty))))))))))]
-                            [_
-                              (if (!= named-state 0)
-                                (comptime.comptime-error
-                                  "format: positional argument follows named argument")
-                                (let
-                                  [value-type : comptime.Expr
-                                    (comptime.expr-type argument)]
-                                  [value-kind : String (type-kind value-type)]
-                                  [sink-name : String
-                                    (match stream-address
-                                      [(comptime.Expr.Var sink-found)
-                                        sink-found]
-                                      [_ ""])]
-                                  [string-sink? : bool
-                                    (string.eq
-                                      sink-name
-                                      "__tl_format_string_sink")]
-                                  [borrow-mode : i64
-                                    (match value-kind
-                                      ["string"
-                                        (if string-sink?
-                                          1
-                                          (if (comptime.expr-string? argument)
-                                            0
-                                            1))]
-                                      ["struct" 1]
-                                      ["enum" 1]
-                                      ["region" 1]
-                                      [_ 0])]
-                                  [fresh-name : String
-                                    (comptime.syntax-name-fresh
-                                      (comptime.string-append
-                                        "__tl_format_positional_"
-                                        (comptime.int->string index)))]
-                                  [fresh-var : comptime.Expr
-                                    (comptime.expr-var fresh-name)]
-                                  (if (= borrow-mode 1)
-                                    (set!
-                                      fresh-var
-                                      (comptime.expr-var
+                                                fresh-var
+                                                (comptime.expr-list-cons
+                                                  argument-value
+                                                  (comptime.expr-list-empty))))))))))]
+                              [_
+                                (if (!= named-state 0)
+                                  (comptime.comptime-error
+                                    "format: positional argument follows named argument")
+                                  (let
+                                    [value-type : comptime.Expr
+                                      (comptime.expr-type argument)]
+                                    [value-kind : String (type-kind value-type)]
+                                    [sink-name : String
+                                      (match stream-address
+                                        [(comptime.Expr.Var sink-found)
+                                          sink-found]
+                                        [_ ""])]
+                                    [string-sink? : bool
+                                      (string.eq
+                                        sink-name
+                                        "__tl_format_string_sink")]
+                                    [borrow-mode : i64
+                                      (match value-kind
+                                        ["string"
+                                          (if string-sink?
+                                            1
+                                            (if (comptime.expr-string? argument)
+                                              0
+                                              1))]
+                                        ["struct" 1]
+                                        ["enum" 1]
+                                        ["region" 1]
+                                        [_ 0])]
+                                    [fresh-name : String
+                                      (comptime.syntax-name-fresh
                                         (comptime.string-append
-                                          "__tl_format_shared_"
-                                          fresh-name)))
-                                    unit)
-                                  `(stdlib.format.format-expand
-                                    ,plan
-                                    ,argument-carrier
-                                    ,stream-address
-                                    ,(comptime.expr-int (+ index 1))
-                                    ,(comptime.expr-int 0)
-                                    (__tl_format_positional_vars
-                                      ,@positional-items
-                                      ,fresh-var)
-                                    ,named-names
-                                    ,named-vars
-                                    (__tl_format_bindings
-                                      ,@binding-items
-                                      ,(comptime.expr-begin-unit
-                                        (comptime.expr-list-cons
-                                          fresh-var
+                                          "__tl_format_positional_"
+                                          (comptime.int->string index)))]
+                                    [fresh-var : comptime.Expr
+                                      (comptime.expr-var fresh-name)]
+                                    (if (= borrow-mode 1)
+                                      (set!
+                                        fresh-var
+                                        (comptime.expr-var
+                                          (comptime.string-append
+                                            "__tl_format_shared_"
+                                            fresh-name)))
+                                      unit)
+                                    `(stdlib.format.format-expand
+                                      ,plan
+                                      ,argument-carrier
+                                      ,stream-address
+                                      ,(comptime.expr-int (+ index 1))
+                                      ,(comptime.expr-int 0)
+                                      (__tl_format_positional_vars
+                                        ,@positional-items
+                                        ,fresh-var)
+                                      ,named-names
+                                      ,named-vars
+                                      (__tl_format_bindings
+                                        ,@binding-items
+                                        ,(comptime.expr-begin-unit
                                           (comptime.expr-list-cons
-                                            argument
-                                            (comptime.expr-list-empty))))))))])]
+                                            fresh-var
+                                            (comptime.expr-list-cons
+                                              argument
+                                              (comptime.expr-list-empty))))))))]))]
                         [_
                           (comptime.comptime-error
                             "format: internal binding carrier is malformed")])]

@@ -1074,6 +1074,7 @@
   ;; high-quality path and read together with `optimize-for-size`.
   (loop-align-enabled bool)
   (optimize-for-size bool)
+  (unoptimized bool)
   (user-symbol-cache-keys (__tl_dyn-array i64))
   (user-symbol-cache-values (__tl_dyn-array String))
   (user-symbol-cache-epochs (__tl_dyn-array i64))
@@ -1196,6 +1197,7 @@
         (compiler-backend-global-shared-view intern-state)
         owner-arena
         0
+        false
         false
         false
         false
@@ -1805,6 +1807,9 @@
     (compiler-backend-state-set-tail-merging-enabled! state high-quality?)
     (unsafe
       (set!
+        (deref (compiler-backend-state-ptr state)).unoptimized
+        (= opt-level 0))
+      (set!
         (deref (compiler-backend-state-ptr state)).loop-align-enabled
         high-quality?))))
 
@@ -1816,6 +1821,10 @@
     (and
       (deref (compiler-backend-state-view state)).loop-align-enabled
       (not (deref (compiler-backend-state-view state)).optimize-for-size))))
+
+(define (compiler-backend-state-unoptimized? [state : CompilerBackendState]) : bool
+  (unsafe
+    (deref (compiler-backend-state-view state)).unoptimized))
 
 (define (compiler-backend-state-optimize-for-size?
   [state : CompilerBackendState]) : bool
@@ -2126,7 +2135,7 @@
     (No)))
 
 (define (compiler-backend-debug-file-number
-  [index : CompilerBackendSourceSpanIndex]
+  [index : (& CompilerBackendSourceSpanIndex)]
   [path-id : i64]) : i64
   (match index.debug-files
     [(No) 0]
@@ -2134,7 +2143,9 @@
       (if (or
         (<= path-id 0)
         (not
-          (compiler-backend-state-intern-id-valid? index.backend-state path-id)))
+          (compiler-backend-state-intern-id-valid?
+            (CompilerBackendState index.backend-state.address)
+            path-id)))
         0
         (match (backend_i64_i64_map.get (& numbers) path-id)
           [(LookupFound number) number]

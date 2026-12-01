@@ -24433,6 +24433,113 @@
               words))))]
     [_ func]))
 
+;; Without source binding identities, conservatively exclude formals whose
+;; incoming values are reused for a different home or materialized into storage.
+;; The latter includes integer-class tuples and arrays lowered as scalars.
+(define (compiler-backend-dwarf-uncertain-formals!
+  [blocks : (& blocks compiler_ir_types.CompilerIrBlockList)]
+  [uncertain : (&mut (__tl_dyn-array bool))]) : unit
+  (match blocks
+    [(Array seq)
+      (for [b (iterator.range 0 seq.len)]
+        (match (compiler_ir_types.compiler-ir-block-seq-borrow seq b)
+          [(Block _ instrs)
+            (for [i (iterator.range 0 instrs.len)]
+              (let
+                [ins : (& blocks compiler_ir_types.CompilerIrInstr)
+                  (compiler_ir_types.compiler-ir-instr-seq-borrow instrs i)]
+                [var : i64
+                  (match ins
+                    [(AddrOf _ src _) src]
+                    [(StorePtr _ (Var src) _) src]
+                    [_ (compiler_ir_types.compiler-ir-instr-dst-or ins -1)])]
+                (when
+                  (and (>= var 0) (< var (array-length uncertain)))
+                  (set! (array-ref uncertain var) true))))]))]))
+
+(define (compiler-backend-dwarf-formal-type
+  [ty : (& compiler_ast_types.AstType)]) : i64
+  (match ty
+    [(I8) 1]
+    [(I16) 2]
+    [(I32) 3]
+    [(I64) 4]
+    [(U8) 5]
+    [(U16) 6]
+    [(U32) 7]
+    [(U64) 8]
+    [(Bool) 9]
+    [(Char) 10]
+    [_ 0]))
+
+(define (compiler-backend-dwarf-parameter-directives
+  [params : (& compiler_ir_types.CompilerIrParamSeq)]
+  [blocks : (& blocks compiler_ir_types.CompilerIrBlockList)]
+  [assignments : compiler_regalloc.CompilerRegAssignmentTable]
+  [vars : i64]
+  [function : i64]
+  [backend-state : be_state.CompilerBackendState]) : String
+  (let
+    [out (text_buf.empty)]
+    [extent : i64 0]
+    [lambda?
+      (ci.intern-compat-state-generated-role-symbol?
+        (& (be_state.compiler-backend-state-intern backend-state))
+        function
+        (ci.intern-generated-symbol-role-lambda))]
+    (for [i (iterator.range 0 params.len)]
+      (match (compiler_ir_types.compiler-ir-param-seq-borrow params i)
+        [(Param _ _ var)
+          (when (and (>= var extent) (< var vars)) (set! extent (+ var 1)))]))
+    (let
+      [uncertain : (__tl_dyn-array bool) (__tl_make-array bool extent)]
+      (when
+        (> extent 0)
+        (compiler-backend-dwarf-uncertain-formals! blocks (&mut uncertain)))
+      (for [i (iterator.range 0 params.len)]
+        (match (compiler_ir_types.compiler-ir-param-seq-borrow params i)
+          [(Param name ty var)
+            (let
+              [artificial?
+                (or
+                  (string.is-string-prefix-at name "$" 0)
+                  (and lambda? (= i 0) (string.eq name "__tl_env")))]
+              [kind (compiler-backend-dwarf-formal-type ty)]
+              [offset
+                (if (and
+                  (not artificial?)
+                  (> kind 0)
+                  (>= var 0)
+                  (< var extent)
+                  (not (array-ref uncertain var)))
+                  (match (be_operand.compiler-backend-emit-assignment-lookup
+                    backend-state
+                    assignments
+                    var)
+                    [(Some (Spill offset)) offset]
+                    [(No)
+                      (compiler_regalloc.compiler-reg-stack-slot-offset var)]
+                    [_ 0])
+                  0)]
+              (set!
+                out
+                (text_buf.append
+                  out
+                  (str_cat.str-cat
+                    "    .tl_dwarf_parameter "
+                    (string.int->string
+                      (if artificial?
+                        -1
+                        (if (= offset 0)
+                          0
+                          kind)))
+                    ", "
+                    (string.int->string offset)
+                    ", \""
+                    (be_facts.compiler-backend-escape-string (string.copy name))
+                    "\"\n"))))]))
+      (text_buf.render (text_buf.append out "    .tl_dwarf_home\n")))))
+
 (define (compiler-backend-emit-function
   [type-segment-bases : i64]
   [target : be_state.CompilerBackendTarget]
@@ -25709,6 +25816,13 @@
                   function-state
                   be_state.compiler-backend-function-i64-frame-may-escape
                   frame-may-escape-known))]
+            [dwarf-function
+              (be_scalar.compiler-backend-dwarf-function-directive
+                target
+                program-index
+                (& span-index)
+                (& spans)
+                name)]
             [spills
               (try
                 (if identity-tail-forwarder?
@@ -25735,6 +25849,18 @@
                       program-index
                       slot-vars
                       program-index.backend-state))))]
+            [dwarf-parameters
+              (cond
+                [(string.eq (& dwarf-function) "") ""]
+                [(and scalar-pipeline? (not identity-tail-forwarder?))
+                  (compiler-backend-dwarf-parameter-directives
+                    (& emit-params)
+                    (& emit-blocks-list)
+                    assignments
+                    slot-vars
+                    name
+                    backend-state)]
+                [else "    .tl_dwarf_home\n"])]
             [_addr-forward : unit
               (compiler-backend-addr-of-forwarding-enable!
                 program-index.backend-state
@@ -25945,7 +26071,7 @@
                             program-index)
                           "")
                         spills
-                        "")]
+                        dwarf-parameters)]
                     ;; SW-1: the saving prologue runs at the placement's
                     ;; saving edge, so a bypass block emitted ahead of it
                     ;; may neither read a parameter home it has not
@@ -26809,6 +26935,7 @@
                                     (be_state.compiler-backend-global-shared-view
                                       spans)
                                     name)
+                                  dwarf-function
                                   ;; Immediately before the entry label:
                                   ;; the shrinkwrap and ordinary prologues
                                   ;; both open with `symbol:`.
@@ -28330,6 +28457,10 @@ tl_shared_object_init:
                 program-index
                 (be_state.compiler-backend-global-shared-view span-index)))
             (str_cat.str-cat
+              (be_scalar.compiler-backend-dwarf-unit-directive
+                target
+                (& span-index)
+                (& spans))
               (be_scalar.compiler-backend-backtrace-map-prefix
                 target
                 (be_state.compiler-backend-state-library-object?

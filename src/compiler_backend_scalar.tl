@@ -3079,6 +3079,78 @@
     "\\"
     "/"))
 
+(define (compiler-backend-dwarf-unit?
+  [target : be_state.CompilerBackendTarget]
+  [index : (& be_state.CompilerBackendSourceSpanIndex)]) : bool
+  (and
+    (be_state.compiler-backend-target-elf? target)
+    (be_state.compiler-backend-state-debug-info?
+      (be_state.CompilerBackendState index.backend-state.address))
+    (not
+      (be_state.compiler-backend-state-library-object?
+        (be_state.CompilerBackendState index.backend-state.address)))
+    (be_state.compiler-backend-state-unoptimized?
+      (be_state.CompilerBackendState index.backend-state.address))
+    (match index.debug-files
+      [(Files _ _ count) (> count 0)]
+      [(No) false])))
+
+(define (compiler-backend-dwarf-unit-directive
+  [target : be_state.CompilerBackendTarget]
+  [index : (& be_state.CompilerBackendSourceSpanIndex)]
+  [spans : (& compiler_ir_types.CompilerSourceSpans)]) : String
+  (if (compiler-backend-dwarf-unit? target index)
+    (let
+      [main-file
+        (match (compiler_ir_types.compiler-source-spans-lookup-location
+          spans
+          (compiler_ir_types.compiler-ir-symbol-typed-id
+            cbi.compiler-builtin-id-fix-main))
+          [(Some (compiler_ir_types.CompilerSourceLocation path-id _))
+            (be_state.compiler-backend-debug-file-number index path-id)]
+          [(No) 0])]
+      (str_cat.str-cat
+        ;; GNU as can still consume compile output for its line tables. The
+        ;; in-process assembler recognizes these directives before macros.
+        "    .macro .tl_dwarf_unit file\n    .endm\n"
+        "    .macro .tl_dwarf_function file, name\n    .endm\n"
+        "    .macro .tl_dwarf_parameter kind, offset, name\n    .endm\n"
+        "    .macro .tl_dwarf_home\n    .endm\n"
+        "    .tl_dwarf_unit "
+        (string.int->string
+          (if (> main-file 0)
+            main-file
+            1))
+        "\n"))
+    ""))
+
+(define (compiler-backend-dwarf-function-directive
+  [target : be_state.CompilerBackendTarget]
+  [program-index : be_state.CompilerBackendProgramIndex]
+  [index : (& be_state.CompilerBackendSourceSpanIndex)]
+  [spans : (& compiler_ir_types.CompilerSourceSpans)]
+  [name : i64]) : String
+  (if (not (compiler-backend-dwarf-unit? target index))
+    ""
+    (match (compiler_ir_types.compiler-source-spans-lookup-location
+      spans
+      (compiler_ir_types.compiler-ir-symbol-typed-id name))
+      [(Some (compiler_ir_types.CompilerSourceLocation path-id span))
+        (let
+          [file (be_state.compiler-backend-debug-file-number index path-id)]
+          (if (and
+            (> file 0)
+            (> (compiler_ast_types.ast-source-span-start-line span) 0))
+            (str_cat.str-cat
+              "    .tl_dwarf_function "
+              (string.int->string file)
+              ", \""
+              (be_facts.compiler-backend-escape-string
+                (be_state.compiler-backend-symbol-text-index program-index name))
+              "\"\n")
+            ""))]
+      [(No) ""])))
+
 (define (compiler-backend-debug-file-directives
   [target : be_state.CompilerBackendTarget]
   [index : be_state.CompilerBackendSourceSpanIndex]) : String
@@ -3206,7 +3278,7 @@
       [(Some (compiler_ir_types.CompilerSourceLocation path-id span))
         (let
           [file-number : i64
-            (be_state.compiler-backend-debug-file-number span-index path-id)]
+            (be_state.compiler-backend-debug-file-number (& span-index) path-id)]
           [line : i64 (compiler_ast_types.ast-source-span-start-line span)]
           [column : i64 (compiler_ast_types.ast-source-span-start-col span)]
           (if (or (<= file-number 0) (<= line 0))

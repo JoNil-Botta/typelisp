@@ -88,6 +88,21 @@ function Invoke-WebRequest {
         [pscustomobject] @{ Content = $Value.body }
     }
 }
+function Get-Item {
+    param([string] $LiteralPath)
+    $Published = Microsoft.PowerShell.Management\Get-Item -LiteralPath $LiteralPath
+    if (-not $env:FETCH_PUBLICATION_DEST -or $LiteralPath -ne $env:FETCH_PUBLICATION_DEST) { return $Published }
+    # The installer's first look at its destination comes right after the
+    # publishing rename: observe the published file before anything changes it.
+    $SameHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $LiteralPath).Hash -eq
+        (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $env:FETCH_FIXTURE 'payload')).Hash
+    $Executable = ($Published.UnixFileMode -band [System.IO.UnixFileMode]::UserExecute) -ne 0
+    $Verdict = if ($Published.Length -gt 0 -and $SameHash -and $Executable) { 'ready' } else { 'not-ready' }
+    # Append with O_APPEND like the mv observer: .NET appends seek to the end
+    # first, so two concurrent publishers could overwrite each other's line.
+    & sh -c 'printf "%s\n" "$1" >> "$2"' sh $Verdict (Join-Path $env:FETCH_FIXTURE 'publication-observations')
+    $Published
+}
 & $Fetcher $Tag $Destination
 MOCK_PS
 repo=fixture/project
@@ -378,10 +393,6 @@ done
 
 case "$(uname -s)" in
     Linux*)
-        out="$work/concurrent output"
-        mkdir "$out"
-        : > "$work/calls"
-        : > "$work/publication-observations"
         jq -n --arg base "$base" '{
             ($base+"/stage0-latest/typelisp-stage0-linux"):{status:200,file:"payload"},
             ($base+"/stage0-latest/SHA256SUMS"):{status:200,file:"SHA256SUMS"}
@@ -402,51 +413,79 @@ if [ "$destination" = "$FETCH_PUBLICATION_DEST" ]; then
 fi
 OBSERVE_PUBLICATION
         chmod +x "$work/bin/mv"
-        concurrent_fetch() {
-            PATH="$work/bin:$PATH" FETCH_FIXTURE="$work" FETCH_REAL_JQ="$real_jq" FETCH_CRLF=0 \
-                FETCH_REAL_MV="$real_mv" FETCH_PUBLICATION_DEST="$out/typelisp" \
-                TYPELISP_STAGE0_REPO="$repo" TYPELISP_STAGE0_FETCH_ATTEMPTS=1 TYPELISP_STAGE0_FETCH_RETRY_DELAY=0 \
-                sh "$ROOT/scripts/fetch-stage0.sh" stage0-latest "$out"
+        # Both installers must publish one complete executable asset: the shell
+        # rename is observed through mv, the PowerShell rename through the mock
+        # Get-Item it runs on the destination right after publishing, and a
+        # reader may never see a missing, partial or unexecutable seed.
+        # Each concurrent pwsh gets its own cache: two pwsh processes exiting
+        # together corrupt the shared startup JIT profile, and every later pwsh
+        # then aborts before running a line of the installer.
+        fetch_concurrently() {
+            case "$1" in
+                sh) PATH="$work/bin:$PATH" FETCH_FIXTURE="$work" FETCH_REAL_JQ="$real_jq" FETCH_CRLF=0 \
+                        FETCH_REAL_MV="$real_mv" FETCH_PUBLICATION_DEST="$concurrent_out/typelisp" \
+                        TYPELISP_STAGE0_REPO="$repo" TYPELISP_STAGE0_FETCH_ATTEMPTS=1 TYPELISP_STAGE0_FETCH_RETRY_DELAY=0 \
+                        sh "$ROOT/scripts/fetch-stage0.sh" stage0-latest "$concurrent_out" ;;
+                ps1) XDG_CACHE_HOME=$(mktemp -d "$work/pwsh-cache.XXXXXX") \
+                        PATH="$work/bin:$PATH" FETCH_FIXTURE="$work" FETCH_PUBLICATION_DEST="$concurrent_out/typelisp" \
+                        TYPELISP_STAGE0_REPO="$repo" TYPELISP_STAGE0_FETCH_ATTEMPTS=1 TYPELISP_STAGE0_FETCH_RETRY_DELAY=0 \
+                        pwsh -NoProfile -File "$work/fetch.ps1" "$ROOT/scripts/fetch-stage0.ps1" stage0-latest "$concurrent_out" ;;
+            esac
         }
-        concurrent_fetch > "$work/first.log" 2>&1 & first=$!
-        concurrent_fetch > "$work/second.log" 2>&1 & second=$!
-        first_status=0
-        wait "$first" || first_status=$?
-        second_status=0
-        wait "$second" || second_status=$?
-        printf 'ready\nready\n' > "$work/expected-publications"
-        if [ "$first_status" -ne 0 ] || [ "$second_status" -ne 0 ] || \
-            ! cmp -s "$work/expected-publications" "$work/publication-observations"; then
-            cat "$work/first.log" "$work/second.log" "$work/publication-observations" >&2
-            echo "stage0 fetch sh/concurrent-publication exposed an unusable compiler" >&2
-            exit 1
-        fi
-        cmp "$work/payload" "$out/typelisp"
-        [ -x "$out/typelisp" ]
-        for temp in "$out"/.stage0-download.*; do
-            [ ! -e "$temp" ] || { echo "stage0 fetch left temporary state: $temp" >&2; exit 1; }
+        pairs=sh-sh
+        if command -v pwsh >/dev/null 2>&1; then pairs='sh-sh sh-ps1 ps1-ps1'; fi
+        for pair in $pairs; do
+            concurrent_out="$work/concurrent $pair"
+            mkdir "$concurrent_out"
+            : > "$work/calls"
+            : > "$work/publication-observations"
+            fetch_concurrently "${pair%%-*}" > "$work/first.log" 2>&1 & first=$!
+            fetch_concurrently "${pair#*-}" > "$work/second.log" 2>&1 & second=$!
+            first_status=0
+            wait "$first" || first_status=$?
+            second_status=0
+            wait "$second" || second_status=$?
+            printf 'ready\nready\n' > "$work/expected-publications"
+            if [ "$first_status" -ne 0 ] || [ "$second_status" -ne 0 ] || \
+                ! cmp -s "$work/expected-publications" "$work/publication-observations"; then
+                cat "$work/first.log" "$work/second.log" "$work/publication-observations" >&2
+                echo "stage0 fetch $pair/concurrent-publication exposed an unusable compiler" >&2
+                exit 1
+            fi
+            cmp "$work/payload" "$concurrent_out/typelisp"
+            [ -x "$concurrent_out/typelisp" ]
+            for temp in "$concurrent_out"/.stage0-download.*; do
+                [ ! -e "$temp" ] || { echo "stage0 fetch left temporary state: $temp" >&2; exit 1; }
+            done
+            echo "stage0 fetch $pair/concurrent-publication passed"
         done
-        echo "stage0 fetch sh/concurrent-publication passed"
 
-        out="$work/permission failure"
-        mkdir "$out"
-        cp "$work/previous" "$out/typelisp"
-        chmod +x "$out/typelisp"
         cat > "$work/bin/chmod" <<'DENY_PERMISSION'
 #!/usr/bin/env sh
 exit 73
 DENY_PERMISSION
         chmod +x "$work/bin/chmod"
-        status=0
-        concurrent_fetch > "$work/permission.log" 2>&1 || status=$?
-        if [ "$status" -eq 0 ] || ! cmp -s "$work/previous" "$out/typelisp" || [ ! -x "$out/typelisp" ]; then
-            cat "$work/permission.log" >&2
-            echo "stage0 fetch sh/permission-failure replaced the usable compiler" >&2
-            exit 1
-        fi
-        for temp in "$out"/.stage0-download.*; do
-            [ ! -e "$temp" ] || { echo "stage0 fetch left temporary state: $temp" >&2; exit 1; }
+        for fetcher in $fetchers; do
+            concurrent_out="$work/permission $fetcher"
+            mkdir "$concurrent_out"
+            cp "$work/previous" "$concurrent_out/typelisp"
+            chmod +x "$concurrent_out/typelisp"
+            status=0
+            fetch_concurrently "$fetcher" > "$work/permission-$fetcher.log" 2>&1 || status=$?
+            if [ "$status" -eq 0 ] || ! cmp -s "$work/previous" "$concurrent_out/typelisp" || [ ! -x "$concurrent_out/typelisp" ]; then
+                cat "$work/permission-$fetcher.log" >&2
+                echo "stage0 fetch $fetcher/permission-failure replaced the usable compiler" >&2
+                exit 1
+            fi
+            if [ "$fetcher" = ps1 ] && { ! grep -F 'chmod +x failed' "$work/permission-$fetcher.log" >/dev/null || ! grep -F 'exit 73' "$work/permission-$fetcher.log" >/dev/null; }; then
+                cat "$work/permission-$fetcher.log" >&2
+                echo "stage0 fetch $fetcher/permission-failure hid the chmod failure" >&2
+                exit 1
+            fi
+            for temp in "$concurrent_out"/.stage0-download.*; do
+                [ ! -e "$temp" ] || { echo "stage0 fetch left temporary state: $temp" >&2; exit 1; }
+            done
+            echo "stage0 fetch $fetcher/permission-failure passed"
         done
-        echo "stage0 fetch sh/permission-failure passed"
         ;;
 esac

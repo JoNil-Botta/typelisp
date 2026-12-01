@@ -1,0 +1,4 @@
+path	required	advisory	reason
+src/cache_cli_core.tl	stage2-public-tool-cli-transcripts-3,cli-help-surface	@compiler	Read-only cache query API, diagnostics and inventory reports.
+scripts/check-cli-help-surface.sh	cli-help-surface	-	Checks public option coverage against dispatcher help.
+scripts/typelisp-cache-completion.sh	stage2-public-tool-cli-transcripts-3	-	Bash completion for public cache commands.

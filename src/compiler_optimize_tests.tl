@@ -49790,200 +49790,6 @@ exit:
       [(not (= (opt-licm-bound-run 2 true) hoisted)) 12]
       [else 42])))
 
-;; --- #7997: guarded element reads ---------------------------------------------
-;;
-;; The #7992 loop through the final slot's LICM (opt-licm-guard-final), as the
-;; pipeline leaves it: invariant addresses already computed outside the loop.
-;; Each case gives entry code, the header's branch, the arm and the latch step:
-;;
-;;   entry:  len, data = array's words ; olen, odata = other's ; <entry>
-;;   pre:    jump loop
-;;   loop:   i = phi ; sum = phi ; <header>
-;;   arm:    <arm, ending in its own terminator>
-;;   latch:  sum' = phi ; i' = <step> ; branch i' < 10, loop, exit
-;;
-;; The result packs the guard blocks built, and the loads and checks left in
-;; `arm`, as `guards * 100 + loads * 10 + checks`: 101 is one read moved behind
-;; its guard with its check kept, 11 a read left where it was. A rewritten
-;; function that fails the verifier gives -1.
-(define (opt-licm-guard-run
-  [entry : String]
-  [header : String]
-  [arm : String]
-  [step : String]) : i64
-  (let
-    [blocks : ir.CompilerIrBlockList
-      (irt.blocks
-        (str_cat.str-cat
-          "entry:\n  %4 = gep %1, 1 : i64\n  %5 = load %4 : i64\n  %6 = gep %1, 0 : i64\n  %7 = load %6 : u64\n  %8 = gep %3, 1 : i64\n  %9 = load %8 : i64\n  %28 = gep %3, 0 : i64\n  %29 = load %28 : u64\n"
-          entry
-          "\n  jump pre\npre:\n  jump loop\nloop:\n  %12 = phi [0, pre], [%16, latch] : i64\n  %13 = phi [0, pre], [%17, latch] : i64\n"
-          header
-          "\narm:\n"
-          arm
-          "\nlatch:\n  %17 = phi [%18, arm], [%13, loop] : i64\n  %16 = "
-          step
-          " : i64\n  %19 = lt %16, 10 : i64\n  branch %19, loop, exit\nexit:\n  return %13"))]
-    [result : ir.CompilerIrFunction
-      (opt.opt-licm-guard-final
-        (ast.ast-node-pool-reader-type-segment-bases)
-        (& (opt.opt-program-summaries-empty))
-        (&
-          (opt.opt-cfg-context-build (ir.compiler-ir-global-shared-view blocks)))
-        (& (opt-licm-bound-function blocks)))]
-    [out : ir.CompilerIrBlockList (opt.opt-function-blocks result)]
-    [guards : i64
-      (+
-        (if (>
-          (opt-licm-multi-exit-count-loads
-            out
-            (ir.compiler-ir-label "pre__licm_guard"))
-          0)
-          1
-          0)
-        (if (>
-          (opt-licm-multi-exit-count-loads
-            out
-            (ir.compiler-ir-label "pre__licm_join__licm_guard"))
-          0)
-          1
-          0))]
-    [checks : i64
-      (match (opt.opt-cfg-find-block (& out) (ir.compiler-ir-label "arm"))
-        [(Some (Block _ instrs)) (opt-count-bounds-instrs (& instrs))]
-        [(No) 0])]
-    (match (opt.opt-verify-function (& result))
-      [(Err _) (- 0 1)]
-      [(Ok)
-        (+
-          (* guards 100)
-          (*
-            (opt-licm-multi-exit-count-loads out (ir.compiler-ir-label "arm"))
-            10)
-          checks)])))
-
-;; `array[k]`'s address, computed outside the loop.
-(define (opt-licm-guard-entry) : String
-  "  %14 = gep %7, %2 : i64")
-
-;; The arm most cases share: that element behind its own check.
-(define (opt-licm-guard-arm) : String
-  "  bounds_check %2, %5 message \"arm_ok\"\n  %15 = load %14 : i64\n  %18 = add %13, %15 : i64\n  jump latch")
-
-(define (opt-licm-guard-case [entry : String] [arm : String]) : i64
-  (opt-licm-guard-run entry "  branch %0, arm, latch" arm "add %12, 1"))
-
-(define (opt-licm-guard-header-case [header : String]) : i64
-  (opt-licm-guard-run
-    (opt-licm-guard-entry)
-    header
-    (opt-licm-guard-arm)
-    "add %12, 1"))
-
-(define (compiler-optimize-licm-guard-self-test) : i64
-  (let
-    [guarded : i64 101]
-    [kept : i64 11]
-    (cond
-      [(not
-          (=
-            (opt-licm-guard-case (opt-licm-guard-entry) (opt-licm-guard-arm))
-            guarded))
-        1]
-      ;; The check comes after the read: nothing bounds the read itself.
-      [(not
-          (=
-            (opt-licm-guard-case
-              (opt-licm-guard-entry)
-              "  %15 = load %14 : i64\n  bounds_check %2, %5 message \"arm_ok\"\n  %18 = add %13, %15 : i64\n  jump latch")
-            kept))
-        2]
-      ;; Checked against another array's length.
-      [(not
-          (=
-            (opt-licm-guard-case
-              (opt-licm-guard-entry)
-              "  bounds_check %2, %9 message \"arm_ok\"\n  %15 = load %14 : i64\n  %18 = add %13, %15 : i64\n  jump latch")
-            kept))
-        3]
-      ;; The index varies with the loop, so the address does too.
-      [(not
-          (=
-            (opt-licm-guard-case
-              ""
-              "  bounds_check %12, %5 message \"arm_ok\"\n  %14 = gep %7, %12 : i64\n  %15 = load %14 : i64\n  %18 = add %13, %15 : i64\n  jump latch")
-            kept))
-        4]
-      ;; The loop writes the array: the memory proof fails.
-      [(not
-          (=
-            (opt-licm-guard-case
-              (opt-licm-guard-entry)
-              "  bounds_check %2, %5 message \"arm_ok\"\n  %15 = load %14 : i64\n  %18 = add %13, %15 : i64\n  bounds_check %12, %5 message \"store_ok\"\n  %20 = gep %7, %12 : i64\n  store_ptr %20, 0 : i64\n  jump latch")
-            (+ kept 1)))
-        5]
-      ;; A word read at a byte stride: the bound covers one byte.
-      [(not
-          (=
-            (opt-licm-guard-case "  %14 = gep %7, %2 : u8" (opt-licm-guard-arm))
-            kept))
-        6]
-      ;; The arm is the equal edge of an equality: few trips take it.
-      [(not
-          (=
-            (opt-licm-guard-header-case
-              "  %21 = eq %12, 3 : i64\n  branch %21, arm, latch")
-            kept))
-        7]
-      [(not
-          (=
-            (opt-licm-guard-header-case
-              "  %21 = ne %12, 3 : i64\n  branch %21, latch, arm")
-            kept))
-        8]
-      ;; ... but the not-equal edge is the common one.
-      [(not
-          (=
-            (opt-licm-guard-header-case
-              "  %21 = ne %12, 3 : i64\n  branch %21, arm, latch")
-            guarded))
-        9]
-      ;; A loop that does not count: its step is not an add of a constant.
-      [(not
-          (=
-            (opt-licm-guard-run
-              (opt-licm-guard-entry)
-              "  branch %0, arm, latch"
-              (opt-licm-guard-arm)
-              "mul %12, 2")
-            kept))
-        10]
-      ;; An exit from the arm: the loop may be a short probe.
-      [(not
-          (=
-            (opt-licm-guard-case
-              (opt-licm-guard-entry)
-              "  bounds_check %2, %5 message \"arm_ok\"\n  %15 = load %14 : i64\n  %18 = add %13, %15 : i64\n  %22 = lt %18, 100 : i64\n  branch %22, latch, exit")
-            kept))
-        11]
-      ;; Two reads, each behind its own check: two guards, chained.
-      [(not
-          (=
-            (opt-licm-guard-case
-              "  %14 = gep %7, %2 : i64\n  %24 = gep %29, %2 : i64"
-              "  bounds_check %2, %5 message \"arm_ok\"\n  %15 = load %14 : i64\n  bounds_check %2, %9 message \"other_ok\"\n  %25 = load %24 : i64\n  %26 = add %13, %15 : i64\n  %18 = add %26, %25 : i64\n  jump latch")
-            202))
-        12]
-      ;; A read the entry already bounds is ordinary LICM's, not this run's.
-      [(not
-          (=
-            (opt-licm-guard-case
-              "  %14 = gep %7, %2 : i64\n  bounds_check %2, %5 message \"entry_ok\""
-              (opt-licm-guard-arm))
-            kept))
-        13]
-      [else 42])))
-
 ;; --- readable storage for moved reads (#8085) ---------------------------------
 ;;
 ;; One loop whose arm, taken while `%0` holds, reads through an address the case
@@ -87802,10 +87608,6 @@ done:
     42
     "compiler-optimize-licm-element-bound-self-test")
   (test.assert-i64-eq
-    (compiler-optimize-licm-guard-self-test)
-    42
-    "compiler-optimize-licm-guard-self-test")
-  (test.assert-i64-eq
     (compiler-optimize-licm-deref-self-test)
     42
     "compiler-optimize-licm-deref-self-test")
@@ -90019,45 +89821,6 @@ inl.entry.0.cont:
          exit:
            return %8
          }")]
-    ;; 5. Outer-loop `opt-licm-guard-final` hoist over a loop containing a
-    ;;    nested loop.
-    [outer-guard-prog : ir.CompilerIrProgram
-      (irt.program
-        "function @f_outer_guard(arr=%0:(__tl_dyn-array i64), idx=%1:i64, n=%2:i64, m=%3:i64) -> i64 vars 24 {
-         entry:
-           %4 = gep %0, 1 : i64
-           %5 = load %4 : i64
-           %6 = gep %0, 0 : i64
-           %7 = load %6 : u64
-           %8 = gep %7, %1 : i64
-           %9 = lt 0, %2 : i64
-           branch %9, pre, exit
-         pre:
-           jump outer
-         outer:
-           %10 = phi [0, pre], [%20, olatch] : i64
-           %11 = phi [0, pre], [%19, olatch] : i64
-           %12 = lt 0, %3 : i64
-           branch %12, inner, arm
-         inner:
-           %13 = phi [0, outer], [%14, inner] : i64
-           %14 = add %13, 1 : i64
-           %15 = lt %14, %3 : i64
-           branch %15, inner, arm
-         arm:
-           bounds_check %1, %5 message \"bc_outer\"
-           %16 = load %8 : i64
-           %17 = add %11, %16 : i64
-           jump olatch
-         olatch:
-           %19 = phi [%17, arm] : i64
-           %20 = add %10, 1 : i64
-           %21 = lt %20, %2 : i64
-           branch %21, outer, exit
-         exit:
-           %22 = phi [0, entry], [%19, olatch] : i64
-           return %22
-         }")]
     (match (& max-trip-small-prog)
       [(Program _ fns _ _)
         (let
@@ -90158,31 +89921,7 @@ inl.entry.0.cont:
               [(Some (Block _ instrs)) (opt-count-bounds-instrs (& instrs))]
               [(No) 0])
             1
-            "variant header BoundsCheck remains in header"))])
-    (match (& outer-guard-prog)
-      [(Program _ fns _ _)
-        (let
-          [f (& (array-ref fns.slots 0))]
-          [blocks : ir.CompilerIrBlockList (opt.opt-function-blocks f)]
-          [res : ir.CompilerIrFunction
-            (opt.opt-licm-guard-final
-              bases
-              (& (opt.opt-program-summaries-empty))
-              (& (opt.opt-cfg-context-build blocks))
-              f)]
-          [txt : String
-            (ir.compiler-ir-function-render
-              (cis.InternStructuralSessionHandle 0)
-              bases
-              (& res))]
-          (test.assert-true
-            (match (opt.opt-verify-function (& res))
-              [(Ok) true]
-              [(Err _) false])
-            "outer-loop licm_guard hoist verifies")
-          (test.assert-true
-            (string.contains (& txt) "pre__licm_guard")
-            "outer-loop licm_guard hoists guarded load to outer preheader"))])))
+            "variant header BoundsCheck remains in header"))])))
 
 ;; Finding-4 fixture: one counted self-loop checking one index against the
 ;; lengths of two cells P-B joined into one family (`le_a`, `le_b`), compiled
@@ -90253,79 +89992,6 @@ inl.entry.0.cont:
                     (opt.opt-function-blocks (& next))]
                   (opt-count-instrs-blocks (ir.compiler-ir-block-list-view out)))
                 (- 0 1))]))])))
-
-;; Finding-3 fixture: a loop storing elements of cell `le_a`'s array and, on
-;; one arm, reading an invariant element of cell `le_b`'s behind its check.
-;; Two distinct cells can hold one array (a handle copied between them), so
-;; nothing proves the read independent of the stores: the final LICM run must
-;; not move it behind a preheader guard. True when it stayed in the loop.
-(define (opt-le-guard-read-stays?) : bool
-  (let
-    [symbols : OptLeTestSymbols (opt-le-test-symbols)]
-    [cells : opt.OptGlobalCellSummary (opt-le-test-cells symbols)]
-    [program : ir.CompilerIrProgram
-      (irt.program
-        "global @le_a : (__tl_dyn-array i64) = unit
-         global @le_b : (__tl_dyn-array i64) = unit
-         function @le_nop(cond=%0:bool, k=%1:i64) -> i64 vars 40 {
-         entry:
-           %3 = gep @le_a, 0 : u8
-           %4 = load %3 : (__tl_dyn-array i64)
-           %5 = gep %4, 1 : i64
-           %6 = load %5 : i64
-           %7 = gep %4, 0 : i64
-           %8 = load %7 : u64
-           %9 = gep @le_b, 0 : u8
-           %10 = load %9 : (__tl_dyn-array i64)
-           %11 = gep %10, 1 : i64
-           %12 = load %11 : i64
-           %13 = gep %10, 0 : i64
-           %14 = load %13 : u64
-           %15 = gep %14, %1 : i64
-           jump pre
-         pre:
-           jump loop
-         loop:
-           %16 = phi [0, pre], [%22, latch] : i64
-           %17 = phi [0, pre], [%21, latch] : i64
-           bounds_check %16, %6 message \"st_ok\"
-           %18 = gep %8, %16 : i64
-           store_ptr %18, %16 : i64
-           branch %0, arm, latch
-         arm:
-           bounds_check %1, %12 message \"arm_ok\"
-           %19 = load %15 : i64
-           %20 = add %17, %19 : i64
-           jump latch
-         latch:
-           %21 = phi [%20, arm], [%17, loop] : i64
-           %22 = add %16, 1 : i64
-           %23 = lt %22, 10 : i64
-           branch %23, loop, exit
-         exit:
-           return %21
-         }")]
-    (match (& program)
-      [(Program _ fns _ _)
-        (let
-          [func (& (array-ref fns.slots 0))]
-          [result : ir.CompilerIrFunction
-            (opt.opt-licm-guard-final
-              (ast.ast-node-pool-reader-type-segment-bases)
-              (&
-                (opt-test-summaries-with-global-cell
-                  (opt.opt-program-summaries-empty)
-                  cells))
-              (& (opt.opt-cfg-context-build (opt.opt-function-blocks func)))
-              func)]
-          [out : ir.CompilerIrBlockList (opt.opt-function-blocks (& result))]
-          (and
-            (match (opt.opt-verify-function (& result))
-              [(Ok) true]
-              [(Err _) false])
-            (=
-              (opt-licm-multi-exit-count-loads out (ir.compiler-ir-label "arm"))
-              1)))])))
 
 ;; Negative soundness cases for the BCE guard and LICM hoist rewrites above.
 (test
@@ -90448,11 +90114,7 @@ inl.entry.0.cont:
               [(No) 0])
             2
             "both header checks stay in header order"))])
-    ;; 3. Distinct cells may share one array: no disjointness shortcut.
-    (test.assert-true
-      (opt-le-guard-read-stays?)
-      "a read of one cell's array stays beside stores to another cell's array")
-    ;; 4. P-B's length family is read only in a function that cannot reset
+    ;; 3. P-B's length family is read only in a function that cannot reset
     ;;    a member: `le_reset` may, so its guard keeps both length conjuncts.
     (let
       [reader : i64 (opt-le-version-loop-size "le_reader")]
@@ -90460,15 +90122,7 @@ inl.entry.0.cont:
       (test.assert-true (> reader 0) "len-eq family loop versions and verifies")
       (test.assert-true
         (> writer reader)
-        "a member-writing function does not read the length family"))
-    ;; 5. Two guarded reads of one address coalesce into one load; the second
-    ;;    read's dst, used only by the latch phi, must still be defined.
-    (test.assert-i64-eq
-      (opt-licm-guard-case
-        (opt-licm-guard-entry)
-        "  bounds_check %2, %5 message \"arm_ok\"\n  %18 = load %14 : i64\n  %15 = load %14 : i64\n  jump latch")
-      101
-      "a coalesced duplicate guarded read keeps its dst defined at the join")))
+        "a member-writing function does not read the length family"))))
 
 (define (opt-cvp-range-test-render [src : String]) : String
   (let

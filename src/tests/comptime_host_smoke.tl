@@ -639,6 +639,43 @@
         (host-smoke-commit?)
         (host-smoke-result-slice-i64? pools)))))
 
+(define (host-smoke-result-ref-i64? [expected-region : i64]) : bool
+  (match (host.compiler-comptime-host-result-value)
+    [(Type (Ref region _)) (= region expected-region)]
+    [_ false]))
+
+(define (host-smoke-type-ref [name : (& name str)]) : i64
+  (host.compiler-comptime-host-callback-type-ref
+    host-smoke-cookie
+    0
+    (host-smoke-name-ptr name)
+    (string.string-length name)))
+
+;; Build `(& name i64)` through the native type-ref callback. The expected
+;; region is the template mark of `name`, or the unmarked id of an empty name;
+;; it is computed inside the open session that owns the mark.
+(define (host-smoke-type-ref-result? [name : String]) : bool
+  (let
+    [pools : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
+    [operands : (__tl_dyn-array ctfe.CompilerCtfeValue)
+      (__tl_make-array ctfe.CompilerCtfeValue 0)]
+    (host-smoke-open! pools operands 0 8)
+    (host-smoke-close
+      (and
+        (host-smoke-ok? host.compiler-comptime-host-callback-type-scalar 0 0)
+        (= (host-smoke-type-ref (& name)) tlci.tlci-host-callback-status-ok)
+        (host-smoke-commit?)
+        (host-smoke-result-ref-i64?
+          (if (= (string.string-length name) 0)
+            (ci.intern name)
+            (host.compiler-comptime-host-template-source-id (ci.intern name))))))))
+
+;; A compiled template's `(& a T)` gives `a` the template mark interpreted
+;; quasiquote gives it, so hygiene keeps it apart from a caller lifetime `a`
+;; (#9722). An empty name is not a lifetime name and stays unmarked.
+(define (host-smoke-type-ref-ok?) : bool
+  (and (host-smoke-type-ref-result? "a") (host-smoke-type-ref-result? "")))
+
 (define (host-smoke-result-tuple-bool-t?
   [pools : (& pools ast.AstNodePoolContext)]) : bool
   (match (host.compiler-comptime-host-result-value)
@@ -711,7 +748,8 @@
               (& lifetimes)
               0
               (ast.ast-lifetime-fallback))
-            (ci.intern expected-first))
+            (host.compiler-comptime-host-template-source-id
+              (ci.intern expected-first)))
           (or
             (= expected-count 1)
             (=
@@ -719,7 +757,8 @@
                 (& lifetimes)
                 1
                 (ast.ast-lifetime-fallback))
-              (ci.intern expected-second)))))]
+              (host.compiler-comptime-host-template-source-id
+                (ci.intern expected-second))))))]
     [_ false]))
 
 (define (host-smoke-type-var-args [count : i64] [spec : String]) : i64
@@ -730,7 +769,7 @@
     (string.string-length spec)))
 
 ;; Lifetime-parameterized unresolved nominal templates preserve exact name ids
-;; and lifetime order. Malformed counts and empty fields fail without
+;; and lifetime order, each lifetime carrying the template mark (#9722). Malformed counts and empty fields fail without
 ;; publishing a result, even when another value is already on the stack.
 (define (host-smoke-type-var-args-ok?) : bool
   (let
@@ -1741,6 +1780,8 @@
       (io.panic "comptime host smoke: type-tuple callback")]
     [(not (host-smoke-type-var-args-ok?))
       (io.panic "comptime host smoke: type-var-args callback")]
+    [(not (host-smoke-type-ref-ok?))
+      (io.panic "comptime host smoke: type-ref callback")]
     [(not (host-smoke-array-take-ok?))
       (io.panic "comptime host smoke: array-take callback")]
     [(not (host-smoke-expr-typed-binding-ok?))

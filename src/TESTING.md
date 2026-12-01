@@ -225,13 +225,14 @@ with a store through its address between the checks, and
 every trip, so it must run four times (exit 4) rather than the initial eight;
 `_tighten_raise` raises the bound until the checked access aborts at index 8,
 and `_tighten_lower` lowers it to two trips (exit 4). These pin both BCE's
-bound tightening and ubound, which rewrites the same loops when tightening
-refuses them. All run at opt0/1/2 on Linux and Windows. The BCE rows must keep
-their checked bounds diagnostic, the unroll row must return 42, the tightening
-row 4, and `lftr_addr_taken_bound.tl` (a store-bearing diamond) must return 56.
+bound tightening and bounds_narrow, which rewrites the same loops when
+tightening refuses them. All run at opt0/1/2 on Linux and Windows. The BCE rows
+must keep their checked bounds diagnostic, the unroll row must return 42, the
+tightening row 4, and `lftr_addr_taken_bound.tl` (a store-bearing diamond) must
+return 56.
 The IR tests in `tests/loop_addr_taken_value.tl` drive each transform behind
 the address-taken gate (BCE versioning and its clone-free hoist and bound
-tightening, ubound, unrolling, fill/copy-call recognition and LFTR). They
+tightening, bounds_narrow, unrolling, fill/copy-call recognition and LFTR). They
 refuse loops on a mutable bound, length, index, seed, counter, snapshot,
 length-slot pointer or pointer induction, and on a value computed from one.
 Controls must still be optimized: an unrelated store, an ordinary index or

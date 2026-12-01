@@ -20822,6 +20822,41 @@ entry:
                 (asm-has? asm "    addq $72, %rsp\n"))]))]
       [(Err _) false])))
 
+(test
+  backend-windows-inline-memory-codeview-range
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (let
+    [name : ir.CompilerIrSymbolId
+      (ir.compiler-ir-symbol-typed-id
+        (ir.compiler-ir-test-symbol "stdlib.runtime/atomic-i64-load-ptr"))]
+    [spans : ir.CompilerSourceSpans
+      (ir.compiler-source-spans-insert-located
+        (ir.compiler-source-spans-empty-with-debug true)
+        name
+        (ci.intern "stdlib/runtime.tl")
+        (compiler-backend-test-span 119 3))]
+    [result : be_state.ResultCompilerBackend
+      (backend.compiler-backend-emit-program-target-with-mode
+        (irt.program
+          "typelisp-ir v1
+function @stdlib.runtime/atomic-i64-load-ptr(ptr=%0:(Ptr i64)) -> i64 vars 1 {
+entry:
+  return 0
+}")
+        (Windows)
+        (Scalar)
+        spans
+        false)]
+    (match result
+      [(Ok asm)
+        (unless
+          (asm-has?
+            asm
+            "    .cv_loc 0 1 119 3\n.globl tl_atomic_i64_load_ptr\ntl_atomic_i64_load_ptr:\n    movq (%rcx), %rax\n    ret\n.Lcv_func_end_0:\n    .pushsection .debug$S,\"dr\"\n    .cv_linetable 0, tl_atomic_i64_load_ptr, .Lcv_func_end_0\n    .popsection\n")
+          (io.panic
+            "CodeView line table must cover the inline memory helper body"))]
+      [(Err _) (io.panic "failed to emit the inline memory helper fixture")])))
+
 (define (compiler-backend-debug-private-param-provenance-ok?
   [target : be_state.CompilerBackendTarget]) : bool
   (let
@@ -47320,12 +47355,14 @@ entry:
       (text_buf.render
         (be_data.compiler-backend-emit-string-rodata-into
           (compiler-backend-literal-section-strings)
+          (be_state.CompilerBackendTarget.Linux)
           true
           (text_buf.empty)))]
     [plain : String
       (text_buf.render
         (be_data.compiler-backend-emit-string-rodata-into
           (compiler-backend-literal-section-strings)
+          (be_state.CompilerBackendTarget.Linux)
           false
           (text_buf.empty)))]
     [unit-end : String "# typelisp literal unit end\n"]

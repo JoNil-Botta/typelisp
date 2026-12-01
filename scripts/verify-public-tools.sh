@@ -84,6 +84,8 @@ cli_transcripts_files() {
         3)
             printf '%s\n' \
                 tests/cli/public-check.cases \
+                tests/cli/public-loader-import-identity.cases \
+                tests/cli/public-target-cfg.cases \
                 tests/cli/public-compile-events.cases \
                 tests/cli/public-cli-events.cases \
                 tests/cli/public-compiler-telemetry.cases \
@@ -102,6 +104,7 @@ cli_transcripts_files() {
                 tests/cli/public-extra-tli-replay-owner.cases \
                 tests/cli/public-lsp.cases \
                 tests/cli/public-config-show.cases \
+                tests/cli/public-cache-query.cases \
                 tests/cli/public-resolved-config.cases \
                 tests/cli/public-expand.cases \
                 tests/cli/public-test-name.cases

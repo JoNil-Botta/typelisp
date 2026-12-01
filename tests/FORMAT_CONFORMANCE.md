@@ -7,8 +7,8 @@ rows lives in [stdlib.format](../stdlib/format.tl), with stdout and stderr
 entry points in [stdlib.io](../stdlib/io.tl).
 
 The open tracker owns remaining grammar and example coverage, additional
-selectors and type categories, package and bootstrap coverage, seeded
-properties and allocation measurements. Owner
+selectors and type categories, package and bootstrap coverage, and allocation
+measurements. Owner
 Debug, structural Debug and collection integrations follow #6748, #6749,
 #6833 and #6897–#6899. Each allocation class below describes the tested
 destination and path. The gate compares output and diagnostics.
@@ -36,6 +36,35 @@ indices, widths and precisions. Rust dynamic counts use `usize` values.
 Use `--inventory-only` to check the inventory without running the corpus
 and `--self-test` for fail-closed manifest, matrix, CLI registration, fixture
 and oracle mutations in a temporary copy.
+
+### Seeded template properties
+
+The offline verifier runs the two checked seeds in
+[`seeded-templates.in`](format_conformance/property/seeded-templates.in).
+Each seed generates nine valid templates and six malformed templates. The
+valid templates include empty and nonempty literals, escaped braces, and six
+rotations of Display, Debug, binary, octal, and lower/upper hex through
+implicit, indexed, named and captured arguments. The malformed cases exercise
+unmatched braces, an unknown selector, option order, missing precision and
+interior whitespace. The checked
+[`seeded-templates.expected`](format_conformance/property/seeded-templates.expected)
+lists the cases required for every seed.
+
+The generator models literal bytes and small integer conversions while
+constructing the valid templates. The malformed cases reuse the exact
+semantic diagnostics of the matching checked fixtures, including source
+spans. The verifier regenerates the corpus in a second directory, compares
+the generated files byte for byte, and executes both copies against the
+same oracles on the source and embedded routes. It checks the labels in actual
+output against the required cases in seed order and verifies that each seed
+produces a distinct sequence of positive format literals.
+
+Select just the checked property case with
+`scripts/verify-codegen-cases.sh --only format-conformance-seeded-templates tests/cli/format-conformance.cases`.
+Use `scripts/verify-format-conformance.sh --property-sweep` for the larger
+offline run of 16 seeds (1001–1016), with the same route and replay checks.
+Set `TYPELISP_BIN` to the built compiler for either command. The checked case
+has a 120-second deadline, and the maintainer sweep has a 360-second deadline.
 
 ### Replay against Rust 1.98.0
 
@@ -69,8 +98,8 @@ or a user-defined Binary selector remain outside this reference slice.
 Add rows in feature ID order to this table and
 [`manifest.tsv`](format_conformance/manifest.tsv). Update the manifest count,
 the registered [CLI cases](cli/format-conformance.cases) and the two
-canonical fixture files named for the feature ID. The initial schema
-supports paired source/embedded runtime-success and compile-fail cases.
+canonical fixture files named for the feature ID. The schema supports paired
+source/embedded runtime-success, compile-fail and property cases.
 A green row has `-` in the last column. An approved-difference row records
 the tested TypeLisp adaptation there.
 
@@ -145,6 +174,7 @@ the tested TypeLisp adaptation there.
 | rust-doc-width | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#width) | Rust documented width examples include indexing the count before the argument and capturing a named count | #6647 | format-conformance-rust-doc-width | stdout | source+embedded | portable | direct-sink | green | - |
 | rust-doc-writer | [Rust](https://doc.rust-lang.org/1.98.0/std/macro.write.html#examples) | Rust documented write and writeln examples cover byte and text sinks, literal and interpolated writes and LF bytes | #6650 | format-conformance-rust-doc-writer | caller-writer | source+embedded | portable | direct-sink | green | - |
 | rust-doc-writer-empty | [Rust](https://doc.rust-lang.org/1.98.0/std/macro.writeln.html#examples) | The documented writer-only form writes one raw LF byte | #6985 | format-conformance-rust-doc-writer-empty | caller-writer | source+embedded | portable | direct-sink | green | - |
+| seeded-templates | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#syntax) | Seeded small templates exercise literal bytes, brace escapes, argument and selector combinations, and malformed grammar on both stdlib routes. | #6651 | format-conformance-seeded-templates | String | source+embedded | portable | string-materialization | green | - |
 | selector-binary | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#formatting-traits) | Binary selector formats an integer in base two | #6781 | format-conformance-selector-binary | String | source+embedded | portable | string-materialization | green | - |
 | selector-lower-exp | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#formatting-traits) | Lower exponent selector normalizes the significand | #6783 | format-conformance-selector-lower-exp | String | source+embedded | portable | string-materialization | green | - |
 | selector-lower-hex | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#formatting-traits) | Lower hexadecimal preserves the nominal width of negative i8 | #6781 | format-conformance-selector-lower-hex | String | source+embedded | portable | string-materialization | green | - |

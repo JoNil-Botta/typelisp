@@ -1,0 +1,15 @@
+runtime-success	literal-empty
+runtime-success	literal-text
+runtime-success	escaped-braces
+runtime-success	selection-0
+runtime-success	selection-1
+runtime-success	selection-2
+runtime-success	selection-3
+runtime-success	selection-4
+runtime-success	selection-5
+compile-fail	unmatched-open
+compile-fail	unmatched-close
+compile-fail	selector-unknown
+compile-fail	option-order
+compile-fail	precision-missing
+compile-fail	whitespace-interior

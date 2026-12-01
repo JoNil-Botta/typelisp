@@ -1,0 +1,6 @@
+# Native integration cases: aliases of a `&mut` payload bound by a borrowed match that stay accepted (#10309).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+view_alias_after_borrow|all|0,1,2|tests/integration/view_alias_after_borrow.tl|42|-|-|-|-
+view_alias_cursor|all|0,1,2|tests/integration/view_alias_cursor.tl|42|-|-|-|-
+view_alias_read_only|all|0,1,2|tests/integration/view_alias_read_only.tl|42|-|-|-|-

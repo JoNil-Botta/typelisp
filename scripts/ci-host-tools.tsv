@@ -28,3 +28,4 @@ realpath	linux	linux-self-compile-measurement	command -v realpath	install coreut
 PowerShell 7 (pwsh)	windows	stage2-compile-profile-verifier,tlci-native-route-sustained-stress	command -v pwsh	install PowerShell 7 (winget install Microsoft.PowerShell)
 GDB	linux	stage2-linux-stack-protection,stage2-archive-cancellation	command -v gdb	install GDB for guard-fault and archive cancellation witnesses
 jq	all	stage2-format-conformance	command -v jq	install jq (Debian/Ubuntu: apt install jq, Fedora: dnf install jq, Windows: winget install jqlang.jq)
+coreutils timeout	all	stage2-format-conformance	timeout --kill-after=1s 2s sh -c :	install coreutils (on Windows, use the Git Bash coreutils)

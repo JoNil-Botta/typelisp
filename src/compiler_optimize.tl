@@ -86367,6 +86367,14 @@
     (owned_view.compiler-owned-reference-shared-view uses)
     instr))
 
+;; Sinking runs an operator on fewer paths, so only its own faults matter. The
+;; proven division forms stay where they are even with a literal divisor: the
+;; moved divide does not pay for itself in the successor.
+(define (opt-successor-sink-binop? [op : (& op ir.CompilerIrBinOp)]) : bool
+  (match op
+    [(or (SafeDiv) (SafeMod)) false]
+    [_ (not (ir.compiler-ir-binop-may-fault? op))]))
+
 ;; `Global`/`RuntimeGlobal` operands are implicit mutable reads, not stable
 ;; scalar values. The listed instruction forms are pure only when their value
 ;; operands do not introduce one of those hidden reads.
@@ -86452,7 +86460,7 @@
         (opt-successor-sink-read-clear? index last-barrier true))]
     [(BinOp _ op lhs rhs _)
       (and
-        (ir.compiler-ir-binop-speculatable? (& op) (& rhs))
+        (opt-successor-sink-binop? (& op))
         (opt-successor-sink-operand-ok? (<= last-barrier index) (& lhs))
         (opt-successor-sink-operand-ok? (<= last-barrier index) (& rhs))
         (opt-successor-sink-read-clear?
@@ -86491,7 +86499,7 @@
           (opt-successor-sink-remat-value? clear? (& offset)))]
       [(BinOp _ op lhs rhs _)
         (and
-          (ir.compiler-ir-binop-speculatable? (& op) (& rhs))
+          (opt-successor-sink-binop? (& op))
           (opt-successor-sink-remat-value? clear? (& lhs))
           (opt-successor-sink-remat-value? clear? (& rhs)))]
       [_ false])))
@@ -91176,7 +91184,7 @@
          (Bitcast _ _ _ _) (UnOp _ _ _ _) (Select _) (Pack _ _ _)
          (Word _ _ _ _))
       true]
-    [(BinOp _ op _ rhs _) (ir.compiler-ir-binop-speculatable? (& op) (& rhs))]
+    [(BinOp _ op _ _ _) (opt-successor-sink-binop? (& op))]
     [_ false]))
 
 ;; The group rooted at `start`: every later check on the same base, up to the

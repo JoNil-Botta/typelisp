@@ -932,7 +932,7 @@ integration_windows_register_plans_batch() {
     [ -s "$_win_plans_list" ] || return 0
     ci_timing_set_now_ms || return 1
     _windows_plan_started=$CI_TIMING_NOW_MS
-    _win_forced_list=$(windows_manifest_assembly_assertion_cases | tr '\n' ' ')
+    _win_forced_list=$WINDOWS_MANIFEST_ASSEMBLY_ASSERTION_CASES
     _win_artifacts_file=${WINDOWS_COFF_ARTIFACTS:-$WORKDIR/windows-coff.artifacts}
     _win_reasons_file=${WINDOWS_COFF_FALLBACK_REASONS:-$WORKDIR/windows-coff-fallback-reasons.txt}
     _win_counts_file="$WORKDIR/windows-coff-register.counts"
@@ -1132,12 +1132,10 @@ EOF
 # This list is deliberately independent of the plan classification above. The
 # validator compares the two sets so adding or deleting an assembly assertion
 # cannot silently leave a stale force-assembly exemption.
+WINDOWS_MANIFEST_ASSEMBLY_ASSERTION_CASES='stdlib_string string_eq u64_float_casts'
 windows_manifest_assembly_assertion_cases() {
-    cat <<'EOF'
-stdlib_string
-string_eq
-u64_float_casts
-EOF
+    # shellcheck disable=SC2086
+    printf '%s\n' $WINDOWS_MANIFEST_ASSEMBLY_ASSERTION_CASES
 }
 
 windows_manifest_assembly_reason() {
@@ -2110,7 +2108,7 @@ integration_build_dedup_plan() {
     _dedup_counts="$WORKDIR/manifest.dedup-counts"
     _dedup_forced=
     if [ "$HOST_OS" = windows ]; then
-        _dedup_forced=$(windows_manifest_assembly_assertion_cases | tr '\n' ' ')
+        _dedup_forced=$WINDOWS_MANIFEST_ASSEMBLY_ASSERTION_CASES
     fi
     _dedup_work_root="target/integration-verify/$HOST_OS$INTEGRATION_SHARD_SUFFIX"
     awk -F '|' \
@@ -2250,7 +2248,7 @@ integration_batch_queue() {
     [ -f "$_queue_manifest" ] || _queue_manifest=$NORMALIZED_MANIFEST
     _queue_forced=
     if [ "$HOST_OS" = windows ]; then
-        _queue_forced=$(windows_manifest_assembly_assertion_cases | tr '\n' ' ')
+        _queue_forced=$WINDOWS_MANIFEST_ASSEMBLY_ASSERTION_CASES
     fi
     awk -F '|' \
         -v dir="$WORKDIR" \
@@ -3033,10 +3031,17 @@ assert_manifest_case() {
 
     write_expected_stream "$_stdout_spec" "$_expected_stdout"
     write_expected_stream "$_stderr_spec" "$_expected_stderr"
-    normalized_stream "$_expected_stdout" "$_expected_stdout_cmp"
-    normalized_stream "$_expected_stderr" "$_expected_stderr_cmp"
-    normalized_stream "$_stdout" "$_stdout_cmp"
-    normalized_stream "$_stderr" "$_stderr_cmp"
+    if [ "$HOST_OS" = linux ]; then
+        _expected_stdout_cmp=$_expected_stdout
+        _expected_stderr_cmp=$_expected_stderr
+        _stdout_cmp=$_stdout
+        _stderr_cmp=$_stderr
+    else
+        normalized_stream "$_expected_stdout" "$_expected_stdout_cmp"
+        normalized_stream "$_expected_stderr" "$_expected_stderr_cmp"
+        normalized_stream "$_stdout" "$_stdout_cmp"
+        normalized_stream "$_stderr" "$_stderr_cmp"
+    fi
 
     _case_failed=0
     if [ "$case_timed_out" -eq 1 ]; then
@@ -4203,11 +4208,6 @@ windows_process_manifest_link_results() {
             bad = 1
             exit 1
         }
-        function file_exists(p,    rc, tmp) {
-            rc = (getline tmp < p)
-            close(p)
-            return rc >= 0
-        }
         function write_expected_or_defer(spec, out_path,    i, len, ch, nxt, decoded) {
             if (spec == "" || spec == "-") {
                 printf "" > out_path
@@ -4268,14 +4268,11 @@ windows_process_manifest_link_results() {
                 if (timing_file != "") {
                     printf "%s\t%s\t%s\t%s\t%s\t%s\n", timing_gate, owner, "link", elapsed, tstatus, timing_host >> timing_file
                 }
-                if (status == "ok") {
-                    if (!file_exists(workdir "/" owner "/" owner ".exe")) {
-                        link_state[owner] = "missing-exe"
-                    } else {
-                        link_state[owner] = "ok"
-                    }
-                } else {
-                    link_state[owner] = "failed"
+                # The scheduler marks a successful exit without its output
+                # as missing-output. The runner also reports a launch failure
+                # if the executable disappears after the scheduler exits.
+                link_state[owner] = status
+                if (status != "ok") {
                     print owner "\t" status "\t" code "\t" err64 "\t" cmd64 >> failures_out
                 }
             }
@@ -4296,11 +4293,6 @@ windows_process_manifest_link_results() {
                 runtime_args = pf[6]
                 extra = (nf >= 8 ? pf[8] : "")
                 if (!(owner in link_state)) continue
-                if (link_state[owner] == "missing-exe") {
-                    print "FAIL: " name " link result omitted its executable (" owner ")" > "/dev/stderr"
-                    failed_rows++
-                    continue
-                }
                 if (link_state[owner] != "ok") {
                     if (name != owner) {
                         print "FAIL: " name " link failed (shared build " owner ")" > "/dev/stderr"
@@ -4529,29 +4521,38 @@ windows_assert_queued_cases() {
     ci_timing_set_now_ms
     _assert_report_started=$CI_TIMING_NOW_MS
 
-    # Run assembly text assertions for any queued forced-assembly cases (only 3).
-    for _asm_req_case in $(windows_manifest_assembly_assertion_cases); do
-        if grep -F -x "$_asm_req_case" "$WINDOWS_QUEUED_CASES" >/dev/null 2>&1; then
-            assert_manifest_assembly_requirements "$_asm_req_case" "$WORKDIR/$_asm_req_case/$_asm_req_case.s"
-        fi
-    done
-
     _assert_timing_file=
     if ci_timing_enabled; then
         _assert_timing_file=$TYPELISP_CI_TIMING_FILE
     fi
     _assert_failures="$WORKDIR/windows-assert.failures"
     _assert_totals="$WORKDIR/windows-assert.totals"
+    _assert_asm="$WORKDIR/windows-assert.assembly"
+    _assert_passes="$WORKDIR/windows-assert.passes"
     : > "$_assert_failures" || return 1
 
-    # Single-pass awk prints PASS lines, emits run/assert timing rows, sums
-    # counters, and filters only failed rows for shell diff diagnostics.
+    # Check attribution and select forced assembly cases while streaming the
+    # queue and assertions once. Only mismatches need shell diff diagnostics.
     awk -F '\t' \
+        -v queued_file="$WINDOWS_QUEUED_CASES" \
+        -v assembly_cases="$WINDOWS_MANIFEST_ASSEMBLY_ASSERTION_CASES" \
+        -v assembly_out="$_assert_asm" \
         -v timing_file="$_assert_timing_file" \
         -v timing_gate="${TYPELISP_CI_TIMING_GATE:-ungated}" \
         -v timing_host="${TYPELISP_CI_TIMING_HOST:-$HOST_OS}" \
         -v failures_out="$_assert_failures" \
         -v totals_out="$_assert_totals" '
+        BEGIN {
+            n = split(assembly_cases, labels, " ")
+            for (i = 1; i <= n; i++) assembly[labels[i]] = 1
+            printf "" > assembly_out
+        }
+        FILENAME == queued_file {
+            sub(/\r$/, "")
+            queued[++queued_count] = $0
+            if ($0 in assembly) print $0 > assembly_out
+            next
+        }
         {
             sub(/\r$/, "")
             if ($0 == "" || $1 == "") next
@@ -4559,6 +4560,11 @@ windows_assert_queued_cases() {
             run_ms = $6; assert_ms = $7 + 0
             ex_ok = $8 + 0; out_ok = $9 + 0; err_ok = $10 + 0
             rows++
+            if (name != queued[rows]) {
+                print "FAIL: unexpected Windows integration assertion " name ", expected " queued[rows] > "/dev/stderr"
+                bad = 1
+                exit 1
+            }
             total_assert_ms += assert_ms
             if (status == "ok" && timing_file != "") {
                 printf "%s\t%s\t%s\t%s\t%s\t%s\n", timing_gate, name, "run", run_ms, code, timing_host >> timing_file
@@ -4576,12 +4582,18 @@ windows_assert_queued_cases() {
             }
         }
         END {
+            if (bad || close(assembly_out) != 0) exit 1
             if (timing_file != "") close(timing_file)
             close(failures_out)
             print (rows + 0) "|" (failed_cnt + 0) "|" (total_assert_ms + 0) > totals_out
             close(totals_out)
         }
-    ' "$WINDOWS_ASSERTIONS" || return 1
+    ' "$WINDOWS_QUEUED_CASES" "$WINDOWS_ASSERTIONS" > "$_assert_passes" || return 1
+
+    while IFS= read -r _asm_req_case; do
+        assert_manifest_assembly_requirements "$_asm_req_case" "$WORKDIR/$_asm_req_case/$_asm_req_case.s"
+    done < "$_assert_asm"
+    cat "$_assert_passes" || return 1
 
     if [ -s "$_assert_failures" ]; then
         while IFS="$(printf '\t')" read -r \
@@ -5042,7 +5054,7 @@ integration_batch_sentinel() {
         integration_batch_group_run "$_group" "$COMPILER" compile \
             "$_sent_src" -o "$_sent_ref" \
             > "$WORKDIR/batch-$_group.sentinel.stdout" \
-            2> "$WORKDIR/batch-$_group.sentinel.stderr"
+            2> "$WORKDIR/batch-$_group.sentinel.stderr" || return 1
         if ! cmp -s "$_sent_asm" "$_sent_ref"; then
             echo "FAIL: batched and standalone assembly differ for $_sent_src" >&2
             echo "  batch:      $_sent_asm" >&2
@@ -5352,7 +5364,7 @@ ci_timing_run manifest dedup integration_build_dedup_plan || exit 1
 echo "[integration] build deduplication: $INTEGRATION_UNIQUE_BUILDS unique build(s) for $INTEGRATION_TOTAL_CASES case(s) ($INTEGRATION_DEDUP_ALIAS_CASES deduplicated alias(es))"
 
 ci_timing_run manifest batch-compile integration_prepare
-integration_batch_sentinel
+ci_timing_run manifest batch-sentinel integration_batch_sentinel
 
 # Create per-case output directories for deduplicated aliases in one batch so
 # neither Linux nor Windows creates them in per-row loops.
@@ -5365,18 +5377,7 @@ fi
 failed=0
 ran=0
 
-if [ "$HOST_OS" = windows ]; then
-    if ! windows_build_and_assemble_manifest; then
-        exit 1
-    fi
-fi
-
-while IFS='|' read -r owner name source want stdout_spec runtime_args deps extra suite_members || [ -n "$name" ]; do
-    [ "$HOST_OS" != windows ] || break
-    case "$name" in
-        "" | \#*) continue ;;
-    esac
-
+integration_linux_case() {
     expected_stderr_spec=-
     stage_stdlib=0
     manifest_row_split_opt_level "${extra:-}"
@@ -5408,148 +5409,145 @@ while IFS='|' read -r owner name source want stdout_spec runtime_args deps extra
     stderr="$case_dir/$name.stderr"
     run_shell_stderr="$case_dir/$name.run-shell.stderr"
 
-    if [ "$HOST_OS" = windows ]; then
-        continue
-    else
-        if [ "$name" = "$owner" ]; then
-            work_src_rel="target/integration-verify/$HOST_OS$INTEGRATION_SHARD_SUFFIX/$name/$name.tl"
-            work_src="$case_dir/$name.tl"
-            obj="$case_dir/$name.o"
-            build_stdout="$case_dir/$name.build.stdout"
-            build_stderr="$case_dir/$name.build.stderr"
+    if [ "$name" = "$owner" ]; then
+        work_src_rel="target/integration-verify/$HOST_OS$INTEGRATION_SHARD_SUFFIX/$name/$name.tl"
+        work_src="$case_dir/$name.tl"
+        obj="$case_dir/$name.o"
+        build_stdout="$case_dir/$name.build.stdout"
+        build_stderr="$case_dir/$name.build.stderr"
 
-            echo "[$name] build -> run ($HOST_OS)"
-            set +e
-            # Stdlib comes from the embedded payload unless the case opted into
-            # the on-disk layout (stage-stdlib), matching the staged copies.
-            if [ -s "$asm" ]; then
-                # Produced by the batch pre-pass. A failed chunk removes its
-                # outputs, so reaching here with no assembly means compiling now.
-                INTEGRATION_BATCHED_CASES=$((INTEGRATION_BATCHED_CASES + 1))
-                : > "$build_stdout"
-                : > "$build_stderr"
-                true
-            elif [ "$stage_stdlib" -eq 1 ]; then
-                INTEGRATION_STANDALONE_COMPILES=$((INTEGRATION_STANDALONE_COMPILES + 1))
-                # shellcheck disable=SC2086
-                ci_timing_run "$name" compile integration_standalone_compile "$case_dir/standalone.memory" \
-                    "$COMPILER" compile "$work_src_rel" --verify-ir \
-                    --stdlib-root "$ROOT/stdlib" --stdlib-root "$ROOT/src" -o "$asm" \
-                    $opt_level_args \
-                    > "$build_stdout" 2> "$build_stderr"
-            else
-                INTEGRATION_STANDALONE_COMPILES=$((INTEGRATION_STANDALONE_COMPILES + 1))
-                # shellcheck disable=SC2086
-                ci_timing_run "$name" compile integration_standalone_compile "$case_dir/standalone.memory" \
-                    "$COMPILER" compile "$work_src_rel" --verify-ir \
-                    --stdlib-root "$ROOT/src" -o "$asm" \
-                    $opt_level_args \
-                    > "$build_stdout" 2> "$build_stderr"
-            fi
-            build_rc=$?
-            set -e
-            if [ "$build_rc" -ne 0 ]; then
-                echo "FAIL: $name compile failed" >&2
-                show_compile_failure_diagnostics \
-                    "$name" \
-                    "$build_rc" \
-                    "$COMPILER" \
-                    "$work_src" \
-                    linux-x86_64 \
-                    "$build_stdout" \
-                    "$build_stderr" \
-                    "$asm" \
-                    "compile $work_src_rel --verify-ir --stdlib-root $ROOT/src -o $asm $opt_level_args (stage-stdlib=$stage_stdlib)"
-                printf 'failed\n' > "$case_dir/.build-status"
-                failed=$((failed + 1))
-                ran=$((ran + 1))
-                continue
-            fi
-            if integration_diagnostic_only "$case_dir" "$name"; then
-                printf 'diagnostic-only\n' > "$case_dir/.build-status"
-                ran=$((ran + 1))
-                continue
-            fi
-            if ! ci_timing_run "$name" assemble \
-                "$COMPILER" assemble "$asm" -o "$obj" >> "$build_stdout" 2>> "$build_stderr"; then
-                echo "FAIL: $name assemble failed" >&2
-                show_build_streams "$build_stdout" "$build_stderr"
-                printf 'failed\n' > "$case_dir/.build-status"
-                failed=$((failed + 1))
-                ran=$((ran + 1))
-                continue
-            fi
-            entry=$(ci_timing_run "$name" entry-selection \
-                linux_entry_symbol_for_asm "$asm") || exit $?
-            if ! native_objs=$(compile_linux_c_deps "$deps" "$case_dir" "$build_stdout" "$build_stderr"); then
-                echo "FAIL: $name C dependency compile failed" >&2
-                show_build_streams "$build_stdout" "$build_stderr"
-                printf 'failed\n' > "$case_dir/.build-status"
-                failed=$((failed + 1))
-                ran=$((ran + 1))
-                continue
-            fi
-            # Programs with no native FFI objects link freestanding (no libc, no
-            # loader) like every other typelisp binary. Tests that pull in native
-            # objects opt into the C toolchain and still link against libc.
-            if [ -n "$native_objs" ]; then
-                link_extra="-dynamic-linker /lib64/ld-linux-x86-64.so.2 -lc"
-            else
-                link_extra="-static"
-            fi
-            stdlib_archive=$(linux_stdlib_archive_for_asm "$asm" "${COMPILER:-}")
-            if [ -n "$stdlib_archive" ]; then
-                link_extra="$link_extra -z noexecstack --gc-sections -z start-stop-gc --start-group $stdlib_archive --end-group"
-            fi
-            # shellcheck disable=SC2086
-            if ! ci_timing_run "$name" link \
-                ld "$obj" $native_objs -o "$bin" $link_extra -e "$entry" \
-                >> "$build_stdout" 2>> "$build_stderr"; then
-                echo "FAIL: $name link failed" >&2
-                show_build_streams "$build_stdout" "$build_stderr"
-                printf 'failed\n' > "$case_dir/.build-status"
-                failed=$((failed + 1))
-                ran=$((ran + 1))
-                continue
-            fi
-            printf 'ok\n' > "$case_dir/.build-status"
-        else
-            echo "[$name] run (reusing build $owner, $HOST_OS)"
-            _owner_status=failed
-            if [ -f "$owner_dir/.build-status" ]; then
-                IFS= read -r _owner_status < "$owner_dir/.build-status" || _owner_status=failed
-            fi
-            if [ "$_owner_status" = diagnostic-only ]; then
-                ran=$((ran + 1))
-                continue
-            fi
-            if [ "$_owner_status" != ok ]; then
-                echo "FAIL: $name build failed (shared build $owner)" >&2
-                failed=$((failed + 1))
-                ran=$((ran + 1))
-                continue
-            fi
-        fi
-
+        echo "[$name] build -> run ($HOST_OS)"
         set +e
-        if ci_timing_enabled; then
-            ci_timing_set_now_ms
-            run_started=$CI_TIMING_NOW_MS
+        # Stdlib comes from the embedded payload unless the case opted into
+        # the on-disk layout (stage-stdlib), matching the staged copies.
+        if [ -s "$asm" ]; then
+            # Produced by the batch pre-pass. A failed chunk removes its
+            # outputs, so reaching here with no assembly means compiling now.
+            INTEGRATION_BATCHED_CASES=$((INTEGRATION_BATCHED_CASES + 1))
+            : > "$build_stdout"
+            : > "$build_stderr"
+            true
+        elif [ "$stage_stdlib" -eq 1 ]; then
+            INTEGRATION_STANDALONE_COMPILES=$((INTEGRATION_STANDALONE_COMPILES + 1))
+            # shellcheck disable=SC2086
+            ci_timing_run "$name" compile integration_standalone_compile "$case_dir/standalone.memory" \
+                "$COMPILER" compile "$work_src_rel" --verify-ir \
+                --stdlib-root "$ROOT/stdlib" --stdlib-root "$ROOT/src" -o "$asm" \
+                $opt_level_args \
+                > "$build_stdout" 2> "$build_stderr"
+        else
+            INTEGRATION_STANDALONE_COMPILES=$((INTEGRATION_STANDALONE_COMPILES + 1))
+            # shellcheck disable=SC2086
+            ci_timing_run "$name" compile integration_standalone_compile "$case_dir/standalone.memory" \
+                "$COMPILER" compile "$work_src_rel" --verify-ir \
+                --stdlib-root "$ROOT/src" -o "$asm" \
+                $opt_level_args \
+                > "$build_stdout" 2> "$build_stderr"
         fi
-        # Keep shell crash notices (for example dash's "Segmentation fault
-        # (core dumped)") out of both the program stderr comparison and this
-        # runner's global stderr. The manifest still checks the exact exit code.
-        # shellcheck disable=SC2086
-        run_linux_manifest_program \
-            "$bin" "$stdout" "$stderr" "$run_shell_stderr" \
-            $(deps_or_empty "$runtime_args")
-        got=$?
+        build_rc=$?
         set -e
-        if ci_timing_enabled; then
-            ci_timing_set_now_ms
-            run_finished=$CI_TIMING_NOW_MS
-            ci_timing_record_elapsed "$name" run "$((run_finished - run_started))" "$got"
+        if [ "$build_rc" -ne 0 ]; then
+            echo "FAIL: $name compile failed" >&2
+            show_compile_failure_diagnostics \
+                "$name" \
+                "$build_rc" \
+                "$COMPILER" \
+                "$work_src" \
+                linux-x86_64 \
+                "$build_stdout" \
+                "$build_stderr" \
+                "$asm" \
+                "compile $work_src_rel --verify-ir --stdlib-root $ROOT/src -o $asm $opt_level_args (stage-stdlib=$stage_stdlib)"
+            printf 'failed\n' > "$case_dir/.build-status"
+            failed=$((failed + 1))
+            ran=$((ran + 1))
+            return 0
         fi
+        if integration_diagnostic_only "$case_dir" "$name"; then
+            printf 'diagnostic-only\n' > "$case_dir/.build-status"
+            ran=$((ran + 1))
+            return 0
+        fi
+        if ! ci_timing_run "$name" assemble \
+            "$COMPILER" assemble "$asm" -o "$obj" >> "$build_stdout" 2>> "$build_stderr"; then
+            echo "FAIL: $name assemble failed" >&2
+            show_build_streams "$build_stdout" "$build_stderr"
+            printf 'failed\n' > "$case_dir/.build-status"
+            failed=$((failed + 1))
+            ran=$((ran + 1))
+            return 0
+        fi
+        entry=$(ci_timing_run "$name" entry-selection \
+            linux_entry_symbol_for_asm "$asm") || exit $?
+        if ! native_objs=$(compile_linux_c_deps "$deps" "$case_dir" "$build_stdout" "$build_stderr"); then
+            echo "FAIL: $name C dependency compile failed" >&2
+            show_build_streams "$build_stdout" "$build_stderr"
+            printf 'failed\n' > "$case_dir/.build-status"
+            failed=$((failed + 1))
+            ran=$((ran + 1))
+            return 0
+        fi
+        # Programs with no native FFI objects link freestanding (no libc, no
+        # loader) like every other typelisp binary. Tests that pull in native
+        # objects opt into the C toolchain and still link against libc.
+        if [ -n "$native_objs" ]; then
+            link_extra="-dynamic-linker /lib64/ld-linux-x86-64.so.2 -lc"
+        else
+            link_extra="-static"
+        fi
+        stdlib_archive=$(linux_stdlib_archive_for_asm "$asm" "${COMPILER:-}")
+        if [ -n "$stdlib_archive" ]; then
+            link_extra="$link_extra -z noexecstack --gc-sections -z start-stop-gc --start-group $stdlib_archive --end-group"
+        fi
+        # shellcheck disable=SC2086
+        if ! ci_timing_run "$name" link \
+            ld "$obj" $native_objs -o "$bin" $link_extra -e "$entry" \
+            >> "$build_stdout" 2>> "$build_stderr"; then
+            echo "FAIL: $name link failed" >&2
+            show_build_streams "$build_stdout" "$build_stderr"
+            printf 'failed\n' > "$case_dir/.build-status"
+            failed=$((failed + 1))
+            ran=$((ran + 1))
+            return 0
+        fi
+        printf 'ok\n' > "$case_dir/.build-status"
+    else
+        echo "[$name] run (reusing build $owner, $HOST_OS)"
+        _owner_status=failed
+        if [ -f "$owner_dir/.build-status" ]; then
+            IFS= read -r _owner_status < "$owner_dir/.build-status" || _owner_status=failed
+        fi
+        if [ "$_owner_status" = diagnostic-only ]; then
+            ran=$((ran + 1))
+            return 0
+        fi
+        if [ "$_owner_status" != ok ]; then
+            echo "FAIL: $name build failed (shared build $owner)" >&2
+            failed=$((failed + 1))
+            ran=$((ran + 1))
+            return 0
+        fi
+    fi
+
+    set +e
+    if ci_timing_enabled; then
+        ci_timing_set_now_ms
+        run_started=$CI_TIMING_NOW_MS
+    fi
+    # Keep shell crash notices (for example dash's "Segmentation fault
+    # (core dumped)") out of both the program stderr comparison and this
+    # runner's global stderr. The manifest still checks the exact exit code.
+    case "$runtime_args" in -) runtime_args= ;; esac
+    # shellcheck disable=SC2086
+    run_linux_manifest_program \
+        "$bin" "$stdout" "$stderr" "$run_shell_stderr" \
+        $runtime_args
+    got=$?
+    set -e
+    if ci_timing_enabled; then
+        ci_timing_set_now_ms
+        run_finished=$CI_TIMING_NOW_MS
+        ci_timing_record_elapsed "$name" run "$((run_finished - run_started))" "$got"
     fi
 
     assert_manifest_case \
@@ -5562,7 +5560,93 @@ while IFS='|' read -r owner name source want stdout_spec runtime_args deps extra
         "$stderr" \
         "$case_dir" \
         "$run_shell_stderr"
-done < "$MANIFEST_PLAN"
+}
+
+# Hold each source's variants and the build aliases on one worker. The two
+# compiler smokes that share target/typelisp-fs also need the same worker.
+# Each row still has its own output directory and temporary root.
+integration_linux_worker() {
+    set -e
+    _linux_worker=$1
+    if ci_timing_enabled; then
+        TYPELISP_CI_TIMING_FILE="$_linux_worker.timing"
+        export TYPELISP_CI_TIMING_FILE
+        : > "$TYPELISP_CI_TIMING_FILE"
+    fi
+    while IFS='|' read -r owner name source want stdout_spec runtime_args deps extra suite_members; do
+        TMPDIR="$WORKDIR/$name" integration_linux_case
+    done < "$_linux_worker.plan"
+    printf '%s|%s|%s|%s\n' \
+        "$ran" "$failed" "$INTEGRATION_BATCHED_CASES" "$INTEGRATION_STANDALONE_COMPILES" \
+        > "$_linux_worker.counts"
+}
+
+integration_linux_manifest() {
+    _linux_pool="$WORKDIR/.native-tail"
+    mkdir -p "$_linux_pool" || return 1
+    awk -F '|' -v pool="$_linux_pool" -v workers="$INTEGRATION_POOL_WORKERS" '
+        BEGIN {
+            for (i = 1; i <= workers; i++) printf "" > (pool "/" i ".plan")
+        }
+        {
+            source = $3
+            if (source == "src/tests/compiler_codegen_smoke_suite.tl" ||
+                source == "src/tests/compiler_lower_smoke.tl")
+                source = "typelisp-fs"
+            if (!(source in worker)) worker[source] = (assigned++ % workers) + 1
+            print > (pool "/" worker[source] ".plan")
+        }
+        END {
+            for (i = 1; i <= workers; i++)
+                if (close(pool "/" i ".plan") != 0) exit 1
+        }
+    ' "$MANIFEST_PLAN" || return 1
+
+    _linux_pids=
+    _linux_index=1
+    while [ "$_linux_index" -le "$INTEGRATION_POOL_WORKERS" ]; do
+        _linux_worker="$_linux_pool/$_linux_index"
+        integration_linux_worker "$_linux_worker" \
+            > "$_linux_worker.stdout" 2> "$_linux_worker.stderr" 9>&2 &
+        _linux_pids="$_linux_pids $!"
+        _linux_index=$((_linux_index + 1))
+    done
+
+    _linux_index=1
+    _linux_status=0
+    for _linux_pid in $_linux_pids; do
+        _linux_worker="$_linux_pool/$_linux_index"
+        _linux_worker_status=0
+        wait "$_linux_pid" || _linux_worker_status=$?
+        cat "$_linux_worker.stdout" || _linux_status=1
+        cat "$_linux_worker.stderr" >&2 || _linux_status=1
+        if ci_timing_enabled; then
+            cat "$_linux_worker.timing" >> "$TYPELISP_CI_TIMING_FILE" || _linux_status=1
+        fi
+        if [ "$_linux_worker_status" -ne 0 ] ||
+            ! IFS='|' read -r _linux_ran _linux_failed _linux_batched _linux_standalone < "$_linux_worker.counts"; then
+            echo "FAIL: Linux integration worker $_linux_index did not complete (exit $_linux_worker_status)" >&2
+            _linux_status=1
+        else
+            ran=$((ran + _linux_ran))
+            failed=$((failed + _linux_failed))
+            INTEGRATION_BATCHED_CASES=$((INTEGRATION_BATCHED_CASES + _linux_batched))
+            INTEGRATION_STANDALONE_COMPILES=$((INTEGRATION_STANDALONE_COMPILES + _linux_standalone))
+        fi
+        _linux_index=$((_linux_index + 1))
+    done
+    [ "$_linux_status" -eq 0 ] || return "$_linux_status"
+    if [ "$ran" -ne "$INTEGRATION_TOTAL_CASES" ]; then
+        echo "FAIL: Linux integration ran $ran of $INTEGRATION_TOTAL_CASES manifest cases" >&2
+        return 1
+    fi
+}
+
+if [ "$HOST_OS" = linux ]; then
+    ci_timing_run manifest native-tail integration_linux_manifest || exit 1
+else
+    windows_build_and_assemble_manifest || exit 1
+fi
 
 if [ "$HOST_OS" = windows ] && [ "$WINDOWS_LINK_REQUESTS" -gt 0 ]; then
     if ! windows_run_manifest_links; then
@@ -5654,7 +5738,7 @@ fi
 # shard other gates read, so exactly that shard runs them.
 if [ "$INTEGRATION_SHARD_CANONICAL" -eq 1 ]; then
     if [ "$HOST_OS" = linux ]; then
-        run_linux_fixture_cases
+        ci_timing_run manifest fixtures run_linux_fixture_cases
     else
         run_backend_cmp_mem_fold_parity_fixtures
         run_windows_backend_fixtures

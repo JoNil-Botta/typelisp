@@ -29,7 +29,7 @@ stdlib/idna_unicode12.tl	stage2-idna-unicode12-data	@stdlib	Direct tracked input
 stdlib/io.tl	stage2-stdlib-modules-and-fixtures,stage2-format-conformance	@stdlib	Shared stdlib verifier and format conformance input.
 stdlib/net_windows_winsock.tl	no-libc-dependency-guard	@stdlib	Direct tracked input named by its owning verifier or compile manifest.
 stdlib/runtime.tl	stage2-native-link-generated-programs,tlci-mutation-bootstrap-fixpoint	@stdlib	Direct tracked input named by its owning verifier or compile manifest.
-stdlib/string.tl	integration-manifest-validator-self-tests,tlci-mutation-bootstrap-fixpoint	@stdlib	Direct tracked input named by its owning verifier or compile manifest.
+stdlib/string.tl	integration-manifest-validator-self-tests,tlci-mutation-bootstrap-fixpoint,embedded-stdlib-build-payload	@stdlib	Direct tracked input named by its owning verifier or compile manifest.
 stdlib/tests/core_macros_for_missing_protocol.tl	stage2-compile-profile-verifier	@stdlib	Direct tracked input named by its owning verifier or compile manifest.
 stdlib/math.tl	stage2-public-tool-affected-map,stage2-public-tool-cli-transcripts-1,stage2-public-tool-cli-transcripts-2,stage2-public-tool-cli-transcripts-3,stage2-public-tool-corpora	@stdlib	Declared primary source or suite member in the reviewed fixture inventories.
 stdlib/crypto_aes_core.tl	stage2-crypto-stack-residue,stage2-crypto-aes-fixed-work-asm-shape-gate,stage2-crypto-gcm-fixed-work-asm-shape-gate,stage2-inline-typelisp-tests	@stdlib	Shared AES core changes affect both mode and public reclaim chains.

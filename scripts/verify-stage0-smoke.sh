@@ -143,7 +143,7 @@ echo "[stage0-smoke] compare source-root and embedded stdlib diagnostics"
         exit 1
     fi
     if ! grep -F \
-        "queue.deque: cleanup-owning element type struct_CleanupToken is unsupported" \
+        "queue.deque: cleanup-owning element type struct_0_12_CleanupToken is unsupported" \
         source-root.stderr >/dev/null; then
         echo "deque cleanup boundary diagnostic changed" >&2
         sed 's/^/  /' source-root.stderr >&2 || true

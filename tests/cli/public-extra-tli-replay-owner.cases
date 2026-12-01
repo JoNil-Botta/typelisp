@@ -31,7 +31,7 @@ file consumer.tl
 end-file
 file nominal_consumer.tl
 (import provider)
-(import stdlib.hashmap.generated.String.provider.MyVal as map)
+(import stdlib.hashmap.generated.String.struct_8_provider5_MyVal as map)
 
 (define (main) : i64
   (let [table (provider.new-nominal-map)]

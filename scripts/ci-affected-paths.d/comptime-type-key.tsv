@@ -1,0 +1,3 @@
+path	required	advisory	reason
+tests/integration/comptime_type_key.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@corpus	Primary type-key reflection fixture declared in the integration manifest.
+tests/integration/comptime_type_key_owner.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@corpus	Defines the lifetime-parameterized nominal used in the type-key reflection fixture.

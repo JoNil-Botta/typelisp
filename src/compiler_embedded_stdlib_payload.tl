@@ -1,4 +1,4 @@
-;; Explicit compressed compile-only inputs for the embedded stdlib payload.
+;; Explicit compressed source inputs for the embedded stdlib payload.
 (import stdlib.string)
 (import compiler_embedded_stdlib_payload_dictionary as dictionary)
 
@@ -182,6 +182,12 @@
 
 (include-str-lzss payload-leb128 "../stdlib/leb128.tl")
 
+(include-str-lzss payload-fs-rooted "../stdlib/fs_rooted.tl")
+
+(include-str-lzss payload-fs-rooted-linux "../stdlib/fs_rooted_linux.tl")
+
+(include-str-lzss payload-fs-rooted-windows "../stdlib/fs_rooted_windows.tl")
+
 (defenum CompilerEmbeddedStdlibPayload
   (CompilerEmbeddedStdlibPayloadNone)
   (CompilerEmbeddedStdlibPayloadSome (__tl_dyn-array u8)))
@@ -261,6 +267,12 @@
       (compiler-embedded-stdlib-payload-copy payload-ffi)]
     [(string.eq suffix "fs.tl")
       (compiler-embedded-stdlib-payload-copy payload-fs)]
+    [(string.eq suffix "fs_rooted.tl")
+      (compiler-embedded-stdlib-payload-copy payload-fs-rooted)]
+    [(string.eq suffix "fs_rooted_linux.tl")
+      (compiler-embedded-stdlib-payload-copy payload-fs-rooted-linux)]
+    [(string.eq suffix "fs_rooted_windows.tl")
+      (compiler-embedded-stdlib-payload-copy payload-fs-rooted-windows)]
     [(string.eq suffix "format.tl")
       (compiler-embedded-stdlib-payload-copy payload-format)]
     [(string.eq suffix "format_writer_core.tl")
@@ -372,7 +384,7 @@
     [else (CompilerEmbeddedStdlibPayloadNone)]))
 
 (define (compiler-embedded-stdlib-payload-suffix-count) : i64
-  84)
+  87)
 
 (define (compiler-embedded-stdlib-payload-suffix-at [index : i64]) : String
   (match index
@@ -460,4 +472,7 @@
     [81 "x509_time.tl"]
     [82 "x509.tl"]
     [83 "leb128.tl"]
+    [84 "fs_rooted.tl"]
+    [85 "fs_rooted_linux.tl"]
+    [86 "fs_rooted_windows.tl"]
     [_ ""]))

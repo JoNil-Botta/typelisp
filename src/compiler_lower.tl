@@ -35330,7 +35330,7 @@
   [ctx : tc_core.TcContext]
   [args-result : ResultLowerArgs]
   [env : sym_i64_env.SymI64Env]
-  [source-id : i64]
+  [callee-id : i64]
   [name : String]
   [result-ty : ast.AstType]
   [origin : ast.AstExpr]) : ResultLowerExpr
@@ -35339,7 +35339,7 @@
       (lower-call-values
         ctx
         args-state
-        (Direct env source-id name)
+        (Direct env callee-id name)
         values
         result-ty
         origin)]
@@ -35349,7 +35349,7 @@
   [ctx : tc_core.TcContext]
   [args-result : ResultLowerCallArgs]
   [env : sym_i64_env.SymI64Env]
-  [source-id : i64]
+  [callee-id : i64]
   [name : String]
   [param-types : ast.AstTypeList]
   [result-ty : ast.AstType]
@@ -35362,7 +35362,7 @@
             (lower-internal-call-values
               ctx
               args-state
-              (Direct env source-id name)
+              (Direct env callee-id name)
               values
               param-types
               result-ty
@@ -35476,128 +35476,125 @@
   [args : ast.AstExprList]
   [result-ty : ast.AstType]
   [origin : ast.AstExpr]) : ResultLowerExpr
-  (if (lower-bytes-view-from-parts-name? (lower-global-shared-view name))
-    (lower-bytes-view-from-parts-call scope state args result-ty origin)
-    (match (lower-lookup-type-id
-      scope.ctx
-      (lower-state-type-cache state)
-      scope.env
-      scope.type-env
-      names.lookup-id)
-      [(Ok fn-ty)
-        (match (tc_core.tc-type-strip-region
-          (tc_core.tc-resolve-type scope.ctx (lower-global-shared-view fn-ty)))
-          [(CFunc _ _)
-            (let
-              [first-var : i64 (lower-state-next-var state)]
-              [lowered
-                (try
-                  (lower-function-value-or-var-id
-                    scope.ctx
-                    state
-                    scope.env
-                    names.lookup-id
-                    (ast.clone-ast-type (& fn-ty))))]
-              (match lowered
-                [(Expr value-state value _)
-                  (lower-indirect-c-abi-call
-                    scope
-                    value-state
-                    fn-ty
-                    value
-                    (LowerIndirectCallSite names.source-id first-var)
-                    args
-                    result-ty
-                    origin)]))]
-          [(Func param-types declared-result)
-            (let
-              [call-result-ty : ast.AstType
-                (lower-call-declared-result-type
-                  scope.ctx
-                  declared-result
-                  result-ty)]
-              (match (lower-direct-call-param-types
-                scope.ctx
-                scope.type-env
-                names.source-id
-                (lower-global-shared-view args)
-                (tc_core.tc-resolve-type-list scope.ctx (deref param-types)))
-                [(Ok call-param-types)
-                  (if (lower-c-abi-extern-call?
-                    scope.ctx
-                    state
-                    scope.env
-                    (if (>= names.lookup-id 0)
-                      names.lookup-id
-                      names.source-id)
-                    (lower-global-shared-view name))
-                    (lower-direct-c-abi-call
-                      scope
-                      state
-                      (if (>= names.lookup-id 0)
-                        names.lookup-id
-                        names.source-id)
-                      name
-                      args
-                      call-param-types
-                      call-result-ty
-                      origin)
-                    (if (lower-c-abi-extern-value-call?
+  (let
+    [callee-id : i64
+      (if (>= names.lookup-id 0)
+        names.lookup-id
+        names.source-id)]
+    (if (lower-bytes-view-from-parts-name? (lower-global-shared-view name))
+      (lower-bytes-view-from-parts-call scope state args result-ty origin)
+      (match (lower-lookup-type-id
+        scope.ctx
+        (lower-state-type-cache state)
+        scope.env
+        scope.type-env
+        callee-id)
+        [(Ok fn-ty)
+          (match (tc_core.tc-type-strip-region
+            (tc_core.tc-resolve-type scope.ctx (lower-global-shared-view fn-ty)))
+            [(CFunc _ _)
+              (let
+                [first-var : i64 (lower-state-next-var state)]
+                [lowered
+                  (try
+                    (lower-function-value-or-var-id
                       scope.ctx
                       state
                       scope.env
-                      (if (>= names.lookup-id 0)
-                        names.lookup-id
-                        names.source-id)
+                      callee-id
+                      (ast.clone-ast-type (& fn-ty))))]
+                (match lowered
+                  [(Expr value-state value _)
+                    (lower-indirect-c-abi-call
+                      scope
+                      value-state
+                      fn-ty
+                      value
+                      (LowerIndirectCallSite names.source-id first-var)
+                      args
+                      result-ty
+                      origin)]))]
+            [(Func param-types declared-result)
+              (let
+                [call-result-ty : ast.AstType
+                  (lower-call-declared-result-type
+                    scope.ctx
+                    declared-result
+                    result-ty)]
+                (match (lower-direct-call-param-types
+                  scope.ctx
+                  scope.type-env
+                  callee-id
+                  (lower-global-shared-view args)
+                  (tc_core.tc-resolve-type-list scope.ctx (deref param-types)))
+                  [(Ok call-param-types)
+                    (if (lower-c-abi-extern-call?
+                      scope.ctx
+                      state
+                      scope.env
+                      callee-id
                       (lower-global-shared-view name))
-                      (lower-extern-value-c-abi-call
+                      (lower-direct-c-abi-call
                         scope
                         state
-                        (if (>= names.lookup-id 0)
-                          names.lookup-id
-                          names.source-id)
+                        callee-id
+                        name
                         args
                         call-param-types
-                        (tc_core.tc-type-strip-region
-                          (tc_core.tc-resolve-type scope.ctx fn-ty))
                         call-result-ty
                         origin)
-                      (lower-direct-call-from-call-args
+                      (if (lower-c-abi-extern-value-call?
                         scope.ctx
-                        (lower-call-args-as-needed
-                          scope.ctx
-                          state
-                          scope.env
-                          scope.type-env
-                          args
-                          (lower-global-shared-view call-param-types))
+                        state
                         scope.env
-                        names.source-id
-                        name
-                        call-param-types
-                        call-result-ty
-                        origin)))]
-                [(Err message)
-                  (Err
-                    (box (lower-diagnostic-at-expr scope.ctx origin message)))]))]
-          [_
-            (lower-direct-call-from-args
-              scope.ctx
-              (lower-args scope.ctx state scope.env scope.type-env args)
-              scope.env
-              names.source-id
-              name
-              result-ty
-              origin)])]
-      [(Err _)
-        (lower-direct-call-from-args
-          scope.ctx
-          (lower-args scope.ctx state scope.env scope.type-env args)
-          scope.env
-          names.source-id
-          name
-          result-ty
-          origin)])))
+                        callee-id
+                        (lower-global-shared-view name))
+                        (lower-extern-value-c-abi-call
+                          scope
+                          state
+                          callee-id
+                          args
+                          call-param-types
+                          (tc_core.tc-type-strip-region
+                            (tc_core.tc-resolve-type scope.ctx fn-ty))
+                          call-result-ty
+                          origin)
+                        (lower-direct-call-from-call-args
+                          scope.ctx
+                          (lower-call-args-as-needed
+                            scope.ctx
+                            state
+                            scope.env
+                            scope.type-env
+                            args
+                            (lower-global-shared-view call-param-types))
+                          scope.env
+                          callee-id
+                          name
+                          call-param-types
+                          call-result-ty
+                          origin)))]
+                  [(Err message)
+                    (Err
+                      (box (lower-diagnostic-at-expr scope.ctx origin message)))]))]
+            [_
+              (lower-direct-call-from-args
+                scope.ctx
+                (lower-args scope.ctx state scope.env scope.type-env args)
+                scope.env
+                callee-id
+                name
+                result-ty
+                origin)])]
+        [(Err _)
+          (lower-direct-call-from-args
+            scope.ctx
+            (lower-args scope.ctx state scope.env scope.type-env args)
+            scope.env
+            callee-id
+            name
+            result-ty
+            origin)]))))
 
 (define (lower-direct-call-id
   [scope : LowerExprScope]

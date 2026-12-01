@@ -376,6 +376,209 @@
               (zlib-fail! state (ChecksumMismatch))))]))
     (zlib-stop state (& cursor) (Done))))
 
+;: Borrow the existing engine for one adapter call. The caller owns its arena.
+(defenum DecodeMember
+  (:lifetimes state)
+  (RawMember (&mut state deflate.Decoder))
+  (ZlibMember (&mut state Decoder)))
+
+;: A reader fills the leading bytes of a nonempty borrowed view in one attempt.
+(defenum DecodeRead
+  (ReadProgress i64)
+  (ReadEof)
+  (ReadWouldBlock)
+  (ReadError i64))
+
+;: A writer accepts the leading bytes of a nonempty borrowed view in one attempt.
+(defenum DecodeWrite
+  (WriteProgress i64)
+  (WriteWouldBlock)
+  (WriteError i64))
+
+;: Read/write errors carry the caller's numeric I/O code.
+(defenum DecodeAdapterStatus
+  (Advanced)
+  (InputNeeded)
+  (OutputNeeded)
+  (DictionaryNeeded i64)
+  (MemberDone)
+  (SourceEof)
+  (ReaderBlocked)
+  (WriterBlocked)
+  (Canceled)
+  (InvalidStaging)
+  (InvalidReadCount i64)
+  (InvalidWriteCount i64)
+  (ReaderFailed i64)
+  (WriterFailed i64)
+  (RawFailed deflate.DeflateError)
+  (ZlibFailed ZlibError))
+
+;: Per-call codec counts and the bytes transferred by this call's I/O attempt.
+;: Push transfers to the writer, pull transfers from the reader.
+(defstruct DecodeAdapterStep
+  (consumed i64)
+  (produced i64)
+  (transferred i64)
+  (status DecodeAdapterStatus))
+
+;: Pending bytes [start, end) in the corresponding caller-owned buffer.
+(defstruct DecodeRange
+  (start i64)
+  (end i64))
+
+;: Pull input staging. On completion, reuse the cursor and buffer with a fresh
+;: decoder to continue at the unread suffix. A true EOF applies at range.end.
+(defstruct DecodeInput
+  (range DecodeRange)
+  (eof bool))
+
+;: Check a staging range before borrowing any part of it.
+(define (decode-range-valid? [range : (& range DecodeRange)] [length : i64]) : bool
+  (and (>= range.start 0) (<= range.start range.end) (<= range.end length)))
+
+;: Translate the selected engine's per-call outcome into adapter status.
+(define (decode-member-step!
+  [member : (DecodeMember state)]
+  [input : (& input bytes)]
+  [output : (&mut output bytes)]
+  [eof : bool]) : DecodeAdapterStep
+  (match member
+    [(RawMember raw)
+      (let
+        [step (deflate.step! raw input output eof)]
+        (DecodeAdapterStep
+          step.consumed
+          step.produced
+          0
+          (match step.status
+            [(deflate.NeedInput) InputNeeded]
+            [(deflate.NeedOutput) OutputNeeded]
+            [(deflate.Done) MemberDone]
+            [(deflate.Error error) (RawFailed error)])))]
+    [(ZlibMember framed)
+      (let
+        [step (step! framed input output eof)]
+        (DecodeAdapterStep
+          step.consumed
+          step.produced
+          0
+          (match step.status
+            [(NeedInput) InputNeeded]
+            [(NeedOutput) OutputNeeded]
+            [(NeedDictionary id) (DictionaryNeeded id)]
+            [(Done) MemberDone]
+            [(Error error) (ZlibFailed error)])))]))
+
+;: Push input into a short writer with one caller-owned output staging buffer.
+;: Initialize pending to (DecodeRange 0 0). Retry the unconsumed input suffix.
+;: Drain pending output before advancing the codec or offering more input.
+;: Bytes written before MemberDone are tentative. On a codec error, the
+;: produced prefix of staging remains inspectable and is never queued.
+(define (decode-push!
+  [member : (DecodeMember state)]
+  [input : (& input bytes)]
+  [eof : bool]
+  [staging : (&mut staging bytes)]
+  [pending : (&mut pending DecodeRange)]
+  [destination : (&mut destination bytes)]
+  [write-once : (-> (&mut destination bytes) (& chunk bytes) DecodeWrite)]
+  [canceled : bool]) : DecodeAdapterStep
+  (let
+    [length (byte_buf.bytes-mut-length staging)]
+    (when canceled (return (DecodeAdapterStep 0 0 0 Canceled)))
+    (unless
+      (and (> length 0) (decode-range-valid? pending length))
+      (return (DecodeAdapterStep 0 0 0 InvalidStaging)))
+    (let
+      [count (- pending.end pending.start)]
+      (when
+        (> count 0)
+        (return
+          (match (write-once
+            destination
+            (byte_buf.bytes-slice-view staging pending.start count))
+            [(WriteProgress accepted)
+              (if (and (> accepted 0) (<= accepted count))
+                (begin
+                  (set! pending.start (+ pending.start accepted))
+                  (DecodeAdapterStep 0 0 accepted Advanced))
+                (DecodeAdapterStep 0 0 0 (InvalidWriteCount accepted)))]
+            [(WriteWouldBlock) (DecodeAdapterStep 0 0 0 WriterBlocked)]
+            [(WriteError code) (DecodeAdapterStep 0 0 0 (WriterFailed code))]))))
+    (let
+      [step (decode-member-step! member input staging eof)]
+      (match (& step.status)
+        [(RawFailed _) step]
+        [(ZlibFailed _) step]
+        [_
+          (if (> step.produced 0)
+            (begin
+              (set! pending.start 0)
+              (set! pending.end step.produced)
+              (DecodeAdapterStep step.consumed step.produced 0 Advanced))
+            step)]))))
+
+;: Pull tentative output from a short reader with one caller-owned input
+;: staging buffer. Initialize source to (DecodeInput (DecodeRange 0 0) false)
+;: for an empty buffer. Retain the produced output prefix before another call.
+;: SourceEof signals the read result. The next step lets the engine distinguish
+;: a complete member from truncation. No read is attempted on completion.
+(define (decode-pull!
+  [member : (DecodeMember state)]
+  [staging : (&mut staging bytes)]
+  [source : (&mut source DecodeInput)]
+  [output : (&mut output bytes)]
+  [reader-input : (& reader-input bytes)]
+  [read-once : (-> (& reader-input bytes) (&mut chunk bytes) DecodeRead)]
+  [canceled : bool]) : DecodeAdapterStep
+  (let
+    [length (byte_buf.bytes-mut-length staging)]
+    (when canceled (return (DecodeAdapterStep 0 0 0 Canceled)))
+    (unless
+      (and (> length 0) (decode-range-valid? (& source.range) length))
+      (return (DecodeAdapterStep 0 0 0 InvalidStaging)))
+    (when
+      (= (byte_buf.bytes-mut-length output) 0)
+      (return (DecodeAdapterStep 0 0 0 OutputNeeded)))
+    (let
+      [step
+        (decode-member-step!
+          member
+          (byte_buf.bytes-slice-view
+            staging
+            source.range.start
+            (- source.range.end source.range.start))
+          output
+          source.eof)]
+      (set! source.range.start (+ source.range.start step.consumed))
+      (match (& step.status)
+        [(InputNeeded)
+          (match (read-once reader-input staging)
+            [(ReadProgress count)
+              (if (and (> count 0) (<= count length))
+                (begin
+                  (set! source.range.start 0)
+                  (set! source.range.end count)
+                  (DecodeAdapterStep step.consumed step.produced count Advanced))
+                (DecodeAdapterStep
+                  step.consumed
+                  step.produced
+                  0
+                  (InvalidReadCount count)))]
+            [(ReadEof)
+              (set! source.eof true)
+              (DecodeAdapterStep step.consumed step.produced 0 SourceEof)]
+            [(ReadWouldBlock)
+              (DecodeAdapterStep step.consumed step.produced 0 ReaderBlocked)]
+            [(ReadError code)
+              (DecodeAdapterStep
+                step.consumed
+                step.produced
+                0
+                (ReaderFailed code))])]
+        [_ step]))))
+
 ;: Decode one member with the shared engine. Without a supplied dictionary,
 ;: FDICT reports DictionaryForbidden or DictionaryRequired with its identifier.
 (define (zlib-decode

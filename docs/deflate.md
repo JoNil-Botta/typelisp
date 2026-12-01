@@ -2,6 +2,8 @@
 
 `(import stdlib.compress.deflate)` provides the raw format in [RFC 1951](https://www.rfc-editor.org/rfc/rfc1951.html). It supports stored, fixed-Huffman and dynamic-Huffman blocks, overlapping matches and history across blocks. Use the [zlib module](zlib.md) for RFC 1950 framing.
 
+For incremental decoding over short reads and writes, see the [bounded I/O adapters](decode-adapters.md).
+
 [`examples/deflate_decode.tl`](../examples/deflate_decode.tl) decodes a stored member and preserves its trailing `TAIL` bytes. Both it and the conformance corpus run natively on Linux and Windows at optimization levels 0, 1 and 2.
 
 ## One-shot use

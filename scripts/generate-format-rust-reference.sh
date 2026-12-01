@@ -44,8 +44,9 @@ esac
 # offline verifier owns the full matrix and manifest schema.
 awk -F '\t' -v runtime="$runtime/" 'NR > 2 {
     if ($2 !~ /^[a-z0-9][a-z0-9-]+$/ || seen[$2]++ ||
-        ($11 != "green" && $11 != "approved-difference") ||
-        ($3 != "compile-fail" && $3 != "runtime-success") ||
+        ($11 != "green" && $11 != "approved-difference")) exit 1
+    if ($3 == "property") next
+    if (($3 != "compile-fail" && $3 != "runtime-success") ||
         ($3 == "runtime-success" && $6 != runtime $2 ".expected")) exit 1
     print $2 "\t" $3 "\t" $7 "\t" $11
 }' "$manifest" > "$work/inventory" || fail "invalid reference inventory"

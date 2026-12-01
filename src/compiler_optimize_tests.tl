@@ -1306,7 +1306,7 @@
         (let
           [_addr-taken : unit
             (opt.opt-function-addr-taken-install! 0 (& blocks))]
-          (opt.opt-dom-load-cse-blocks
+          (match (opt.opt-dom-load-cse-blocks
             profile-state
             type-segment-bases
             (& context)
@@ -1315,7 +1315,8 @@
             (& cells)
             verified?
             0
-            blocks))])))
+            blocks)
+            [(Result out _ _) out]))])))
 
 (define (opt-gvn-blocks
   [type-segment-bases : i64]

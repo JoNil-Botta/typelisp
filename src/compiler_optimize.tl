@@ -48743,6 +48743,272 @@
         [(None) instr])]
     [(No) instr]))
 
+;; --- global cell reads as load keys (the `gvn` stage) --------------------------
+;;
+;; A `Global` operand of a scalar cell (a single-word global whose address is
+;; never taken) reads the cell at each use. Here it is a load from a fixed
+;; address, keyed `GlobalField g 0`: a read the state already holds a value for
+;; uses that value, and a read followed in its block by another read of the
+;; same cell with no write between them mints `%t = mov @g` before it and binds
+;; the key to `%t`, which the dominated blocks inherit like any other load.
+;; Only a cell the function stores is minted: one it never writes is the
+;; entry-load and LICM promotion passes' (opt-global-entry-loads, the loop-scope
+;; cell tier, which prices the register it pins). The kills are the load
+;; table's: a store of the cell, a call whose mod-ref row may write it, an
+;; instruction that clears the facts. Phi uses sit on their incoming edges and
+;; Pack operands keep their cell, as in opt-global-cell-rewrite-instr.
+(define opt-dom-cell-cap : i64
+  64)
+
+(defstruct OptDomCells
+  (frame i64)
+  (count i64)
+  (stored opt_i64_i64_map.Map)
+  (at (__tl_dyn-array i64))
+  (globals (__tl_dyn-array i64))
+  (uses ir.CompilerIrUseList)
+  (scan ir.CompilerIrUseList))
+
+(defenum OptDomCellStep
+  (Step OptLoadCseState ir.CompilerIrInstr))
+
+(define (opt-dom-cell-note-store!
+  [stored : (&mut stored opt_i64_i64_map.Map)]
+  [instr : (& ir.CompilerIrInstr)]) : unit
+  (match instr
+    [(Store name _ _)
+      (opt_i64_i64_map.insert-ref! stored (ir.compiler-ir-symbol-id name) 1)]
+    [_ unit]))
+
+(define (opt-dom-cell-stored [blocks : (& blocks ir.CompilerIrBlockList)]) : opt_i64_i64_map.Map
+  (let
+    [out : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 8)]
+    (opt-blocks-visit blocks opt-dom-cell-note-store! (&mut out))
+    out))
+
+(define (opt-dom-cell-type
+  [cells : (& cells OptGlobalCellSummary)]
+  [global : i64]) : OptMaybeAstType
+  (if (opt_i64_i64_map.contains? (& cells.addr-taken) global)
+    (No)
+    (match (opt-global-cell-type-lookup cells global)
+      [(Some ty)
+        (match (& ty)
+          [(or (I64) (U64) (I32) (U32) (I16) (U16) (I8) (U8) (F64) (F32) (Bool)
+               (Char))
+            (Some (ast.clone-ast-type (& ty)))]
+          [_ (No)])]
+      [(No) (No)])))
+
+(define (opt-dom-cell-reads?
+  [uses : (&mut uses ir.CompilerIrUseList)]
+  [global : i64]
+  [instr : (& ir.CompilerIrInstr)]) : bool
+  (match instr
+    [(or (Phi _ _ _) (Pack _ _ _)) false]
+    [_
+      (let
+        [found : bool false]
+        (set! uses.len 0)
+        (ir.compiler-ir-instr-symbol-uses-into! instr uses)
+        (for [at (iterator.range 0 uses.len)]
+          (match (array-ref uses.slots at).kind
+            [(GlobalUse)
+              (when (= (array-ref uses.slots at).id global) (set! found true))]
+            [_ unit]))
+        found)]))
+
+;; Whether another read of `global` follows at `from` or later in `instrs`
+;; before anything may write the cell or any call, within the region walk's
+;; cap. A value minted across a call would live in a callee-saved register or a
+;; frame slot: LICM's cell promotion prices that, under its live-in budget.
+(define (opt-dom-cell-more-reads?
+  [load : (& (OptLoadFacts headers sources calls cells))]
+  [uses : (&mut uses ir.CompilerIrUseList)]
+  [instrs : (& instrs ir.CompilerIrInstrSeq)]
+  [from : i64]
+  [global : i64]) : bool
+  (let
+    [end : i64
+      (if (<
+        (ir.compiler-ir-instr-seq-count instrs)
+        (+ from opt-dom-load-walk-cap))
+        (ir.compiler-ir-instr-seq-count instrs)
+        (+ from opt-dom-load-walk-cap))]
+    [at : i64 from]
+    [verdict : i64 0]
+    (while (and (= verdict 0) (< at end))
+      (let
+        [instr (ir.compiler-ir-instr-seq-borrow instrs at)]
+        (cond
+          [(opt-dom-cell-reads? uses global instr) (set! verdict 1)]
+          [(or
+              (match instr
+                [(Call _ _ _ _) true]
+                [_ false])
+              (opt-addr-taken-write? instr)
+              (opt-global-snapshot-global-killed?
+                (& opt-function-addr-taken.marks)
+                (& load.cells.mod-ref)
+                load.call-memory
+                global
+                true
+                false
+                instr))
+            (set! verdict 2)]
+          [else unit]))
+      (+= at 1))
+    (= verdict 1)))
+
+(define (opt-dom-cell-rewrite
+  [global : i64]
+  [value : i64]
+  [instr : ir.CompilerIrInstr]) : ir.CompilerIrInstr
+  (let
+    [plan : opt_i64_i64_map.Map (opt_i64_i64_map.with-capacity 2)]
+    (opt_i64_i64_map.insert-ref! (&mut plan) global value)
+    (opt-global-cell-rewrite-instr
+      (&mut (ir.compiler-ir-instr-rewrite-new))
+      (& (GlobalCell plan))
+      false
+      instr)))
+
+(define (opt-dom-cell-bind
+  [type-segment-bases : i64]
+  [state : OptLoadCseState]
+  [key : (& OptLoadKey)]
+  [value : i64]) : OptLoadCseState
+  (match state
+    [(State facts table kinds table-cap epoch bases profile-state)
+      (State
+        facts
+        (opt-load-table-bind
+          (& profile-state)
+          type-segment-bases
+          table
+          table-cap
+          (opt-load-key-clone key)
+          (Var value)
+          epoch)
+        kinds
+        table-cap
+        epoch
+        bases
+        profile-state)]))
+
+;; The cell reads of instruction `at` of `instrs`, `instr` its rewritten form:
+;; each read uses the cell's value in `state`, or a minted one.
+(define (opt-dom-cell-step
+  [load : (& (OptLoadFacts headers sources calls cells))]
+  [canon : (&mut canon (__tl_dyn-array i64))]
+  [minted : (&mut minted OptDomCells)]
+  [instrs : (& instrs ir.CompilerIrInstrSeq)]
+  [at : i64]
+  [state : OptLoadCseState]
+  [instr : ir.CompilerIrInstr]) : OptDomCellStep
+  (let
+    [current : OptLoadCseState state]
+    [out : ir.CompilerIrInstr instr]
+    (set! minted.uses.len 0)
+    (match (& out)
+      [(or (Phi _ _ _) (Pack _ _ _)) unit]
+      [_ (ir.compiler-ir-instr-symbol-uses-into! (& out) (&mut minted.uses))])
+    (for [k (iterator.range 0 minted.uses.len)]
+      (let
+        [global : i64 (array-ref minted.uses.slots k).id]
+        (match (array-ref minted.uses.slots k).kind
+          [(GlobalUse)
+            (match (opt-dom-cell-type load.cells global)
+              [(Some ty)
+                (let
+                  [key : OptLoadKey
+                    (GlobalField global 0 (ast.clone-ast-type (& ty)) false)]
+                  [held : ir.CompilerIrMaybeValue
+                    (match (& current)
+                      [(State _ table _ _ _ _ _)
+                        (opt-load-table-lookup
+                          load.type-segment-bases
+                          table
+                          (& key))])]
+                  (match held
+                    [(Some (Var live))
+                      (set! out (opt-dom-cell-rewrite global live out))]
+                    [_
+                      (when
+                        (and
+                          (> minted.frame 0)
+                          (< minted.count opt-dom-cell-cap)
+                          (opt_i64_i64_map.contains? (& minted.stored) global)
+                          (match (& out)
+                            [(Mov _ _ _) false]
+                            [_ true])
+                          (opt-dom-cell-more-reads?
+                            load
+                            (&mut minted.scan)
+                            instrs
+                            (+ at 1)
+                            global))
+                        (let
+                          [fresh : i64 (+ minted.frame minted.count)]
+                          (set! (array-ref minted.at minted.count) at)
+                          (set! (array-ref minted.globals minted.count) global)
+                          (+= minted.count 1)
+                          (set!
+                            current
+                            (opt-dom-cell-bind
+                              load.type-segment-bases
+                              (opt-load-cse-advance
+                                load
+                                canon
+                                current
+                                (&
+                                  (ir.CompilerIrInstr.Mov
+                                    fresh
+                                    (Global global)
+                                    (ast.clone-ast-type (& ty))))
+                                (Other))
+                              (& key)
+                              fresh))
+                          (set! out (opt-dom-cell-rewrite global fresh out))))]))]
+              [(No) unit])]
+          [_ unit])))
+    (Step current out)))
+
+;; Insert the `mov`s minted for one block, from record `first` on, before the
+;; instructions they were minted for.
+(define (opt-dom-cell-splice
+  [cells : (& cells OptGlobalCellSummary)]
+  [minted : (& minted OptDomCells)]
+  [first : i64]
+  [slots : (__tl_dyn-array ir.CompilerIrInstr)]
+  [count : i64]) : ir.CompilerIrInstrSeq
+  (let
+    [seq : ir.CompilerIrInstrSeq (ir.CompilerIrInstrSeq slots count)]
+    [out : (__tl_dyn-array ir.CompilerIrInstr)
+      (__tl_make-array ir.CompilerIrInstr (+ count (- minted.count first)))]
+    [write : i64 0]
+    [cursor : i64 first]
+    (for [index (iterator.range 0 count)]
+      (while (and
+        (< cursor minted.count)
+        (= (array-ref minted.at cursor) index))
+        (let
+          [global : i64 (array-ref minted.globals cursor)]
+          (match (opt-dom-cell-type cells global)
+            [(Some ty)
+              (set!
+                (array-ref out write)
+                (ir.CompilerIrInstr.Mov
+                  (+ minted.frame cursor)
+                  (Global global)
+                  ty))
+              (+= write 1)]
+            [(No) unit]))
+        (+= cursor 1))
+      (set! (array-ref out write) (ir.compiler-ir-instr-seq-ref (& seq) index))
+      (+= write 1))
+    (ir.CompilerIrInstrSeq out write)))
+
 ;; Run the load-CSE step and the numbering of pure instructions over block
 ;; `id` from `state`, its instructions' operands copy-resolved first (a load's
 ;; or gep's address through `addrs` too), recording each load or expression
@@ -48753,6 +49019,7 @@
   [env : (&mut env OptCopyEnv)]
   [addrs : (&mut addrs OptCopyEnv)]
   [facts : (&mut facts OptGlobalFactTable)]
+  [minted : (&mut minted OptDomCells)]
   [index : (& index OptCfgIndex)]
   [inherit : (& inherit (__tl_dyn-array i64))]
   [id : i64]
@@ -48765,6 +49032,7 @@
     [slots : (__tl_dyn-array ir.CompilerIrInstr)
       (__tl_make-array ir.CompilerIrInstr count)]
     [current : OptLoadCseState state]
+    [first : i64 minted.count]
     [bool-chain? : bool (opt-bool-branch-chain-check-block? label instrs)]
     (for [at (iterator.range 0 count)]
       (let
@@ -48785,13 +49053,18 @@
           (match (& raw)
             [(Mov _ _ _) true]
             [_ false])]
+        [celled : ir.CompilerIrInstr
+          (match (opt-dom-cell-step load canon minted instrs at current raw)
+            [(Step next stepped)
+              (set! current next)
+              stepped])]
         [instr : ir.CompilerIrInstr
           (if (and
             bool-chain?
-            (match (& raw)
+            (match (& celled)
               [(BinOp _ op _ _ _) (opt-bool-branch-compare-op? op)]
               [_ false]))
-            raw
+            celled
             (opt-dom-gvn-instr
               load.type-segment-bases
               load.sources
@@ -48800,7 +49073,7 @@
               index
               inherit
               id
-              raw))]
+              celled))]
         [copy-dst : i64
           (match (& instr)
             [(Load dst _ _) dst]
@@ -48832,9 +49105,13 @@
                         dst
                         (opt-licm-guard-copy-resolve-ref env src)))))]
               [_ unit])
-            (set! (array-ref slots at) rewritten)
-            (set! current next)])))
-    (Rewrite current (ir.CompilerIrInstrSeq slots count))))
+            (set! current next)
+            (set! (array-ref slots at) rewritten)])))
+    (Rewrite
+      current
+      (if (= minted.count first)
+        (ir.CompilerIrInstrSeq slots count)
+        (opt-dom-cell-splice load.cells minted first slots count)))))
 
 ;; Substitute the rewritten loads' values into their uses, counting the uses
 ;; left afterwards (a phi input keeps its copy: copy substitution skips phis).
@@ -48894,9 +49171,9 @@
   [cells : (& cells OptGlobalCellSummary)]
   [verified? : bool]
   [frame : i64]
-  [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrBlockList
+  [blocks : ir.CompilerIrBlockList]) : OptBlockRewriteResult
   (if (not (opt-blocks-any-borrowed? blocks opt-dom-load-instr-candidate?))
-    blocks
+    (Result blocks frame false)
     (let
       [_addr-taken : unit (opt-addr-taken-refresh! frame (& blocks))]
       [sources : OptValueSources
@@ -48949,6 +49226,15 @@
       [canon : (__tl_dyn-array i64) (__tl_make-array i64 (+ size 1))]
       [env : OptCopyEnv (opt-copy-env-empty)]
       [addrs : OptCopyEnv (opt-copy-env-empty)]
+      [minted : OptDomCells
+        (OptDomCells
+          frame
+          0
+          (opt-dom-cell-stored (& blocks))
+          (__tl_make-array i64 opt-dom-cell-cap)
+          (__tl_make-array i64 opt-dom-cell-cap)
+          (ir.compiler-ir-use-list-new)
+          (ir.compiler-ir-use-list-new))]
       (for [id (iterator.range 0 count)]
         (match (opt-cfg-index-block index id)
           [(Some (Block _ instrs))
@@ -49006,6 +49292,7 @@
                 (&mut env)
                 (&mut addrs)
                 (&mut facts)
+                (&mut minted)
                 index
                 (& inherit)
                 id
@@ -49021,21 +49308,25 @@
       (let
         [materialized : ir.CompilerIrBlockList
           (opt-gvn-materialize-blocks (& context.doms) (& out) (& blocks))]
-        (if (opt-copy-env-empty? (& env))
-          materialized
-          (let
-            [used : (__tl_dyn-array i64) (opt-used-array-new (+ size 1))]
-            [substituted : ir.CompilerIrBlockList
+        (Result
+          (if (opt-copy-env-empty? (& env))
+            materialized
+            (let
+              [used : (__tl_dyn-array i64)
+                (opt-used-array-new (+ size 1 minted.count))]
+              [substituted : ir.CompilerIrBlockList
+                (opt-blocks-map-seq
+                  materialized
+                  opt-dom-load-substitute-seq
+                  (& env)
+                  (&mut used))]
               (opt-blocks-map-seq
-                materialized
-                opt-dom-load-substitute-seq
+                substituted
+                opt-dom-load-drop-copies-seq
                 (& env)
-                (&mut used))]
-            (opt-blocks-map-seq
-              substituted
-              opt-dom-load-drop-copies-seq
-              (& env)
-              (& used))))))))
+                (& used))))
+          (+ frame minted.count)
+          (> minted.count 0))))))
 
 ;; --- dominated redundant bounds-check elimination ----------------------------
 ;;
@@ -94180,19 +94471,17 @@
     [s
       (opt-stage
         "gvn"
-        (opt-pass-with-frame-blocks
+        (match (opt-dom-load-cse-blocks
+          load-cse-profile
+          type-segment-bases
+          (& (opt-pass-ctx (& s)))
+          (& (opt-pass-params s))
+          (& summaries.call-memory)
+          summaries.global-cell
+          dom-verified?
           (opt-pass-frame s)
-          (opt-dom-load-cse-blocks
-            load-cse-profile
-            type-segment-bases
-            (& (opt-pass-ctx (& s)))
-            (& (opt-pass-params s))
-            (& summaries.call-memory)
-            summaries.global-cell
-            dom-verified?
-            (opt-pass-frame s)
-            (opt-pass-blocks s))
-          s))]
+          (opt-pass-blocks s))
+          [(Result blocks frame _) (opt-pass-with-frame-blocks frame blocks s)]))]
     [gvn-frame : i64 (opt-pass-frame s)]
     ;; Dominated bounds-check dedup rides the same context: it only deletes
     ;; mid-block BoundsCheck instructions and REORDERS a constant-offset run's

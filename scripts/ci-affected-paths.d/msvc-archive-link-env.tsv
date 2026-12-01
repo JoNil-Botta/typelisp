@@ -1,0 +1,2 @@
+path	required	advisory	reason
+scripts/ci-msvc-x64-link-env.cmd	windows-native-link-build-run	@compiler	The Windows archive consumer uses the installed x64 Visual Studio linker and SDK libraries.

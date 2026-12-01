@@ -724,6 +724,16 @@ EOF
         fail "clean package builds produced nondeterministic .lib archives ($ARCHIVE_SMOKE_NAME)"
     fi
 
+    # Auto-discovery may legitimately fall back to LLD. Exercise the installed
+    # MSVC toolchain explicitly for the consumer that requires link.exe.
+    if [ "$EXPECTED_LINKER" = link ]; then
+        "$ROOT/scripts/ci-msvc-x64-link-env.cmd" > "$ARCHIVE_WORKDIR/msvc.env"
+        TYPELISP_WINDOWS_LINK=$(sed -n 's/^TYPELISP_WINDOWS_LINK=//p' "$ARCHIVE_WORKDIR/msvc.env" | tr -d '\r')
+        LIB=$(sed -n 's/^LIB=//p' "$ARCHIVE_WORKDIR/msvc.env" | tr -d '\r')
+        [ -n "$TYPELISP_WINDOWS_LINK" ] && [ -n "$LIB" ] || fail "incomplete MSVC linker environment"
+        export TYPELISP_WINDOWS_LINK LIB
+    fi
+
     if ! "$COMPILER" build --manifest-path "$ARCHIVE_APP_PKG/typelisp.pkg" \
         --target windows-x86_64 --opt-level 0 --message-format json \
         > "$ARCHIVE_WORKDIR/build-consumer.stdout" \
@@ -779,7 +789,7 @@ if [ -z "$LLD_LINK_COMMAND" ]; then
 fi
 run_windows_link_smoke lld-link "$LLD_LINK_COMMAND"
 
-run_windows_archive_smoke msvc-auto "" "" link
+run_windows_archive_smoke msvc "" "" link
 LLVM_AR_OVERRIDE=$(to_windows_path "$LLVM_AR_PATH")
 run_windows_archive_smoke llvm-ar "$LLVM_AR_OVERRIDE" "$LLD_LINK_COMMAND" lld-link
 run_windows_archive_smoke poisoned "$(to_windows_path "$COMPILER")" "$LLD_LINK_COMMAND" lld-link

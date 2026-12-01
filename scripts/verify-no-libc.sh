@@ -81,7 +81,7 @@ build_probe() {
 link_injected_udp() (
     cd "$WORKDIR" || exit 1
     set -- lld-link -subsystem:console -entry:_tl_start -nodefaultlib -stack:268435456
-    for entry in socket ioctl set bind close peer receive send get select error duplicate; do
+    for entry in socket ioctl set bind close peer receive send get select error duplicate startup cleanup; do
         set -- "$@" "-export:udp_test_$entry"
     done
     "$@" "-out:$_stem.exe" "$_stem.obj" kernel32.lib ntdll.lib || exit 1

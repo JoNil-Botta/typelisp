@@ -105,6 +105,30 @@
 (define (address) : net.SocketAddr
   (net.V6 (net.SocketAddrV6 (ip.ipv6 0 0 0 0 0 0 0 1) 40000 0)))
 
+(define startups : i64
+  0)
+(define cleanups : i64
+  0)
+(define startup-failure : i64
+  22)
+(define duplicate-open-failure : i64
+  23)
+
+(define (startup [version : u16] [data : (MutPtr ws.WinsockWsaData)])
+  (:export-symbol "udp_test_startup") : i32
+  (test.assert-true (= version 514) "Winsock 2.2")
+  (when (= fault startup-failure) (return 10055))
+  (unsafe
+    (set! (deref data).version version))
+  (+= startups 1)
+  0)
+
+(define (cleanup)
+  (:export-symbol "udp_test_cleanup") : i32
+  (+= cleanups 1)
+  (set! error-code 10093)
+  0)
+
 (define (last-error)
   (:export-symbol "udp_test_error") : i32
   (+= error-reads 1)
@@ -130,7 +154,7 @@
       (and (= af -1) (= kind -1) (= protocol -1))
       "FROM_PROTOCOL_INFO"))
   (when
-    (= fault invalid-handle)
+    (or (= fault invalid-handle) (= fault duplicate-open-failure))
     (set! error-code 10055)
     (return (bit-not (cast 0 : u64))))
   (when
@@ -598,6 +622,28 @@
           (let
             [source : u64 last-socket]
             [closed-before : i64 closes]
+            (set! fault startup-failure)
+            (match (net.udp-duplicate! (&mut s))
+              [(UdpError e)
+                (test.assert-i64-eq e.code 10055 "fresh startup failure")]
+              [(UdpOk bad)
+                (net.cleanup-udp-socket bad)
+                (io.panic "duplicate without lease")])
+            (test.assert-i64-eq
+              (- startups cleanups)
+              1
+              "failed startup needs no cleanup")
+            (set! fault duplicate-open-failure)
+            (match (net.udp-duplicate! (&mut s))
+              [(UdpError e)
+                (test.assert-i64-eq e.code 10055 "WSASocketW duplicate failure")]
+              [(UdpOk bad)
+                (net.cleanup-udp-socket bad)
+                (io.panic "unexpected duplicate descriptor")])
+            (test.assert-i64-eq
+              (- startups cleanups)
+              1
+              "failed WSASocketW balances lease")
             (set! fault duplicate-failure)
             (match (net.udp-duplicate! (&mut s))
               [(UdpError e) (test.assert-i64-eq e.code 10055 "duplicate error")]
@@ -699,6 +745,10 @@
           (match (net.udp-close! (&mut s))
             [(Err e) (test.assert-i64-eq e.code 10004 "close failure")]
             [_ (io.panic "ambiguous close")])))])
+  (test.assert-i64-eq
+    startups
+    cleanups
+    "every successful startup cleaned exactly once")
   (test.assert-true (> error-reads 0) "WSAGetLastError called")
   (test.assert-i64-eq closes creates "lexical close did not retry"))
 
@@ -715,6 +765,18 @@
             (let
               [image : u64 (image-module (ptr-null : (Ptr u16)))]
               [table : ws.WinsockTable original]
+              (set!
+                table.startup
+                (c-fn-check
+                  (ws.winsock-lookup-startup
+                    image
+                    (ffi.cstr "udp_test_startup"))))
+              (set!
+                table.cleanup
+                (c-fn-check
+                  (ws.winsock-lookup-cleanup
+                    image
+                    (ffi.cstr "udp_test_cleanup"))))
               (set!
                 table.socket
                 (c-fn-check

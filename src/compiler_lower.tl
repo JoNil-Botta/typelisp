@@ -23865,7 +23865,14 @@
   [state : LowerState]
   [source-id : i64]
   [lookup-id : i64]) : i64
-  (when (not (= source-id lookup-id)) (return lookup-id))
+  ;; A reflected entry binding can retain its structural lookup key even
+  ;; when it equals the source id. Resolving it again in the caller's name
+  ;; cache loses the definition scope used to check the call.
+  (when
+    (or
+      (not (= source-id lookup-id))
+      (not (= lookup-id (lower-hygiene-root-source-id ctx lookup-id))))
+    (return lookup-id))
   (let
     [module-id : i64 (tc_core.tc-context-module-id ctx)]
     ;; The entry module can emit a path-qualified symbol for a declaration

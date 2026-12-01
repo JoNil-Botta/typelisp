@@ -91,12 +91,18 @@
     [status (field fields 10)]
     [rationale (field fields 11)]
     [failure? (string.eq kind "compile-fail")]
+    [property? (string.eq kind "property")]
     [dir
-      (if failure?
-        "tests/diagnostics/format/"
-        "tests/format_conformance/runtime/")]
+      (cond
+        [failure? "tests/diagnostics/format/"]
+        [property? "tests/format_conformance/property/"]
+        [else "tests/format_conformance/runtime/"])]
     [canonical-id (str_cat.str-cat "format-conformance-" feature)]
-    [canonical-source (str_cat.str-cat dir feature ".tl")]
+    [source-extension
+      (if property?
+        ".in"
+        ".tl")]
+    [canonical-source (str_cat.str-cat dir feature source-extension)]
     [canonical-expected (str_cat.str-cat dir feature ".expected")]
     (unless
       (and
@@ -105,7 +111,7 @@
         (issue-id? owner))
       (reject "invalid case, feature or owner ID" line))
     (unless
-      (or failure? (string.eq kind "runtime-success"))
+      (or failure? property? (string.eq kind "runtime-success"))
       (reject "unsupported kind" line))
     (unless
       (and
@@ -125,9 +131,11 @@
             (string.eq destination "String")
             (string.eq allocation "string-materialization"))
           (and
+            (not property?)
             (string.eq destination "Arguments-replay")
             (string.eq allocation "plan-and-string"))
           (and
+            (not property?)
             (or
               (string.eq destination "caller-writer")
               (string.eq destination "stdout")

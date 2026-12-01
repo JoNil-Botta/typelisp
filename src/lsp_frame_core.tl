@@ -8744,9 +8744,24 @@
     (set! options.stdlib-roots (lsp_svec.clone-vec stdlib-roots))
     (match (lsp-compiler-manifest workspace path)
       [(CompilerLoadNoPath)
-        (Ok
-          (compiler_load.compiler-resolve-source-config (& options))
-          compiler_check_core.CompilerCheckSourceProject.File)]
+        (let
+          [resolved : compiler_load.ResolvedCompilerConfig
+            (compiler_load.compiler-resolve-source-config (& options))]
+          (match (compiler_load.compiler-resolved-target-cfg-conflict
+            (& resolved.values))
+            [(None)
+              (Ok resolved compiler_check_core.CompilerCheckSourceProject.File)]
+            [(OpposingAlias alias target required-target)
+              (Err
+                (box
+                  (cdiag.compiler-diagnostic-tool
+                    (ToolUsage)
+                    (cdiag.compiler-diagnostic-at-start
+                      (string.copy path)
+                      (target_cfg.compiler-target-cfg-conflict-message
+                        alias
+                        target
+                        required-target)))))]))]
       [(CompilerLoadSomePath manifest-path)
         (match (compiler_load.compiler-load-read-manifest (& manifest-path))
           [(Err diag) (Err diag)]
@@ -8759,6 +8774,19 @@
                   (& manifest.settings)
                   (& directory)
                   (& options))]
+              [_validated : unit
+                (match (compiler_load.compiler-resolved-target-cfg-conflict
+                  (& resolved.values))
+                  [(None) unit]
+                  [(OpposingAlias alias target required-target)
+                    (return
+                      (Err
+                        (box
+                          (compiler_load.compiler-package-target-cfg-diagnostic
+                            (& manifest-path)
+                            alias
+                            target
+                            required-target))))])]
               [manifests : (__tl_dyn-array
                 compiler_load.CompilerPackageManifestInput)
                 (compiler_load.compiler-package-acquire-local-manifests
@@ -13503,25 +13531,6 @@
         [result : LspDocumentHandleResult
           (Continue (owned_view.compiler-owned-shared-view docs))]
         (when
-          (and (not handled) (string.eq method "initialized"))
-          (set! handled true)
-          (set! result (Continue (owned_view.compiler-owned-shared-view docs))))
-        (when
-          (and (not handled) (string.eq method "shutdown"))
-          (set! handled true)
-          (let
-            [key : String "id"]
-            (match (json.object-get
-              (owned_view.compiler-owned-shared-view message)
-              (& key))
-              [(JsonFound id) (lsp-write-response id JsonNull)]
-              [(JsonMissing) unit]))
-          (set! result (Continue (owned_view.compiler-owned-shared-view docs))))
-        (when
-          (and (not handled) (string.eq method "exit"))
-          (set! handled true)
-          (set! result (Exit (owned_view.compiler-owned-shared-view docs))))
-        (when
           (and (not handled) (string.eq method "textDocument/didClose"))
           (set! handled true)
           (let
@@ -13872,7 +13881,10 @@
               (set! config-error (Rejected error))
               (compiler_load.compiler-resolve-source-config
                 (& state.workspace.options))])]
-        [cfgs : sym_i64_env.SymI64Env (lsp-resolved-cfgs (& config.values))]
+        [cfgs : sym_i64_env.SymI64Env
+          (match (& config-error)
+            [(None) (lsp-resolved-cfgs (& config.values))]
+            [(Rejected _) (sym_i64_env.sym-i64-empty)])]
         (cond
           [(string.eq method "textDocument/didOpen")
             (lsp-server-state-refresh-document-result
@@ -14855,6 +14867,13 @@
       (cond
         [(string.eq method "initialize")
           (lsp-handle-initialize-state message state)]
+        [(string.eq method "initialized") (Continue state)]
+        [(string.eq method "shutdown")
+          (match (lsp-json-field-ref (& message) "id")
+            [(Found id) (lsp-write-response (json.clone-json id) JsonNull)]
+            [(Missing) unit])
+          (Continue state)]
+        [(string.eq method "exit") (Exit state)]
         [(or
             (string.eq method "textDocument/didOpen")
             (string.eq method "textDocument/didChange")

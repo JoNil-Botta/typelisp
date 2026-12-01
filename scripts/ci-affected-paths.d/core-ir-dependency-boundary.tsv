@@ -1,0 +1,3 @@
+path	required	advisory	reason
+scripts/verify-core-ir-dependencies.sh	stage2-core-ir-dependency-boundary	-	Owns the dependency inspector and the opposing-target cfg witness.
+tools/compiler-dependency-boundary/inspect.tl	stage2-core-ir-dependency-boundary	-	Canonical frontend inspector invoked by the dependency boundary verifier.

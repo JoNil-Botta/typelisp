@@ -769,9 +769,31 @@
 
 (define (cli-option-target-name [target : target_cfg.CompilerTargetCfg])
   (:cold) : String
-  (match target
-    [(Linux) "linux-x86_64"]
-    [(Windows) "windows-x86_64"]))
+  (target_cfg.compiler-target-name target))
+
+;; Some commands already assign a diagnostic code to every option error.
+(define (cli-option-validate-target-cfg!
+  [args : (&mut CliArgs)]
+  [options : (& CliCompileOptions)]
+  [render-code : bool]) : unit
+  (unless
+    args.failed
+    (match (target_cfg.compiler-target-cfg-conflict
+      (target_cfg.clone-compiler-target-cfg (& options.target))
+      (& options.cfgs))
+      [(None) unit]
+      [(OpposingAlias alias target required-target)
+        (let
+          [message : String
+            (target_cfg.compiler-target-cfg-conflict-message
+              alias
+              target
+              required-target)]
+          (cli-args-fail!
+            args
+            (if render-code
+              (cdiag.compiler-diagnostic-tool-message (ToolUsage) message)
+              message)))])))
 
 (define (cli-option-backend-mode [value : String])
   (:cold) : ResultCliBackendMode

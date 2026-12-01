@@ -15,10 +15,10 @@ permissions:
   actions: read
 
 jobs:
-  # TypeLisp is self-hosted. Each verification flow fetches the published
-  # stage0 (cli.tl), runs the one compiler build of the flow (the
-  # stage1->stage2->stage3 bootstrap fixpoint over src/main.tl, with a stage4
-  # fallback when needed), and then runs its gates on the converged compiler.
+  # TypeLisp is self-hosted. Each verification flow fetches the stage0
+  # published at or before the tested merge's main parent. It runs the
+  # stage1->stage2->stage3 bootstrap fixpoint over src/main.tl (with a stage4
+  # fallback when needed), then runs its gates on the converged compiler.
   # Each host's gates run in two CI lanes (#7767 slice 2): scripts/ci-gates.d/*.tsv
   # defines every gate and assigns it to exactly one lane per host, and each
   # lane runs scripts/ci-verify.sh --gates with its own gates, their needs and
@@ -199,8 +199,8 @@ jobs:
             target/ci-compiler-artifact-fixtures.json
           if-no-files-found: warn
 
-      # Checkout depth 2 includes the tested merge's base parent for both
-      # the lane scope and the read-only cached self_compile check.
+      # Checkout depth 2 includes the tested merge's base parent for lane
+      # scope, immutable stage0 selection and the cached self_compile check.
       - name: CI verification
         id: verification
         shell: bash
@@ -208,7 +208,7 @@ jobs:
           TYPELISP_CI_TIMING: '1'
           TYPELISP_CI_COMPILER_ENVELOPES: '1'
           LANE_GATES: ${{ steps.plan.outputs.gates }}
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ github.token }} # Authenticates stage0 release-list and compare requests.
           TYPELISP_SELF_COMPILE_PR_NUMBER: ${{ github.event.pull_request.number }}
           TYPELISP_SELF_COMPILE_PR_HEAD: ${{ github.event.pull_request.head.sha }}
         run: scripts/ci-verify.sh --gates "$LANE_GATES" --jobs 4 --memory-mib 14336

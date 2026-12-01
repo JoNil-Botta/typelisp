@@ -8198,7 +8198,9 @@
               bindings
               source)
             (tc-selected-pattern-binder!
+              ctx
               ty
+              (& position)
               children
               cursor
               carrier
@@ -8219,7 +8221,9 @@
             bindings
             source)
           (tc-selected-pattern-binder!
+            ctx
             ty
+            (& position)
             children
             cursor
             carrier
@@ -9123,7 +9127,10 @@
       source)))
 
 (define (tc-selected-pattern-binder!
+  [ctx : TcContext]
   [ty : ast.AstType]
+  ;; The place a by-value match binds from; none in a borrowed match.
+  [position : (& position TcSelectedMaybePlace)]
   [children : (__tl_dyn-array typed.TypedOccurrenceId)]
   [cursor : (&mut cursor TcSelectedPatternCursor)]
   [carrier : (& carrier TcTypeEnvScopedCarrier)]
@@ -9137,6 +9144,7 @@
       (if (and (>= slot 0) (< slot carrier.sidecar.stack.slot-count))
         (tc-type-env-scoped-stack-slot-at (& carrier.sidecar.stack) slot)
         (return TcSelectedPatternResult.Unsupported))]
+    [handle? : bool (tc-selected-handle-type? ctx (& entry.ty))]
     (set! cursor.slot (+ slot 1))
     (match (tc-selected-binding-note-at!
       store
@@ -9150,6 +9158,21 @@
       [(TcSelectedBinderLookup.Ok found)
         (match found
           [(TcSelectedBinder.Found binder)
+            ;; A handle payload bound by value from storage the scrutinee
+            ;; owns is the reference itself (#10288); one bound in a borrowed
+            ;; match, or through a reference, stays a view.
+            (when
+              (and
+                handle?
+                (match position
+                  [(TcSelectedMaybePlace.Some place)
+                    (tc-selected-owned-source-place? ctx store lease place)]
+                  [(TcSelectedMaybePlace.No) false]))
+              (match (typed.typed-binder-own-note! store lease (& binder))
+                [(typed.TypedResult.Err error)
+                  (return
+                    (TcSelectedPatternResult.Err (tc-selected-error error)))]
+                [(typed.TypedResult.Ok _) unit]))
             (tc-selected-pattern-node!
               store
               lease
@@ -16047,8 +16070,9 @@
             (TcSelectedResult.Err message next)]
           [(TcSelectedPlaceResult.Ok ty place found)
             (match (tc-selected-owned-handle-place ctx (& place) (& ty) found)
-              ;; An `(in r (&mut r T))` parameter is the reference itself
-              ;; (#10290): the write goes through it to its referent.
+              ;; A binder that owns an `(in r (&mut r T))` handle is the
+              ;; reference itself (#10290): the write goes through it to its
+              ;; referent.
               [(TcSelectedCounted.Counted handle next)
                 (match place
                   [(TcSelectedPlace.Unrepresented)
@@ -21184,10 +21208,10 @@
               (& place)
               (& actual)
               next)
-              ;; The parameter holds the reference itself and is read as a
-              ;; plain `(&mut r T)` parameter is, by a `Read` of its binder: a
-              ;; call argument reborrows it (`normalize-argument!`), any other
-              ;; use moves it.
+              ;; The binder holds the reference itself and is read as a
+              ;; plain `(&mut r T)` binder is, by a `Read` of it: a call
+              ;; argument reborrows it (`normalize-argument!`), any other use
+              ;; moves it.
               [(TcSelectedCounted.Counted 1 checked)
                 (match place
                   [(TcSelectedPlace.Selected id indices)
@@ -22828,10 +22852,11 @@
                       [(typed.TypedTypeValueResult.Ok value) value]
                       [(typed.TypedTypeValueResult.Err _) ast.AstType.Never]))]
                 (if (and
-                  ;; An `(in r (&mut r T))` parameter is the reference itself,
-                  ;; projected as a plain `(&mut r T)` parameter is.
+                  ;; A binder that owns an `(in r (&mut r T))` handle is the
+                  ;; reference itself, projected as a plain `(&mut r T)`
+                  ;; binder is.
                   (not
-                    (tc-selected-owned-handle-parameter?
+                    (tc-selected-owned-handle-binder?
                       ctx
                       store
                       lease
@@ -22887,65 +22912,301 @@
         (not (tc-type-copyable? ctx ty)))]
     [_ false]))
 
-;; Whether place `id` is a signature parameter of type `(in r (&mut r T))`
-;; whose region `r` is one of the body's arena regions (#9536). The graph
-;; erases that tag (`tc-selected-arena-erase`), so the binder holds the
-;; exclusive reference itself and is no view: a parameter is initialized by
-;; its caller's move, while a view is bound inside a body, as a `Local`. The
-;; reference's own lifetime is the tag's region, so the plain `(&mut r T)` a
-;; whole read yields still ends with `r`.
-(define (tc-selected-owned-handle-parameter?
+;; The region `r` of a type `(in r (&mut r T))`: an exclusive reference tagged
+;; with its own lifetime. A region tag is spelled or inferred as one, so any
+;; other type needs no resolution.
+(define (tc-selected-handle-region
+  [ctx : TcContext]
+  [type : (& type ast.AstType)]) : TcSelectedMaybeRegion
+  (match type
+    [(ast.AstType.Region _ _)
+      (let
+        [resolved : ast.AstType (tc-resolve-type ctx (ast.clone-ast-type type))]
+        (match (& resolved)
+          [(ast.AstType.Region region inner)
+            (match (ast.ty-node-get inner)
+              [(ast.AstType.MutRef lifetime _)
+                (if (= lifetime region)
+                  (TcSelectedMaybeRegion.Some region)
+                  TcSelectedMaybeRegion.No)]
+              [_ TcSelectedMaybeRegion.No])]
+          [_ TcSelectedMaybeRegion.No]))]
+    [_ TcSelectedMaybeRegion.No]))
+
+;; Whether `type` is `(in r (&mut r T))` whose region `r` is one of the body's
+;; arena regions. The graph erases that tag (`tc-selected-arena-erase`), so a
+;; binder of this type that owns its value holds the exclusive reference
+;; itself. The reference's own lifetime is the tag's region, so the plain
+;; `(&mut r T)` a whole read yields still ends with `r`.
+(define (tc-selected-branded-handle-type?
+  [ctx : TcContext]
+  [store : (& store typed.TypedStore)]
+  [type : (& type ast.AstType)]) : bool
+  (match (tc-selected-handle-region ctx type)
+    [(TcSelectedMaybeRegion.Some region)
+      (or
+        (typed.typed-arena-region? store region)
+        (tc-selected-arena-region-in? ctx (& (tc-selected-no-i64s)) region))]
+    [(TcSelectedMaybeRegion.No) false]))
+
+;; Whether `binder` owns its value (`typed.typed-binder-owns?`).
+(define (tc-selected-binder-owns?
+  [store : (&mut store typed.TypedStore)]
+  [lease : (& lease (typed.TypedBodyLease intern))]
+  [binder : (& binder typed.TypedBinderId)]) : bool
+  (match (typed.typed-binder-get!
+    store
+    lease
+    (typed.TypedBinderId (typed.typed-handle-copy (& binder.handle))))
+    [(typed.TypedBinderView.Ok row) (typed.typed-binder-owns? row)]
+    [(typed.TypedBinderView.Err _) false]))
+
+;; Whether place `id` is a binder that owns an arena-branded handle: its type
+;; is `(in r (&mut r T))` of an arena region `r` (#9536), and the binder owns
+;; its value, as a parameter or a noted local does (#10288). Such a binder is
+;; the exclusive reference itself, read, projected and written through as a
+;; plain `(&mut r T)` binder is. A binder of the same type that does not own
+;; its value is a view of a reference stored behind another reference.
+(define (tc-selected-owned-handle-binder?
   [ctx : TcContext]
   [store : (&mut store typed.TypedStore)]
   [lease : (& lease (typed.TypedBodyLease intern))]
   [id : (& id typed.TypedPlaceId)]
   [type : (& type ast.AstType)]) : bool
-  (let
-    [resolved : ast.AstType (tc-resolve-type ctx (ast.clone-ast-type type))]
-    ;; The shape first: few places have it, and the rest need no lookup.
-    [arena-handle? : bool
-      (match (& resolved)
-        [(ast.AstType.Region region inner)
-          (match (ast.ty-node-get inner)
-            [(ast.AstType.MutRef lifetime _)
-              (and
-                (= lifetime region)
-                (or
-                  (typed.typed-arena-region? (& store) region)
-                  (tc-selected-arena-region-in?
-                    ctx
-                    (& (tc-selected-no-i64s))
-                    region)))]
-            [_ false])]
-        [_ false])]
-    (if (not arena-handle?)
-      false
-      (let
-        [root : TcSelectedBinder
-          (match (typed.typed-place-get!
-            store
-            lease
-            (typed.TypedPlaceId (typed.typed-handle-copy (& id.handle))))
-            [(typed.TypedPlaceView.Ok row)
-              (match (& row.kind)
-                [(typed.TypedPlaceKind.Root binder)
-                  (TcSelectedBinder.Found
-                    (typed.TypedBinderId
-                      (typed.typed-handle-copy (& binder.handle))))]
-                [(typed.TypedPlaceKind.Projection _ _)
-                  TcSelectedBinder.Unrepresented])]
-            [(typed.TypedPlaceView.Err _) TcSelectedBinder.Unrepresented])]
-        (match root
-          [(TcSelectedBinder.Found binder)
-            (match (typed.typed-binder-get! store lease binder)
-              [(typed.TypedBinderView.Ok row)
-                (match (& row.kind)
-                  [(typed.TypedBinderKind.Parameter) true]
-                  [_ false])]
-              [(typed.TypedBinderView.Err _) false])]
-          [(TcSelectedBinder.Unrepresented) false])))))
+  ;; The shape first: few places have it, and the rest need no lookup.
+  (if (not (tc-selected-branded-handle-type? ctx (& store) type))
+    false
+    (let
+      [root : TcSelectedBinder
+        (match (typed.typed-place-get!
+          store
+          lease
+          (typed.TypedPlaceId (typed.typed-handle-copy (& id.handle))))
+          [(typed.TypedPlaceView.Ok row)
+            (match (& row.kind)
+              [(typed.TypedPlaceKind.Root binder)
+                (TcSelectedBinder.Found
+                  (typed.TypedBinderId
+                    (typed.typed-handle-copy (& binder.handle))))]
+              [(typed.TypedPlaceKind.Projection _ _)
+                TcSelectedBinder.Unrepresented])]
+          [(typed.TypedPlaceView.Err _) TcSelectedBinder.Unrepresented])]
+      (match root
+        [(TcSelectedBinder.Found binder)
+          (tc-selected-binder-owns? store lease (& binder))]
+        [(TcSelectedBinder.Unrepresented) false]))))
 
-;; 1 when `place` is such a parameter (`tc-selected-owned-handle-parameter?`),
+;; Whether a value can be taken whole from the binder `binder`: it is no
+;; view. A view's type is region-tagged, so a binder of any other type holds
+;; its value itself; a region-tagged one must be an owned handle
+;; (`tc-selected-owned-handle-binder?`).
+(define (tc-selected-owned-source-binder?
+  [ctx : TcContext]
+  [store : (&mut store typed.TypedStore)]
+  [lease : (& lease (typed.TypedBodyLease intern))]
+  [binder : (& binder typed.TypedBinderId)]) : bool
+  (let
+    [type-index : i64
+      (match (typed.typed-binder-get!
+        store
+        lease
+        (typed.TypedBinderId (typed.typed-handle-copy (& binder.handle))))
+        [(typed.TypedBinderView.Ok row) row.type.handle.index]
+        [(typed.TypedBinderView.Err _) (return false)])]
+    (match (typed.typed-type-value-at! store lease type-index)
+      [(typed.TypedTypeValueResult.Ok type)
+        (match (& type)
+          [(ast.AstType.Region _ _)
+            (and
+              (tc-selected-branded-handle-type? ctx (& store) (& type))
+              (tc-selected-binder-owns? store lease binder))]
+          [_ true])]
+      [(typed.TypedTypeValueResult.Err _) false])))
+
+;; Whether the place `id` is storage its root binder owns: no step of its
+;; path dereferences (typing projects a `Deref` out of a view and out of a
+;; reference), and the root is no view.
+(define (tc-selected-owned-source-place?
+  [ctx : TcContext]
+  [store : (&mut store typed.TypedStore)]
+  [lease : (& lease (typed.TypedBodyLease intern))]
+  [id : (& id typed.TypedPlaceId)]) : bool
+  (let
+    [kind : typed.TypedPlaceKind
+      (match (typed.typed-place-get!
+        store
+        lease
+        (typed.TypedPlaceId (typed.typed-handle-copy (& id.handle))))
+        [(typed.TypedPlaceView.Ok row)
+          (match (& row.kind)
+            [(typed.TypedPlaceKind.Root binder)
+              (typed.TypedPlaceKind.Root
+                (typed.TypedBinderId
+                  (typed.typed-handle-copy (& binder.handle))))]
+            [(typed.TypedPlaceKind.Projection parent projection)
+              (typed.TypedPlaceKind.Projection
+                (typed.TypedPlaceId (typed.typed-handle-copy (& parent.handle)))
+                (typed.TypedProjectionId
+                  (typed.typed-handle-copy (& projection.handle))))])]
+        [(typed.TypedPlaceView.Err _) (return false)])]
+    (match kind
+      [(typed.TypedPlaceKind.Root binder)
+        (tc-selected-owned-source-binder? ctx store lease (& binder))]
+      [(typed.TypedPlaceKind.Projection parent projection)
+        (and
+          (match (typed.typed-projection-get! store lease projection)
+            [(typed.TypedProjectionView.Ok row)
+              (match (& row.kind)
+                [(typed.TypedProjectionKind.Deref) false]
+                [_ true])]
+            [(typed.TypedProjectionView.Err _) false])
+          (tc-selected-owned-source-place? ctx store lease (& parent)))])))
+
+;; Whether the value occurrence `id` yields is one its taker owns, on every
+;; path: a whole read of a binder that owns its value, a move out of owned
+;; storage, a call's result or a fresh `(&mut place)`. An `if`, a `match` and
+;; a sequence yield their result children's values; a diverging form yields
+;; none. Any other form is not known to (fail-closed: its taker stays a view).
+(define (tc-selected-owned-source?
+  [ctx : TcContext]
+  [store : (&mut store typed.TypedStore)]
+  [lease : (& lease (typed.TypedBodyLease intern))]
+  [id : (& id typed.TypedOccurrenceId)]) : bool
+  (let
+    [self : typed.TypedOccurrenceId
+      (typed.TypedOccurrenceId (typed.typed-handle-copy (& id.handle)))]
+    [never? : bool
+      (match (tc-selected-occurrence-never!
+        store
+        lease
+        (typed.TypedOccurrenceId (typed.typed-handle-copy (& id.handle))))
+        [(TcSelectedBoolResult.Ok value) value]
+        [(TcSelectedBoolResult.Err _) (return false)])]
+    [count : i64
+      (match (typed.typed-occurrence-get!
+        store
+        lease
+        (typed.TypedOccurrenceId (typed.typed-handle-copy (& id.handle))))
+        [(typed.TypedNodeResult.Ok node) node.child-count]
+        [(typed.TypedNodeResult.Err _) (return false)])]
+    ;; 0 no owned value, 1 an owned value, 2 the last child's, 3 an `if`'s
+    ;; branches', 4 a match's arm bodies', 5 a binder's, 6 a place's.
+    [form : i64
+      (match (typed.typed-occurrence-get!
+        store
+        lease
+        (typed.TypedOccurrenceId (typed.typed-handle-copy (& id.handle))))
+        [(typed.TypedNodeResult.Ok node)
+          (match (& node.operation)
+            [(typed.TypedOperation.Call _) 1]
+            [(typed.TypedOperation.Borrow mutable?)
+              (if mutable?
+                1
+                0)]
+            [(typed.TypedOperation.Sequence) 2]
+            [(typed.TypedOperation.If) 3]
+            [(typed.TypedOperation.Match _) 4]
+            [(typed.TypedOperation.Read _) 5]
+            [(typed.TypedOperation.MovePlace _) 6]
+            [(typed.TypedOperation.CopyPlace _) 6]
+            [_ 0])]
+        [(typed.TypedNodeResult.Err _) (return false)])]
+    (cond
+      [never? true]
+      [(= form 1) true]
+      [(= form 2)
+        (and
+          (> count 0)
+          (tc-selected-owned-source-child? ctx store lease (& self) (- count 1)))]
+      [(= form 3)
+        (and
+          (= count 3)
+          (tc-selected-owned-source-child? ctx store lease (& self) 1)
+          (tc-selected-owned-source-child? ctx store lease (& self) 2))]
+      [(= form 4)
+        (let
+          [index : i64 1]
+          [owned? : bool (> count 1)]
+          (while (and owned? (< index count))
+            (set!
+              owned?
+              (match (typed.typed-child-get!
+                store
+                lease
+                (typed.TypedOccurrenceId
+                  (typed.typed-handle-copy (& id.handle)))
+                index)
+                [(typed.TypedChildResult.Ok arm)
+                  (tc-selected-owned-source-child? ctx store lease (& arm) 1)]
+                [(typed.TypedChildResult.Err _) false]))
+            (set! index (+ index 1)))
+          owned?)]
+      [(= form 5)
+        (match (match (typed.typed-occurrence-get!
+          store
+          lease
+          (typed.TypedOccurrenceId (typed.typed-handle-copy (& id.handle))))
+          [(typed.TypedNodeResult.Ok node)
+            (match (& node.operation)
+              [(typed.TypedOperation.Read binder)
+                (TcSelectedBinder.Found
+                  (typed.TypedBinderId
+                    (typed.typed-handle-copy (& binder.handle))))]
+              [_ TcSelectedBinder.Unrepresented])]
+          [(typed.TypedNodeResult.Err _) TcSelectedBinder.Unrepresented])
+          [(TcSelectedBinder.Found binder)
+            (tc-selected-owned-source-binder? ctx store lease (& binder))]
+          [(TcSelectedBinder.Unrepresented) false])]
+      [(= form 6)
+        (match (match (typed.typed-occurrence-get!
+          store
+          lease
+          (typed.TypedOccurrenceId (typed.typed-handle-copy (& id.handle))))
+          [(typed.TypedNodeResult.Ok node)
+            (match (& node.operation)
+              [(typed.TypedOperation.MovePlace place)
+                (TcSelectedMaybePlace.Some
+                  (typed.TypedPlaceId
+                    (typed.typed-handle-copy (& place.handle))))]
+              [(typed.TypedOperation.CopyPlace place)
+                (TcSelectedMaybePlace.Some
+                  (typed.TypedPlaceId
+                    (typed.typed-handle-copy (& place.handle))))]
+              [_ TcSelectedMaybePlace.No])]
+          [(typed.TypedNodeResult.Err _) TcSelectedMaybePlace.No])
+          [(TcSelectedMaybePlace.Some place)
+            (tc-selected-owned-source-place? ctx store lease (& place))]
+          [(TcSelectedMaybePlace.No) false])]
+      [else false])))
+
+;; `tc-selected-owned-source?` of child `index` of occurrence `id`.
+(define (tc-selected-owned-source-child?
+  [ctx : TcContext]
+  [store : (&mut store typed.TypedStore)]
+  [lease : (& lease (typed.TypedBodyLease intern))]
+  [id : (& id typed.TypedOccurrenceId)]
+  [index : i64]) : bool
+  (match (typed.typed-child-get!
+    store
+    lease
+    (typed.TypedOccurrenceId (typed.typed-handle-copy (& id.handle)))
+    index)
+    [(typed.TypedChildResult.Ok child)
+      (tc-selected-owned-source? ctx store lease (& child))]
+    [(typed.TypedChildResult.Err _) false]))
+
+;; Whether `type` is a handle's (`tc-selected-handle-region`): the only type a
+;; local is noted as an owner for (`typed.typed-binder-own-note!`), where it is
+;; bound, by a `let` (`tc-selected-let-initialize`) or a pattern
+;; (`tc-selected-pattern-binder!`).
+(define (tc-selected-handle-type?
+  [ctx : TcContext]
+  [type : (& type ast.AstType)]) : bool
+  (match (tc-selected-handle-region ctx type)
+    [(TcSelectedMaybeRegion.Some _) true]
+    [(TcSelectedMaybeRegion.No) false]))
+
+;; 1 when `place` is such a binder (`tc-selected-owned-handle-binder?`),
 ;; 0 otherwise or in a query, which records no binders.
 (define (tc-selected-owned-handle-place
   [ctx : TcContext]
@@ -22962,7 +23223,7 @@
         [handle : i64
           (match place
             [(TcSelectedPlace.Selected id _)
-              (if (tc-selected-owned-handle-parameter? ctx store lease id type)
+              (if (tc-selected-owned-handle-binder? ctx store lease id type)
                 1
                 0)]
             [(TcSelectedPlace.Unrepresented) 0])]
@@ -72745,10 +73006,36 @@
                             TcSelectedOccurrence.Unrepresented
                             (TcSelectedSink.Capture store lease bindings))]
                         [(TcSelectedBinder.Found binder)
-                          (match (typed.typed-charge!
-                            store
-                            lease
-                            (comptime (size-of (type typed.TypedOccurrenceId))))
+                          (match (begin
+                            ;; A local handle initialized from values it owns
+                            ;; holds the reference itself (#10288).
+                            (when
+                              (and
+                                (not with?)
+                                (not move-aware?)
+                                (tc-selected-handle-type? ctx (& binding-ty))
+                                (tc-selected-owned-source?
+                                  ctx
+                                  store
+                                  lease
+                                  (& child)))
+                              (match (typed.typed-binder-own-note!
+                                store
+                                lease
+                                (& binder))
+                                [(typed.TypedResult.Err error)
+                                  (return
+                                    (tc-selected-failed
+                                      error
+                                      store
+                                      lease
+                                      bindings))]
+                                [(typed.TypedResult.Ok _) unit]))
+                            (typed.typed-charge!
+                              store
+                              lease
+                              (comptime
+                                (size-of (type typed.TypedOccurrenceId)))))
                             [(typed.TypedResult.Err error)
                               (tc-selected-failed error store lease bindings)]
                             [(typed.TypedResult.Ok _)

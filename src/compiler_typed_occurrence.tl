@@ -494,7 +494,10 @@
   (origin TypedOriginId)
   ;; The binder's source-visible name id for diagnostics, or -1. It plays no
   ;; part in identity: distinct binders may share a name (shadowing).
-  (name i64))
+  (name i64)
+  ;; A local noted as taking its value by value from values and storage that
+  ;; own it, never through a reference (`typed-binder-own-note!`).
+  (owned? bool))
 
 (defstruct TypedProjection
   (serial u64)
@@ -1396,9 +1399,32 @@
     [handle : TypedHandle (typed-fresh! store store.binder-count)]
     (set!
       (array-ref store.binders store.binder-count)
-      (TypedBinder handle.serial type kind origin name))
+      (TypedBinder handle.serial type kind origin name false))
     (set! store.binder-count (+ store.binder-count 1))
     (TypedBinderResult.Ok (TypedBinderId handle))))
+
+;; Notes the local `binder` as owning its value: every value it is initialized
+;; from is one it takes whole (a moved value, a call's result, a part of an
+;; owned aggregate), none a view of storage behind a reference. The type of a
+;; view and of an arena-branded handle can be the same; this tells them apart.
+(define (typed-binder-own-note!
+  [store : (&mut store TypedStore)]
+  [lease : (& lease (TypedBodyLease intern))]
+  [binder : (& binder TypedBinderId)]) : TypedResult
+  (try (typed-charge! store lease 1))
+  (try (typed-binder-ok (& store) binder))
+  (set! (array-ref store.binders binder.handle.index).owned? true)
+  (TypedResult.Ok unit))
+
+;; Whether `binder` owns the value it holds: a parameter, initialized by its
+;; caller's move, or a local noted so (`typed-binder-own-note!`). A binder
+;; that is neither may be a view.
+(define (typed-binder-owns? [binder : (& binder TypedBinder)]) : bool
+  (or
+    binder.owned?
+    (match (& binder.kind)
+      [(TypedBinderKind.Parameter) true]
+      [_ false])))
 
 (define (typed-projection-add!
   [store : (&mut store TypedStore)]

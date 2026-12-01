@@ -1,0 +1,3 @@
+path	required	advisory	reason
+scripts/verify-embedded-stdlib-payload.sh	embedded-stdlib-build-payload	@compiler,@stdlib	Runs exact payload verification, embedded stdlib input inventory, and manifest selection regressions.
+tools/embedded-stdlib-payload/source-origin.tl	embedded-stdlib-build-payload	@compiler	Checks projected coordinates and the lifetime of canonical source provenance.

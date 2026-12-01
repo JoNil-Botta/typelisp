@@ -84,6 +84,7 @@ cli_transcripts_files() {
         3)
             printf '%s\n' \
                 tests/cli/public-check.cases \
+                tests/cli/public-loader-import-identity.cases \
                 tests/cli/public-target-cfg.cases \
                 tests/cli/public-compile-events.cases \
                 tests/cli/public-cli-events.cases \
@@ -194,6 +195,10 @@ sh tests/public-tools/test-result-checks.sh
 finish_public_phase corpus result-check-self-test
 echo "[public-tools] LSP corpus"
 sh tests/public-tools/run-corpus.sh lsp
+echo "[public-tools] copied-compiler embedded source"
+start_public_phase
+sh tests/public-tools/embedded-stdlib-source.sh "$COMPILER"
+finish_public_phase embedded-source copied-compiler
 echo "[public-tools] REPL corpus"
 start_public_phase
 sh tests/public-tools/run-corpus.sh repl

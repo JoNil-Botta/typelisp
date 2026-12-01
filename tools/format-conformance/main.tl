@@ -132,7 +132,9 @@
               (string.eq destination "caller-writer")
               (string.eq destination "stdout")
               (string.eq destination "stderr"))
-            (string.eq allocation "plan-and-direct-sink"))))
+            (or
+              (string.eq allocation "direct-sink")
+              (string.eq allocation "plan-and-direct-sink")))))
       (reject "unsupported destination or allocation class for this kind" line))
     (unless
       (or

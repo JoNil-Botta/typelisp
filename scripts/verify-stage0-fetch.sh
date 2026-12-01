@@ -13,15 +13,24 @@ set -eu
 output=
 write_status=0
 url=
+authorization=
 while [ "$#" -gt 0 ]; do
     case "$1" in
         -o) output=$2; shift ;;
         -w) write_status=1; shift ;;
+        -H) authorization=$2; shift ;;
         https://*) url=$1 ;;
     esac
     shift
 done
 printf '%s\n' "$url" >> "$FETCH_FIXTURE/calls"
+case "$url" in
+    https://api.github.com/*)
+        if [ -n "${FETCH_EXPECTED_TOKEN:-}" ]; then
+            [ "$authorization" = "Authorization: Bearer $FETCH_EXPECTED_TOKEN" ] || exit 22
+        fi
+        ;;
+esac
 record=$(jq -c --arg url "$url" '.[$url] // {status:404}' "$FETCH_FIXTURE/responses.json")
 status=$(printf '%s' "$record" | jq -r .status)
 first_status=$(printf '%s' "$record" | jq -r '.firstStatus // empty')
@@ -58,14 +67,18 @@ printf '%s\n' "$1" >> "$FETCH_FIXTURE/sleeps"
 MOCK_SLEEP
 chmod +x "$work/bin/sleep"
 cat > "$work/fetch.ps1" <<'MOCK_PS'
-param($Fetcher, $Tag, $Destination)
+param($Fetcher, $Tag, $Destination, [switch]$PinCommit)
 function Start-Sleep {
     param([int] $Seconds)
-    Add-Content -LiteralPath (Join-Path $env:FETCH_FIXTURE 'sleeps') -Value $Seconds
+    & sh -c 'printf "%s\n" "$1" >> "$2"' sh "$Seconds" (Join-Path $env:FETCH_FIXTURE 'sleeps')
 }
 function Invoke-WebRequest {
-    param([string] $Uri, [string] $OutFile, [switch] $UseBasicParsing)
-    Add-Content -LiteralPath (Join-Path $env:FETCH_FIXTURE 'calls') -Value $Uri
+    param([string] $Uri, [string] $OutFile, [switch] $UseBasicParsing, [hashtable] $Headers)
+    & sh -c 'printf "%s\n" "$1" >> "$2"' sh $Uri (Join-Path $env:FETCH_FIXTURE 'calls')
+    if ($Uri.StartsWith('https://api.github.com/') -and $env:FETCH_EXPECTED_TOKEN -and
+        (-not $Headers -or $Headers.Authorization -cne "Bearer $env:FETCH_EXPECTED_TOKEN")) {
+        throw 'missing fixture API authorization'
+    }
     $Map = Get-Content -Raw -LiteralPath (Join-Path $env:FETCH_FIXTURE 'responses.json') | ConvertFrom-Json
     $Entry = $Map.PSObject.Properties[$Uri]
     $Status = if ($Entry) { $Entry.Value.status } else { 404 }
@@ -103,7 +116,11 @@ function Get-Item {
     & sh -c 'printf "%s\n" "$1" >> "$2"' sh $Verdict (Join-Path $env:FETCH_FIXTURE 'publication-observations')
     $Published
 }
-& $Fetcher $Tag $Destination
+if ($PinCommit) {
+    & $Fetcher -AtCommit $Tag -OutputDir $Destination
+} else {
+    & $Fetcher $Tag $Destination
+}
 MOCK_PS
 repo=fixture/project
 api=https://api.github.com/repos/$repo
@@ -318,77 +335,94 @@ at_responses() {
         entry({base_commit:{sha:$sha_older},status:(if $mode == "none" then "behind" else "ahead" end)}),
       ($base+"/"+$ancestor+"/typelisp-stage0-linux"):{status:200,file:"payload"},
       ($base+"/"+$ancestor+"/typelisp-stage0-windows.exe"):{status:200,file:"payload"},
-      ($base+"/"+$ancestor+"/SHA256SUMS"):{status:200,file:"SHA256SUMS"},
+      ($base+"/"+$ancestor+"/SHA256SUMS"):(if $mode == "missing-sums" then {status:404} else {status:200,file:"SHA256SUMS"} end),
       ($base+"/"+$older+"/typelisp-stage0-linux"):{status:200,file:"payload"},
       ($base+"/"+$older+"/typelisp-stage0-windows.exe"):{status:200,file:"payload"},
       ($base+"/"+$older+"/SHA256SUMS"):{status:200,file:"SHA256SUMS"}
     }' > "$work/responses.json"
 }
 case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) at_output=typelisp.exe ;; *) at_output=typelisp ;; esac
-for at_mode in choose none api-failure; do
-    out="$work/at-$at_mode"
-    mkdir "$out"
-    printf 'previous compiler\n' > "$out/$at_output"
-    chmod +x "$out/$at_output"
-    : > "$work/calls"
-    at_responses "$at_mode"
-    status=0
-    PATH="$work/bin:$PATH" FETCH_FIXTURE="$work" FETCH_REAL_JQ="$real_jq" FETCH_CRLF=0 \
-        TYPELISP_STAGE0_REPO="$repo" TYPELISP_STAGE0_FETCH_ATTEMPTS=1 TYPELISP_STAGE0_FETCH_RETRY_DELAY=0 \
-        sh "$ROOT/scripts/fetch-stage0.sh" --at-commit "$at_commit" "$out" > "$work/result.log" 2>&1 || status=$?
-    case "$at_mode" in
-        choose)
-            if [ "$status" -ne 0 ] || ! cmp -s "$work/payload" "$out/$at_output"; then
-                cat "$work/result.log" >&2
-                echo "stage0 fetch sh/at-commit-$at_mode failed" >&2
-                exit 1
-            fi
-            grep -F "newest permanent release at or before $at_commit is $at_ancestor" "$work/result.log" >/dev/null || {
-                cat "$work/result.log" >&2
-                echo "stage0 fetch sh/at-commit-$at_mode did not name the newest ancestor" >&2
-                exit 1
-            }
-            grep -F "/$at_ancestor/typelisp" "$work/calls" >/dev/null || {
-                cat "$work/calls" >&2
-                echo "stage0 fetch sh/at-commit-$at_mode did not download the newest ancestor" >&2
-                exit 1
-            }
-            if grep -E "/($at_newer|$at_older)/" "$work/calls" >/dev/null; then
-                cat "$work/calls" >&2
-                echo "stage0 fetch sh/at-commit-$at_mode downloaded another generation" >&2
-                exit 1
-            fi
-            ;;
-        *)
-            if [ "$status" -eq 0 ] || ! cmp -s "$work/previous" "$out/$at_output" || [ ! -x "$out/$at_output" ]; then
-                cat "$work/result.log" >&2
-                echo "stage0 fetch sh/at-commit-$at_mode accepted an unusable selection" >&2
-                exit 1
-            fi
-            if [ "$at_mode" = api-failure ]; then
-                grep -F "cannot list permanent stage0 releases" "$work/result.log" >/dev/null || {
-                    cat "$work/result.log" >&2
-                    echo "stage0 fetch sh/at-commit-$at_mode hid the API failure" >&2
-                    exit 1
-                }
+for fetcher in $fetchers; do
+    for at_mode in choose none api-failure missing-sums invalid; do
+        out="$work/at-$fetcher-$at_mode"
+        mkdir "$out"
+        printf 'previous compiler\n' > "$out/$at_output"
+        chmod +x "$out/$at_output"
+        : > "$work/calls"
+        at_responses "$at_mode"
+        status=0
+        requested_commit=$at_commit
+        [ "$at_mode" != invalid ] || requested_commit=
+        (
+            export FETCH_FIXTURE="$work" FETCH_EXPECTED_TOKEN=fixture-token
+            export TYPELISP_STAGE0_REPO="$repo" TYPELISP_STAGE0_FETCH_ATTEMPTS=1 TYPELISP_STAGE0_FETCH_RETRY_DELAY=0
+            export TYPELISP_STAGE0_API_TOKEN= GH_TOKEN=fixture-token
+            if [ "$fetcher" = sh ]; then
+                PATH="$work/bin:$PATH" FETCH_REAL_JQ="$real_jq" FETCH_CRLF=0 \
+                    sh "$ROOT/scripts/fetch-stage0.sh" --at-commit "$requested_commit" "$out"
             else
-                grep -F "refusing the mutable stage0-latest" "$work/result.log" >/dev/null || {
+                GH_TOKEN= GITHUB_TOKEN=fixture-token pwsh -NoProfile -File "$work/fetch.ps1" \
+                    "$ROOT/scripts/fetch-stage0.ps1" "$requested_commit" "$out" -PinCommit
+            fi
+        ) > "$work/result.log" 2>&1 || status=$?
+        case "$at_mode" in
+            choose)
+                if [ "$status" -ne 0 ] || ! cmp -s "$work/payload" "$out/$at_output"; then
                     cat "$work/result.log" >&2
-                    echo "stage0 fetch sh/at-commit-$at_mode did not explain the refusal" >&2
+                    echo "stage0 fetch $fetcher/at-commit-$at_mode failed" >&2
+                    exit 1
+                fi
+                grep -F "newest permanent release at or before $at_commit is $at_ancestor" "$work/result.log" >/dev/null || {
+                    cat "$work/result.log" >&2
+                    echo "stage0 fetch $fetcher/at-commit-$at_mode did not name the newest ancestor" >&2
                     exit 1
                 }
-            fi
-            if grep -F "/stage0-latest/" "$work/calls" >/dev/null; then
-                cat "$work/calls" >&2
-                echo "stage0 fetch sh/at-commit-$at_mode fell back to stage0-latest" >&2
-                exit 1
-            fi
-            ;;
-    esac
-    for temp in "$out"/.stage0-download.*; do
-        [ ! -e "$temp" ] || { echo "stage0 fetch left temporary state: $temp" >&2; exit 1; }
+                grep -F "/$at_ancestor/typelisp" "$work/calls" >/dev/null || {
+                    cat "$work/calls" >&2
+                    echo "stage0 fetch $fetcher/at-commit-$at_mode did not download the newest ancestor" >&2
+                    exit 1
+                }
+                if grep -E "/($at_newer|$at_older)/" "$work/calls" >/dev/null; then
+                    cat "$work/calls" >&2
+                    echo "stage0 fetch $fetcher/at-commit-$at_mode downloaded another generation" >&2
+                    exit 1
+                fi
+                ;;
+            *)
+                if [ "$status" -eq 0 ] || ! cmp -s "$work/previous" "$out/$at_output" || [ ! -x "$out/$at_output" ]; then
+                    cat "$work/result.log" >&2
+                    echo "stage0 fetch $fetcher/at-commit-$at_mode accepted an unusable selection" >&2
+                    exit 1
+                fi
+                case "$at_mode/$fetcher" in
+                    api-failure/sh) expected='cannot list permanent stage0 releases' ;;
+                    api-failure/ps1) expected='fixture HTTP failure' ;;
+                    none/sh) expected='refusing the mutable stage0-latest' ;;
+                    none/ps1) expected='ancestor of it' ;;
+                    missing-sums/*) expected='SHA256SUMS' ;;
+                    invalid/*) expected='needs a lowercase 40-digit commit id' ;;
+                esac
+                if ! grep -F "$expected" "$work/result.log" >/dev/null; then
+                    cat "$work/result.log" >&2
+                    echo "stage0 fetch $fetcher/at-commit-$at_mode did not explain the failure" >&2
+                    exit 1
+                fi
+                if [ "$at_mode" = invalid ] && [ -s "$work/calls" ]; then
+                    echo "stage0 fetch $fetcher/at-commit-$at_mode made a request for an invalid commit" >&2
+                    exit 1
+                fi
+                if grep -F "/stage0-latest/" "$work/calls" >/dev/null; then
+                    cat "$work/calls" >&2
+                    echo "stage0 fetch $fetcher/at-commit-$at_mode fell back to stage0-latest" >&2
+                    exit 1
+                fi
+                ;;
+        esac
+        for temp in "$out"/.stage0-download.*; do
+            [ ! -e "$temp" ] || { echo "stage0 fetch left temporary state: $temp" >&2; exit 1; }
+        done
+        echo "stage0 fetch $fetcher/at-commit-$at_mode passed"
     done
-    echo "stage0 fetch sh/at-commit-$at_mode passed"
 done
 
 case "$(uname -s)" in

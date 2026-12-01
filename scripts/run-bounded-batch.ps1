@@ -167,10 +167,14 @@ public static class TypeLispBoundedBatch
     const uint Infinite = 0xffffffff;
     const uint GenericRead = 0x80000000;
     const uint GenericWrite = 0x40000000;
+    const uint FileAppendData = 0x00000004;
     const uint FileShareRead = 0x00000001;
     const uint FileShareWrite = 0x00000002;
+    const uint FileShareDelete = 0x00000004;
     const uint CreateAlways = 2;
     const uint OpenExisting = 3;
+    const uint OpenAlways = 4;
+    const uint MoveFileReplaceExisting = 0x00000001;
     const uint FileAttributeNormal = 0x00000080;
     static readonly IntPtr InvalidHandleValue = new IntPtr(-1);
     static readonly UTF8Encoding Utf8NoBom = new UTF8Encoding(false);
@@ -181,6 +185,13 @@ public static class TypeLispBoundedBatch
         string fileName, uint desiredAccess, uint shareMode,
         ref SecurityAttributes securityAttributes, uint creationDisposition,
         uint flagsAndAttributes, IntPtr templateFile);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern bool MoveFileEx(string source, string destination, uint flags);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool WriteFile(
+        IntPtr file, byte[] buffer, uint size, out uint written, IntPtr overlapped);
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     static extern IntPtr CreateJobObject(IntPtr attributes, string name);
@@ -310,7 +321,41 @@ public static class TypeLispBoundedBatch
             "limit_bytes=" + limitBytes + "\n" +
             "peak_memory_bytes=" + peakBytes + "\n" +
             "wall_ms=" + wallMs + "\n";
-        File.WriteAllText(path, content, Utf8NoBom);
+        string tmp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            File.WriteAllText(tmp, content, Utf8NoBom);
+            // Same overwrite rename as File.Move(tmp, path, true), which is
+            // unavailable in the .NET Framework used by Windows PowerShell.
+            if (!MoveFileEx(tmp, path, MoveFileReplaceExisting)) ThrowLast("MoveFileEx(report)");
+        }
+        finally
+        {
+            File.Delete(tmp);
+        }
+    }
+
+    static void AppendDiagnostic(string path, string message)
+    {
+        EnsureParentDir(path);
+        var attributes = new SecurityAttributes();
+        attributes.nLength = (uint)Marshal.SizeOf(typeof(SecurityAttributes));
+        // An append-only handle lets Windows select EOF for each write.
+        IntPtr handle = CreateFile(path, FileAppendData, FileShareRead | FileShareWrite | FileShareDelete,
+            ref attributes, OpenAlways, FileAttributeNormal, IntPtr.Zero);
+        if (handle == InvalidHandleValue) ThrowLast("CreateFile(stderr append)");
+        try
+        {
+            byte[] bytes = Utf8NoBom.GetBytes(message);
+            uint written;
+            if (!WriteFile(handle, bytes, (uint)bytes.Length, out written, IntPtr.Zero))
+                ThrowLast("WriteFile(stderr append)");
+            if (written != (uint)bytes.Length) throw new IOException("incomplete stderr append");
+        }
+        finally
+        {
+            CloseHandle(handle);
+        }
     }
 
     static RunResult ExecutePhase(PhaseSpec spec)
@@ -323,7 +368,6 @@ public static class TypeLispBoundedBatch
         EnsureParentDir(stdoutPath);
         EnsureParentDir(stderrPath);
         EnsureParentDir(reportPath);
-        if (File.Exists(reportPath)) File.Delete(reportPath);
         if (File.Exists(stdoutPath)) File.Delete(stdoutPath);
         if (File.Exists(stderrPath)) File.Delete(stderrPath);
 
@@ -500,11 +544,9 @@ public static class TypeLispBoundedBatch
             catch { }
             try
             {
-                EnsureParentDir(spec.StderrPath);
-                File.AppendAllText(
+                AppendDiagnostic(
                     spec.StderrPath,
-                    "[bounded-batch] wrapper/setup failure for " + spec.Name + ": " + ex.Message + "\n",
-                    Utf8NoBom);
+                    "[bounded-batch] wrapper/setup failure for " + spec.Name + ": " + ex.Message + "\n");
             }
             catch { }
             return false;

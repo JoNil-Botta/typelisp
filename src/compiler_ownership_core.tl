@@ -5214,7 +5214,8 @@
     [(OwnershipResult.Ok) OwnershipResult.Ok]))
 
 ;; An uninitialized use of a reference holding the deferred conflict's loan
-;; supersedes it (the use is preceded by its MayUseLoan of that loan); any
+;; supersedes it (the use is preceded by its MayUseLoan of that loan), and so
+;; does a `RequireEmpty` failure earlier in the conflict's own block; any
 ;; other failure is reported after the earlier conflict.
 (define (ownership-prefer-deferred
   [body : (& body OwnershipBody)]
@@ -5222,16 +5223,26 @@
   [deferred : (& deferred OwnershipResult)]) : OwnershipResult
   (match deferred
     [(OwnershipResult.Err first)
-      (if (and
-        (match error.kind
-          [(OwnershipFailureKind.Uninitialized) true]
-          [_ false])
-        (ownership-demands-loan-before?
-          body
-          error.block
-          error.instruction
-          first.loan
-          first.conflicting-loan))
+      (if (or
+        (and
+          (match error.kind
+            [(OwnershipFailureKind.Uninitialized) true]
+            [_ false])
+          (ownership-demands-loan-before?
+            body
+            error.block
+            error.instruction
+            first.loan
+            first.conflicting-loan))
+        ;; A check made once the states are final (`RequireEmpty`) that
+        ;; comes before the conflict in its block is the earlier failure.
+        (and
+          (match error.kind
+            [(OwnershipFailureKind.Cleanup) true]
+            [_ false])
+          (= error.block first.block)
+          (>= error.instruction 0)
+          (< error.instruction first.instruction)))
         (OwnershipResult.Err error)
         (OwnershipResult.Err
           ;; Only loan conflicts are deferred.

@@ -510,7 +510,7 @@
 
 (defstruct Ball
   (x i64)
-  (y i64))
+  (y (Ptr i64)))
 
 (defstruct Vec
   (slots (__tl_dyn-array Ball))
@@ -3270,7 +3270,7 @@
     [x : i64 42]
     [pb : PtrBox (with-scratch (PtrBox (unsafe (ptr-cast (ptr-addr-of x) : (Ptr i64)))))]
     (unsafe (ptr-read (. pb p)))))")
-      "with-scratch clone-out of PtrBox: gen-clone: unsupported type ptr_i64 at PtrBox.p")
+      "with-scratch clone-out of PtrBox: gen-clone: unsupported type ptr_3_i64 at PtrBox.p")
     ;; Expected type threads from let annotations, ann, call parameters, and
     ;; mutation/place targets into scratch-form clone-out expansion without
     ;; leaking the function return type.
@@ -8444,7 +8444,7 @@
               (+ (comptime (if (= (struct-field-type (type Point) 0) (type i64)) 1 0))
                  (+ (comptime (if (= (enum-variant-payload-type (type Maybe) 1 0) (type String)) 1 0))
                     (+ (comptime (array-length (type (Array i64 4))))
-                       (+ (comptime (if (__tl_string_eq (type-key (type (& r str))) \"ref_r_str\") 1 0))
+                       (+ (comptime (if (__tl_string_eq (type-key (type (& r str))) \"ref_1_r3_str\") 1 0))
                           (+ (comptime (function-param-count (type (-> i64 bool String))))
                              (+ (comptime (tuple-element-count (type (Tuple i64 bool String))))
                                 (comptime (if (= (tuple-element-type (type (Tuple i64 bool)) 1) (type bool)) 1 0)))))))))))))")

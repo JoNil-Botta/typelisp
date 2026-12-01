@@ -1,0 +1,7 @@
+# Native integration cases: shared borrows of a `&mut` holder that no live exclusive reborrow of its referent conflicts with (#10300).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+shared_reborrow_holder_after_last_use|all|0,1,2|tests/integration/shared_reborrow_holder_after_last_use.tl|42|-|-|-|-
+shared_reborrow_holder_read|all|0,1,2|tests/integration/shared_reborrow_holder_read.tl|42|-|-|-|-
+shared_reborrow_holder_shared_shared|all|0,1,2|tests/integration/shared_reborrow_holder_shared_shared.tl|42|-|-|-|-
+shared_reborrow_holder_two_phase|all|0,1,2|tests/integration/shared_reborrow_holder_two_phase.tl|42|-|-|-|-

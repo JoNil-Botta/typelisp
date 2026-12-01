@@ -179,6 +179,7 @@ hashmap.tl
 leb128.tl
 net/dns/wire.tl
 net/http_head_codec.tl
+net/http_redirect.tl
 net/http_trailer.tl
 net/http_trailer_policy.tl
 net/http_types.tl

@@ -27,6 +27,7 @@
 (import compiler_diagnostic as cdiag)
 (import compiler_driver_core as driver)
 (import compiler_cfg_core as cfg_core)
+(import compiler_target_cfg_core as target_cfg)
 (import compiler_lower as lower)
 (import compiler_optimize as opt)
 (import compiler_typecheck_core as tc)
@@ -2547,7 +2548,9 @@
 ;; unreadable file has none (the command reports it).
 (define (doc-test-typecheck-file-status
   [path : String]
-  [stdlib-roots : doc_svec.Vec]) : i64
+  [stdlib-roots : doc_svec.Vec]
+  [target : be_state.CompilerBackendTarget]
+  [names : (& names doc_svec.Vec)]) : i64
   (match (io.try-read-file (& path))
     [(ErrIoBytes _) 0]
     [(OkIoBytes contents)
@@ -2564,7 +2567,9 @@
                 path
                 (Extraction examples errors)
                 stdlib-roots
-                (compiler_check_core.compiler-check-language-cfgs))))])]))
+                (driver.compiler-driver-target-cfgs
+                  target
+                  (target_cfg.compiler-target-user-cfgs names)))))])]))
 
 (define (doc-test-run-report-status [report : DocTestRunReport])
   (:cold) : i64

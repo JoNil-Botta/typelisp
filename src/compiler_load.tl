@@ -15735,6 +15735,26 @@
   (stdlib-bindings svec.Vec)
   (origins ResolvedCompilerOrigins))
 
+(define (compiler-resolved-target-cfg-conflict
+  [values : (& ResolvedCompilerValues)]) : target_cfg.CompilerTargetCfgConflict
+  (target_cfg.compiler-target-cfg-conflict
+    (target_cfg.clone-compiler-target-cfg (& values.target))
+    (& values.cfgs)))
+
+(define (compiler-package-target-cfg-diagnostic
+  [path : (& str)]
+  [alias : String]
+  [target : target_cfg.CompilerTargetCfg]
+  [required-target : target_cfg.CompilerTargetCfg])
+  (:cold) : cdiag.CompilerDiagnostic
+  (cdiag.compiler-diagnostic-package-at-start
+    ManifestValidation
+    (string.copy path)
+    (target_cfg.compiler-target-cfg-conflict-message
+      alias
+      target
+      required-target)))
+
 (define (resolved-compiler-origin-reason [origin : (& ResolvedCompilerOrigin)]) : String
   (match origin
     [(Builtin) "compiler default"]

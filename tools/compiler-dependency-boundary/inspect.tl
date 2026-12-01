@@ -6,7 +6,6 @@
 (import compiler_typecheck_core as tc)
 (import compiler_typecheck_api as typecheck)
 (import compiler_ast_types as ast)
-(import compiler_parse_core as parser)
 (import compiler_diagnostic as diag)
 (import compiler_dependency_trace as trace)
 (import compiler_owned_view as owned)
@@ -72,14 +71,25 @@
       (io.print-error "dependency inspect: expected root, target and cfg names")
       2)
     (let
-      [cfgs : sym_i64_env.SymI64Env (parser.compiler-cfg-empty)]
+      [names : strings.Vec (strings.new)]
       [index : i64 3]
       (while (< index (io.arg-count))
-        (set! cfgs (parser.compiler-cfg-enable cfgs (io.arg index)))
+        (strings.push-ref! (&mut names) (io.arg index))
         (set! index (+ index 1)))
       (match (cli_option.cli-option-target (io.arg 2))
         [(target_cfg.ResultCompilerTargetCfg.Ok target)
-          (inspect (io.arg 1) (target_cfg.compiler-target-cfgs target cfgs))]
+          (match (target_cfg.compiler-target-cfg-conflict target (& names))
+            [(None)
+              (inspect
+                (io.arg 1)
+                (target_cfg.compiler-target-cfgs-with-names target names))]
+            [(OpposingAlias alias selected required)
+              (io.print-error
+                (target_cfg.compiler-target-cfg-conflict-message
+                  alias
+                  selected
+                  required))
+              2])]
         [(target_cfg.ResultCompilerTargetCfg.Err message)
           (io.print-error message)
           2]))))

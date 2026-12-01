@@ -1,6 +1,6 @@
 ;# Windows x64 socket ownership, sockaddr, error and readiness boundary.
 (cfg windows (import stdlib.arena))
-(import stdlib.time)
+(cfg windows (import stdlib.time))
 (import stdlib.net)
 (import stdlib.net.ip)
 (cfg windows (import stdlib.net_windows_winsock as ws))
@@ -416,7 +416,7 @@
           ;; Only mandatory consuming close can wait for an in-flight call.
           ;; Every native operation holding the lock is nonblocking or sliced.
           (unless closing? (return (LookupError (net.error (net.Busy)))))
-          (cfg windows (time.windows-sleep 1) unit))
+          (time.windows-sleep 1))
         (if (and
           (=
             (unsafe

@@ -4,6 +4,7 @@
 (import stdlib.net_windows_winsock as ws)
 (import stdlib.net_windows_socket as core)
 (import stdlib.net_windows_udp as udp)
+(import stdlib.iterator)
 (import stdlib.net)
 (import stdlib.net.ip)
 (import stdlib.byte_buf as buf)
@@ -113,6 +114,16 @@
   22)
 (define duplicate-open-failure : i64
   23)
+(define recycle-socket : i64
+  24)
+(define duplicate-pending : i64
+  25)
+(define interrupt-transfer : i64
+  26)
+(define shared-source : u64
+  0)
+(define shared-error : i32
+  0)
 
 (define (startup [version : u16] [data : (MutPtr ws.WinsockWsaData)])
   (:export-symbol "udp_test_startup") : i32
@@ -149,7 +160,16 @@
   (:export-symbol "udp_test_socket") : u64
   (test.assert-true (and (= group 0) (= flags 129)) "secure WSASocketW flags")
   (if (ptr-null? info)
-    (test.assert-true (and (= af 23) (= kind 2) (= protocol 17)) "new datagram")
+    (test.assert-true
+      (and
+        (=
+          af
+          (if (= fault recycle-socket)
+            2
+            23))
+        (= kind 2)
+        (= protocol 17))
+      "new datagram")
     (test.assert-true
       (and (= af -1) (= kind -1) (= protocol -1))
       "FROM_PROTOCOL_INFO"))
@@ -173,6 +193,7 @@
     (return last-socket))
   (when (= fault setup-expiry) (set! ticks 120))
   (set! stage 1)
+  (when (= fault recycle-socket) (return last-socket))
   (let
     [attrs : SecurityAttributes (SecurityAttributes 24 (ptr-null : (Ptr u8)) 1)]
     (set!
@@ -276,12 +297,22 @@
   (test.assert-true
     (and
       (= s last-socket)
-      (= stage 3)
-      (= size 28)
+      (=
+        stage
+        (if (= fault recycle-socket)
+          2
+          3))
+      (=
+        size
+        (if (= fault recycle-socket)
+          16
+          28))
       (=
         (unsafe
           (deref name).family)
-        23))
+        (if (= fault recycle-socket)
+          2
+          23)))
     "bind family and order")
   (set! stage 4)
   (if (= fault bind-failure)
@@ -300,6 +331,10 @@
       "full-width SOCKET reached rollback")
     (set! error-code 10004)
     (return -1))
+  (when
+    (= fault recycle-socket)
+    (test.assert-true (= s last-socket) "recycled event handle")
+    (return 0))
   (test.assert-true
     (and (= s last-socket) (!= (close-event s) 0))
     "exactly one close")
@@ -374,7 +409,9 @@
   (:export-symbol "udp_test_get") : i32
   (test.assert-true
     (and
-      (= s last-socket)
+      (or
+        (= s last-socket)
+        (and (= fault duplicate-pending) (= s shared-source)))
       (= level 65535)
       (= name 4103)
       (=
@@ -383,6 +420,12 @@
         4))
     "SO_ERROR query ABI")
   (+= option-calls 1)
+  (when
+    (= fault duplicate-pending)
+    (unsafe
+      (ptr-write! (ptr-cast data : (MutPtr i32)) shared-error))
+    (set! shared-error 0)
+    (return 0))
   (unsafe
     (ptr-write! (ptr-cast data : (MutPtr i32)) 10054)
     (ptr-write! size 3))
@@ -425,6 +468,9 @@
       (unsafe
         (ptr-write! size 16))
       (set! error-code 10040)
+      -1]
+    [(= fault interrupt-transfer)
+      (set! error-code 10004)
       -1]
     [(= fault network-reset)
       (set! error-code 10054)
@@ -482,7 +528,53 @@
 (define (cancel-probe) : bool
   (and stop-after-wait? (> waits 0)))
 
+;: Use one live kernel event for two disjoint synthetic SOCKET lifetimes.
+;: A stale token must never reach the provider after the number is recycled.
+(define (reused-handle) : unit
+  (set! fault recycle-socket)
+  (set! last-socket (event (ptr-null : (Ptr u8)) 0 0 (ptr-null : (Ptr u16))))
+  (test.assert-true (!= last-socket 0) "event for handle reuse")
+  (let
+    [host : net.NetAdapter (script-adapter)]
+    [req : net.NetRequest (net.request (net.Create) (net.Datagram) -1)]
+    [old-token : i64 -1]
+    [before : i64 closes]
+    (set! req.address (net.V4 (net.SocketAddrV4 (ip.ipv4 127 0 0 1) 0)))
+    (set! req.limits (net.default-limits))
+    (for [i (iterator.range 0 2)]
+      (match (host.dispatch 0 req (buf.new)).step
+        [(Created token)
+          (when
+            (= i 1)
+            (test.assert-true
+              (!= old-token token)
+              "new generation for reused SOCKET")
+            (match (host.dispatch
+              0
+              (net.request (net.Close) (net.Datagram) old-token)
+              (buf.new)).step
+              [(Failed e)
+                (match e.kind
+                  [(Closed) unit]
+                  [_ (io.panic "stale error kind")])]
+              [_ (io.panic "closed new owner by stale token")])
+            (test.assert-i64-eq
+              closes
+              (+ before 1)
+              "no native close for stale token"))
+          (set! old-token token)
+          (match (host.dispatch
+            0
+            (net.request (net.Close) (net.Datagram) token)
+            (buf.new)).step
+            [(Complete) unit]
+            [_ (io.panic "close live generation")])]
+        [_ (io.panic "recycled socket bind")]))
+    (test.assert-i64-eq closes (+ before 2) "one close per numeric lifetime"))
+  (test.assert-true (!= (close-event last-socket) 0) "release fixture event"))
+
 (define (run-cases) : unit
+  (reused-handle)
   (set! fault setup-expiry)
   (match (net.udp-bind
     (script-adapter)
@@ -667,7 +759,48 @@
               closes
               (+ closed-before 1)
               "redeemed malformed duplicate closed")
+            (set! last-socket source)
+            (set! fault duplicate-pending)
+            (set! shared-source source)
+            (set! shared-error 10054)
+            (match (net.udp-duplicate! (&mut s))
+              [(UdpError _) (io.panic "duplicate shared pending error")]
+              [(UdpOk dup)
+                (with
+                  ([d dup net.cleanup-udp-socket])
+                  (test.assert-true
+                    (!= source last-socket)
+                    "distinct duplicate SOCKET")
+                  (match (net.udp-take-error! (&mut d))
+                    [(SocketError e)
+                      (test.assert-i64-eq
+                        e.code
+                        10054
+                        "duplicate consumes reset")]
+                    [_ (io.panic "duplicate pending error")])
+                  (match (net.udp-take-error! (&mut s))
+                    [(NoError) unit]
+                    [_ (io.panic "source retained consumed error")]))])
             (set! last-socket source))
+          (set! fault interrupt-transfer)
+          (let
+            [before : i64 data-calls]
+            [wait-before : i64 waits]
+            (match (net.udp-try-receive-from!
+              (&mut s)
+              (buf.as-mut-bytes (&mut out))
+              0
+              1).status
+              [(Err e)
+                (match e.kind
+                  [(Interrupted) unit]
+                  [_ (io.panic "interrupt kind")])]
+              [_ (io.panic "interrupted try succeeded")])
+            (test.assert-i64-eq
+              data-calls
+              (+ before 1)
+              "try does not retry interrupt")
+            (test.assert-i64-eq waits wait-before "try never polls"))
           (set! fault truncated-bad-name)
           (let
             [peek : net.NetIoResult

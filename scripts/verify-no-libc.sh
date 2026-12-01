@@ -185,7 +185,8 @@ inspect_winsock_capability() {
 
 # Cross-check the private x64 layout against the headers used by this runner.
 inspect_udp_abi() {
-    clang -x c -fsyntax-only - <<'ORACLE'
+    _abi_clang=$(find_clang) || return 1
+    "$_abi_clang" --target=x86_64-pc-windows-msvc -x c -fsyntax-only - <<'ORACLE'
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <stddef.h>

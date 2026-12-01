@@ -4061,13 +4061,7 @@
   [dest : i64]
   [source : (& source own.OwnershipSource)]) : NormalizeUnit
   (let
-    [index : i64 (- state.owner-count 1)]
-    [marker : i64 -1]
-    (while (and (< marker 0) (>= index 0))
-      (when
-        (= (array-ref state.owner-places index) place)
-        (set! marker (array-ref state.owner-markers index)))
-      (set! index (- index 1)))
+    [marker : i64 (normalize-owner-marker (& state) place)]
     (if (< marker 0)
       (NormalizeUnit.Ok unit)
       (begin
@@ -4078,15 +4072,54 @@
             (own.OwnershipOperation.Invalidate
               (normalize-place-id (& state) marker))
             source))
-        (try (normalize-charge! state 0 3 0))
-        (let
-          [name : i64 (normalize-binder-name (& state) place)]
-          [moved : own.OwnershipSource
-            (try (normalize-source-copy! state source))]
-          (normalize-push! state.obligation-values dest)
-          (normalize-push! state.obligation-names name)
-          (normalize-push-source! (&mut state.obligation-sources) moved))
-        (NormalizeUnit.Ok unit)))))
+        (normalize-obligation-carried! state place dest source)))))
+
+;; The marker of the innermost live owner entry for `place`, or -1.
+(define (normalize-owner-marker
+  [state : (& state NormalizeState)]
+  [place : i64]) : i64
+  (let
+    [index : i64 (- state.owner-count 1)]
+    [marker : i64 -1]
+    (while (and (< marker 0) (>= index 0))
+      (when
+        (= (array-ref state.owner-places index) place)
+        (set! marker (array-ref state.owner-markers index)))
+      (set! index (- index 1)))
+    marker))
+
+;; A part of a box, array or tuple owner moved from `place` into `dest`: when
+;; its type carries a cleanup obligation, it takes its share of the owner's
+;; obligation along.
+(define (normalize-part-moved!
+  [state : (&mut state NormalizeState)]
+  [place : i64]
+  [type : i64]
+  [dest : i64]
+  [source : (& source own.OwnershipSource)]) : NormalizeUnit
+  (let
+    [root : i64 (normalize-place-root (& state) place)]
+    (if (and
+      (= (normalize-binder-owner (& state) root) 10)
+      (normalize-cleanup-type? (& state) type))
+      (normalize-obligation-carried! state root dest source)
+      (NormalizeUnit.Ok unit))))
+
+;; The value moved out of owner `place` into `dest` carries the owner's
+;; obligation on to its consumer (`normalize-obligation-consume!`).
+(define (normalize-obligation-carried!
+  [state : (&mut state NormalizeState)]
+  [place : i64]
+  [dest : i64]
+  [source : (& source own.OwnershipSource)]) : NormalizeUnit
+  (try (normalize-charge! state 0 3 0))
+  (let
+    [name : i64 (normalize-binder-name (& state) place)]
+    [moved : own.OwnershipSource (try (normalize-source-copy! state source))]
+    (normalize-push! state.obligation-values dest)
+    (normalize-push! state.obligation-names name)
+    (normalize-push-source! (&mut state.obligation-sources) moved))
+  (NormalizeUnit.Ok unit))
 
 (define (normalize-obligation-index
   [state : (& state NormalizeState)]
@@ -6925,6 +6958,13 @@
             (try
               (normalize-value! state formed.block node.type (& node.source)))]
           (try (normalize-note-flow! state formed.place moved.place))
+          (try
+            (normalize-part-moved!
+              state
+              formed.place
+              node.type
+              moved.place
+              (& node.source)))
           (return (normalize-value-ok (& moved))))))
     (if (and (< loan 0) (not indexed))
       (let
@@ -6976,18 +7016,26 @@
           dest
           node.type
           node.expression)
-        (when
-          (and
-            (normalize-let-owner?
-              (normalize-binder-owner (& state) formed.place))
-            (not (normalize-copy-type? (& state) node.type)))
-          (try
-            (normalize-owner-moved!
-              state
-              formed.block
-              formed.place
-              dest
-              (& node.source))))
+        (cond
+          [(and
+              (normalize-let-owner?
+                (normalize-binder-owner (& state) formed.place))
+              (not (normalize-copy-type? (& state) node.type)))
+            (try
+              (normalize-owner-moved!
+                state
+                formed.block
+                formed.place
+                dest
+                (& node.source)))]
+          [else
+            (try
+              (normalize-part-moved!
+                state
+                formed.place
+                node.type
+                dest
+                (& node.source)))])
         (NormalizeValueResult.Ok (NormalizeValue node.type dest formed.block)))
       ;; Behind a reference or at an unnamed element, a Copy value is read
       ;; from the place that holds it; nothing moves out. A move-only value
@@ -10115,6 +10163,30 @@
                   (array-ref state.pattern-sources index)
                   place)))
             (try (normalize-transfer! state block position place source))))
+        ;; A binder that takes a value carrying a cleanup obligation owns it
+        ;; in the arm, as a `let` owner does (SPEC 4.7.1); a later candidate
+        ;; of a binding or-pattern sets the first's marker on its own path.
+        (when
+          (normalize-let-owner? (normalize-binder-owner (& state) place))
+          (if declare?
+            (try
+              (normalize-owner-bind!
+                state
+                block
+                place
+                (normalize-binder-owner (& state) place)
+                source))
+            (let
+              [marker : i64 (normalize-owner-marker (& state) place)]
+              (when
+                (>= marker 0)
+                (try
+                  (normalize-emit!
+                    state
+                    block
+                    (own.OwnershipOperation.Assign
+                      (normalize-place-id (& state) marker))
+                    source))))))
         (set! index (+ index 1))))
     (NormalizeUnit.Ok unit)))
 

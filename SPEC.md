@@ -4768,8 +4768,8 @@ See §3.5.
 Cleanup-required values must be passed to a cleanup function exactly once
 before their owner scope exits. Ordinary aggregates do not own such values: a
 `defstruct` or `defenum` without cleanup metadata must reject
-cleanup-required fields or payloads and cleanup-owning aggregate fields or
-payloads. Ordinary aggregate construction therefore cannot silently hide
+cleanup-required fields or payloads, cleanup-owning aggregate fields or
+payloads, and boxes, fixed arrays or tuples holding them. Ordinary aggregate construction therefore cannot silently hide
 cleanup responsibility in a value with no cleanup plan.
 
 A cleanup-owning struct opts in with type-level `(:cleanup cleanup-fn)`
@@ -4949,7 +4949,12 @@ A box, array or tuple has no cleanup function of its own. Its binding is also
 discharged once every part that carries an obligation has moved out, for
 example through a `(box ...)` or `(tuple ...)` pattern; each moved part takes
 its own obligation with it. A part with no obligation, such as an `i64` tuple
-slot, may stay. A sequence may not discard a value that carries an obligation:
+slot, may stay. A pattern binder that takes such a part out of a box, array or
+tuple binding, or out of a matched temporary box, array or tuple, owns it as a
+`let` binding does, and a wildcard leaves its part undischarged. A part moved
+out by `tuple-ref`, `array-ref` or `deref` leaves only through the edges
+above, so passing it by value to any other function is rejected as for the
+whole binding. A sequence may not discard a value that carries an obligation:
 a non-final form of `begin` (or of a body) with such a value is rejected,
 because nothing would discharge it.
 

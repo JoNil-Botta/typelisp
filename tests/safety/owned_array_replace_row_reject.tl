@@ -10,7 +10,7 @@
   (:cleanup cleanup-token)
   (digit i64 (:cleanup record)))
 
-;; `replace!` cannot take an array of owners out of its place.
+;; The row `replace!` takes out carries its obligation: discarded, it is lost.
 (define (main) : i64
   (for [row (array (array (Token 1)))]
     (begin

@@ -1,14 +1,18 @@
 ;; compiler_embedded_stdlib.tl - Compressed stdlib source fallback: each module's
 ;; source with its inline tests blanked (#8713) and its non-directive comments
-;; (including `;:` and `;#` doc comments) stripped while preserving line breaks.
+;; stripped while preserving line breaks. The same frame carries the omitted
+;; ranges after this projection. Source-facing tools restore the original text.
 (import compiler_abort as abort)
 (import stdlib.arena)
+(import stdlib.byte_buf_core as bytes)
+(import stdlib.byte_le)
 (cfg test (import compiler_embedded_stdlib_payload_seed as payload))
 (cfg (not test) (import compiler_embedded_stdlib_payload as payload))
 (import stdlib.iterator)
 (import compiler_lzss as lzss)
 (import lex as lexer)
 (import stdlib.string)
+(import stdlib.str_cat_runtime as str_cat)
 (import stdlib.text_buf)
 
 (defenum CompilerEmbeddedStdlibSource
@@ -21,13 +25,14 @@
 (define (compiler-embedded-stdlib-source-limit) : i64
   16777216)
 
-(define (compiler-embedded-stdlib-bytes->string [bytes : (__tl_dyn-array u8)]) : String
+(define (compiler-embedded-stdlib-bytes->string
+  [bytes : (& bytes (__tl_dyn-array u8))]) : String
   (if (= (array-length bytes) 0)
     ""
     (let
       [data : (MutPtr u8)
         (unsafe
-          (__tl_array-data bytes))]
+          (__tl_array-data (deref bytes)))]
       (unsafe
         (string-from-bytes (ptr-cast data : (Ptr u8)) (array-length bytes))))))
 
@@ -66,22 +71,147 @@
           "tl: compiler_embedded_stdlib.compiler-embedded-stdlib-dictionary-decode: invalid embedded stdlib dictionary\n")
         none])))
 
-(define (compiler-embedded-stdlib-lookup [suffix : String]) : CompilerEmbeddedStdlibSource
+(define (compiler-embedded-stdlib-view-prefix) : String
+  ";;!tl-embedded-views:")
+
+;; The marker and projected byte count are compiler-owned, before either view.
+;; A seed that predates source views emits the compile projection alone;
+;; this can still build a successor, and carries no canonical source.
+(define (compiler-embedded-stdlib-view-boundary [text : (& str)]) : i64
+  (let
+    [prefix : String (compiler-embedded-stdlib-view-prefix)]
+    [start : i64 (string.string-length (& prefix))]
+    [end : i64 (string.index-of-byte text start (cast 10 : u8))]
+    (if (not (string.is-string-prefix-at text (& prefix) 0))
+      -1
+      (let
+        [count : i64 0]
+        (when
+          (or (<= end start) (> (- end start) 8))
+          (abort.compiler-abort
+            "tl: invalid embedded stdlib source view header\n"))
+        (for [i (iterator.range start end)]
+          (let
+            [digit : i64 (- (cast (string.string-ref text i) : i64) 48)]
+            (when
+              (or (< digit 0) (> digit 9))
+              (abort.compiler-abort
+                "tl: invalid embedded stdlib source view size\n"))
+            (set! count (+ (* count 10) digit))))
+        (+ end 1 count)))))
+
+(define (compiler-embedded-stdlib-prefix-size) : i64
+  (+ (string.string-length (compiler-embedded-stdlib-view-prefix)) 9))
+
+;; Records after the projection are (projected offset, byte length), two
+;; little-endian u32 fields, followed by that many original source bytes.
+;; The projection retains only the line breaks in each omitted range.
+(define (compiler-embedded-stdlib-restore-source
+  [frame : (& frame (__tl_dyn-array u8))]
+  [text : (& text str)]
+  [start : i64]
+  [boundary : i64]) : String
+  (let
+    [out : text_buf.TextBuf (text_buf.empty)]
+    [total : i64 (array-length frame)]
+    [patch : i64 boundary]
+    [copied : i64 start]
+    (while (< patch total)
+      (when
+        (< (- total patch) 8)
+        (abort.compiler-abort "tl: truncated embedded stdlib source record\n"))
+      (let
+        [at : i64 (+ start (byte_le.read-u32 frame patch))]
+        [len : i64 (byte_le.read-u32 frame (+ patch 4))]
+        [body : i64 (+ patch 8)]
+        (when
+          (or (< at copied) (> at boundary) (<= len 0) (> len (- total body)))
+          (abort.compiler-abort "tl: invalid embedded stdlib source record\n"))
+        (let
+          [omitted : String (string.substring text body len)]
+          [next : i64
+            (+ at (compiler-embedded-stdlib-line-break-count (& omitted)))]
+          (when
+            (> next boundary)
+            (abort.compiler-abort
+              "tl: embedded stdlib source record exceeds projection\n"))
+          (text_buf.append! out (string.substring text copied (- at copied)))
+          (text_buf.append! out omitted)
+          (set! copied next)
+          (set! patch (+ body len)))))
+    (text_buf.append! out (string.substring text copied (- boundary copied)))
+    (text_buf.render out)))
+
+(define (compiler-embedded-stdlib-source-view
+  [compressed : (& compressed (__tl_dyn-array u8))]
+  [canonical? : bool]) : CompilerEmbeddedStdlibSource
+  (compiler-embedded-stdlib-dictionary-ensure!)
+  (let
+    [limit : i64 (compiler-embedded-stdlib-source-limit)]
+    [prefix-bytes : lzss.CompilerLzssBytes
+      (lzss.compiler-lzss-decode-frame-prefix
+        compressed
+        (& (array-ref compiler-embedded-stdlib-dictionary 0))
+        limit
+        (compiler-embedded-stdlib-prefix-size))]
+    (match prefix-bytes
+      [(Ok prefix)
+        (let
+          [header : String (compiler-embedded-stdlib-bytes->string (& prefix))]
+          [boundary : i64 (compiler-embedded-stdlib-view-boundary (& header))]
+          (when
+            (and canonical? (< boundary 0))
+            (return (CompilerEmbeddedStdlibNoSource)))
+          (match (if (or canonical? (< boundary 0))
+            (lzss.compiler-lzss-decode
+              compressed
+              (& (array-ref compiler-embedded-stdlib-dictionary 0))
+              limit)
+            (lzss.compiler-lzss-decode-frame-prefix
+              compressed
+              (& (array-ref compiler-embedded-stdlib-dictionary 0))
+              limit
+              boundary))
+            [(Ok bytes)
+              (let
+                [text : String
+                  (compiler-embedded-stdlib-bytes->string (& bytes))]
+                [size : i64 (string.string-length (& text))]
+                (when
+                  (> boundary size)
+                  (abort.compiler-abort
+                    "tl: truncated embedded stdlib source view\n"))
+                (CompilerEmbeddedStdlibSomeSource
+                  (if (< boundary 0)
+                    text
+                    (let
+                      [start : i64
+                        (+ (string.index-of-byte (& header) 0 (cast 10 : u8)) 1)]
+                      (if canonical?
+                        (compiler-embedded-stdlib-restore-source
+                          (& bytes)
+                          (& text)
+                          start
+                          boundary)
+                        (string.substring (& text) start (- boundary start)))))))]
+            [(Err _)
+              (abort.compiler-abort
+                "tl: invalid embedded stdlib source payload\n")
+              (CompilerEmbeddedStdlibNoSource)]))]
+      [(Err _)
+        (abort.compiler-abort "tl: invalid embedded stdlib source payload\n")
+        (CompilerEmbeddedStdlibNoSource)])))
+
+(define (compiler-embedded-stdlib-lookup-view
+  [suffix : String]
+  [canonical? : bool]) : CompilerEmbeddedStdlibSource
   (match (payload.compiler-embedded-stdlib-payload-lookup suffix)
     [(CompilerEmbeddedStdlibPayloadNone) (CompilerEmbeddedStdlibNoSource)]
     [(CompilerEmbeddedStdlibPayloadSome compressed)
-      (compiler-embedded-stdlib-dictionary-ensure!)
-      (match (lzss.compiler-lzss-decode
-        (& compressed)
-        (& (array-ref compiler-embedded-stdlib-dictionary 0))
-        (compiler-embedded-stdlib-source-limit))
-        [(Ok bytes)
-          (CompilerEmbeddedStdlibSomeSource
-            (compiler-embedded-stdlib-bytes->string bytes))]
-        [(Err _)
-          (abort.compiler-abort
-            "tl: compiler_embedded_stdlib.compiler-embedded-stdlib-lookup: invalid embedded stdlib payload\n")
-          (CompilerEmbeddedStdlibNoSource)])]))
+      (compiler-embedded-stdlib-source-view (& compressed) canonical?)]))
+
+(define (compiler-embedded-stdlib-lookup [suffix : String]) : CompilerEmbeddedStdlibSource
+  (compiler-embedded-stdlib-lookup-view suffix false))
 
 ;; Whether `suffix` names an embedded module, from the payload table alone:
 ;; presence checks need no decoded source.
@@ -363,33 +493,70 @@
 ;; (prose, `;:` or `;#` doc) outside those forms is dropped along with its
 ;; immediately preceding horizontal whitespace while keeping `\r`/`\n` line
 ;; breaks; `name:` directives (`lint-allow:`, `doctest-exit:`, etc.) are kept
-;; whole. All other bytes are kept, so each remaining token keeps its exact line
-;; and column. A source the lexer's scanners reject, or one whose brackets do
-;; not balance, is returned unchanged.
-(define (compiler-embedded-stdlib-payload-source [src : String]) : String
+;; whole. All other bytes are kept. Tokens retain their line numbers, while
+;; a range removed earlier on the same line shifts their columns. A source
+;; the lexer's scanners reject, or one whose brackets do not balance, is
+;; returned unchanged.
+(define (compiler-embedded-stdlib-pack-source
+  [projection : String]
+  [patch : String]) : String
+  (str_cat.str-cat
+    (compiler-embedded-stdlib-view-prefix)
+    (string.int->string (string.string-length (& projection)))
+    "\n"
+    projection
+    patch))
+
+(define (compiler-embedded-stdlib-omission-retains-byte? [b : char]) : bool
+  (or (= b '\n') (= b '\r')))
+
+(define (compiler-embedded-stdlib-project [src : String] [pack? : bool]) : String
   (match (compiler-embedded-stdlib-inline-test-ranges (& src))
-    [(Unscannable) src]
+    [(Unscannable)
+      (if pack?
+        (compiler-embedded-stdlib-pack-source src "")
+        src)]
     [(Ranges ranges count)
       (let
         [n : i64 (string-length (& src))]
         [out : text_buf.TextBuf (text_buf.empty)]
+        [patch : bytes.ByteBufBuilder (bytes.byte-buf-builder-new)]
         [copied : i64 0]
         (for [k (iterator.range 0 count)]
           (let
             [start : i64 (array-ref ranges (* k 2))]
-            [end : i64 (array-ref ranges (+ (* k 2) 1))]
+            [end : i64 (+ (array-ref ranges (+ (* k 2) 1)) 1)]
             (text_buf.append!
               out
               (string.substring (& src) copied (- start copied)))
-            (for [j (iterator.range start (+ end 1))]
+            (when
+              pack?
+              (byte_le.push-u32! (&mut patch) out.len)
+              (byte_le.push-u32! (&mut patch) (- end start))
+              (bytes.byte-buf-builder-append-string
+                (&mut patch)
+                (string.substring (& src) start (- end start))))
+            (for [j (iterator.range start end)]
               (let
                 [b : char (__tl_string_ref (& src) j)]
                 (when
-                  (or (= b '\n') (= b '\r'))
+                  (compiler-embedded-stdlib-omission-retains-byte? b)
                   (text_buf.append! out (string.substring (& src) j 1)))))
-            (set! copied (+ end 1))))
+            (set! copied end)))
         (text_buf.append! out (string.substring (& src) copied (- n copied)))
-        (text_buf.render out))]))
+        (let
+          [projection : String (text_buf.render out)]
+          (if pack?
+            (compiler-embedded-stdlib-pack-source
+              projection
+              (bytes.byte-buf-builder-finish-string (& patch)))
+            projection)))]))
+
+(define (compiler-embedded-stdlib-payload-source [src : String]) : String
+  (compiler-embedded-stdlib-project src false))
+
+(define (compiler-embedded-stdlib-source-views [source : (& str)]) : String
+  (compiler-embedded-stdlib-project (string.copy source) true))
 
 ;; Whether `left[left-start, left-start + len)` equals `right[right-start,
 ;; right-start + len)`. The left span must lie inside `left`; a right span past
@@ -445,7 +612,7 @@
     (for [j (iterator.range 0 n)]
       (let
         [b : char (__tl_string_ref text j)]
-        (when (or (= b '\n') (= b '\r')) (+= breaks 1))))
+        (when (compiler-embedded-stdlib-omission-retains-byte? b) (+= breaks 1))))
     breaks))
 
 ;: Whether `src` is exactly the text `dropped` was taken from, given that
@@ -526,7 +693,7 @@
               (let
                 [b : char (__tl_string_ref src j)]
                 (when
-                  (or (= b '\n') (= b '\r'))
+                  (compiler-embedded-stdlib-omission-retains-byte? b)
                   (if (< at m)
                     (if (= (__tl_string_ref blanked at) b)
                       (+= at 1)

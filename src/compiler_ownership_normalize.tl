@@ -5279,12 +5279,37 @@
           ;; An owned `(in r (&mut r T))` handle is no view: reassigned, it is
           ;; still dereferenced as a plain `(&mut r T)` is (a parameter through
           ;; its entry loan).
-          (when
-            (and
-              assign?
-              (try (normalize-view-binder! (& state) store lease dest))
-              (not (normalize-i64-member? (& state.frame-view-places) dest)))
-            (normalize-push! state.frame-view-places dest))
+          (let
+            [view-binder? : bool
+              (and
+                assign?
+                (try (normalize-view-binder! (& state) store lease dest)))]
+            [index : i64 0]
+            ;; Reassigned, a view binder overwrites the parts of it that
+            ;; opaque places stand for (a field of an unshaped view,
+            ;; `normalize-place-route`): a live loan of one conflicts here
+            ;; (Rust E0506, #10400). A reassigned reference leaves its old
+            ;; referent alone.
+            (when
+              view-binder?
+              (while (< index (array-length state.opaque-binders))
+                (when
+                  (= (array-ref state.opaque-binders index) dest)
+                  (try
+                    (normalize-emit!
+                      state
+                      value.block
+                      (own.OwnershipOperation.Assign
+                        (normalize-place-id
+                          (& state)
+                          (array-ref state.opaque-places index)))
+                      (& node.source))))
+                (set! index (+ index 1))))
+            (when
+              (and
+                view-binder?
+                (not (normalize-i64-member? (& state.frame-view-places) dest)))
+              (normalize-push! state.frame-view-places dest)))
           ;; Reassigning an initialized cleanup owner would lose its cleanup.
           (when
             (and assign? (normalize-cleanup-type? (& state) type))

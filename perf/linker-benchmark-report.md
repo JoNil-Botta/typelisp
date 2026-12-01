@@ -324,8 +324,9 @@ workloads.
 Single-run monotonic millisecond breakdown from `phase-profile.tsv`
 (`render_total` is the sum of `gc_select` through `build_id_verify`; `total`
 exceeds the sum of listed top-level phases by 1.7–9.8 ms due to uninstrumented
-`byte_buf.to-array`/`from-array` conversions and argument parsing in
-`tools/linker-bench/driver.tl`).
+work inside `link-profiled`: `byte_buf.to-array` on `.o` inputs at
+`tools/linker-bench/driver.tl:432`, per-input `fs.file-size-status` at
+`driver.tl:405`, and init/magic-check loop overhead at `driver.tl:399-429`).
 
 | Phase | `stage0_opt1_hydrated` | `stage0_opt2_hydrated` | `synth_release_medium` | `synth_release_large` | `synth_debug_large` [strip-debug] |
 | --- | ---: | ---: | ---: | ---: | ---: |

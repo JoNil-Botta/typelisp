@@ -1,0 +1,18 @@
+# Safety corpus cases: a reborrow through a payload matched through `&mut s` or `& s` lives only for `s` (#10394); a move-only field of such a payload is moved out of the reference by a match or `if` join, or after a match on another field (#10373). The same shapes at the payload's own lifetime, or only borrowed, stay accepted.
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+borrowed_payload_box_reborrow_region_reject|check-fail|tests/safety/borrowed_payload_box_reborrow_region_reject.tl|tests/safety/borrowed_payload_box_reborrow_region_reject.tl:22:3|error[E0210]: typecheck: match arm result type mismatch: expected (&mut r i64), found (&mut s i64)
+borrowed_payload_box_shared_reborrow_region_reject|check-fail|tests/safety/borrowed_payload_box_shared_reborrow_region_reject.tl|tests/safety/borrowed_payload_box_shared_reborrow_region_reject.tl:22:3|error[E0210]: typecheck: match arm result type mismatch: expected (& r i64), found (& s i64)
+borrowed_payload_box_struct_reborrow_region_reject|check-fail|tests/safety/borrowed_payload_box_struct_reborrow_region_reject.tl|tests/safety/borrowed_payload_box_struct_reborrow_region_reject.tl:22:3|error[E0210]: typecheck: match arm result type mismatch: expected (&mut r i64), found (&mut s i64)
+borrowed_payload_if_join_move_reject|check-fail|tests/safety/borrowed_payload_if_join_move_reject.tl|tests/safety/borrowed_payload_if_join_move_reject.tl:32:13|error[E0208]: typecheck: cannot move a `(Holder r)` out of a shared reference
+borrowed_payload_match_join_move_mut_reject|check-fail|tests/safety/borrowed_payload_match_join_move_mut_reject.tl|tests/safety/borrowed_payload_match_join_move_mut_reject.tl:32:16|error[E0208]: typecheck: cannot move a `(Holder r)` out of a mutable reference
+borrowed_payload_match_join_move_reject|check-fail|tests/safety/borrowed_payload_match_join_move_reject.tl|tests/safety/borrowed_payload_match_join_move_reject.tl:32:16|error[E0208]: typecheck: cannot move a `(Holder r)` out of a shared reference
+borrowed_payload_move_after_field_match_reject|check-fail|tests/safety/borrowed_payload_move_after_field_match_reject.tl|tests/safety/borrowed_payload_move_after_field_match_reject.tl:34:14|error[E0208]: typecheck: cannot move a `(Holder r)` out of a shared reference
+borrowed_payload_struct_field_reborrow_region_reject|check-fail|tests/safety/borrowed_payload_struct_field_reborrow_region_reject.tl|tests/safety/borrowed_payload_struct_field_reborrow_region_reject.tl:22:3|error[E0210]: typecheck: match arm result type mismatch: expected (&mut r i64), found (&mut s i64)
+borrowed_payload_box_reborrow_region_ok|check-ok|tests/safety/borrowed_payload_box_reborrow_region_ok.tl|-|-
+borrowed_payload_box_shared_reborrow_region_ok|check-ok|tests/safety/borrowed_payload_box_shared_reborrow_region_ok.tl|-|-
+borrowed_payload_box_struct_reborrow_region_ok|check-ok|tests/safety/borrowed_payload_box_struct_reborrow_region_ok.tl|-|-
+borrowed_payload_field_match_write_mut_ok|check-ok|tests/safety/borrowed_payload_field_match_write_mut_ok.tl|-|-
+borrowed_payload_if_join_borrow_ok|check-ok|tests/safety/borrowed_payload_if_join_borrow_ok.tl|-|-
+borrowed_payload_match_join_borrow_ok|check-ok|tests/safety/borrowed_payload_match_join_borrow_ok.tl|-|-
+borrowed_payload_struct_field_reborrow_region_ok|check-ok|tests/safety/borrowed_payload_struct_field_reborrow_region_ok.tl|-|-

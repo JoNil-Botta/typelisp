@@ -565,14 +565,14 @@ for level in 0 1 2; do
         cc -shared -Wl,-z,text,-z,defs -o "$fault_case.so" "$fault_case.o"
         # The linked table bounds must be writable data enclosing the emitted
         # rows, and the paths the rows name read-only data.
-        nm -P "$fault_case.so" | awk '
-            $1 == "__start_tl_backtrace_map_data" { begin = "x" $3; if ($2 != "d") bad = 1 }
-            $1 == "__stop_tl_backtrace_map_data" { end = "x" $3 }
-            $1 == "__start_tl_backtrace_string_data" { strings_begin = "x" $3; if ($2 != "r") bad = 1 }
-            $1 == "__stop_tl_backtrace_string_data" { strings_end = "x" $3 }
+        nm -P -t d "$fault_case.so" | awk '
+            $1 == "__start_tl_backtrace_map_data" { begin = $3; if ($2 != "d") bad = 1 }
+            $1 == "__stop_tl_backtrace_map_data" { end = $3 }
+            $1 == "__start_tl_backtrace_string_data" { strings_begin = $3; if ($2 != "r") bad = 1 }
+            $1 == "__stop_tl_backtrace_string_data" { strings_end = $3 }
             END {
-                exit !(begin != "" && end != "" && begin < end && strings_begin != "" &&
-                    strings_end != "" && strings_begin < strings_end && !bad)
+                exit !(begin != "" && end != "" && (begin + 0) < (end + 0) && strings_begin != "" &&
+                    strings_end != "" && (strings_begin + 0) < (strings_end + 0) && !bad)
             }
         ' || fail "shared-object backtrace DSO has unwritable table bounds or writable path strings at $level$suffix"
         # --opt-level 2 inlines `fault` into `main`, so only the levels that keep

@@ -1725,6 +1725,13 @@
               (& package_cache_core.package-cache-version))]
           [_ (io.panic "could not hash package cache namespace")])))))
 
+(define (build-effective-package-cache-root
+  [manifest-dir : (& str)]
+  [configured : (& str)]) : String
+  (if (string.eq configured "")
+    (package_cache_core.package-cache-default-root manifest-dir)
+    (string.copy configured)))
+
 (define (build-ensure-directory-tree? [path : (& str)]) : bool
   (if (build-mkdir-ok? path)
     true
@@ -2020,9 +2027,7 @@
       (package_cache_core.PackageCacheKey remote pin-value)]
     [configured : String (build-configured-package-cache-root (& manifest-dir))]
     [root : String
-      (if (string.eq (& configured) "")
-        (package_cache_core.package-cache-default-root (& manifest-dir))
-        (string.copy (& configured)))]
+      (build-effective-package-cache-root (& manifest-dir) (& configured))]
     [entry-path : String
       (package_cache_core.package-cache-entry-path root (& key))]
     [relative-root : String

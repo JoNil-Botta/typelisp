@@ -1009,6 +1009,18 @@
         (compiler-comptime-host-session-source-names-value))
       source-name-id)))
 
+;; A named lifetime in a compiled template carries the template mark that
+;; interpreted quasiquote gives it, so hygiene keeps it apart from a caller
+;; lifetime of the same spelling (#9722). An empty name is not a lifetime name
+;; and stays unmarked.
+(define (compiler-comptime-host-template-lifetime-id [name : String]) : i64
+  (let
+    [length : i64 (string.string-length name)]
+    [lifetime : i64 (ci.intern-source-slice name 0 length)]
+    (if (= length 0)
+      lifetime
+      (compiler-comptime-host-template-source-id lifetime))))
+
 ;; Rebuild the lightweight CTFE adapter used by native callbacks with the
 ;; source-name capability of the transformer being evaluated. In particular,
 ;; a generated identity may have the same spelling as a parsed module name but
@@ -1512,7 +1524,7 @@
                         (string-from-bytes
                           (int->ptr name-ptr : (Ptr u8))
                           name-len))]
-                    (ci.intern-source-slice name 0 (string.string-length name)))
+                    (compiler-comptime-host-template-lifetime-id name))
                   0)]
               (set! compiler-comptime-host-session-fuel next-fuel)
               (compiler-comptime-host-replace!
@@ -3090,11 +3102,9 @@
               (not (= arg-a 0))
               (if (> arg-b 0)
                 (Named
-                  (ci.intern-source-slice
+                  (compiler-comptime-host-template-lifetime-id
                     (unsafe
-                      (string-from-bytes (int->ptr arg-b : (Ptr u8)) _arg-c))
-                    0
-                    _arg-c))
+                      (string-from-bytes (int->ptr arg-b : (Ptr u8)) _arg-c))))
                 (Inferred))
               place-node)))))))
 
@@ -4393,7 +4403,8 @@
             (begin
               (ast.ast-lifetime-list-push
                 (&mut lifetimes)
-                (ci.intern-source-slice payload start (- end start)))
+                (compiler-comptime-host-template-lifetime-id
+                  (string.substring payload start (- end start))))
               (if (= index (- lifetime-count 1))
                 (when (not (= end payload-len)) (set! valid false))
                 (if (>= end payload-len)

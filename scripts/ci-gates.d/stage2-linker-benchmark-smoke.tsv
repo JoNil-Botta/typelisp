@@ -1,0 +1,2 @@
+id	priority	hosts	label	needs	compiler	memory	locks	command	linux_lane	windows_lane	input_classes	input_reason
+stage2-linker-benchmark-smoke	35	linux	Linker benchmark suite smoke	bootstrap-compiler	stage2	1024	-	scripts/benchmark-linker.sh --self-test	linux-2	-	compiler,stdlib,corpus	Builds and runs the TypeLisp linker benchmark driver and generator with the bootstrap compiler.

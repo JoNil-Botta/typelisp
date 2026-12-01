@@ -1,0 +1,3 @@
+path	required	advisory	reason
+tools/linker-bench/*	stage2-linker-benchmark-smoke	-	Linker benchmark driver, generator, and documentation exercised by the smoke gate.
+scripts/benchmark-linker.sh	stage2-linker-benchmark-smoke	-	Linker benchmark harness and self-test.

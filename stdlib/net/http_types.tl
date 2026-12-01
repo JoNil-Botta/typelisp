@@ -828,16 +828,3 @@
     [(HttpFieldLinePartsErr error) (HttpFieldLineErr error)]
     [(HttpFieldLinePartsOk parts)
       (HttpFieldLineOk (copy-field-line-parts line parts sensitivity))]))
-
-;: Append one canonical `name: value\r\n` typed field. The caller preflights capacity.
-(define (append-typed-field-line
-  [out : byte_buf.ByteBuf]
-  [field : (& field HttpHeaderField)]) : byte_buf.ByteBuf
-  (let
-    [name : (& field bytes) (header-name-bytes (& field.name))]
-    [value : (& field bytes) (header-value-bytes (& field.value))]
-    (byte_buf.append-string
-      (byte_buf.append-bytes
-        (byte_buf.append-string (byte_buf.append-bytes out name) ": ")
-        value)
-      "\r\n")))

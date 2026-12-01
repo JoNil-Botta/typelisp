@@ -69,6 +69,7 @@
     [(HttpTrailerDuplicateField) 4]
     [(HttpTrailerSensitivityMismatch) 5]
     [(HttpTrailerInvalidField (HttpInvalidControlByte)) 6]
+    [(HttpTrailerCorruptPolicy) 7]
     [_ 0]))
 
 (define (kind-tag [kind : (& body.HttpRequestBodyErrorKind)]) : i64
@@ -519,6 +520,26 @@
       kind
       (HttpRequestBodyFinish)
       progress)))
+
+(test
+  http-request-body-corrupt-policy
+  (let
+    [rules : policy.HttpTrailerPolicy
+      (allow
+        (policy.trailer-policy-empty)
+        "x"
+        (HttpHeaderPublic)
+        (HttpTrailerAtMostOnce))]
+    (let
+      [entry : (&mut rules policy.HttpTrailerPolicyEntry)
+        (&mut (array-ref rules.slots 0))]
+      (set! entry.name.bytes.len (+ 1 (array-length entry.name.bytes.slots))))
+    (expect-trailer-error
+      (declare (http.header-name-set-empty) "x")
+      (& rules)
+      (& (one-field "x" "value"))
+      (HttpRequestBodyTrailerRejected
+        (policy.HttpTrailerError (HttpTrailerCorruptPolicy) 0 0)))))
 
 (test
   http-request-body-trailer-policy

@@ -17,6 +17,7 @@
 ;# remaining bytes is awaiting finish and rejects further pushes.
 ;# After failure, both operations return the original failure and no frame.
 (import stdlib.byte_buf)
+(import stdlib.net.http_head_codec)
 (import stdlib.net.http_trailer_policy as trailer_policy)
 (import stdlib.net.http_types)
 
@@ -531,7 +532,7 @@
       (while (< index trailers.len)
         (set!
           out
-          (http_types.append-typed-field-line
+          (http_head_codec.append-request-field
             out
             (http_types.headers-ref trailers index)))
         (set! index (+ index 1)))

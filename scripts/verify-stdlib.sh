@@ -193,6 +193,7 @@ net/tls_transcript.tl
 net/tls_wire.tl
 net/url.tl
 net_idna.tl
+net_idna_x509.tl
 net_windows_winsock.tl
 ssh_known_hosts_parse.tl
 ssh_wire_core.tl

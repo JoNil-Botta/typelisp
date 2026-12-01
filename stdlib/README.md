@@ -137,7 +137,7 @@ so this section only maps the modules by area. Import a module with
 - Networking and security: `net` (host-free socket ownership and finite-progress
   I/O contracts, [surface mapping and adapter contract](../docs/net.md)),
   `net_fake` (injected conformance support), `net/dns/wire`, `net_idna`
-  (with `net/idna_punycode`, `net/idna_nfc`, and `net/idna_rules`),
+  (with `net/idna_punycode`, `net/idna_nfc`, and `net/idna_rules`), `net_idna_x509`,
   `net/http_types`, `net/http_head_codec`,
   `net/http_trailer`, `net/http_trailer_policy`, `net/ip`, `net/tls_wire`,
   `net/dns_name`, `net/resolver_config`, `net/resolver_config_linux`,
@@ -198,6 +198,13 @@ separate terminal-dot flag. Compare the text returned by `net_idna.ascii`
 for identity. Pass it to a DNS codec as shown in
 [`examples/idna/lookup.tl`](../examples/idna/lookup.tl). Callers can retain
 the terminal-dot flag for presentation or absolute-name policy.
+
+For certificate identity matching, opt in to
+`net_idna_x509.dns-reference`. It copies the rootless canonical domain into
+an owned `x509.Dns` reference in the active arena. Numeric-looking domains
+retain the DNS type, and X.509 still rejects exact IPv4 spellings on DNS
+reference insertion. Add the result with `x509.service-reference-add!` and
+match it with `x509.service-identity`.
 
 The strict IDNA2008 profile uses the pinned Unicode 12.0.0 tables, requires
 NFC, checks all nine contextual rules and applies the Bidi Rule to every

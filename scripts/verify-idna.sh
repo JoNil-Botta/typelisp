@@ -14,7 +14,8 @@ ext=
 case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) ext=.exe ;; esac
 
 for opt in 0 2; do
-    for fixture in tests/inline/idna/net_idna_api.tl tests/inline/idna/net_idna_punycode.tl examples/idna/lookup.tl; do
+    for fixture in tests/inline/idna/net_idna_api.tl tests/inline/idna/net_idna_punycode.tl \
+        tests/inline/idna/net_idna_x509.tl examples/idna/lookup.tl; do
         name=$(basename "$fixture" .tl)
         exe="$work/$name-O$opt$ext"
         "$COMPILER" build "$fixture" --stdlib-root "$ROOT/stdlib" --opt-level "$opt" -o "$exe"
@@ -50,4 +51,4 @@ for mutation in schema version context; do
     )
 done
 
-echo 'IDNA: RFC 3492 vectors, strict lookup, DNS handoff and bounds passed at O0/O2'
+echo 'IDNA: RFC 3492 vectors, strict lookup, DNS/X.509 handoffs and bounds passed at O0/O2'

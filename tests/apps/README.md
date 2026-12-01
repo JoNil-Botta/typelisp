@@ -20,6 +20,7 @@ Linux and Windows.
 | App | What it is | Workflows |
 | --- | --- | --- |
 | `csvstat` | Summarizes the columns of a CSV file from a path or stdin. It reports malformed input as `PATH:LINE:COL: error: ...`. | check, fmt, lint, inline tests, doctests, docs site, build, file, stdin and CRLF input, `run --`, bad-input diagnostics and exit codes, no-op rebuild, clean, byte-identical rebuild from clean, edit and rebuild, type-error recovery, paths with spaces |
+| `dimmer` | Converts a sequence of lighting cue digits to 8-bit PWM duty cycles. The app computes the limit at comptime and stores the converted values in a generated vector. The local `levels` static library supplies the scalar conversion. | check, fmt, lint, inline test, package doctest and docs site, build and run from outside the package with a spaced manifest path, empty and boundary input, input diagnostics, no-op build, dependency edit and repair |
 
 ## Running
 
@@ -42,9 +43,11 @@ It writes to `target/app-corpus/`:
 
 - `results.tsv`: one row per scenario with its status, wall time and peak
   memory;
-- `identity.tsv`: the compiler, its `--version`, the corpus commit and the
-  toolchain;
-- a `.log` and a `.memory` report for each scenario.
+- `identity.tsv`: the compiler, its `--version`, the corpus commit, the host
+  target and the toolchain;
+- a `.log` with the replay command, an `.io/` directory with captured stdout
+  and stderr, and a `.memory` report for each scenario. The case and project
+  fixtures supply the replay inputs.
 
 A failing scenario keeps its work directory and prints the command that
 replays it. To replay one scenario by hand:
@@ -90,6 +93,12 @@ A feature owner adds a scenario when the feature lands:
 
 A new app is a new `<app>/` project, `<app>.cases` file and set of rows. Keep
 each app a small, understandable example with fixed correctness oracles.
+
+For `dimmer`, remove both the executable's and the library's `target/`
+directories from a copied project before testing. Keep the `levels` package
+mainless and dependency-free. The executable owns the generated collection
+and uses the scalar library through its package import. Extend this project
+when dependency runtime and stdlib composition are supported (#8533, #8534).
 
 ## Workload identities
 

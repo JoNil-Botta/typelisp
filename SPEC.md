@@ -2840,15 +2840,12 @@ every parameter and is unrelated to the signature's other lifetimes. The brand
 of a by-value `(arena.Arena r)` parameter is likewise a caller region, unless
 the signature invalidates `r` (`(:invalidate r)`, section 5.16): an
 invalidated brand may end inside the call, so every parameter's storage
-outlives it. It may also end before any local of the body, and its destroy
-reaches only values whose types carry it, so it outlives no lifetime of the
-signature or the body except the locals of the innermost enclosing lambda,
-which end before that lambda returns: its data cannot be held under another
-local's lifetime. A local of the body, or a parameter of a nested lambda, of
-the same name shadows the brand; a parameter of the invalidating signature
-does not, since the brand is bound after the parameters. This is a temporary
-restriction until the ownership graph tracks arena ends by identity (#9256),
-which will accept such programs when every use comes before the end. Any other lifetime spelled like a parameter, as `a` in
+outlives it. It may also end before a local of the body does. Its data may
+still be held under a local's lifetime: the arena's end is decided by identity
+(section 5.16), so such a value is rejected (E0205) only when it is used after
+the end. A local of the body, or a parameter of a nested lambda, of the same
+name shadows the brand; a parameter of the invalidating signature does not,
+since the brand is bound after the parameters. Any other lifetime spelled like a parameter, as `a` in
 `[a : i64] [r : (& a i64)]`, names that parameter's storage, which ends when
 the call returns.
 
@@ -7201,6 +7198,20 @@ a `with` cleanup, or through an `(:invalidate r)` parameter) ends the arena,
 and `arena.rewind-safe!` ends the allocations of a phase; the owner's brand carries its identity through types; the paragraphs on phase
 tokens, owner moves and invalidation effects below give those rules.
 
+For an arena made in the function body, and for the arena of an
+`(:invalidate r T)` parameter, the identity rule above also decides the end by
+the arena itself: a value allocated in it with `in-arena` depends on that
+arena, whatever brand its type carries, and so does anything that holds such a
+value. `arena.destroy-safe!`, a call passing the arena to an `:invalidate`
+parameter, and the exit of a `with` scope whose cleanup is
+`arena.destroy-safe!` end every arena the ended value may hold. That value is
+the `with` binding, or the end's argument; an argument that is not a local
+binding (a place such as `state.arena`, or a call result) ends the arenas of
+every local it names. A later use of a value that depends on an ended arena is
+rejected (E0205, naming the binding and where the arena begins); a use the
+brand rules already reject keeps their diagnostic. A rewind ends by brand only
+(#9256).
+
 **Static escape checking:** Values allocated inside a region are typed as
 `(in r T)` (see §3.9). In addition to the identity rule, the typechecker
 rejects a region-tagged value leaving its scope at the point where it leaves,
@@ -7506,7 +7517,10 @@ arena's brand or a lifetime the caller itself invalidates, two arguments cannot
 invalidate the same brand, the call cannot run inside that arena through
 `in-arena`, and the call's result type cannot contain the brand. No other
 argument can carry the brand either, unless its declared formal type names
-`r`: any other formal lifetime outlives the call, which ends the arena. After the
+`r`: any other formal lifetime outlives the call, which ends the arena. The same
+holds by identity (section 5.16): an argument whose value depends on the arena
+the call ends is rejected (E0212) when it is passed under such a lifetime,
+whatever brand its type carries. After the
 arguments move, every caller local, reference, borrow, closure capture, and
 aggregate or container value carrying the brand becomes unusable; atomic users
 must already be joined or released and no live `with` cleanup owner may carry
@@ -9799,7 +9813,8 @@ The checker treats a written lifetime name as the name of a visible owner,
 not as an independently quantified region. For an arena the name is only how
 types refer to the owner: which arena a value depends on, and when that arena
 ends, follow the arena's identity (§5.16), a scoped arena's from its form and
-a first-class arena's from its owner. The owner classes are:
+a first-class arena's from its owner: the call that makes it in the body, or
+the `:invalidate` parameter that receives it. The owner classes are:
 
 - **Stack/frame owners:** function parameters and lexical bindings in the
   current frame. A reference type such as `(& x T)` names the stack slot or
@@ -10433,7 +10448,7 @@ scalarized extensions.
 | Feature | Status |
 |---------|--------|
 | Garbage collection / general `free` | Not planned: arenas are the reclamation model. |
-| Arena ends by identity (§5.16) | Scoped arenas (`with-arena`, `with-scratch` and `with-escape` bodies): implemented. First-class owners, phases and `:invalidate` parameters end by brand, as §5.16 states for them. A call that passes a value of one local first-class owner to a parameter its signature brands with another owner's arena is rejected as unsupported (E0211), the harmless calls with the unsound ones (#9256); between distinct brand parameters the brands stay invariant (E0206). |
+| Arena ends by identity (§5.16) | Scoped arenas (`with-arena`, `with-scratch` and `with-escape` bodies): implemented. An arena made in the body, or an `:invalidate` parameter's, also ends by identity at `arena.destroy-safe!`, at an `:invalidate` call and at a `with` cleanup's destroy, whatever expression names it. Phases (`arena.rewind-safe!`) end by brand only, as §5.16 states for them. A call that passes a value of one local first-class owner to a parameter its signature brands with another owner's arena is rejected as unsupported (E0211), the harmless calls with the unsound ones (#9256); between distinct brand parameters the brands stay invariant (E0206). |
 | SIMD early exits | Deferred; varying `while` provides per-lane loop exit, while source `return`/`break`/`continue` from SIMD regions remain unsupported. |
 | Public vector/mask/varying source value types | Deferred by design. |
 | Fact-erasing closure flows; mutation of captured names | Rejected by design: closure captures are by-value snapshots. All-Copy closures may copy while preserving reference provenance; non-Copy closures may move through checker-known local facts; mutable/consuming capabilities and required lifetime/ownership facts fail closed when erased. |

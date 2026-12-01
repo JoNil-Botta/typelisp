@@ -12080,6 +12080,85 @@
                               message
                               (TcSelectedSink.Capture store lease bindings)))])))])
               (set! index (+ index 1))))
+          ;; A destroy or an `:invalidate` call also ends by identity (#9256):
+          ;; the ownership graph ends the loans of the arenas the end's
+          ;; argument holds, whatever their brands. The argument's value
+          ;; holds no more than the locals it names do (`ar`, `st` for
+          ;; `st.arena`, `ar` for `(same ar)`), so each of them is ended;
+          ;; a `with` exit ends its binder, the slot at `limit`. A rewind
+          ;; ends a phase, which has no lender.
+          (when
+            (!= kind 1)
+            (let
+              [ending : (__tl_dyn-array typed.TypedBinderId)
+                (tc-selected-no-binders)]
+              [params : ast.AstParamList (ast.ast-param-list-new)]
+              [cursor : TcNameIdList origins]
+              [at : i64 0]
+              ;; How many of `ending` are a `with` binder ended by its own
+              ;; cleanup.
+              [own : i64 0]
+              (when
+                (and
+                  (>= limit 0)
+                  (< limit (array-length carrier.sidecar.stack.slots))
+                  (< limit (array-length bindings.entries)))
+                (set! own 1)
+                (match (tc-selected-slot-binder
+                  (& bindings)
+                  limit
+                  (array-ref carrier.sidecar.stack.slots limit).generation)
+                  [(TcSelectedBinder.Found binder)
+                    (tc-selected-binders-push! (&mut ending) binder)]
+                  [(TcSelectedBinder.Unrepresented)
+                    (return
+                      (tc-selected-unrepresented
+                        (ResultTcType.Ok result-ty)
+                        (TcSelectedSink.Capture store lease bindings)))]))
+              (while (not (tc-name-id-list-empty? cursor))
+                (when
+                  (>= (tc-name-id-list-head cursor) 0)
+                  (match (tc-selected-lambda-captures
+                    ctx
+                    env
+                    (& bindings)
+                    (& params)
+                    (tc-context-expr-get ctx (tc-name-id-list-head cursor)))
+                    [(TcSelectedCaptures.Ok captures)
+                      (while (< at (array-length captures))
+                        (tc-selected-binders-push!
+                          (&mut ending)
+                          (typed.TypedBinderId
+                            (typed.typed-handle-copy
+                              (& (array-ref captures at).binder.handle))))
+                        (set! at (+ at 1)))
+                      (set! at 0)]
+                    [(TcSelectedCaptures.Unrepresented)
+                      (return
+                        (tc-selected-unrepresented
+                          (ResultTcType.Ok result-ty)
+                          (TcSelectedSink.Capture store lease bindings)))]))
+                (set! cursor (tc-name-id-list-rest cursor)))
+              (while (< at (array-length ending))
+                (match (tc-selected-op!
+                  store
+                  lease
+                  ast.AstType.Unit
+                  (typed.TypedOperation.ArenaEnd
+                    (typed.TypedBinderId
+                      (typed.typed-handle-copy (& (array-ref ending at).handle)))
+                    (< at own))
+                  (tc-selected-no-occurrences)
+                  (& source))
+                  [(TcSelectedPatternResult.Ok id)
+                    (tc-selected-occurrences-push! (&mut children) id)]
+                  [(TcSelectedPatternResult.Unsupported) unit]
+                  [(TcSelectedPatternResult.Err message)
+                    (return
+                      (TcSelectedResult.Err
+                        message
+                        (TcSelectedSink.Capture store lease bindings)))])
+                (set! at (+ at 1)))))
           (set! index 0)
           (while (< index (array-length ended))
             (begin
@@ -19947,11 +20026,25 @@
 ;; (`tc-selected-arena-branded-params`) only when the argument carries no
 ;; other brand than the parameter's (`want`, instantiated). Typing lets a value
 ;; of an outer arena flow into an inner arena's brand, but the call's result
-;; and stores then name the inner brand alone, and destroying the outer arena
-;; would not end them: the graph sees arena values only through their brands.
+;; and stores then name the inner brand alone. A destroy of the outer arena
+;; ends them by identity (#9256), but a rewind of the phase they were
+;; allocated in ends by brand only and would not reach them.
+;; Tests lift the refusal so that the ownership graph alone decides a
+;; cross-arena call (`arena-lender-owner-loans`). Nothing else sets it.
+(cfg
+  test
+  (define tc-selected-arena-brand-exact-test-bypass : bool
+    false))
+
+(cfg
+  test
+  (define (tc-selected-arena-brand-exact-test-bypass-set! [on : bool]) : unit
+    (set! tc-selected-arena-brand-exact-test-bypass on)))
+
 (define (tc-selected-arena-brand-exact?
   [got : ast.AstType]
   [want : ast.AstType]) : bool
+  (cfg test (when tc-selected-arena-brand-exact-test-bypass (return true)))
   (let
     [wanted : TcNameIdList (tc-selected-region-tags-into want TcNameIdList.Nil)]
     [cursor : TcNameIdList (tc-selected-region-tags-into got TcNameIdList.Nil)]
@@ -32237,18 +32330,6 @@
           [result : bool
             (and
               (cond
-                ;; An invalidated brand is a signature lifetime: decided on a
-                ;; cache miss only (#9612).
-                [(and
-                    value-signature
-                    (not (= tc-invalidate-param-bind-count 0))
-                    (>=
-                      (tc-invalidated-brand-param carrier.env value-lifetime-id)
-                      -1))
-                  (tc-invalidated-brand-outlives?
-                    carrier.env
-                    value-lifetime-id
-                    target-lifetime-id)]
                 [(and value-signature target-signature) false]
                 [(>= value-index 0)
                   (and (>= target-index 0) (< value-index target-index))]
@@ -42137,16 +42218,6 @@
         [target-rank : i64
           (tc-ordinary-binding-rank-id-from env target-lifetime-id 0)]
         (cond
-          ;; An invalidated brand is a signature lifetime: decided on a
-          ;; memo miss only (#9612).
-          [(and
-              value-signature
-              (not (= tc-invalidate-param-bind-count 0))
-              (>= (tc-invalidated-brand-param env value-lifetime-id) -1))
-            (tc-invalidated-brand-outlives?
-              env
-              value-lifetime-id
-              target-lifetime-id)]
           [(and value-signature target-signature) false]
           [(or value-signature target-signature)
             (tc-lifetime-outlives-lifetime-scan-id
@@ -56114,17 +56185,9 @@
       (set! index (+ index 2)))
     (tc-signature-lifetime-marker-type-for params brands brands)))
 
-;; A pair whose parameter is this id records a brand an enclosing body
-;; invalidates: it orders the brand (`tc-invalidated-brand-outlives?`) but
-;; grants no effect.
-(define tc-invalidate-inherited-param : i64
-  -1)
-
-;; The marker for PARAMS, whose enclosing body's marker is OUTER: the
-;; parameters' own effects, then OUTER's brands as inherited pairs.
-(define (tc-invalidate-marker-type
-  [params : (& params ast.AstParamList)]
-  [outer : ast.AstMaybeType]) : ast.AstMaybeType
+;; The marker for PARAMS: the parameters' own effects. A nested lambda's
+;; marker shadows its enclosing body's, whose effects it does not have.
+(define (tc-invalidate-marker-type [params : (& params ast.AstParamList)]) : ast.AstMaybeType
   (unless (tc-invalidate-types-present?) (return (No)))
   (let
     [pairs : ast.AstLifetimeList (tc-param-list-invalidate-pairs params)]
@@ -56132,42 +56195,18 @@
       (ast.ast-lifetime-list-empty? (& pairs))
       (+= tc-invalidate-param-bind-count 1))
     (when (= tc-invalidate-param-bind-count 0) (return (No)))
-    (match outer
-      [(Some (VarArgs _ outer-pairs))
-        (let
-          [index : i64 0]
-          (while (< index (ast.ast-lifetime-list-len (& (deref outer-pairs))))
-            (let
-              [lifetime : i64
-                (ast.ast-lifetime-list-get
-                  (& (deref outer-pairs))
-                  index
-                  (ast.ast-lifetime-fallback))]
-              (when
-                (< (tc-invalidate-pairs-param (& pairs) lifetime) -1)
-                (ast.ast-lifetime-list-push (&mut pairs) lifetime)
-                (ast.ast-lifetime-list-push
-                  (&mut pairs)
-                  tc-invalidate-inherited-param)))
-            (+= index 2)))]
-      [_ unit])
     (Some (ast.ast-ty-var-args (tc-invalidate-marker-id) pairs))))
 
 (define (tc-bind-invalidate-marker
   [env : TcTypeEnv]
   [params : (& params ast.AstParamList)]) : TcTypeEnv
   (unless (tc-invalidate-types-present?) (return env))
-  (match (tc-invalidate-marker-type
-    params
-    (if (= tc-invalidate-param-bind-count 0)
-      (No)
-      (tc-env-marker-type env (tc-invalidate-marker-id))))
+  (match (tc-invalidate-marker-type params)
     [(Some marker)
       (tc-bind-runtime-marker-id env (tc-invalidate-marker-id) marker Other)]
     [(No) env]))
 
-;; The parameter of LIFETIME's pair in PAIRS, `tc-invalidate-inherited-param`
-;; for an inherited one, or -2 when PAIRS do not name it.
+;; The parameter of LIFETIME's pair in PAIRS, or -2 when PAIRS do not name it.
 (define (tc-invalidate-pairs-param
   [pairs : (& pairs ast.AstLifetimeList)]
   [lifetime : i64]) : i64
@@ -56205,50 +56244,6 @@
   (let
     [pairs : ast.AstLifetimeList (tc-invalidate-marker-pairs env)]
     (>= (tc-invalidate-pairs-param (& pairs) lifetime) 0)))
-
-;; Test builds only: the #9256 G1 lender tests type their R-predicate witnesses
-;; with this ordering off, so the graph's lender assertions still run on them.
-;; Removed with the rule by #9256 G2.
-(cfg
-  test
-  (define tc-invalidated-brand-test-bypass : bool
-    false))
-
-(cfg
-  test
-  (define (tc-invalidated-brand-test-bypass-set! [on : bool]) : unit
-    (set! tc-invalidated-brand-test-bypass on)))
-
-;; The parameter of LIFETIME's pair in the innermost body's invalidate marker:
-;; >= 0 when that body invalidates it, `tc-invalidate-inherited-param` when an
-;; enclosing body does, or -2 when it is no invalidated brand (including when
-;; a nearer local or parameter of the same name shadows it).
-(define (tc-invalidated-brand-param [env : TcTypeEnv] [lifetime : i64]) : i64
-  (cfg test (when tc-invalidated-brand-test-bypass (return -2)))
-  (let
-    [pairs : ast.AstLifetimeList (tc-invalidate-marker-pairs env)]
-    [param : i64 (tc-invalidate-pairs-param (& pairs) lifetime)]
-    ;; A local or parameter of the same name shadows the brand: its borrows
-    ;; name that storage, not the arena.
-    (if (and
-      (>= param -1)
-      (not (tc-lifetime-nearest-signature-id? env lifetime)))
-      -2
-      param)))
-
-;; Whether invalidated brand LIFETIME outlives TARGET. The brand may end before
-;; any local of the body that invalidates it, and its destroy reaches only
-;; values typed with it, so it outlives none of that body's lifetimes. A
-;; nested lambda cannot end it, and a lambda holding its data ends with it,
-;; so an enclosing body's brand outlives exactly the lifetimes bound after the
-;; lambda's marker (#9612).
-(define (tc-invalidated-brand-outlives?
-  [env : TcTypeEnv]
-  [lifetime : i64]
-  [target : i64]) : bool
-  (and
-    (< (tc-invalidated-brand-param env lifetime) 0)
-    (tc-lifetime-outlives-lifetime-id? env (tc-invalidate-marker-id) target)))
 
 (defenum ResultTcScopedCarrier
   (Ok TcTypeEnvScopedCarrier)
@@ -56299,13 +56294,7 @@
               carrier
               (tc-invalidated-brand-marker-type params))]
           (if (tc-invalidate-types-present?)
-            (match (tc-invalidate-marker-type
-              params
-              (if (= tc-invalidate-param-bind-count 0)
-                (No)
-                (tc-type-env-scoped-carrier-marker-type
-                  (& out)
-                  (tc-invalidate-marker-id))))
+            (match (tc-invalidate-marker-type params)
               [(Some marker)
                 (tc-type-env-scoped-carrier-with-sidecar
                   (tc-global-shared-view out)
@@ -65799,6 +65788,15 @@
       [_ unit]))
   false)
 
+;; An `:invalidate` call's argument that would outlive the arena the call
+;; ends: by its type (`tc-check-invalidate-call`), or by the arenas its value
+;; holds, which the ownership graph decides (#9256).
+(define (tc-invalidate-call-passed-message)
+  (:cold) : String
+  (tc-kind-message
+    (ArenaOwnership)
+    "typecheck: an :invalidate call cannot pass a value tied to the arena it destroys under a formal that does not name the arena's lifetime"))
+
 ;; A call through `:invalidate` parameters (#6670). After lifetime
 ;; substitution each invalidated brand must be one the caller may end (a local
 ;; arena's brand, or a lifetime the caller itself invalidates), no two
@@ -65917,9 +65915,7 @@
                   (tc-locate-error-at-expr
                     (tc-context-expr-bases ctx)
                     (tc-global-shared-view arg)
-                    (tc-kind-message
-                      (ArenaOwnership)
-                      "typecheck: an :invalidate call cannot pass a value tied to the arena it destroys under a formal that does not name the arena's lifetime"))))
+                    (tc-invalidate-call-passed-message))))
               (set! brand-cursor (tc-name-id-list-rest brand-cursor))
               (set! lifetime-cursor (tc-name-id-list-rest lifetime-cursor))))])
       (+= index 1))
@@ -140766,6 +140762,8 @@
     [heads : (__tl_dyn-array i64) (__tl_make-array i64 count)]
     [bivariant : (__tl_dyn-array bool)
       (__tl_make-array bool (array-length table.variances.covariant))]
+    [owner-brand : (__tl_dyn-array bool)
+      (__tl_make-array bool (array-length table.variances.covariant))]
     [index : i64 0]
     (while (< index count)
       (let
@@ -140813,6 +140811,11 @@
         (while (< at (array-ref table.variances.counts index))
           (set!
             (array-ref
+              owner-brand
+              (+ (array-ref table.variances.starts index) at))
+            (and (tc-arena-nominal-name-id? name) (= at 0)))
+          (set!
+            (array-ref
               bivariant
               (+ (array-ref table.variances.starts index) at))
             (and
@@ -140830,7 +140833,11 @@
       table.variances.lenders
       (ownership_normalize.OwnershipNormalizeLenderInput.Gated
         (__tl_make-array
-          (ownership_normalize.OwnershipNormalizeArena records heads bivariant))))))
+          (ownership_normalize.OwnershipNormalizeArena
+            records
+            heads
+            bivariant
+            owner-brand))))))
 
 (defenum TcSelectedMaybeProjection
   (Some typed.TypedProjectionId)
@@ -141288,6 +141295,42 @@
                     (tc-selected-source-span (& diagnostic.borrow))
                     (tc-borrow-check-origin-label
                       (tc-move-global-source-name diagnostic.name))))))))
+        ;; An arena ended while a value allocated in it is used later
+        ;; (#9256): the ownership graph's verdict, by the arena's identity.
+        (when
+          (= diagnostic.access 8)
+          (return
+            (ResultTcUnit.Err
+              (tc-selected-expansion-framed
+                core.source.expansion
+                (tc-rich-error-one-secondary
+                  (tc-selected-source-span (& core.source))
+                  (tc-kind-message
+                    (cdiag.CompilerTypecheckKind.RegionEscape)
+                    (str_cat.str-cat
+                      "typecheck: arena `"
+                      (tc-selected-path-text
+                        ctx
+                        diagnostic.name
+                        (& diagnostic.fields))
+                      "` ends here while a value allocated in it is used later"))
+                  "use the value before the arena ends, or clone it out of the arena first"
+                  (tc-selected-source-span (& diagnostic.borrow))
+                  "the arena begins here")))))
+        ;; An `:invalidate` call's argument holds the arena the call ends
+        ;; (#9256), whatever its type names.
+        (when
+          (= diagnostic.access 9)
+          (return
+            (ResultTcUnit.Err
+              (tc-selected-expansion-framed
+                core.source.expansion
+                (tc-rich-error-one-secondary
+                  (tc-selected-source-span (& core.source))
+                  (tc-invalidate-call-passed-message)
+                  "pass a value that does not depend on the arena, or clone it out of the arena first"
+                  (tc-selected-source-span (& diagnostic.borrow))
+                  "the arena begins here")))))
         (let
           [name : String
             (tc-selected-path-text ctx diagnostic.name (& diagnostic.fields))]

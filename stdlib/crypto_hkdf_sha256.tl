@@ -481,6 +481,36 @@
           (set! counter (+ counter 1)))
         (HkdfSha256Ok)))))
 
+;: Expand using a checked plan and a pointer to exactly 32 live key bytes.
+;: Crypto callers must keep the owner's borrow live for the complete call.
+(unsafe
+  (define (expand-with-plan
+    [key : (Ptr u8)]
+    [info : (& info bytes)]
+    [length : i64]
+    [plan : HkdfSha256Plan]
+    [limits : hmac.HmacSha256Limits]) : HkdfSha256ExpandResult
+    (match (secret.bytes-new length)
+      [(SecretBytesErr error)
+        (HkdfSha256ExpandErr (HkdfSha256SecretError error))]
+      [(SecretBytesOk output)
+        (match (unsafe
+          (expand-into! key info length plan limits (&mut output)))
+          [(HkdfSha256Err error)
+            (secret.close-bytes output)
+            (HkdfSha256ExpandErr error)]
+          [(HkdfSha256Ok)
+            (let
+              [storage : (MutPtr HkdfSha256OkmStorage)
+                (unsafe
+                  (ptr-cast
+                    (hkdf-runtime-alloc
+                      (comptime (size-of (type HkdfSha256OkmStorage))))
+                    : (MutPtr HkdfSha256OkmStorage)))]
+              (unsafe
+                (ptr-write! storage (HkdfSha256OkmStorage output)))
+              (HkdfSha256ExpandOk (HkdfSha256Okm storage)))])])))
+
 ;: Borrow a live Extract-produced PRK and public binary info. All limits, exact
 ;: work and PRK liveness are checked before even the live empty OKM allocation.
 ;: Success preserves the PRK and transfers a distinct live output to the caller.
@@ -496,29 +526,5 @@
         (prk-read-pointer prk))
         [(SecretReadErr _) (HkdfSha256ExpandErr (HkdfSha256InvalidPrk))]
         [(SecretReadOk key)
-          (match (secret.bytes-new length)
-            [(SecretBytesErr error)
-              (HkdfSha256ExpandErr (HkdfSha256SecretError error))]
-            [(SecretBytesOk output)
-              (match (unsafe
-                (expand-into!
-                  key
-                  info
-                  length
-                  plan
-                  limits.hmac-limits
-                  (&mut output)))
-                [(HkdfSha256Err error)
-                  (secret.close-bytes output)
-                  (HkdfSha256ExpandErr error)]
-                [(HkdfSha256Ok)
-                  (let
-                    [storage : (MutPtr HkdfSha256OkmStorage)
-                      (unsafe
-                        (ptr-cast
-                          (hkdf-runtime-alloc
-                            (comptime (size-of (type HkdfSha256OkmStorage))))
-                          : (MutPtr HkdfSha256OkmStorage)))]
-                    (unsafe
-                      (ptr-write! storage (HkdfSha256OkmStorage output)))
-                    (HkdfSha256ExpandOk (HkdfSha256Okm storage)))])])])]))
+          (unsafe
+            (expand-with-plan key info length plan limits.hmac-limits))])]))

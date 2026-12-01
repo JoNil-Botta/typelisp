@@ -188,6 +188,7 @@ net/resolver_config.tl
 net/resolver_config_linux.tl
 net/tls_transcript.tl
 net/tls_wire.tl
+tls_schedule.tl
 net/url.tl
 net_windows_winsock.tl
 ssh_known_hosts_parse.tl

@@ -11,4 +11,3 @@ benchmark/typelisp/liveness_scan	+1682822	fixpoint! runs four loads and an add a
 benchmark/typelisp/crypto_chacha_sha256	+139311	cc-chacha20-xor outer loop rotated with a guard and a copy instead of the header phi: +139311 Ir vs origin/main d204c8769, scripts/measure-instruction-counts.sh
 benchmark/typelisp/compress_lz77_huff	+17575	lz-build-lengths forwards a stored value (one load fewer) at a small register-pressure cost: +17575 Ir vs origin/main d204c8769, scripts/measure-instruction-counts.sh
 benchmark/typelisp/fp_gemm_lu	+1560	fg-lu-factor word extracts in a different order: +1560 Ir vs origin/main d204c8769, scripts/measure-instruction-counts.sh
-benchmark/typelisp/opt_array_sum	+3	one-time setup in main before the loop: an aggregate copy is followed by a different register choice that adds one move (opt2 IR dump equal to main's): +3 Ir vs origin/main d204c8769, scripts/measure-instruction-counts.sh

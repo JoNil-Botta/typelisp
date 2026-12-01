@@ -15,10 +15,9 @@ cd "$ROOT"
 
 . "$ROOT/scripts/lib-ci-timing.sh"
 
-HOST_OS=linux
 case "$(uname -s)" in
-    Linux*) HOST_OS=linux ;;
-    MINGW* | MSYS* | CYGWIN*) HOST_OS=windows ;;
+    Linux*) LINT_POOL_DEFAULT_BUDGET_MIB=3584 ;;
+    MINGW* | MSYS* | CYGWIN*) LINT_POOL_DEFAULT_BUDGET_MIB=2048 ;;
     *)
         echo "TypeLisp lint check is unsupported on this host" >&2
         exit 1
@@ -331,10 +330,10 @@ LINT_POOL_OTHER_QUEUE="$WORKDIR/pool-other.queue"
 : > "$LINT_POOL_OTHER_QUEUE"
 
 # Schedule src/ chunks first (LPT) so heavier compiler-source chunks start
-# immediately while lighter stdlib/test/tool chunks pack around them. Each src/
-# chunk reserves half of a 2048 MiB nominal budget (1024) while non-src chunks
-# reserve 256 so at most 2 src/ chunks run concurrently when budget is 2048.
-LINT_POOL_BUDGET_MIB=${TYPELISP_LINT_BUDGET_MIB:-2048}
+# immediately while lighter stdlib/test/tool chunks pack around them. On
+# Linux the default allows three source chunks to fit within the 3840 MiB
+# gate reservation. The two interface emits still share one serial job.
+LINT_POOL_BUDGET_MIB=${TYPELISP_LINT_BUDGET_MIB:-$LINT_POOL_DEFAULT_BUDGET_MIB}
 case "$LINT_POOL_BUDGET_MIB" in
     '' | *[!0-9]* | 0*)
         echo "TYPELISP_LINT_BUDGET_MIB must be a positive integer" >&2

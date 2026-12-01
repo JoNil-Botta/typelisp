@@ -32,7 +32,8 @@ usage: scripts/ci-verify.sh [--gates ID[,ID...]] [--jobs N --memory-mib MIB]
 
 Runs the repository's CI verification gate: every gate of scripts/ci-gates.d/*.tsv
 that applies to this host, in scheduled topological order.
-If TYPELISP_BIN is unset, downloads stage0-latest with scripts/fetch-stage0.sh.
+If TYPELISP_BIN is unset, downloads stage0 with scripts/fetch-stage0.sh.
+PR merge checkouts pin it to the first parent; other runs default to stage0-latest.
 TYPELISP_BIN is the seed compiler and performs the single compiler build of
 the flow: the bootstrap stage1->stage2->stage3 fixpoint over src/main.tl, with
 a stage4 fallback when needed. Every remaining gate runs on the converged
@@ -769,7 +770,14 @@ SEED_TYPELISP_BIN=
 case ",$CI_VERIFY_PLAN_IDS" in
     *,bootstrap-compiler,* | *,tlci-mutation-bootstrap-fixpoint,*)
         if [ -z "${TYPELISP_BIN:-}" ]; then
-            scripts/fetch-stage0.sh
+            if [ "${GITHUB_EVENT_NAME:-}" = pull_request ] &&
+                git rev-parse --verify 'HEAD^2' >/dev/null 2>&1 &&
+                ! git rev-parse --verify 'HEAD^3' >/dev/null 2>&1 &&
+                stage0_base=$(git rev-parse --verify 'HEAD^1' 2>/dev/null); then
+                scripts/fetch-stage0.sh --at-commit "$stage0_base"
+            else
+                scripts/fetch-stage0.sh
+            fi
             SEED_TYPELISP_BIN="$ROOT/target/stage0/typelisp"
             if [ "$HOST_OS" = windows ]; then
                 SEED_TYPELISP_BIN="$SEED_TYPELISP_BIN.exe"

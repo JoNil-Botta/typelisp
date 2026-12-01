@@ -1,0 +1,5 @@
+path	required	advisory	reason
+perf/compiler-scaling-budgets.tsv	linux-compiler-scaling-budgets,compiler-scaling-comparison-self-tests	-	Compiler scaling budget inputs and comparison harness coverage.
+perf/self-compile-ledger-resolutions.tsv	self-compile-gate-self-tests	-	Reviewed resolutions applied by the self-compile ledger.
+perf/spmd-mode-insn-baseline.tsv	spmd-mode-instruction-count-harness-self-tests	-	SPMD mode instruction-count baseline and reporting inputs.
+perf/spmd-mode-support.tsv	spmd-mode-instruction-count-harness-self-tests	-	SPMD mode support inventory consumed by the measurement harness.

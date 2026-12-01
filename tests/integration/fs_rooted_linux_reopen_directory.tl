@@ -36,7 +36,8 @@
     [(LinuxRootedSourceChanged) 21]
     [(LinuxRootedInvalidPermissions) 22]
     [(LinuxRootedModeMismatch) 23]
-    [(LinuxRootedLockConflict) 24]))
+    [(LinuxRootedLockConflict) 24]
+    [(LinuxRootedNameTooLong) 25]))
 
 (define (cancel-now) : bool
   true)

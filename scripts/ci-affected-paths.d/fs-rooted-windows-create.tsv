@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/fixtures/fs_rooted_windows_create.tl	stage2-windows-coff-batch-plan	@corpus	Rooted create-only native payload and linked PE import contract.

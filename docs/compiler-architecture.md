@@ -177,6 +177,19 @@ The Windows startup and process boundary retain the shared
 [argument transport contract](compiler-invariants.md#windows-argument-transport)
 through final assembly and native linking.
 
+The Windows rooted filesystem backend uses NtCreateFile for relative acquisition
+and NtSetInformationFile with FileRenameInformationEx for rename alone. This
+revises the single-ntdll-import design in [#7410](https://github.com/JoNil-Botta/typelisp/issues/7410).
+The Win32 rename call rejected a validated component relative to a retained
+destination directory. The native call consumes that same counted name and
+directory handle and reports the collision directly. Disposition still uses
+SetFileInformationByHandle on the owned handle. The Windows COFF batch gate
+links direct objects and forced assembly for each fixture. The rooted create-only
+fixture opens a directory, creates a child, writes its payload and closes it.
+Its sole ntdll import is NtCreateFile. The rooted publication fixture also
+imports NtSetInformationFile and exercises rename and cleanup. A separate
+standalone NtCreateFile fixture checks its external ABI.
+
 The target boundary guard from
 [#5347](https://github.com/JoNil-Botta/typelisp/issues/5347) is implemented.
 [IR observability checks](../scripts/verify-ir-observability.sh) protect existing

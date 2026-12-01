@@ -364,6 +364,11 @@
       (match (embedded.compiler-embedded-stdlib-lookup
         (string.substring suffix 0 (string.string-length suffix)))
         [(CompilerEmbeddedStdlibSomeSource actual) (string.eq expected actual)]
+        [(CompilerEmbeddedStdlibNoSource) false])
+      (match (embedded.compiler-embedded-stdlib-lookup-view
+        (string.copy suffix)
+        true)
+        [(CompilerEmbeddedStdlibSomeSource actual) (string.eq original actual)]
         [(CompilerEmbeddedStdlibNoSource) false]))))
 
 (define (embedded-stdlib-verify-lines

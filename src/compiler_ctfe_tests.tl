@@ -980,7 +980,7 @@
     (if (compiler-ctfe-eval-string-ok?
       (compiler-ctfe-call1 (ctfe.ctfe-builtin "type-key") str-ref-ty)
       env
-      "ref_r_str")
+      "ref_1_r3_str")
       unit
       (set! ok false))
     (if (compiler-ctfe-eval-string-ok?
@@ -2117,7 +2117,7 @@
       [(Ok value _)
         (match value
           [(String key _)
-            (if (string.eq key "slice_bool")
+            (if (string.eq key "slice_4_bool")
               unit
               (set! ok false))]
           [_ (set! ok false)])]

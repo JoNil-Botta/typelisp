@@ -264,7 +264,9 @@ write_differential_rows string_data tests/integration/string_length.tl
 write_differential_rows string_record_extent tests/integration/string_record_extent.tl
 write_differential_rows allowed_external "$ALLOWED_EXTERN_SOURCE"
 write_differential_rows nt_create_file "$NT_CREATE_FILE_SOURCE"
-write_differential_rows rooted_create tests/fixtures/fs_rooted_windows.tl
+write_differential_rows rooted_create tests/fixtures/fs_rooted_windows_create.tl
+write_differential_rows rooted_publication tests/fixtures/fs_rooted_windows.tl
+write_differential_rows rooted_portable tests/fixtures/fs_rooted.tl
 write_differential_rows nt_open_file "$NT_OPEN_FILE_SOURCE"
 write_differential_rows float_position "$FLOAT_POSITION_SOURCE"
 write_differential_rows runtime_trap tests/safety/division_by_zero_trap.tl
@@ -307,7 +309,9 @@ write_differential_expected string_data tests/integration/string_length.tl
 write_differential_expected string_record_extent tests/integration/string_record_extent.tl
 write_differential_expected allowed_external "$ALLOWED_EXTERN_SOURCE"
 write_differential_expected nt_create_file "$NT_CREATE_FILE_SOURCE"
-write_differential_expected rooted_create tests/fixtures/fs_rooted_windows.tl
+write_differential_expected rooted_create tests/fixtures/fs_rooted_windows_create.tl
+write_differential_expected rooted_publication tests/fixtures/fs_rooted_windows.tl
+write_differential_expected rooted_portable tests/fixtures/fs_rooted.tl
 write_differential_expected nt_open_file "$NT_OPEN_FILE_SOURCE"
 write_differential_expected float_position "$FLOAT_POSITION_SOURCE"
 write_differential_expected runtime_trap tests/safety/division_by_zero_trap.tl
@@ -323,7 +327,7 @@ cmp "$DIFFERENTIAL_EXPECTED" "$DIFFERENTIAL_PLAN" ||
     fail "Windows COFF differential plan changed classification"
 
 for differential_case in ordinary string_data string_record_extent \
-    allowed_external nt_create_file rooted_create nt_open_file float_position runtime_trap \
+    allowed_external nt_create_file rooted_create rooted_publication rooted_portable nt_open_file float_position runtime_trap \
     wide_immediate branch_phi_switch tail_call register_group pointer_copy \
     bounds_check string_match u64_float_casts; do
     [ -s "$WORKDIR/$differential_case.direct.obj" ] ||
@@ -336,14 +340,12 @@ for differential_case in ordinary string_data string_record_extent \
         fail "differential forced row wrote an object: $differential_case"
     replay_coff "$WORKDIR/$differential_case.forced.s" "$WORKDIR/$differential_case.direct.obj"
 done
-# Assert the production leaf reaches each required Win32/NT boundary, and
-# that its only ntdll reference is the relative create. Replay above checks
-# byte-identical COFF for the same code.
-for symbol in CreateFileW GetFileInformationByHandleEx NtCreateFile WriteFile FlushFileBuffers CloseHandle GetLastError; do
-    assert_contains "$WORKDIR/rooted_create.forced.s" "    call $symbol"
+# Replay above checks byte-identical COFF. Windows also checks each linked PE.
+for symbol in CreateFileW GetFileInformationByHandleEx NtCreateFile NtSetInformationFile WriteFile ReadFile SetFilePointerEx SetFileInformationByHandle GetVolumeInformationByHandleW GetFinalPathNameByHandleW FlushFileBuffers CloseHandle GetLastError; do
+    assert_contains "$WORKDIR/rooted_publication.forced.s" "    call $symbol"
 done
-if grep '^.extern Nt' "$WORKDIR/rooted_create.forced.s" | grep -vxF '.extern NtCreateFile'; then
-    fail "unexpected ntdll import in rooted create fixture"
+if grep '^.extern Nt' "$WORKDIR/rooted_publication.forced.s" | grep -vxF -e '.extern NtCreateFile' -e '.extern NtSetInformationFile'; then
+    fail "unexpected ntdll import in rooted publication fixture"
 fi
 [ -s "$WORKDIR/u64_float_casts.forced.s" ] ||
     fail "forced assembly text sentinel is missing"
@@ -470,6 +472,20 @@ if [ "$HOST_OS" = windows ]; then
             ntdll.lib
     }
 
+    assert_ntdll_imports() {
+        exe_path=$1
+        shift
+        llvm-readobj --coff-imports "$exe_path" > "$exe_path.imports"
+        tr -d '\r' < "$exe_path.imports" |
+            awk '/^  Name:/ { nt = (tolower($2) == "ntdll.dll") }
+                 nt && /^  Symbol:/ { print $2 }' |
+            LC_ALL=C sort > "$exe_path.ntdll"
+        printf '%s\n' "$@" > "$exe_path.expected-ntdll"
+        diff -u "$exe_path.expected-ntdll" "$exe_path.ntdll" ||
+            fail "unexpected ntdll imports in $exe_path"
+        echo "[compile-batch-windows-coff] $exe_path ntdll imports: $*"
+    }
+
     run_differential_executable() {
         _diff_label=$1
         _diff_exe=$2
@@ -492,10 +508,36 @@ if [ "$HOST_OS" = windows ]; then
 
     "$CLANG" --target=x86_64-pc-windows-msvc -c "$WORKDIR/rooted_create.forced.s" -o "$WORKDIR/rooted_create.forced.obj"
     for route in direct forced; do
-        exe="$WORKDIR/rooted_create.$route.exe"
+        exe="$ROOT/$WORKDIR/rooted_create.$route.exe"
         link_differential_object "$WORKDIR/rooted_create.$route.obj" "$exe"
+        assert_ntdll_imports "$exe" NtCreateFile
+        tree="$WORKDIR/create-tree-$route"
+        mkdir "$tree"
+        code=0
+        (cd "$tree" && "$exe") || code=$?
+        [ "$code" = 42 ] || fail "rooted create-only $route returned $code"
+        printf payload | cmp - "$tree/child" || fail "incorrect rooted create-only payload"
+        echo "[compile-batch-windows-coff] verified rooted create-only payload ($route)"
+    done
+
+    "$CLANG" --target=x86_64-pc-windows-msvc -c "$WORKDIR/rooted_publication.forced.s" -o "$WORKDIR/rooted_publication.forced.obj"
+    for route in direct forced; do
+        exe="$WORKDIR/rooted_publication.$route.exe"
+        link_differential_object "$WORKDIR/rooted_publication.$route.obj" "$exe"
+        assert_ntdll_imports "$exe" NtCreateFile NtSetInformationFile
         powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -aw "$ROOT/scripts/verify-fs-rooted-windows.ps1")" \
             -Executable "$(cygpath -aw "$exe")" -Directory "$(cygpath -aw "$WORKDIR/rooted-tree-$route")"
+    done
+    "$CLANG" --target=x86_64-pc-windows-msvc -c "$WORKDIR/rooted_portable.forced.s" -o "$WORKDIR/rooted_portable.forced.obj"
+    for route in direct forced; do
+        exe="$WORKDIR/rooted_portable.$route.exe"
+        link_differential_object "$WORKDIR/rooted_portable.$route.obj" "$exe"
+        for scenario in directory file; do
+            powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -aw "$ROOT/scripts/verify-fs-rooted-windows.ps1")" \
+                -Executable "$(cygpath -aw "$exe")" \
+                -Directory "$(cygpath -aw "$WORKDIR/portable-tree-$route-$scenario")" \
+                -Scenario "$scenario"
+        done
     done
 
     echo "[compile-batch-windows-coff] direct-object/forced-assembly differential"
@@ -514,6 +556,11 @@ if [ "$HOST_OS" = windows ]; then
             -o "$differential_forced_object"
         link_differential_object "$differential_direct_object" "$differential_direct_exe"
         link_differential_object "$differential_forced_object" "$differential_forced_exe"
+
+        if [ "$differential_case" = nt_create_file ]; then
+            assert_ntdll_imports "$differential_direct_exe" NtCreateFile
+            assert_ntdll_imports "$differential_forced_exe" NtCreateFile
+        fi
 
         run_differential_executable "$differential_case.direct" "$differential_direct_exe"
         differential_direct_exit=$DIFFERENTIAL_EXIT

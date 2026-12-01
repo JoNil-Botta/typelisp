@@ -12,6 +12,13 @@ for exact expected output bytes. Check-only rows map a fixture path to `pass` or
 
 Coverage notes:
 
+`tests/fixtures/fs_rooted.tl` exercises the portable rooted creation API on
+both hosts through direct objects and forced assembly. It checks same-name
+directory and file creation, owner use after a rename, Unicode and name
+limits, mode intent, partial writes, cancellation, and independent close
+results and close counts. The safety corpus checks that neither owner can
+be copied.
+
 `crypto_secret_inline.tl` shares safe stale-generation witnesses and legitimate
 full-capacity wipe controls with `crypto-secret.cases`. Both stdlib host gates
 run those native bodies at opt0/1/2; the shape gate also assembles both targets.

@@ -1064,7 +1064,8 @@
   [directory : (& dir (core.ArchiveDirectory input))]
   [first : (& rows (__tl_dyn-array ar.ArSymbolHint))]
   [prefix : i64]
-  [windows? : bool]) : (__tl_dyn-array ar.ArSymbolHint)
+  [windows? : bool]
+  [second-alignment : i64]) : (__tl_dyn-array ar.ArSymbolHint)
   (let
     [empty (__tl_make-array ar.ArSymbolHint 0)]
     [count (array-length first)]
@@ -1134,9 +1135,7 @@
                 size
                 (core.clone-archive-member-id (& hint.target))))
             (set! name (+ name size 1))))
-        (unless
-          (= name end)
-          (ar.fail! check (TrailingData) name (cast 0 : u64)))
+        (ar.check-tail! check bytes start name end second-alignment)
         second))))
 
 (define (strict-header?
@@ -1309,7 +1308,8 @@
                   (& directory)
                   (& first)
                   prefix
-                  windows?)]
+                  windows?
+                  1)]
               (if check.ok
                 (Decoded (DecodedArchive directory members first second))
                 (DecodeFailed check.error))))]))))

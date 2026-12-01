@@ -398,8 +398,8 @@
       [names : (Array String 3)
         (array
           "stdlib.vector.generated.String"
-          "stdlib.vector.generated.core.enum_stdlib.json/Json"
-          "stdlib.vector.generated.core.struct_stdlib.json/JsonMember")]
+          "stdlib.vector.generated.core.enum_13_stdlibZ2ejson4_Json"
+          "stdlib.vector.generated.core.struct_13_stdlibZ2ejson10_JsonMember")]
       (for [index (iterator.range 0 3)]
         (let
           [index : i64

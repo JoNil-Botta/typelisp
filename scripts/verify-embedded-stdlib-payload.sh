@@ -47,8 +47,8 @@ if [ ! -s "$NORMALIZED_MANIFEST" ]; then
     echo "embedded stdlib payload has no build inputs" >&2
     exit 1
 fi
-if [ "$(wc -l < "$NORMALIZED_MANIFEST" | tr -d ' ')" -ne 84 ]; then
-    echo "embedded stdlib payload must declare exactly 84 build inputs" >&2
+if [ "$(wc -l < "$NORMALIZED_MANIFEST" | tr -d ' ')" -ne 87 ]; then
+    echo "embedded stdlib payload must declare exactly 87 build inputs" >&2
     exit 1
 fi
 if grep -n -v '^[A-Za-z0-9_][A-Za-z0-9_/]*\.tl$' "$NORMALIZED_MANIFEST" \
@@ -94,7 +94,8 @@ fi
 "$COMPILER" check src/compiler_embedded_stdlib_payload.tl \
     --stdlib-root stdlib --stdlib-root src
 set +e
-"$COMPILER" run tools/embedded-stdlib-payload/verify.tl \
+TYPELISP_EMBEDDED_STDLIB_SOURCE_MANIFEST=src/compiler_embedded_stdlib_payload.tl \
+    "$COMPILER" run tools/embedded-stdlib-payload/verify.tl \
     --stdlib-root stdlib --stdlib-root src -- "$NORMALIZED_MANIFEST"
 status=$?
 set -e
@@ -126,6 +127,96 @@ printf 'payload-B\n' > "$MUTATION_DIR/payload.txt"
 if cmp -s "$MUTATION_DIR/a.s" "$MUTATION_DIR/b.s"; then
     echo "embedded stdlib build input mutation did not change compiler output" >&2
     exit 1
+fi
+
+# The producer selects a resolved path. The default filename and two
+# ordinary bindings with the old spelling must have no effect.
+SELECTION_DIR="$WORKDIR/packing-selection"
+mkdir -p "$SELECTION_DIR/src" "$SELECTION_DIR/ordinary" "$SELECTION_DIR/offline/src"
+cp stdlib/string.tl "$SELECTION_DIR/canonical-string.tl"
+printf ';: Canonical prose.\n(define value : i64 42)\n' > "$SELECTION_DIR/input.tl"
+cat > "$SELECTION_DIR/src/compiler_embedded_stdlib_payload.tl" <<'EOF'
+(include-str-lzss witness "../input.tl")
+EOF
+cat > "$SELECTION_DIR/alternate_manifest.tl" <<'EOF'
+(include-str-lzss witness "input.tl")
+EOF
+cat > "$SELECTION_DIR/offline/src/manifest.tl" <<'EOF'
+(include-str-lzss witness "../stdlib/string.tl")
+EOF
+for boolean in false true; do
+    cat > "$SELECTION_DIR/ordinary/marker_$boolean.tl" <<EOF
+(define compiler-pack-embedded-stdlib-sources : bool $boolean)
+(include-str-lzss witness "../input.tl")
+EOF
+done
+cat > "$SELECTION_DIR/main.tl" <<'EOF'
+(import src.compiler_embedded_stdlib_payload as ordinary)
+(import ordinary.marker_false as marker_false)
+(import ordinary.marker_true as marker_true)
+(import alternate_manifest as manifest)
+(cfg offline (import offline.src.manifest as offline))
+(import compiler_embedded_stdlib as embedded)
+(import stdlib.string)
+
+(include-str original "input.tl")
+(include-str canonical-string "canonical-string.tl")
+
+(define (restores? [frame : (& frame (__tl_dyn-array u8))] [original : (& str)]) : bool
+  (match (embedded.compiler-embedded-stdlib-source-view frame true)
+    [(CompilerEmbeddedStdlibSomeSource source) (string.eq source original)]
+    [(CompilerEmbeddedStdlibNoSource) false]))
+
+(define (projects? [frame : (& frame (__tl_dyn-array u8))]) : bool
+  (and
+    (match (embedded.compiler-embedded-stdlib-source-view frame true)
+      [(CompilerEmbeddedStdlibSomeSource _) false]
+      [(CompilerEmbeddedStdlibNoSource) true])
+    (match (embedded.compiler-embedded-stdlib-source-view frame false)
+      [(CompilerEmbeddedStdlibSomeSource source)
+        (string.eq source "\n(define value : i64 42)\n")]
+      [(CompilerEmbeddedStdlibNoSource) false])))
+
+(define (main) : i64
+  (if (and (projects? (& ordinary.witness))
+           (projects? (& marker_false.witness))
+           (projects? (& marker_true.witness))
+           (cfg offline
+             (and (projects? (& manifest.witness))
+                  (restores? (& offline.witness) (& canonical-string)))
+             (restores? (& manifest.witness) (& original))))
+    42
+    1))
+EOF
+for route in disk embedded; do
+    manifest="$SELECTION_DIR/./alternate_manifest.tl"
+    set --
+    if [ "$route" = embedded ]; then
+        manifest="$SELECTION_DIR/offline/src/manifest.tl"
+        set -- --cfg offline
+    fi
+    status=0
+    TYPELISP_EMBEDDED_STDLIB_SOURCE_MANIFEST="$manifest" \
+        "$COMPILER" run "$SELECTION_DIR/main.tl" --stdlib-root stdlib --stdlib-root src "$@" || status=$?
+    if [ "$status" -ne 42 ]; then
+        fail "embedded stdlib $route packing-selection verifier exited $status, expected 42"
+    fi
+done
+
+gate_compiler_absolute
+ORIGIN_DIR="$WORKDIR/source-origin"
+mkdir -p "$ORIGIN_DIR/stdlib"
+rm -f "$ORIGIN_DIR/stdlib/string.tl"
+status=0
+(
+    cd "$ORIGIN_DIR"
+    unset TYPELISP_STDLIB_ROOT
+    TYPELISP_SYSROOT=none \
+    TYPELISP_EMBEDDED_STDLIB_SOURCE_MANIFEST=../../../src/compiler_embedded_stdlib_payload.tl \
+        "$COMPILER" run "$ROOT/tools/embedded-stdlib-payload/source-origin.tl" --stdlib-root "$ROOT/src"
+) || status=$?
+if [ "$status" -ne 42 ]; then
+    fail "embedded stdlib source-origin verifier exited $status, expected 42"
 fi
 
 echo "embedded stdlib build payload is complete and exact"

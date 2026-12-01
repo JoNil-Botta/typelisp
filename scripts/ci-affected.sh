@@ -243,7 +243,8 @@ fi
 if [ -n "$batch" ]; then
     [ -f "$batch" ] && [ -r "$batch" ] || fail "unreadable query file: $batch"
 else
-    [ -f "$paths" ] && [ -r "$paths" ] || fail "unreadable path inventory: $paths"
+    [ -r "$paths" ] && { [ -f "$paths" ] || [ -p "$paths" ]; } ||
+        fail "unreadable path inventory: $paths"
 fi
 
 # Replays a query stream: a "@@" header (host, tier, output file; tab

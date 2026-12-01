@@ -67720,7 +67720,6 @@ return 0" true)
             wrapper
             (opt-alias-test-externs opaque matching?))]
         [cells (& summaries.global-cell)]
-        [none (opt.opt-global-mod-ref-none)]
         [empty (opt_i64_i64_map.with-capacity 1)]
         [label
           (if matching?

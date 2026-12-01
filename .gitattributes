@@ -47,6 +47,13 @@ perf/benchmarks/*.tsv text eol=lf
 perf/benchmarks/*.provenance.json text eol=lf
 perf/insn-exec-declarations/*.tsv text eol=lf
 
+# Format-conformance metadata is LF and runtime oracles compare raw bytes.
+tests/FORMAT_CONFORMANCE.md text eol=lf
+tests/cli/format-conformance.cases text eol=lf
+tests/format_conformance/manifest.tsv text eol=lf
+tests/format_conformance/runtime/*.expected binary
+tests/diagnostics/format/*.expected text eol=lf
+
 # Native-link v1 golden bytes are byte-exact on both checkout hosts.
 tests/fixtures/native-link/*.in binary
 tests/fixtures/native-link/*.expected text eol=lf

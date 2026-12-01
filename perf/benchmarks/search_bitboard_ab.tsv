@@ -1,0 +1,2 @@
+suites	instruction-main,realistic-kernel
+benchmark/c-scalar/search_bitboard_ab	250357293

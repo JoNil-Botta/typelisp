@@ -1,0 +1,5 @@
+path	required	advisory	reason
+tests/integration/format_debug_*.tl	embedded-stdlib-tlci-image,stage2-compile-profile-verifier	@corpus	Debug owner and builder witnesses in the native identity inventory.
+scripts/check-bootstrap-fixpoint.sh	bootstrap-compiler,bootstrap-fixpoint,tlci-mutation-bootstrap-fixpoint	-	Compile convergence and embedded provenance witness.
+scripts/verify-stdlib-selfhost.sh	stage2-stdlib-selfhost-verifier	-	Owns installed stdlib success and rejection fixtures.
+tools/embedded-stdlib-tlci/coverage-floor.txt	embedded-stdlib-tlci-image	-	Embedded macro coverage floor.

@@ -3,6 +3,7 @@
 (import native_link_manifest_types as n)
 (import native_link_manifest_core as core)
 (import native_link_manifest_codec as codec)
+(import native_link_manifest_input_codec as input_codec)
 (import native_link_manifest_binary as binary)
 (import native_link_manifest_render as render)
 
@@ -35,7 +36,7 @@
     (when
       (not validation.ok)
       (return (NativeCanonicalRejected (NativeInvalid validation))))
-    (match (codec.encode-input-record input (& limits.wire))
+    (match (input_codec.encode-input-record input (& limits.wire))
       [(codec.NativeBytes data) (NativeCanonicalBytes data)]
       [(codec.NativeEncodeFailed error)
         (NativeCanonicalRejected (NativeCodecFailure error))])))
@@ -47,10 +48,10 @@
     (not (core.valid-limits? limits))
     (return
       (NativeSemanticRejected (NativeInvalid (core.new-validation limits)))))
-  (match (codec.decode-input-record data (& limits.wire))
-    [(codec.NativeInputFailed error)
+  (match (input_codec.decode-input-record data (& limits.wire))
+    [(input_codec.NativeInputFailed error)
       (NativeSemanticRejected (NativeCodecFailure error))]
-    [(codec.NativeInput input)
+    [(input_codec.NativeInput input)
       (let
         [validation : core.NativeLinkValidation
           (core.validate (& input) limits)]

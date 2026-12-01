@@ -1,6 +1,7 @@
 (import native_link_manifest_types as n)
 (import native_link_manifest_core as core)
 (import native_link_manifest_codec as codec)
+(import native_link_manifest_input_codec as input_codec)
 (import tests.native_link_manifest_test_support as support)
 (import stdlib.clone)
 (import stdlib.test)
@@ -11,9 +12,9 @@
   [b : (& b n.NativeLinkSemanticInput)]) : bool
   (let
     [limits : core.NativeLinkLimits (core.default-limits)]
-    (match (codec.encode-input-record a (& limits.wire))
+    (match (input_codec.encode-input-record a (& limits.wire))
       [(codec.NativeBytes left)
-        (match (codec.encode-input-record b (& limits.wire))
+        (match (input_codec.encode-input-record b (& limits.wire))
           [(codec.NativeBytes right)
             (not (codec.bytes-equal? (& left) (& right)))]
           [_ false])]

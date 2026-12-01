@@ -2,6 +2,8 @@
 (import native_link_manifest as manifest)
 (import native_link_manifest_core as core)
 (import native_link_manifest_codec as codec)
+(import native_link_manifest_records as records)
+(import native_link_manifest_input_codec as input_codec)
 (import native_link_manifest_wire as wire)
 (import native_link_manifest_binary as binary)
 (import tests.native_link_manifest_test_support as support)
@@ -51,7 +53,7 @@
       [(codec.NativeBytes bytes)
         (when (not (codec.bytes-equal? (& bytes) profile-bytes)) (return false))]
       [_ (return false)])
-    (match (codec.encode-manifest-record (& input.manifest) (& limits.wire))
+    (match (records.encode-manifest-record (& input.manifest) (& limits.wire))
       [(codec.NativeBytes bytes)
         (when
           (not (codec.bytes-equal? (& bytes) manifest-bytes))
@@ -129,7 +131,7 @@
       [input : n.NativeLinkSemanticInput (support.sample false)]
       [limits : core.NativeLinkLimits (core.default-limits)]
       [before : codec.NativeBytesResult
-        (codec.encode-input-record (& input) (& limits.wire))]
+        (input_codec.encode-input-record (& input) (& limits.wire))]
       (match before
         [(codec.NativeBytes bytes)
           (let
@@ -155,7 +157,9 @@
                   [5
                     (set! changed.profile.windows.stack-reserve (cast 1 : u64))]
                   [_ (set! changed.profile.debug.deterministic false)])
-                (match (codec.encode-input-record (& changed) (& limits.wire))
+                (match (input_codec.encode-input-record
+                  (& changed)
+                  (& limits.wire))
                   [(codec.NativeBytes after)
                     (when
                       (codec.bytes-equal? (& bytes) (& after))

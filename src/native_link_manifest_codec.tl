@@ -1,7 +1,9 @@
-;# Typed canonical records. Callers use core validation for admission; these
+;# Typed canonical profile records. Callers use core validation for admission; these
 ;# codec primitives also preflight their borrowed input before any owned clone.
 ;# Only declared sets are normalized. Ordered events and profile input schedules
 ;# are serialized in their original order, including duplicates.
+;# Keep manifest and semantic-input serializer instantiations in their own
+;# modules. Closed linking imports this module to bind the toolchain profile.
 (import native_link_manifest_types as n)
 (import native_link_manifest_wire as wire)
 (import native_link_manifest_binary as binary)
@@ -14,9 +16,7 @@
 (import stdlib.string)
 (import stdlib.crypto_sha256 as sha)
 (import stdlib.byte_buf)
-(import (serialize.serialize wire n.NativeLinkManifest) as manifest_codec)
 (import (serialize.serialize wire n.NativeToolchainProfile) as profile_codec)
-(import (serialize.serialize wire n.NativeLinkSemanticInput) as input_codec)
 
 (defenum NativeCodecError
   (InputBudgetExceeded)
@@ -28,17 +28,9 @@
   (NativeBytes (__tl_dyn-array u8))
   (NativeEncodeFailed NativeCodecError))
 
-(defenum NativeManifestResult
-  (NativeManifest n.NativeLinkManifest)
-  (NativeManifestFailed NativeCodecError))
-
 (defenum NativeProfileResult
   (NativeProfile n.NativeToolchainProfile)
   (NativeProfileFailed NativeCodecError))
-
-(defenum NativeInputResult
-  (NativeInput n.NativeLinkSemanticInput)
-  (NativeInputFailed NativeCodecError))
 
 (defenum NativeDigestResult
   (NativeDigest n.ContentIdentity)
@@ -287,10 +279,6 @@
           (hardening_vec.get (& v) i (clone.deep (array-ref items i)))))
       out)))
 
-(define (normalize-manifest [value : n.NativeLinkManifest]) : n.NativeLinkManifest
-  (set! value.roots (sort-roots value.roots))
-  value)
-
 (define (normalize-profile [value : n.NativeToolchainProfile]) : n.NativeToolchainProfile
   (set! value.outputs (sort-outputs value.outputs))
   (set! value.roots (sort-roots value.roots))
@@ -301,11 +289,6 @@
   (set! value.hardening (sort-hardening value.hardening))
   value)
 
-(define (normalize-input [value : n.NativeLinkSemanticInput]) : n.NativeLinkSemanticInput
-  (set! value.manifest (normalize-manifest value.manifest))
-  (set! value.profile (normalize-profile value.profile))
-  value)
-
 (define (bytes-equal?
   [a : (& a (__tl_dyn-array u8))]
   [b : (& b (__tl_dyn-array u8))]) : bool
@@ -313,36 +296,6 @@
   (for [i (iterator.range 0 (array-length a))]
     (when (!= (array-ref a i) (array-ref b i)) (return false)))
   true)
-
-(define (encode-manifest-record
-  [value : (& v n.NativeLinkManifest)]
-  [limits : (& l binary.Limits)]) : NativeBytesResult
-  (let
-    [check : budget.Budget (budget.new limits)]
-    (budget.observe n.NativeLinkManifest (deref value) (&mut check))
-    (when (not check.ok) (return (NativeEncodeFailed (InputBudgetExceeded))))
-    (let
-      [tree : wire.Value
-        (manifest_codec.encode (normalize-manifest (clone.deep (deref value))))]
-      (match (binary.encode (& tree) (binary.ManifestDocument) limits)
-        [(binary.Encoded data) (NativeBytes data)]
-        [(binary.EncodeFailed error) (NativeEncodeFailed (WireError error))]))))
-
-(define (decode-manifest-record
-  [data : (& b (__tl_dyn-array u8))]
-  [limits : (& l binary.Limits)]) : NativeManifestResult
-  (match (binary.decode data (binary.ManifestDocument) limits)
-    [(binary.DecodeFailed error) (NativeManifestFailed (WireError error))]
-    [(binary.Decoded tree)
-      (match (manifest_codec.decode tree)
-        [(manifest_codec.Err error) (NativeManifestFailed (SchemaError error))]
-        [(manifest_codec.Ok value)
-          (match (encode-manifest-record (& value) limits)
-            [(NativeEncodeFailed error) (NativeManifestFailed error)]
-            [(NativeBytes canonical)
-              (if (bytes-equal? data (& canonical))
-                (NativeManifest value)
-                (NativeManifestFailed (NonCanonicalRecord)))])])]))
 
 (define (encode-profile-record
   [value : (& v n.NativeToolchainProfile)]
@@ -373,36 +326,6 @@
               (if (bytes-equal? data (& canonical))
                 (NativeProfile value)
                 (NativeProfileFailed (NonCanonicalRecord)))])])]))
-
-(define (encode-input-record
-  [value : (& v n.NativeLinkSemanticInput)]
-  [limits : (& l binary.Limits)]) : NativeBytesResult
-  (let
-    [check : budget.Budget (budget.new limits)]
-    (budget.observe n.NativeLinkSemanticInput (deref value) (&mut check))
-    (when (not check.ok) (return (NativeEncodeFailed (InputBudgetExceeded))))
-    (let
-      [tree : wire.Value
-        (input_codec.encode (normalize-input (clone.deep (deref value))))]
-      (match (binary.encode (& tree) (binary.SemanticInputDocument) limits)
-        [(binary.Encoded data) (NativeBytes data)]
-        [(binary.EncodeFailed error) (NativeEncodeFailed (WireError error))]))))
-
-(define (decode-input-record
-  [data : (& b (__tl_dyn-array u8))]
-  [limits : (& l binary.Limits)]) : NativeInputResult
-  (match (binary.decode data (binary.SemanticInputDocument) limits)
-    [(binary.DecodeFailed error) (NativeInputFailed (WireError error))]
-    [(binary.Decoded tree)
-      (match (input_codec.decode tree)
-        [(input_codec.Err error) (NativeInputFailed (SchemaError error))]
-        [(input_codec.Ok value)
-          (match (encode-input-record (& value) limits)
-            [(NativeEncodeFailed error) (NativeInputFailed error)]
-            [(NativeBytes canonical)
-              (if (bytes-equal? data (& canonical))
-                (NativeInput value)
-                (NativeInputFailed (NonCanonicalRecord)))])])]))
 
 (define (digest-bytes [data : (__tl_dyn-array u8)]) : NativeDigestResult
   (let

@@ -5,6 +5,7 @@
 (import stdlib.vector)
 (import stdlib.iterator)
 (import stdlib.string)
+(import stdlib.str_cat_runtime as str_cat)
 (import stdlib.clone as clone_gen)
 (import (vector.vector String) as target_cfg_svec)
 (import compiler_builtin_ids as cbi)
@@ -22,8 +23,17 @@
   (Ok CompilerTargetCfg)
   (Err String))
 
+(defenum CompilerTargetCfgConflict
+  (None)
+  (OpposingAlias String CompilerTargetCfg CompilerTargetCfg))
+
 (define (compiler-target-cfg-host) : CompilerTargetCfg
   (cfg windows Windows Linux))
+
+(define (compiler-target-name [target : CompilerTargetCfg]) : String
+  (match target
+    [(Linux) "linux-x86_64"]
+    [(Windows) "windows-x86_64"]))
 
 (define (compiler-target-linux-cfg-names) : (Array String 4)
   (array "linux" "unix" "target-linux" "os-linux"))
@@ -86,6 +96,42 @@
     (for [index (iterator.range 0 (array-length windows))]
       (when (string.eq name (& (array-ref windows index))) (return true)))
     false))
+
+;; Validate the final target and active user list before constructing any
+;; interned cfg environment. Callers can rebuild it after interner resets.
+(define (compiler-target-cfg-conflict
+  [target : CompilerTargetCfg]
+  [names : (& target_cfg_svec.Vec)]) : CompilerTargetCfgConflict
+  (when (target_cfg_svec.is-empty? names) (return None))
+  (match target
+    [(Linux)
+      (let
+        [aliases (compiler-target-windows-cfg-names)]
+        (for [alias (& aliases)]
+          (when
+            (target_cfg_svec.contains? names alias)
+            (return (OpposingAlias (string.copy alias) Linux Windows)))))]
+    [(Windows)
+      (let
+        [aliases (compiler-target-linux-cfg-names)]
+        (for [alias (& aliases)]
+          (when
+            (target_cfg_svec.contains? names alias)
+            (return (OpposingAlias (string.copy alias) Windows Linux)))))])
+  None)
+
+(define (compiler-target-cfg-conflict-message
+  [alias : String]
+  [target : CompilerTargetCfg]
+  [required-target : CompilerTargetCfg])
+  (:cold) : String
+  (str_cat.str-cat
+    "cfg alias '"
+    alias
+    "' contradicts selected target "
+    (compiler-target-name target)
+    "; remove the cfg override or select --target "
+    (compiler-target-name required-target)))
 
 (define (compiler-target-cfgs
   [target : CompilerTargetCfg]

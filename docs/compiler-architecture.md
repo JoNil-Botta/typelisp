@@ -23,6 +23,34 @@ when the four exit codes disagree or differ from the program's declared exit
 CLI, package,
 batch and LSP services orchestrate these stages.
 
+Debug lowering keeps source bindings next to the IR in the lowering job. A
+binding has a distinct ID, its source spelling, a node ID in the debug type
+graph, a lexical scope ID, and a declaration location. The location includes
+the source path ID and a parser span. Parameter and match declarations use
+the function or arm body span when the AST has no separate binder span.
+Parameters also record their source index. Scope rows identify functions,
+lambdas, lets and catch-all match arms, and link each nested scope to its
+parent. A sequential let introduces each name after its initializer, so a
+shadowing name gets its own ID even when its spelling matches an outer name.
+
+The debug sidecar records observations at lowered block and instruction
+boundaries. It distinguishes a value from the address of its storage and
+records a second observation when parameter lowering materializes an
+incoming value in inline storage. Match aliases can name the same IR value.
+A direct move-only let initializer can mark its source as moved. Scope exit
+ends the lifetime of the names declared there. Consumers may show a binding
+only where they can establish that the binding holds the reported value.
+The observation itself supplies no proof across control-flow edges or
+intervening writes.
+
+The compiler carries the sidecar separately from executable instructions.
+Its IDs, spellings and type references survive function scratch rewind and
+IR replacement. `compile --debug --dump-ir --opt-level 0` prints the
+observations with the lowered IR. Optimized dumps retain source records and
+report locations as unknown, since optimizer and register allocator
+coordinates have different meanings. Ordinary compilation performs no
+binding census and allocates no binding journal.
+
 `compiler_backend` drives emission and imports the helpers below;
 division planning comes through `compiler_backend_scalar`. The imports are
 acyclic and rooted at it. `compiler_backend_state` holds shared state and

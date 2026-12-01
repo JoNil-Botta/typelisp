@@ -13283,6 +13283,183 @@
   (members (__tl_dyn-array CompilerDebugTypeMember))
   (member-count i64))
 
+;; Coordinates refer to the IR emitted by lowering, before any pass can
+;; renumber variables or change blocks. An instruction index is a boundary
+;; (the number of instructions already emitted into that block).
+(defstruct CompilerDebugPoint
+  (block i64)
+  (index i64))
+
+(defenum CompilerDebugScopeKind
+  (Function)
+  (Lambda)
+  (Let)
+  (MatchArm))
+
+(defenum CompilerDebugLocation
+  (Value i64)
+  (Address i64)
+  (Moved))
+
+(defenum CompilerDebugRecord
+  (Enter
+    i64
+    CompilerDebugScopeKind
+    i64
+    CompilerDebugPoint
+    CompilerMaybeSourceLocation)
+  (Exit i64 CompilerDebugPoint)
+  (Binding i64 i64 String i64 i64 CompilerMaybeSourceLocation)
+  (Location i64 CompilerDebugPoint CompilerDebugLocation))
+
+;; Row indices are job-local identities. Scope and binding IDs occupy
+;; separate rows even when two source names use the same physical IR var.
+(defstruct CompilerDebugBindings
+  (slots (__tl_dyn-array CompilerDebugRecord))
+  (len i64))
+
+(define (compiler-debug-bindings-empty) : CompilerDebugBindings
+  (CompilerDebugBindings (__tl_make-array CompilerDebugRecord 0) 0))
+
+(define (compiler-debug-record-copy [record : (& CompilerDebugRecord)]) : CompilerDebugRecord
+  (match record
+    [(Enter parent kind function point source)
+      (Enter parent kind function point source)]
+    [(Exit scope point) (Exit scope point)]
+    [(Binding scope name spelling type-id param source)
+      (Binding scope name (string.copy (& spelling)) type-id param source)]
+    [(Location binding point location) (Location binding point location)]))
+
+(define (compiler-debug-bindings-push!
+  [bindings : (&mut bindings CompilerDebugBindings)]
+  [record : CompilerDebugRecord]) : i64
+  (let
+    [index : i64 bindings.len]
+    (when
+      (>= index (array-length bindings.slots))
+      (let
+        [grown : (__tl_dyn-array CompilerDebugRecord)
+          (__tl_make-array CompilerDebugRecord (+ 32 (* 2 index)))]
+        (for [old (iterator.range 0 index)]
+          (set!
+            (array-ref grown old)
+            (compiler-debug-record-copy (& (array-ref bindings.slots old)))))
+        (set! bindings.slots grown)))
+    (set! (array-ref bindings.slots index) record)
+    (set! bindings.len (+ index 1))
+    index))
+
+(define (compiler-debug-point-render [point : CompilerDebugPoint]) : String
+  (str_cat.str-cat
+    (compiler-ir-label-text point.block)
+    ":"
+    (string.int->string point.index)))
+
+(define (compiler-debug-source-render [source : CompilerMaybeSourceLocation]) : String
+  (match source
+    [(No) "unknown"]
+    [(Some loc)
+      (str_cat.str-cat
+        (string.int->string loc.path-id)
+        ":"
+        (string.int->string (cast loc.span.start-line : i64))
+        ":"
+        (string.int->string (cast loc.span.start-col : i64))
+        "-"
+        (string.int->string (cast loc.span.end-line : i64))
+        ":"
+        (string.int->string (cast loc.span.end-col : i64)))]))
+
+(define (compiler-debug-scope-kind-render [kind : CompilerDebugScopeKind]) : String
+  (match kind
+    [(Function) "function"]
+    [(Lambda) "lambda"]
+    [(Let) "let"]
+    [(MatchArm) "match-arm"]))
+
+(define (compiler-debug-location-render [location : CompilerDebugLocation]) : String
+  (match location
+    [(Value var) (str_cat.str-cat "value %" (string.int->string var))]
+    [(Address var) (str_cat.str-cat "address %" (string.int->string var))]
+    [(Moved) "moved"]))
+
+(define (compiler-debug-bindings-render
+  [bindings : (& bindings CompilerDebugBindings)]
+  [graph : (& graph CompilerDebugTypeGraph)]
+  [lowered-coordinates? : bool]) : String
+  (let
+    [buf : text_buf.TextBuf
+      (text_buf.append
+        (text_buf.empty)
+        (if lowered-coordinates?
+          "\ndebug-bindings v1 locations=lowered\n"
+          "\ndebug-bindings v1 locations=unknown\n"))]
+    (for [index (iterator.range 0 bindings.len)]
+      (let
+        [id : String (string.int->string index)]
+        [row : String
+          (match (& (array-ref bindings.slots index))
+            [(Enter parent kind function point source)
+              (str_cat.str-cat
+                "  scope "
+                id
+                " "
+                (compiler-debug-scope-kind-render kind)
+                " parent="
+                (string.int->string parent)
+                " function=@"
+                (compiler-ir-symbol-text function)
+                " source="
+                (compiler-debug-source-render source)
+                (if lowered-coordinates?
+                  (str_cat.str-cat " at=" (compiler-debug-point-render point))
+                  "")
+                "\n")]
+            [(Exit scope point)
+              (if lowered-coordinates?
+                (str_cat.str-cat
+                  "  end "
+                  (string.int->string scope)
+                  " at="
+                  (compiler-debug-point-render point)
+                  "\n")
+                "")]
+            [(Binding scope _ name type-id param source)
+              (let
+                [type-name : String
+                  (if (and (>= type-id 0) (< type-id graph.node-count))
+                    (string.copy (& (array-ref graph.nodes type-id).name))
+                    "unknown")]
+                (str_cat.str-cat
+                  "  binding "
+                  id
+                  " scope="
+                  (string.int->string scope)
+                  " name="
+                  (string.copy (& name))
+                  " type=t"
+                  (string.int->string type-id)
+                  "("
+                  type-name
+                  ") param="
+                  (string.int->string param)
+                  " source="
+                  (compiler-debug-source-render source)
+                  "\n"))]
+            [(Location binding point location)
+              (if lowered-coordinates?
+                (str_cat.str-cat
+                  "  location "
+                  (string.int->string binding)
+                  " at="
+                  (compiler-debug-point-render point)
+                  " "
+                  (compiler-debug-location-render location)
+                  "\n")
+                "")])]
+        (set! buf (text_buf.append buf row))))
+    (text_buf.render buf)))
+
 (define (compiler-debug-type-graph-empty) : CompilerDebugTypeGraph
   (CompilerDebugTypeGraph
     (__tl_make-array CompilerDebugTypeNode 0)

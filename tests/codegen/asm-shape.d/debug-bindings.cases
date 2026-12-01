@@ -1,0 +1,94 @@
+do none
+target linux-x86_64
+opt -
+
+case debug-ir-bindings
+file main.tl
+(define (inspect [pair : (Tuple i64 i64)] [seed : i64]) : i64
+  (let [owner (box (tuple-ref pair 0))]
+    [receiver owner]
+    [n seed]
+    [seen
+      (let [n (+ n 1)]
+        (match n [alias (+ alias (tuple-ref pair 1))]))]
+    (+ seen (deref receiver))))
+
+(define (main) : i64
+  (inspect (tuple 4 5) 6))
+end-file
+file bindings.expected
+debug-bindings v1 locations=lowered
+  scope 0 function parent=-1 function=@main.tl::inspect source=path:2:3-8:30 at=entry:0
+  binding 1 scope=0 name=pair type=t0((Tuple i64 i64)) param=0 source=path:2:3-8:30
+  location 1 at=entry:0 value %0
+  location 1 at=entry:9 address %4
+  binding 4 scope=0 name=seed type=t1(i64) param=1 source=path:2:3-8:30
+  location 4 at=entry:9 value %1
+  scope 6 let parent=0 function=@main.tl::inspect source=path:2:15-2:38 at=entry:9
+  binding 7 scope=6 name=owner type=t2((Box i64)) param=-1 source=path:2:15-2:38
+  location 7 at=entry:15 value %13
+  location 7 at=entry:15 moved
+  binding 10 scope=6 name=receiver type=t2((Box i64)) param=-1 source=path:3:15-3:15
+  location 10 at=entry:16 value %14
+  binding 12 scope=6 name=n type=t1(i64) param=-1 source=path:4:8-4:8
+  location 12 at=entry:17 value %15
+  scope 14 let parent=6 function=@main.tl::inspect source=path:6:7-7:55 at=entry:17
+  binding 15 scope=14 name=n type=t1(i64) param=-1 source=path:6:15-6:21
+  location 15 at=entry:20 value %18
+  scope 17 match-arm parent=14 function=@main.tl::inspect source=path:7:19-7:19 at=entry:20
+  binding 18 scope=17 name=alias type=t1(i64) param=-1 source=path:7:19-7:19
+  location 18 at=entry:20 value %18
+  end 17 at=entry:24
+  end 14 at=match_merge.0:1
+  binding 22 scope=6 name=seen type=t1(i64) param=-1 source=path:6:7-7:55
+  location 22 at=match_merge.0:2 value %23
+  end 6 at=match_merge.0:6
+  end 0 at=match_merge.0:6
+  scope 26 function parent=-1 function=@main source=path:11:3-11:25 at=entry:0
+  end 26 at=entry:17
+end-file
+cwd .
+step lower
+exec "{{compiler}}" compile main.tl --dump-ir --debug --opt-level 0 --target {{target}} --backend-mode scalar --stdlib-root "{{root}}/stdlib" -o lowered.ir
+stderr empty
+sh sed -n '/^debug-bindings/,$p' "{{dir}}/lowered.ir" | sed -E 's/source=[0-9]+:/source=path:/' > "{{dir}}/actual"
+sh cmp "{{dir}}/bindings.expected" "{{dir}}/actual"
+step optimize
+exec "{{compiler}}" compile main.tl --dump-ir --debug --opt-level 2 --target {{target}} --backend-mode scalar --stdlib-root "{{root}}/stdlib" -o optimized.ir
+stderr empty
+sh sed -n '/^debug-bindings/,$p' "{{dir}}/optimized.ir" | sed -E 's/source=[0-9]+:/source=path:/' > "{{dir}}/optimized"
+sh sed -E '/^  (location|end) /d; s/locations=lowered/locations=unknown/; s/ at=.*$//' "{{dir}}/bindings.expected" > "{{dir}}/optimized.expected"
+sh cmp "{{dir}}/optimized.expected" "{{dir}}/optimized"
+step release
+exec "{{compiler}}" compile main.tl --dump-ir --opt-level 0 --target {{target}} --backend-mode scalar --stdlib-root "{{root}}/stdlib" -o release.ir
+stderr empty
+sh sed '/^debug-bindings/,$d' "{{dir}}/lowered.ir" | head -n -1 > "{{dir}}/code.ir"
+sh cmp "{{dir}}/release.ir" "{{dir}}/code.ir"
+
+# A variant payload has its own storage even when its spelling shadows a
+# recorded local. Moving the payload cannot mark the outer local as moved.
+case debug-ir-move-through-untracked-pattern
+file pattern.tl
+(defenum Payload
+  (Present (Box i64))
+  (Absent))
+
+(define (main) : i64
+  (let [owner : (Box i64) (box 42)]
+    [result
+      (match (Present (box 1))
+        [(Present owner)
+          (let [taken owner]
+            (deref taken))]
+        [(Absent) 0])]
+    (+ result (deref owner))))
+end-file
+cwd .
+step lower
+exec "{{compiler}}" compile pattern.tl --dump-ir --debug --opt-level 0 --target {{target}} --backend-mode scalar --stdlib-root "{{root}}/stdlib" -o pattern.ir
+stderr empty
+step bindings
+exec sed -n '/^debug-bindings/,$p' "{{dir}}/pattern.ir"
+stdout contains name=owner
+stdout contains name=taken
+stdout not-contains  moved

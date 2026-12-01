@@ -4761,50 +4761,76 @@
                 (cast (string.string-ref (& hex) (% code 16)) : u8)))))))
     (ctfe-type-key-component (byte_buf.to-string encoded))))
 
-(define (ctfe-type-key-name [id : i64]) : String
+(define (ctfe-type-key-name
+  [session : cis.InternStructuralSessionHandle]
+  [id : i64]) : String
   (let
-    [session : cis.InternStructuralSessionHandle
-      (cis.intern-structural-session-handle-from-source-names
-        (ci.intern-source-name-session-capture-active-handle))]
-    (ctfe-type-key-name-text (& (ctfe-name-text-for-session session id)))))
+    [source-id : i64 (ctfe-name-source-id-for-session session id)]
+    (ctfe-type-key-name-text
+      (&
+        (cond
+          [(cis.intern-structural-session-source-name-component-valid?
+              session
+              source-id)
+            (ci.intern-source-name-session-handle-str
+              (cis.intern-structural-session-handle-source-names session)
+              source-id)]
+          [(ci.intern-renderable-id? source-id) (ci.intern-str source-id)]
+          [else "<structural-name>"])))))
 
 ;; Canonicalize source-qualified names to the same owner/base pair as their
 ;; structural forms. Triple identities retain their extra component.
-(define (ctfe-type-key-nominal [name : i64]) : String
+(define (ctfe-type-key-nominal
+  [session : cis.InternStructuralSessionHandle]
+  [name : i64]) : String
   (let
     [key : i64 (ast.ast-nominal-name-id-key name)]
     (cond
       [(ci.intern-composite-pair-id? key)
         (str_cat.str-cat
-          (ctfe-type-key-name (ci.intern-composite-left-id-unchecked key))
-          (ctfe-type-key-name (ci.intern-composite-right-id-unchecked key)))]
+          (ctfe-type-key-name
+            session
+            (ci.intern-composite-left-id-unchecked key))
+          (ctfe-type-key-name
+            session
+            (ci.intern-composite-right-id-unchecked key)))]
       [(ci.intern-composite-triple-id? key)
         (str_cat.str-cat
           "triple_"
-          (ctfe-type-key-name (ci.intern-composite-left-id-unchecked key))
-          (ctfe-type-key-name (ci.intern-composite-middle-id-unchecked key))
-          (ctfe-type-key-name (ci.intern-composite-right-id-unchecked key)))]
-      [else (str_cat.str-cat "0_" (ctfe-type-key-name key))])))
+          (ctfe-type-key-name
+            session
+            (ci.intern-composite-left-id-unchecked key))
+          (ctfe-type-key-name
+            session
+            (ci.intern-composite-middle-id-unchecked key))
+          (ctfe-type-key-name
+            session
+            (ci.intern-composite-right-id-unchecked key)))]
+      [else (str_cat.str-cat "0_" (ctfe-type-key-name session key))])))
 
 (define (ctfe-type-key-child
+  [session : cis.InternStructuralSessionHandle]
   [pools : ast.AstNodePoolContext]
   [infos : (& infos CtfeReflectInfoList)]
   [id : i64]) : String
   (ctfe-type-key-component
     (ctfe-type-key-with-reflections-and-pools
+      session
       pools
       infos
       (& (ast.ast-node-pool-context-type-get pools id)))))
 
 (define (ctfe-type-list-key-with-pools
+  [session : cis.InternStructuralSessionHandle]
   [pools : ast.AstNodePoolContext]
   [infos : (& infos CtfeReflectInfoList)]
   [types : (& types ast.AstTypeList)]) : String
   (str_cat.str-cat
     (ctfe-type-key-component (string.int->string (ast.ast-type-list-len types)))
-    (ctfe-type-list-key-with-pools-at pools infos types 0)))
+    (ctfe-type-list-key-with-pools-at session pools infos types 0)))
 
 (define (ctfe-type-list-key-with-pools-at
+  [session : cis.InternStructuralSessionHandle]
   [pools : ast.AstNodePoolContext]
   [infos : (& infos CtfeReflectInfoList)]
   [types : (& types ast.AstTypeList)]
@@ -4813,26 +4839,31 @@
     ""
     (str_cat.str-cat
       (ctfe-type-key-child
+        session
         pools
         infos
         (ast.ast-type-list-get types index (ast.ast-type-id-fallback)))
-      (ctfe-type-list-key-with-pools-at pools infos types (+ index 1)))))
+      (ctfe-type-list-key-with-pools-at session pools infos types (+ index 1)))))
 
 (define (ctfe-lifetime-list-key-at
+  [session : cis.InternStructuralSessionHandle]
   [lifetimes : (& lifetimes ast.AstLifetimeList)]
   [index : i64]) : String
   (if (>= index (ast.ast-lifetime-list-len lifetimes))
     ""
     (str_cat.str-cat
       (ctfe-type-key-name
+        session
         (ast.ast-lifetime-list-get lifetimes index (ast.ast-lifetime-fallback)))
-      (ctfe-lifetime-list-key-at lifetimes (+ index 1)))))
+      (ctfe-lifetime-list-key-at session lifetimes (+ index 1)))))
 
-(define (ctfe-lifetime-list-key [lifetimes : (& ast.AstLifetimeList)]) : String
+(define (ctfe-lifetime-list-key
+  [session : cis.InternStructuralSessionHandle]
+  [lifetimes : (& ast.AstLifetimeList)]) : String
   (str_cat.str-cat
     (ctfe-type-key-component
       (string.int->string (ast.ast-lifetime-list-len lifetimes)))
-    (ctfe-lifetime-list-key-at lifetimes 0)))
+    (ctfe-lifetime-list-key-at session lifetimes 0)))
 
 (define (ctfe-lifetime-list-eq
   [a : (& ast.AstLifetimeList)]
@@ -4842,6 +4873,7 @@
     (owned_view.compiler-owned-reference-shared-view b)))
 
 (define (ctfe-type-key-with-reflections-and-pools
+  [session : cis.InternStructuralSessionHandle]
   [pools : ast.AstNodePoolContext]
   [infos : (& infos CtfeReflectInfoList)]
   [ty : (& ast.AstType)]) : String
@@ -4871,79 +4903,73 @@
     [(Func args ret)
       (str_cat.str-cat
         "fn_"
-        (ctfe-type-list-key-with-pools pools infos (& (deref args)))
-        (ctfe-type-key-child pools infos ret))]
+        (ctfe-type-list-key-with-pools session pools infos (& (deref args)))
+        (ctfe-type-key-child session pools infos ret))]
     [(CFunc signature mode)
       (str_cat.str-cat
         "cfn_"
         (ctfe-type-key-name-text (& (ast.ast-c-function-mode-name mode)))
-        (ctfe-type-key-child pools infos signature))]
+        (ctfe-type-key-child session pools infos signature))]
     [(Tuple elems)
       (str_cat.str-cat
         "tuple_"
-        (ctfe-type-list-key-with-pools pools infos (& (deref elems))))]
+        (ctfe-type-list-key-with-pools session pools infos (& (deref elems))))]
     [(Array elem count)
       (str_cat.str-cat
         "array_"
         (ctfe-type-key-name-text (& (string.int->string count)))
-        (ctfe-type-key-child pools infos elem))]
+        (ctfe-type-key-child session pools infos elem))]
     [(DynArray elem)
-      (str_cat.str-cat "dynarray_" (ctfe-type-key-child pools infos elem))]
+      (str_cat.str-cat
+        "dynarray_"
+        (ctfe-type-key-child session pools infos elem))]
     [(Slice elem)
-      (str_cat.str-cat "slice_" (ctfe-type-key-child pools infos elem))]
-    [(Box elem) (str_cat.str-cat "box_" (ctfe-type-key-child pools infos elem))]
-    [(Ptr elem) (str_cat.str-cat "ptr_" (ctfe-type-key-child pools infos elem))]
+      (str_cat.str-cat "slice_" (ctfe-type-key-child session pools infos elem))]
+    [(Box elem)
+      (str_cat.str-cat "box_" (ctfe-type-key-child session pools infos elem))]
+    [(Ptr elem)
+      (str_cat.str-cat "ptr_" (ctfe-type-key-child session pools infos elem))]
     [(MutPtr elem)
-      (str_cat.str-cat "mutptr_" (ctfe-type-key-child pools infos elem))]
+      (str_cat.str-cat "mutptr_" (ctfe-type-key-child session pools infos elem))]
     [(Ref region inner)
       (str_cat.str-cat
         "ref_"
-        (ctfe-type-key-name region)
-        (ctfe-type-key-child pools infos inner))]
+        (ctfe-type-key-name session region)
+        (ctfe-type-key-child session pools infos inner))]
     [(MutRef region inner)
       (str_cat.str-cat
         "mutref_"
-        (ctfe-type-key-name region)
-        (ctfe-type-key-child pools infos inner))]
+        (ctfe-type-key-name session region)
+        (ctfe-type-key-child session pools infos inner))]
     [(Region region inner)
       (str_cat.str-cat
         "region_"
-        (ctfe-type-key-name region)
-        (ctfe-type-key-child pools infos inner))]
+        (ctfe-type-key-name session region)
+        (ctfe-type-key-child session pools infos inner))]
     [(Invalidate lifetime inner)
       (str_cat.str-cat
         "invalidate_"
-        (ctfe-type-key-name lifetime)
-        (ctfe-type-key-child pools infos inner))]
-    [(Enum name) (str_cat.str-cat "enum_" (ctfe-type-key-nominal name))]
+        (ctfe-type-key-name session lifetime)
+        (ctfe-type-key-child session pools infos inner))]
+    [(Enum name) (str_cat.str-cat "enum_" (ctfe-type-key-nominal session name))]
     [(EnumArgs name lifetimes)
       (str_cat.str-cat
         "enumargs_"
-        (ctfe-type-key-nominal name)
-        (ctfe-lifetime-list-key (& (deref lifetimes))))]
-    [(Struct name) (str_cat.str-cat "struct_" (ctfe-type-key-nominal name))]
+        (ctfe-type-key-nominal session name)
+        (ctfe-lifetime-list-key session (& (deref lifetimes))))]
+    [(Struct name)
+      (str_cat.str-cat "struct_" (ctfe-type-key-nominal session name))]
     [(StructArgs name lifetimes)
       (str_cat.str-cat
         "structargs_"
-        (ctfe-type-key-nominal name)
-        (ctfe-lifetime-list-key (& (deref lifetimes))))]
-    [(Var name) (str_cat.str-cat "var_" (ctfe-type-key-name name))]
+        (ctfe-type-key-nominal session name)
+        (ctfe-lifetime-list-key session (& (deref lifetimes))))]
+    [(Var name) (str_cat.str-cat "var_" (ctfe-type-key-name session name))]
     [(VarArgs name lifetimes)
       (str_cat.str-cat
         "varargs_"
-        (ctfe-type-key-name name)
-        (ctfe-lifetime-list-key (& (deref lifetimes))))]))
-
-(define (ctfe-type-key-with-reflections
-  [infos : (& CtfeReflectInfoList)]
-  [ty : (& ast.AstType)]) : String
-  (ctfe-type-key-with-reflections-and-pools
-    (ast.ast-node-pool-context-capture-active)
-    infos
-    ty))
-
-(define (ctfe-type-key [ty : (& ast.AstType)]) : String
-  (ctfe-type-key-with-reflections (& (ctfe-reflect-info-list-empty)) ty))
+        (ctfe-type-key-name session name)
+        (ctfe-lifetime-list-key session (& (deref lifetimes))))]))
 
 (define (ctfe-type-kind-with-reflections-and-pools
   [pools : ast.AstNodePoolContext]
@@ -5203,6 +5229,7 @@
   (let
     [reflections : CtfeReflectInfoList (ctfe-env-reflections env)]
     (ctfe-type-key-with-reflections-and-pools
+      (ctfe-env-structural-session env)
       (ctfe-env-pools env)
       reflections
       ty)))
@@ -6157,7 +6184,7 @@
     [(string.eq name "type-key")
       (Ok
         (ctfe-generated-string-value
-          (ctfe-type-key-with-reflections-and-pools pools infos ty)))]
+          (ctfe-type-key-with-reflections-and-pools session pools infos ty)))]
     [(or
         (string.eq name "tuple-element-count")
         (string.eq name "tuple-element-type"))

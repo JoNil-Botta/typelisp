@@ -108564,7 +108564,13 @@
               (& type-kinds)
               head-expr))]
         (Ok
-          (str_cat.str-cat "type_" (ctfe_support.ctfe-type-key (& resolved-ty)))
+          (str_cat.str-cat
+            "type_"
+            (ctfe_support.ctfe-type-key-with-reflections-and-pools
+              (tc-context-structural-session-owned ctx)
+              (tc-context-pools ctx)
+              (& (ctfe_support.ctfe-reflect-info-list-empty))
+              (& resolved-ty)))
           fuel))]
     [(tc-macro-module-param-kind? (tc-global-shared-view ty))
       (match (macro-module-strategy-arg-with-fallback

@@ -198,6 +198,8 @@ local_ipc_fake.tl
 local_ipc_linux.tl
 net.tl
 net_fake.tl
+net_linux.tl
+net_linux_sys.tl
 math.tl
 msvc.tl
 option.tl

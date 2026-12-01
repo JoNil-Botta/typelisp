@@ -6,6 +6,7 @@
 ;; with its type and initializer, and generates the only code that addresses
 ;; the storage, so a call site can no longer pair a slot with the wrong type.
 (import stdlib.comptime)
+(import stdlib.hash)
 
 ;; `compiler-state-directory-schema` declares the private fields of a state
 ;; handle, one `[name : Type init]` clause each, and generates the whole access

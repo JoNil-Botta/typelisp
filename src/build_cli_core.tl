@@ -1721,6 +1721,13 @@
               (& package_cache_core.package-cache-version))]
           [_ (io.panic "could not hash package cache namespace")])))))
 
+(define (build-effective-package-cache-root
+  [manifest-dir : (& str)]
+  [configured : (& str)]) : String
+  (if (string.eq configured "")
+    (package_cache_core.package-cache-default-root manifest-dir)
+    (string.copy configured)))
+
 (define (build-ensure-directory-tree? [path : (& str)]) : bool
   (if (build-mkdir-ok? path)
     true
@@ -2016,9 +2023,7 @@
       (package_cache_core.PackageCacheKey remote pin-value)]
     [configured : String (build-configured-package-cache-root (& manifest-dir))]
     [root : String
-      (if (string.eq (& configured) "")
-        (package_cache_core.package-cache-default-root (& manifest-dir))
-        (string.copy (& configured)))]
+      (build-effective-package-cache-root (& manifest-dir) (& configured))]
     [entry-path : String
       (package_cache_core.package-cache-entry-path root (& key))]
     [relative-root : String
@@ -3071,7 +3076,7 @@
   [obj-path : String]
   [artifact-path : String]
   [link-inputs : build_run_core.SourceToolLinkInputs]
-  [capacity-fallback : (&mut bool)])
+  [external-fallback : (&mut bool)])
   (:cold) : build_run_core.SourceToolCommandStatus
   (match kind
     [(CompilerPkgKindBin)
@@ -3083,7 +3088,7 @@
         artifact-path
         link-inputs
         debug?
-        capacity-fallback)]
+        external-fallback)]
     [(CompilerPkgKindLib)
       (build_run_core.source-tool-assemble-and-archive
         target
@@ -4585,36 +4590,45 @@
     [(CompilerPkgKindBin)
       (let
         [command-text
-          (if (build_run_core.source-tool-static-elf?
-            target
-            (& link-inputs)
-            debug?)
-            (build-package-transcript-field
-              "runtime artifact tool"
-              "typelisp-static-elf-v1")
-            (let
-              [command-inputs
-                (build_run_core.clone-source-tool-link-inputs (& link-inputs))]
-              [command
-                (match target
-                  [(Linux)
-                    (build_run_core.source-tool-linker-command
-                      tools
-                      obj-path
-                      artifact-path
-                      command-inputs)]
-                  [(Windows)
-                    (try
-                      (build_run_core.source-tool-windows-linker-command
+          (cond
+            [(build_run_core.source-tool-static-pe?
+                target
+                (& link-inputs)
+                debug?)
+              (build-package-transcript-field
+                "runtime artifact tool"
+                "typelisp-static-pe-v1")]
+            [(build_run_core.source-tool-static-elf?
+                target
+                (& link-inputs)
+                debug?)
+              (build-package-transcript-field
+                "runtime artifact tool"
+                "typelisp-static-elf-v1")]
+            [else
+              (let
+                [command-inputs
+                  (build_run_core.clone-source-tool-link-inputs (& link-inputs))]
+                [command
+                  (match target
+                    [(Linux)
+                      (build_run_core.source-tool-linker-command
                         tools
                         obj-path
                         artifact-path
-                        command-inputs
-                        debug?))])]
-              (try
-                (build-package-command-transcript
-                  "runtime artifact tool"
-                  command))))]
+                        command-inputs)]
+                    [(Windows)
+                      (try
+                        (build_run_core.source-tool-windows-linker-command
+                          tools
+                          obj-path
+                          artifact-path
+                          command-inputs
+                          debug?))])]
+                (try
+                  (build-package-command-transcript
+                    "runtime artifact tool"
+                    command)))])]
         [link-file-text
           (try (build-package-link-file-transcript target link-inputs))]
         (Ok
@@ -5085,10 +5099,10 @@
                     (&
                       (build-package-transcript-field
                         "tool-role"
-                        "capacity fallback linker"))
+                        "external fallback linker"))
                     0)
                   (match (build-package-command-transcript
-                    "capacity fallback linker"
+                    "external fallback linker"
                     (& tools.linker))
                     [(Err _) false]
                     [(Ok external)
@@ -5890,7 +5904,8 @@
                 (events.enabled?)
                 (build_run_core.source-tool-link-plan!
                   target
-                  (& link-inputs.origins)))
+                  (& link-inputs.origins)
+                  ""))
               (build-runtime-artifacts!
                 (& identity)
                 "executable"
@@ -5919,7 +5934,7 @@
                 1]
               [(Ok stage)
                 (let
-                  [capacity-fallback : bool false]
+                  [external-fallback : bool false]
                   [runtime-status : build_run_core.SourceToolCommandStatus
                     (if runtime-dirty
                       (match (build-package-write-assembly
@@ -5939,7 +5954,7 @@
                             (owned_view.compiler-owned-shared-view
                               stage.artifact)
                             link-inputs
-                            (&mut capacity-fallback))])
+                            (&mut external-fallback))])
                       Ok)]
                   (match runtime-status
                     [(Err message)
@@ -5948,9 +5963,9 @@
                       1]
                     [(Ok)
                       (when
-                        capacity-fallback
+                        external-fallback
                         (match (build-package-command-transcript
-                          "capacity fallback linker"
+                          "external fallback linker"
                           (& tools.linker))
                           [(Err reason)
                             (build-package-clean-stage stage)

@@ -16780,8 +16780,12 @@
             pos)
             [(Some earlier)
               (match instr
-                [(or (Mov _ _ ty) (Gep _ _ _ ty) (Cast _ _ _ ty)
-                     (UnOp _ _ _ ty))
+                ;; A Gep's type is its ELEMENT type (it scales the index); the
+                ;; result is an address, typed as the allocator types it.
+                [(Gep _ _ _ _)
+                  (Some
+                    (Mov dst earlier (reg.compiler-reg-addr-of-result-type)))]
+                [(or (Mov _ _ ty) (Cast _ _ _ ty) (UnOp _ _ _ ty))
                   (Some (Mov dst earlier (ast.clone-ast-type ty)))]
                 [(BinOp _ op _ _ ty)
                   (Some
@@ -67239,8 +67243,10 @@
 (define (opt-unroll-const-guard-def-ty [instr : ir.CompilerIrInstr]) : OptUceDefTy
   (match instr
     [(or (Mov _ _ ty) (Cast _ _ _ ty) (Bitcast _ _ _ ty) (UnOp _ _ _ ty)
-         (Gep _ _ _ ty) (Load _ _ ty))
+         (Load _ _ ty))
       (Some ty)]
+    ;; A Gep's type is its element type; its result is an address.
+    [(Gep _ _ _ _) (Some (reg.compiler-reg-addr-of-result-type))]
     [(BinOp _ op _ _ ty) (Some (ir.compiler-ir-binop-result-type (& op) ty))]
     [_ (No)]))
 
@@ -76474,10 +76480,12 @@
     ;; A direct call's result type is its own carried type, and the clone
     ;; duplicates the call (opt-bce-mb-body-instr-ok?), so a call result used
     ;; outside the loop is exit-wireable exactly like a load's.
-    [(or (Mov _ _ ty) (Cast _ _ _ ty) (Bitcast _ _ _ ty) (BinOp _ _ _ _ ty)
-         (UnOp _ _ _ ty) (Gep _ _ _ ty) (Load _ _ ty) (Phi _ _ ty)
-         (Call _ _ _ ty))
+    [(or (Mov _ _ ty) (Cast _ _ _ ty) (Bitcast _ _ _ ty) (UnOp _ _ _ ty)
+         (Load _ _ ty) (Phi _ _ ty) (Call _ _ _ ty))
       (Some ty)]
+    ;; A Gep's type is its element type; its result is an address.
+    [(Gep _ _ _ _) (Some (reg.compiler-reg-addr-of-result-type))]
+    [(BinOp _ op _ _ ty) (Some (ir.compiler-ir-binop-result-type (& op) ty))]
     [_ (No)]))
 
 ;; One input per predecessor edge, all carrying the same loop def.

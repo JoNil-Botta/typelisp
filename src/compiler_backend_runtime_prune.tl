@@ -1609,34 +1609,20 @@
         (ptr-offset data copied))
       (- length copied))))
 
-;; Whether unit `u` repeats the body of `kept` up to the labels each defines.
-(define (fold-twin?
-  [data : (Ptr u8)]
-  [units : (& units i64_vec.Vec)]
-  [kept : i64]
-  [u : i64]
-  [labels : (& labels label_map.Map)]
-  [starts : (& starts i64_vec.Vec)]) : bool
-  (let
-    [kept-labels : label_map.Map (label_map.with-capacity 64)]
-    [kept-starts : i64_vec.Vec (i64_vec.with-capacity 64)]
-    (when
-      (!= (fold-field units kept fold-unwind) (fold-field units u fold-unwind))
-      (return false))
-    (fold-unit-labels! data units kept (&mut kept-labels) (&mut kept-starts))
-    (fold-same-body?
-      data
-      (fold-field units kept fold-body)
-      (fold-field units kept fold-footer)
-      (& kept-labels)
-      (& kept-starts)
-      (fold-field units u fold-body)
-      (fold-field units u fold-footer)
-      labels
-      starts)))
+(define (fold-symbol-hash [symbol : (& str)]) : i64
+  (tuple-ref
+    (symbol-token
+      (unsafe
+        (string-data symbol))
+      0
+      (string.string-length symbol))
+    0))
 
 ;; See the comment above `fold-stride`.
-(define (fold-identical-functions [asm : String] [coff : bool]) : String
+(define (fold-identical-functions
+  [asm : String]
+  [export-hashes : (& (__tl_dyn-array i64))]
+  [coff : bool]) : String
   (let
     [data : (Ptr u8)
       (unsafe
@@ -1649,12 +1635,17 @@
     [exact : label_map.Map (label_map.with-capacity 1024)]
     [labels : label_map.Map (label_map.with-capacity 64)]
     [starts : i64_vec.Vec (i64_vec.with-capacity 64)]
+    [kept-labels : label_map.Map (label_map.with-capacity 64)]
+    [kept-starts : i64_vec.Vec (i64_vec.with-capacity 64)]
+    [indexed-kept : i64 -1]
     [table : (MutPtr i64)
       (unsafe
         (ptr-cast
           (runtime.runtime-alloc (* (+ (* count fold-slots) 1) 8))
           : (MutPtr i64)))]
     [folded : i64 0]
+    (for [i (iterator.range 0 (array-length export-hashes))]
+      (label_map.insert-ref! (&mut taken) (array-ref export-hashes i) 1))
     (for [index (iterator.range 0 count)]
       (let
         [shape : i64 (fold-field (& units) index fold-shape)]
@@ -1695,9 +1686,31 @@
                 (& labels)
                 (& starts))]
             [kept : i64 (- (label_map.get-value-or (& exact) hash 0) 1)]
+            (when
+              (and (>= kept 0) (!= indexed-kept kept))
+              (fold-unit-labels!
+                data
+                (& units)
+                kept
+                (&mut kept-labels)
+                (&mut kept-starts))
+              (set! indexed-kept kept))
             (cond
               [(< kept 0) (label_map.insert-ref! (&mut exact) hash (+ index 1))]
-              [(fold-twin? data (& units) kept index (& labels) (& starts))
+              [(and
+                (=
+                  (fold-field (& units) kept fold-unwind)
+                  (fold-field (& units) index fold-unwind))
+                (fold-same-body?
+                  data
+                  (fold-field (& units) kept fold-body)
+                  (fold-field (& units) kept fold-footer)
+                  (& kept-labels)
+                  (& kept-starts)
+                  (fold-field (& units) index fold-body)
+                  (fold-field (& units) index fold-footer)
+                  (& labels)
+                  (& starts)))
                 ;; Twins chain in text order behind the kept unit.
                 (let
                   [tail : i64 (fold-get table kept fold-last-twin)]

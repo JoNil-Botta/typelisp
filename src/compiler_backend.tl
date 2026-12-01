@@ -28551,6 +28551,35 @@ tl_shared_object_init:
                     program-index.profile-state))
                 (Err message))]))))))
 
+;; Capture only the link identities while the program index is live. The final
+;; pass runs after the index's emission scratch has been retired.
+(define (compiler-backend-fold-export-hashes
+  [index : be_state.CompilerBackendProgramIndex]
+  [externs : (& compiler_ir_types.CompilerIrExternSeq)]) : (__tl_dyn-array i64)
+  (let
+    [hashes : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+    (for [slot (iterator.range 0 externs.len)]
+      (match (compiler_ir_types.compiler-ir-extern-seq-borrow externs slot)
+        [(Extern name _ _ _ _ _ _ provided _ _ _ _)
+          (when
+            provided
+            (let
+              [entry : String
+                (be_operand.compiler-backend-index-extern-link-symbol
+                  index
+                  name)]
+              [body : String
+                (be_operand.compiler-backend-function-symbol-index index name)]
+              (__tl_array-push!
+                hashes
+                (runtime_prune.fold-symbol-hash (& entry)))
+              (unless
+                (string.eq entry body)
+                (__tl_array-push!
+                  hashes
+                  (runtime_prune.fold-symbol-hash (& body))))))]))
+    hashes))
+
 (define (compiler-backend-emit-program-target-with-mode-buffer-with-type-segment-bases-and-crt-and-profile-state-prepared-backend-state
   [backend-state : be_state.CompilerBackendState]
   [type-segment-bases : i64]
@@ -28561,6 +28590,7 @@ tl_shared_object_init:
   [emit-entry : bool]
   [crt-entry : bool]
   [pic-emit? : bool]
+  [export-hashes : (&mut (__tl_dyn-array i64))]
   [profile-state : profile_state.CompilerProfileState]) : be_state.ResultCompilerBackendBuffer
   (begin
     (be_state.compiler-backend-state-set-debug-info!
@@ -28666,6 +28696,22 @@ tl_shared_object_init:
                       (be_state.compiler-backend-global-shared-view externs)
                       profile-state)]
                   (begin
+                    (when
+                      (and
+                        (not pic-emit?)
+                        (be_state.compiler-backend-state-closed-executable?
+                          backend-state)
+                        (not
+                          (be_state.compiler-backend-state-debug-info?
+                            backend-state)))
+                      (set!
+                        (deref export-hashes)
+                        (in-arena
+                          (be_state.compiler-backend-state-ensure-emission-arena!
+                            backend-state)
+                          (compiler-backend-fold-export-hashes
+                            program-index
+                            (& externs)))))
                     (cfg
                       compile-profile
                       (be_state.compiler-backend-profile-finish
@@ -28754,6 +28800,7 @@ tl_shared_object_init:
   [emit-entry : bool]
   [crt-entry : bool]
   [pic-emit? : bool]
+  [export-hashes : (&mut (__tl_dyn-array i64))]
   [profile-state : profile_state.CompilerProfileState]) : be_state.ResultCompilerBackendBuffer
   (let
     [_emission-arena : arena.Arena
@@ -28769,6 +28816,7 @@ tl_shared_object_init:
         emit-entry
         crt-entry
         pic-emit?
+        export-hashes
         profile-state)]
     (be_facts.compiler-backend-clear-function-owned-state! backend-state)
     (be_state.compiler-backend-state-retire-function-state! backend-state)
@@ -29311,6 +29359,7 @@ tl_shared_object_init:
   ;; Each function's raw arena is rewound as soon as its final output chunk is
   ;; copied home, so the backend never retains the program's raw function text.
   (let
+    [export-hashes : (__tl_dyn-array i64) (__tl_make-array i64 0)]
     [home-arena : arena.Arena (arena.current)]
     [stream : be_state.CompilerBackendStreamState
       (be_state.compiler-backend-state-stream-state backend-state)]
@@ -29351,6 +29400,7 @@ tl_shared_object_init:
                 emit-entry
                 crt-entry
                 false
+                (&mut export-hashes)
                 profile-state)
               (compiler-backend-emit-program-target-with-mode-buffer-with-type-segment-bases-and-crt-and-profile-state-backend-state
                 backend-state
@@ -29362,6 +29412,7 @@ tl_shared_object_init:
                 emit-entry
                 false
                 false
+                (&mut export-hashes)
                 profile-state))]
           [stream-data : (MutPtr be_state.CompilerBackendStreamStateData)
             (be_state.compiler-backend-stream-state-ptr stream)]
@@ -29437,6 +29488,7 @@ tl_shared_object_init:
                         (compiler-backend-fold-closed-image
                           backend-state
                           target
+                          (& export-hashes)
                           (compiler-backend-closed-executable-finish
                             backend-state
                             target
@@ -29461,6 +29513,7 @@ tl_shared_object_init:
                         (compiler-backend-fold-closed-image
                           backend-state
                           target
+                          (& export-hashes)
                           (be_peephole.compiler-backend-machine-outline
                             (text_buf.render final)
                             true
@@ -29574,12 +29627,14 @@ tl_shared_object_init:
 (define (compiler-backend-fold-closed-image
   [backend-state : be_state.CompilerBackendState]
   [target : be_state.CompilerBackendTarget]
+  [export-hashes : (& (__tl_dyn-array i64))]
   [asm : String]) : String
   (if (and
     (be_state.compiler-backend-state-closed-executable? backend-state)
     (not (be_state.compiler-backend-state-debug-info? backend-state)))
     (runtime_prune.fold-identical-functions
       asm
+      export-hashes
       (be_state.compiler-backend-target-coff? target))
     asm))
 
@@ -30120,6 +30175,7 @@ tl_shared_object_init:
           emit-entry
           crt-entry
           true
+          (&mut (__tl_make-array i64 0))
           profile-state))]
     [final-text
       (compiler-backend-peephole-asm-drop-fallthrough-target

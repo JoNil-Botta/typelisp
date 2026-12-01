@@ -1,0 +1,11 @@
+# Canonical Debug hook errors and lifetime-tied builders.
+format_debug_wrong_signature_reject|check-fail|tests/safety/format_debug_wrong_signature_reject.tl|-|format: wrong-shaped Debug hook for nominal type
+format_debug_ambiguous_reject|check-fail|tests/safety/format_debug_ambiguous_reject.tl|-|format: ambiguous Debug hooks for nominal type
+format_debug_nested_missing_reject|check-fail|tests/safety/format_debug_nested_missing_reject.tl|-|format: Debug is not implemented for nominal type Child
+format_debug_unsafe_direct_reject|check-fail|tests/safety/format_debug_unsafe_direct_reject.tl|stdlib/format.tl|debug requires unsafe context
+format_debug_unsafe_elided_reject|check-fail|tests/safety/format_debug_unsafe_elided_reject.tl|stdlib/format.tl|debug requires unsafe context
+format_debug_builder_double_finish_reject|check-fail|tests/safety/format_debug_builder_double_finish_reject.tl|-|use of moved value `builder`
+format_debug_builder_exclusive_reject|check-fail|tests/safety/format_debug_builder_exclusive_reject.tl|-|cannot mutably borrow borrowed place `formatter`
+format_debug_builder_escape_reject|check-fail|tests/safety/format_debug_builder_escape_reject.tl|-|reference value would escape lexical scope
+format_debug_hook_move_value_reject|check-fail|tests/safety/format_debug_hook_move_value_reject.tl|-|cannot move a `Item` out of a shared reference
+format_debug_wrong_plain_reject|check-fail|tests/safety/format_debug_wrong_plain_reject.tl|-|format: wrong-shaped Debug hook for nominal type Item

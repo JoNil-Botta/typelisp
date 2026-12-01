@@ -9782,22 +9782,6 @@
         dense-blocks
         index)]))
 
-;; Integer rows are built newest-first, but CSR enumerates them
-;; oldest-first. Read physical slots directly instead of allocating a reversed
-;; chain for each successor and predecessor row.
-(define (opt-cfg-fill-row-edges!
-  [items : OptLabelSet]
-  [edges : (&mut edges (__tl_dyn-array i64))]
-  [index : i64]) : i64
-  (match items
-    [(Nil) index]
-    [(Dense values len)
-      (for [slot (iterator.range 0 len)]
-        (set!
-          (array-ref edges (+ index slot))
-          (opt-label-buf-get values (+ slot 2))))
-      (+ index len)]))
-
 (define (opt-cfg-row-list-total
   [rows : (& (__tl_dyn-array OptLabelSet))]
   [count : i64]
@@ -9805,20 +9789,6 @@
   (for [index (iterator.range 0 count)]
     (set! total (+ total (opt-label-count (array-ref rows index)))))
   total)
-
-(define (opt-cfg-csr-fill-rows!
-  [rows : (& (__tl_dyn-array OptLabelSet))]
-  [count : i64]
-  [offsets : (&mut offsets (__tl_dyn-array i64))]
-  [edges : (&mut edges (__tl_dyn-array i64))]
-  [edge-index : i64]) : unit
-  (for [row (iterator.range 0 count)]
-    (let
-      [next-edge : i64
-        (opt-cfg-fill-row-edges! (array-ref rows row) edges edge-index)]
-      (set! (array-ref offsets row) edge-index)
-      (set! edge-index next-edge)))
-  (set! (array-ref offsets count) edge-index))
 
 ;; The two CSRs of an index, written directly. A successor row holds the ids of
 ;; the labels `opt-cfg-block-successors-with-next` collects for the block, in
@@ -136799,32 +136769,3 @@
             (opt-label-ref prefix index)
             (- 3 index)
             "prefix not overwritten"))))))
-
-(cfg
-  test
-  (test
-    optimizer-integer-csr-enumerates-oldest-first-with-offsets
-    (let
-      [rows : (__tl_dyn-array OptLabelSet) (__tl_make-array OptLabelSet 4)]
-      [offsets : (__tl_dyn-array i64) (__tl_make-array i64 5)]
-      [edges : (__tl_dyn-array i64) (__tl_make-array i64 12)]
-      [many : OptLabelSet (Nil)]
-      (for [index (iterator.range 0 9)]
-        (set! many (opt-label-cons (+ 20 index) many)))
-      (set! (array-ref rows 1) (opt-label-cons 11 (Nil)))
-      (set! (array-ref rows 2) many)
-      (set! (array-ref rows 3) (opt-label-cons 11 (opt-label-cons 11 (Nil))))
-      (opt-cfg-csr-fill-rows! (& rows) 4 (&mut offsets) (&mut edges) 0)
-      (test.assert-i64-eq (array-ref offsets 0) 0 "empty row begins at zero")
-      (test.assert-i64-eq (array-ref offsets 1) 0 "empty row consumes no edges")
-      (test.assert-i64-eq (array-ref offsets 2) 1 "singleton end")
-      (test.assert-i64-eq (array-ref offsets 3) 10 "grown row end")
-      (test.assert-i64-eq (array-ref offsets 4) 12 "final sentinel offset")
-      (test.assert-i64-eq (array-ref edges 0) 11 "singleton edge")
-      (for [index (iterator.range 0 9)]
-        (test.assert-i64-eq
-          (array-ref edges (+ index 1))
-          (+ 20 index)
-          "CSR preserves original oldest-first order"))
-      (test.assert-i64-eq (array-ref edges 10) 11 "first duplicate edge")
-      (test.assert-i64-eq (array-ref edges 11) 11 "second duplicate edge"))))

@@ -3073,6 +3073,7 @@
       remap
       (if (or
         (fs.path-absolute? (& path))
+        (string.is-string-prefix-at (& path) "embedded:" 0)
         (compiler_ir_types.compiler-debug-path-remap-matches? remap (& path)))
         path
         (fs.path-join cwd (& path))))

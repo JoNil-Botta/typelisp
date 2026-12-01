@@ -120,11 +120,19 @@ verify_bounded_report() {
     [ -s "$_vbr_report" ] || fail "$_vbr_phase has no resource report"
     _vbr_reason=success
     [ "$_vbr_expected_status" -eq 0 ] || _vbr_reason=command-failure
-    grep -Fx "reason=$_vbr_reason" "$_vbr_report" >/dev/null || {
+    _vbr_reason_seen=0
+    _vbr_exit_seen=0
+    while IFS= read -r _vbr_line || [ -n "$_vbr_line" ]; do
+        case "$_vbr_line" in
+            "reason=$_vbr_reason") _vbr_reason_seen=1 ;;
+            "exit_code=$_vbr_expected_status") _vbr_exit_seen=1 ;;
+        esac
+    done < "$_vbr_report"
+    [ "$_vbr_reason_seen" -eq 1 ] || {
         cat "$WORKDIR/$_vbr_phase.stdout" "$WORKDIR/$_vbr_phase.stderr" "$_vbr_report" >&2 2>/dev/null || true
         fail "$_vbr_phase incomplete"
     }
-    grep -Fx "exit_code=$_vbr_expected_status" "$_vbr_report" >/dev/null || {
+    [ "$_vbr_exit_seen" -eq 1 ] || {
         cat "$WORKDIR/$_vbr_phase.stdout" "$WORKDIR/$_vbr_phase.stderr" "$_vbr_report" >&2 2>/dev/null || true
         fail "$_vbr_phase wrong exit report"
     }
@@ -1006,28 +1014,35 @@ if [ "$TARGET" = windows-x86_64 ]; then
     fi
     WIN_STDLIB="$WIN_ROOT\\stdlib"
     WIN_SRC="$WIN_ROOT\\src"
-    to_win_path() {
+    set_win_path() {
         case "$1" in
             "$WORKDIR"/*)
                 _rel=${1#"$WORKDIR"/}
-                printf '%s\\%s' "$WIN_WORKDIR" "$(printf '%s' "$_rel" | tr '/' '\\')"
+                WIN_PATH=$WIN_WORKDIR
                 ;;
             "$ROOT"/*)
                 _rel=${1#"$ROOT"/}
-                printf '%s\\%s' "$WIN_ROOT" "$(printf '%s' "$_rel" | tr '/' '\\')"
+                WIN_PATH=$WIN_ROOT
                 ;;
             *)
                 if command -v cygpath >/dev/null 2>&1; then
-                    cygpath -w "$1"
+                    WIN_PATH=$(cygpath -w "$1") || return
                 else
-                    printf '%s' "$1"
+                    WIN_PATH=$1
                 fi
+                return
                 ;;
         esac
+        while [ "${_rel#*/}" != "$_rel" ]; do
+            WIN_PATH="$WIN_PATH\\${_rel%%/*}"
+            _rel=${_rel#*/}
+        done
+        WIN_PATH="$WIN_PATH\\$_rel"
     }
 
     WIN_REQ="$WORKDIR/windows-batch.req"
-    WIN_REQ_WIN=$(to_win_path "$WIN_REQ")
+    set_win_path "$WIN_REQ"
+    WIN_REQ_WIN=$WIN_PATH
     {
         printf 'tlbb1\0%s\0' "$UNIT_COUNT"
         _idx=0
@@ -1040,8 +1055,10 @@ if [ "$TARGET" = windows-x86_64 ]; then
             read -r _src_root < "$UNITS_DIR/$_uid.src_root"
             read -r _exe < "$UNITS_DIR/$_uid.exe"
             read -r _exp_status < "$UNITS_DIR/$_uid.expected_status"
-            _win_source=$(to_win_path "$_source")
-            _win_exe=$(to_win_path "$_exe")
+            set_win_path "$_source"
+            _win_source=$WIN_PATH
+            set_win_path "$_exe"
+            _win_exe=$WIN_PATH
             _win_build_out="$WIN_WORKDIR\\$_phase-build.stdout"
             _win_build_err="$WIN_WORKDIR\\$_phase-build.stderr"
             _win_build_rep="$WIN_WORKDIR\\$_phase-build.report"

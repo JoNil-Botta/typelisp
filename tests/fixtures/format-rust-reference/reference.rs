@@ -6,6 +6,52 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::Path;
 
+struct Signals(i8);
+
+impl fmt::Debug for Signals {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_list().entry(&self.0).entry(&"line\nbreak").finish()
+    }
+}
+
+struct Id(i8);
+
+impl fmt::Debug for Id {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("").field(&self.0).finish()
+    }
+}
+
+struct Flags(i8);
+
+impl fmt::Debug for Flags {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_set().entry(&true).entry(&Id(self.0)).finish()
+    }
+}
+
+struct Lookup(i8);
+
+impl fmt::Debug for Lookup {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_map()
+            .entry(&Id(self.0), &Signals(self.0))
+            .entry(&"off\tline", &Flags(-17))
+            .finish()
+    }
+}
+
+struct Report(i8);
+
+impl fmt::Debug for Report {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Report")
+            .field("lookup", &Lookup(self.0))
+            .field("active", &true)
+            .finish()
+    }
+}
+
 fn runtime(output: &Path) -> io::Result<()> {
     let save = |id, rendered: String| fs::write(output.join(id), rendered);
 
@@ -39,6 +85,11 @@ fn runtime(output: &Path) -> io::Result<()> {
     save("argument-implicit", format!("{} {}", 3, 4))?;
     save("argument-indexed", format!("{01} {0} {01}", 3, 4))?;
     save("argument-named", format!("{name}/{name}", name = 7))?;
+    let report = Report(42);
+    save(
+        "debug-owner-builders",
+        format!("{report:?}\n{report:#?}\n{report:x?}\n{report:X?}\n{report:#X?}\n"),
+    )?;
     save("escape-close", format!("{}}}", 7))?;
     save("escape-open", format!("{{{}", 7))?;
     save(

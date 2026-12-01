@@ -8284,7 +8284,8 @@
   (:cold) : fs.FsStringVector
   (let
     [scopes : fs.FsStringVector (fs.string-vector-new)]
-    [implicit (fs.path-join (& paths.cwd) "stdlib")]
+    [implicit
+      (source_overlay.compiler-source-canonical-path (& paths.cwd) "stdlib")]
     [count (cli_svec.len roots)]
     (fs.string-vector-push! (&mut scopes) (string.copy checkout-root))
     (unless

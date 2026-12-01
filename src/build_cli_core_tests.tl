@@ -1810,6 +1810,8 @@
         (let
           [digest (string.int->string i)]
           [root (fs.path-join (& paths.cwd) (& digest))]
+          [canonical-root
+            (string.concat3-borrowed (& paths.cwd) "/" (& digest))]
           [manifest (fs.path-join (& root) "typelisp.pkg")]
           [args
             (build.build-package-worker-append-proofs
@@ -1825,7 +1827,7 @@
               (string.eq
                 (process.args-ref (& args) 0)
                 "--worker-source-inventory")
-              (string.eq (process.args-ref (& args) 1) root)
+              (string.eq (process.args-ref (& args) 1) canonical-root)
               (string.eq (process.args-ref (& args) 2) digest))
             (io.panic
               "independent worker did not carry its own proof exactly once"))
@@ -1862,11 +1864,55 @@
             (& graph-roots))]
         (unless
           (= (process.args-count (& args)) (* count 3))
-          (io.panic "graph worker did not carry the full admitted graph"))))))
+          (io.panic "graph worker did not carry the full admitted graph")))
+      (let
+        [checkout (fs.path-join (& paths.cwd) "0")]
+        [other-manifest (fs.path-join (& paths.cwd) "1/typelisp.pkg")]
+        [implicit (fs.path-join (& checkout) "stdlib")]
+        [local (fs.path-join (& paths.cwd) "local-stdlib")]
+        [empty : cli_svec.Vec (cli_svec.new)]
+        [local-roots : cli_svec.Vec (cli_svec.new)]
+        (load.compiler-load-test-mkdir "target")
+        (load.compiler-load-test-mkdir "target/exp")
+        (load.compiler-load-test-mkdir (& paths.cwd))
+        (load.compiler-load-test-mkdir (& checkout))
+        (load.compiler-load-test-mkdir (& implicit))
+        (load.compiler-load-test-mkdir (& local))
+        (set! paths.cwd checkout)
+        (let
+          [args
+            (build.build-package-worker-append-proofs
+              (process.args-empty)
+              (& paths)
+              (& other-manifest)
+              true
+              (& empty)
+              (& empty))]
+          (unless
+            (and
+              (= (process.args-count (& args)) 6)
+              (string.eq (process.args-ref (& args) 2) "0")
+              (string.eq (process.args-ref (& args) 5) "1"))
+            (io.panic
+              "worker did not select the implicit admitted stdlib proof")))
+        (cli_svec.push-ref! (&mut local-roots) "../local-stdlib")
+        (let
+          [args
+            (build.build-package-worker-append-proofs
+              (process.args-empty)
+              (& paths)
+              (& other-manifest)
+              true
+              (& empty)
+              (& local-roots))]
+          (unless
+            (= (process.args-count (& args)) (* count 3))
+            (io.panic "local stdlib scope did not retain the admitted graph")))))))
 
 (test
   build-package-worker-source-proofs
   (build-package-worker-proof-scale 4)
+  (build-package-worker-proof-scale 8)
   (build-package-worker-proof-scale 16))
 
 (test

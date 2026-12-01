@@ -459,6 +459,7 @@
 (defstruct CompilerInvocationPaths
   (cwd String)
   (stdlib-fallback String)
+  (embedded-stdlib-source-manifest String)
   (executable String)
   (debug-path-remap String)
   (debug-info bool)
@@ -603,9 +604,14 @@
       (native_tools.capture (& cwd))]
     [lock-inputs : lock_controls.PackageLockTestControls
       (lock_controls.capture (& cwd))]
+    [source-manifest : String
+      (env.var-value "TYPELISP_EMBEDDED_STDLIB_SOURCE_MANIFEST")]
     (CompilerInvocationPaths
       (string.copy (& cwd))
       (string.copy (& fallback))
+      (if (string.eq source-manifest "")
+        source-manifest
+        (compiler-invocation-path (& source-manifest) (& cwd)))
       (string.copy (& worker-program))
       (env.var-value "TYPELISP_REMAP_PATH_PREFIX")
       false
@@ -649,6 +655,7 @@
   (CompilerInvocationPaths
     (string.copy (& paths.cwd))
     (string.copy (& paths.stdlib-fallback))
+    (string.copy (& paths.embedded-stdlib-source-manifest))
     (string.copy (& paths.executable))
     (string.copy (& paths.debug-path-remap))
     paths.debug-info

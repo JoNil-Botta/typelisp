@@ -527,7 +527,7 @@
     (test.assert-i64-eq (cache.payload-bytes (& first)) 0 "clear payload usage")
     (test.assert-i64-eq
       (cache.payload-capacity (& first))
-      255976
+      255960
       "clear retains one reusable slab")
     (let
       [q : wire.DnsQuestion (indexed base 1023 1)]
@@ -575,8 +575,10 @@
     [extra : wire.DnsQuestion (question "extra" 28)]
     (test.assert-i64-eq
       (cache.retained-bytes)
-      (comptime (size-of (type cache.Cache)))
-      "actual inline size")
+      (+
+        (comptime (size-of (type cache.Cache)))
+        (comptime (size-of (type (__tl_dyn-array cache.Cache)))))
+      "cache array and resolver owner")
     (test.assert-i64-eq
       (cache.retained-bytes)
       262144
@@ -609,7 +611,7 @@
         (& final)
         0
         (& short-targets)
-        (slice-view addresses 0 52)
+        (slice-view addresses 0 51)
         30)
       (Cached)
       "fill last available payload bytes")
@@ -658,7 +660,7 @@
         (positive (cache.lookup! (&mut state) (& final) 0))]
       (test.assert-i64-eq
         answer.addresses.len
-        52
+        51
         "compaction preserves later payload")
       (test.assert-true
         (wire.name-eq? (& (array-ref answer.targets 0)) (& short))
@@ -666,7 +668,7 @@
     (check-negative (cache.lookup! (&mut state) (& extra) 0) (NoAddressData))
     (test.assert-i64-eq
       (cache.payload-bytes (& state))
-      (- (+ 255976 extra.name.len) 1535)
+      (- (+ 255960 extra.name.len) 1535)
       "exact post-eviction packed usage")
     (check-miss
       (cache.lookup! (&mut state) (& first) 30000)

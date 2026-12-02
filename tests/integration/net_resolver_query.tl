@@ -1068,6 +1068,61 @@
         [_ (io.panic "fixture snapshot")])]
     [_ (io.panic "fixture name")]))
 
+(define (replace-on-close
+  [ctx : i64]
+  [req : net.NetRequest]
+  [buffer : byte_buf.ByteBuf]) : net.NetReply
+  (let
+    [reply (dispatch ctx req buffer)]
+    (if (= req.operation (Close))
+      (net.NetReply reply.step (net.empty-payload) reply.calls)
+      reply)))
+
+(define (exhaust-replaced-buffers) : unit
+  (match (names.parse "a.test.")
+    [(DnsNameOk name)
+      (match (config.parse-linux
+        (byte_buf.str-as-bytes "")
+        (byte_buf.str-as-bytes "nameserver 192.0.2.53"))
+        [(ResolverConfigOk snapshot)
+          (let
+            [exhaustions : i64 0]
+            (for [_i (iterator.range 0 (+ net.transfer-limit 4))]
+              (reset! (Address))
+              (match (query.resolve
+                (& name)
+                1
+                (& snapshot)
+                1000
+                (query.Capabilities
+                  (net.NetAdapter 0 now-ms replace-on-close)
+                  fresh-id
+                  canceled))
+                [(Positive _)
+                  (expect (= exhaustions 0) "permanent slots stay charged")]
+                [(QueryFailed error)
+                  (match error.socket-failure
+                    [(SocketError cause)
+                      (expect
+                        (= cause.kind (ResourceExhausted))
+                        "bounded pool exhaustion")]
+                    [_ (io.panic "lost pool exhaustion")])
+                  (cfg
+                    compile-profile
+                    (if (= exhaustions 0)
+                      (set! pool-before (pool-bump-bytes))
+                      (expect
+                        (= (pool-bump-bytes) pool-before)
+                        "exhausted pool stays flat")))
+                  (+= exhaustions 1)]
+                [_ (io.panic "unexpected DNS result")])
+              (check-cleanup opens))
+            (expect
+              (>= exhaustions 4)
+              "replacing every buffer reaches the bound"))]
+        [_ (io.panic "fixture snapshot")])]
+    [_ (io.panic "fixture name")]))
+
 (define (main) : i64
   (cfg compile-profile (tcp-miss-allocations))
   (keep-across-exchanges)
@@ -1080,4 +1135,5 @@
   (run-cancellation (Downgrade))
   (run-cancellation (TcpFallback))
   (run-cancellation (CnameFollow))
+  (exhaust-replaced-buffers)
   42)

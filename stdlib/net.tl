@@ -317,7 +317,8 @@
 (defstruct TransferStack
   (:opaque)
   (slots (__tl_dyn-array Transfer))
-  (count i64))
+  (count i64)
+  (issued i64))
 
 ;: Shared staging storage. Its arena and backing allocations live for the program.
 (defstruct TransferBank
@@ -363,6 +364,7 @@
   (TransferStack
     (__tl_make-array
       (Transfer (byte_buf.from-array (__tl_make-array u8 capacity))))
+    1
     1))
 
 ;: Seed the permanent arena once. Only storage allocated inside it supplies the handle.
@@ -398,19 +400,35 @@
     (transfer-pool)
     (in-arena transfer-directory.home (arena.tl_arena_current))))
 
-;: Take the last idle buffer or allocate at a new high-water mark.
-(define (take-transfer! [stack : (&mut TransferStack)] [capacity : i64]) : Transfer
-  (if (= stack.count 0)
-    (in-arena
-      transfer-directory.home
-      (Transfer (byte_buf.from-array (__tl_make-array u8 capacity))))
-    (begin
+;: Maximum number of permanent backing allocations per transport kind.
+(define transfer-limit : i64
+  16)
+
+;: A buffer can be unavailable while all issued originals are held or replaced.
+(defenum TransferCheckout
+  (Issued Transfer)
+  (NoTransfer))
+
+;: Reuse an idle owner first. Charge new allocations against the lifetime cap.
+(define (take-transfer! [stack : (&mut TransferStack)] [capacity : i64]) : TransferCheckout
+  (cond
+    [(> stack.count 0)
       (set! stack.count (- stack.count 1))
-      (replace! (array-ref stack.slots stack.count) (Transfer (empty-payload))))))
+      (Issued
+        (replace!
+          (array-ref stack.slots stack.count)
+          (Transfer (empty-payload))))]
+    [(< stack.issued transfer-limit)
+      (set! stack.issued (+ stack.issued 1))
+      (Issued
+        (in-arena
+          transfer-directory.home
+          (Transfer (byte_buf.from-array (__tl_make-array u8 capacity)))))]
+    [else (NoTransfer)]))
 
 ;: Move one permanent owner out of the appropriate stack. Only the lock holder
 ;: can access the bank between its typed read and writeback.
-(define (checkout-transfer [pool : TransferPool] [kind : SocketKind]) : Transfer
+(define (checkout-transfer [pool : TransferPool] [kind : SocketKind]) : TransferCheckout
   (unsafe
     (lock-transfers!))
   (let
@@ -1093,7 +1111,12 @@
       [(CreateError failure) (Err failure)]
       [(NewToken created)
         (let
-          [issued (checkout-transfer pool kind)]
+          [issued
+            (match (checkout-transfer pool kind)
+              [(Issued value) value]
+              [(NoTransfer)
+                (abandon current.adapter kind created.token)
+                (return (Err (error (ResourceExhausted))))])]
           [buffer issued.buffer]
           [origin
             (PoolBuffer

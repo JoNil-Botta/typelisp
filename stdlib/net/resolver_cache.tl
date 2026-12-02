@@ -46,7 +46,7 @@
   (address-count u8))
 
 ;: Inline storage, including all reserved capacity. No cache allocation or
-;: allocator header: 24 bytes of counters + 256 * 24 bytes + 255976 bytes.
+;: allocator header. Its resolver owner holds a two-word dynamic array descriptor.
 ;: Table order is oldest to newest, independent of payload order.
 (defstruct CacheStorage
   (:opaque)
@@ -54,7 +54,7 @@
   (used i64)
   (last-now i64)
   (entries (Array CacheEntry 256))
-  (payload (Array u8 255976)))
+  (payload (Array u8 255960)))
 
 ;: Store one value per Resolver and mutate it through an exclusive borrow.
 (defstruct Cache
@@ -70,7 +70,9 @@
 
 ;: Full retained size, covering padding and unused capacity.
 (define (retained-bytes) : i64
-  (comptime (size-of (type Cache))))
+  (+
+    (comptime (size-of (type Cache)))
+    (comptime (size-of (type (__tl_dyn-array Cache))))))
 
 ;: Number of live entries after the last operation.
 (define (key-count [cache : (& Cache)]) : i64
@@ -242,7 +244,7 @@
 ;: Clear in bounded work, retaining the clock high-water mark.
 (define (clear! [cache : (&mut cache Cache)]) : unit
   (set! cache.storage.entries (make-array CacheEntry 256))
-  (set! cache.storage.payload (make-array u8 255976))
+  (set! cache.storage.payload (make-array u8 255960))
   (set! cache.storage.count 0)
   (set! cache.storage.used 0))
 

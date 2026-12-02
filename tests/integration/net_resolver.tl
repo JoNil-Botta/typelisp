@@ -6,6 +6,7 @@
 (import stdlib.net.dns.wire)
 (import stdlib.net.ip)
 (import stdlib.net.resolver)
+(import stdlib.net.resolver_cache as cache)
 (import stdlib.net.resolver_config as config)
 (import stdlib.net.resolver_policy as policy)
 (import stdlib.net.resolver_query as query)
@@ -778,6 +779,17 @@
     [_ (io.panic "worker spawn")]))
 
 (define (main) : i64
+  (expect
+    (=
+      (+
+        (comptime (size-of (type cache.Cache)))
+        (-
+          (-
+            (comptime (size-of (type resolver.Resolver)))
+            (comptime (size-of (type config.ResolverConfig))))
+          (comptime (size-of (type i64)))))
+      262144)
+    "cache backing plus its owner in Resolver")
   (worker-stack)
   (local-cases)
   (stop-after-planning)

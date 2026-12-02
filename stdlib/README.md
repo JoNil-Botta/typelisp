@@ -419,8 +419,11 @@ Each exchange releases its private socket state and DNS packet storage on
 close. An adapter receives an owned staging buffer and may retain it and
 return a replacement. The resolver pools only the original allocation when
 the adapter gives it back, clearing it before another exchange uses it.
-One UDP and one TCP buffer are prepared on import. Overlapping checkouts
-and buffers kept by adapters can increase the process-lifetime allocation.
+The pool starts with one buffer of each kind and issues at most 16 UDP and
+16 TCP buffers over the process lifetime. Returning an original makes it
+available for reuse. If every slot of a kind has been issued and none is
+available, the resolver closes the provisional socket and reports the
+underlying socket error `ResourceExhausted`.
 
 The resolver tries the snapshot's servers in order for up to two rounds.
 EDNS downgrade and TCP fallback share the current server attempt's
@@ -462,9 +465,9 @@ regression returns `LookupTimeError` or `InsertTimeError` before mutation.
 `clear!` empties the cache and preserves the last accepted timestamp.
 Recency follows successful operation order even when timestamps are equal.
 
-Each cache retains exactly 262144 inline bytes, including 24 bytes of
-counters, 256 24-byte entry slots and 255976 reserved payload bytes. It
-performs no allocation, including during compaction, eviction and clear.
+Each resolver reserves 262144 bytes for its cache, including the 16-byte
+array descriptor, 24 bytes of counters, 256 24-byte entries, and 255960
+payload bytes. Compaction, eviction and clear reuse this allocation.
 Positive payloads pack the original name, up to eight length-prefixed CNAME
 targets, and up to 64 addresses of the requested type. Negatives store only the
 terminal name. A full table or slab evicts the least recently used entry

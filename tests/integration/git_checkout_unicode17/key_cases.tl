@@ -2,6 +2,7 @@
 (import stdlib.git_checkout_unicode_key as collision)
 (import stdlib.io)
 (import stdlib.iterator)
+(import stdlib.profile)
 (import stdlib.str_cat)
 (import stdlib.string)
 (import stdlib.string_utf8 as utf8)
@@ -23,6 +24,30 @@
       [(collision.Key actual) (require (string.eq (& actual) expected) label)]
       [(collision.Error _) (io.panic label)])
     (require (string.eq input (& before)) "key changed input bytes")))
+
+(define (expect-no-allocation
+  [input : (& str)]
+  [limit : i64]
+  [empty-key : bool]) : unit
+  (let
+    [before : i64 (profile.alloc-total)]
+    [result : collision.KeyResult
+      (collision.key input (collision.Limits 255 limit 0))]
+    (require
+      (= before (profile.alloc-total))
+      "allocated storage without an admitted leaf")
+    (match result
+      [(collision.Key actual)
+        (require (and empty-key (string.eq (& actual) "")) "expected empty key")]
+      [(collision.Error err)
+        (require
+          (and
+            (not empty-key)
+            (= err.offset 0)
+            (match err.kind
+              [(collision.IntermediateLimit) true]
+              [_ false]))
+          "expected zero-slot rejection")])))
 
 (define (kind-code [kind : collision.KeyErrorKind]) : i64
   (match kind
@@ -132,7 +157,41 @@
     (collision.Limits 4 18 100)
     (collision.IntermediateLimit)
     1)
-  (expect-error "̣́" (collision.Limits 4 2 2) (collision.OutputLimit) 0)
+  (expect-error "̣́" (collision.Limits 4 2 2) (collision.OutputLimit) 2)
+  ;; U+0F73 expands to two marks that both sort before U+0301.
+  (expect-error "ཱི́" (collision.Limits 5 3 6) (collision.OutputLimit) 2)
+  (expect-key
+    "ཱི́"
+    "ཱི́"
+    (collision.Limits 5 3 8)
+    "reordered expansion at cap")
+  ;; The three bytes of the composite belong to the starter at byte zero.
+  (expect-error "ạ́" (collision.Limits 5 3 2) (collision.OutputLimit) 0)
+  (expect-error "ạ́" (collision.Limits 5 3 3) (collision.OutputLimit) 1)
+  ;; Appending ogonek changes the starter and absorbs the earlier macron.
+  ;; The NFC of the five-byte prefix uses five bytes, the full key only four.
+  (expect-error "ọ̄" (collision.Limits 5 3 4) (collision.OutputLimit) 1)
+  (expect-key
+    "ǭ̣"
+    "ǭ̣"
+    (collision.Limits 7 4 4)
+    "later composition shrinks NFC")
+  (expect-key "Å" "å" (collision.Limits 3 2 2) "composed bytes at cap")
+  (expect-error
+    (with-bytes "ß" (& (array 0xff)))
+    (collision.Limits 3 8 1)
+    (collision.OutputLimit)
+    0)
+  (expect-error "ß﷐" (collision.Limits 5 8 1) (collision.OutputLimit) 0)
+  (expect-error "ß͸" (collision.Limits 4 8 1) (collision.OutputLimit) 0)
+  (expect-error "ßå" (collision.Limits 3 8 1) (collision.OutputLimit) 0)
+  (expect-error "ßa" (collision.Limits 2 8 1) (collision.OutputLimit) 0)
+  (expect-error "ßß" (collision.Limits 4 3 1) (collision.OutputLimit) 0)
+  (expect-error "ßß" (collision.Limits 4 3 2) (collision.IntermediateLimit) 2)
+  ;; U+0344's first leaf would change the earlier starter's width if retained.
+  (expect-error "ä́" (collision.Limits 3 2 1) (collision.IntermediateLimit) 1)
+  (expect-error "ß" (collision.Limits 2 1 0) (collision.IntermediateLimit) 0)
+  (expect-error "­a" (collision.Limits 3 0 0) (collision.IntermediateLimit) 2)
   (expect-error
     (with-bytes "a﷐" (& (array 0xff)))
     normal-limits
@@ -248,6 +307,11 @@
     [bytes : i64 (string.string-length (& expanded))]
     (expect-key (& input) (& expected) limits "reverse CCC runs")
     (expect-key (& expected) (& expected) limits "equal CCC runs")
+    (expect-error
+      (& input)
+      (collision.Limits (* count 4) (* count 2) (- (* count 4) 1))
+      (collision.OutputLimit)
+      (- (* count 4) 2))
     (expect-key
       (& expansion)
       (& expanded)
@@ -306,6 +370,10 @@
 (define (run) : unit
   (assigned-cases)
   (offset-cases)
+  (expect-no-allocation "" 0 true)
+  (expect-no-allocation "­­" 0 true)
+  (expect-no-allocation "­­" 16 true)
+  (expect-no-allocation "a" 0 false)
   (overflow-cases)
   (alignments)
   (checkout-limits)

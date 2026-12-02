@@ -29,19 +29,28 @@ host locale, code page, filesystem, and Unicode libraries.
 - The intermediate limit counts the fully canonically decomposed mapped
   scalars before ordering and composition. An excess reports the start of
   the original scalar whose expansion crossed the limit.
-- The output limit counts bytes of the composed key in encoding order.
-  Reordered scalars keep their original offsets. A composite retains the
-  offset of its starter.
+- The output limit counts the final UTF-8 width of each surviving scalar
+  in source admission order. A composite charges its entire width to its
+  starter. Absorbed marks contribute zero. For example, U+0301 followed
+  by U+0F73 charges two bytes to offset 0 and six to offset 2, although
+  NFC emits the six Tibetan bytes first. A six-byte cap fails at offset 2.
+- When decoding, policy, or admission fails, the complete scalars before
+  that failure determine the NFC prefix. An earlier output excess takes
+  precedence. A partially admitted expansion contributes nothing, so its
+  admission error wins at the same source position. On success NFC covers
+  the whole input, allowing composition across source boundaries.
 - Negative limits report size overflow at offset zero. Storage ceiling
   failures report the original offset for the attempted admission. Actual
   allocation failures follow TypeLisp's arena allocator behavior.
 
 Temporary storage is reclaimed before returning. The live intermediate
-buffer grows geometrically within the intermediate limit. Stable CCC
+buffer starts with zero slots and grows geometrically within the intermediate limit. Stable CCC
 ordering visits each run a constant number of times using at most 256
 buckets and a reusable scratch buffer. Decomposition uses a fixed pending
 stack. Composition is one forward pass that compacts the buffer, and UTF-8
-output storage is sized after checking the entire composed key. The returned
+output storage is sized after checking the entire composed key. On output
+excess, a linear scan uses one index per admitted leaf to recover the
+first over-budget source offset. The returned
 string lives in the caller's active arena. Its payload allocation is bounded
 by the byte limit, with the usual string terminator and allocator overhead.
 

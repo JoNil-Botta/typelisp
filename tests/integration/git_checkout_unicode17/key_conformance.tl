@@ -35,7 +35,10 @@
         tagged-nfc-limit)
         [(collision.Appended) unit]
         [_ (pins.fail file line "NFC test exceeded the scalar limit")]))
-    (match (collision.finish-key! (entries.view-mut (&mut items)) 1024)
+    (match (collision.finish-key!
+      (entries.view-mut (&mut items))
+      1024
+      (collision.Appended))
       [(collision.Key actual) actual]
       [_ (pins.fail file line "NFC test exceeded the byte limit")])))
 

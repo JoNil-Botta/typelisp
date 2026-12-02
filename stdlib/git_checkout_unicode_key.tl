@@ -41,6 +41,7 @@
 ;: Internal decomposed scalar, its combining class, and its source byte offset.
 (defstruct Entry
   (origin i64)
+  (admission-index i64)
   (scalar u32)
   (ccc u8))
 
@@ -99,9 +100,13 @@
             limit
             scalar-storage-limit)]
         [next : i64
-          (if (> capacity (/ ceiling 2))
-            ceiling
-            (* capacity 2))]
+          (cond
+            [(= capacity 0)
+              (if (< ceiling 16)
+                ceiling
+                16)]
+            [(> capacity (/ ceiling 2)) ceiling]
+            [else (* capacity 2)])]
         [larger : entries.Vec (entries.with-capacity next)]
         (for [index (iterator.range 0 count)]
           (entries.push-ref!
@@ -110,7 +115,11 @@
         (set! (deref items) larger)))
     (entries.push-ref!
       items
-      (Entry origin (cast cp : u32) (cast (unicode.combining-class cp) : u8)))
+      (Entry
+        origin
+        count
+        (cast cp : u32)
+        (cast (unicode.combining-class cp) : u8)))
     (Appended)))
 
 ;: Internal depth-first canonical expansion. The fixed stack covers Unicode 17
@@ -323,92 +332,132 @@
 (define (utf8-width [cp : u32]) : i64
   (cond [(< cp 0x80) 1] [(< cp 0x800) 2] [(< cp 0x10000) 3] [else 4]))
 
-;: Internal encoding pass that checks the composed byte length before allocation.
-(define (encode-key [items : (& (Slice Entry))] [limit : i64]) : KeyResult
+;: Locate an excess in admission order. Only surviving entries contribute,
+;: and a composite keeps the admission index and origin of its starter.
+(define (output-error
+  [items : (& (Slice Entry))]
+  [admitted : i64]
+  [limit : i64]) : KeyError
   (let
+    [survivors : (__tl_dyn-array i64) (__tl_make-array i64 admitted)]
     [size : i64 0]
     (for [index (iterator.range 0 (length items))]
+      (set!
+        (array-ref survivors (array-ref items index).admission-index)
+        (+ index 1)))
+    (for [slot (iterator.range 0 admitted)]
       (let
-        [item : Entry (array-ref items index)]
-        [width : i64 (utf8-width item.scalar)]
-        (match (admit-size
-          size
-          width
-          limit
-          storage-byte-limit
-          (OutputLimit)
-          item.origin)
-          [(Appended) unit]
-          [(Rejected err) (return (Error err))])
-        (set! size (+ size width))))
-    (when (= size 0) (return (Key "")))
-    (let
-      [out : byte_buf.ByteBuf (byte_buf.with-capacity size)]
-      [offset : i64 0]
-      (set! out.len size)
-      (for [index (iterator.range 0 (length items))]
-        (match (utf8.encode
-          (utf8.UnicodeScalar (array-ref items index).scalar)
-          (byte_buf.bytes-mut-slice-view
-            (byte_buf.as-mut-bytes (&mut out))
-            offset
-            (- size offset)))
-          [(utf8.EncodedBytes written) (set! offset (+ offset written))]
-          [_ (io.panic "Unicode 17 key failed checked UTF-8 encoding")]))
-      (Key (byte_buf.to-string out)))))
+        [index : i64 (- (array-ref survivors slot) 1)]
+        (when
+          (>= index 0)
+          (let
+            [item : Entry (array-ref items index)]
+            [width : i64 (utf8-width item.scalar)]
+            (match (admit-size
+              size
+              width
+              limit
+              storage-byte-limit
+              (OutputLimit)
+              item.origin)
+              [(Appended) (set! size (+ size width))]
+              [(Rejected err) (return err)])))))
+    (io.panic "missing Unicode key output error")))
+
+;: Encode the checked composed byte length in normalization order.
+(define (encode-key [items : (& (Slice Entry))] [size : i64]) : KeyResult
+  (when (= size 0) (return (Key "")))
+  (let
+    [out : byte_buf.ByteBuf (byte_buf.with-capacity size)]
+    [offset : i64 0]
+    (set! out.len size)
+    (for [index (iterator.range 0 (length items))]
+      (match (utf8.encode
+        (utf8.UnicodeScalar (array-ref items index).scalar)
+        (byte_buf.bytes-mut-slice-view
+          (byte_buf.as-mut-bytes (&mut out))
+          offset
+          (- size offset)))
+        [(utf8.EncodedBytes written) (set! offset (+ offset written))]
+        [_ (io.panic "Unicode 17 key failed checked UTF-8 encoding")]))
+    (Key (byte_buf.to-string out))))
 
 ;: Internal NFC and UTF-8 phase for the concatenated, decomposed mappings.
-(define (finish-key! [items : (&mut (Slice Entry))] [limit : i64]) : KeyResult
+(define (finish-key!
+  [items : (&mut (Slice Entry))]
+  [limit : i64]
+  [admission : AppendResult]) : KeyResult
   (canonical-order! items)
   (let
     [count : i64 (compose! items)]
-    (encode-key (slice-view items 0 count) limit)))
+    [size : i64 0]
+    (for [index (iterator.range 0 count)]
+      ;; At most four bytes per entry, whose storage ceiling is stricter.
+      (set! size (+ size (utf8-width (array-ref items index).scalar))))
+    (when
+      (> size limit)
+      (return
+        (Error (output-error (slice-view items 0 count) (length items) limit))))
+    (match admission
+      [(Appended) (encode-key (slice-view items 0 count) size)]
+      [(Rejected err) (Error err)])))
 
-;: Internal pipeline for checked decoding, scalar admission, mapping, and NFC.
-(define (build-key [text : (& str)] [limits : Limits]) : KeyResult
+;: Admit complete source scalars, leaving only the successful prefix on error.
+(define (admit-input!
+  [items : (&mut entries.Vec)]
+  [text : (& str)]
+  [limits : Limits]) : AppendResult
   (let
     [length : i64 (string.string-length text)]
     [input-end : i64
       (if (< length limits.max-input-bytes)
         length
         limits.max-input-bytes)]
-    [initial : i64
-      (if (< limits.max-intermediate-scalars 16)
-        limits.max-intermediate-scalars
-        16)]
-    [items : entries.Vec (entries.with-capacity initial)]
     [offset : i64 0]
     (while (< offset input-end)
       (match (utf8.decode-prefix-at text offset input-end)
         [(utf8.Scalar scalar next)
           (let
             [cp : i64 (cast scalar.value : i64)]
+            [before : i64 (entries.len items)]
             (match (unicode.status cp)
               [(unicode.Assigned) unit]
               [(unicode.Noncharacter)
-                (return (Error (KeyError (Noncharacter) offset)))]
+                (return (Rejected (KeyError (Noncharacter) offset)))]
               [(unicode.Unassigned)
-                (return (Error (KeyError (Unassigned) offset)))]
+                (return (Rejected (KeyError (Unassigned) offset)))]
               [(unicode.InvalidScalar)
                 (io.panic "decoded non-scalar in Unicode 17 key")])
             (match (append-folded!
-              (&mut items)
+              items
               cp
               offset
               limits.max-intermediate-scalars)
               [(Appended) (set! offset next)]
-              [(Rejected err) (return (Error err))]))]
+              [(Rejected err)
+                (set! (deref items).len before)
+                (return (Rejected err))]))]
         [(utf8.Error err)
           (match err.kind
             [(utf8.Truncated)
               (when
                 (< input-end length)
-                (return (Error (KeyError (InputLimit) offset))))]
+                (return (Rejected (KeyError (InputLimit) offset))))]
             [_ unit])
-          (return (Error (KeyError (InvalidUtf8 err) err.failure-offset)))]
+          (return (Rejected (KeyError (InvalidUtf8 err) err.failure-offset)))]
         [(utf8.End) (io.panic "unexpected end in Unicode 17 key")]))
-    (when (< offset length) (return (Error (KeyError (InputLimit) offset))))
-    (finish-key! (entries.view-mut (&mut items)) limits.max-output-bytes)))
+    (when (< offset length) (return (Rejected (KeyError (InputLimit) offset))))
+    (Appended)))
+
+;: Start with zero slots. The first admitted leaf grows the buffer.
+(define (build-key [text : (& str)] [limits : Limits]) : KeyResult
+  (let
+    [items : entries.Vec (entries.Vec (entries.allocate-slots 0) 0)]
+    [admission : AppendResult (admit-input! (&mut items) text limits)]
+    (finish-key!
+      (entries.view-mut (&mut items))
+      limits.max-output-bytes
+      admission)))
 
 ;: Build an owned comparison key from borrowed UTF-8. Retain the original
 ;: bytes separately for materialization. Negative limits return SizeOverflow.

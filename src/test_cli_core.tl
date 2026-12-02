@@ -3031,8 +3031,8 @@
   (:cold) : cdiag.CompilerDiagnostic
   (cdiag.compiler-diagnostic-with-fallback-path diag source))
 
-;; Package harnesses select declarations by display path. Snapshot the loaded
-;; physical provenance before collection rebuilds the harness's path lanes.
+;; Snapshot loaded physical provenance before checking or lowering consumes
+;; the declarations and before inline harness collection rebuilds their paths.
 (defstruct TlTestDiagnosticSource
   (physical-path String)
   (paths sym_i64_env.SymI64Env))
@@ -3077,26 +3077,17 @@
   (let
     [located : cdiag.CompilerDiagnostic
       (tltest-diagnostic-with-source-fallback (string.copy (& source)) diag)]
-    [path : String (cdiag.compiler-diagnostic-path (& located))]
-    [provenance : i64
-      (sym_i64_env.sym-i64-lookup-id-or
-        (& diagnostic-source.paths)
-        (ci.intern (string.copy (& path)))
-        -1)]
-    [physical-path : String
-      (cond
-        [(string.eq (& path) (& source)) diagnostic-source.physical-path]
-        [(>= provenance 0) (tc_core.tc-provenance-display-path provenance)]
-        [else (string.copy (& path))])]
-    [text : cdiag.CompilerDiagnosticSource
-      (if (cdiag.compiler-diagnostic-source-read-failure? (& located))
-        (cdiag.compiler-diagnostic-source-unavailable)
-        (driver.compiler-driver-diagnostic-source-read
-          (&
-            (compiler_load.compiler-load-prelude-source-path
-              (& physical-path)
-              (cdiag.compiler-diagnostic-load-failure? (& located))))))]
-    (cdiag.compiler-diagnostic-render-indexed-source (& located) (& text))))
+    [sources : cdiag.CompilerDiagnosticSources
+      (driver.compiler-driver-diagnostic-sources-new)]
+    [provenance : sym_i64_env.SymI64Env
+      (sym_i64_env.sym-i64-bind-id
+        diagnostic-source.paths
+        (ci.intern source)
+        (ci.intern diagnostic-source.physical-path))]
+    (driver.compiler-driver-render-source-diagnostic-resolving
+      (&mut sources)
+      located
+      (& provenance))))
 
 (define (tltest-executable-spawn-detail [bin-path : String])
   (:cold) : String
@@ -3547,80 +3538,55 @@
       [(OkFsFileKind kind) (fs.file-kind-directory? kind)]
       [(ErrFsFileKind _) false])))
 
-(define (tltest-package-manifest-managed-integration-source-with?
-  [normalized : (& normalized str)]
-  [tests-prefix : String]
-  [manifest-managed : bool])
-  (:cold) : bool
-  (and
-    manifest-managed
-    (source_text.starts-with?
-      normalized
-      (tltest-package-tests-subdir-prefix tests-prefix "integration"))))
-
-(define (tltest-package-manifest-managed-integration-source?
-  [normalized : (& normalized str)]
-  [tests-prefix : String])
-  (:cold) : bool
-  (tltest-package-manifest-managed-integration-source-with?
-    normalized
-    (owned_view.compiler-owned-shared-view tests-prefix)
-    (tltest-package-manifest-managed-integration? tests-prefix)))
+;; Dedicated gates own these top-level corpora. Exclude them before descent so
+;; discovery never accumulates their fixture paths in the integration list.
+(define (tltest-package-reserved-test-dirs [manifest-managed : bool])
+  (:cold) : (Array String 10)
+  (array
+    "fixtures"
+    "format_golden"
+    "golden"
+    "inline"
+    "no-libc"
+    "public-tools"
+    "safety"
+    "spmd"
+    "tlci"
+    (if manifest-managed
+      "integration"
+      "")))
 
 (define (tltest-package-reserved-fixture-source?
   [source : String]
-  [tests-prefix : String])
+  [tests-prefix : String]
+  [manifest-managed : bool])
   (:cold) : bool
   (let
     [normalized : String (compiler_load.compiler-load-normalize-path source)]
-    (or
-      (tltest-package-manifest-managed-integration-source?
-        normalized
-        (owned_view.compiler-owned-shared-view tests-prefix))
-      (source_text.starts-with?
-        normalized
-        (tltest-package-tests-subdir-prefix
-          (owned_view.compiler-owned-shared-view tests-prefix)
-          "format_golden"))
-      (source_text.starts-with?
-        normalized
-        (tltest-package-tests-subdir-prefix
-          (owned_view.compiler-owned-shared-view tests-prefix)
-          "golden"))
-      (source_text.starts-with?
-        normalized
-        (tltest-package-tests-subdir-prefix
-          (owned_view.compiler-owned-shared-view tests-prefix)
-          "inline"))
-      (source_text.starts-with?
-        normalized
-        (tltest-package-tests-subdir-prefix
-          (owned_view.compiler-owned-shared-view tests-prefix)
-          "no-libc"))
-      (source_text.starts-with?
-        normalized
-        (tltest-package-tests-subdir-prefix
-          (owned_view.compiler-owned-shared-view tests-prefix)
-          "public-tools"))
-      (source_text.starts-with?
-        normalized
-        (tltest-package-tests-subdir-prefix
-          (owned_view.compiler-owned-shared-view tests-prefix)
-          "safety"))
-      (source_text.starts-with?
-        normalized
-        (tltest-package-tests-subdir-prefix
-          (owned_view.compiler-owned-shared-view tests-prefix)
-          "spmd"))
-      (source_text.starts-with?
-        normalized
-        (tltest-package-tests-subdir-prefix tests-prefix "tlci")))))
+    [dirs : (Array String 10)
+      (tltest-package-reserved-test-dirs manifest-managed)]
+    (any? [dir (& dirs)]
+      (and
+        (not (string.eq dir ""))
+        (source_text.starts-with?
+          normalized
+          (tltest-package-tests-subdir-prefix
+            (string.copy (& tests-prefix))
+            (string.copy dir)))))))
 
 (define (tltest-package-integration-source?
   [source : String]
   [tests-prefix : String])
   (:cold) : bool
-  (not (tltest-package-reserved-fixture-source? source tests-prefix)))
+  (let
+    [manifest-managed : bool
+      (tltest-package-manifest-managed-integration?
+        (string.copy (& tests-prefix)))]
+    (not
+      (tltest-package-reserved-fixture-source?
+        source
+        tests-prefix
+        manifest-managed))))
 
 (define (tltest-decls-have-main? [decls : ast.AstDeclList])
   (:cold) : bool
@@ -3798,6 +3764,8 @@
       (owned_view.compiler-owned-shared-view source)))
   (if (tltest-decls-have-main? (owned_view.compiler-owned-shared-view decls))
     (let
+      [diagnostic-source : TlTestDiagnosticSource
+        (tltest-diagnostic-source (string.copy (& source)) (& decls) (& paths))]
       [legacy-roots : cli_svec.Vec (cli_svec.clone-vec (& roots))]
       (match (compiler_typecheck_api.typecheck-compiler-program-with-paths-cache
         (ast.ast-program decls)
@@ -3811,10 +3779,10 @@
         [(ResultCompilerTypecheck.Ok _) (Ok 1 1)]
         [(ResultCompilerTypecheck.Err diag)
           (io.print-error
-            (driver.compiler-driver-render-source-diagnostic
-              (tltest-diagnostic-with-source-fallback
-                source
-                (cdiag.compiler-diagnostic-list-first (deref diag)))))
+            (tltest-render-source-diagnostic
+              source
+              diagnostic-source
+              (cdiag.compiler-diagnostic-list-first (deref diag))))
           (Err 1)]))
     (begin
       (io.print-error
@@ -4605,67 +4573,73 @@
             invocation))]
       (if (not (= production-status 0))
         production-status
-        (match (package_source_core.package-source-discover-tests-for
-          "test"
-          (owned_view.compiler-owned-shared-view source-set))
-          [(Err message)
-            (io.print-error
-              (cdiag.compiler-diagnostic-tool-message (ToolDiscovery) message))
-            1]
-          [(Ok integration-sources)
-            (match (tltest-package-run-sources
-              source-set.sources
-              tests-prefix
-              (owned_view.compiler-owned-shared-view target)
-              (owned_view.compiler-owned-shared-view roots)
-              opt-level
-              backend-mode
-              test-mode
-              backend-target
-              (owned_view.compiler-owned-shared-view manifest-dir)
-              (owned_view.compiler-owned-shared-view package-owner)
-              (owned_view.compiler-owned-shared-view manifest.deps)
-              0
-              0
-              invocation)
-              [(Err status) status]
-              [(Failed
-                  inline-file-count
-                  inline-test-count
-                  inline-failed-file-count)
-                (tltest-run-package-integrations
-                  integration-sources
-                  tests-prefix
-                  target
-                  roots
-                  opt-level
-                  backend-mode
-                  test-mode
-                  backend-target
-                  manifest-dir
-                  package-owner
-                  manifest.deps
-                  inline-file-count
-                  inline-test-count
-                  inline-failed-file-count
-                  invocation)]
-              [(Ok inline-file-count inline-test-count)
-                (tltest-run-package-integrations
-                  integration-sources
-                  tests-prefix
-                  target
-                  roots
-                  opt-level
-                  backend-mode
-                  test-mode
-                  backend-target
-                  manifest-dir
-                  package-owner
-                  manifest.deps
-                  inline-file-count
-                  inline-test-count
-                  0
-                  invocation)])])))))
+        (let
+          [excluded : (Array String 10)
+            (tltest-package-reserved-test-dirs
+              (tltest-package-manifest-managed-integration?
+                (string.copy (& tests-prefix))))]
+          (match (package_source_core.package-source-discover-tests-for
+            "test"
+            (owned_view.compiler-owned-shared-view source-set)
+            (& excluded))
+            [(Err message)
+              (io.print-error
+                (cdiag.compiler-diagnostic-tool-message (ToolDiscovery) message))
+              1]
+            [(Ok integration-sources)
+              (match (tltest-package-run-sources
+                source-set.sources
+                tests-prefix
+                (owned_view.compiler-owned-shared-view target)
+                (owned_view.compiler-owned-shared-view roots)
+                opt-level
+                backend-mode
+                test-mode
+                backend-target
+                (owned_view.compiler-owned-shared-view manifest-dir)
+                (owned_view.compiler-owned-shared-view package-owner)
+                (owned_view.compiler-owned-shared-view manifest.deps)
+                0
+                0
+                invocation)
+                [(Err status) status]
+                [(Failed
+                    inline-file-count
+                    inline-test-count
+                    inline-failed-file-count)
+                  (tltest-run-package-integrations
+                    integration-sources
+                    tests-prefix
+                    target
+                    roots
+                    opt-level
+                    backend-mode
+                    test-mode
+                    backend-target
+                    manifest-dir
+                    package-owner
+                    manifest.deps
+                    inline-file-count
+                    inline-test-count
+                    inline-failed-file-count
+                    invocation)]
+                [(Ok inline-file-count inline-test-count)
+                  (tltest-run-package-integrations
+                    integration-sources
+                    tests-prefix
+                    target
+                    roots
+                    opt-level
+                    backend-mode
+                    test-mode
+                    backend-target
+                    manifest-dir
+                    package-owner
+                    manifest.deps
+                    inline-file-count
+                    inline-test-count
+                    0
+                    invocation)])]))))))
 
 (define (tltest-check-file-loaded
   [source : String]

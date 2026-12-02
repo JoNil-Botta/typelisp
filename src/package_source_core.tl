@@ -9,6 +9,7 @@
 ;; ordinary package source discovery skips them. Hosts without directory
 ;; enumeration fall back to the manifest entry source.
 (import stdlib.iterator)
+(import source_text_core as source_text)
 (import compiler_owned_view as owned_view)
 (import package_cache_inventory as cache_inventory)
 (import stdlib.fs)
@@ -559,21 +560,28 @@
 
 (define (package-source-sort-entries-from
   [entries : (& entries fs.FsStringVector)]
+  [excluded : (& excluded (Slice String))]
   [index : i64]
   [acc : svec.Vec])
   (:cold) : svec.Vec
   (if (>= index (fs.string-vector-len (& entries)))
     acc
-    (package-source-sort-entries-from
-      entries
-      (+ index 1)
-      (package-source-vec-insert
-        acc
-        (fs.string-vector-get (& entries) index "")))))
+    (let
+      [name : String (fs.string-vector-get (& entries) index "")]
+      (package-source-sort-entries-from
+        entries
+        excluded
+        (+ index 1)
+        (if (any? [skip excluded]
+          (string.eq name skip))
+          acc
+          (package-source-vec-insert acc name))))))
 
 (define (package-source-sort-entries [entries : fs.FsStringVector])
   (:cold) : svec.Vec
-  (package-source-sort-entries-from entries 0 (svec.new)))
+  (let
+    [excluded : (Array String 0) (make-array String 0)]
+    (package-source-sort-entries-from entries (& excluded) 0 (svec.new))))
 
 (define (package-source-dir-has-manifest? [dir : String])
   (:cold) : bool
@@ -638,18 +646,23 @@
       [(ErrIoStringVector error)
         (package-source-read-dir-error command dir error)]
       [(OkIoStringVector entries)
-        (package-source-scan-entries
-          command
-          root
-          relative
-          (package-source-sort-entries entries)
-          acc)])))
+        (if (and
+          (source_text.starts-with? (& relative) "tests/")
+          (fs.string-vector-contains? (& entries) ".typelisp-test-fixture"))
+          (Ok acc)
+          (package-source-scan-entries
+            command
+            root
+            relative
+            (package-source-sort-entries entries)
+            acc))])))
 
-(define (package-source-scan-optional-dir
+(define (package-source-scan-optional-dir-excluding
   [command : String]
   [root : String]
   [relative : String]
-  [acc : svec.Vec])
+  [acc : svec.Vec]
+  [excluded : (& excluded (Slice String))])
   (:cold) : ResultPackageSourceList
   (let
     [dir : String (package-source-root-join root relative)]
@@ -665,8 +678,23 @@
           command
           root
           relative
-          (package-source-sort-entries entries)
+          (package-source-sort-entries-from entries excluded 0 (svec.new))
           acc)])))
+
+(define (package-source-scan-optional-dir
+  [command : String]
+  [root : String]
+  [relative : String]
+  [acc : svec.Vec])
+  (:cold) : ResultPackageSourceList
+  (let
+    [excluded : (Array String 0) (make-array String 0)]
+    (package-source-scan-optional-dir-excluding
+      command
+      root
+      relative
+      acc
+      (& excluded))))
 
 (define (package-source-scan-root
   [command : String]
@@ -1023,11 +1051,17 @@
 
 (define (package-source-discover-tests-for
   [command : String]
-  [source-set : PackageSourceSet])
+  [source-set : PackageSourceSet]
+  [excluded : (& excluded (Slice String))])
   (:cold) : ResultPackageSourceList
   (let
     [root : String source-set.manifest-dir]
-    (package-source-scan-optional-dir command root "tests" (svec.new))))
+    (package-source-scan-optional-dir-excluding
+      command
+      root
+      "tests"
+      (svec.new)
+      excluded)))
 
 ;; Source-set provenance transcript -------------------------------------------------
 ;;

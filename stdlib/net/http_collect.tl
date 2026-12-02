@@ -1,5 +1,8 @@
 ;# Opt-in bounded collection of an HTTP/1.1 exchange response.
 ;#
+;# From a checkout, use `--stdlib-root stdlib` to resolve this module.
+;# Installed-compiler packaging is tracked in #10405.
+;#
 ;# Call collect-limit before moving the response from exchange-head-step.
 ;# Pass the head and its body together to collect-start. For each
 ;# HttpCollectPending, follow its exchange interest and call collect-step

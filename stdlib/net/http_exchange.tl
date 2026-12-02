@@ -1,5 +1,8 @@
 ;# One outstanding HTTP/1.1 request over a caller-supplied duplex transport.
 ;#
+;# From a checkout, use `--stdlib-root stdlib` to resolve this module and
+;# its codec dependencies. Installed-compiler packaging is tracked in #10405.
+;#
 ;# Transfer a connected adapter to exchange-open, then pass the connection to
 ;# exchange-start with an origin-form request and no request body. Content-Length
 ;# zero is allowed. Fixed and chunked uploads, Expect, CONNECT, and switching

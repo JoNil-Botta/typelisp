@@ -201,7 +201,7 @@ for binary in "$RUN/bt.internal" "$RUN/bt.full" "$RUN/dwarf/0.elf" "$RUN/dwarf/2
 done
 # The runtime bounds each displayed name. Other frames remain available.
 awk 'BEGIN { for (i=0;i<4100;i++) name=name "a" } { gsub(/backtrace-middle/,name); print }' "$bt_source" > "$RUN/long.tl"
-"$TL" compile --debug --opt-level 0 --no-prebuilt-stdlib --stdlib-root stdlib "$RUN/long.tl" -o "$RUN/long.s"
+"$TL" compile "$RUN/long.tl" --debug --opt-level 0 --no-prebuilt-stdlib --stdlib-root stdlib -o "$RUN/long.s"
 "$TL" assemble "$RUN/long.s" -o "$RUN/long.o"
 denied "$RUN/static-elf" "$RUN/long.o" -o "$RUN/long"
 capture "$RUN/long-run" env TYPELISP_BACKTRACE=full "$RUN/long"

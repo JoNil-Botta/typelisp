@@ -55,33 +55,30 @@
           (set! borrow (shr (- (- byte order-byte) borrow) 63))))
       (!= (bit-and (secret.nonzero-mask-u64 bits) borrow) (cast 0 : u64)))))
 
-(unsafe
-  (define (construct-operation [input : secret.SecretTransferInput]) : ScalarResult
-    (match (unsafe
-      (secret.transfer-fixed-input
-        (secret.SecretTransferInput input.value)
-        (secret.Secret32)))
-      [(SecretNominalErr error) (ScalarErr (StorageError error))]
-      [(SecretNominalOk owner)
-        (match (unsafe
-          (secret.nominal-read-pointer (& owner) 0 32))
-          [(SecretReadErr error)
-            (secret.close-nominal owner)
-            (ScalarErr (StorageError error))]
-          [(SecretReadOk data)
-            (if (unsafe
-              (canonical? data))
-              (ScalarOk (PrivateScalar owner))
-              (begin
-                (secret.close-nominal owner)
-                (ScalarErr (InvalidScalar))))])])))
-
 ;: Consume one fixed owner and reclaim retired validation frames on every exit.
 (define (construct [input : secret.SecretTransferInput]) : ScalarResult
   (let
     [result
-      (unsafe
-        (construct-operation (secret.SecretTransferInput input.value)))]
+      ((lambda ([input : secret.SecretTransferInput]) : ScalarResult
+          (match (unsafe
+            (secret.transfer-fixed-input
+              (secret.SecretTransferInput input.value)
+              (secret.Secret32)))
+            [(SecretNominalErr error) (ScalarErr (StorageError error))]
+            [(SecretNominalOk owner)
+              (match (unsafe
+                (secret.nominal-read-pointer (& owner) 0 32))
+                [(SecretReadErr error)
+                  (secret.close-nominal owner)
+                  (ScalarErr (StorageError error))]
+                [(SecretReadOk data)
+                  (if (unsafe
+                    (canonical? data))
+                    (ScalarOk (PrivateScalar owner))
+                    (begin
+                      (secret.close-nominal owner)
+                      (ScalarErr (InvalidScalar))))])]))
+        (secret.SecretTransferInput input.value))]
     (scrub.tree!)
     result))
 
@@ -390,109 +387,53 @@
           (set! bits (bit-or bits (word w 2 i))))
         (!= (secret.nonzero-mask-u64 bits) (cast 0 : u64))))))
 
-(unsafe
-  (define (generator-operation [key : (& PrivateScalar)]) : ShareResult
-    (let
-      [data
-        (match (unsafe
-          (secret.nominal-read-pointer (& key.scalar) 0 32))
-          [(SecretReadErr error) (return (ShareErr (StorageError error)))]
-          [(SecretReadOk ptr) ptr])]
-      (match (secret.bytes-new 640)
-        [(SecretBytesErr error) (ShareErr (StorageError error))]
-        [(SecretBytesOk owned)
-          (with
-            ([workspace owned secret.close-bytes])
-            (let
-              [w
-                (match (unsafe
-                  (secret.bytes-write-pointer (&mut workspace) 0 640))
-                  [(SecretWriteErr error)
-                    (return (ShareErr (StorageError error)))]
-                  [(SecretWriteOk raw)
-                    (unsafe
-                      (ptr-cast raw : (MutPtr u32)))])]
-              [point : p.P256PublicPoint
-                (p.P256PublicPoint
-                  (p.P256Field p.p256-gx-limbs)
-                  (p.P256Field p.p256-gy-limbs))]
-              (unless
-                (unsafe
-                  (multiply! w data (& point) true))
-                (return (ShareErr (UnexpectedInfinity))))
-              ;; Only a generator multiple can cross this declassification boundary.
-              (for [i (iterator.range 0 8)]
-                (set!
-                  (array-ref point.x.limbs i)
-                  (unsafe
-                    (cast (word w 0 i) : u32)))
-                (set!
-                  (array-ref point.y.limbs i)
-                  (unsafe
-                    (cast (word w 1 i) : u32))))
-              (ShareOk point)))]))))
-
 ;: Derive the public generator multiple, suitable for public-point-to-bytes.
 (define (generator-share [key : (& PrivateScalar)]) : ShareResult
   (let
     [result
-      (unsafe
-        (generator-operation key))]
+      ((lambda ([key : (& PrivateScalar)]) : ShareResult
+          (let
+            [data
+              (match (unsafe
+                (secret.nominal-read-pointer (& key.scalar) 0 32))
+                [(SecretReadErr error) (return (ShareErr (StorageError error)))]
+                [(SecretReadOk ptr) ptr])]
+            (match (secret.bytes-new 640)
+              [(SecretBytesErr error) (ShareErr (StorageError error))]
+              [(SecretBytesOk owned)
+                (with
+                  ([workspace owned secret.close-bytes])
+                  (let
+                    [w
+                      (match (unsafe
+                        (secret.bytes-write-pointer (&mut workspace) 0 640))
+                        [(SecretWriteErr error)
+                          (return (ShareErr (StorageError error)))]
+                        [(SecretWriteOk raw)
+                          (unsafe
+                            (ptr-cast raw : (MutPtr u32)))])]
+                    [point : p.P256PublicPoint
+                      (p.P256PublicPoint
+                        (p.P256Field p.p256-gx-limbs)
+                        (p.P256Field p.p256-gy-limbs))]
+                    (unless
+                      (unsafe
+                        (multiply! w data (& point) true))
+                      (return (ShareErr (UnexpectedInfinity))))
+                    ;; Only a generator multiple can cross this declassification boundary.
+                    (for [i (iterator.range 0 8)]
+                      (set!
+                        (array-ref point.x.limbs i)
+                        (unsafe
+                          (cast (word w 0 i) : u32)))
+                      (set!
+                        (array-ref point.y.limbs i)
+                        (unsafe
+                          (cast (word w 1 i) : u32))))
+                    (ShareOk point)))])))
+        key)]
     (scrub.tree!)
     result))
-
-(unsafe
-  (define (peer-operation
-    [key : (& PrivateScalar)]
-    [encoded : (& bytes)]
-    [sink : (&mut secret.SecretFixed)]) : DeriveStatus
-    (let
-      [point
-        (match (p.public-point-parse encoded)
-          [(ErrP256PublicPoint error) (return (DeriveErr (InvalidPoint error)))]
-          [(OkP256PublicPoint parsed) parsed])]
-      [output
-        (match (unsafe
-          (secret.fixed-write-pointer sink 0 32))
-          [(SecretWriteErr error) (return (DeriveErr (StorageError error)))]
-          [(SecretWriteOk ptr) ptr])]
-      [capacity : i64
-        (unsafe
-          (secret.live-capacity sink.handle.storage sink.handle.generation))]
-      (when
-        (!= capacity 32)
-        (return
-          (DeriveErr (StorageError (secret.SecretLengthMismatch 32 capacity)))))
-      (let
-        [data
-          (match (unsafe
-            (secret.nominal-read-pointer (& key.scalar) 0 32))
-            [(SecretReadErr error) (return (DeriveErr (StorageError error)))]
-            [(SecretReadOk ptr) ptr])]
-        (match (secret.bytes-new 640)
-          [(SecretBytesErr error) (DeriveErr (StorageError error))]
-          [(SecretBytesOk owned)
-            (with
-              ([workspace owned secret.close-bytes])
-              (let
-                [w
-                  (match (unsafe
-                    (secret.bytes-write-pointer (&mut workspace) 0 640))
-                    [(SecretWriteErr error)
-                      (return (DeriveErr (StorageError error)))]
-                    [(SecretWriteOk raw)
-                      (unsafe
-                        (ptr-cast raw : (MutPtr u32)))])]
-                (unless
-                  (unsafe
-                    (multiply! w data (& point) false))
-                  (return (DeriveErr (UnexpectedInfinity))))
-                (for [i (iterator.range 0 32)]
-                  (unsafe
-                    (ptr-write!
-                      (ptr-offset output (- 31 i))
-                      (cast (shr (word w 0 (/ i 4)) (* 8 (% i 4))) : u8))))
-                (DeriveOk)))])))))
 
 ;: Validate a SEC1 peer, then write its multiplied affine x to a live Secret32.
 (define (peer-x!
@@ -501,7 +442,64 @@
   [sink : (&mut secret.SecretFixed)]) : DeriveStatus
   (let
     [result
-      (unsafe
-        (peer-operation key encoded sink))]
+      ((lambda ([key : (& PrivateScalar)]
+          [encoded : (& bytes)]
+          [sink : (&mut secret.SecretFixed)]) : DeriveStatus
+          (let
+            [point
+              (match (p.public-point-parse encoded)
+                [(ErrP256PublicPoint error)
+                  (return (DeriveErr (InvalidPoint error)))]
+                [(OkP256PublicPoint parsed) parsed])]
+            [output
+              (match (unsafe
+                (secret.fixed-write-pointer sink 0 32))
+                [(SecretWriteErr error)
+                  (return (DeriveErr (StorageError error)))]
+                [(SecretWriteOk ptr) ptr])]
+            [capacity : i64
+              (unsafe
+                (secret.live-capacity
+                  sink.handle.storage
+                  sink.handle.generation))]
+            (when
+              (!= capacity 32)
+              (return
+                (DeriveErr
+                  (StorageError (secret.SecretLengthMismatch 32 capacity)))))
+            (let
+              [data
+                (match (unsafe
+                  (secret.nominal-read-pointer (& key.scalar) 0 32))
+                  [(SecretReadErr error)
+                    (return (DeriveErr (StorageError error)))]
+                  [(SecretReadOk ptr) ptr])]
+              (match (secret.bytes-new 640)
+                [(SecretBytesErr error) (DeriveErr (StorageError error))]
+                [(SecretBytesOk owned)
+                  (with
+                    ([workspace owned secret.close-bytes])
+                    (let
+                      [w
+                        (match (unsafe
+                          (secret.bytes-write-pointer (&mut workspace) 0 640))
+                          [(SecretWriteErr error)
+                            (return (DeriveErr (StorageError error)))]
+                          [(SecretWriteOk raw)
+                            (unsafe
+                              (ptr-cast raw : (MutPtr u32)))])]
+                      (unless
+                        (unsafe
+                          (multiply! w data (& point) false))
+                        (return (DeriveErr (UnexpectedInfinity))))
+                      (for [i (iterator.range 0 32)]
+                        (unsafe
+                          (ptr-write!
+                            (ptr-offset output (- 31 i))
+                            (cast (shr (word w 0 (/ i 4)) (* 8 (% i 4))) : u8))))
+                      (DeriveOk)))]))))
+        key
+        encoded
+        sink)]
     (scrub.tree!)
     result))

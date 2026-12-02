@@ -4,7 +4,7 @@
 (import stdlib.net)
 (import stdlib.net.dns.wire)
 (import stdlib.net.ip)
-(import stdlib.net.resolver as resolver)
+(import stdlib.net.resolver)
 (import stdlib.net.resolver_config as config)
 (import stdlib.net.resolver_policy as policy)
 (import stdlib.net.resolver_query as query)

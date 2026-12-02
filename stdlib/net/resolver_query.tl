@@ -51,7 +51,9 @@
   (DeadlineExpired)
   (InvalidInput)
   (Unavailable)
-  (EntropyFailure))
+  (EntropyFailure)
+  (ClockUnavailable)
+  (ExchangeBudgetExceeded))
 
 ;: Whether the failure carried a checked socket error and host code.
 (defenum SocketFailure
@@ -133,10 +135,30 @@
   (Ready i64)
   (Stopped QueryError))
 
-;: Shared deadline and capabilities carried across all questions in a chain.
+;: Optional DNS I/O. Local and cache-only results require only a clock and
+;: cancellation predicate. When supplied, the adapter must use the same clock.
+(defenum DnsTransport
+  (NoTransport)
+  (ConnectedTransport net.NetAdapter (-> QueryId)))
+
+;: Injected monotonic clock, cancellation and optional connected DNS I/O.
+(defstruct Runtime
+  (clock-context i64)
+  (now-ms (-> i64 i64))
+  (canceled (-> bool))
+  (dns DnsTransport))
+
+;: Shared progress budget for one public resolve call.
 (defstruct QueryBudget
-  (capabilities Capabilities)
-  (deadline i64))
+  (runtime Runtime)
+  (deadline i64)
+  (last-now i64)
+  (exchanges-left i64))
+
+;: Start a budget. Each UDP or TCP exchange costs one unit, including a failed
+;: bind/connect, an EDNS downgrade, TCP fallback and CNAME follow-up.
+(define (new-budget [runtime : Runtime] [deadline : i64] [max-exchanges : i64]) : QueryBudget
+  (QueryBudget runtime deadline -1 max-exchanges))
 
 ;: One server turn, including the deadline shared by its sub-attempts.
 (defstruct Attempt
@@ -179,23 +201,28 @@
     [_ 6]))
 
 ;: Check cancellation and both deadlines before using a clock sample.
-(define (clock-check [budget : QueryBudget] [attempt-deadline : i64]) : ClockCheck
-  (when (budget.capabilities.canceled) (return (Stopped (failure (Canceled)))))
+(define (clock-check [budget : (&mut QueryBudget)] [attempt-deadline : i64]) : ClockCheck
+  (when (budget.runtime.canceled) (return (Stopped (failure (Canceled)))))
   (let
-    [adapter : net.NetAdapter budget.capabilities.transport]
-    [now : i64 (adapter.now-ms adapter.context)]
+    [now : i64 (budget.runtime.now-ms budget.runtime.clock-context)]
     (cond
-      [(< now 0) (Stopped (failure (Unavailable)))]
-      [(>= now budget.deadline) (Stopped (failure (DeadlineExpired)))]
-      [(>= now attempt-deadline) (Stopped (failure (Timeout)))]
-      [else (Ready now)])))
+      [(or (< now 0) (< now budget.last-now))
+        (Stopped (failure (ClockUnavailable)))]
+      [else
+        (set! budget.last-now now)
+        (cond
+          [(>= now budget.deadline) (Stopped (failure (DeadlineExpired)))]
+          [(>= now attempt-deadline) (Stopped (failure (Timeout)))]
+          [else (Ready now)])])))
 
 ;: Thread the attempt deadline and cancellation probe into socket operations.
 (define (exchange-limits
-  [budget : QueryBudget]
+  [budget : (& QueryBudget)]
   [attempt : Attempt]
   [work : i64]) : net.NetLimits
-  (net.NetLimits (Deadline attempt.deadline) budget.capabilities.canceled work))
+  (match (& budget.runtime)
+    [(Runtime _ _ canceled _)
+      (net.NetLimits (Deadline attempt.deadline) canceled work)]))
 
 ;: Convert a normalized nameserver tuple to the socket facade representation.
 (define (endpoint [server : (& config.Nameserver)]) : net.SocketAddr
@@ -242,13 +269,20 @@
 ;: The wire codec bounds and canonicalizes every label. Apply the same LDH
 ;: host restriction as resolver policy before following a decoded target.
 (define (host-name? [name : (& wire.DnsName)]) : bool
-  (when (<= name.len 1) (return false))
+  (when
+    (or
+      (<= name.len 1)
+      (> name.len (length name.octets))
+      (!= (array-ref name.octets (- name.len 1)) 0))
+    (return false))
   (let
     [cursor : i64 0]
     (while (< cursor (- name.len 1))
       (let
         [start : i64 (+ cursor 1)]
-        [end : i64 (+ start (cast (array-ref name.octets cursor) : i64))]
+        [size : i64 (cast (array-ref name.octets cursor) : i64)]
+        [end : i64 (+ start size)]
+        (when (or (= size 0) (> size 63) (>= end name.len)) (return false))
         (for [index (iterator.range start end)]
           (let
             [octet : u8 (array-ref name.octets index)]
@@ -495,7 +529,7 @@
 ;: Connect, record the endpoint tuple, send and inspect bounded connected datagrams.
 (define (udp-io
   [socket : (&mut net.UdpSocket)]
-  [budget : QueryBudget]
+  [budget : (&mut QueryBudget)]
   [attempt : Attempt]
   [question : (& wire.DnsQuestion)]
   [identity : AnswerIdentity]
@@ -503,7 +537,7 @@
   [request : (& byte_buf.ByteBuf)]
   [edns? : bool]) : Exchange
   (let
-    [limits : net.NetLimits (exchange-limits budget attempt 1024)]
+    [limits : net.NetLimits (exchange-limits (& (deref budget)) attempt 1024)]
     (match (net.udp-connect! socket attempt.remote limits)
       [(Err error) (return (socket-failure error))]
       [(Ok) unit])
@@ -579,7 +613,7 @@
 ;: Write one framed question and read exactly one framed reply.
 (define (tcp-io
   [socket : (&mut net.TcpStream)]
-  [budget : QueryBudget]
+  [budget : (&mut QueryBudget)]
   [attempt : Attempt]
   [question : (& wire.DnsQuestion)]
   [identity : AnswerIdentity]
@@ -587,7 +621,7 @@
   [request : (& byte_buf.ByteBuf)]
   [edns? : bool]) : Exchange
   (let
-    [limits : net.NetLimits (exchange-limits budget attempt 131072)]
+    [limits : net.NetLimits (exchange-limits (& (deref budget)) attempt 131072)]
     [request-length : i64 (byte_buf.len request)]
     [frame : byte_buf.ByteBuf
       (wire.push-u16
@@ -660,7 +694,7 @@
 
 ;: Draw an ID and own one fresh socket through the complete exchange and close.
 (define (exchange
-  [budget : QueryBudget]
+  [budget : (&mut QueryBudget)]
   [attempt : Attempt]
   [identity : AnswerIdentity]
   [edns? : bool]
@@ -668,17 +702,39 @@
   (match (clock-check budget attempt.deadline)
     [(Stopped error) (return (Exhausted error))]
     [(Ready _) unit])
+  (when (<= budget.exchanges-left 0) (return (failed (ExchangeBudgetExceeded))))
+  (match (deref (& budget.runtime.dns))
+    [(NoTransport) (failed (Unavailable))]
+    [(ConnectedTransport adapter entropy)
+      (-= budget.exchanges-left 1)
+      (exchange-with-adapter
+        budget
+        attempt
+        identity
+        edns?
+        transport
+        adapter
+        entropy)]))
+
+;: Encode the question and drive the selected connected transport.
+(define (exchange-with-adapter
+  [budget : (&mut QueryBudget)]
+  [attempt : Attempt]
+  [identity : AnswerIdentity]
+  [edns? : bool]
+  [transport : Transport]
+  [adapter : net.NetAdapter]
+  [entropy : (-> QueryId)]) : Exchange
   (let
     [id : u16
-      (match (budget.capabilities.entropy)
+      (match (entropy)
         [(FreshId value) value]
         [(EntropyUnavailable) (return (failed (EntropyFailure)))])]
     [question : wire.DnsQuestion
       (wire.DnsQuestion identity.terminal identity.question.qtype 1)]
     [request : byte_buf.ByteBuf
       (wire.encode-question (& question.name) question.qtype id true edns?)]
-    [adapter : net.NetAdapter budget.capabilities.transport]
-    [limits : net.NetLimits (exchange-limits budget attempt 1024)]
+    [limits : net.NetLimits (exchange-limits (& (deref budget)) attempt 1024)]
     (match transport
       [(Udp)
         (match (net.udp-bind adapter (wildcard attempt.remote) limits)
@@ -715,7 +771,7 @@
 
 ;: Drive the EDNS downgrade and TCP transitions within one server turn.
 (define (attempt-server
-  [budget : QueryBudget]
+  [budget : (&mut QueryBudget)]
   [attempt : Attempt]
   [identity : AnswerIdentity]) : Exchange
   (let
@@ -743,7 +799,7 @@
 ;: Try servers in snapshot order for two rounds and retain the strongest retry error.
 (define (ask
   [snapshot : (& config.ResolverConfig)]
-  [budget : QueryBudget]
+  [budget : (&mut QueryBudget)]
   [identity : AnswerIdentity]) : Exchange
   (let
     [worst : QueryError (failure (Timeout))]
@@ -801,6 +857,30 @@
           (return false))))
     true))
 
+;: Drive one canonical address question with the caller's remaining budget.
+(define (resolve-question
+  [question : wire.DnsQuestion]
+  [snapshot : (& config.ResolverConfig)]
+  [budget : (&mut QueryBudget)]) : ResolverQuestionOutcome
+  (when
+    (or
+      (< budget.deadline 0)
+      (!= question.qclass 1)
+      (and (!= question.qtype 1) (!= question.qtype 28))
+      (not (host-name? (& question.name)))
+      (not (valid-snapshot? snapshot)))
+    (return (QueryFailed (failure (InvalidInput)))))
+  (let
+    [identity : AnswerIdentity
+      (AnswerIdentity question question.name (make-array CnameEdge 8) 0 -1)]
+    (while true
+      (match (ask snapshot budget identity)
+        [(Answered outcome) (return outcome)]
+        [(Follow next) (set! identity next)]
+        [(Exhausted error) (return (QueryFailed error))]
+        [_ (return (QueryFailed (failure (MalformedResponse))))]))
+    (QueryFailed (failure (LimitExceeded)))))
+
 ;: Resolve a rooted canonical policy name with one absolute monotonic deadline.
 ;: Pass qtype 1 for A or 28 for AAAA. The class is always IN. Results own only
 ;: inline normalized values, with per-packet decoder scratch reclaimed before the next receive.
@@ -810,40 +890,27 @@
   [snapshot : (& config.ResolverConfig)]
   [deadline : i64]
   [capabilities : Capabilities]) : ResolverQuestionOutcome
-  (when
-    (or
-      (< deadline 0)
-      (not (names.rooted? name))
-      (and (!= qtype 1) (!= qtype 28))
-      (not (valid-snapshot? snapshot)))
-    (return (QueryFailed (failure (InvalidInput)))))
-  (let
-    [wire-name : wire.DnsName
-      (match (wire.parse-name (names.text name))
-        [(DnsNameOk parsed) parsed]
-        [(DnsNameErr error)
-          (return
-            (QueryFailed
-              (failure
-                (match error.kind
-                  [(DnsLimitExceeded) (LimitExceeded)]
-                  [(DnsMalformed) (InvalidInput)]))))])]
-    (unless
-      (host-name? (& wire-name))
-      (return (QueryFailed (failure (InvalidInput)))))
-    (let
-      [budget : QueryBudget (QueryBudget capabilities deadline)]
-      [identity : AnswerIdentity
-        (AnswerIdentity
-          (wire.DnsQuestion wire-name qtype 1)
-          wire-name
-          (make-array CnameEdge 8)
-          0
-          -1)]
-      (while true
-        (match (ask snapshot budget identity)
-          [(Answered outcome) (return outcome)]
-          [(Follow next) (set! identity next)]
-          [(Exhausted error) (return (QueryFailed error))]
-          [_ (return (QueryFailed (failure (MalformedResponse))))]))
-      (QueryFailed (failure (LimitExceeded))))))
+  (unless (names.rooted? name) (return (QueryFailed (failure (InvalidInput)))))
+  (match (wire.parse-name (names.text name))
+    [(DnsNameErr error)
+      (QueryFailed
+        (failure
+          (match error.kind
+            [(DnsLimitExceeded) (LimitExceeded)]
+            [(DnsMalformed) (InvalidInput)])))]
+    [(DnsNameOk parsed)
+      (let
+        [adapter : net.NetAdapter capabilities.transport]
+        [budget : QueryBudget
+          (new-budget
+            (Runtime
+              adapter.context
+              adapter.now-ms
+              capabilities.canceled
+              (ConnectedTransport adapter capabilities.entropy))
+            deadline
+            (* 9 (* 16 3)))]
+        (resolve-question
+          (wire.DnsQuestion parsed qtype 1)
+          snapshot
+          (&mut budget)))]))

@@ -87,6 +87,12 @@
   (set! storage.last-now now)
   true)
 
+;: Maximum lifetime in seconds for validated positive and negative answers.
+(define positive-ttl-max : i64
+  86400)
+(define negative-ttl-max : i64
+  3600)
+
 ;: Compute saturating expiry after bounding the duration in seconds.
 (define (expiry-ms [now : i64] [ttl : i64] [cap : i64]) : i64
   (let
@@ -100,6 +106,33 @@
     (if (> now (- max-time duration))
       max-time
       (+ now duration))))
+
+;: Absolute expiry for a validated positive observed at a monotonic time.
+(define (positive-expiry [observed : i64] [ttl : i64]) : i64
+  (expiry-ms
+    observed
+    (if (> ttl 0)
+      ttl
+      0)
+    positive-ttl-max))
+
+;: Absolute expiry for a validated negative, or the observation time if uncached.
+(define (negative-expiry [observed : i64] [soa : NegativeSoa]) : i64
+  (match soa
+    [(NoSoa) observed]
+    [(ValidatedSoa ttl minimum)
+      (if (or
+        (<= ttl 0)
+        (<= minimum 0)
+        (> ttl 4294967295)
+        (> minimum 4294967295))
+        observed
+        (expiry-ms
+          observed
+          (if (< ttl minimum)
+            ttl
+            minimum)
+          negative-ttl-max))]))
 
 ;: Packed address width, selected by the IN question type.
 (define (address-width [qtype : u16]) : i64
@@ -302,6 +335,28 @@
         (+= index 1)))
     (CacheMiss)))
 
+;: Inspect live positives without updating recency. A terminal denial can
+;: invalidate both exact keys and cached aliases ending at that terminal.
+(define (has-positive?
+  [cache : (& Cache)]
+  [name : (& wire.DnsName)]
+  [now : i64]) : bool
+  (let
+    [index : i64 0]
+    (while (< index cache.storage.count)
+      (let
+        [entry : CacheEntry (array-ref cache.storage.entries index)]
+        (when
+          (and
+            (> entry.address-count 0)
+            (> entry.expiry now)
+            (or
+              (key-name-eq? (& cache.storage) entry name)
+              (terminal-name-eq? (& cache.storage) entry name)))
+          (return true)))
+      (+= index 1))
+    false))
+
 ;: Compare the exact key and the terminal address set. Only a cacheable
 ;: response invalidates conflicts. An incoming NXDOMAIN covers both QTYPEs.
 (define (remove-conflicts!
@@ -397,92 +452,95 @@
       (+= storage.count 1)
       (Cached))))
 
-;: Insert validated terminal addresses under the original IN question.
-;: Targets are the ordered CNAME chain, excluding the original owner. TTL is
-;: the query validator's minimum across the addresses and all CNAME hops.
-(define (insert-positive!
+;: Retain a staged positive with its original absolute expiry.
+(define (retain-positive!
   [cache : (&mut cache Cache)]
   [question : (& wire.DnsQuestion)]
   [now : i64]
   [targets : (& targets (Slice wire.DnsName))]
   [addresses : (& (Slice ip.IpAddr))]
-  [ttl : i64]) : InsertResult
+  [expiry : i64]) : InsertResult
   (let
     [storage : (&mut cache CacheStorage) (&mut cache.storage)]
     (unless (accept-time! storage now) (return (InsertTimeError)))
     (purge-expired! storage now)
     (when
       (or
-        (<= ttl 0)
+        (<= expiry now)
+        (> expiry (positive-expiry now positive-ttl-max))
         (not (supported-question? question))
         (not (name-fits? (& question.name)))
         (> (length targets) 8))
       (return (Uncached)))
-    (let
-      [expiry : i64 (expiry-ms now ttl 86400)]
-      (when (= expiry now) (return (Uncached)))
-      (match (policy.select-addresses
-        (if (= question.qtype 1)
-          (OnlyV4)
-          (OnlyV6))
-        addresses)
-        [(AddressLimit) (Uncached)]
-        [(Selected selected)
-          (if (= selected.len 0)
-            (Uncached)
-            (store-positive! storage question targets (& selected) expiry))]))))
+    (match (policy.select-addresses
+      (if (= question.qtype 1)
+        (OnlyV4)
+        (OnlyV6))
+      addresses)
+      [(AddressLimit) (Uncached)]
+      [(Selected selected)
+        (if (= selected.len 0)
+          (Uncached)
+          (store-positive! storage question targets (& selected) expiry))])))
 
-;: Insert a negative only under the denied terminal name. SOA TTL and MINIMUM
-;: must both be validated unsigned 32-bit wire values.
-(define (insert-negative!
+;: Insert validated terminal addresses under the original IN question.
+;: Targets are the ordered CNAME chain, excluding the original owner. TTL is
+;: the query validator's minimum across the addresses and all CNAME hops.
+(define (insert-positive!
+  [cache : (&mut Cache)]
+  [question : (& wire.DnsQuestion)]
+  [now : i64]
+  [targets : (& (Slice wire.DnsName))]
+  [addresses : (& (Slice ip.IpAddr))]
+  [ttl : i64]) : InsertResult
+  (retain-positive!
+    cache
+    question
+    now
+    targets
+    addresses
+    (positive-expiry now ttl)))
+
+;: Retain a staged negative under the denied terminal and its original expiry.
+(define (retain-negative!
   [cache : (&mut cache Cache)]
   [question : (& wire.DnsQuestion)]
   [now : i64]
   [terminal : (& wire.DnsName)]
   [kind : NegativeKind]
-  [soa : NegativeSoa]) : InsertResult
+  [expiry : i64]) : InsertResult
   (let
     [storage : (&mut cache CacheStorage) (&mut cache.storage)]
     (unless (accept-time! storage now) (return (InsertTimeError)))
     (purge-expired! storage now)
     (unless
-      (and (supported-question? question) (name-fits? terminal))
+      (and
+        (> expiry now)
+        (<= expiry (expiry-ms now negative-ttl-max negative-ttl-max))
+        (supported-question? question)
+        (name-fits? terminal))
       (return (Uncached)))
-    (match soa
-      [(NoSoa) (Uncached)]
-      [(ValidatedSoa ttl minimum)
-        (when
-          (or
-            (<= ttl 0)
-            (<= minimum 0)
-            (> ttl 4294967295)
-            (> minimum 4294967295))
-          (return (Uncached)))
-        (let
-          [expiry : i64
-            (expiry-ms
-              now
-              (if (< ttl minimum)
-                ttl
-                minimum)
-              3600)]
-          [qtype : u16
-            (if (= kind (NameError))
-              0
-              question.qtype)]
-          (when (= expiry now) (return (Uncached)))
-          (remove-conflicts! storage qtype terminal terminal false)
-          (make-room! storage terminal.len)
-          (set!
-            (array-ref storage.entries storage.count)
-            (CacheEntry
-              expiry
-              storage.used
-              0
-              0
-              qtype
-              (cast terminal.len : u8)
-              0))
-          (push-name! storage terminal)
-          (+= storage.count 1)
-          (Cached))])))
+    (let
+      [qtype : u16
+        (if (= kind (NameError))
+          0
+          question.qtype)]
+      (remove-conflicts! storage qtype terminal terminal false)
+      (make-room! storage terminal.len)
+      (set!
+        (array-ref storage.entries storage.count)
+        (CacheEntry expiry storage.used 0 0 qtype (cast terminal.len : u8) 0))
+      (push-name! storage terminal)
+      (+= storage.count 1)
+      (Cached))))
+
+;: Insert a negative only under the denied terminal name. SOA TTL and MINIMUM
+;: must both be validated unsigned 32-bit wire values.
+(define (insert-negative!
+  [cache : (&mut Cache)]
+  [question : (& wire.DnsQuestion)]
+  [now : i64]
+  [terminal : (& wire.DnsName)]
+  [kind : NegativeKind]
+  [soa : NegativeSoa]) : InsertResult
+  (retain-negative! cache question now terminal kind (negative-expiry now soa)))

@@ -1,0 +1,543 @@
+(import git_checkout_materialize_core as stage)
+(import git_checkout_plan_core as plan)
+(import git_object_core as git)
+(import git_pack_core as pack)
+(import stdlib.byte_buf as bytes)
+(import stdlib.fs)
+(import stdlib.fs_rooted as rooted)
+(import stdlib.io)
+(import stdlib.iterator)
+(import stdlib.string)
+(import stdlib.thread)
+(import (thread.handle i64) as worker)
+(cfg
+  (all linux fs-rooted-linux-test-hooks)
+  (import stdlib.fs_rooted_linux as linux))
+(cfg
+  (all windows rooted-windows-test)
+  (import stdlib.fs_rooted_windows as windows))
+
+;; Six Git-generated objects: one commit, three trees, and two blobs.
+(define (fixture-pack [wide : bool]) : String
+  (if wide
+    "5041434b00000002000000069c08789c75c93b0ac3300c00d0dda7f0de451f2771a0942c39882cc9345093621cc8f17b82bef58dee1e31235a76f3220693b2e2bab072c6524cb32412cd840624094c85740212e2bace7561491ee41aefb3c7fd96f6fd787cca565e11e2030020e8d9da3186fffb508f7b5cddc30f6ca52953a105789c015100aeff3430303030206100296a12ef5743d30d4c779348606f0a9b42a813f7f0921a7fb5ec4cd374ee35cd313030363434207a003d53e8ae3bbd918c865e7623dd1b6ca06d84929a016318c1b3a94308564947e300f42118a305789c015300acff34303030302065006ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc53213130303735352072756e00858b48861f11fffc7d2a08838d60dee64e644ad2f1bf48cb616a67e1fd89a762c938261f20789c03000000000134789c2b2acde30200041101603c789ccb48cdc9c96728cf2fca49e102001d920447d696e77d0fe170a34f1252f2c20223be7a10c786b19f82e9c8398531b27dedfd"
+    "5041434b00000002000000069407789c75c9310ac3300c00c0ddafd09e45756c478652baf4219222d3404c825120cfef0b7aebf93003955c528a5a73b4a5922d55951f42ad244971a675cd2a4c14f8f2ef31e073733f778327bfe50508132262d0a3f7cdddfe7d68dbedd7b0f003e8b82270a903789c3331303030504864488c2ed6fd119f7144da512dfbc896ec08c32cc1278606066626260a550c7db1cbb3556eae981750d9c4287549de4752b4e11b002c8d145dab03789c013b00c4ff34303030302065004b825dc642cb6eb9a060e54bf8d69288fbee49043130303735352072756e00f5bdd214e01603ecd6c83be9f66d88579c588ec6ec781b5c20789c03000000000134789c2b2acde30200041101603c789ccb48cdc9c96728cf2fca49e102001d9204471a76a287c201bbf5787706308298a129ab074316"))
+
+(define (require [ok : bool] [message : String]) : unit
+  (unless ok (io.panic message)))
+
+(define (format-for [wide : bool]) : git.GitObjectFormat
+  (if wide
+    (git.Sha256)
+    (git.Sha1)))
+
+(define (oid [format : git.GitObjectFormat] [hex : (& str)]) : git.GitObjectId
+  (match (git.git-object-id-from-hex format hex)
+    [(Ok id) id]
+    [(Err message) (io.panic message)]))
+
+(define (keep-going) : bool
+  true)
+
+(define (decode-hex [hex : (& str)]) : bytes.ByteBuf
+  (let
+    [size : i64 (/ (string.string-length hex) 2)]
+    [data : bytes.ByteBuf (bytes.from-array (__tl_make-array u8 size))]
+    (for [i (iterator.range 0 size)]
+      (let
+        [high
+          (git.git-object-hex-digit (cast (string.char-at hex (* i 2)) : i64))]
+        [low
+          (git.git-object-hex-digit
+            (cast (string.char-at hex (+ (* i 2) 1)) : i64))]
+        (bytes.bytes-set!
+          (bytes.as-mut-bytes (&mut data))
+          i
+          (cast (+ (* high 16) low) : u8))))
+    data))
+
+(define (load-pack [wide : bool]) : pack.GitPackStore
+  (let
+    [data : bytes.ByteBuf (decode-hex (& (fixture-pack wide)))]
+    [size : i64 (bytes.bytes-length (bytes.as-bytes (& data)))]
+    (match (pack.new (format-for wide) (pack.default-limits))
+      [(Err _) (io.panic "pack reader")]
+      [(Ok reader)
+        (let
+          [step
+            (pack.feed-exact!
+              (&mut reader)
+              (bytes.as-bytes (& data))
+              keep-going)]
+          (require
+            (match (& step.progress)
+              [(PackEnd) (= size step.consumed)]
+              [_ false])
+            "pack feed")
+          (match (pack.finish
+            reader
+            (& (make-array git.GitObjectRecord 0))
+            keep-going)
+            [(Err _) (io.panic "pack verification")]
+            [(Ok store)
+              (require
+                (= (pack.object-count (& store)) 6)
+                "fixture object count")
+              store]))])))
+
+;; The store is read-only while workers are live. Each lookup checks the ceiling
+;; on the borrowed record before copying bytes into the current scope.
+(defenum FixtureStore
+  (Empty)
+  (Active pack.GitPackStore))
+
+(define fixture-store : FixtureStore
+  Empty)
+
+(define (lookup [hex : String] [ceiling : i64]) : plan.SourceResult
+  (let
+    [format (format-for (= (string.string-length (& hex)) 64))]
+    [id (oid format (& hex))]
+    (match (& fixture-store)
+      [(Empty) (Missing)]
+      [(Active store)
+        (match (pack.lookup-id store (& id))
+          [(Missing) (Missing)]
+          [(Found record)
+            (let
+              [length (string.string-length (& record.content))]
+              (if (> length ceiling)
+                (OverLimit)
+                (Object
+                  (git.GitObjectRecord
+                    id
+                    (pack.entry-kind (pack.kind-code (& record.kind)))
+                    (string.copy (& record.content)))
+                  length)))])])))
+
+(define (resolve-lookup [hex : String]) : git.ResultGitObjectRecord
+  (match (lookup hex 4096)
+    [(Object record _) (Ok record)]
+    [_ (Missing)]))
+
+(define (fixture-plan [wide : bool]) : plan.Plan
+  (let
+    [format (format-for wide)]
+    [hex : String
+      (if wide
+        "0d1d05d3b31905f2b2fd47beb08e9637b0f41645be45a08848660b78d5b49881"
+        "226f56c5d03bee6764acac8500214ea53bcf8a9e")]
+    [refs : (__tl_dyn-array git.GitAdvertisedRef)
+      (__tl_make-array git.GitAdvertisedRef 1)]
+    [digest (stage.native-digest format)]
+    (set!
+      (array-ref refs 0)
+      (git.GitAdvertisedRef "HEAD" (oid format (& hex)) false "" (git.Absent)))
+    (match (git.git-object-resolve-verified-commit
+      format
+      (git.ExactId hex)
+      (& refs)
+      (& (git.GitObjectLimits 4096 10 0 0 1 0 1))
+      resolve-lookup
+      digest)
+      [(Err reason) (io.panic reason)]
+      [(Ok commit)
+        (match (plan.build-plan
+          (& commit)
+          (plan.v1-limits)
+          (& (plan.Source lookup digest)))
+          [(Err _) (io.panic "fixture preflight")]
+          [(Ok checked) checked])])))
+
+(define (temp [parent : (& str)] [prefix : (& str)]) : String
+  (match (fs.try-create-temp-dir-in parent prefix)
+    [(OkIoString path) path]
+    [_ (io.panic "create temporary directory")]))
+
+(define (require-io [status : io.ResultIoUnit]) : unit
+  (match status
+    [(OkIoUnit) unit]
+    [_ (io.panic "fixture filesystem operation")]))
+
+(define (child [path : (& str)] [suffix : (& str)]) : String
+  (string.concat3-borrowed path "/" suffix))
+
+(define (put [path : (& str)] [text : (& str)]) : unit
+  (require-io (io.try-write-file path (bytes.str-as-bytes text))))
+
+(define (check-file [path : (& str)] [data : (& str)] [executable : bool]) : unit
+  (require
+    (fs.regular-file-matches? path (string.string-length data) executable)
+    "file size or mode")
+  (match (io.try-read-file path)
+    [(OkIoBytes content)
+      (let
+        [actual (bytes.bytes-to-string (bytes.as-bytes (& content)))]
+        (require (string.eq (& actual) data) "file bytes"))]
+    [_ (io.panic "read file")]))
+
+(define (check-absent [path : (& str)]) : unit
+  (match (io.try-read-file path)
+    [(OkIoBytes _) (io.panic "unexpected staged file")]
+    [_ unit]))
+
+(define (cleanup-stage [path : (& str)]) : unit
+  (require-io (fs.try-remove-file-if-exists (& (child path "a/run"))))
+  (require-io (fs.try-remove-file-if-exists (& (child path "z"))))
+  (require-io (fs.try-remove-dir-if-exists (& (child path "a/e"))))
+  (require-io (fs.try-remove-dir-if-exists (& (child path "a"))))
+  (require-io (fs.try-remove-dir path)))
+
+(define (options [flush : bool]) : stage.Options
+  (stage.Options flush rooted.never-cancelled))
+
+(define (require-success
+  [result : (stage.Result checked)]
+  [checked : (& checked plan.Plan)]) : unit
+  (match result
+    [(Ok inventory)
+      (require
+        (string.eq inventory (plan.inventory-bytes checked))
+        "exact inventory")]
+    [(Err _) (io.panic "materialization failed")]))
+
+(define (success-test [parent : (& str)] [wide : bool]) : unit
+  (let
+    [checked : plan.Plan (fixture-plan wide)]
+    [path : String (temp parent "valid")]
+    [repeat : String (temp parent "repeat")]
+    (require-success
+      (stage.materialize (& checked) (& path) lookup (options true))
+      (& checked))
+    (require-success
+      (stage.materialize (& checked) (& repeat) lookup (options false))
+      (& checked))
+    (match (fs.try-file-kind-no-follow (& (child (& path) "a/e")))
+      [(OkFsFileKind kind)
+        (require (fs.file-kind-directory? kind) "nested empty tree")]
+      [_ (io.panic "missing nested empty tree")])
+    (check-file (& (child (& path) "a/run")) "run\n" true)
+    (let
+      [binary (decode-hex "68656c6c6f00776f726c640a")]
+      [expected (bytes.bytes-to-string (bytes.as-bytes (& binary)))]
+      (check-file (& (child (& path) "z")) (& expected) false))
+    (match (stage.materialize (& checked) (& path) lookup (options false))
+      [(Err (Filesystem 0 (CreateDirectory) status))
+        (require
+          (match status.operation
+            [(AlreadyExists) true]
+            [_ false])
+          "existing directory")]
+      [_ (io.panic "reused stage succeeded")])
+    (cleanup-stage (& repeat))
+    (cleanup-stage (& path))))
+
+(define (existing-file-test [parent : (& str)] [checked : (& plan.Plan)]) : unit
+  (let
+    [path (temp parent "existing")]
+    [existing (child (& path) "z")]
+    (put (& existing) "caller bytes")
+    (match (stage.materialize checked (& path) lookup (options false))
+      [(Err (Filesystem 3 (CreateFile) status))
+        (require
+          (match status.operation
+            [(AlreadyExists) true]
+            [_ false])
+          "existing file")]
+      [_ (io.panic "existing file was replaced")])
+    (check-file (& existing) "caller bytes" false)
+    (cleanup-stage (& path))))
+
+(define cancel-requested : bool
+  false)
+
+(define (cancelled) : bool
+  cancel-requested)
+
+(define (cancel-lookup [hex : String] [size : i64]) : plan.SourceResult
+  (set! cancel-requested true)
+  (lookup hex size))
+
+(define (cancellation-test [parent : (& str)] [checked : (& plan.Plan)]) : unit
+  (let
+    [path (temp parent "cancel")]
+    (set! cancel-requested true)
+    (match (stage.materialize
+      checked
+      (& path)
+      lookup
+      (stage.Options true cancelled))
+      [(Err (Cancelled -1)) unit]
+      [_ (io.panic "initial cancellation")])
+    (set! cancel-requested false)
+    (match (stage.materialize
+      checked
+      (& path)
+      cancel-lookup
+      (stage.Options true cancelled))
+      [(Err (Cancelled 2)) unit]
+      [_ (io.panic "cancellation after lookup")])
+    (check-absent (& (child (& path) "a/run")))
+    (check-absent (& (child (& path) "z")))
+    (cleanup-stage (& path))))
+
+(define (broken-lookup [fault : i64]) : (-> String i64 plan.SourceResult)
+  (lambda ([hex : String] [size : i64]) : plan.SourceResult
+    (match (lookup hex size)
+      [(Object record length)
+        (cond
+          [(= fault 0) (Missing)]
+          [(= fault 1) (OverLimit)]
+          [(= fault 2)
+            (Object
+              (git.GitObjectRecord record.id (git.Tree) record.content)
+              length)]
+          [(= fault 3)
+            (Object (git.GitObjectRecord record.id (git.Blob) "abc") 3)]
+          [(= fault 4)
+            (Object (git.GitObjectRecord record.id (git.Blob) "extra") 5)]
+          [(= fault 5) (Object record (+ length 1))]
+          [(= fault 6)
+            (Object (git.GitObjectRecord record.id (git.Blob) "bad\n") length)]
+          [else
+            (Object
+              (git.GitObjectRecord
+                (oid (git.Sha1) "226f56c5d03bee6764acac8500214ea53bcf8a9e")
+                (git.Blob)
+                record.content)
+              length)])]
+      [_ (io.panic "expected fixture blob")])))
+
+(define (lookup-tests [parent : (& str)] [checked : (& plan.Plan)]) : unit
+  (for [fault (iterator.range 0 8)]
+    (let
+      [path (temp parent "lookup")]
+      (match (stage.materialize
+        checked
+        (& path)
+        (broken-lookup fault)
+        (options false))
+        [(Err (Blob 2 class))
+          (require
+            (match class
+              [(MissingObject) (= fault 0)]
+              [(ObjectKind) (= fault 2)]
+              [(ObjectLength) (or (= fault 1) (and (>= fault 3) (<= fault 5)))]
+              [(ObjectIdentity) (>= fault 6)]
+              [_ false])
+            "lookup failure class")]
+        [_ (io.panic "unverified blob accepted")])
+      (check-absent (& (child (& path) "a/run")))
+      (check-absent (& (child (& path) "z")))
+      (cleanup-stage (& path)))))
+
+(cfg
+  (not (any fs-rooted-linux-test-hooks rooted-windows-test))
+  (define concurrent-path : String
+    ""))
+
+(cfg
+  (not (any fs-rooted-linux-test-hooks rooted-windows-test))
+  (define (concurrent-attempt) : i64
+    (let
+      [checked : plan.Plan (fixture-plan false)]
+      (match (stage.materialize
+        (& checked)
+        (& concurrent-path)
+        lookup
+        (options false))
+        [(Ok _) 1]
+        [(Err (Filesystem 0 (CreateDirectory) status))
+          (match status.operation
+            [(AlreadyExists) 0]
+            [_ 10])]
+        [_ 10]))))
+
+(cfg
+  (not (any fs-rooted-linux-test-hooks rooted-windows-test))
+  (define (concurrent-test [parent : (& str)]) : unit
+    (set! concurrent-path (temp parent "concurrent"))
+    (match (worker.spawn
+      (lambda () : i64
+        (concurrent-attempt)))
+      [(I64SpawnErr reason) (io.panic reason)]
+      [(I64SpawnOk first)
+        (let
+          [second : i64 (concurrent-attempt)]
+          [joined : i64 (worker.join-value-or (worker.join first) 10)]
+          (require (= (+ joined second) 1) "one exclusive winner"))])
+    (check-file (& (child (& concurrent-path) "a/run")) "run\n" true)
+    (cleanup-stage (& concurrent-path))))
+
+(cfg
+  (all linux fs-rooted-linux-test-hooks)
+  (define (linux-fault
+    [parent : (& str)]
+    [checked : (& plan.Plan)]
+    [syscall-kind : i64]
+    [call : i64]
+    [closes : i64]) : unit
+    (let
+      [path (temp parent "io-fault")]
+      (linux.linux-rooted-test-reset!)
+      (linux.linux-rooted-test-fail-on! syscall-kind call 5)
+      (match (stage.materialize checked (& path) lookup (options true))
+        [(Err (Filesystem index phase status))
+          (require
+            (match phase
+              [(OpenRoot) (= index -1)]
+              [(CreateDirectory) (= index 0)]
+              [(CreateFile) (= index 2)]
+              [(FinishFile) (= index 2)]
+              [(CloseDirectory) (or (= index -1) (= index 0) (= index 1))])
+            "fault identifies the attempted entry")
+          (require
+            (or
+              (not (rooted.ok? status.operation))
+              (not (rooted.ok? status.close)))
+            "native fault details")]
+        [_ (io.panic "I/O fault accepted")])
+      (require
+        (=
+          (linux.linux-rooted-test-call-count
+            linux.fs-linux-rooted-syscall-kind-close)
+          closes)
+        "all issued handles closed once")
+      (linux.linux-rooted-test-reset!)
+      (cleanup-stage (& path)))))
+
+(cfg
+  (all linux fs-rooted-linux-test-hooks)
+  (define (linux-fault-tests [parent : (& str)] [checked : (& plan.Plan)]) : unit
+    (linux-fault parent checked linux.fs-linux-rooted-syscall-kind-openat 1 0)
+    (linux-fault parent checked linux.fs-linux-rooted-syscall-kind-mkdirat 1 1)
+    (linux-fault parent checked linux.fs-linux-rooted-syscall-kind-openat2 3 3)
+    (linux-fault parent checked linux.fs-linux-rooted-syscall-kind-write 1 4)
+    (linux-fault parent checked linux.fs-linux-rooted-syscall-kind-fchmod 3 4)
+    (linux-fault parent checked linux.fs-linux-rooted-syscall-kind-fsync 1 4)
+    ;; In preorder completion, e closes first, run second and root fifth.
+    (linux-fault parent checked linux.fs-linux-rooted-syscall-kind-close 1 3)
+    (linux-fault parent checked linux.fs-linux-rooted-syscall-kind-close 2 4)
+    (linux-fault parent checked linux.fs-linux-rooted-syscall-kind-close 5 5)))
+
+(cfg
+  (all linux fs-rooted-linux-test-hooks)
+  (define (cancel-after-write) : bool
+    (>
+      (linux.linux-rooted-test-call-count
+        linux.fs-linux-rooted-syscall-kind-write)
+      0)))
+
+(cfg
+  (all linux fs-rooted-linux-test-hooks)
+  (define (linux-cancel-write-test [parent : (& str)] [checked : (& plan.Plan)]) : unit
+    (let
+      [path (temp parent "cancel-write")]
+      (linux.linux-rooted-test-reset!)
+      (linux.linux-rooted-test-set-write-max! 2)
+      (match (stage.materialize
+        checked
+        (& path)
+        lookup
+        (stage.Options true cancel-after-write))
+        [(Err (Filesystem 2 (FinishFile) status))
+          (require
+            (and
+              (match status.operation
+                [(Cancelled) true]
+                [_ false])
+              (rooted.ok? status.close))
+            "cancelled write was closed")]
+        [_ (io.panic "write cancellation accepted")])
+      (require
+        (=
+          (linux.linux-rooted-test-call-count
+            linux.fs-linux-rooted-syscall-kind-close)
+          4)
+        "cancelled write closed all issued handles")
+      (linux.linux-rooted-test-reset!)
+      (check-absent (& (child (& path) "z")))
+      (cleanup-stage (& path)))))
+
+(cfg
+  (all windows rooted-windows-test)
+  (define (windows-lookup-fault [fault : windows.TestFault]) : (->
+      String
+      i64
+      plan.SourceResult)
+    (lambda ([hex : String] [size : i64]) : plan.SourceResult
+      (windows.inject! fault)
+      (lookup hex size))))
+
+(cfg
+  (all windows rooted-windows-test)
+  (define (windows-fault-tests
+    [parent : (& str)]
+    [checked : (& checked plan.Plan)]) : unit
+    (let
+      [faults
+        (array (windows.Query) (windows.ZeroWrite) (windows.FlushAndClose))]
+      (for [i (iterator.range 0 3)]
+        (let
+          [path (temp parent "io-fault")]
+          [before : i64 windows.test-close-count]
+          [result : (stage.Result checked)
+            (stage.materialize
+              checked
+              (& path)
+              (windows-lookup-fault (array-ref faults i))
+              (options true))]
+          (windows.inject! windows.Normal)
+          (match result
+            [(Err (Filesystem 2 op status))
+              (require
+                (match op
+                  [(CreateFile) (= i 0)]
+                  [(FinishFile)
+                    (match status.operation
+                      [(WriteFailure) (= i 1)]
+                      [(FlushFailure)
+                        (and
+                          (= i 2)
+                          (match status.close
+                            [(CloseFailure) true]
+                            [_ false]))]
+                      [_ false])]
+                  [_ false])
+                "native fault details")]
+            [_ (io.panic "I/O fault accepted")])
+          (require
+            (= (- windows.test-close-count before) 4)
+            "all issued handles closed once")
+          (cleanup-stage (& path)))))))
+
+(define (run) : i64
+  (let
+    [parent : String (temp "." "git-stage")]
+    [sentinel : String (child (& parent) "sentinel")]
+    (put (& sentinel) "outside")
+    (set! fixture-store (Active (load-pack false)))
+    (success-test (& parent) false)
+    (set! fixture-store (Active (load-pack true)))
+    (success-test (& parent) true)
+    (set! fixture-store (Active (load-pack false)))
+    (let
+      [checked : plan.Plan (fixture-plan false)]
+      (existing-file-test (& parent) (& checked))
+      (lookup-tests (& parent) (& checked))
+      (cancellation-test (& parent) (& checked))
+      (cfg
+        (all linux fs-rooted-linux-test-hooks)
+        (begin
+          (linux-fault-tests (& parent) (& checked))
+          (linux-cancel-write-test (& parent) (& checked))))
+      (cfg
+        (all windows rooted-windows-test)
+        (windows-fault-tests (& parent) (& checked))))
+    (cfg
+      (not (any fs-rooted-linux-test-hooks rooted-windows-test))
+      (concurrent-test (& parent)))
+    (check-file (& sentinel) "outside" false)
+    (require-io (fs.try-remove-file (& sentinel)))
+    (require-io (fs.try-remove-dir (& parent)))
+    42))

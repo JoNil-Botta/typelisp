@@ -591,25 +591,47 @@
         (source-tool-link-inputs-archives inputs)
         (source-tool-link-inputs-origins inputs))]))
 
-(define (source-tool-link-inputs-add-ast-list
+(define (source-tool-extern-link-inputs
   [inputs : SourceToolLinkInputs]
-  [items : (& items ast.AstExternLinkInputList)]
-  [index : i64])
+  [items : (& ast.AstExternLinkInputList)]
+  [owner : (& str)])
   (:cold) : SourceToolLinkInputs
-  (if (>= index (ast.ast-extern-link-input-list-len items))
-    inputs
-    (source-tool-link-inputs-add-ast-list
-      (source-tool-link-inputs-add-ast
-        inputs
-        (ast.ast-extern-link-input-list-get
-          items
-          index
-          (ast.ast-extern-link-input-fallback)))
-      items
-      (+ index 1))))
+  (let
+    [out : SourceToolLinkInputs inputs]
+    (for [index (iterator.range 0 (ast.ast-extern-link-input-list-len items))]
+      (let
+        [item : ast.AstExternLinkInput
+          (ast.ast-extern-link-input-list-get
+            items
+            index
+            (ast.ast-extern-link-input-fallback))]
+        (set!
+          out
+          (match (& item)
+            [(Lib value)
+              (source-tool-link-inputs-add-origin
+                out
+                "library"
+                (string.copy value)
+                (string.copy owner))]
+            [(Search value)
+              (source-tool-link-inputs-add-origin
+                out
+                "search-path"
+                (string.copy value)
+                (string.copy owner))]
+            [(Arg value)
+              (source-tool-link-inputs-add-origin
+                out
+                "arg"
+                (string.copy value)
+                (string.copy owner))]))
+        (set! out (source-tool-link-inputs-add-ast out item))))
+    out))
 
 (define (source-tool-link-inputs-from-decls
   [decls : (& ast.AstDeclList)]
+  [paths : (& ast.AstDeclPathList)]
   [inputs : SourceToolLinkInputs])
   (:cold) : SourceToolLinkInputs
   (let
@@ -618,10 +640,21 @@
       (match (ast.ast-decl-unwrapped
         (ast.ast-decl-list-ref-borrowed decls index))
         [(Extern _ _ _ metadata _)
-          (let
-            [items : ast.AstExternLinkInputList
-              (ast.ast-extern-metadata-link-inputs (deref metadata))]
-            (set! out (source-tool-link-inputs-add-ast-list out (& items) 0)))]
+          (match (& (deref metadata))
+            [(Metadata _ _ items _ _)
+              (when
+                (> (ast.ast-extern-link-input-list-len items) 0)
+                (let
+                  [owner : String
+                    (str_cat.str-cat
+                      "extern `"
+                      (ast.ast-extern-metadata-symbol (& (deref metadata)))
+                      "` ("
+                      (ast.ast-decl-path-list-get paths index "")
+                      ")")]
+                  (set!
+                    out
+                    (source-tool-extern-link-inputs out items (& owner)))))])]
         [_ unit]))
     out))
 
@@ -654,12 +687,13 @@
         cfgs
         opt-level)]
     (match (& loaded)
-      [(Ok decls _ _ _)
+      [(Ok decls paths _ _)
         (let
           [inputs : SourceToolLinkInputs
             (source-tool-link-inputs-merge
               (source-tool-link-inputs-from-decls
                 decls
+                paths
                 (source-tool-link-inputs-empty))
               (clone-source-tool-link-inputs link-inputs))]
           (set!

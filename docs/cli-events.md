@@ -84,7 +84,9 @@ require a schema version increment.
   can follow publication if releasing the lock fails.
 - **`link-plan`** carries `target` and the ordered native declaration
   `inputs` with `kind`, `value` and `declared_by`. Repeated declarations are
-  preserved. When a Windows link selects an external linker, `external_reason`
+  preserved. For source builds and runs, entries from `extern` metadata name
+  the external symbol and its declaring source path. They precede command-line
+  entries, whose `declared_by` is the option spelling. When a Windows link selects an external linker, `external_reason`
   identifies the requested debug or native feature, or the unresolved symbol.
   `native-tool` carries `role`, `tool`, `target` and `exit_code`.
   The current roles are `linker` and `archiver`. An exit code of null means
@@ -140,6 +142,11 @@ require a schema version increment.
   once, as the last record of a completed stream. Worker subprocesses
   contribute records in scheduler order and have no command-level status
   record of their own.
+
+Schema 1 reserves `diagnostic-summary` for the per-root error budget. The
+planned record follows the root's diagnostics and carries `reported_errors`,
+`budget`, `truncated`, `suppressed_declarations`, and `phase`. The `typecheck`
+phase also supplies `unchecked_declarations`. See [#7896](https://github.com/JoNil-Botta/typelisp/issues/7896).
 
 The ordinary source-to-assembly route reports `load`, `lower` (including
 expansion and checking), `optimize`, and `backend` as each operation runs.

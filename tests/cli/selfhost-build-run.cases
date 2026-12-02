@@ -606,7 +606,9 @@ sh : > "{{dir}}/cache-first.pause" && : > "{{dir}}/cache-second.pause"
 sh CCV_first_ready=$(cc_native_path "{{dir}}/cache-first.ready") && CCV_first_release=$(cc_native_path "{{dir}}/cache-first.pause")
 sh CCV_second_ready=$(cc_native_path "{{dir}}/cache-second.ready") && CCV_second_release=$(cc_native_path "{{dir}}/cache-second.pause")
 sh CACHE_FIXTURE_READY="{{first_ready}}" CACHE_FIXTURE_RELEASE="{{first_release}}" GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --deps-only --message-format json --manifest-path "{{dir}}/race/typelisp.pkg" --target {{host-target}} --opt-level 0 > "{{dir}}/cache-first.out" 2> "{{dir}}/cache-first.err" & CCV_first=$!
-sh CACHE_FIXTURE_READY="{{second_ready}}" CACHE_FIXTURE_RELEASE="{{second_release}}" GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --deps-only --message-format json --manifest-path "{{dir}}/race/typelisp.pkg" --target {{host-target}} --opt-level 0 > "{{dir}}/cache-second.out" 2> "{{dir}}/cache-second.err" & CCV_second=$!
+# On Linux allow group writes in the losing fetch's inherited creation mask
+# even when the runner uses 0022. Cleanup must still remove its Git tree.
+sh (if [ "{{host-target}}" = linux-x86_64 ]; then umask 0002 || exit 1; fi; CACHE_FIXTURE_READY="{{second_ready}}" CACHE_FIXTURE_RELEASE="{{second_release}}" GIT_CONFIG_GLOBAL="{{gitconfig}}" exec "{{compiler}}" build --deps-only --message-format json --manifest-path "{{dir}}/race/typelisp.pkg" --target {{host-target}} --opt-level 0) > "{{dir}}/cache-second.out" 2> "{{dir}}/cache-second.err" & CCV_second=$!
 sh WORKDIR="{{dir}}" wait_for_package_lock_text "{{dir}}/cache-first.ready" "dep-" "{{first}}" cache-first
 sh WORKDIR="{{dir}}" wait_for_package_lock_text "{{dir}}/cache-second.ready" "dep-" "{{second}}" cache-second
 step package-graph-github-cache-independent-stages

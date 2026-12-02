@@ -1797,12 +1797,12 @@
 
 (define (build-run-captured
   [context : String]
-  [command : process.ProcessCommand]
+  [captured : process.ResultProcessOutput]
   [git-operation : (& str)]
   [alias : (& str)]
   [report-invocation? : bool])
   (:cold) : ResultBuildString
-  (match (process.output command)
+  (match captured
     [(OkProcessOutput output)
       (let
         [status : i64 (process.output-status output)]
@@ -1872,7 +1872,16 @@
             "; unset it to keep dependency Git metadata local")))
       (match (build-run-captured
         context
-        command
+        ;; Cleanup requires every stage directory to be owner-controlled.
+        ;; Git mkdir honors the child umask for checkout and metadata paths.
+        (cfg
+          linux
+          (if (or
+            (string.eq operation "clone")
+            (string.eq operation "checkout"))
+            (process.output-mask-shared-writes command)
+            (process.output command))
+          (process.output command))
         operation
         alias
         report-invocation?)
@@ -3360,9 +3369,10 @@
       (try
         (build-run-captured
           "build: cannot resolve root compiler source identity"
-          (build_run_core.source-tool-git-rev-parse-command
-            (string.copy repo-root)
-            "HEAD")
+          (process.output
+            (build_run_core.source-tool-git-rev-parse-command
+              (string.copy repo-root)
+              "HEAD"))
           "rev-parse"
           ""
           true))]
@@ -3371,9 +3381,10 @@
       (try
         (build-run-captured
           "build: cannot resolve root compiler source tree"
-          (build_run_core.source-tool-git-rev-parse-command
-            repo-root
-            "HEAD^{tree}")
+          (process.output
+            (build_run_core.source-tool-git-rev-parse-command
+              repo-root
+              "HEAD^{tree}"))
           "rev-parse"
           ""
           true))]

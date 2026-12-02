@@ -29,6 +29,7 @@
 ;#       1)))
 ;# ```
 (import stdlib.clone)
+(import stdlib.format)
 (import stdlib.format_writer_core)
 (import stdlib.string)
 
@@ -256,6 +257,34 @@
 (define (ref [buf : (& buf ByteBuf)] [index : i64]) : u8
   (check-range (len buf) index 1)
   (array-ref buf.slots index))
+
+;: Read and render one live byte under the list entry guards.
+(define (debug-byte-entry!
+  [builder : (&mut builder (format.DebugList sink))]
+  [buf : (& ByteBuf)]
+  [index : i64]) : bool
+  (format.debug-list-entry! builder (ref buf index))
+  (format.debug-list-ready? builder))
+
+;: Render the live bytes through the canonical Debug owner hook.
+(define (debug
+  [buf : (& ByteBuf)]
+  [formatter : (&mut sink format.Formatter)]
+  [context : format.DebugContext]) : format.FormatResult
+  (if (format.debug-byte-list-open? formatter context)
+    (let
+      [builder (format.debug-list formatter context)]
+      (if (format.debug-list-ready? (& builder))
+        (let
+          [limit (len buf)]
+          [index : i64 0]
+          (while (< index limit)
+            (if (debug-byte-entry! (&mut builder) buf index)
+              (set! index (+ index 1))
+              (break))))
+        unit)
+      (format.debug-list-finish builder))
+    (format.formatter-result formatter)))
 
 ;: Overwrite live byte `index`, trapping when `index` is outside `[0, len)`.
 ;: Returns the same buffer value.

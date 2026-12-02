@@ -332,7 +332,7 @@
           (build_cli_core.build-package-emit
             (string.copy (& manifest-path))
             manifest
-            (& graph-options)
+            graph-options
             resolved
             lock-policy
             producer-identity

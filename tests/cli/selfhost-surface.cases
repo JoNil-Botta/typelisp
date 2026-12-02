@@ -90,7 +90,7 @@ case selfhost-cli-surface-cache
 run cache location --manifest-path "{{work}}/doc-package/typelisp.pkg"
 stderr empty
 stdout contains cache root
-stdout contains /target/typelisp/cache/packages/v1
+stdout contains /target/typelisp/cache/packages/v2
 
 case selfhost-cli-surface-run
 file run-main.tl

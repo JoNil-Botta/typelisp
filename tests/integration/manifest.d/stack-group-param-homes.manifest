@@ -1,0 +1,4 @@
+# Two-word parameters homed in the caller's stack-argument area (C114).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+stack_group_param_homes|all|-,0,1,2|tests/integration/stack_group_param_homes.tl|42|-|-|-|-

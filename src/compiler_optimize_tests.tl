@@ -17938,6 +17938,78 @@
     false
     false))
 
+;; One residual candidate with an explicit loop depth and callee shape.
+(define (opt-inline-static-test-shaped-candidate
+  [callee : i64]
+  [block-idx : i64]
+  [score : i64]
+  [acyclic? : bool]
+  [site-depth : i64]
+  [added-blocks : i64]) : opt.OptInlineStaticCandidate
+  (opt.OptInlineStaticCandidate
+    0
+    callee
+    block-idx
+    (+ 100 block-idx)
+    0
+    false
+    acyclic?
+    site-depth
+    64
+    score
+    score
+    0
+    0
+    20
+    added-blocks
+    4
+    8
+    0
+    false
+    false
+    false))
+
+;; A loop-free callee at a loop site is charged against the larger per-caller
+;; block cap: two 100-block copies at depth 1 both fit, where the ordinary cap
+;; would refuse the second. A loop-bearing callee and a depth-0 site keep the
+;; ordinary cap and are refused on blocks.
+(define (compiler-optimize-inline-static-acyclic-loop-block-cap-ok?) : bool
+  (let
+    [a : i64 (opt-inline-checked-seq-callee-a)]
+    [b : i64 (opt-inline-checked-seq-callee-b)]
+    [c : i64 (opt-test-symbol "seq_callee_c")]
+    [d : i64 (opt-test-symbol "seq_callee_d")]
+    [cands : (__tl_dyn-array opt.OptInlineStaticCandidate)
+      (__tl_make-array opt.OptInlineStaticCandidate 4)]
+    (set!
+      (array-ref cands 0)
+      (opt-inline-static-test-shaped-candidate a 0 900 true 1 100))
+    (set!
+      (array-ref cands 1)
+      (opt-inline-static-test-shaped-candidate b 1 800 true 1 100))
+    (set!
+      (array-ref cands 2)
+      (opt-inline-static-test-shaped-candidate c 2 700 false 1 30))
+    (set!
+      (array-ref cands 3)
+      (opt-inline-static-test-shaped-candidate d 3 600 true 0 30))
+    (opt.opt-inline-static-caller-begin!)
+    (let
+      [selected : i64
+        (opt.opt-inline-static-select-candidates! (&mut cands) 4 10 0)]
+      [sel-a? : bool (opt.opt-inline-static-selected? a 100 0)]
+      [sel-b? : bool (opt.opt-inline-static-selected? b 101 0)]
+      [sel-c? : bool (opt.opt-inline-static-selected? c 102 0)]
+      [sel-d? : bool (opt.opt-inline-static-selected? d 103 0)]
+      (opt.opt-inline-static-caller-begin!)
+      (and
+        (< (opt.opt-inline-static-icache-scale) 4)
+        (= selected 2)
+        sel-a?
+        sel-b?
+        (not sel-c?)
+        (not sel-d?)))))
+
 ;; Canonical ranking: higher score first, then block-idx ASC, site-pos ASC,
 ;; and finally canonical callee symbol text ASC (independent of symbol ID /
 ;; declaration order). Explicit per-caller budgets bound sites, distinct
@@ -17957,7 +18029,7 @@
     [c-over-live : opt.OptInlineStaticCandidate
       (opt-inline-static-test-candidate a 3 1 800 4 20 40)]
     [c-over-blocks : opt.OptInlineStaticCandidate
-      (opt-inline-static-test-candidate b 4 1 700 200 20 8)]
+      (opt-inline-static-test-candidate b 4 1 700 300 20 8)]
     [cands : (__tl_dyn-array opt.OptInlineStaticCandidate)
       (__tl_make-array opt.OptInlineStaticCandidate 5)]
     (set! (array-ref cands 0) c-lo)
@@ -27691,6 +27763,38 @@
        %6 = gt %5, %0 : i64
        return %6"))
 
+;; Word extraction of a group that is no pack (here loaded) is numbered like
+;; any pure op within its call-free span: the second `word %2, 1` of `entry`
+;; becomes a copy of the first, while `word %2, 0` (another index) and the
+;; `word %2, 1` of `use` (another block) stay. `between` is spliced after the
+;; first read: a redefinition of `%2`, a store through its address, or a call
+;; must keep both reads of word 1 in `entry`.
+(define (opt-global-word-blocks [between : String]) : ir.CompilerIrBlockList
+  (irt.blocks
+    (str_cat.str-cat
+      "entry:
+         %2 = load %0 : Pair
+         %3 = word %2, 1 : i64
+         "
+      between
+      "
+         %4 = word %2, 1 : i64
+         %5 = word %2, 0 : i64
+         %6 = add %4, %5 : i64
+         %7 = add %6, %3 : i64
+         jump use
+       use:
+         %9 = word %2, 1 : i64
+         %10 = add %7, %9 : i64
+         return %10")))
+
+;; The Words a global GVN run over `opt-global-word-blocks` keeps.
+(define (opt-global-word-count [name : String] [between : String]) : i64
+  (let
+    [blocks : ir.CompilerIrBlockList
+      (opt-global-pack-word-run name (opt-global-word-blocks between))]
+    (opt-count-words-blocks (ir.compiler-ir-block-list-view blocks))))
+
 ;; Whether the run kept the read: one Word, and the compare `%6` still reads
 ;; `%5`.
 (define (opt-global-pack-word-kept? [blocks : ir.CompilerIrBlockList]) : bool
@@ -29205,6 +29309,30 @@
       [(not (opt-global-pack-word-kept? pack-word-phi)) 51]
       [(not (opt-global-pack-word-kept? pack-word-load)) 52]
       [(not (opt-global-pack-word-kept? pack-word-value-stored)) 53]
+      ;; An earlier Word of the same group and index in the same block
+      ;; merges; another index, another block, a redefined group, a group
+      ;; written through its address, or a call between does not.
+      [(not (= (opt-global-word-count "global_word" "%8 = mov 0 : i64") 3)) 54]
+      [(not
+          (=
+            (opt-global-word-count "global_word_redef" "%2 = load %1 : Pair")
+            4))
+        55]
+      [(not
+          (=
+            (opt-global-word-count
+              "global_word_stored"
+              "%8 = addr_of %2
+               store_ptr %8, 7 : i64")
+            4))
+        56]
+      [(not
+          (=
+            (opt-global-word-count
+              "global_word_call"
+              "%8 = call unrelated() : i64")
+            4))
+        57]
       ;; The slice walk bounded by the slice's own length keeps its call and
       ;; drops its element check; bounded by anything else it keeps both.
       [(not

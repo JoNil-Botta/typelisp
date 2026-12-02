@@ -13295,7 +13295,8 @@
       (& (live.compiler-live-set-empty))
       (& (__tl_make-array i64 0))
       false
-      false)
+      false
+      true)
       [(Remap remap slots group-off0 group-off1)
         (let
           [active : i64 (array-ref remap 0)]
@@ -13360,7 +13361,8 @@
         (& (live.compiler-live-set-empty))
         (& (__tl_make-array i64 0))
         false
-        stack-only?)]))
+        stack-only?
+        true)]))
 
 (define (compiler-reg-empty-private-param-homes-ok?) : bool
   (for [index (iterator.range 0 2)]
@@ -13661,6 +13663,105 @@
             (= (array-ref remap 2) 15)
             (= slots 16))]
         [(None) false])]))
+
+;; #10303: three 16-byte f32x4 values and two spilled i64 scalars, all with
+;; disjoint lifetimes. Sharing puts the scalars in one slot; with sharing off
+;; each scalar gets its own slot. Either way each vector keeps a private
+;; 2-word range, so a full-width store never overwrites a neighbour. The
+;; identity frame (8 bytes per var id) is not a valid home for them.
+(define (compiler-reg-color-vector-stack-unshared-function) : ir.CompilerIrFunction
+  (irt.func
+    "function @vector_stack_unshared() -> unit vars 5 {
+     entry:
+       %0 = vector_load 0, 0 lanes 4 : f32
+       %1 = vector_load 0, 0 lanes 4 : f32
+       %2 = vector_load 0, 0 lanes 4 : f32
+       return
+     }"))
+
+(define (compiler-reg-color-vector-stack-unshared-remap [share-slots? : bool]) : (__tl_dyn-array
+    i64)
+  (match (compiler-reg-color-vector-stack-unshared-function)
+    [(Function _ params _ vars blocks _ _)
+      (match (reg.compiler-reg-color-stack-slots-with-stack-only
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (&
+          (Plan
+            (reg.compiler-reg-assignment-insert
+              (reg.compiler-reg-assignment-insert
+                (reg.compiler-reg-assignment-table-empty)
+                3
+                (& (Spill 24)))
+              4
+              (& (Spill 32)))
+            (live.compiler-live-set-empty)
+            (reg.compiler-reg-interval-seq-prepend
+              (reg.CompilerRegInterval 0 0 1)
+              (&
+                (reg.compiler-reg-interval-seq-prepend
+                  (reg.CompilerRegInterval 1 2 3)
+                  (&
+                    (reg.compiler-reg-interval-seq-prepend
+                      (reg.CompilerRegInterval 2 4 5)
+                      (&
+                        (reg.compiler-reg-interval-seq-prepend
+                          (reg.CompilerRegInterval 3 6 7)
+                          (&
+                            (reg.compiler-reg-interval-seq-prepend
+                              (reg.CompilerRegInterval 4 8 9)
+                              (& (reg.compiler-reg-interval-seq-empty)))))))))))
+            (reg.compiler-reg-var-types-insert
+              (reg.compiler-reg-var-types-insert
+                (reg.compiler-reg-var-types-empty)
+                3
+                (I64))
+              4
+              (I64))
+            (reg.compiler-reg-call-split-empty)))
+        (& (live.compiler-live-set-empty))
+        (& params)
+        (& blocks)
+        vars
+        vars
+        (& (live.compiler-live-set-empty))
+        (& (__tl_make-array i64 0))
+        false
+        false
+        share-slots?)
+        [(Remap remap _ _ _) remap]
+        [(None) (__tl_make-array i64 0)])]))
+
+;; A remapped vector id names the top word of its [id - 1, id] range.
+(define (compiler-reg-color-vector-ranges-private?
+  [remap : (& remap (__tl_dyn-array i64))]) : bool
+  (for [v (iterator.range 0 3)]
+    (when (< (array-ref remap v) 1) (return false))
+    (for [other (iterator.range 0 5)]
+      (when
+        (and
+          (not (= other v))
+          (or
+            (= (array-ref remap other) (array-ref remap v))
+            (= (array-ref remap other) (- (array-ref remap v) 1))
+            (and
+              (< other 3)
+              (= (- (array-ref remap other) 1) (array-ref remap v)))))
+        (return false))))
+  true)
+
+(define (compiler-reg-color-vector-stack-unshared-ok?) : bool
+  (let
+    [shared : (__tl_dyn-array i64)
+      (compiler-reg-color-vector-stack-unshared-remap true)]
+    [unshared : (__tl_dyn-array i64)
+      (compiler-reg-color-vector-stack-unshared-remap false)]
+    (and
+      (= (array-length shared) 5)
+      (= (array-length unshared) 5)
+      (= (array-ref shared 3) (array-ref shared 4))
+      (not (= (array-ref unshared 3) (array-ref unshared 4)))
+      (compiler-reg-color-vector-ranges-private? (& shared))
+      (compiler-reg-color-vector-ranges-private? (& unshared)))))
 
 (define (compiler-reg-vector-stack-mask-words-ok?) : bool
   (let
@@ -14622,6 +14723,7 @@
           (& (live.compiler-live-set-empty))
           (& (__tl_make-array i64 0))
           false
+          true
           true)
           [(Remap remap slots _ _)
             (let
@@ -15570,6 +15672,7 @@
     (compiler-reg-color-spill-hole-demand-ok?)
     (compiler-reg-color-spill-scratch-demand-ok?)
     (compiler-reg-color-vector-stack-slots-ok?)
+    (compiler-reg-color-vector-stack-unshared-ok?)
     (compiler-reg-vector-stack-mask-words-ok?)
     (compiler-reg-color-storage-ranges-ok?)
     (compiler-reg-stack-only-storage-branch-ok?)
@@ -17492,7 +17595,8 @@
     (& identity-pinned)
     (& (__tl_make-array i64 0))
     false
-    false))
+    false
+    true))
 
 (define (compiler-reg-move-list-contains?
   [moves : (& moves reg.CompilerRegMoveSeq)]
@@ -17991,7 +18095,8 @@
           (& (live.compiler-live-set-empty))
           (& direct)
           false
-          false)
+          false
+          true)
           [(Remap remap slots _ _)
             (let
               [r6 : i64 (array-ref remap 6)]
@@ -18065,7 +18170,8 @@
           (& (live.compiler-live-set-empty))
           (& direct)
           false
-          false)
+          false
+          true)
           [(Remap remap slots _ _)
             (let
               [r0 : i64 (array-ref remap 0)]
@@ -18135,7 +18241,8 @@
         (& (live.compiler-live-set-empty))
         (& (__tl_make-array i64 0))
         false
-        false)]
+        false
+        true)]
     [overlap-coloring : reg.CompilerRegColoring
       (reg.compiler-reg-color-stack-slots-with-stack-only
         bases
@@ -18154,7 +18261,8 @@
         (& (live.compiler-live-set-empty))
         (& (__tl_make-array i64 0))
         false
-        false)]
+        false
+        true)]
     [regpair-coloring : reg.CompilerRegColoring
       (reg.compiler-reg-color-stack-slots-with-stack-only
         bases
@@ -18185,7 +18293,8 @@
         (& (live.compiler-live-set-empty))
         (& (__tl_make-array i64 0))
         false
-        false)]
+        false
+        true)]
     [ib : ir.CompilerIrInstrBuilder
       (ir.compiler-ir-instr-builder-with-capacity 2)]
     [_ib : unit
@@ -18277,7 +18386,8 @@
           (& (live.compiler-live-set-empty))
           (& (__tl_make-array i64 0))
           false
-          false)
+          false
+          true)
           [(Remap _ slots off0 off1)
             (test.assert-true
               (and
@@ -18383,7 +18493,8 @@
           (& (live.compiler-live-set-empty))
           (& (__tl_make-array i64 0))
           false
-          false)
+          false
+          true)
           [(Remap _ _ off0 off1)
             (let
               [a0 : i64 (array-ref off0 0)]
@@ -18515,7 +18626,8 @@
         (& (live.compiler-live-set-empty))
         (& (__tl_make-array i64 0))
         false
-        false)
+        false
+        true)
         [(Remap _ _ off0 off1)
           (test.assert-true
             (and
@@ -18897,7 +19009,8 @@
       (& (live.compiler-live-set-empty))
       (& (__tl_make-array i64 0))
       false
-      false)
+      false
+      true)
       [(Remap remap _ off0 off1)
         (let
           [slot1 : i64 (array-ref remap 1)]

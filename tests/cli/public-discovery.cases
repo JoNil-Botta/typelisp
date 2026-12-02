@@ -1,0 +1,108 @@
+# The same candidate protocol powers all four generated shell adapters.
+do none
+target -
+opt -
+
+case discovery-reference
+sh bash "{{root}}/tests/cli/check-discovery.sh" "{{compiler}}" "{{root}}" "{{dir}}"
+run reference man
+stdout contains .TH TYPELISP 1
+stdout contains .SH compile
+stdout contains --backend-mode
+
+case discovery-shells
+each bash zsh fish powershell
+run completions {{each}}
+stdout contains typelisp __complete
+stderr empty
+
+case discovery-root
+run __complete --prefix=che
+stdout contains check
+stdout not-contains clean
+run __complete --prefix= cache
+stdout contains status
+stdout contains location
+stdout not-contains --manifest-path
+run __complete --prefix= inspect sysroot
+stdout contains --sysroot
+run __complete --prefix= completions
+stdout contains powershell
+run __complete --prefix= config show --format
+stdout contains human
+stdout contains json
+stdout not-contains rich
+run __complete --prefix= lint --format
+stdout contains rich
+stdout not-contains json
+run __complete --prefix=av build --backend-mode
+stdout contains avx2
+stdout contains avx512
+stdout not-contains scalar
+run __complete --prefix= check --message-format
+stdout contains json-telemetry
+run __complete --prefix= clean --message-format
+stdout not-contains json-telemetry
+
+case discovery-manifests
+sh mkdir -p "{{dir}}/pkgs/leaf" "{{dir}}/pkgs/.hidden" "{{dir}}/pkgs/absent" && touch "{{dir}}/pkgs/leaf/typelisp.pkg" "{{dir}}/pkgs/.hidden/typelisp.pkg" "{{dir}}/pkgs/typelisp.pkg"
+sh cd "{{dir}}/pkgs" && "{{compiler}}" __complete --prefix= build --manifest-path > manifests && printf 'typelisp.pkg\nleaf/typelisp.pkg\n' > expected && cmp expected manifests
+
+case discovery-boundaries
+run __complete --prefix=-- run file.tl
+stdout contains --link-arg
+stdout not-contains --manifest-path
+run __complete --prefix= run file.tl child --target
+stdout empty
+run __complete --prefix= run file.tl --release
+stdout empty
+run __complete --prefix= run --manifest-path typelisp.pkg --
+stdout empty
+run __complete --prefix= build src.tl --link-arg --target
+stdout contains --cfg
+stdout not-contains linux-x86_64
+run __complete --prefix= compile --batch files.list
+stdout contains --windows-coff-plan
+stdout not-contains --emit-tli
+stdout not-contains --dump-ir
+run __complete --prefix= assemble file.s
+stdout contains -o
+stdout not-contains --target
+run __complete --prefix= doc --load --target
+stdout empty
+
+case discovery-typos
+run buidl
+exit nonzero
+stderr contains unknown subcommand buidl
+stderr contains Did you mean 'build'?
+run check --targte
+exit nonzero
+stderr contains unknown flag --targte
+stderr contains Did you mean '--target'?
+run build --hlep
+exit nonzero
+stderr contains Did you mean '--help'?
+run clean --targte
+exit nonzero
+stderr not-contains Did you mean
+run cache statsu
+exit nonzero
+stderr contains expected 'location' or 'status'
+stderr contains Did you mean 'status'?
+run help borrowing
+stderr contains SPEC.md
+stderr contains typelisp explain E0207
+run help E0207
+stderr contains E0207: borrow violation
+
+case discovery-program-status
+sh printf '%s\n' '(import stdlib.io)' '(define (main) : i64 (io.print-format "{}" (io.arg 1)) 7)' > "{{dir}}/child.tl"
+run run "{{dir}}/child.tl" --targte
+exit 7
+stdout contains --targte
+stderr not-contains Did you mean
+run clean --dry-rnu --message-format json
+exit nonzero
+stdout contains "command-error"
+stderr empty

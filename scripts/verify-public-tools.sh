@@ -101,6 +101,7 @@ cli_transcripts_files() {
                 tests/cli/public-lint.cases \
                 tests/cli/public-lint-extra-tli.cases \
                 tests/cli/public-lint-extra-tli-errors.cases \
+                tests/cli/public-discovery.cases \
                 tests/cli/public-help.cases \
                 tests/cli/public-prebuilt-stdlib.cases \
                 tests/cli/public-extra-tli-generated.cases \

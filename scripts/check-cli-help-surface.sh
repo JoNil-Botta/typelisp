@@ -5,7 +5,7 @@ set -eu
 # `--help` does not document.
 #
 # Help text and the option parser live in different files -- the text in
-# `src/main.tl`, the parsing in `src/<name>_cli_core.tl` -- so a flag can be
+# `src/cli_schema.tl`, the parsing in `src/<name>_cli_core.tl` -- so a flag can be
 # added, or a feature landed, without the text moving.
 #
 # The existing CLI gates cannot catch this. `verify-public-tools.sh` asserts
@@ -20,7 +20,7 @@ ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"
 
 ALLOWLIST=scripts/cli-help-undocumented.tsv
-MAIN=src/main.tl
+SCHEMA=src/cli_schema.tl
 SELF_TEST=0
 if [ "${1:-}" = "--self-test" ]; then
     SELF_TEST=1
@@ -44,6 +44,8 @@ format fmt
 inspect inspect
 repl repl
 run run
+scaffold new
+scaffold init
 test test'
 
 # Print every --flag a parser source's code mentions, one per line: quoted
@@ -57,20 +59,11 @@ parsed_flags() {
 # print the whole source with lines mentioning that flag removed from the body.
 help_source() {
     awk -v name="$2" -v omit_flag="${3:-}" '
-        BEGIN { head = "(define (cli-" name "-help-text)" }
+        BEGIN { head = "(define (cli-" name "-page) : CommandPage" }
         /^\(define / {
-            inside = ($0 == head " : String")
-            cold_head = ($0 == head)
+            inside = ($0 == head)
             if (omit_flag != "") print
             next
-        }
-        cold_head {
-            cold_head = 0
-            if ($0 ~ /^[[:space:]]+\(:cold\) : String$/) {
-                inside = 1
-                if (omit_flag != "") print
-                next
-            }
         }
         omit_flag != "" {
             if (!inside || index($0, omit_flag) == 0) print
@@ -98,18 +91,20 @@ check_surface() {
         [ -f "$_source" ] || continue
         _block=$(help_source "$_main" "$help_name")
         if [ -z "$_block" ]; then
-            echo "no cli-$help_name-help-text block in $_main" >&2
+            echo "no cli-$help_name-page block in $_main" >&2
             exit 1
         fi
+        _documented=$(printf '%s\n' "$_block" | sed -n 's/\\t.*//p' |
+            grep -oE -- '--[a-z][a-z0-9-]*' | sort -u)
         for _flag in $(parsed_flags "$_source"); do
-            case "$_block" in
-                *"$_flag"*) continue ;;
-            esac
+            if printf '%s\n' "$_documented" | grep -Fx -- "$_flag" >/dev/null; then
+                continue
+            fi
             if allowed "$core" "$_flag" "$_allowlist"; then
                 continue
             fi
             echo "$core parses $_flag but 'typelisp $core --help' does not document it" >&2
-            echo "  document it in cli-$help_name-help-text ($_main), or add it to $_allowlist with a reason" >&2
+            echo "  document it in cli-$help_name-page ($_main), or add it to $_allowlist with a reason" >&2
             exit 1
         done
     done || _status=1
@@ -123,7 +118,7 @@ if [ "$SELF_TEST" -eq 1 ]; then
     # An undocumented, unlisted flag must fail. Drop --backend-mode from the
     # test help block while the parser keeps accepting it.
     BAD="$WORKDIR/main-missing-flag.tl"
-    help_source "$MAIN" test --backend-mode > "$BAD"
+    help_source "$SCHEMA" test --backend-mode > "$BAD"
     if help_source "$BAD" test | grep -q -- "--backend-mode"; then
         echo "self-test: fixture still documents --backend-mode" >&2
         exit 1
@@ -143,5 +138,15 @@ if [ "$SELF_TEST" -eq 1 ]; then
     echo "cli help surface self-tests passed"
 fi
 
-check_surface "$MAIN" "$ALLOWLIST"
+check_surface "$SCHEMA" "$ALLOWLIST"
 echo "cli help surface matches the parsed flag set"
+
+# Every public dispatch arm has a page. Internal protocols and global switches
+# have a nonalphabetic prefix and are outside the command catalog.
+dispatch_commands=$(sed -n '/^(define (cli-dispatch /,/^(define (cli-message-arguments /p' src/main.tl |
+    sed -n 's/^    \[(cli-eq? command "\([a-z][a-z-]*\)").*/\1/p' | sort -u)
+schema_commands=$(sed -n 's/^(define (cli-\([a-z][a-z-]*\)-page) : CommandPage$/\1/p' "$SCHEMA" | sort -u)
+[ "$dispatch_commands" = "$schema_commands" ] || {
+    echo 'cli help catalog and dispatcher public commands differ' >&2
+    exit 1
+}

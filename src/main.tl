@@ -1,3 +1,5 @@
+(import cli_discovery as discovery)
+(import cli_schema as schema)
 (import cli_event_core as events)
 (import cli_option_core as cli_option)
 
@@ -80,367 +82,6 @@
   (:cold) : String
   (str_cat.str-cat-scoped left right))
 
-;; Keeps the shipped stage0 help surface stable while individual commands route
-;; through selfhost entry points. The unified selfhost CLI presents the same
-;; help surface as the published stage0 driver.
-(define (cli-help-text)
-  (:cold) : String
-  "Synopsis:
-    typelisp - A typed Lisp/Scheme dialect with x86_64 backend
-
-Usage:
-    typelisp <command> [options]
-    typelisp <command> --help
-
-Commands:
-    typelisp assemble       Assemble compiler output into an ELF or COFF object
-    typelisp build          Build a source file or package artifact
-    typelisp cache          Inspect the package cache
-    typelisp check          Type check a source file or package
-    typelisp clean          Remove build artifacts
-    typelisp config         Show effective build configuration
-    typelisp compile        Generate assembly or IR
-    typelisp doc            Generate documentation or run doc tests
-    typelisp expand         Show the checked expansion of a macro invocation
-    typelisp explain        Explain a diagnostic code
-    typelisp fmt            Format source files or a package
-    typelisp init           Scaffold a package in the current directory
-    typelisp inspect        Inspect a TypeLisp comptime image
-    typelisp lint           Lint source files or a package
-    typelisp lsp            Start stdio LSP diagnostics server
-    typelisp new            Scaffold a new package directory
-    typelisp repl           Start minimal stdio REPL
-    typelisp run            Compile, link, and run a source file or package
-    typelisp test           Run or check inline tests
-
-Global Options:
-    --help, -h                     Show root or command help
-    --version                      Show the compiler build git hash and date
-
-Common Command Options:
-    --message-format <human|json>  Machine events for build, check, compile,
-                                   doc, lint, run, new, init, clean, and cache
-    --message-format json-telemetry  Include compiler timings and cache data for build, check, and compile
-    --target <target>              linux-x86_64 or windows-x86_64
-    --backend-mode <mode>          scalar, sse2, avx2, or avx512
-    --manifest-path <file>         Package manifest path
-    --stdlib-root <dir>            Search root for stdlib/... imports
-    --opt-level <0|1|2|s>|-Os            Select optimizer level
-    --debug, -g                    Emit source line and unwind debug information
-    --backtrace                    Alias for --debug (includes fatal-backtrace metadata)
-    --cfg <name>                   Enable a compile-time cfg predicate name
-
-Environment:
-    TYPELISP_STDLIB_ROOT           Optional fallback root before embedded stdlib
-    TYPELISP_BACKTRACE             off, short, or full for backtrace-enabled binaries
-    TYPELISP_REMAP_PATH_PREFIX     FROM=TO mapping for debug and fatal-site paths
-
-Run `typelisp <command> --help` for command-specific usage.
-")
-
-(define (cli-cache-help-text) : String
-  "Usage:
-    typelisp cache location [options]
-    typelisp cache status [options]
-
-Commands:
-    location  Show the effective package cache root
-    status    Observe lock references, cache metadata, sizes and orphan entries
-
-Options:
-    --manifest-path <path>        Select a package manifest
-    --message-format <human|json> Write schema-1 NDJSON with json
-
-Both commands are read-only. Status observes metadata without verifying source integrity.
-")
-
-(define (cli-config-help-text) : String
-  "Usage:
-    typelisp config show [<file.tl> | --manifest-path <typelisp.pkg>] [options]
-
-Summary:
-    Explain what build would use. Without a source file, discover the nearest
-    typelisp.pkg from the current directory.
-
-Options:
-    --format <human|json>          Output format (default human)
-    --verbose                     Include shadowed assignments
-    --manifest-path <file>        Select a package manifest
-    --profile <dev|release>       Select the package build profile
-    --release                     Alias for --profile release
-    --target <target>             Select the build target
-    --backend-mode <mode>         Select the backend
-    --opt-level <0|1|2|s>, -Os     Select optimization
-    --debug, -g, --backtrace       Enable debug info
-    --cfg <name>                   Enable a compile-time cfg
-    --stdlib-root <dir>            Add a stdlib search root
-    --sysroot <dir>                Select a prebuilt stdlib sysroot
-    --no-prebuilt-stdlib           Disable prebuilt stdlib lookup
-    --locked, --update-lock        Select the package lock policy
-    --deps-only                    Explain a dependency-only package build
-    -o <exe>                       Select the source build output path
-    --link-lib <name>              Link a named native library for source builds
-    --link-search <dir>            Add a source linker search path
-    --link-arg <arg>               Pass a raw source linker argument
-")
-
-(define (cli-build-help-text)
-  (:cold) : String
-  "Usage:
-    typelisp build <file.tl> [-o <exe>] [--debug|-g|--backtrace] [--target <target>] [--backend-mode <mode>] [--opt-level <0|1|2|s>|-Os] [--stdlib-root <dir>...] [--cfg <name>...]
-    typelisp build [--manifest-path <typelisp.pkg>] [--deps-only] [--debug|-g|--backtrace] [--profile dev|release] [--release] [--locked|--update-lock] [--target <target>] [--backend-mode <mode>] [--opt-level <0|1|2|s>|-Os] [--stdlib-root <dir>...] [--cfg <name>...]
-
-Summary:
-    Build a source file or package artifact.
-
-Options:
-    --message-format <human|json|json-telemetry>  Write NDJSON events to stdout in JSON modes
-    -o <exe>                       Source build executable output path
-    --deps-only                    Build package dependencies without building the root package
-    --manifest-path <file>         Defaults to nearest typelisp.pkg upward
-    --profile dev|release          Package build profile (default dev)
-    --release                      Alias for --profile release
-    --target <target>              linux-x86_64 or windows-x86_64
-    --backend-mode <mode>          scalar, sse2, avx2, or avx512
-    --opt-level <0|1|2|s>|-Os            Optimizer level (source default 1; package release 2, dev 0)
-    --debug, -g                    Emit line tables and linker debug information
-    --backtrace                    Alias for --debug (includes fatal-backtrace metadata)
-    --locked                       Require matching typelisp.lock; do not rewrite
-    --update-lock                  Refresh remote pins and rewrite typelisp.lock
-    --link-lib <name>              Link a named native library for source builds
-    --link-search <dir>            Add a native linker library search directory
-    --link-arg <arg>               Pass a raw native linker argument
-    --cfg <name>                   Enable a repeatable compile-time cfg predicate name
-    --stdlib-root <dir>            Search root for stdlib/... imports
-    --sysroot <dir>                Select a prebuilt stdlib sysroot
-    --no-prebuilt-stdlib           Skip prebuilt stdlib discovery
-")
-
-(define (cli-clean-help-text)
-  (:cold) : String
-  "Usage:
-    typelisp clean [<file.tl>] [--manifest-path <typelisp.pkg>] [--dry-run]
-    typelisp clean --experiments [--manifest-path <typelisp.pkg>] [--dry-run]
-
-Summary:
-    Remove source, package, or dedicated ad-hoc experiment artifacts.
-
-Options:
-    --dry-run                      List artifacts without deleting them
-    --experiments                  Remove only target/exp at the package root
-    --manifest-path <file>         Defaults to nearest typelisp.pkg upward
-    --message-format <human|json>  Write versioned NDJSON events to stdout in json mode
-")
-
-(define (cli-run-help-text)
-  (:cold) : String
-  "Usage:
-    typelisp run <file.tl> [--debug|-g|--backtrace] [--target <target>] [--backend-mode <mode>] [--opt-level <0|1|2|s>|-Os] [--stdlib-root <dir>...] [--cfg <name>...] [-- args...]
-    typelisp run [--manifest-path <typelisp.pkg>] [--debug|-g|--backtrace] [--profile dev|release] [--release] [--locked|--update-lock] [--target <target>] [--backend-mode <mode>] [--opt-level <0|1|2|s>|-Os] [--stdlib-root <dir>...] [--cfg <name>...] [-- args...]
-
-Summary:
-    Compile, link, and run a source file or package binary.
-
-Options:
-    --message-format <human|json>  Write NDJSON to stdout and program output to stderr in json mode
-    --manifest-path <file>         Defaults to nearest typelisp.pkg upward for package runs
-    --profile dev|release          Package build profile (default dev)
-    --release                      Alias for --profile release
-    --locked                       Require matching typelisp.lock; do not rewrite
-    --update-lock                  Refresh remote pins and rewrite typelisp.lock
-    --target <target>              linux-x86_64 or windows-x86_64
-    --backend-mode <mode>          scalar, sse2, avx2, or avx512
-    --opt-level <0|1|2|s>|-Os            Optimizer level (source default 1; package release 2, dev 0)
-    --debug, -g                    Emit line tables and linker debug information
-    --backtrace                    Alias for --debug (includes fatal-backtrace metadata)
-    --stdlib-root <dir>            Search root for stdlib/... imports
-    --cfg <name>                   Enable a repeatable compile-time cfg predicate name
-    --link-lib <name>              Link a named native library for source runs
-    --link-search <dir>            Add a native linker library search directory for source runs
-    --link-arg <arg>               Pass a raw native linker argument for source runs
-")
-
-(define (cli-check-help-text)
-  (:cold) : String
-  "Usage:
-    typelisp check [<file.tl>] [--manifest-path <typelisp.pkg>] [--profile dev|release] [--release] [--target <target>] [--cfg <name>...] [--stdlib-root <dir>...]
-    typelisp check --batch <inputs.txt> [--target <target>] [--cfg <name>...] [--stdlib-root <dir>...]
-
-Summary:
-    Type check a source file or package.
-
-Options:
-    --message-format <human|json|json-telemetry>  Write NDJSON events to stdout in JSON modes
-    --manifest-path <file>         Defaults to nearest typelisp.pkg upward
-    --profile dev|release          Package dependency profile (default dev)
-    --release                      Alias for --profile release
-    --batch <file>                 Read newline-separated input paths and emit framed per-entry results
-    --target <target>              linux-x86_64 or windows-x86_64
-    --cfg <name>                   Enable a compile-time cfg predicate name
-    --backend-mode <mode>          Validate scalar, sse2, avx2, or avx512; no code is emitted
-    --opt-level <0|1|2|s>|-Os            Validate optimizer selection; no code is emitted
-    --debug, -g, --backtrace        Accept debug selection; no code is emitted
-    --stdlib-root <dir>            Search root for stdlib/... imports
-")
-
-(define (cli-fmt-help-text)
-  (:cold) : String
-  "Usage:
-    typelisp fmt [<file.tl>...] [--check] [--manifest-path <typelisp.pkg>] [--target <target>] [--cfg <name>...] [--stdlib-root <dir>...]
-
-Summary:
-    Format source files or every source in a package.
-
-Options:
-    --check                        Report files that would change without writing them
-    --manifest-path <file>         Defaults to nearest typelisp.pkg upward
-    --target <target>              Validate target; formatting retains all target branches
-    --cfg <name>                   Accept cfg selection; every CST branch remains formatted
-    --stdlib-root <dir>            Accepted but unused; formatting does not load imports
-")
-
-(define (cli-lint-help-text)
-  (:cold) : String
-  "Usage:
-    typelisp lint [<file.tl>...] [--check] [--format <rich|flat>] [--deprecated-string-concat] [--redundant-function-name] [--redundant-begin] [--prefer-dotted-field] [--name-case] [--manifest-path <typelisp.pkg>] [--profile dev|release] [--release] [--target <target>] [--cfg <name>...] [--stdlib-root <dir>...] [--extra-tli <file>...]
-
-Summary:
-    Lint source files or every source in a package.
-
-Options:
-    --message-format <human|json>  Write versioned NDJSON events to stdout in json mode
-    --check                        Exit non-zero when lint findings are present
-    --format <rich|flat>           Rich source diagnostics (default) or stable line output
-    --deprecated-string-concat     Enable staged string concat deprecation lint
-    --redundant-function-name      Enable staged redundant module-prefix lint
-    --redundant-begin              Enable staged redundant begin lint
-    --prefer-dotted-field          Deprecated compatibility flag; dotted fields are required
-    --name-case                    Enable staged declaration/binder casing lints
-    --manifest-path <file>         Defaults to nearest typelisp.pkg upward
-    --profile dev|release          Package dependency profile (default dev)
-    --release                      Alias for --profile release
-    --target <target>              linux-x86_64 or windows-x86_64
-    --cfg <name>                   Enable a compile-time cfg predicate name
-    --backend-mode <mode>          Validate scalar, sse2, avx2, or avx512; no code is emitted
-    --opt-level <0|1|2|s>|-Os            Validate optimizer selection; no code is emitted
-    --debug, -g, --backtrace        Accept debug selection; no code is emitted
-    --stdlib-root <dir>            Search root for stdlib/... imports
-    --extra-tli <file>             Load dependency interfaces that match each file's cfg
-")
-
-(define (cli-test-help-text)
-  (:cold) : String
-  "Usage:
-    typelisp test [--check] [--filter <substring>|--exact <name>] [--include-ignored] [--include-slow] [--shuffle [--seed <u64>]] [<file.tl>] [--manifest-path <typelisp.pkg>] [--profile dev|release] [--release] [--target <target>] [--cfg <name>...] [--backend-mode <mode>] [--opt-level <0|1|2|s>|-Os] [--stdlib-root <dir>...]
-    typelisp test [--check] [--filter <substring>|--exact <name>] [--include-ignored] [--include-slow] [--shuffle [--seed <u64>]] --batch <inputs.txt> [--combined] [--target <target>] [--cfg <name>...] [--backend-mode <mode>] [--opt-level <0|1|2|s>|-Os] [--stdlib-root <dir>...] [--prefix-cache-stats]
-    typelisp test --list [--filter <substring>|--exact <name>] [--include-ignored] [--include-slow] [--shuffle [--seed <u64>]] [<file.tl>] [--manifest-path <typelisp.pkg>] [--profile dev|release] [--release] [--batch <inputs.txt>] [--cfg <name>...] [--stdlib-root <dir>...]
-
-Summary:
-    Run or typecheck inline `(test ...)` declarations.
-
-Options:
-    --check                        Typecheck inline tests without running them
-    --filter <substring>           Select inline-test names and package integration paths containing text
-    --exact <name>                 Select one complete inline-test name or package integration path
-    --include-ignored              Run tests annotated with `(:ignore \"reason\")`
-    --include-slow                 Run tests annotated with `(:slow)`
-    --shuffle                      Shuffle selected tests and print the replay seed
-    --seed <u64>                   Replay `--shuffle` with an unsigned 64-bit decimal seed
-    --list                         List selected test names, locations, and states without running them
-    --batch <file>                 Read newline-separated inline-test input paths; runs them unless --check
-    --combined                     Compile a --batch run into one dispatched harness and run each file in its own subprocess
-    --prefix-cache-stats           Print typecheck prefix-cache stats for a batch
-    --manifest-path <file>         Defaults to nearest typelisp.pkg upward when no file is provided
-    --profile dev|release          Package profile (default dev)
-    --release                      Alias for --profile release
-    --target <target>              linux-x86_64 or windows-x86_64
-    --cfg <name>                   Enable a repeatable compile-time cfg predicate name
-    --backend-mode <mode>          scalar, sse2, avx2, or avx512
-    --opt-level <0|1|2|s>|-Os            Select selfhost test harness optimization
-    --debug, -g                    Emit harness debug and fatal-backtrace metadata
-    --backtrace                    Alias for --debug
-    --stdlib-root <dir>            Search root for stdlib/... imports
-")
-
-(define (cli-doc-help-text)
-  (:cold) : String
-  "Usage:
-    typelisp doc <file.tl> [<out.md>|-o <out.md>] [--stdlib-root <dir>...]
-    typelisp doc [--manifest-path <typelisp.pkg>] [--profile dev|release] [--release] [--open] [--no-deps]
-    typelisp doc -o <out.md> [--manifest-path <typelisp.pkg>] [--profile dev|release] [--release] [--stdlib-root <dir>...]
-    typelisp doc --test [<file.tl>...] [--manifest-path <typelisp.pkg>] [--profile dev|release] [--release] [--stdlib-root <dir>...]
-    typelisp doc --test --batch <inputs.txt> [--stdlib-root <dir>...] [--prefix-cache-stats]
-    typelisp doc --html <file.tl> [<imported.tl>...] <out.html>
-    typelisp doc --load <file.tl> <out.md> [--stdlib-root <dir>...]
-
-Summary:
-    Generate documentation or check TypeLisp fenced examples.
-
-Options:
-    -o <out.md>                    Preserve single-file Markdown output; omit for target/doc/index.html
-    --open                         Open the generated local HTML index when a graphical session is available
-    --no-deps                      Generate documentation for the root package only
-    --test                         Check TypeLisp fenced examples in docs
-    --batch <file>                 Read newline-separated doc-test input paths
-    --prefix-cache-stats           Print typecheck prefix-cache stats for a batch
-    --manifest-path <file>         Defaults to nearest typelisp.pkg upward for package docs
-    --profile dev|release          Dependency profile for package doctests (default dev)
-    --release                      Alias for --profile release
-    --stdlib-root <dir>            Search root for stdlib/... imports
-    --message-format <human|json>  Write versioned NDJSON events to stdout in json mode
-
-Output:
-    Package docs default to the offline HTML site target/doc/index.html beside the manifest.
-    Explicit -o remains deterministic single-file Markdown output and cannot be combined with --open.
-")
-
-(define (cli-compile-help-text)
-  (:cold) : String
-  "Usage:
-    typelisp compile <file.tl> [-o <file>] [--debug|-g|--backtrace] [--emit-ir | --dump-ir [after-<pass>] | --emit-tli] [--verify-ir] [--trace-passes] [--pic | --no-entry] [--target <target>] [--backend-mode <mode>] [--opt-level <0|1|2|s>|-Os] [--stdlib-root <dir>...] [--extra-tli <file>...] [--cfg <name>...] [--profile-allocations]
-    typelisp compile --batch <input-output-list> [--debug|-g|--backtrace] [--no-entry] [--verify-ir] [--target <target>] [--backend-mode <mode>] [--opt-level <0|1|2|s>|-Os] [--stdlib-root <dir>...] [--extra-tli <file>...] [--cfg <name>...] [--prefix-cache-stats] [--profile-allocations]
-    typelisp compile --batch <artifact-list> --windows-coff-plan <result-plan> --target windows-x86_64 [--debug|-g|--backtrace] [--no-entry] [--verify-ir] [--backend-mode <mode>] [--opt-level <0|1|2|s>|-Os] [--stdlib-root <dir>...] [--extra-tli <file>...] [--cfg <name>...] [--prefix-cache-stats] [--profile-allocations]
-
-Summary:
-    Generate assembly, an IR summary, a deterministic textual IR dump, or a metadata-only .tli bundle.
-
-Options:
-    -o <file>                      Output assembly, IR, or .tli file
-    --message-format <human|json|json-telemetry>  Write NDJSON events to stdout in JSON modes
-    --batch <file>                 Read input|output pairs and compile them in one process
-    --windows-coff-plan <file>     Read input|object|assembly[|force-assembly] rows and write source|kind|path|reason|archive results
-    --prefix-cache-stats           Print typecheck prefix-cache stats for a batch
-    --emit-ir                      Emit intermediate representation
-    --emit-tli                     Emit a metadata-only .tli interface bundle
-    --dump-ir [after-<pass>]       Emit textual IR, optionally after a pass
-    --verify-ir                    Verify optimized IR before writing output
-    --trace-passes                 Trace optimizer pass/function sizes to stderr
-    --pic                          Emit runtime-free no-entry PIC assembly and <output>.fixups
-    --no-entry                     Emit library assembly with no program entry (for code without main)
-    --target <target>              linux-x86_64 or windows-x86_64
-    --backend-mode <mode>          scalar, sse2, avx2, or avx512
-    --opt-level <0|1|2|s>|-Os            Select optimizer level
-    --debug, -g                    Emit source line and unwind debug information
-    --backtrace                    Alias for --debug (includes fatal-backtrace metadata)
-    --profile-allocations          Report compiler arena ownership by phase
-    --stdlib-root <dir>            Search root for stdlib/... imports
-    --extra-tli <file>             Preload a metadata-only .tli bundle for non-stdlib imports (repeatable)
-    --cfg <name>                   Enable a compile-time cfg predicate name
-")
-
-(define (cli-inspect-help-text)
-  (:cold) : String
-  (inspect_cli_core.tlci-inspect-help-text))
-
-(define (cli-assemble-help-text)
-  (:cold) : String
-  "Usage:
-    typelisp assemble <file.s> -o <file.o> [--target linux-x86_64|windows-x86_64]
-
-Summary:
-    Assemble final TypeLisp x86-64 assembly into a relocatable ELF or COFF object.
-")
-
 (define (cli-assemble [count : i64])
   (:cold) : i64
   (if (and
@@ -464,99 +105,9 @@ Summary:
         (cli-err (& message))
         1])
     (let
-      [usage : String (cli-assemble-help-text)]
+      [usage : String (schema.command-help "assemble")]
       (cli-err (& usage))
       1)))
-
-(define (cli-expand-help-text)
-  (:cold) : String
-  "Usage:
-    typelisp expand <file.tl> --at <line>:<column> [--max-bytes <n>] [--target <target>] [--cfg <name>...] [--stdlib-root <dir>...]
-
-Summary:
-    Check a source file and show the checked expansion of the innermost macro
-    invocation that covers a position, with every enclosing invocation from
-    the outermost inward. The expansion is the production expansion the check
-    used; inspecting it never builds or runs code.
-
-Options:
-    --at <line>:<column>           1-based position inside the invocation
-    --max-bytes <n>                Truncate the rendered expansion (default 65536)
-    --target <target>              linux-x86_64 or windows-x86_64
-    --cfg <name>                   Enable a compile-time cfg predicate name
-    --backend-mode <mode>          Validate scalar, sse2, avx2, or avx512; no code is emitted
-    --opt-level <0|1|2|s>|-Os            Validate optimizer selection; no code is emitted
-    --debug, -g, --backtrace        Accept debug selection; no code is emitted
-    --stdlib-root <dir>            Search root for stdlib/... imports
-")
-
-(define (cli-explain-help-text)
-  (:cold) : String
-  ;; The help-surface gate scans this dispatcher block while the rendered help
-  ;; is deliberately owned by explain_cli_core. Keep its delegated public
-  ;; options visible here as well: --list and --search.
-  (explain_cli_core.diagnostic-explain-help-text))
-
-(define (cli-repl-help-text)
-  (:cold) : String
-  "Usage:
-    typelisp repl
-
-Summary:
-    Start the TypeLisp REPL.
-
-REPL Commands:
-    .help                          Show REPL command help
-    .type <expr>                   Print the inferred type without running code
-    .load <file>                   Load declarations from a source file
-    .exit                          Exit the REPL
-")
-
-(define (cli-lsp-help-text)
-  (:cold) : String
-  "Usage:
-    typelisp lsp [--stdlib-root <dir>...] [--prefix-cache-stats]
-    typelisp lsp --transcript-batch <manifest> [--stdlib-root <dir>...] [--prefix-cache-stats]
-
-Summary:
-    Start the stdio LSP diagnostics server.
-
-Options:
-    --stdlib-root <dir>            Search root for stdlib/... imports
-    --prefix-cache-stats           Print typecheck prefix-cache stats on stderr when the server exits
-    --transcript-batch <file>      Run file-bounded transcript sessions serially (test tooling)
-
-Initialization options:
-    target                         linux-x86_64 or windows-x86_64 (default: server host)
-    cfg                            Array of compile-time cfg predicate names
-    Fields may be direct or nested under initializationOptions.typelisp.
-")
-
-(define (cli-new-help-text)
-  (:cold) : String
-  "Usage:
-    typelisp new [--lib] <name>
-
-Summary:
-    Scaffold a new package directory.
-
-Options:
-    --lib                          Scaffold a static library package
-    --message-format <human|json>  Write versioned NDJSON events to stdout in json mode
-")
-
-(define (cli-init-help-text)
-  (:cold) : String
-  "Usage:
-    typelisp init [--lib] <name>
-
-Summary:
-    Scaffold a package in the current directory.
-
-Options:
-    --lib                          Scaffold a static library package
-    --message-format <human|json>  Write versioned NDJSON events to stdout in json mode
-")
 
 (define (cli-help-flag? [value : (& str)])
   (:cold) : bool
@@ -575,7 +126,7 @@ Options:
 
 (define (cli-print-help [code : i64])
   (:cold) : i64
-  (cli-print-help-text (cli-help-text) code))
+  (cli-print-help-text (schema.root-help) code))
 
 (define (cli-print-version)
   (:cold) : i64
@@ -606,100 +157,95 @@ Options:
 (define (cli-dispatch [command : String] [count : i64])
   (:cold) : i64
   (cond
-    [(or
-        (cli-eq? command "help")
-        (cli-eq? command "--help")
-        (cli-eq? command "-h"))
-      (cli-print-help 0)]
+    [(or (cli-eq? command "--help") (cli-eq? command "-h")) (cli-print-help 0)]
     [(cli-eq? command "--version") (cli-print-version)]
     [(cli-eq? command "--producer-identity") (cli-print-producer-identity)]
-    [(cli-eq? command "assemble")
-      (if (cli-subcommand-help-request? count)
-        (cli-print-help-text (cli-assemble-help-text) 0)
-        (cli-assemble count))]
-    [(cli-eq? command "build")
-      (if (cli-subcommand-help-request? count)
-        (cli-print-help-text (cli-build-help-text) 0)
-        (build_cli_core.build-run-from
-          2
-          count
-          (build_identity.compiler-build-producer-identity)))]
-    [(cli-eq? command "cache")
-      (if (cli-cache-help-request? count)
-        (cli-print-help-text (cli-cache-help-text) 0)
-        (cache_cli.cache-run-from 2 count))]
-    [(cli-eq? command "config")
-      (if (or
+    [(and
         (cli-subcommand-help-request? count)
-        (and
-          (= count 4)
-          (cli-eq? (cli-arg 2) "show")
-          (cli-help-flag? (& (cli-arg 3)))))
-        (cli-print-help-text (cli-config-help-text) 0)
-        (config_cli_core.config-run-from 2 count))]
-    [(cli-eq? command "clean")
-      (if (cli-subcommand-help-request? count)
-        (cli-print-help-text (cli-clean-help-text) 0)
-        (clean_cli_core.clean-run-from 2 count))]
+        (not (string.eq (schema.command-help (& command)) "")))
+      (cli-print-help-text (schema.command-help (& command)) 0)]
+    [(and
+        (= count 4)
+        (cli-help-flag? (& (cli-arg 3)))
+        (or
+          (and (cli-eq? command "cache") (cli-cache-help-request? count))
+          (and (cli-eq? command "config") (cli-eq? (cli-arg 2) "show"))))
+      (cli-print-help-text (schema.command-help (& command)) 0)]
+    [(cli-eq? command "__complete") (discovery.complete count)]
+    [(cli-eq? command "help")
+      (cond
+        [(= count 2) (cli-print-help 0)]
+        [(not (= count 3)) (cli-print-help-text (schema.command-help "help") 1)]
+        [else
+          (let
+            [topic : String (cli-arg 2)]
+            [page : String (schema.command-help (& topic))]
+            (cond
+              [(not (string.eq (& page) "")) (cli-print-help-text page 0)]
+              [(cli-eq? topic "borrowing")
+                (cli-print-help-text
+                  "SPEC.md §3.10, Reference types and borrow expressions. See typelisp explain E0207.\n"
+                  0)]
+              [(cli-eq? topic "modules")
+                (cli-print-help-text
+                  "SPEC.md §4.4, Modules and imports. See typelisp check --help.\n"
+                  0)]
+              [(cli-eq? topic "diagnostics")
+                (cli-print-help-text
+                  "Use typelisp explain --list or typelisp explain --search <term>.\n"
+                  0)]
+              [else
+                (match (explain_cli_core.diagnostic-explain-lookup
+                  (string.copy (& topic)))
+                  [(DiagnosticExplainDetailed message)
+                    (cli-print-help-text message 0)]
+                  [DiagnosticExplainUnknown
+                    (cli-print-help-text
+                      (str_cat.str-cat "help: unknown topic " topic "\n")
+                      1)])]))])]
+    [(cli-eq? command "completions")
+      (if (= count 3)
+        (discovery.shell-script (& (cli-arg 2)))
+        (cli-print-help-text (schema.command-help "completions") 1))]
+    [(cli-eq? command "reference")
+      (if (<= count 3)
+        (discovery.reference
+          (&
+            (if (= count 2)
+              "markdown"
+              (cli-arg 2))))
+        (cli-print-help-text (schema.command-help "reference") 1))]
+    [(cli-eq? command "assemble") (cli-assemble count)]
+    [(cli-eq? command "build")
+      (build_cli_core.build-run-from
+        2
+        count
+        (build_identity.compiler-build-producer-identity))]
+    [(cli-eq? command "cache") (cache_cli.cache-run-from 2 count)]
+    [(cli-eq? command "config") (config_cli_core.config-run-from 2 count)]
+    [(cli-eq? command "clean") (clean_cli_core.clean-run-from 2 count)]
     [(cli-eq? command "run")
-      (if (cli-subcommand-help-request? count)
-        (cli-print-help-text (cli-run-help-text) 0)
-        (run_cli_core.run-run-from
-          2
-          count
-          (build_identity.compiler-build-producer-identity)))]
-    [(cli-eq? command "check")
-      (if (cli-subcommand-help-request? count)
-        (cli-print-help-text (cli-check-help-text) 0)
-        (check_cli_core.selfhost-check-run-from 2 count))]
-    [(cli-eq? command "fmt")
-      (if (cli-subcommand-help-request? count)
-        (cli-print-help-text (cli-fmt-help-text) 0)
-        (format_cli_core.fmt-run-from 2 count))]
-    [(cli-eq? command "lint")
-      (if (cli-subcommand-help-request? count)
-        (cli-print-help-text (cli-lint-help-text) 0)
-        (lint_driver_core.selfhost-lint-run-from 2 count))]
-    [(cli-eq? command "test")
-      (if (cli-subcommand-help-request? count)
-        (cli-print-help-text (cli-test-help-text) 0)
-        (test_cli_core.tltest-run-from 2 count))]
-    [(cli-eq? command "doc")
-      (if (cli-subcommand-help-request? count)
-        (cli-print-help-text (cli-doc-help-text) 0)
-        (doc_cli_core.doc-run-from 2 count))]
-    [(cli-eq? command "compile")
-      (if (cli-subcommand-help-request? count)
-        (cli-print-help-text (cli-compile-help-text) 0)
-        (compile_cli_core.compile-cli-run count))]
+      (run_cli_core.run-run-from
+        2
+        count
+        (build_identity.compiler-build-producer-identity))]
+    [(cli-eq? command "check") (check_cli_core.selfhost-check-run-from 2 count)]
+    [(cli-eq? command "fmt") (format_cli_core.fmt-run-from 2 count)]
+    [(cli-eq? command "lint") (lint_driver_core.selfhost-lint-run-from 2 count)]
+    [(cli-eq? command "test") (test_cli_core.tltest-run-from 2 count)]
+    [(cli-eq? command "doc") (doc_cli_core.doc-run-from 2 count)]
+    [(cli-eq? command "compile") (compile_cli_core.compile-cli-run count)]
     [(cli-eq? command "expand")
-      (if (cli-subcommand-help-request? count)
-        (cli-print-help-text (cli-expand-help-text) 0)
-        (expand_cli_core.selfhost-expand-run-from 2 count))]
+      (expand_cli_core.selfhost-expand-run-from 2 count)]
     [(cli-eq? command "explain")
-      (if (cli-subcommand-help-request? count)
-        (cli-print-help-text (cli-explain-help-text) 0)
-        (explain_cli_core.diagnostic-explain-run-from 2 count))]
+      (explain_cli_core.diagnostic-explain-run-from 2 count)]
     [(cli-eq? command "inspect")
-      (if (cli-subcommand-help-request? count)
-        (cli-print-help-text (cli-inspect-help-text) 0)
-        (inspect_cli_core.tlci-inspect-run-from 2 count))]
-    [(cli-eq? command "lsp")
-      (if (cli-subcommand-help-request? count)
-        (cli-print-help-text (cli-lsp-help-text) 0)
-        (lsp_frame_core.lsp-frame-run-from 2 count))]
-    [(cli-eq? command "repl")
-      (if (cli-subcommand-help-request? count)
-        (cli-print-help-text (cli-repl-help-text) 0)
-        (repl_cli_core.repl-run-from 2 count))]
-    [(cli-eq? command "new")
-      (if (cli-subcommand-help-request? count)
-        (cli-print-help-text (cli-new-help-text) 0)
-        (scaffold_cli_core.scaffold-new-run-from 2 count))]
+      (inspect_cli_core.tlci-inspect-run-from 2 count)]
+    [(cli-eq? command "lsp") (lsp_frame_core.lsp-frame-run-from 2 count)]
+    [(cli-eq? command "repl") (repl_cli_core.repl-run-from 2 count)]
+    [(cli-eq? command "new") (scaffold_cli_core.scaffold-new-run-from 2 count)]
     [(cli-eq? command "init")
-      (if (cli-subcommand-help-request? count)
-        (cli-print-help-text (cli-init-help-text) 0)
-        (scaffold_cli_core.scaffold-init-run-from 2 count))]
+      (scaffold_cli_core.scaffold-init-run-from 2 count)]
     [else
       (cli-err (cli-cat "typelisp: unknown subcommand " command))
       (cli-err "\n\n")
@@ -759,6 +305,9 @@ Options:
     (and (cli-eq? command "cache") (cli-cache-help-request? count))
     (cli-help-flag? (& command))
     (cli-eq? command "help")
+    (cli-eq? command "__complete")
+    (cli-eq? command "reference")
+    (cli-eq? command "completions")
     (cli-eq? command "--version")
     (cli-eq? command "--producer-identity")
     (and
@@ -776,7 +325,12 @@ Options:
           (cli-eq? mode "--package-doctest-worker")
           (cli-eq? mode "--package-deps-worker"))))
     (= (user_config.user-config-initialize!) 0))
-    (cli-dispatch command count)
+    (let
+      [status : i64 (cli-dispatch command count)]
+      (when
+        (and (not (= status 0)) (not (events.machine?)))
+        (discovery.suggest count))
+      status)
     1))
 
 (define (main) : i64

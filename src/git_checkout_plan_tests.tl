@@ -4,6 +4,7 @@
 (import git_checkout_inventory_tests as golden)
 (import stdlib.byte_buf_core as buffer)
 (import stdlib.iterator)
+(import stdlib.arena)
 (import stdlib.io)
 (import stdlib.string)
 
@@ -500,6 +501,7 @@
   (for [profile (iterator.range 0 7)]
     (test-callback profile))
   (test-before-lookup)
+  (test-missing-root-storage)
   (test-chain 128)
   (test-chain 129)
   (for [seed (iterator.range 0 20)]
@@ -584,6 +586,32 @@
               [_ false])
             "wrong error for overflowing caller limits")]
         [_ (io.panic "overflowing caller limits accepted")]))))
+
+(define (test-missing-root-storage) : unit
+  (let
+    [format : git.GitObjectFormat (git.Sha1)]
+    [digest : (-> String String) (fixture-digest format 0)]
+    [lookup : (-> String git.ResultGitObjectRecord) (fixture-lookup format 0)]
+    [id : git.GitObjectId (fixture-id format 0)]
+    [commit : git.GitVerifiedCommit (resolve (& id) lookup digest)]
+    [source : plan.Source
+      (plan.Source
+        (lambda ([_hex : String] [_limit : i64]) : plan.SourceResult
+          (Missing))
+        digest)]
+    [before : arena.ArenaMark (arena.mark)]
+    (for [_ (iterator.range 0 128)]
+      (match (plan.build-plan (& commit) (plan.v1-limits) (& source))
+        [(Err failure)
+          (check
+            (match (& failure.class)
+              [(MissingObject) true]
+              [_ false])
+            "missing root returned wrong error")]
+        [(Ok _) (io.panic "missing root accepted")]))
+    (check
+      (arena.mark-eq? before (arena.mark))
+      "missing root retained caller storage")))
 
 (define (test-chain [depth : i64]) : unit
   (let

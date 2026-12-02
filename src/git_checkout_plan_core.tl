@@ -5,6 +5,8 @@
 (import git_checkout_collision_core as collision)
 (import git_checkout_inventory_core as inventory)
 (import stdlib.arena)
+(import stdlib.clone)
+(import stdlib.byte_buf_core as buffer)
 (import stdlib.iterator)
 (import stdlib.string)
 
@@ -238,12 +240,12 @@
 
 (defstruct Builder
   (:opaque)
-  (arena arena.Arena)
-  (limits Limits)
-  (usage Usage)
-  (rows (__tl_dyn-array (__tl_dyn-array Entry)))
-  (index collision.GitCollisionBuilder)
-  (error Error))
+  (arena arena.Arena (:opaque))
+  (limits Limits (:opaque))
+  (usage Usage (:opaque))
+  (rows (__tl_dyn-array (__tl_dyn-array Entry)) (:opaque))
+  (index collision.GitCollisionBuilder (:opaque))
+  (error Error (:opaque)))
 
 (define (record-error!
   [build : (&mut Builder)]
@@ -733,32 +735,6 @@
     [(Regular) (inventory.Regular)]
     [(Executable) (inventory.Executable)]))
 
-(define (inventory-row [row : (& Entry)]) : inventory.GitInventoryEntry
-  (inventory.GitInventoryEntry
-    (copy-kind row)
-    (string.copy (& row.path))
-    (string.copy (& row.id.binary))
-    row.blob-length))
-
-(define (make-inventory
-  [commit : (& git.GitObjectId)]
-  [root : (& git.GitObjectId)]
-  [build : (& Builder)]) : String
-  (let
-    [rows : (__tl_dyn-array inventory.GitInventoryEntry)
-      (__tl_make-array inventory.GitInventoryEntry build.usage.entries)]
-    (for [i (iterator.range 0 build.usage.entries)]
-      (set! (array-ref rows i) (inventory-row (builder-row build i))))
-    (inventory.git-inventory-emit-preflighted
-      (&
-        (inventory.GitCheckoutInventory
-          (object-format commit)
-          (string.copy (& commit.binary))
-          (string.copy (& root.binary))
-          rows))
-      build.usage.inventory-bytes
-      build.usage.blob-bytes)))
-
 (define (copy-entry [row : (& Entry)]) : Entry
   (Entry
     (match (& row.parent)
@@ -803,22 +779,31 @@
     used.work
     used.inventory-bytes))
 
-(define (freeze
-  [commit : (& git.GitObjectId)]
-  [root : (& git.GitObjectId)]
-  [build : (& Builder)]
-  [encoded : (& str)]) : Plan
+(define (write-inventory
+  [verified : (& binding git.GitVerifiedCommit)]
+  [build : (& storage Builder)]) : String
   (let
-    [rows : (__tl_dyn-array Entry) (__tl_make-array Entry build.usage.entries)]
+    [commit : (& binding git.GitObjectId) (git.git-verified-commit-id verified)]
+    [root : (& binding git.GitObjectId) (git.git-verified-commit-tree verified)]
+    [out : buffer.ByteBufBuilder
+      (buffer.byte-buf-builder-with-capacity build.usage.inventory-bytes)]
+    (inventory.git-inventory-write-header!
+      (&mut out)
+      (& commit.format)
+      (& commit.binary)
+      (& root.binary)
+      build.usage.entries
+      build.usage.blob-bytes)
     (for [i (iterator.range 0 build.usage.entries)]
-      (set! (array-ref rows i) (copy-entry (builder-row build i))))
-    (Plan
-      (git.git-object-id-copy (object-format commit) commit)
-      (git.git-object-id-copy (object-format root) root)
-      (copy-limits (& build.limits))
-      rows
-      (copy-usage (& build.usage))
-      (string.copy encoded))))
+      (let
+        [row : (& storage Entry) (builder-row build i)]
+        (inventory.git-inventory-write-record!
+          (&mut out)
+          (& row.kind)
+          (& row.path)
+          (& row.id.binary)
+          row.blob-length)))
+    (buffer.byte-buf-builder-finish-string (& out))))
 
 (define (binding-valid?
   [commit : (& git.GitObjectId)]
@@ -826,6 +811,47 @@
   (and
     (git.git-object-id-valid? (object-format commit) commit)
     (git.git-object-id-valid? (object-format commit) root)))
+
+(define (copy-rows [build : (& storage Builder)]) : (__tl_dyn-array Entry)
+  (let
+    [rows : (__tl_dyn-array Entry) (__tl_make-array Entry build.usage.entries)]
+    (for [i (iterator.range 0 build.usage.entries)]
+      (set! (array-ref rows i) (copy-entry (builder-row build i))))
+    rows))
+
+(define (init-row-chunks! [build : (&mut Builder)]) : unit
+  (set!
+    build.rows
+    (__tl_make-array
+      (__tl_dyn-array Entry)
+      (row-chunk (+ build.limits.entries 127)))))
+
+(define (new-index [lim : (& Limits)]) : collision.GitCollisionStart
+  (collision.git-collision-new
+    (collision.GitCollisionLimits
+      (+ lim.entries 1)
+      lim.entries
+      lim.retained-name-bytes
+      lim.key-bytes
+      collision-allocation-cap
+      lim.work)))
+
+(define (traverse-root!
+  [build : (&mut Builder)]
+  [root : (& git.GitObjectId)]
+  [source : (& Source)]) : bool
+  (let
+    [handle : collision.GitCollisionParent
+      (collision.git-collision-root (& build.index))]
+    [top : Position
+      (in-arena
+        build.arena
+        (Position
+          (Location -1 0 (git.git-object-id-copy (object-format root) root) "")
+          ""))]
+    [active : (Array git.GitObjectId 129) (make-array git.GitObjectId 129)]
+    (in-arena build.arena (init-row-chunks! build))
+    (visit-tree build (& top) handle (&mut active) source)))
 
 (define (build-plan
   [verified : (& binding git.GitVerifiedCommit)]
@@ -856,66 +882,46 @@
       (let
         [scratch : arena.Arena (arena.make)]
         [result : ResultPlan
-          (build-in-scratch commit root lim source scratch size frozen)]
+          (match (in-arena scratch (new-index (& lim)))
+            [(Err issue)
+              (Err
+                (plan-error
+                  (Collision (clone.deep issue))
+                  -1
+                  0
+                  (& root.binary)
+                  ""))]
+            [(Ok index)
+              (let
+                [initial : Error (plan-error (InvalidBinding) -1 0 "" "")]
+                [build : Builder
+                  (in-arena
+                    scratch
+                    (Builder
+                      (arena.current)
+                      lim
+                      (Usage 0 0 0 0 0 0 0 frozen size size)
+                      (__tl_make-array (__tl_dyn-array Entry) 0)
+                      index
+                      initial))]
+                (if (traverse-root! (&mut build) root source)
+                  (let
+                    [used : collision.GitCollisionLimits
+                      (collision.git-collision-usage (& build.index))]
+                    [encoded : String
+                      (in-arena scratch (write-inventory verified (& build)))]
+                    (set! build.usage.collision-key-bytes used.key-bytes)
+                    (set!
+                      build.usage.collision-allocation-bytes
+                      used.allocation-bytes)
+                    (Ok
+                      (Plan
+                        (git.git-object-id-copy (object-format commit) commit)
+                        (git.git-object-id-copy (object-format root) root)
+                        (copy-limits (& build.limits))
+                        (copy-rows (& build))
+                        (copy-usage (& build.usage))
+                        (string.copy (& encoded)))))
+                  (Err (clone.deep build.error))))])]
         (arena.destroy-safe! scratch)
         result))))
-
-(define (init-row-chunks! [build : (&mut Builder)]) : unit
-  (set!
-    build.rows
-    (__tl_make-array
-      (__tl_dyn-array Entry)
-      (row-chunk (+ build.limits.entries 127)))))
-
-(define (build-in-scratch
-  [commit : (& git.GitObjectId)]
-  [root : (& git.GitObjectId)]
-  [lim : Limits]
-  [source : (& Source)]
-  [scratch : arena.Arena]
-  [size : i64]
-  [frozen : i64]) : ResultPlan
-  (let
-    [initial : Error (plan-error (InvalidBinding) -1 0 (& root.binary) "")]
-    [index
-      (match (collision.git-collision-new
-        (collision.GitCollisionLimits
-          (+ lim.entries 1)
-          lim.entries
-          lim.retained-name-bytes
-          lim.key-bytes
-          collision-allocation-cap
-          lim.work))
-        [(Ok value) value]
-        [(Err issue)
-          (return (Err (plan-error (Collision issue) -1 0 (& root.binary) "")))])]
-    [root-handle : collision.GitCollisionParent
-      (collision.git-collision-root (& index))]
-    [top : Position
-      (Position
-        (Location -1 0 (git.git-object-id-copy (object-format root) root) "")
-        "")]
-    [active : (Array git.GitObjectId 129) (make-array git.GitObjectId 129)]
-    [build : Builder
-      (Builder
-        scratch
-        lim
-        (Usage 0 0 0 0 0 0 0 frozen size size)
-        (__tl_make-array (__tl_dyn-array Entry) 0)
-        index
-        initial)]
-    (in-arena build.arena (init-row-chunks! (&mut build)))
-    ;; All recursive marks apply to the caller arena. Build storage lives in
-    ;; the independent scratch arena, so rollback never invalidates its rows.
-    (unless
-      (visit-tree (&mut build) (& top) root-handle (&mut active) source)
-      (return (Err build.error)))
-    (let
-      [used : collision.GitCollisionLimits
-        (collision.git-collision-usage (& build.index))]
-      (set! build.usage.collision-key-bytes used.key-bytes)
-      (set! build.usage.collision-allocation-bytes used.allocation-bytes)
-      (let
-        [encoded : String
-          (in-arena build.arena (make-inventory commit root (& build)))]
-        (Ok (freeze commit root (& build) (& encoded)))))))

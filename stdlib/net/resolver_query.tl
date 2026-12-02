@@ -3,9 +3,7 @@
 ;# ```typelisp
 ;# (import stdlib.net)
 ;# (import stdlib.net.dns_name as names)
-;# (import stdlib.net.resolver_cache as cache)
-(import stdlib.net.resolver_config as config)
-
+;# (import stdlib.net.resolver_config as config)
 ;# (import stdlib.net.resolver_query as query)
 ;#
 ;# (define (lookup-a

@@ -103313,7 +103313,8 @@
 ;;          the entry -- a `cond` or a `match` over a tag. Exactly one arm runs
 ;;          per invocation, which is the two-arm reading's guarantee stated
 ;;          for n arms rather than for two
-;;          (opt-inline-checked-dispatch-arm-site?). Its own clause is on the CALLEE rather than on the caller; see
+;;          (opt-inline-checked-dispatch-arm-site?). Its own clause is on the
+;;          CALLEE rather than on the caller; see
 ;;          opt-inline-checked-dispatch-callee-ok?.
 ;;
 ;; The three widened readings walk the caller, so they are asked only of a
@@ -103647,10 +103648,10 @@
 ;; entry-adjacent, not because a caller clause turned it down.
 ;;
 ;; The generalisation is a SPINE. A spine block ends in a branch that stays in
-;; the function, and decides which arm runs. The spine is the least set containing the caller's entry block and
-;; closed under the successors of its own members that are themselves spine
-;; blocks; the ARMS are the blocks a spine block reaches that are not spine
-;; blocks. "The site's block is reachable from the entry through spine blocks
+;; the function, and decides which arm runs. The spine is the least set
+;; containing the caller's entry block and closed under the successors of its
+;; own members that are themselves spine blocks; the ARMS are the blocks a
+;; spine block reaches that are not spine blocks. "The site's block is reachable from the entry through spine blocks
 ;; alone" is "the site's block is an arm of the dispatch" (or a routing block
 ;; of it). The site is depth 0, so at most one arm runs per invocation -- which
 ;; is the same guarantee the two-arm reading carries, stated for n arms

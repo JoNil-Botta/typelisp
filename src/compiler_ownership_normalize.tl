@@ -6799,8 +6799,25 @@
                   ;; binder, `normalize-view-binder-referent!`) covers it.
                   ;; Else it is one opaque part per type (#10373), and the
                   ;; access reads the whole referent first, so a live `&mut`
-                  ;; of the binder conflicts with it (#10400).
-                  [(< own 0)
+                  ;; of the binder conflicts with it (#10400). A view binder
+                  ;; with fields of its own (shaped because the body projects
+                  ;; its type elsewhere) still stands for its referent: its
+                  ;; field is the one a borrow of the field reaches through a
+                  ;; dereference, so a read of it while that `&mut` lives
+                  ;; conflicts with it (E0503, #10446).
+                  [(or
+                      (< own 0)
+                      (and
+                        (normalize-view-route?
+                          (& state)
+                          (& route)
+                          step.container)
+                        (try
+                          (normalize-view-binder-route?
+                            (& state)
+                            store
+                            lease
+                            (& route)))))
                     (if (normalize-view-route?
                       (& state)
                       (& route)
@@ -8256,6 +8273,25 @@
       (when (>= via 0) (try (normalize-note-outlives! state via result)))
       (NormalizeValueResult.Ok (NormalizeValue node.type result borrowed.block)))))
 
+;; Whether `route` is a view binder's own place (`normalize-view-binder!`),
+;; not reached through a loan or an element, which stands for the place it
+;; views. A region-tagged binder holding a value of its own frame (a call's
+;; result, a reassigned view) views nothing (#9288).
+(define (normalize-view-binder-route?
+  [state : (& state NormalizeState)]
+  [store : (&mut store typed.TypedStore)]
+  [lease : (& lease (typed.TypedBodyLease intern))]
+  [route : (& route NormalizePlaceRoute)]) : NormalizeBool
+  (if (and
+    (< route.loan 0)
+    (not route.indexed)
+    (>= route.place 0)
+    (= (normalize-place-root state route.place) route.place)
+    (> (normalize-reference-kind state route.place) 0)
+    (not (normalize-i64-member? (& state.frame-view-places) route.place)))
+    (normalize-view-binder! state store lease route.place)
+    (NormalizeBool.Ok false)))
+
 ;; The referent route of `formed`, the place a borrow just formed, when it is
 ;; a view binder's own place (`normalize-view-binder!`): the place it views,
 ;; reached as a dereference of the binder (`normalize-place!`) is, of the
@@ -8274,12 +8310,7 @@
     (if (and
       (< state.formed-loan 0)
       (not state.formed-indexed)
-      (= (normalize-place-root (& state) formed.place) formed.place)
-      (> (normalize-reference-kind (& state) formed.place) 0)
-      ;; A region-tagged binder holding a value of its own frame (a call's
-      ;; result, a reassigned view) views nothing (#9288).
-      (not (normalize-i64-member? (& state.frame-view-places) formed.place))
-      (try (normalize-view-binder! (& state) store lease formed.place)))
+      (try (normalize-view-binder-route? (& state) store lease (& route))))
       (let
         [named : i64
           (try (normalize-class-referent-type! state store lease container))]

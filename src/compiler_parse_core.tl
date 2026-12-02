@@ -11985,19 +11985,42 @@
         (not (parse-ast-metadata-form? dispatch item))
         (parse-ast-test-body-metadata-free?-items dispatch tail))]))
 
+;; Timeouts use positive decimal syntax. The ordinary integer token value is
+;; reduced to i64 by the reader, so check the original digits before it wraps.
+(define (parse-positive-test-timeout-ms [spelling : (& str)])
+  (:cold) : i64
+  (let
+    [milliseconds : i64 0]
+    (for [i (iterator.range 0 (string.string-length spelling))]
+      (let
+        [digit : i64
+          (- (cast (string.string-ref spelling i) : i64) (cast '0' : i64))]
+        (when
+          (or
+            (< digit 0)
+            (> digit 9)
+            (> milliseconds (/ (- 0x7fffffffffffffff digit) 10)))
+          (return 0))
+        (set! milliseconds (+ (* milliseconds 10) digit))))
+    milliseconds))
+
 (define (parse-ast-test-metadata-forms
   [dispatch : sym_i64_env.SymI64Env]
   [forms : reader.SpannedSexpr]
   [ignore-reason : (& ast.AstTestIgnoreReason)]
   [seen-ignore : bool]
   [slow : bool]
-  [seen-slow : bool]) : ResultAstTestMetadataForms
+  [seen-slow : bool]
+  [timeout-ms : i64]
+  [should-fail : (& str)]) : ResultAstTestMetadataForms
   (match (reader.spanned-sexpr-view forms)
     [(List (slice) _)
       (Ok
         (ast.ast-test-metadata-new
           (owned_view.compiler-owned-reference-shared-view ignore-reason)
-          slow)
+          slow
+          timeout-ms
+          (string.copy should-fail))
         forms)]
     [(List (slice item & _) _)
       (let
@@ -12026,7 +12049,9 @@
                               (& (Some reason))
                               true
                               slow
-                              seen-slow)))]
+                              seen-slow
+                              timeout-ms
+                              should-fail)))]
                       [_
                         (Err
                           (parse-kind-message
@@ -12045,12 +12070,71 @@
                           ignore-reason
                           seen-ignore
                           true
-                          true)]
+                          true
+                          timeout-ms
+                          should-fail)]
                       [_
                         (Err
                           (parse-kind-message
                             (MalformedForm)
                             "parse: test :slow metadata takes no values"))]))]
+                [(=
+                    (ci.intern-syntax-id-value key)
+                    (cbi.compiler-builtin-ctfe ":should-fail"))
+                  (if (> (string.string-length should-fail) 0)
+                    (Err "parse: duplicate test :should-fail metadata")
+                    (match after-key
+                      [(slice (Str reason-id _))
+                        (let
+                          [reason : String
+                            (compiler-parse-dispatch-copy-id-str
+                              dispatch
+                              reason-id)]
+                          (if (= (string.string-length reason) 0)
+                            (Err
+                              "parse: test :should-fail rationale must not be empty")
+                            (parse-ast-test-metadata-forms
+                              dispatch
+                              tail
+                              ignore-reason
+                              seen-ignore
+                              slow
+                              seen-slow
+                              timeout-ms
+                              (& reason))))]
+                      [_
+                        (Err
+                          (parse-kind-message
+                            (MalformedForm)
+                            "parse: test :should-fail metadata expects one string rationale"))]))]
+                [(=
+                    (ci.intern-syntax-id-value key)
+                    (cbi.compiler-builtin-ctfe ":timeout-ms"))
+                  (if (> timeout-ms 0)
+                    (Err "parse: duplicate test :timeout-ms metadata")
+                    (match after-key
+                      [(slice (Int value spelling-id _))
+                        (let
+                          [spelling : String (reader.sp-text spelling-id)]
+                          [milliseconds : i64
+                            (if (string.eq spelling "")
+                              value
+                              (parse-positive-test-timeout-ms (& spelling)))]
+                          (if (> milliseconds 0)
+                            (parse-ast-test-metadata-forms
+                              dispatch
+                              tail
+                              ignore-reason
+                              seen-ignore
+                              slow
+                              seen-slow
+                              milliseconds
+                              should-fail)
+                            (Err
+                              "parse: test :timeout-ms requires a positive signed 64-bit decimal integer")))]
+                      [_
+                        (Err
+                          "parse: test :timeout-ms expects one positive integer")]))]
                 [else
                   (Err
                     (str_cat.str-cat
@@ -12065,7 +12149,9 @@
             (Ok
               (ast.ast-test-metadata-new
                 (owned_view.compiler-owned-reference-shared-view ignore-reason)
-                slow)
+                slow
+                timeout-ms
+                (string.copy should-fail))
               forms)
             (Err
               (parse-kind-message
@@ -12092,7 +12178,9 @@
           (& (No))
           false
           false
-          false)
+          false
+          0
+          "")
           [(Err message) (Err message)]
           [(Ok metadata parsed-body-forms)
             (match (reader.spanned-sexpr-view parsed-body-forms)

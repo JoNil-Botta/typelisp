@@ -188,6 +188,12 @@
 
 (include-str-lzss payload-fs-rooted-windows "../stdlib/fs_rooted_windows.tl")
 
+(include-str-lzss payload-process-harness "../stdlib/process_harness.tl")
+
+(include-str-lzss
+  payload-process-harness-record
+  "../stdlib/process_harness_record.tl")
+
 (defenum CompilerEmbeddedStdlibPayload
   (CompilerEmbeddedStdlibPayloadNone)
   (CompilerEmbeddedStdlibPayloadSome (__tl_dyn-array u8)))
@@ -381,10 +387,14 @@
       (compiler-embedded-stdlib-payload-copy payload-x509)]
     [(string.eq suffix "leb128.tl")
       (compiler-embedded-stdlib-payload-copy payload-leb128)]
+    [(string.eq suffix "process_harness.tl")
+      (compiler-embedded-stdlib-payload-copy payload-process-harness)]
+    [(string.eq suffix "process_harness_record.tl")
+      (compiler-embedded-stdlib-payload-copy payload-process-harness-record)]
     [else (CompilerEmbeddedStdlibPayloadNone)]))
 
 (define (compiler-embedded-stdlib-payload-suffix-count) : i64
-  87)
+  89)
 
 (define (compiler-embedded-stdlib-payload-suffix-at [index : i64]) : String
   (match index
@@ -475,4 +485,6 @@
     [84 "fs_rooted.tl"]
     [85 "fs_rooted_linux.tl"]
     [86 "fs_rooted_windows.tl"]
+    [87 "process_harness.tl"]
+    [88 "process_harness_record.tl"]
     [_ ""]))

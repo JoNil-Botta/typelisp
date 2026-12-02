@@ -1620,7 +1620,7 @@
               (text_buf.append buf (str_cat.str-cat "    call " sym "\n")))))
         (text_buf.render buf)))))
 
-(define (compiler-backend-global-initializers
+(define (compiler-backend-program-initializers
   [type-segment-bases : i64]
   [target : be_state.CompilerBackendTarget]
   [globals : compiler_ir_types.CompilerIrGlobalSeq]
@@ -1655,6 +1655,25 @@
           program-index
           0
           2)))))
+
+;; The selector is consumed before initializers from either source or hydrated
+;; packages. Only the test executable emission route enables this call.
+(define (compiler-backend-global-initializers
+  [type-segment-bases : i64]
+  [target : be_state.CompilerBackendTarget]
+  [globals : compiler_ir_types.CompilerIrGlobalSeq]
+  [program-index : be_state.CompilerBackendProgramIndex]) : String
+  (let
+    [initializers : String
+      (compiler-backend-program-initializers
+        type-segment-bases
+        target
+        globals
+        program-index)]
+    (if (be_state.compiler-backend-state-test-harness-entry?
+      program-index.backend-state)
+      (str_cat.str-cat "    call __tl_test_harness_bootstrap\n" initializers)
+      initializers)))
 
 (define (compiler-backend-runtime-prelude-helper-function?
   [name : String]

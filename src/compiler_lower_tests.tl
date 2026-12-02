@@ -15322,6 +15322,8 @@
 ;; an eviction/miss rather than a stale read.
 (define (compiler-lower-spmd-function-state-isolation-ok?) : bool
   (let
+    [source-id : i64
+      (ci.intern-generated-name "lower-function-state-isolation-temp")]
     [owner-a : lower.CompilerLowerState (lower.compiler-lower-state-new)]
     [owner-b : lower.CompilerLowerState (lower.compiler-lower-state-new)]
     [idle-a : i64 (compiler-lower-state-function-memo-retained-bytes owner-a)]
@@ -15341,8 +15343,6 @@
         (lower.compiler-lower-function-state-new owner-b)]
       [retained-b : i64
         (compiler-lower-state-function-memo-retained-bytes owner-b)]
-      [source-id : i64
-        (ci.intern-generated-name "lower-function-state-isolation-temp")]
       [symbol : i64 81173]
       [interns-a : ci.InternCompatState
         (lower.compiler-lower-state-interns owner-a)]

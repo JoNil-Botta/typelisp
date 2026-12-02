@@ -2068,7 +2068,8 @@
   (Lowered
     ir.CompilerIrProgram
     ir.CompilerSourceSpans
-    compiler_lower.CompilerLowerState)
+    compiler_lower.CompilerLowerState
+    bool)
   (Assembly String))
 
 ;; The artifact paths of one program built in a temp dir.
@@ -2135,8 +2136,8 @@
         cfgs
         pdb-arg
         link-inputs)]
-    [(Lowered lowered spans lower-state)
-      (match (compiler_driver_core.compiler-driver-emit-lowered-with-level-and-mode
+    [(Lowered lowered spans lower-state harness-entry?)
+      (match (compiler_driver_core.compiler-driver-emit-lowered-with-harness-entry
         source
         lowered
         spans
@@ -2144,7 +2145,8 @@
         true
         mode
         opt-level
-        lower-state)
+        lower-state
+        harness-entry?)
         [(Ok asm advisories)
           (compiler_driver_core.compiler-driver-print-advisories (& advisories))
           (Ok (source-tool-augment-assembly-for-target asm target))]
@@ -2165,7 +2167,7 @@
           request.target))]
     [lower-owner : i64
       (match (& request.program)
-        [(Lowered _ _ owner) owner.address]
+        [(Lowered _ _ owner _) owner.address]
         [_ 0])]
     [link-inputs : SourceToolLinkInputs request.link-inputs]
     [result : SourceToolCommandStatus

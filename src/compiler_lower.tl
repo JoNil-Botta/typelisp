@@ -76074,6 +76074,26 @@
       ""
       cbi.compiler-builtin-id-fix-empty)))
 
+(define (lower-decl-location-path
+  [debug-info : bool]
+  [paths : (& ast.AstDeclPathList)]
+  [index : i64]
+  [decl-path : String]) : String
+  (when
+    debug-info
+    (let
+      [provenance : String
+        (ci.intern-syntax-name-text-or
+          (ast.ast-decl-path-list-provenance-id paths index -1)
+          "")]
+      (when
+        (and
+          (> (string.string-length (& provenance)) 0)
+          (not (string.is-string-prefix-at (& provenance) "<" 0))
+          (not (string.is-string-prefix-at (& provenance) "tli:" 0)))
+        (return provenance))))
+  decl-path)
+
 (define (lower-decls-in-module
   [pass : LowerDeclPassContext]
   [local-top-env : tc_core.TcTypeEnv]
@@ -76154,20 +76174,23 @@
               (lower-name-cache-with-module-id
                 (lower-global-shared-view cur-name-cache)
                 logical-module-id)]
-            ;; Emitted locations (abort messages, line tables) name a
-            ;; root-resolved stdlib module by its canonical path, as the
-            ;; embedded payload does; compiler diagnostics keep the
-            ;; physical one.
+            ;; Package ownership can project away the physical source path.
+            ;; Debug locations use provenance, while root-resolved stdlib
+            ;; paths retain their canonical spelling.
             [_source-path : unit
-              (compiler-lower-state-set-current-source-path-id!
-                lower-state
-                (if (> (string.string-length decl-path) 0)
-                  (let
-                    [location-path : String
-                      (load.compiler-load-canonical-stdlib-path
-                        (lower-global-shared-view decl-path))]
-                    (load.compiler-load-source-path-id location-path))
-                  0))]
+              (let
+                [source-path : String
+                  (lower-decl-location-path
+                    (compiler-lower-state-debug-info lower-state)
+                    (& paths)
+                    cursor.index
+                    (lower-global-shared-view decl-path))]
+                (compiler-lower-state-set-current-source-path-id!
+                  lower-state
+                  (if (> (string.string-length (& source-path)) 0)
+                    (load.compiler-load-source-path-id
+                      (load.compiler-load-canonical-stdlib-path source-path))
+                    0)))]
             [_generated-decl : unit
               (compiler-lower-state-set-current-decl-generated!
                 lower-state

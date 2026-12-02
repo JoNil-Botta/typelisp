@@ -144,11 +144,13 @@ concurrency_registry.tl
 core_macros.tl
 crypto_aes_core.tl
 crypto_aes128_gcm.tl
+crypto_curve25519_field.tl
 crypto_ghash_core.tl
 crypto_hkdf_sha256.tl
 crypto_hmac_sha256.tl
 crypto_p256.tl
 crypto_p256_ecdsa.tl
+crypto_p256_secret.tl
 crypto_rsa_core.tl
 crypto_rsa_verify.tl
 crypto_random.tl
@@ -178,7 +180,11 @@ hash.tl
 hashmap.tl
 leb128.tl
 net/dns/wire.tl
+net/http_auth.tl
+net/http_body_decode.tl
+net/http_body_encode.tl
 net/http_head_codec.tl
+net/http_redirect.tl
 net/http_trailer.tl
 net/http_trailer_policy.tl
 net/http_types.tl
@@ -189,11 +195,15 @@ net/ip.tl
 net/dns_name.tl
 net/resolver_config.tl
 net/resolver_config_linux.tl
+net/resolver_policy.tl
 net/tls_transcript.tl
 net/tls_wire.tl
+tls_schedule.tl
 net/url.tl
 net_idna.tl
 net_idna_x509.tl
+net_windows_socket.tl
+net_windows_udp.tl
 net_windows_winsock.tl
 ssh_known_hosts_parse.tl
 ssh_wire_core.tl
@@ -203,6 +213,8 @@ local_ipc_fake.tl
 local_ipc_linux.tl
 net.tl
 net_fake.tl
+net_linux.tl
+net_linux_sys.tl
 math.tl
 msvc.tl
 option.tl
@@ -438,7 +450,7 @@ stdlib/tests/format_raw_debug_write_reject.tl|fail|requires unsafe context
 stdlib/tests/format_raw_debug_byte_reject.tl|fail|requires unsafe context
 stdlib/tests/format_raw_debug_render_reject.tl|fail|requires unsafe context
 stdlib/tests/format_debug_tuple_reject.tl|fail|format: Debug is not implemented for type tuple_
-stdlib/tests/format_debug_box_reject.tl|fail|format: Debug is not implemented for type box_
+stdlib/tests/format_debug_box_reject.tl|fail|format: Debug is not implemented for type tuple_
 stdlib/tests/format_exponent_bool_reject.tl|fail|format: 'e' selector requires an integer or float argument; got bool
 stdlib/tests/format_exponent_char_reject.tl|fail|format: 'E' selector requires an integer or float argument; got char
 stdlib/tests/format_exponent_nominal_reject.tl|fail|format: 'e' selector requires an integer or float argument

@@ -161,7 +161,7 @@ be a JSON object with `"version": 1`. The other fields are optional.
 | `jobs` | Positive integer. Use `1` for an in-process serial dependency build. Higher values cap the number of concurrent dependency workers. By default a pass schedules every ready dependency. |
 | `colour` | `never` (default) or `always`. Controls ANSI colour on human source diagnostic severity labels. |
 | `verbosity` | `normal` (default) or `quiet`. Quiet builds suppress artifact status messages and still print errors. |
-| `cache-dir` | Directory for commit-pinned package checkouts. Relative paths resolve from the user file. Each project has its own subdirectory. The default cache is `target/typelisp/cache/packages/v1` within the project. |
+| `cache-dir` | Directory for commit-pinned package checkouts. Relative paths resolve from the user file. Each project has its own subdirectory. The default cache is `target/typelisp/cache/packages/v2` within the project. |
 
 Keep target, profiles, cfgs and other code-affecting settings in
 `typelisp.pkg`. The user file accepts only the keys listed above and its
@@ -171,7 +171,22 @@ GitHub `rev` pins must be full lowercase hexadecimal object IDs (40 digits for
 SHA-1, or 64 for SHA-256). Use `tag` or `branch` for a named ref. Lock commits
 use the same format, and a newly fetched checkout must report the expected
 canonical HEAD before the package cache is marked complete. Valid complete
-cache hits require no Git process.
+cache hits require no Git process or network access. Before reading package
+inputs, TypeLisp checks the stored commit object and inventory against the
+locked ID, then verifies the checkout's names, file contents, and Git mode
+intent. Git line-ending or filter conversions that change committed bytes are
+rejected.
+
+The root `.git` and cache bookkeeping are outside the inventory. Additional
+files under the root `target/` directory are derived outputs. Tracked files
+there can serve as the manifest entry or as imported sources. The compiler
+checks the path and blob of every source or include it loads from the fetched
+checkout, including transitive imports. Only exact tracked file names qualify.
+A nested `target/` elsewhere receives no exclusion. Version 1 and older alias-keyed checkouts are ignored. A corrupt entry is quarantined after a complete replacement is
+fetched and verified. On Windows the final paths for the verified checkout and
+its proof files must fit the host file APIs before the cache entry is published. If
+the remote is unavailable, verification failure stops the build and reports
+the corruption.
 
 ### Inspecting the package cache
 
@@ -189,8 +204,9 @@ in cache path order. Staging and quarantine directories are excluded.
 - `missing` means the locked slot could not be found. `partial` means an entry
   exists but lacks metadata or its completion marker.
 - `corrupt` means the metadata, marker, cached manifest, or entry type failed
-  a check. `metadata-complete` means the metadata and marker matched and a
-  regular cached manifest was observed.
+  a check. `metadata-complete` means the v2 metadata identifies the locked
+  slot and contains a well-formed inventory digest, the v2 completion marker
+  matches, and a regular cached manifest was observed.
 - `unreferenced` identifies an orphan directory. `unavailable` indicates a
   failed observation, such as an inaccessible directory or a disappearing
   entry during the scan.
@@ -198,7 +214,8 @@ in cache path order. Staging and quarantine directories are excluded.
 Sizes count regular-file bytes, including metadata, repository internals and
 derived outputs. Link and special nodes contribute no bytes. Filesystem
 observations are best effort while publishers are active. Every entry reports
-unverified integrity. Neither query invokes Git, downloads sources, acquires
+unverified integrity. Status does not authenticate the recorded inventory
+digest or verify the checkout. Neither query invokes Git, downloads sources, acquires
 a writer lock, creates directories, repairs entries, or changes files.
 
 Both commands accept `--message-format <human|json>`. JSON uses the schema-1
@@ -343,22 +360,25 @@ library adds a second index sorted by symbol bytes, with ties in first-index
 order. Ordinary members use zero timestamps, user IDs and group IDs and
 fixed member modes. The Microsoft long-name member uses blank metadata.
 
-The package freshness record includes the archive profile, the
-in-process assembler route, and a digest of the published archive bytes,
-including logical member identities, object bytes, and export indexes.
+The package freshness record includes the target, archive profile version,
+in-process assembler route, and a digest of the published archive bytes. The
+digest covers logical member identities, object bytes, and export indexes.
 The producer identity, manifest and source inputs govern when those bytes
-are regenerated. A failed render or
-staged write preserves the previous generation. Owned archives require no
-external archiver. `TYPELISP_WINDOWS_LIB` remains visible in native-tool
-configuration reports for the external tool binding. Explicit native archives,
-including C-wrapper libraries, are passed to the final linker in manifest
-order.
+are regenerated. A failed render or staged write preserves the previous
+generation. The archive producer uses the in-process assemblers on both
+hosts. `TYPELISP_WINDOWS_LIB` remains a native-tool configuration reporting
+setting. Changing it leaves owned archive production and freshness unchanged.
 
-The owned archive route consumes resolved assembler inventories directly.
-A checked adapter from `CompilerObjectImage` and route selection based on
-direct-object eligibility remain open in
-[#7480](https://github.com/JoNil-Botta/typelisp/issues/7480) and
-[#7395](https://github.com/JoNil-Botta/typelisp/issues/7395).
+Explicit native archives, including C-wrapper libraries, pass through to the
+final linker in manifest order. A Windows executable with a declared native
+library, search path, or linker argument uses the configured external linker.
+With JSON build output, the `link-plan` event names the external-selection
+reason and the `native-tool` event records the linker and its status.
+
+The package path in [#7395](https://github.com/JoNil-Botta/typelisp/issues/7395)
+was proposed for the interim IR-to-object backend, retired in
+[#10193](https://github.com/JoNil-Botta/typelisp/pull/10193). Current package
+production feeds resolved assembler exports to the canonical archive writer.
 
 The stdlib sysroot builder checks the staged interface and archive before
 publishing the target directory. Publishers serialize per output target.
@@ -384,26 +404,43 @@ names the package, field, requested path, and allowed checkout root. This
 physical boundary applies only to fetched packages; local root and path
 dependencies keep their existing relative, absolute, and symlink behavior.
 
-Lock updates are transactional. If canonical output is byte-identical to the
-generation used for resolution, TypeLisp leaves the file and its modification
-time untouched. Otherwise it exclusively creates a process-unique sibling,
-flushes and reparses the complete stage, then serializes committers with a
-crash-released guard under `target/typelisp/locks`. After acquiring the guard it
-rechecks the exact original generation: an identical concurrent winner is
-reused, while a different winner produces a conflict and asks the command to be
-rerun instead of overwriting it. The final substitution is `rename(2)` on Linux
-or replacing `MoveFileExA` on Windows; Windows never deletes the old lock first.
-Concurrent readers therefore see a complete old or new lock, including
-`--locked` builds. Handled failures remove their own stage, and stages abandoned
-by termination are ignored because only the exact `typelisp.lock` path is read.
-The staged file is flushed, but TypeLisp does not yet flush the parent directory,
-so this guarantees atomic visibility rather than durability across sudden power
-loss.
+Package edits publish one generation of `typelisp.pkg` and the optional
+`typelisp.lock`. The package reader recovers outstanding edits under the
+crash-released `target/typelisp/locks/package-lock.writer-lock` guard. A
+reader in a pristine package can capture its inputs without creating build
+artifacts if the guard and private ownership marker are still absent after the last file read. Dependency resolution binds the exact manifest and lock bytes
+before fetching. The dependency worker receives those bytes over stdin.
+Compilation and network access take place after guard release.
+
+A writer reacquires the guard, recovers an interrupted transaction, and
+compares both current files with its proposal and original snapshot. An
+identical winner is reused. After a conflict, rerun the command against the current files. Byte-identical documents keep their
+modification times. A lock-only update flushes, rereads and reparses the stage
+before its single atomic replacement.
+
+For a manifest edit, a claim beside the guard reserves a private
+`.typelisp-package-edit` directory on the package filesystem. A pre-existing
+unclaimed directory blocks publication. An ownership marker inside the reserved area lets readers recover even after derived files under `target/` have been cleared. The writer stages the old and new
+images, including lock absence, then publishes their versioned SHA-256 journal
+by atomic rename. A reader after process termination discards a partial
+preparation before journal publication or completes the published edit. It
+checks both destinations against the recorded generations before replay.
+Unrelated destination bytes or damaged journal data produce a diagnostic and
+preserve the evidence. Restore the expected bytes before retrying recovery.
+Only the four fixed image names, ownership marker, replacement stage and journal belong to the
+transaction. Journal data never supplies a pathname.
+
+These guarantees cover cooperating processes and process termination on Linux
+and Windows. Editors outside the protocol can observe the individual renames.
+An external edit that races the final comparison and OS replacement requires
+coordination by the editor. The filesystem flushes staged files. Directory entries have no
+sudden-power-loss durability guarantee.
 
 Every dependency package must be a dependency-free static library. The graph
 is therefore exactly one level deep, with every normal edge and remote pin
 visible in the executable root manifest. Direct libraries may build
-concurrently where the host supports it. Inside a package build, an import
+concurrently where the host supports it. A package build holds its libraries' profile artifacts
+through catalog admission and linking. Inside a package build, an import
 whose leading segment is a dependency alias, such as `(import math.src.lib)`,
 resolves from that dependency root.
 
@@ -412,8 +449,10 @@ not a TypeLisp package edge, so it is valid in a `staticlib` manifest. A
 wrapper library's section states what its consumers need: an executable that
 depends on it links with the wrapper's all-target inputs and its inputs for the
 executable's target, so the executable's manifest does not repeat them. The
-wrapper's relative search paths resolve against its own manifest, and a
-fetched wrapper's must stay inside its locked checkout. Libraries and search
+wrapper's relative search paths resolve against its own manifest. A fetched
+wrapper's declared search paths must name committed directories outside the
+root `target/` and cache bookkeeping. In all three fetched library lists, use
+plain names such as `raylib`, `stdc++` or `kernel32`. Libraries and search
 paths requested by several packages link once, raw arguments stay with each
 package, and on Linux the dependency section is one linker group, so vendored
 archives may reference each other. A missing native library is reported with
@@ -480,8 +519,10 @@ subprocess environment even if an intervening launcher supplied it.
 `paths.executable` selects the worker launcher. `paths.sysroot.image-path`
 locates the compiler image. Workers and source fallbacks share the package
 metadata acquired for a command. A doctest or dependency-build worker receives
-the bytes of admitted dependency manifests on stdin. Native and doctest workers
-receive the resolved scalar and list origins with the logical roots.
+the bytes of admitted dependency manifests on stdin. Fetched-library doctest
+discovery and extraction scan source bytes checked against the checkout
+inventory. Native and doctest workers receive the resolved scalar and list
+origins with the logical roots.
 `build-package-emit` takes the complete `ResolvedCompilerConfig`.
 `resolved-compiler-origin-reason` borrows an origin for display.
 The resolver records debug mode per invocation. The compiler job carries it

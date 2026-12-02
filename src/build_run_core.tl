@@ -1,3 +1,5 @@
+(import package_lock_core as package_edit)
+(import package_cache_core)
 (import cli_event_core as events)
 (import compiler_diagnostic as cdiag)
 (import package_source_core)
@@ -131,26 +133,6 @@
   (:cold) : process.ProcessStringList
   (process.args-append args (process.args-single value)))
 
-(define (source-tool-command5
-  [executable : String]
-  [a : String]
-  [b : String]
-  [c : String]
-  [d : String]
-  [e : String])
-  (:cold) : process.ProcessCommand
-  (process.command
-    executable
-    (source-tool-args-append
-      (source-tool-args-append
-        (source-tool-args-append
-          (source-tool-args-append
-            (source-tool-args-append (process.args-empty) a)
-            b)
-          c)
-        d)
-      e)))
-
 (define (source-tool-command6
   [executable : String]
   [a : String]
@@ -206,13 +188,18 @@
 
 (define (source-tool-git-clone-command [remote : String] [root : String])
   (:cold) : process.ProcessCommand
-  (source-tool-command5
-    (source-tool-git-executable)
-    "-c"
-    "core.longpaths=true"
-    "clone"
-    remote
-    root))
+  (process.command-with-env-unsets
+    (process.command-with-args
+      (source-tool-command6
+        (source-tool-git-executable)
+        "-c"
+        "core.longpaths=true"
+        "clone"
+        "--no-checkout"
+        "--config"
+        "core.autocrlf=false")
+      (process.args-cons remote (process.args-single root)))
+    (process.args-cons "GIT_DIR" (process.args-single "GIT_WORK_TREE"))))
 
 (define (source-tool-git-checkout-command
   [root : String]
@@ -259,6 +246,36 @@
     "--git-dir=.git"
     "rev-parse"
     revision))
+
+(define (source-tool-git-object-command
+  [root : (& str)]
+  [args : process.ProcessStringList])
+  (:cold) : process.ProcessCommand
+  (process.command-with-env
+    (process.command-with-args
+      (source-tool-command6
+        (source-tool-git-executable)
+        "-c"
+        "core.longpaths=true"
+        "-C"
+        (string.copy root)
+        "--git-dir=.git"
+        "--no-replace-objects")
+      args)
+    "GIT_NO_LAZY_FETCH"
+    "1"))
+
+(define (source-tool-git-inventory-command [root : (& str)] [commit : (& str)])
+  (:cold) : process.ProcessCommand
+  (source-tool-git-object-command
+    root
+    (process.args-cons
+      "ls-tree"
+      (process.args-cons
+        "-rtlz"
+        (process.args-cons
+          "--full-tree"
+          (process.args-single (string.copy commit)))))))
 
 (define (source-tool-args-from-argv
   [idx : i64]
@@ -2696,9 +2713,30 @@
       (& config.values.stdlib-roots)
       "--worker-logical-root")))
 
+(define (source-tool-worker-append-source-inventory
+  [args : process.ProcessStringList]
+  [index : (& package_cache_core.PackageSourceIndex)]) : process.ProcessStringList
+  (source-tool-args-append
+    (source-tool-worker-append-option
+      args
+      "--worker-source-inventory"
+      (string.copy (& index.root)))
+    (string.copy (& index.digest))))
+
+(define (source-tool-worker-append-source-inventories
+  [args : process.ProcessStringList]
+  [sources : (& sources package_cache_core.PackageSourceInputs)]) : process.ProcessStringList
+  (for [i (iterator.range 0 sources.indexes.len)]
+    (set!
+      args
+      (source-tool-worker-append-source-inventory
+        args
+        (& (array-ref sources.indexes.slots i)))))
+  args)
+
 (define (source-tool-worker-append-invocation
   [args : process.ProcessStringList]
-  [paths : (& cli_option.CompilerInvocationPaths)]) : process.ProcessStringList
+  [paths : (& paths cli_option.CompilerInvocationPaths)]) : process.ProcessStringList
   (let
     [values : (Array String 16)
       (array
@@ -2918,7 +2956,7 @@
         [(Err diag)
           (cli_option.cli-args-fail!
             args
-            (load.compiler-load-render-manifest-diagnostic (deref diag)))]
+            (cdiag.compiler-diagnostic-render-source (deref diag) source))]
         [(Ok manifest)
           (cond
             [(string.eq kind "lib") (set! manifest.kind CompilerPkgKindLib)]
@@ -2959,28 +2997,28 @@
 
 (defstruct SourceToolWorkerManifestFailure
   (alias String)
-  (diagnostic (Box cdiag.CompilerDiagnostic)))
+  (diagnostic (Box cdiag.CompilerDiagnostic))
+  (rendered String))
 
 (define (source-tool-render-worker-manifest-failure
   [failure : SourceToolWorkerManifestFailure]) : String
   (source-tool-dependency-error
     (& failure.alias)
-    (str_cat.str-cat
-      "invalid package manifest: "
-      (load.compiler-load-render-manifest-diagnostic (deref failure.diagnostic)))))
+    (str_cat.str-cat "invalid package manifest: " failure.rendered)))
 
 (define (source-tool-report-worker-manifest-failure
   [failure : SourceToolWorkerManifestFailure])
   (:cold) : unit
   (if (events.machine?)
-    (cdiag.compiler-diagnostic-emit! (& (deref failure.diagnostic)) "")
+    (compiler_driver_core.compiler-driver-emit-diagnostic!
+      (& (deref failure.diagnostic)))
     (io.print-error (source-tool-render-worker-manifest-failure failure))))
 
 (define (source-tool-report-package-diagnostic
   [diag : cdiag.CompilerDiagnostic])
   (:cold) : unit
   (if (events.machine?)
-    (cdiag.compiler-diagnostic-emit! (& diag) "")
+    (compiler_driver_core.compiler-driver-emit-diagnostic! (& diag))
     (io.print-error (load.compiler-load-render-package-diagnostic diag))))
 
 (define (source-tool-validate-package-target-cfg
@@ -3004,7 +3042,7 @@
   (if (events.machine?)
     (match failure
       [(ManifestFailure diag)
-        (cdiag.compiler-diagnostic-emit! (& (deref diag)) "")]
+        (compiler_driver_core.compiler-driver-emit-diagnostic! (& (deref diag)))]
       [(DiscoveryFailure message)
         (if discovery-diagnostic?
           (cdiag.compiler-diagnostic-report-tool-error
@@ -3030,11 +3068,12 @@
   [payload : SourceToolWorkerPayload]
   [input : (& load.CompilerPackageManifestInput)]) : ResultSourceToolWorkerPayload
   (match (& input.value)
-    [(Rejected alias diag _ _)
+    [(Rejected alias diag rendered _)
       (Err
         (SourceToolWorkerManifestFailure
           (string.copy alias)
-          (box (cdiag.clone-compiler-diagnostic diag))))]
+          (box (cdiag.clone-compiler-diagnostic diag))
+          (string.copy rendered)))]
     [(Admitted manifest)
       (Ok
         (SourceToolWorkerPayload
@@ -3143,10 +3182,11 @@
   [command : process.ProcessCommand]
   [state : (& load.CompilerLoadSessionState)]
   [start : i64]
+  [prefix-bytes : byte_buf.ByteBuf]
   [machine? : bool]) : ResultSourceToolWorkerCommand
   (let
     [payload : SourceToolWorkerPayload
-      (SourceToolWorkerPayload (process.args-empty) (byte_buf.new))]
+      (SourceToolWorkerPayload (process.args-empty) prefix-bytes)]
     (for [index (iterator.range start (array-length state.manifests))]
       (match (source-tool-worker-append-input
         payload
@@ -3215,8 +3255,32 @@
         (target_cfg.clone-compiler-target-cfg (& target)))]
     [worker-paths : cli_option.CompilerInvocationPaths
       (cli_option.clone-compiler-invocation-paths (& options.paths))]
+    [lock-file
+      (match (package_edit.package-edit-clone-lock (& manifest.lock-input))
+        [(Err message)
+          (return
+            (Err
+              (Reported
+                (cdiag.compiler-diagnostic-render-tool-source
+                  (&
+                    (cdiag.compiler-diagnostic-package-at-start
+                      LockPublication
+                      (string.copy manifest-path)
+                      (string.copy message)))))))]
+        [(Ok snapshot) snapshot])]
+    ;; The worker header travels on stdin. Freeze the pair before dispatch,
+    ;; alongside the already acquired manifest metadata and native inputs.
     [opts : process.ProcessStringList
-      (source-tool-worker-append-manifest a3 manifest)]
+      (source-tool-args-append
+        (source-tool-args-append
+          (source-tool-worker-append-option
+            (source-tool-worker-append-manifest a3 manifest)
+            "--worker-edit-input"
+            (string.int->string (string.string-length (& manifest.source-text))))
+          (if lock-file.existed
+            "present"
+            "absent"))
+        (string.int->string (string.string-length (& lock-file.source))))]
     ;; The subprocess runs the unified compiler image with a build subcommand.
     (set! worker-paths.executable (string.copy (& exe)))
     (set!
@@ -3226,7 +3290,11 @@
     (set!
       opts
       (source-tool-worker-append-tools
-        (source-tool-worker-append-invocation opts (& worker-paths))
+        (source-tool-worker-append-invocation
+          (source-tool-worker-append-source-inventories
+            opts
+            (& worker-paths.fetched-sources))
+          (& worker-paths))
         (& tools)))
     (when
       options.has-opt-level
@@ -3265,6 +3333,11 @@
             (string.copy (& options.paths.cwd)))
           (& (load.compiler-load-serial-test-session-state))
           1
+          (byte_buf.append-bytes
+            (byte_buf.append-bytes
+              (byte_buf.new)
+              (byte_buf.str-as-bytes (& manifest.source-text)))
+            (byte_buf.str-as-bytes (& lock-file.source)))
           (events.machine?))
           [(Ok command) command]
           [(Err failure) (return (Err (ManifestFailure failure)))])]

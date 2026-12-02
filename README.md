@@ -227,6 +227,7 @@ for active work and design decisions.
 - [Memory and ownership](docs/memory-model.md)
 - [Concurrency and SIMD](docs/concurrency-and-simd.md)
 - [Packages](docs/packages.md)
+- [Debugging Linux executables](docs/debugging.md)
 - [Testing, documentation, and bootstrap](docs/testing-and-bootstrap.md)
 - [Compiler architecture](docs/compiler-architecture.md)
 - [Compiler invariants and CLI](docs/compiler-invariants.md)

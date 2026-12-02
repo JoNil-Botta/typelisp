@@ -206,6 +206,7 @@ cat > "$TEST_ROOT/check-worker.frame"
 test -s "$TEST_ROOT/check-worker.frame"
 printf '%s\n' invalid > "$TEST_ROOT/dep/typelisp.pkg"
 printf '%s\n' invalid > "$TEST_ROOT/typelisp.pkg"
+printf '%s\n' external-lock > "$TEST_ROOT/typelisp.lock"
 touch "$TEST_ROOT/worker-mutated"
 exec "$TEST_COMPILER" "$@" < "$TEST_ROOT/check-worker.frame"
 end-file
@@ -286,6 +287,9 @@ stdout not-contains "id":19,
 
 case resolved-config-frozen-native-worker
 if-host linux
+file serial-config/typelisp/config.json
+{"version":1,"jobs":1}
+end-file
 sh mkdir -p "{{dir}}/src" "{{dir}}/dep/src" "{{dir}}/wrong-tool"
 sh cp "{{work}}/worker-parent.pkg" "{{dir}}/typelisp.pkg" && cp "{{work}}/worker-dep.pkg" "{{dir}}/dep/typelisp.pkg"
 sh cp "{{work}}/worker-parent.tl" "{{dir}}/src/main.tl" && cp "{{work}}/worker-dep.tl" "{{dir}}/dep/src/lib.tl"
@@ -295,7 +299,7 @@ sh chmod +x "{{dir}}/worker.sh" "{{dir}}/wrong-tool/ld"
 sh awk 'BEGIN { for (i = 0; i < 8192; i++) print "; frozen manifest input" }' >> "{{dir}}/dep/typelisp.pkg"
 sh mkdir -p "{{dir}}/original-tools" && cp "{{work}}/inherited-ld.sh" "{{dir}}/original-tools/ld" && chmod +x "{{dir}}/original-tools/ld"
 step serial-package
-exec env -u COMPILER_PATH LIBRARY_PATH=original-native-input PATH="{{dir}}/original-tools:$PATH" bash -c 'exec -a "$0" "$1" build --manifest-path "$2" --stdlib-root "$3" --no-prebuilt-stdlib' "{{dir}}/unavailable-worker" "{{compiler}}" "{{dir}}/typelisp.pkg" "{{root}}/stdlib"
+exec env -u COMPILER_PATH XDG_CONFIG_HOME="{{dir}}/serial-config" LIBRARY_PATH=original-native-input PATH="{{dir}}/original-tools:$PATH" "{{compiler}}" build --manifest-path "{{dir}}/typelisp.pkg" --stdlib-root "{{root}}/stdlib" --no-prebuilt-stdlib
 stderr empty
 sh mv "{{dir}}/dep/target/dev" "{{dir}}/serial"
 sh mv "{{dir}}/target/dev" "{{dir}}/serial-parent"
@@ -325,6 +329,8 @@ step check-after-dependency-dispatch
 exec env PATH="{{dir}}/tools:$PATH" TEST_ROOT="{{dir}}" TEST_COMPILER="{{compiler}}" "{{compiler}}" run "{{work}}/dispatch-frozen-check.tl" --cfg compiler-build-identity --no-prebuilt-stdlib --stdlib-root "{{root}}/src" --stdlib-root "{{root}}/stdlib" -- "{{dir}}/typelisp.pkg" "{{dir}}/tools/worker" "{{root}}/stdlib"
 stderr empty
 test -f "{{dir}}/worker-mutated"
+in file {{dir}}/typelisp.lock
+contains external-lock
 in file {{dir}}/typelisp.pkg
 contains invalid
 in file {{dir}}/dep/typelisp.pkg

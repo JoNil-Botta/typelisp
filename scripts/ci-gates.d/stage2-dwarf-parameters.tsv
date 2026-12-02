@@ -1,0 +1,2 @@
+id	priority	hosts	label	needs	compiler	memory	locks	command	linux_lane	windows_lane	input_classes	input_reason
+stage2-dwarf-parameters	235	linux	Linux DWARF parameter inspection	bootstrap-compiler	stage2	768	-	scripts/verify-debugger-gdb.sh	linux-2	-	compiler,stdlib,corpus	Builds and inspects a Linux debug executable with GDB and independent DWARF readers.

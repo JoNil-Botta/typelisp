@@ -1,0 +1,130 @@
+# A PWM cue converter using a dependency-free local static library.
+do none
+target -
+opt -
+
+case dimmer-public-tools
+sh cp -R "{{root}}/tests/apps/dimmer" "{{dir}}/dimmer"
+sh rm -rf "{{dir}}/dimmer/target" "{{dir}}/dimmer/vendor/levels/target"
+cwd dimmer
+step check
+run check
+stdout contains Type checking passed!
+stderr empty
+step format
+run fmt --check
+stderr empty
+step lint
+run lint --check
+stdout is lint: 0 finding(s)
+stderr empty
+step inline-test
+run test
+stdout contains TypeLisp package tests passed: 1 test(s) in 1 file(s)
+stderr contains ok decode-boundaries
+stderr contains TypeLisp tests: 1 passed; 0 failed
+step doctest
+run doc --test
+stdout contains Doc tests passed: 1 example(s)
+stderr empty
+step docs-site
+run doc
+stdout contains Wrote
+stderr empty
+in file {{dir}}/dimmer/target/doc/index.html
+contains maximum-duty
+contains decode-cues
+
+case dimmer-manifest-and-input
+sh cp -R "{{root}}/tests/apps/dimmer" "{{dir}}/cue project"
+sh rm -rf "{{dir}}/cue project/target" "{{dir}}/cue project/vendor/levels/target"
+step build-from-outside
+run build --manifest-path "{{native-dir}}/cue project/typelisp.pkg"
+stdout match ^Built .*{{lib-prefix}}levels\{{lib-suffix}}$
+stdout match ^Built .*dimmer
+stderr empty
+test -s "{{dir}}/cue project/vendor/levels/target/dev/{{lib-prefix}}levels{{lib-suffix}}"
+test -f "{{dir}}/cue project/target/dev/dimmer{{exe}}"
+step run-from-outside
+run run --manifest-path "{{native-dir}}/cue project/typelisp.pkg" -- 0958
+stderr empty
+same "{{stdout}}" "{{dir}}/cue project/expected/cues.stdout"
+step empty-cues
+exec "{{dir}}/cue project/target/dev/dimmer{{exe}}" ""
+stderr empty
+same "{{stdout}}" "{{dir}}/cue project/expected/empty.stdout"
+step invalid-cue
+exec "{{dir}}/cue project/target/dev/dimmer{{exe}}" "09 5"
+exit 1
+stdout empty
+stderr is dimmer: expected a cue digit at byte 3
+step missing-cues
+exec "{{dir}}/cue project/target/dev/dimmer{{exe}}"
+exit 2
+stdout empty
+stderr is usage: dimmer CUES
+
+case dimmer-dependency-recovery
+sh cp -R "{{root}}/tests/apps/dimmer" "{{dir}}/dimmer"
+sh rm -rf "{{dir}}/dimmer/target" "{{dir}}/dimmer/vendor/levels/target"
+cwd dimmer
+step first-build
+run build
+stdout match ^Built .*{{lib-prefix}}levels\{{lib-suffix}}$
+stdout match ^Built .*dimmer
+stderr empty
+exec "{{dir}}/dimmer/target/dev/dimmer{{exe}}" 0958
+stderr empty
+same "{{stdout}}" "{{dir}}/dimmer/expected/cues.stdout"
+step no-op-build
+run build
+stdout match ^Fresh .*{{lib-prefix}}levels\{{lib-suffix}}$
+stdout match ^Fresh .*dimmer
+stdout not-match ^Built
+stderr empty
+step edit-library
+sh cp "{{dir}}/dimmer/vendor/levels/src/lib.tl" "{{dir}}/original.tl"
+sh sed 's@(/ (\* (cast level : i64) (cast maximum : i64)) 9)@(/ (+ (* (cast level : i64) (cast maximum : i64)) 4) 9)@' "{{dir}}/original.tl" > "{{dir}}/dimmer/vendor/levels/src/lib.tl"
+run build
+stdout match ^Built .*{{lib-prefix}}levels\{{lib-suffix}}$
+stdout match ^Built .*dimmer
+stderr empty
+run run -- 0958
+stderr empty
+same "{{stdout}}" "{{dir}}/dimmer/expected/rounded.stdout"
+step introduce-type-error
+sh sed 's/) 9))/) true))/' "{{dir}}/original.tl" > "{{dir}}/dimmer/vendor/levels/src/lib.tl"
+step check-fails
+run check
+exit 1
+stdout empty
+stderr contains error[E0206]
+stderr contains expected i64, found bool
+stderr match levels[/\\\\]src[/\\\\]lib\.tl:3:50
+step build-fails
+run build
+exit 1
+stdout empty
+stderr contains error[E0206]
+stderr contains expected i64, found bool
+stderr match levels[/\\\\]src[/\\\\]lib\.tl:3:50
+step run-fails-without-stale-output
+test -f "{{dir}}/dimmer/target/dev/dimmer{{exe}}"
+run run -- 0958
+exit 1
+stdout empty
+stderr contains error[E0206]
+stderr contains expected i64, found bool
+stderr match levels[/\\\\]src[/\\\\]lib\.tl:3:50
+step repair-library
+sh cp "{{dir}}/original.tl" "{{dir}}/dimmer/vendor/levels/src/lib.tl"
+run build
+stdout match ^Built .*{{lib-prefix}}levels\{{lib-suffix}}$
+stdout match ^Built .*dimmer
+stderr empty
+run check
+stdout contains Type checking passed!
+stderr empty
+run run -- 0958
+stderr empty
+same "{{stdout}}" "{{dir}}/dimmer/expected/cues.stdout"

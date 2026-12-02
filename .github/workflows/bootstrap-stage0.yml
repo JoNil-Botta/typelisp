@@ -37,6 +37,7 @@ on:
     paths:
       - '.github/workflows/bootstrap-stage0.yml'
       - 'scripts/*stage0*.sh'
+      - 'scripts/verify-owned-archives.sh'
       - 'scripts/build-stdlib-sysroot.sh'
       - 'scripts/lib-build-provenance.sh'
       - 'tools/build-stdlib-sysroot/**'

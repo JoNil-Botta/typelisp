@@ -65,9 +65,9 @@ jobs:
           fetch-depth: 2
 
       # Fails every lane when scripts/ci-gates.d/*.tsv leaves a gate unassigned,
-      # assigns one twice or omits a declared duplicate. Only a lane where
-      # nothing else can run beside build-invariance gets four pool workers
-      # (hosted only); its 14336 MiB reservation makes it run alone in linux-1.
+      # assigns one twice or omits a declared duplicate, or the affected-path
+      # fragments are invalid. Build-invariance reserves the full linux-1 budget
+      # so its four workers have the four vCPUs to themselves.
       - name: Plan CI lane
         id: plan
         shell: bash
@@ -307,6 +307,53 @@ jobs:
           name: tlci-native-route-stress-${{ matrix.lane }}-r${{ github.run_id }}-a${{ github.run_attempt }}
           path: target/tlci-native-route-stress/**
           if-no-files-found: ignore
+
+      - name: Collect application workflow corpus evidence
+        id: app_corpus
+        if: always() && contains(format(',{0},', steps.plan.outputs.gates), ',stage2-app-workflow-corpus,')
+        shell: bash
+        run: |
+          gate=stage2-app-workflow-corpus
+          log=target/ci-verify-pool/logs/$gate.log
+          # A preceding failure can leave this planned gate unstarted.
+          [[ -f "$log" || -d target/app-corpus ]] || exit 0
+
+          evidence="$PWD/target/ci-app-corpus-evidence"
+          mkdir -p "$evidence"
+          printf 'id\tstatus\telapsed_s\n' > "$evidence/gate.tsv"
+          result=
+          if [[ -f target/ci-verify-results.tsv ]]; then
+            result=$(awk -F '\t' -v gate="$gate" '$1 == gate { print; exit }' target/ci-verify-results.tsv)
+          fi
+          if [[ -n "$result" ]]; then
+            printf '%s\n' "$result" >> "$evidence/gate.tsv"
+          else
+            printf '%s\tunfinished\t-\n' "$gate" >> "$evidence/gate.tsv"
+          fi
+          echo 'ready=true' >> "$GITHUB_OUTPUT"
+
+          if [[ -f "$log" ]]; then
+            cp "$log" "$evidence/gate.log"
+          fi
+          [[ -d target/app-corpus ]] || exit 0
+          cd target/app-corpus
+          shopt -s nullglob
+          # Work snapshots contain the synthetic project and transcript files.
+          # Drop build trees at every depth, hidden files and symlinks.
+          for path in ./identity.tsv ./results.tsv ./*.listed ./*.declared ./*.log ./*.memory ./*.io ./*.work; do
+            [[ -e "$path" ]] || continue
+            find "$path" \( -name target -o -name '.*' \) -prune -o \
+              -type f -exec cp --parents -t "$evidence" -- {} +
+          done
+
+      - name: Upload application workflow corpus evidence
+        if: always() && steps.app_corpus.outputs.ready == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-corpus-${{ matrix.lane }}-r${{ github.run_id }}-a${{ github.run_attempt }}
+          path: target/ci-app-corpus-evidence/
+          if-no-files-found: error
+          retention-days: 90
 
       - name: Upload embedded stdlib TLCI resource evidence
         if: always()

@@ -1420,6 +1420,58 @@ run check "{{dir}}/unrelated-before-stays-lazy.tl" --stdlib-root "{{dir}}/root" 
 stderr empty
 stdout contains Type checking passed!
 
+case check-callable-reference-parameter
+file callable.tl
+(define (answer) : i64 42)
+
+(define (read-answer [_slot : (&mut slot (-> i64))] [value : (-> i64)]) : i64
+  (value))
+
+(define (main) : i64
+  (cfg reachable
+    (let [slot : (-> i64) answer]
+      (read-answer (&mut slot) answer))
+    0))
+end-file
+file scalar.tl
+(define (answer) : i64 42)
+
+(define (read-answer [slot : (&mut slot i64)] [value : (-> i64)]) : i64
+  (+ (deref slot) (value)))
+
+(define (main) : i64
+  (let [slot : i64 0]
+    (read-answer (&mut slot) answer)))
+end-file
+step check-reachable
+run check "{{dir}}/callable.tl" --target {{host-target}} --cfg reachable
+exit 1
+stdout empty
+stderr contains error: lower: reference-typed programs require borrow/reference lowering support
+stderr contains callable.tl:1:1
+step build-reachable
+run build "{{dir}}/callable.tl" --target {{host-target}} --cfg reachable -o "{{dir}}/callable{{exe}}"
+exit 1
+stdout empty
+stderr contains error: lower: reference-typed programs require borrow/reference lowering support
+stderr contains callable.tl:1:1
+step check-unreachable
+run check "{{dir}}/callable.tl" --target {{host-target}}
+stdout contains Type checking passed!
+stderr empty
+step build-unreachable
+run build "{{dir}}/callable.tl" --target {{host-target}} -o "{{dir}}/callable{{exe}}"
+stdout contains Built
+stderr empty
+step check-supported
+run check "{{dir}}/scalar.tl" --target {{host-target}}
+stdout contains Type checking passed!
+stderr empty
+step build-supported
+run build "{{dir}}/scalar.tl" --target {{host-target}} -o "{{dir}}/scalar{{exe}}"
+stdout contains Built
+stderr empty
+
 case compile-hello
 run compile examples/hello.tl -o "{{dir}}/hello.s"
 stderr empty
@@ -1582,8 +1634,6 @@ step normal-doctest-package-stdlib-doc-build
 run build --manifest-path "{{dir}}/pkg/typelisp.pkg" --target {{host-target}} --stdlib-root "{{dir}}/bad-stdlib-docs"
 stderr empty
 
-# A missing argv[0] makes the doctest worker's spawn fail without a test mode.
-if-host linux
 # A reachable doctest forces the worker path while the orphan stays excluded.
 file pkg/src/main.tl
 ;# ```typelisp
@@ -1591,9 +1641,29 @@ file pkg/src/main.tl
 ;# ```
 (define (main) : i64 0)
 end-file
-step normal-doctest-package-orphan-build-spawn-fallback
+step normal-doctest-package-orphan-build-worker
+run build --manifest-path "{{dir}}/pkg/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib" --message-format json > "{{dir}}/absolute"
+exit 0
+stderr contains Built
+sh jq -e -s '([.[] | select(.kind == "doctest-source") | [.index, (.path | endswith("pkg/src/main.tl"))]] == [[1, true]]) and ([.[] | select(.kind == "doctest-result") | [.index, .expectation, .passed]] == [[1, "check", true]])' "{{dir}}/absolute" > /dev/null
+
+if-host linux
+sh mkdir "{{dir}}/bin"
+sh ln -s "{{compiler}}" "{{dir}}/bin/typelisp"
+step normal-doctest-package-orphan-build-path
+exec env PATH="{{dir}}/bin:$PATH" typelisp build --manifest-path "{{dir}}/pkg/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib" --message-format json > "{{dir}}/bare"
+exit 0
+stderr contains Built
+sh jq -s 'map(select(.kind | startswith("doctest-")))' "{{dir}}/absolute" > "{{dir}}/absolute-doctests"
+sh jq -s 'map(select(.kind | startswith("doctest-")))' "{{dir}}/bare" > "{{dir}}/bare-doctests"
+sh cmp "{{dir}}/absolute-doctests" "{{dir}}/bare-doctests"
+
+# An explicit argv[0] can name a launcher that cannot be spawned.
+step normal-doctest-package-build-missing-launcher
 exec bash -c 'exec -a "$0" "$1" build --manifest-path "$2" --target "$3" --stdlib-root "$4"' "{{dir}}/missing-doctest-worker" "{{compiler}}" "{{dir}}/pkg/typelisp.pkg" "{{host-target}}" "{{root}}/stdlib"
-stderr empty
+exit 1
+stdout empty
+stderr contains build: failed to run package doctest worker: process: spawn failed
 end-if
 
 case normal-doctest-package-reachable
@@ -1629,11 +1699,11 @@ stdout empty
 stderr contains {{native-dir}}/src/tests/helper.tl:1:
 
 if-host linux
-step normal-doctest-package-build-spawn-fallback
-exec bash -c 'exec -a "$0" "$1" build --manifest-path "$2" --target "$3" --stdlib-root "$4"' "{{dir}}/missing-doctest-worker" "{{compiler}}" "{{dir}}/typelisp.pkg" "{{host-target}}" "{{root}}/stdlib"
-exit nonzero
-stdout empty
-stderr contains {{native-dir}}/src/tests/helper.tl:1:
+step normal-doctest-package-build-missing-launcher-json
+exec bash -c 'exec -a "$0" "$1" build --manifest-path "$2" --target "$3" --stdlib-root "$4" --message-format json' "{{dir}}/missing-doctest-worker" "{{compiler}}" "{{dir}}/typelisp.pkg" "{{host-target}}" "{{root}}/stdlib" > "{{dir}}/launch-failure"
+exit 1
+stderr empty
+sh jq -e -s 'map(.kind) == ["command-error", "package-result", "command-status"] and .[0].message == "build: failed to run package doctest worker: process: spawn failed" and .[1].package == "doctest_reachable_pkg" and .[1].exit_code == 1 and .[2].command == "build" and .[2].exit_code == 1' "{{dir}}/launch-failure" > /dev/null
 end-if
 
 case normal-inline
@@ -2964,14 +3034,12 @@ stdout empty
 stderr contains inline-owned/src/tests/helper.tl:3:
 stderr contains typecheck: integer operator expects matching integer operands
 
-if-host linux
-step normal-inline-package-build-spawn-fallback
-exec bash -c 'exec -a "$0" "$1" build --manifest-path "$2" --target "$3" --stdlib-root "$4"' "{{dir}}/missing-doctest-worker" "{{compiler}}" "{{dir}}/typelisp.pkg" "{{host-target}}" "{{root}}/stdlib"
+step normal-inline-package-build-explicit-root
+run build --manifest-path "{{dir}}/typelisp.pkg" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
 exit nonzero
 stdout empty
 stderr contains inline-owned/src/tests/helper.tl:3:
 stderr contains typecheck: integer operator expects matching integer operands
-end-if
 
 case unsafe-import-reach-compile
 file lib.tl

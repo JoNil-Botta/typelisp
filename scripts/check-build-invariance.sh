@@ -15,6 +15,7 @@ cd "$ROOT"
 . "$ROOT/scripts/lib-ci-timing.sh"
 . "$ROOT/scripts/lib-manifest.sh"
 . "$ROOT/scripts/lib-build-invariance-batch.sh"
+. "$ROOT/scripts/lib-src-core-tli.sh"
 BOUNDED_POOL_LABEL=build-invariance
 . "$ROOT/scripts/lib-bounded-pool.sh"
 
@@ -101,13 +102,10 @@ fi
 # every pooled job runs under a kernel-enforced cap with swap disabled, and a
 # job starts only while the caps of all running jobs fit the pool budget. The
 # complete backend-tests build keeps the 8 GiB cap. The chunks' classes
-# are in build_invariance_chunk_class. The budget leaves a 16 GiB
-# runner a quarter of its memory for everything outside the pool, or with four
-# workers 2 GiB: CI grants four only to a lane where this gate runs alone or
-# reserves the lane's whole ci-verify budget (scripts/ci-lane.sh). The
-# 14336 MiB budget fits one 8 GiB job with two 3072 MiB jobs or three
-# 2048 MiB jobs. The outer ci-verify scheduler reserves
-# measured gate peaks separately from these hard per-process caps.
+# are in build_invariance_chunk_class. The four-worker pool budget of
+# 14336 MiB fits one 8 GiB job with two 3072 MiB jobs or three 2048 MiB
+# jobs. The outer CI scheduler reserves the full lane budget separately so
+# these four workers have exclusive use of the hosted runner's four vCPUs.
 POOL_WORKERS_MAX=4
 POOL_WORKERS=${TYPELISP_BUILD_INVARIANCE_WORKERS:-2}
 case "$POOL_WORKERS" in
@@ -381,7 +379,7 @@ compare_tli() {
         print_asm_fingerprint "opt2-built $tli_label" "$tli_right"
         exit 1
     fi
-    tli_hash=$(sha256sum "$tli_left" | sed 's/[[:space:]].*//')
+    tli_hash=$(src_core_tli_sha256 "$tli_left")
     echo "[build-invariance] $tli_label byte-identical sha256=$tli_hash bytes=$(wc -c < "$tli_left" | tr -d ' ')"
 }
 
@@ -901,6 +899,7 @@ run_batched_comparison() {
     mkdir -p "$POOL_DIR/metrics" "$POOL_DIR/timing" "$WORKDIR/backend-memory"
     pool_job_count=$(wc -l < "$POOL_QUEUE" | tr -d ' ')
     echo "[build-invariance] worker pool: $pool_job_count job(s), $POOL_WORKERS worker(s), $POOL_BUDGET_MIB MiB of enforced caps at once"
+    tli_inputs=$(src_core_tli_inputs "$OPT2_STAGE4" 2>/dev/null) || tli_inputs=
     pool_started=$(date +%s%3N)
     POOL_ACTIVE=1
     bounded_pool_start "$POOL_DIR" "$POOL_WORKERS"
@@ -908,9 +907,13 @@ run_batched_comparison() {
     # Byte-compare both producers' extracted src_core.tli bundles as soon as
     # both finish; any difference fails the gate immediately.
     bounded_pool_wait_for "$POOL_DIR" src-core-tli.opt1-built src-core-tli.opt2-built || exit 1
-    compare_tli "src_core.tli" \
-        "$WORKDIR/src-core-tli/opt1-built/src_core.tli" \
-        "$WORKDIR/src-core-tli/opt2-built/src_core.tli"
+    opt2_tli="$WORKDIR/src-core-tli/opt2-built/src_core.tli"
+    compare_tli "src_core.tli" "$WORKDIR/src-core-tli/opt1-built/src_core.tli" "$opt2_tli"
+    if [ -n "$tli_inputs" ] && [ "$tli_inputs" = "$(src_core_tli_inputs "$OPT2_STAGE4" 2>/dev/null)" ]; then
+        printf '%s\ntli_sha256=%s\n' "$tli_inputs" "$tli_hash" > "$opt2_tli.receipt.tmp"
+        mv "$opt2_tli.receipt.tmp" "$opt2_tli.receipt"
+        echo "[build-invariance] published validated src_core.tli: $opt2_tli"
+    fi
 
     # Compare each chunk as soon as both producers have emitted it, so a
     # mismatch stops the gate without waiting for the rest of the corpus.
@@ -988,7 +991,7 @@ echo "[build-invariance] incoming opt2-built stage4 compiler: $COMPILER"
 # file is ignored, so the source digest covers its awk source instead.
 awk -f tests/integration/wide_struct_literal_decls.awk > "$WORKDIR/wide_struct_literal_decls.tl"
 mv "$WORKDIR/wide_struct_literal_decls.tl" tests/integration/wide_struct_literal_decls.tl
-SOURCE_INPUTS='src stdlib tests scripts/check-build-invariance.sh scripts/lib-build-invariance-batch.sh scripts/lib-bounded-pool.sh scripts/lib-native-link.sh'
+SOURCE_INPUTS='src stdlib tests scripts/check-build-invariance.sh scripts/lib-build-invariance-batch.sh scripts/lib-bounded-pool.sh scripts/lib-native-link.sh scripts/lib-src-core-tli.sh'
 # shellcheck disable=SC2086 # SOURCE_INPUTS is a fixed list of repository paths.
 SOURCE_DIGEST=$(build_invariance_digest --sources $SOURCE_INPUTS)
 COMPILER_DIGEST=$(build_invariance_digest "$COMPILER")

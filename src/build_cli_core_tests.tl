@@ -1,6 +1,5 @@
 (import native_tool_config_core as native_tools)
 (import cli_option_core as cli_option)
-(cfg test (import package_lock_controls_core as lock_controls))
 (import compiler_target_cfg_core as target_cfg)
 (import compiler_assemble_linux_x64 as linux_asm)
 (import package_profile_core as pkg_profile)
@@ -12,6 +11,12 @@
 (import stdlib.iterator)
 (import compiler_owned_view as owned_view)
 (cfg test (import stdlib.fs))
+(cfg test (import git_checkout_inventory_core as inventory))
+(cfg test (import git_checkout_inventory_tests as inventory_tests))
+(cfg test (import git_object_core as git))
+(cfg test (import package_cache_core as cache))
+(cfg test (import doc_test))
+(cfg test (import test_cli_core))
 (cfg test (import stdlib.byte_buf))
 (import stdlib.io)
 (import stdlib.process)
@@ -34,6 +39,7 @@
 (import package_lock_core)
 (import (vector.vector package_lock_core.PackageLockEntry core) as package_lock_entry_vec)
 (cfg test (import compiler_parse_core))
+(cfg test (import sym_i64_env))
 (cfg test (import tlci_core as tlci))
 (cfg test (import compiler_tlci_native_producer))
 (import build_cli_core as build)
@@ -294,7 +300,8 @@
     (load.compiler-pkg-settings-empty)
     ""
     ""
-    ""))
+    ""
+    (load.compiler-pkg-unread-lock)))
 
 (define (build-package-graph-test-manifest-with-deps
   [name : String]
@@ -309,7 +316,8 @@
     (load.compiler-pkg-settings-empty)
     ""
     ""
-    ""))
+    ""
+    (load.compiler-pkg-unread-lock)))
 
 (define (build-package-graph-test-node [manifest-path : String] [name : String]) : build.BuildPackageGraphNode
   (build.BuildPackageGraphNode
@@ -360,7 +368,8 @@
           (load.compiler-pkg-settings-empty)
           ""
           ""
-          "")]
+          ""
+          (load.compiler-pkg-unread-lock))]
       [bin-node : build.BuildPackageGraphNode
         (build.BuildPackageGraphNode
           "root/app/typelisp.pkg"
@@ -540,7 +549,7 @@
             (build.build-package-graph-node-vec-new))]
         (and
           (match (build.build-package-resolve-manifest-deps
-            (& (lock_controls.empty))
+            (&mut (cli_option.compiler-invocation-paths))
             "unreadable/typelisp.pkg"
             resolve-manifest
             (Locked))
@@ -1375,7 +1384,8 @@
         (load.compiler-pkg-settings-empty)
         ""
         ""
-        "")
+        ""
+        (load.compiler-pkg-unread-lock))
       provenance)))
 
 ;; wa and wb each export `m` for every target, their own vendored library and
@@ -1497,8 +1507,435 @@
         (string.eq (process.args-ref origins.values 2) "root/wb/vendor"))
       (io.panic "build: dependency link propagation smoke failed"))))
 
-;; A fetched dependency's relative search path must exist inside its locked
-;; checkout; an absolute search path is a system location, used as written.
+(cfg
+  test
+  (define (build-package-source-membership-test?
+    [fixture : (& str)]
+    [empty-blob : (& str)]) : bool
+    (let
+      [paths (cli_option.compiler-invocation-paths)]
+      [root (fs.path-join (& paths.cwd) "source-fixture")]
+      [id (inventory_tests.git-inventory-test-from-hex empty-blob)]
+      [records
+        (match (inventory.git-inventory-decode
+          (& (inventory_tests.git-inventory-test-from-hex fixture)))
+          [(Ok value) value]
+          [(Err _) (return false)])]
+      (cache.package-source-inputs-add!
+        (&mut paths.fetched-sources)
+        (& root)
+        "unit"
+        (& records))
+      (let
+        [state (load.compiler-load-session-state-new-with-paths true (& paths))]
+        (and
+          (match (load.compiler-load-fetched-source
+            (& state.invocation-paths)
+            "source-fixture/dir/plain")
+            [(Tracked blob)
+              (string.eq (& blob) (& (array-ref records.entries 1).object-id))]
+            [_ false])
+          (match (load.compiler-load-fetched-source
+            (& state.invocation-paths)
+            "source-fixture/run")
+            [(Tracked blob)
+              (string.eq (& blob) (& (array-ref records.entries 2).object-id))]
+            [_ false])
+          (match (load.compiler-load-fetched-source
+            (& state.invocation-paths)
+            "source-fixture/dir")
+            [(Untracked) true]
+            [_ false])
+          (match (load.compiler-load-fetched-source
+            (& state.invocation-paths)
+            "source-fixture/Dir/plain")
+            [(Untracked) true]
+            [_ false])
+          (match (load.compiler-load-fetched-source
+            (& state.invocation-paths)
+            "source-fixture/target/example.tl")
+            [(Untracked) true]
+            [_ false])
+          (match (load.compiler-load-fetched-source
+            (& state.invocation-paths)
+            "source-fixture-other/src/lib.tl")
+            [(OutsideCheckout) true]
+            [_ false])
+          (match (load.compiler-load-check-source-blob (& id) "unit" "")
+            [(OkIoString _) true]
+            [_ false])
+          (match (load.compiler-load-check-source-blob (& id) "unit" "abc")
+            [(ErrIoString _) true]
+            [_ false]))))))
+
+(test
+  build-package-graph-fetched-source-membership
+  (unless
+    (and
+      (build-package-source-membership-test?
+        (& inventory_tests.git-inventory-sha1-mixed)
+        "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391")
+      (build-package-source-membership-test?
+        (& inventory_tests.git-inventory-sha256-mixed)
+        "473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813"))
+    (io.panic "fetched source membership mismatch")))
+
+(test
+  build-package-graph-authenticated-manifest
+  (let
+    [path "tests/spmd/package_callable/typelisp.pkg"]
+    [id
+      (inventory_tests.git-inventory-test-from-hex
+        "5e9cfd53094a18bbaac268a12c8389a1a1e6c262")]
+    (match (build.build-package-read-fetched-manifest (& path) (& id) "library")
+      [(Ok manifest)
+        (unless
+          (and
+            (string.eq (& manifest.name) "spmd_fixture")
+            (cache.package-source-blob-matches? (& id) (& manifest.source-text)))
+          (io.panic "graph did not retain the admitted manifest"))]
+      [(Err _) (io.panic "committed fixture manifest was not admitted")])))
+
+(cfg
+  test
+  (define (build-package-load-include-snapshot
+    [importer : (& str)]
+    [form : (& str)]) : load.ResultCompilerLoadWithPaths
+    (load.compiler-load-source-with-paths
+      importer
+      form
+      (sym_i64_env.sym-i64-empty))))
+
+(cfg
+  test
+  (define (build-package-source-snapshot-check
+    [path : (& str)]
+    [importer : (& str)]
+    [history-importer : (& str)]
+    [dictionary : (& str)]) : i64
+    (let
+      [include-form
+        "(define earlier : i64 1)\n  (include-str contents \"nested/../lib.tl\")\n"]
+      [lzss-form "  (include-str-lzss contents \"lib.tl\")\n"]
+      [admitted
+        (match (load.compiler-load-try-read-optional-file-text path)
+          [(OkIoString text) text]
+          [(ErrIoString _) (return 1)])]
+      (unless
+        (and
+          (match (doc_test.doc-test-discover-package-file path)
+            [(Readable found) found]
+            [(Unreadable) false])
+          (match (doc_test.doc-test-extract-package-file-text
+            (string.copy path))
+            [(Extraction examples errors)
+              (and
+                (= (doc_test.doc-test-example-list-count (& examples)) 1)
+                (= (doc_test.doc-test-error-list-count (& errors)) 0))]))
+        (return 2))
+      (match (build-package-load-include-snapshot importer (& include-form))
+        [(Ok _ _ _ _) unit]
+        [(Err _) (return 4)])
+      (unless
+        (match (test_cli_core.tltest-discover-inline-tests path)
+          [(Readable found) found]
+          [(Unreadable) false])
+        (return 6))
+      (unless
+        (match (build-package-load-include-snapshot importer (& lzss-form))
+          [(Ok _ _ _ _) true]
+          [(Err _) false])
+        (return 8))
+      (unless
+        (match (build-package-load-include-snapshot
+          history-importer
+          (& lzss-form))
+          [(Ok _ _ _ _) false]
+          [(Err boxed)
+            (let
+              [diag (& (__tl-box-place boxed))]
+              (and
+                (string.eq
+                  (compiler_diagnostic.compiler-diagnostic-code-or-empty diag)
+                  "E0302")
+                (string.eq
+                  (compiler_diagnostic.compiler-diagnostic-path diag)
+                  history-importer)
+                (= (compiler_diagnostic.compiler-diagnostic-col diag) 3)
+                (string.contains (& diag.message) dictionary)))])
+        (return 10))
+      (io.write-file (string.copy dictionary) (byte_buf.str-as-bytes "abc"))
+      (unless
+        (match (build-package-load-include-snapshot
+          history-importer
+          (& lzss-form))
+          [(Ok _ _ _ _) true]
+          [(Err _) false])
+        (return 7))
+      (io.write-file
+        (string.copy path)
+        (byte_buf.str-as-bytes "(define (answer) : i64 43)\n"))
+      (unless
+        (and
+          (match (test_cli_core.tltest-discover-inline-tests path)
+            [(Unreadable) true]
+            [_ false])
+          (match (doc_test.doc-test-discover-package-file path)
+            [(Unreadable) true]
+            [_ false])
+          (match (doc_test.doc-test-extract-package-file-text
+            (string.copy path))
+            [(Extraction examples errors)
+              (and
+                (= (doc_test.doc-test-example-list-count (& examples)) 0)
+                (= (doc_test.doc-test-error-list-count (& errors)) 1))])
+          (match (doc_test.doc-test-extract-source admitted)
+            [(Extraction examples errors)
+              (and
+                (= (doc_test.doc-test-example-list-count (& examples)) 1)
+                (= (doc_test.doc-test-error-list-count (& errors)) 0))]))
+        (return 3))
+      (match (build-package-load-include-snapshot importer (& include-form))
+        [(Err boxed)
+          (let
+            [diag (& (__tl-box-place boxed))]
+            (if (and
+              (string.eq
+                (compiler_diagnostic.compiler-diagnostic-code-or-empty diag)
+                "E0302")
+              (string.eq
+                (compiler_diagnostic.compiler-diagnostic-path diag)
+                importer)
+              (= (compiler_diagnostic.compiler-diagnostic-line diag) 2)
+              (= (compiler_diagnostic.compiler-diagnostic-col diag) 3)
+              (string.eq
+                (& diag.message)
+                (str_cat.str-cat
+                  "compiler-load: cannot read include-str nested/../lib.tl from "
+                  (string.copy importer)
+                  " (resolved "
+                  (string.copy path)
+                  ")")))
+              0
+              5))]
+        [_ 5]))))
+
+(test
+  build-package-source-snapshot
+  (let
+    [paths (cli_option.compiler-invocation-paths)]
+    [relative-root "target/exp/c91-6973-doctest-snapshot"]
+    [root (fs.path-join (& paths.cwd) relative-root)]
+    [path (fs.path-normalize (& (fs.path-join (& root) "lib.tl")))]
+    [importer
+      (fs.path-normalize (& (fs.path-join (& root) "include-entry.tl")))]
+    [history-importer
+      (fs.path-normalize (& (fs.path-join (& root) "with-history.tl")))]
+    [dictionary
+      (fs.path-normalize (& (fs.path-join (& root) "with-history.tlsd")))]
+    [source
+      ";# ```typelisp\n;# (define (main) : i64 42)\n;# ```\n(define (answer) : i64 42)\n(test snapshot-probe unit)\n"]
+    [records
+      (inventory.GitCheckoutInventory
+        (git.GitObjectFormat.Sha1)
+        ""
+        ""
+        (__tl_make-array
+          (inventory.GitInventoryEntry
+            (Regular)
+            "lib.tl"
+            (inventory_tests.git-inventory-test-from-hex
+              "a520ca9bc74aca3ec850f7128f27ca3e449a362a")
+            (string.string-length (& source)))
+          (inventory.GitInventoryEntry
+            (Regular)
+            "with-history.tlsd"
+            (inventory_tests.git-inventory-test-from-hex
+              "f2ba8f84ab5c1bce84a7b441cb1959cfc7093b7f")
+            3)))]
+    (load.compiler-load-test-mkdir "target")
+    (load.compiler-load-test-mkdir "target/exp")
+    (load.compiler-load-test-mkdir relative-root)
+    (match (fs.try-remove-file-if-exists (& dictionary))
+      [(OkIoUnit) unit]
+      [(ErrIoUnit _) (io.panic "could not clear the history fixture")])
+    (io.write-file (string.copy (& path)) (byte_buf.str-as-bytes (& source)))
+    (cache.package-source-inputs-add!
+      (&mut paths.fetched-sources)
+      (& root)
+      "unit"
+      (& records))
+    (match (load.compiler-command-session-finish
+      (load.compiler-command-session-enter (& paths))
+      (build-package-source-snapshot-check
+        (& path)
+        (& importer)
+        (& history-importer)
+        (& dictionary)))
+      [0 unit]
+      [4 (io.panic "include could not load the admitted bytes")]
+      [5 (io.panic "changed include lost its importer diagnostic")]
+      [6 (io.panic "inline preflight did not find the admitted test marker")]
+      [8 (io.panic "an untracked optional history should be empty")]
+      [10 (io.panic "missing tracked history lost its include diagnostic")]
+      [7 (io.panic "admitted history was not read")]
+      [_
+        (io.panic
+          "fetched doctest discovery or extraction lost its source snapshot")])))
+
+(cfg
+  test
+  (define (build-package-worker-proof-scale [count : i64]) : unit
+    (let
+      [paths (cli_option.compiler-invocation-paths)]
+      [roots : cli_svec.Vec (cli_svec.new)]
+      [graph-roots : cli_svec.Vec (cli_svec.new)]
+      [total : i64 0]
+      [records
+        (match (inventory.git-inventory-decode
+          (&
+            (inventory_tests.git-inventory-test-from-hex
+              (& inventory_tests.git-inventory-sha1-mixed))))
+          [(Ok value) value]
+          [(Err message) (io.panic message)])]
+      (set!
+        paths.cwd
+        (fs.path-normalize
+          (& (fs.path-join (& paths.cwd) "target/exp/c91-6973-worker-proofs"))))
+      (for [i (iterator.range 0 count)]
+        (let
+          [root (fs.path-join (& paths.cwd) (& (string.int->string i)))]
+          (cache.package-source-inputs-add!
+            (&mut paths.fetched-sources)
+            (& root)
+            (& (string.int->string i))
+            (& records))))
+      (for [i (iterator.range 0 count)]
+        (let
+          [digest (string.int->string i)]
+          [root (fs.path-join (& paths.cwd) (& digest))]
+          [canonical-root
+            (string.concat3-borrowed (& paths.cwd) "/" (& digest))]
+          [manifest (fs.path-join (& root) "typelisp.pkg")]
+          [args
+            (build.build-package-worker-append-proofs
+              (process.args-empty)
+              (& paths)
+              (& manifest)
+              true
+              (& roots)
+              (& graph-roots))]
+          (unless
+            (and
+              (= (process.args-count (& args)) 3)
+              (string.eq
+                (process.args-ref (& args) 0)
+                "--worker-source-inventory")
+              (string.eq (process.args-ref (& args) 1) canonical-root)
+              (string.eq (process.args-ref (& args) 2) digest))
+            (io.panic
+              "independent worker did not carry its own proof exactly once"))
+          (+= total (/ (process.args-count (& args)) 3))))
+      (unless
+        (= total count)
+        (io.panic
+          "independent worker proof count did not scale with the leaf count"))
+      (cli_svec.push-ref! (&mut roots) "0/stdlib")
+      (cli_svec.push-ref! (&mut graph-roots) "0/stdlib")
+      (let
+        [args
+          (build.build-package-worker-append-proofs
+            (process.args-empty)
+            (& paths)
+            "1/typelisp.pkg"
+            true
+            (& roots)
+            (& graph-roots))]
+        (unless
+          (and
+            (= (process.args-count (& args)) 6)
+            (string.eq (process.args-ref (& args) 2) "0")
+            (string.eq (process.args-ref (& args) 5) "1"))
+          (io.panic "worker proof selection lost another admitted source root")))
+      (let
+        [args
+          (build.build-package-worker-append-proofs
+            (process.args-empty)
+            (& paths)
+            "1/typelisp.pkg"
+            false
+            (& roots)
+            (& graph-roots))]
+        (unless
+          (= (process.args-count (& args)) (* count 3))
+          (io.panic "graph worker did not carry the full admitted graph")))
+      (let
+        [checkout (fs.path-join (& paths.cwd) "0")]
+        [other-manifest (fs.path-join (& paths.cwd) "1/typelisp.pkg")]
+        [implicit (fs.path-join (& checkout) "stdlib")]
+        [local (fs.path-join (& paths.cwd) "local-stdlib")]
+        [empty : cli_svec.Vec (cli_svec.new)]
+        [local-roots : cli_svec.Vec (cli_svec.new)]
+        (load.compiler-load-test-mkdir "target")
+        (load.compiler-load-test-mkdir "target/exp")
+        (load.compiler-load-test-mkdir (& paths.cwd))
+        (load.compiler-load-test-mkdir (& checkout))
+        (load.compiler-load-test-mkdir (& implicit))
+        (load.compiler-load-test-mkdir (& local))
+        (set! paths.cwd checkout)
+        (let
+          [args
+            (build.build-package-worker-append-proofs
+              (process.args-empty)
+              (& paths)
+              (& other-manifest)
+              true
+              (& empty)
+              (& empty))]
+          (unless
+            (and
+              (= (process.args-count (& args)) 6)
+              (string.eq (process.args-ref (& args) 2) "0")
+              (string.eq (process.args-ref (& args) 5) "1"))
+            (io.panic
+              "worker did not select the implicit admitted stdlib proof")))
+        (cli_svec.push-ref! (&mut local-roots) "../local-stdlib")
+        (let
+          [args
+            (build.build-package-worker-append-proofs
+              (process.args-empty)
+              (& paths)
+              (& other-manifest)
+              true
+              (& empty)
+              (& local-roots))]
+          (unless
+            (= (process.args-count (& args)) (* count 3))
+            (io.panic "local stdlib scope did not retain the admitted graph")))))))
+
+(test
+  build-package-worker-source-proofs
+  (build-package-worker-proof-scale 4)
+  (build-package-worker-proof-scale 8)
+  (build-package-worker-proof-scale 16))
+
+(test
+  build-package-graph-fetched-library-names
+  (unless
+    (and
+      (build.build-package-native-library-name? "X11")
+      (build.build-package-native-library-name? "kernel32")
+      (build.build-package-native-library-name? "vendor_2-1.0")
+      (build.build-package-native-library-name? "stdc++")
+      (not (build.build-package-native-library-name? ""))
+      (not (build.build-package-native-library-name? "vendor/sample"))
+      (not (build.build-package-native-library-name? "vendor\\sample"))
+      (not (build.build-package-native-library-name? ":sample"))
+      (not (build.build-package-native-library-name? "-sample"))
+      (not (build.build-package-native-library-name? "@sample")))
+    (io.panic "fetched structured libraries require plain names")))
+
+;; Fetched search paths must name committed checkout directories.
 (test
   build-package-graph-link-fetched-confinement
   (let
@@ -1508,6 +1945,12 @@
     [missing : String
       (build-package-graph-test-link-error
         (build-package-graph-test-fetched-wrapper "no-such-vendor-dir"))]
+    [absolute : String
+      (build-package-graph-test-link-error
+        (build-package-graph-test-fetched-wrapper "/usr/lib"))]
+    [derived : String
+      (build-package-graph-test-link-error
+        (build-package-graph-test-fetched-wrapper "target/dev"))]
     (unless
       (and
         (string.contains
@@ -1516,10 +1959,10 @@
         (string.contains
           (& missing)
           "path `no-such-vendor-dir` is not confined")
-        (string.eq
-          (build-package-graph-test-link-error
-            (build-package-graph-test-fetched-wrapper "/usr/lib"))
-          ""))
+        (string.contains (& absolute) "path `/usr/lib` is not confined")
+        (string.contains
+          (& derived)
+          "path `target/dev` is outside the committed checkout inventory"))
       (io.panic "build: fetched dependency link confinement smoke failed"))))
 
 (test

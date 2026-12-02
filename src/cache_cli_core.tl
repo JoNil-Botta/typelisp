@@ -95,28 +95,24 @@
     [(Sha256FinalizeOk digest) (sha256.to-hex (& digest))]
     [_ (io.panic "could not hash cache query identity")]))
 
-(define (cache-public-component? [component : (& str)]) : bool
+(define (cache-public-remote? [url : (& str)]) : bool
   (let
-    [prefix : String
-      (cache.package-cache-escape-component "https://github.com/")]
-    [start : i64 (string.string-length (& prefix))]
-    [end : i64 (string.string-length component)]
-    (unless (string.is-string-prefix-at component (& prefix) 0) (return false))
-    (for [index (iterator.range start end)]
-      (unless
-        (cache.package-cache-safe-code?
-          (cast (string.string-ref component index) : i64))
-        (return false)))
-    (events.public-github-cache-component? component start end)))
+    [prefix "https://github.com/"]
+    [start (string.string-length (& prefix))]
+    [end (string.string-length url)]
+    [slash (string.index-of-byte url start (cast '/' : u8))]
+    (and
+      (string.is-string-prefix-at url (& prefix) 0)
+      (> slash start)
+      (> end (+ slash 5))
+      (string.is-string-prefix-at url ".git" (- end 4))
+      (load.compiler-load-github-component-valid?
+        (string.substring-view url start (- slash start)))
+      (load.compiler-load-github-component-valid?
+        (string.substring-view url (+ slash 1) (- end (+ slash 5)))))))
 
-(define (cache-display-slot [component : (& str)] [commit : (& str)]) : String
-  (str_cat.str-cat
-    "git/"
-    (if (cache-public-component? component)
-      (string.copy component)
-      "<redacted-remote>")
-    "/rev/"
-    (string.copy commit)))
+(define (cache-display-slot [component : (& str)]) : String
+  (fs.path-join "git" component))
 
 (define (cache-public-pin [value : (& str)]) : String
   (if (or
@@ -147,8 +143,7 @@
       (cache.package-cache-pin-kind-name
         (lock.package-lock-pin-kind-copy (& entry.pin-kind)))]
     [remote : String
-      (if (cache-public-component?
-        (& (cache.package-cache-escape-component (& entry.url))))
+      (if (cache-public-remote? (& entry.url))
         (string.copy (& entry.url))
         "<redacted-remote>")]
     [remote-id : String
@@ -291,20 +286,17 @@
               "unavailable"
               "could not stat completion marker"
               size)))])
-    (match (cache.package-cache-read-entry path (& metadata) (& marker) key)
-      [(CompleteHit _)
-        (if (cache-regular-file?
-          (& (build.build-package-cache-manifest-path path)))
+    (match (cache.package-cache-read-entry (& metadata) (& marker) key)
+      [(MetadataComplete)
+        (if (cache.package-cache-manifest-regular? path)
           (CacheObservation "metadata-complete" "" size)
           (CacheObservation "corrupt" "missing or invalid cached manifest" size))]
       [(MetadataReadFailure _)
         (CacheObservation "unavailable" "could not read metadata" size)]
       [(MarkerReadFailure _)
         (CacheObservation "unavailable" "could not read completion marker" size)]
-      [(PartialOrCorrupt _ _)
-        (CacheObservation "corrupt" "invalid cache metadata or marker" size)]
-      [(Miss _)
-        (CacheObservation "unavailable" "entry changed during observation" size)])))
+      [(InvalidMetadata)
+        (CacheObservation "corrupt" "invalid cache metadata or marker" size)])))
 
 (define (cache-observe-entry
   [path : (& str)]
@@ -340,166 +332,70 @@
         (Unavailable))]
     [_ (Unavailable)]))
 
-(define (cache-observe-reference
-  [root : (& str)]
-  [git : (& str)]
-  [component : (& str)]
-  [entry : (& lock.PackageLockEntry)]) : CacheObservation
-  (let
-    [key : cache.PackageCacheKey
-      (cache.PackageCacheKey
-        (string.copy (& entry.url))
-        (string.copy (& entry.commit)))]
-    [remote : String (fs.path-join git component)]
-    [rev : String (fs.path-join (& remote) "rev")]
-    (match (cache-directory git)
-      [(Missing) (CacheObservation "missing" "" -1)]
-      [(Unavailable)
-        (CacheObservation "unavailable" "cannot access cache Git directory" -1)]
-      [(Present)
-        (match (cache-directory (& remote))
-          [(Missing) (CacheObservation "missing" "" -1)]
-          [(Unavailable)
-            (CacheObservation "unavailable" "cannot access remote directory" -1)]
-          [(Present)
-            (match (cache-directory (& rev))
-              [(Missing) (CacheObservation "missing" "" -1)]
-              [(Unavailable)
-                (CacheObservation
-                  "unavailable"
-                  "cannot access revision directory"
-                  -1)]
-              [(Present)
-                (cache-observe-entry
-                  (& (cache.package-cache-entry-path root (& key)))
-                  (& key)
-                  false)])])])))
-
 (define (cache-report-references
   [root-state : CacheDirectory]
-  [root : (& str)]
   [git : (& str)]
   [entries : (& refs lock_entries.Vec)]
   [referenced : (&mut names.Vec)]) : bool
   (let
+    [git-state
+      (match root-state
+        [(Present) (cache-directory git)]
+        [(Missing) (Missing)]
+        [(Unavailable) (Unavailable)])]
     [ok : bool true]
     [view : (& refs (Slice lock.PackageLockEntry)) (lock_entries.view entries)]
     (for [index (iterator.range 0 (array-length view))]
       (let
         [entry : (& refs lock.PackageLockEntry) (& (array-ref view index))]
-        [component : String
-          (cache.package-cache-escape-component (& entry.url))]
-        [slot-id : String (cache-id (& component))]
-        [slot : String (cache-display-slot (& component) (& entry.commit))]
+        [key
+          (cache.PackageCacheKey
+            (string.copy (& entry.url))
+            (string.copy (& entry.commit)))]
+        [component (cache.package-cache-entry-component (& key))]
+        [slot (cache-display-slot (& component))]
         [observation : CacheObservation
-          (match root-state
+          (match git-state
+            [(Missing) (CacheObservation "missing" "" -1)]
             [(Unavailable)
-              (CacheObservation "unavailable" "cannot access cache root" -1)]
-            [_ (cache-observe-reference root git (& component) entry)])]
-        (names.push-ref!
-          referenced
-          (str_cat.str-cat
-            (string.copy (& slot-id))
-            (string.copy (& entry.commit))))
+              (CacheObservation
+                "unavailable"
+                "cannot access cache Git directory"
+                -1)]
+            [(Present)
+              (cache-observe-entry
+                (& (fs.path-join git (& component)))
+                (& key)
+                false)])]
+        (names.push-ref! referenced (string.copy (& component)))
         (cache-observation-report
           (& observation)
           (& slot)
-          (& slot-id)
+          (& component)
           entry
           false)
         (when (string.eq (& observation.state) "unavailable") (set! ok false))))
     ok))
 
-(define (cache-quarantined? [name : (& str)]) : bool
+(define (cache-slot-bookkeeping? [name : (& str)]) : bool
   (let
-    [offset : i64 (string.index-of-byte name 0 (cast '.' : u8))]
-    [suffix : i64 (+ offset 9)]
-    [length : i64 (string.string-length name)]
+    [length (string.string-length name)]
     (unless
       (and
-        (> offset 0)
-        (< suffix length)
-        (string.is-string-prefix-at name ".corrupt." offset)
-        (cache.package-cache-canonical-commit?
-          (string.substring-view name 0 offset)))
+        (> length 64)
+        (cache.package-cache-slot-component? (string.substring-view name 0 64)))
       (return false))
-    (for [index (iterator.range suffix length)]
+    (when
+      (string.eq (string.substring-view name 64 (- length 64)) ".lock")
+      (return true))
+    (unless
+      (and (> length 73) (string.is-string-prefix-at name ".corrupt." 64))
+      (return false))
+    (for [index (iterator.range 73 length)]
       (let
         [digit : char (string.string-ref name index)]
         (unless (and (>= digit '0') (<= digit '9')) (return false))))
     true))
-
-(define (cache-report-orphans-in-remote
-  [git : (& str)]
-  [component : (& str)]
-  [referenced : (& names.Vec)]) : bool
-  (let
-    [slot-id : String (cache-id component)]
-    [remote : String (fs.path-join git component)]
-    (match (cache-directory (& remote))
-      [(Present) unit]
-      [_
-        (return
-          (cache-inventory-error (& slot-id) "cannot access remote directory"))])
-    (let
-      [rev : String (fs.path-join (& remote) "rev")]
-      (match (cache-directory (& rev))
-        [(Missing) true]
-        [(Unavailable)
-          (cache-inventory-error (& slot-id) "cannot access revision directory")]
-        [(Present)
-          (match (fs.try-read-dir (& rev))
-            [(ErrIoStringVector _)
-              (cache-inventory-error
-                (& slot-id)
-                "cannot list revision directory")]
-            [(OkIoStringVector entries)
-              (let
-                [sorted : fs.FsStringVector entries]
-                [ok : bool true]
-                (name_sort.sort! (&mut sorted.items) sort.string-less?)
-                (for [commit (& sorted.items)]
-                  (cond
-                    [(cache-quarantined? commit) unit]
-                    [(not (cache.package-cache-canonical-commit? commit))
-                      (set!
-                        ok
-                        (cache-inventory-error
-                          (& slot-id)
-                          "invalid revision entry name"))]
-                    [(not
-                        (names.contains?
-                          referenced
-                          (&
-                            (str_cat.str-cat
-                              (string.copy (& slot-id))
-                              (string.copy commit)))))
-                      (let
-                        [entry : lock.PackageLockEntry
-                          (lock.PackageLockEntry
-                            ""
-                            ""
-                            (Rev)
-                            ""
-                            (string.copy commit))]
-                        [key : cache.PackageCacheKey
-                          (cache.PackageCacheKey "" "")]
-                        [observation : CacheObservation
-                          (cache-observe-entry
-                            (& (fs.path-join (& rev) commit))
-                            (& key)
-                            true)]
-                        (cache-observation-report
-                          (& observation)
-                          (& (cache-display-slot component commit))
-                          (& slot-id)
-                          (& entry)
-                          true)
-                        (when
-                          (string.eq (& observation.state) "unavailable")
-                          (set! ok false)))]
-                    [else unit]))
-                ok)])]))))
 
 (define (cache-report-orphans [git : (& str)] [referenced : (& names.Vec)]) : bool
   (match (cache-directory git)
@@ -516,11 +412,38 @@
             [ok : bool true]
             (name_sort.sort! (&mut sorted.items) sort.string-less?)
             (for [name (& sorted.items)]
-              (unless
-                (if (cache-child-name? name true)
-                  (cache-report-orphans-in-remote git name referenced)
-                  (cache-inventory-error "git" "invalid remote directory name"))
-                (set! ok false)))
+              (cond
+                [(cache-slot-bookkeeping? name) unit]
+                [(not (cache.package-cache-slot-component? name))
+                  (set!
+                    ok
+                    (cache-inventory-error "git" "invalid cache slot name"))]
+                [(not (names.contains? referenced name))
+                  (let
+                    [path (fs.path-join git name)]
+                    [key (cache.PackageCacheKey "" "")]
+                    [observation (cache-observe-entry (& path) (& key) true)]
+                    [entry
+                      (lock.PackageLockEntry
+                        ""
+                        ""
+                        (Rev)
+                        ""
+                        (if (string.eq (& observation.state) "unreferenced")
+                          (cache.package-cache-observed-orphan-commit
+                            (& path)
+                            name)
+                          ""))]
+                    (cache-observation-report
+                      (& observation)
+                      (& (cache-display-slot name))
+                      name
+                      (& entry)
+                      true)
+                    (when
+                      (string.eq (& observation.state) "unavailable")
+                      (set! ok false)))]
+                [else unit]))
             ok)])]))
 
 (define (cache-inventory-report [state : CacheDirectory]) : unit
@@ -553,7 +476,7 @@
         lock-ok
         (cache-inventory-error "lock" "lock is not a readable regular file"))
       (return 1))
-    (match (lock.package-lock-transaction-read (string.copy (& path)))
+    (match (lock.package-lock-observe (string.copy (& path)))
       [(Err _)
         (cache-lock-report (& path) "unavailable")
         (set! lock-ok (cache-inventory-error "lock" "cannot read package lock"))]
@@ -575,7 +498,6 @@
       [references-ok : bool
         (cache-report-references
           root-state
-          root
           (& git)
           (& entries)
           (&mut referenced))]

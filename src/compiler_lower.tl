@@ -28673,7 +28673,9 @@
                           index-name
                           index-var)]
                       [drains? : bool
-                        (lower-for-owned-drain-array? ctx (& source-ty))]
+                        (tc_core.tc-type-reaches-cleanup?
+                          ctx
+                          (ast.clone-ast-type (& source-ty)))]
                       ;; The drain names the state by private names unique to
                       ;; its variables: an exit from a nested loop over the
                       ;; same `for` expansion must not find the inner state.
@@ -28779,23 +28781,6 @@
         (ast.ast-type-cons
           (& (Var index-name))
           (& (ast.ast-type-cons (& (Unit)) (& (ast.ast-type-list-new)))))))))
-
-;; An owned fixed array whose elements need cleanup: cleanup-owning structs or
-;; enums, or fixed arrays of them.
-(define (lower-for-owned-drain-array?
-  [ctx : tc_core.TcContext]
-  [ty : (& ast.AstType)]) : bool
-  (match (tc_core.tc-type-strip-region
-    (tc_core.tc-resolve-type ctx (ast.clone-ast-type ty)))
-    [(Array elem-id _)
-      (let
-        [elem-ty : ast.AstType (tc_core.tc-context-type-get ctx elem-id)]
-        (or
-          (tc_core.tc-cleanup-owning-aggregate-type?
-            ctx
-            (ast.clone-ast-type (& elem-ty)))
-          (lower-for-owned-drain-array? ctx (& elem-ty))))]
-    [_ false]))
 
 ;; Clean the elements a `for` over an owned fixed array has not visited, the
 ;; ones from its hidden index on, in index order (SPEC: "Cleanup-owning
@@ -28915,7 +28900,7 @@
                                   (let
                                     [cleaned : LowerState
                                       (try
-                                        (lower-for-owned-drain-item
+                                        (lower-emit-value-cleanup
                                           ctx
                                           (lower-state-emit
                                             (lower-state-emit
@@ -28947,9 +28932,14 @@
           (lower-diagnostic
             "lower: owned-array drain requires a fixed-array source")))]))
 
-;; A cleanup-owning element runs its declared cleanup, resolved as a global
-;; so no user local can shadow it. A fixed-array element is drained whole.
-(define (lower-for-owned-drain-item
+;; Clean `item`, a value of type `item-ty` held by storage the compiler owns
+;; (SPEC 4.7.1): a cleanup-owning struct or enum runs its declared cleanup,
+;; resolved as a global so no user local can shadow it; a fixed array cleans
+;; its elements in index order, a tuple its slots in order and a box its
+;; contents. A type that carries no cleanup emits nothing. Only the hidden
+;; names are bound while lowering a projection, so no user local can shadow
+;; them.
+(define (lower-emit-value-cleanup
   [ctx : tc_core.TcContext]
   [state : LowerState]
   [type-env : tc_core.TcTypeEnv]
@@ -28957,42 +28947,167 @@
   [index-name : i64]
   [item : ir.CompilerIrValue]
   [item-ty : (& ast.AstType)]) : ResultLowerState
-  (if (tc_core.tc-cleanup-owning-aggregate-type?
-    ctx
-    (ast.clone-ast-type item-ty))
-    (match (lower-cleanup-symbol-for-type
-      ctx
-      state
-      (sym_i64_env.sym-i64-empty)
-      (ast.clone-ast-type item-ty))
-      [(Ok cleanup-symbol)
-        (match (lower-state-alloc-var state)
-          [(Alloc allocated var-id)
-            (Ok
-              (lower-state-emit
-                allocated
-                (Call var-id cleanup-symbol (One item) (Unit))))])]
-      [(Err message) (Err (box (lower-diagnostic message)))])
-    (match (lower-state-alloc-var state)
-      [(Alloc source-state source-var)
-        (match (lower-state-alloc-var source-state)
-          [(Alloc index-state index-var)
-            (lower-for-owned-drain-from
-              ctx
-              (lower-state-emit
+  (cond
+    [(not (tc_core.tc-type-reaches-cleanup? ctx (ast.clone-ast-type item-ty)))
+      (Ok state)]
+    [(tc_core.tc-cleanup-owning-aggregate-type?
+        ctx
+        (ast.clone-ast-type item-ty))
+      (match (lower-cleanup-symbol-for-type
+        ctx
+        state
+        (sym_i64_env.sym-i64-empty)
+        (ast.clone-ast-type item-ty))
+        [(Ok cleanup-symbol)
+          (match (lower-state-alloc-var state)
+            [(Alloc allocated var-id)
+              (Ok
                 (lower-state-emit
-                  index-state
-                  (Mov
+                  allocated
+                  (Call var-id cleanup-symbol (One item) (Unit))))])]
+        [(Err message) (Err (box (lower-diagnostic message)))])]
+    [else
+      (match (lower-state-alloc-var state)
+        [(Alloc source-state source-var)
+          (let
+            [held : LowerState
+              (lower-state-emit
+                source-state
+                (Mov
+                  source-var
+                  item
+                  (lower-one-word-register-storage-type ctx item-ty)))]
+            (match (tc_core.tc-type-strip-region
+              (tc_core.tc-resolve-type ctx (ast.clone-ast-type item-ty)))
+              [(Array _ _)
+                (match (lower-state-alloc-var held)
+                  [(Alloc index-state index-var)
+                    (lower-for-owned-drain-from
+                      ctx
+                      (lower-state-emit
+                        index-state
+                        (Mov index-var (I64 0) (I64)))
+                      type-env
+                      source-name
+                      index-name
+                      source-var
+                      index-var
+                      item-ty)])]
+              [(Tuple elem-tys)
+                (lower-emit-tuple-cleanup
+                  ctx
+                  held
+                  type-env
+                  source-name
+                  index-name
+                  source-var
+                  item-ty
+                  (& (deref elem-tys))
+                  0)]
+              [(Box elem-id)
+                (let
+                  [pools : ast.AstNodePoolContext
+                    (tc_core.tc-context-pools ctx)]
+                  (lower-emit-projection-cleanup
+                    ctx
+                    held
+                    type-env
+                    source-name
+                    index-name
                     source-var
-                    item
-                    (lower-one-word-register-storage-type ctx item-ty)))
-                (Mov index-var (I64 0) (I64)))
-              type-env
-              source-name
-              index-name
-              source-var
-              index-var
-              item-ty)])])))
+                    item-ty
+                    (ast.ast-expr-box-take-with-pools
+                      pools
+                      (ast.ast-node-pool-context-expr-push
+                        pools
+                        (Var source-name)))
+                    (& (tc_core.tc-context-type-get ctx elem-id))))]
+              [_
+                (Err
+                  (box
+                    (lower-diagnostic
+                      "lower: no cleanup for a value of this type")))]))])]))
+
+;; Clean slot `index` and the slots after it of the tuple held in `source-var`.
+(define (lower-emit-tuple-cleanup
+  [ctx : tc_core.TcContext]
+  [state : LowerState]
+  [type-env : tc_core.TcTypeEnv]
+  [source-name : i64]
+  [index-name : i64]
+  [source-var : i64]
+  [tuple-ty : (& ast.AstType)]
+  [elem-tys : (& ast.AstTypeList)]
+  [index : i64]) : ResultLowerState
+  (if (>= index (ast.ast-type-list-len elem-tys))
+    (Ok state)
+    (let
+      [pools : ast.AstNodePoolContext (tc_core.tc-context-pools ctx)]
+      [cleaned : LowerState
+        (try
+          (lower-emit-projection-cleanup
+            ctx
+            state
+            type-env
+            source-name
+            index-name
+            source-var
+            tuple-ty
+            (ast.ast-expr-tuple-ref-with-pools
+              pools
+              (ast.ast-node-pool-context-expr-push pools (Var source-name))
+              index)
+            (&
+              (tc_core.tc-context-type-get
+                ctx
+                (ast.ast-type-list-get
+                  elem-tys
+                  index
+                  (ast.ast-type-id-fallback))))))]
+      (lower-emit-tuple-cleanup
+        ctx
+        cleaned
+        type-env
+        source-name
+        index-name
+        source-var
+        tuple-ty
+        elem-tys
+        (+ index 1)))))
+
+;; Clean the part of type `part-ty` that `projection` reads out of the value
+;; of type `holder-ty` held in `source-var`, bound to `source-name`.
+(define (lower-emit-projection-cleanup
+  [ctx : tc_core.TcContext]
+  [state : LowerState]
+  [type-env : tc_core.TcTypeEnv]
+  [source-name : i64]
+  [index-name : i64]
+  [source-var : i64]
+  [holder-ty : (& ast.AstType)]
+  [projection : i64]
+  [part-ty : (& ast.AstType)]) : ResultLowerState
+  (if (not (tc_core.tc-type-reaches-cleanup? ctx (ast.clone-ast-type part-ty)))
+    (Ok state)
+    (match (try
+      (lower-expr
+        ctx
+        state
+        (sym_i64_env.sym-i64-bind-id
+          (sym_i64_env.sym-i64-empty)
+          source-name
+          source-var)
+        (tc_core.tc-bind-id type-env source-name (ast.clone-ast-type holder-ty))
+        (lower-context-expr-get ctx projection)))
+      [(Expr part-state part-value _)
+        (lower-emit-value-cleanup
+          ctx
+          part-state
+          type-env
+          source-name
+          index-name
+          part-value
+          part-ty)])))
 
 (define (lower-for-owned-step-generated
   [ctx : tc_core.TcContext]
@@ -72665,6 +72780,131 @@
   [ty : ast.AstType]) : bool
   (lower-supported-reference-type? ctx ty))
 
+(define (lower-function-reference-support-diagnostic) : cdiag.CompilerDiagnostic
+  (lower-diagnostic (lower-reference-support-message)))
+
+;; Only direct mutable references to callable parameters need this check.
+;; Keep the normal check path to a signature scan, with no reachability state
+;; or IR allocation for programs without a candidate.
+(define (lower-param-list-has-unsupported-callable-reference?
+  [ctx : tc_core.TcContext]
+  [module-id : i64]
+  [params : (& ast.AstParamList)]) : bool
+  (for [index (iterator.range 0 (ast.ast-param-list-len params))]
+    (match (ast.ast-param-list-get params index (ast.ast-param-fallback))
+      [(Param _ ty _)
+        (match (& ty)
+          [(MutRef _ inner)
+            (match (tc_core.tc-context-type-get ctx inner)
+              [(Func _ _)
+                (let
+                  [module : String (ci.intern-syntax-name-text-or module-id "")]
+                  [decl-ctx : tc_core.TcContext
+                    (tc_core.tc-context-with-module-id ctx (& module) module-id)]
+                  (unless
+                    (lower-supported-function-param-type? decl-ctx ty)
+                    (return true)))]
+              [_ unit])]
+          [_ unit])]))
+  false)
+
+(define (lower-program-has-unsupported-callable-reference-parameter?
+  [ctx : tc_core.TcContext]
+  [program : (& ast.AstProgram)]) : bool
+  (match program
+    [(Program decls)
+      (let
+        [module-id : i64 cbi.compiler-builtin-id-fix-empty]
+        (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
+          (match (ast.ast-decl-unwrapped
+            (ast.ast-decl-list-ref-borrowed decls index))
+            [(Module next) (set! module-id next)]
+            [(DefFn _ _ params _ _ _)
+              (when
+                (and
+                  (!= module-id cbi.compiler-builtin-id-fix-stdlib_dot_comptime)
+                  (lower-param-list-has-unsupported-callable-reference?
+                    ctx
+                    module-id
+                    (& params)))
+                (return true))]
+            [_ unit]))
+        false)]))
+
+(define (lower-source-keep-all-decls?
+  [load-state : (& load.CompilerLoadSessionState)]) : bool
+  (>
+    (array-length
+      (load.compiler-load-session-state-tli-source-stdlib-needed load-state))
+    0))
+
+(define (lower-reachable-unsupported-callable-reference-parameter?
+  [entry-path : (& str)]
+  [ctx : tc_core.TcContext]
+  [pools : ast.AstNodePoolContext]
+  [program : ast.AstProgram]
+  [paths : ast.AstDeclPathList]) : bool
+  (let
+    [state : CompilerLowerState (compiler-lower-state-new)]
+    [_entry : unit
+      (lower-entry-main-selection-install!
+        state
+        (lower-entry-main-selection-for-program
+          state
+          entry-path
+          (& program)
+          (& paths)))]
+    [names : LowerNameEnv
+      (match (& program)
+        [(Program decls)
+          (lower-name-env-from-decls-with-state
+            state
+            decls
+            (& paths)
+            (string.copy entry-path)
+            Nil)])]
+    [pruned : LowerPrunedProgramWithPlan
+      (lower-prune-unreachable-functions-with-plan
+        state
+        pools
+        (string.copy entry-path)
+        program
+        paths
+        names)]
+    (compiler-lower-state-release-arenas! state)
+    (match (& pruned)
+      [(Program kept _ _)
+        (lower-program-has-unsupported-callable-reference-parameter? ctx kept)])))
+
+(define (lower-checked-program-has-unsupported-callable-reference-parameter?
+  [load-state : (& load.CompilerLoadSessionState)]
+  [entry-path : (& str)]
+  [ctx : tc_core.TcContext]
+  [paths : ast.AstDeclPathList]) : bool
+  (let
+    [program : ast.AstProgram (tc_core.tc-context-program ctx)]
+    [pools : ast.AstNodePoolContext (tc_core.tc-context-pools ctx)]
+    [saved : ast.AstPoolSelection (ast.ast-pool-selection-save)]
+    (unsafe
+      (ast.ast-node-pool-context-install! pools))
+    (let
+      [unsupported? : bool
+        (and
+          (lower-program-has-unsupported-callable-reference-parameter?
+            ctx
+            (& program))
+          (or
+            (lower-source-keep-all-decls? load-state)
+            (lower-reachable-unsupported-callable-reference-parameter?
+              entry-path
+              ctx
+              pools
+              program
+              paths)))]
+      (unsafe
+        (ast.ast-pool-selection-restore! saved))
+      unsupported?)))
+
 (define (lower-type-contains-inline-aggregate?
   [ctx : tc_core.TcContext]
   [ty : ast.AstType]) : bool
@@ -72747,7 +72987,7 @@
     (lower-param-list-contains-unsupported-reference? ctx params)
     (not (lower-supported-reference-type? ctx (ast.clone-ast-type (& ret)))))
     (ResultLowerFunction.Err
-      (box (lower-diagnostic (lower-reference-support-message))))
+      (box (lower-function-reference-support-diagnostic)))
     (let
       [param-count : i64 (lower-param-count params)]
       [ret-ty : ast.AstType
@@ -75949,6 +76189,26 @@
       ""
       cbi.compiler-builtin-id-fix-empty)))
 
+(define (lower-decl-location-path
+  [debug-info : bool]
+  [paths : (& ast.AstDeclPathList)]
+  [index : i64]
+  [decl-path : String]) : String
+  (when
+    debug-info
+    (let
+      [provenance : String
+        (ci.intern-syntax-name-text-or
+          (ast.ast-decl-path-list-provenance-id paths index -1)
+          "")]
+      (when
+        (and
+          (> (string.string-length (& provenance)) 0)
+          (not (string.is-string-prefix-at (& provenance) "<" 0))
+          (not (string.is-string-prefix-at (& provenance) "tli:" 0)))
+        (return provenance))))
+  decl-path)
+
 (define (lower-decls-in-module
   [pass : LowerDeclPassContext]
   [local-top-env : tc_core.TcTypeEnv]
@@ -76029,20 +76289,23 @@
               (lower-name-cache-with-module-id
                 (lower-global-shared-view cur-name-cache)
                 logical-module-id)]
-            ;; Emitted locations (abort messages, line tables) name a
-            ;; root-resolved stdlib module by its canonical path, as the
-            ;; embedded payload does; compiler diagnostics keep the
-            ;; physical one.
+            ;; Package ownership can project away the physical source path.
+            ;; Debug locations use provenance, while root-resolved stdlib
+            ;; paths retain their canonical spelling.
             [_source-path : unit
-              (compiler-lower-state-set-current-source-path-id!
-                lower-state
-                (if (> (string.string-length decl-path) 0)
-                  (let
-                    [location-path : String
-                      (load.compiler-load-canonical-stdlib-path
-                        (lower-global-shared-view decl-path))]
-                    (load.compiler-load-source-path-id location-path))
-                  0))]
+              (let
+                [source-path : String
+                  (lower-decl-location-path
+                    (compiler-lower-state-debug-info lower-state)
+                    (& paths)
+                    cursor.index
+                    (lower-global-shared-view decl-path))]
+                (compiler-lower-state-set-current-source-path-id!
+                  lower-state
+                  (if (> (string.string-length (& source-path)) 0)
+                    (load.compiler-load-source-path-id
+                      (load.compiler-load-canonical-stdlib-path source-path))
+                    0)))]
             [_generated-decl : unit
               (compiler-lower-state-set-current-decl-generated!
                 lower-state
@@ -78118,11 +78381,7 @@
               ;; optimize, and codegen are gated on reachability. This up-front
               ;; walk records the dense declaration selection consumed by the
               ;; final linear prune.
-              (match (if (>
-                (array-length
-                  (load.compiler-load-session-state-tli-source-stdlib-needed
-                    (& load-state)))
-                0)
+              (match (if (lower-source-keep-all-decls? (& load-state))
                 (Program
                   (lower-global-shared-view specialized)
                   (lower-global-shared-view specialized-paths)

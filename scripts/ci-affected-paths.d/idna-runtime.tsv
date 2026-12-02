@@ -1,0 +1,7 @@
+path	required	advisory	reason
+stdlib/net_idna.tl	stage2-idna-runtime	-	Strict lookup-domain conversion and canonical result.
+stdlib/net/idna_*.tl	stage2-idna-runtime	-	Bounded Punycode, NFC, context and bidi validation.
+stdlib/string_utf8.tl	stage2-idna-runtime	-	Checked UTF-8 input to the IDNA validator.
+tests/inline/idna/net_idna_*.tl	stage2-idna-runtime	-	Strict IDNA conformance, source forgery rejection, RFC 3492 vectors and X.509 handoff.
+examples/idna/lookup.tl	stage2-idna-runtime,stage2-examples	-	DNS query handoff from the typed canonical domain.
+scripts/verify-idna.sh	stage2-idna-runtime	-	Direct runtime gate with isolated profile mutations.

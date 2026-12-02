@@ -136,13 +136,15 @@ so this section only maps the modules by area. Import a module with
   `generated/idna_unicode12_data` ([offline generation and profile contract](../tools/idna-unicode12-data/README.md)).
 - Networking and security: `net` (host-free socket ownership and finite-progress
   I/O contracts, [surface mapping and adapter contract](../docs/net.md)),
-  `net_fake` (injected conformance support), `net/dns/wire`,
+  `net_fake` (injected conformance support), `net/dns/wire`, `net_idna`
+  (with `net/idna_punycode`, `net/idna_nfc`, and `net/idna_rules`), `net_idna_x509`,
   `net/http_types`, `net/http_head_codec`,
   `net/http_trailer`, `net/http_trailer_policy`, `net/ip`, `net/tls_wire`,
   `net/dns_name`, `net/resolver_config`, `net/resolver_config_linux`,
   `net/resolver_policy`,
   `net/tls_transcript`,
-  `net/url`, `net_windows_winsock`, `ssh_known_hosts_parse`, `ssh_wire_core`,
+  `net/url`, `net_windows_udp` (Windows x64 UDP capability),
+  `net_windows_socket` (sockaddr and readiness), `net_windows_winsock`, `ssh_known_hosts_parse`, `ssh_wire_core`,
   `crypto_sha1_git`,
   `crypto_sha256`, `crypto_sha512`, `crypto_rsa_core`, `crypto_rsa_verify`,
   `crypto_p256`, `crypto_p256_ecdsa`, `crypto_secret`, `crypto_aes_core`,
@@ -191,6 +193,34 @@ leaf identity only; path authorization, trust, signatures, validity and TLS
 configuration remain separate responsibilities. All names/addresses are
 public and comparisons are variable-time; no secrets or secret spill residue
 are introduced.
+
+`net_idna.to-ascii` validates a borrowed UTF-8 service domain and returns a
+`CanonicalDomain` with lowercase ASCII text, exact label boundaries, and a
+separate terminal-dot flag. Compare the text returned by `net_idna.ascii`
+for identity. Pass it to a DNS codec as shown in
+[`examples/idna/lookup.tl`](../examples/idna/lookup.tl). Callers can retain
+the terminal-dot flag for presentation or absolute-name policy.
+
+For certificate identity matching, opt in to
+`net_idna_x509.dns-reference`. It copies the rootless canonical domain into
+an owned `x509.Dns` reference in the active arena. Numeric-looking domains
+retain the DNS type, and X.509 still rejects exact IPv4 spellings on DNS
+reference insertion. Add the result with `x509.service-reference-add!` and
+match it with `x509.service-identity`.
+
+The strict IDNA2008 profile uses the pinned Unicode 12.0.0 tables, requires
+NFC, checks all nine contextual rules and applies the Bidi Rule to every
+label of a Bidi domain. It rejects input requiring application mapping.
+An apparent A-label may use ASCII case variants and must decode, validate
+and re-encode symmetrically after lowercasing. The converter reads at most
+128 KiB of input under fixed label and DNS wire budgets. Scratch storage is
+stack bounded and errors allocate no arena bytes. Output text is owned in
+the active arena. Supply the repository's `stdlib` source root to use the
+converter and its pinned data with an installed compiler.
+
+The conformance gate runs at O0 and O2, including the RFC 3492 examples
+and checked-in ASCII encodings independently derived with Python's
+Punycode codec. It depends on the separate offline table regeneration gate.
 
 `net/dns/wire` is the pure DNS codec for the future stub resolver (Refs #7472).
 It encodes one IN/A or IN/AAAA question with caller ID/RD and optional EDNS0

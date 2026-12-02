@@ -339,54 +339,35 @@ end-file
 file dep/target/locked.txt
 tracked build output
 end-file
-file git-gate.tl
-(import stdlib.byte_buf)
-(import stdlib.env)
-(import stdlib.io)
-(import stdlib.process)
-(import stdlib.string)
-(import stdlib.time)
-
-(define (main) : i64
-  (let
-    [args : process.ProcessStringList (process.args-empty)]
-    [index : i64 (- (io.arg-count) 1)]
-    (while (> index 0)
-      (set! args (process.args-cons (io.arg index) args))
-      (-= index 1))
-    (let
-      [status
-        (match (process.inherit (process.command (env.var-value "CACHE_QUERY_REAL_GIT") args))
-          [(OkProcessOutput output) (process.output-status output)]
-          [_ (return 97)])]
-      (when (and (= status 0) (string.eq (io.arg 3) "clone"))
-        (io.write-file
-          (& (env.var-value "CACHE_QUERY_READY"))
-          (byte_buf.str-as-bytes "cloned\n"))
-        (let
-          [release : String (env.var-value "CACHE_QUERY_RELEASE")]
-          [attempt : i64 0]
-          (while (and (< attempt 600) (not (io.file-nonempty? (& release))))
-            (match (time.sleep-ms 100)
-              [(OkTimeUnit) unit]
-              [_ (return 98)])
-            (+= attempt 1))
-          (when (= attempt 600) (return 99))))
-      status)))
+# The publisher clones with --no-checkout, then checks out in the stage.
+# Git waits for this hook before the publisher can validate and publish it.
+file hooks/post-checkout
+#!/bin/sh
+[ -n "${CACHE_QUERY_READY:-}" ] || exit 0
+printf '%s\n' checked-out > "$CACHE_QUERY_READY.tmp" && mv "$CACHE_QUERY_READY.tmp" "$CACHE_QUERY_READY" || exit 1
+attempt=0
+while [ "$attempt" -lt 600 ]; do
+    [ -e "$CACHE_QUERY_PAUSE" ] || exit 0
+    sleep 0.1
+    attempt=$((attempt + 1))
+done
+exit 1
+end-file
+file -x gitconfig
+[core]
+    hooksPath = "{{native-dir}}/hooks"
+[url "{{native-dir}}/dep"]
+    insteadOf = https://github.com/a/b.git
 end-file
 # The configured namespace adds 64 characters. Keep the cache fixture short
 # enough for the Windows path budget documented in #9516.
-sh mkdir -p "{{dir}}/bin" "{{dir}}/gate" "{{dir}}/prefs/typelisp" "{{root}}/target/exp"
+sh mkdir -p "{{dir}}/bin" "{{dir}}/prefs/typelisp" "{{root}}/target/exp"
 sh . "{{root}}/scripts/lib-package-lock-test-wait.sh"
 sh CCV_short=$(mktemp -d "{{root}}/target/exp/q.XXXXXX")
 sh jq -n --arg cache "$(cc_native_path "{{short}}")" '{version:1, "cache-dir":$cache}' > "{{dir}}/prefs/typelisp/config.json"
 sh CCV_cfg=$(cc_native_path "{{dir}}/prefs"); CCV_gitlog=$(cc_native_path "{{dir}}/git.log")
-sh CCV_native_git=$(cc_native_path "$(command -v git)"); CCV_ready=$(cc_native_path "{{dir}}/ready"); CCV_release=$(cc_native_path "{{dir}}/release")
 step fixture
 run build "{{work}}/git-stub.tl" --target {{host-target}} --opt-level 0 -o "{{dir}}/bin/git{{exe}}"
-stderr empty
-step publication-control
-run build "{{dir}}/git-gate.tl" --target {{host-target}} --opt-level 0 -o "{{dir}}/gate/git{{exe}}"
 stderr empty
 step configured-root
 cwd p
@@ -397,24 +378,29 @@ sh mkdir "{{dir}}/p/sub"
 sh git -C "{{dir}}/dep" init -q --object-format=sha1 && git -C "{{dir}}/dep" add typelisp.pkg src/lib.tl && git -C "{{dir}}/dep" add -f target/locked.txt
 sh git -C "{{dir}}/dep" -c user.email=fixture@example.invalid -c user.name=Fixture commit -q -m "query fixture"
 sh CCV_commit=$(git -C "{{dir}}/dep" rev-parse HEAD); sed -i "s/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/{{commit}}/g" "{{dir}}/p/typelisp.pkg" "{{dir}}/p/typelisp.lock"
-sh CCV_remote=$(cc_native_path "{{dir}}/dep"); printf '[url "%s"]\n insteadOf = https://github.com/a/b.git\n' "{{remote}}" > "{{dir}}/gitconfig"; CCV_gitconfig=$(cc_native_path "{{dir}}/gitconfig")
 sh CCV_slot=$(printf 'https://github.com/a/b.git#%s' "{{commit}}" | sha256sum | cut -d ' ' -f1)
 sh CCV_entry="{{root}}/git/{{slot}}"
 
 step verify-during-publication
-sh env XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" GIT_CONFIG_GLOBAL="{{gitconfig}}" GIT_ALLOW_PROTOCOL=file PATH="{{dir}}/gate:$PATH" CACHE_QUERY_REAL_GIT="{{native_git}}" CACHE_QUERY_READY="{{ready}}" CACHE_QUERY_RELEASE="{{release}}" "{{compiler}}" build --manifest-path "{{dir}}/p/typelisp.pkg" --locked --opt-level 0 --message-format json > "{{dir}}/publish" 2> "{{dir}}/publish.err" & CCV_publisher=$!
-sh WORKDIR="{{dir}}" wait_for_package_lock_text "{{dir}}/ready" cloned "{{publisher}}" publish
+sh chmod +x "{{dir}}/hooks/post-checkout" && : > "{{dir}}/pause"
+sh env XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" GIT_CONFIG_GLOBAL="{{native-dir}}/gitconfig" GIT_ALLOW_PROTOCOL=file CACHE_QUERY_READY="{{native-dir}}/ready" CACHE_QUERY_PAUSE="{{native-dir}}/pause" "{{compiler}}" build --manifest-path "{{dir}}/p/typelisp.pkg" --locked --opt-level 0 --message-format json > "{{dir}}/publish.out" 2> "{{dir}}/publish.err" & CCV_publisher=$!
+sh WORKDIR="{{dir}}" wait_for_package_lock_text "{{dir}}/ready" checked-out "{{publisher}}" publish
 test ! -e "{{entry}}"
+sh find "{{dir}}/p" "{{root}}" -printf '%p|%y|%s|%T@\n' > "{{dir}}/paused.raw" && LC_ALL=C sort "{{dir}}/paused.raw" > "{{dir}}/paused.before"
 cwd p/sub
-exec env XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" PATH="{{dir}}/bin:$PATH" CACHE_QUERY_GIT_LOG="{{gitlog}}" "{{compiler}}" cache verify --message-format json > "{{dir}}/during"
+exec env XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" PATH="{{dir}}/bin:$PATH" CACHE_QUERY_GIT_LOG="{{gitlog}}" GIT_TRACE="{{native-dir}}/during.git.trace" "{{compiler}}" cache verify --message-format json > "{{dir}}/during"
 exit 1
 stderr empty
 sh jq -es --slurpfile location "{{dir}}/location" '.[0] == $location[0] and ([.[] | select(.kind == "cache-reference") | [.dependency,.state,.integrity]] == [["remote","missing","unverified"]]) and all(.[]; .kind != "cache-orphan" and .kind != "git-invocation") and .[-1].exit_code == 1' "{{dir}}/during" >/dev/null
 test ! -e "{{entry}}"
-sh printf 'release\n' > "{{dir}}/release"
+test ! -e "{{dir}}/git.log"
+test ! -e "{{dir}}/during.git.trace"
+sh find "{{dir}}/p" "{{root}}" -printf '%p|%y|%s|%T@\n' > "{{dir}}/paused.raw" && LC_ALL=C sort "{{dir}}/paused.raw" > "{{dir}}/paused.after"
+same "{{dir}}/paused.before" "{{dir}}/paused.after"
+sh rm "{{dir}}/pause"
 sh wait "{{publisher}}"
 test -f "{{entry}}/typelisp-cache-entry.txt"
-sh jq -es 'any(.[]; .kind == "git-cache" and .outcome == "published") and .[-1].exit_code == 0' "{{dir}}/publish" >/dev/null
+sh jq -es '([.[] | select(.kind == "git-invocation") | .operation] == ["clone","checkout","rev-parse"]) and any(.[]; .kind == "git-cache" and .outcome == "published") and .[-1].exit_code == 0' "{{dir}}/publish.out" >/dev/null
 
 step locked-build
 cwd p

@@ -38,13 +38,14 @@
   (iat-size i64))
 
 ;; Additional kernel32 functions declared by the Windows stdlib, CLI and TLCI runtime.
-(define stdlib-kernel-functions : (Array String 66)
+(define stdlib-kernel-functions : (Array String 71)
   (array
     "AreFileApisANSI"
     "CloseHandle"
     "CompareStringOrdinal"
     "CreateDirectoryA"
     "CreateFileA"
+    "CreateFileW"
     "CreatePipe"
     "CreateProcessA"
     "CreateSemaphoreA"
@@ -68,6 +69,9 @@
     "GetFileAttributesA"
     "GetFileAttributesExA"
     "GetFileInformationByHandle"
+    "GetFileInformationByHandleEx"
+    "GetFileType"
+    "GetFinalPathNameByHandleW"
     "GetFullPathNameW"
     "GetModuleFileNameW"
     "GetProcAddress"
@@ -76,6 +80,7 @@
     "GetSystemTimeAsFileTime"
     "GetTempFileNameA"
     "GetTempPathA"
+    "GetVolumeInformationByHandleW"
     "HeapAlloc"
     "HeapFree"
     "InitializeProcThreadAttributeList"
@@ -138,6 +143,7 @@
         (&mut s.providers)
         (string.copy (& (array-ref stdlib-kernel-functions i)))
         0))
+    (names.insert-ref! (&mut s.providers) "NtSetInformationFile" 1)
     s))
 
 (define (symbol!

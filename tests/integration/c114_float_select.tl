@@ -1,6 +1,6 @@
-;; c114: scalar f32/f64 selects. At -O2 the second `(if (cmp a b) x y)` of a
-;; chain (its branch block opens with the first one's join phi) becomes a
-;; branchless select: `minss`/`maxss` (`sd` for f64) only on the two bit-exact
+;; c114: scalar f32/f64 selects. At -O2 an `(if (cmp a b) x y)` whose compare
+;; only its branch reads (always the second of a chain) becomes a branchless
+;; select: `minss`/`maxss` (`sd` for f64) only on the two bit-exact
 ;; rows (`a < b ? a : b`, `a < b ? b : a` and their `>` mirrors), a compare-mask
 ;; blend for every other compare and arm order, and a flag blend for an integer
 ;; compare. Feeding `(f (f a b) c)` over every triple gives that select every

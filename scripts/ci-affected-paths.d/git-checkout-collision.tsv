@@ -1,0 +1,4 @@
+path	required	advisory	reason
+src/git_checkout_collision_core.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@compiler	Cross-host structural native checkout admission.
+src/git_checkout_collision_tests.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@compiler	Synthetic key, budget, and adversarial checkout index fixtures.
+tests/integration/git_checkout_collision_smoke.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@corpus	Native checkout collision index fixture driver.

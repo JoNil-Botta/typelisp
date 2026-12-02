@@ -44163,14 +44163,17 @@
 ;; reversed pair its negation (`eq c, false`), and an integer `phi [1, t],
 ;; [0, f]` its zero-extension (`cast c : bool to ty`), each one instruction.
 ;;
-;; Two vars become a `select` only in the contiguous diamond a lowered `if`
-;; leaves (arms at `id + 1`, `id + 2`, join at `id + 3`) under a header phi with
-;; a fresh compare as the condition. The vars are integers or f32/f64: a float
-;; select lowers to `minss`/`maxss` when that is bit-exact and to a branchless
-;; compare-mask blend otherwise (compiler-backend-emit-float-select). This backend materialises a select's mask
-;; instead of reusing the compare's flags, so a var/var join is otherwise a
-;; loss. It is also a loss when the compare reads a load nothing else reads:
-;; the branch folds that load into its `cmp`, the select needs it in a register.
+;; Two vars become a `select` on either join when the condition is a compare
+;; directly ahead of the branch that only the branch reads. The select then
+;; takes the compare's place as its sole reader, so the backend lowers the pair
+;; off the compare's own flags: one `cmov` for integers
+;; (compiler-backend-emit-select-on-flags), `minss`/`maxss` for f32/f64 when that
+;; is bit-exact and a branchless compare-mask blend otherwise
+;; (compiler-backend-emit-float-select-on-compare). A compare with another
+;; reader would keep its materialised bool and the select would test that, so
+;; it keeps its branch. It is also a loss when the compare reads a load nothing
+;; else reads: the branch folds that load into its `cmp`, the select needs it in
+;; a register.
 ;;
 ;; Each arm must have the branching block as its ONLY predecessor, so it dies
 ;; with the branch and every phi input already dominates the branching block.
@@ -44219,25 +44222,15 @@
               [_ false]))))]
     [_ false]))
 
-;; The var/var shape (see the section header): arms at `id + 1` and `id + 2`,
-;; the join at `id + 3`, a header phi, and a compare defining the condition.
+;; The var/var condition (see the section header): a compare ahead of the
+;; branch, read by nothing else, that folds no single-use load.
 (define (opt-join-select-var-shape?
   [uses : (& uses (__tl_dyn-array i64))]
   [instrs : (& instrs ir.CompilerIrInstrSeq)]
-  [cond-var : i64]
-  [id : i64]
-  [yes-id : i64]
-  [no-id : i64]
-  [join-id : i64]) : bool
+  [cond-var : i64]) : bool
   (and
-    (= join-id (+ id 3))
-    (or
-      (and (= yes-id (+ id 1)) (= no-id (+ id 2)))
-      (and (= yes-id (+ id 2)) (= no-id (+ id 1))))
     (>= instrs.len 2)
-    (match (ir.compiler-ir-instr-seq-borrow instrs 0)
-      [(Phi _ _ _) true]
-      [_ false])
+    (= (opt-bool-branch-use-count uses cond-var) 1)
     (match (ir.compiler-ir-instr-seq-borrow instrs (- instrs.len 2))
       [(BinOp dst op lhs rhs _)
         (and
@@ -44379,11 +44372,7 @@
                             (opt-join-select-var-shape?
                               uses
                               (& instrs)
-                              cond-var
-                              id
-                              (opt-join-select-label-id index yes)
-                              (opt-join-select-label-id index no)
-                              join-id)
+                              cond-var)
                             flip?
                             dst
                             cond-var

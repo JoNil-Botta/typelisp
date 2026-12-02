@@ -71,6 +71,48 @@ stdout not-contains --target
 run __complete --prefix= doc --load --target
 stdout empty
 
+case discovery-modes
+run __complete --prefix= check --cfg example file.tl
+stdout contains --target
+stdout not-contains --manifest-path
+stdout not-contains --batch
+stdout not-contains --release
+run __complete --prefix= test --list --batch inputs
+stdout contains --filter
+stdout not-contains --combined
+stdout not-contains --check
+stdout not-contains --prefix-cache-stats
+run __complete --prefix=--comb test --batch inputs
+stdout contains --combined
+run __complete --prefix= run --manifest-path --
+stdout empty
+run __complete --prefix= run --manifest-path -- --targte
+stdout empty
+run run --manifest-path -- --targte
+exit nonzero
+stderr contains --manifest-path requires a value
+stderr not-contains Did you mean
+run check file.tl --manifest-pat
+exit nonzero
+stderr contains unknown flag --manifest-pat
+stderr not-contains Did you mean
+run test --list --combine
+exit nonzero
+stderr not-contains Did you mean
+
+case discovery-build-synopsis
+cwd .
+file typelisp.pkg
+(package (name "discovery") (version "0.1.0") (kind "bin") (entry "main.tl"))
+end-file
+file main.tl
+(define (main) : i64 0)
+end-file
+run build --help
+stderr contains typelisp build [--deps-only] [--manifest-path <typelisp.pkg>]
+run build --deps-only --manifest-path typelisp.pkg
+run build --manifest-path typelisp.pkg
+
 case discovery-typos
 run buidl
 exit nonzero

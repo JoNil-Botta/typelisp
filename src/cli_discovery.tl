@@ -187,7 +187,45 @@
       (string.replace (build_cli.build-package-cli-options) "-o <exe>" "")]
     [else "*"]))
 
-(define (allowed? [name : (& str)] [specs : (& str)] [mode : (& str)]) : bool
+(define (excluded-options [command : (& str)] [arg : (& str)]) : String
+  (cond
+    [(and (string.eq command "test") (string.eq arg "--list"))
+      "--list --check --combined --prefix-cache-stats"]
+    [(and (string.eq command "test") (string.eq arg "--check"))
+      "--list --combined"]
+    [(and (string.eq command "test") (string.eq arg "--combined"))
+      "--list --check --combined --manifest-path --release --profile"]
+    [(and (string.eq command "test") (string.eq arg "--prefix-cache-stats"))
+      "--list --manifest-path --release --profile"]
+    [(or (string.eq command "check") (string.eq command "test"))
+      (cond
+        [(not (cli.cli-flag? arg))
+          "--manifest-path --batch --release --profile --combined --prefix-cache-stats"]
+        [(string.eq arg "--batch")
+          "--batch --manifest-path --release --profile"]
+        [(string.eq arg "--manifest-path")
+          "--manifest-path --batch --combined --prefix-cache-stats"]
+        [(or (string.eq arg "--release") (string.eq arg "--profile"))
+          "--batch --combined --prefix-cache-stats"]
+        [else ""])]
+    [(not (cli.cli-flag? arg))
+      (cond
+        [(string.eq command "fmt") "--manifest-path"]
+        [(string.eq command "lint") "--manifest-path --profile --release"]
+        [(string.eq command "clean") "--manifest-path --experiments"]
+        [(string.eq command "config")
+          "--manifest-path --profile --release --deps-only --locked --update-lock"]
+        [else ""])]
+    [else ""]))
+
+(define (allowed?
+  [name : (& str)]
+  [specs : (& str)]
+  [mode : (& str)]
+  [excluded : (& str)]) : bool
+  (match (cli.cli-option-lookup excluded name)
+    [(Found _ _) (return false)]
+    [(None) unit])
   (cond
     [(string.eq name "--message-format") true]
     [(and
@@ -238,10 +276,11 @@
   [out : (&mut words.Vec)]
   [opts : (& opts choices.Vec)]
   [specs : (& str)]
-  [mode : (& str)]) : unit
+  [mode : (& str)]
+  [excluded : (& str)]) : unit
   (for [opt (choices.view opts)]
     (when
-      (allowed? (& opt.name) specs mode)
+      (allowed? (& opt.name) specs mode excluded)
       (words.push-ref! out (string.copy (& opt.name))))))
 
 (define (show-suggestion [word : (& str)] [items : (& items words.Vec)]) : unit
@@ -268,6 +307,7 @@
       [opts : choices.Vec (option-choices (& entry.options))]
       [index : i64 (+ start 1)]
       [mode : String ""]
+      [excluded : String ""]
       [nested? : bool (not (string.eq (& entry.choices) ""))]
       (when
         (string.eq (& entry.name) "")
@@ -334,7 +374,7 @@
                 (return out))
               (set! nested? false)]
             [at-cursor?
-              (add-options! (&mut out) (& opts) (& specs) (& mode))
+              (add-options! (&mut out) (& opts) (& specs) (& mode) (& excluded))
               (return out)]
             [else
               (let
@@ -343,13 +383,20 @@
                   (when
                     (and
                       (string.eq (& opt.name) (& arg))
-                      (allowed? (& opt.name) (& specs) (& mode)))
+                      (allowed? (& opt.name) (& specs) (& mode) (& excluded)))
                     (set! known? true)
                     (unless
                       (or
                         (string.eq (& opt.value) "")
                         (string.is-string-prefix-at (& opt.value) "[" 0))
                       (+= index 1)
+                      (when
+                        (and
+                          (string.eq (& command) "run")
+                          (not (string.eq (& mode) "source"))
+                          (< index end)
+                          (string.eq (arg-at index) "--"))
+                        (return out))
                       (when
                         (= index end)
                         (unless
@@ -372,10 +419,20 @@
                         (and
                           (string.eq (& command) "run")
                           (string.eq (& mode) "source"))))
-                    (add-options! (&mut out) (& opts) (& specs) (& mode))
+                    (add-options!
+                      (&mut out)
+                      (& opts)
+                      (& specs)
+                      (& mode)
+                      (& excluded))
                     (when help-position? (add-words! (&mut out) "--help -h" 32))
                     (show-suggestion (& arg) (& out)))
                   (return (words.with-capacity 0)))
+                (let
+                  [blocked : String (excluded-options (& command) (& arg))]
+                  (unless
+                    (string.eq (& blocked) "")
+                    (set! excluded (str_cat.str-cat excluded " " blocked))))
                 (set! mode (next-mode (& command) (& mode) (& arg)))
                 ;; --load consumes two paths verbatim. HTML consumes only paths.
                 (when
@@ -483,11 +540,21 @@
       (cond
         [(string.eq shell "bash")
           "_typelisp_complete() {
-    local candidate
+    local first=$COMP_CWORD prefix=${COMP_WORDS[COMP_CWORD]} retained= candidate word
+    local line=${COMP_LINE-}
+    line=${line:0:${COMP_POINT:-0}}
+    if [[ $COMP_WORDBREAKS == *:* && $line =~ ([^[:space:]]*:)([^[:space:]:]*)$ ]]; then
+        retained=${BASH_REMATCH[1]}
+        word=${BASH_REMATCH[0]}
+        while (( first > 1 )) && [[ $prefix != \"$word\" && $word == *\"$prefix\" ]]; do
+            ((first -= 1))
+            prefix=${COMP_WORDS[first]}$prefix
+        done
+    fi
     COMPREPLY=()
     while IFS= read -r candidate; do
-        COMPREPLY+=(\"$candidate\")
-    done < <(typelisp __complete \"--prefix=${COMP_WORDS[COMP_CWORD]}\" \"${COMP_WORDS[@]:1:COMP_CWORD-1}\")
+        COMPREPLY+=(\"${candidate#\"$retained\"}\")
+    done < <(typelisp __complete \"--prefix=$prefix\" \"${COMP_WORDS[@]:1:first-1}\")
 }
 complete -F _typelisp_complete typelisp
 "]

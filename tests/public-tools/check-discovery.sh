@@ -43,6 +43,18 @@ COMP_CWORD=4
 _typelisp_complete
 [[ "${#COMPREPLY[@]}" = 0 ]]
 
+# Let Readline split the word and insert the reply, then inspect the argv
+# of the completed command. A doubled or missing "embedded:" fails the cmp.
+printf '%s\n' \
+    'typelisp() { if [[ $1 = __complete ]]; then "$compiler" "$@"; else printf "%s\n" "$@"; fi; }' \
+    'source "$adapter"' \
+    $'typelisp inspect embedded:st\t' \
+    'exit' |
+    env compiler="$compiler" adapter="$work/adapter.bash" INPUTRC=/dev/null HISTFILE=/dev/null \
+        bash --noprofile --norc -i > "$work/bash-reply" 2> "$work/bash-session"
+printf '%s\n' inspect embedded:stdlib.tlci > "$work/expected"
+cmp "$work/bash-reply" "$work/expected"
+
 # Exercise other native shells when present on the host. A function passes
 # the precise compiler path even when another version is installed in PATH.
 if command -v fish >/dev/null; then

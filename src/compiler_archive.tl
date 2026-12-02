@@ -644,18 +644,22 @@
   (ValidRow)
   (InvalidRow core.ArchiveErrorKind i64))
 
-(define (first-mismatch [bytes : (& str)] [expected : (& str)] [offset : i64]) : i64
+(define (first-mismatch
+  [bytes : (& str)]
+  [expected : (& str)]
+  [offset : i64]
+  [end : i64]) : i64
   (let
-    [length (string.string-length bytes)]
-    (for [i (iterator.range 0 (string.string-length expected))]
+    [size (string.string-length expected)]
+    (for [i (iterator.range 0 size)]
       (let
         [at (+ offset i)]
         (when
           (or
-            (>= at length)
+            (>= at end)
             (!= (string.string-ref bytes at) (string.string-ref expected i)))
           (return at))))
-    offset))
+    (+ offset size)))
 
 (define (verify-row
   [bytes : (& str)]
@@ -678,7 +682,7 @@
     (unless
       (string.is-string-prefix-at bytes (& header) start)
       (let
-        [mismatch (first-mismatch bytes (& header) start)]
+        [mismatch (first-mismatch bytes (& header) start (+ start 60))]
         (return
           (InvalidRow
             (if (< mismatch (+ start 16))
@@ -688,7 +692,13 @@
     (unless
       (string.is-string-prefix-at bytes payload member.payload-offset)
       (return
-        (InvalidRow kind (first-mismatch bytes payload member.payload-offset))))
+        (InvalidRow
+          kind
+          (first-mismatch
+            bytes
+            payload
+            member.payload-offset
+            (+ member.payload-offset member.payload-size)))))
     (ValidRow)))
 
 ;; Verify a known producer plan. The scanner preserves stable physical IDs
@@ -1173,17 +1183,29 @@
                   (= (array-ref mapped (- index 1)) hint.target.ordinal)))
               (ar.fail! check (IndexSize) at (cast index : u64))
               (return empty))
-            (unless
-              (and
-                (< size (- end name))
-                (ar.charge! check (+ 1 size) name)
-                (= (string.string-ref bytes (+ name size)) '\0')
-                (string.is-string-prefix-at
-                  bytes
-                  (string.substring-view bytes hint.name-offset size)
-                  name))
-              (ar.fail! check (IndexSize) name (cast index : u64))
-              (return empty))
+            (let
+              [available (- end name)]
+              [width (+ size 1)]
+              [expected (string.substring-view bytes hint.name-offset size)]
+              (unless
+                (ar.charge!
+                  check
+                  (if (< available width)
+                    available
+                    width)
+                  name)
+                (return empty))
+              (unless
+                (and
+                  (>= available width)
+                  (= (string.string-ref bytes (+ name size)) '\0')
+                  (string.is-string-prefix-at bytes expected name))
+                (ar.fail!
+                  check
+                  (IndexSize)
+                  (first-mismatch bytes expected name end)
+                  (cast index : u64))
+                (return empty)))
             (when
               canonical?
               (set!
@@ -1207,11 +1229,11 @@
     ;; The container scan has already checked the decimal digits and padding.
     (cond
       [(not (string.is-string-prefix-at bytes metadata start))
-        (first-mismatch bytes metadata start)]
+        (first-mismatch bytes metadata start at)]
       [(= raw.payload-size 0)
         (if (string.is-string-prefix-at bytes "0         " at)
           -1
-          (first-mismatch bytes "0         " at))]
+          (first-mismatch bytes "0         " at (+ at 10)))]
       [(= (string.string-ref bytes at) '0') at]
       [else -1])))
 
@@ -1255,7 +1277,15 @@
         (set! table-start table.payload-offset)
         (set! table-end (+ table-start table.payload-size))
         (+= prefix 1)
-        (when (= table-start table-end) (return (DecodeFailed check.error)))))
+        (when
+          (= table-start table-end)
+          (set! check.error.member indices)
+          (ar.fail!
+            (&mut check)
+            (EmptyLongNameTable)
+            table-start
+            (cast 0 : u64))
+          (return (DecodeFailed check.error)))))
     (when
       (and (not windows?) (> count 0) (= count prefix))
       (return (DecodeFailed check.error)))
@@ -1342,7 +1372,12 @@
           (set! (array-ref members (- i prefix)) member)))
       (unless
         (= next-long table-end)
-        (ar.fail! (&mut check) (TrailingData) next-long (cast 0 : u64))
+        (set! check.error.member indices)
+        (ar.fail!
+          (&mut check)
+          (UnusedLongNameData)
+          next-long
+          (cast (- table-end next-long) : u64))
         (return (DecodeFailed check.error)))
       (match (core.new-session (& directory))
         [(SessionFailed error) (DecodeFailed (ar.container-error error))]

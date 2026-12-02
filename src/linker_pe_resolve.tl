@@ -16,6 +16,7 @@
 (import stdlib.vector)
 (import stdlib.hashmap)
 (import (hashmap.hashmap String i64) as names)
+(import (hashmap.hashmap String SymbolHint) as hints)
 (import (vector.vector Member core) as members)
 (import (vector.vector Library core) as files)
 (import (vector.vector i64 core) as work)
@@ -31,10 +32,17 @@
   (path String)
   (bytes String))
 
+;; PE selects from the first linker member (physical ordinal zero).
+;; Entry and byte offsets fit in u32 under the archive reader's limits.
+(defstruct SymbolHint
+  (member i64)
+  (entry u32)
+  (offset u32))
+
 (defstruct Libraries
   (files files.Vec)
   (members members.Vec)
-  (index names.Map)
+  (index hints.Map)
   (keys names.Map)
   (bytes i64))
 
@@ -42,7 +50,7 @@
   (Libraries
     (files.new)
     (members.new)
-    (names.with-capacity 256)
+    (hints.with-capacity 256)
     (names.with-capacity 128)
     0))
 
@@ -138,11 +146,14 @@
                   [name
                     (string.substring-view raw hint.name-offset hint.name-size)]
                   (unless
-                    (names.contains-borrowed? (& libs.index) name)
-                    (names.insert-ref!
+                    (hints.contains-borrowed? (& libs.index) name)
+                    (hints.insert-ref!
                       (&mut libs.index)
                       (string.copy name)
-                      (+ base hint.target.ordinal)))))
+                      (SymbolHint
+                        (+ base hint.target.ordinal)
+                        (cast i : u32)
+                        (cast hint.name-offset : u32))))))
               (Ok)]))])))
 
 (define (open! [libs : (&mut Libraries)] [path : (& str)]) : graph.Status
@@ -162,28 +173,29 @@
         (files.push-ref! (&mut libs.files) (Library (string.copy path) raw))
         (Ok))]))
 
+(define (missing-definition [path : (& str)] [hint : SymbolHint]) : graph.Status
+  (Err
+    (index.diagnostic
+      path
+      0
+      (cast hint.entry : i64)
+      (cast hint.offset : i64)
+      "COFF archive index names missing definition")))
+
 (define (extract!
   [g : (&mut graph.Graph)]
   [libs : (&mut lib Libraries)]
   [s : (&mut imp.State)]
-  [id : i64]) : graph.Status
+  [hint : SymbolHint]) : graph.Status
   (let
+    [id hint.member]
     [m : (& lib Member) (& (array-ref libs.members.slots id))]
     [file (& (array-ref libs.files.slots m.file))]
     [path (& file.path)]
+    [_ (when m.loaded (return (missing-definition path hint)))]
     [raw
       (buf.to-array
         (buf.from-bytes-range (buf.str-as-bytes (& file.bytes)) m.offset m.size))]
-    (when
-      m.loaded
-      (return
-        (Err
-          (index.diagnostic
-            path
-            m.id.ordinal
-            -1
-            m.id.header-offset
-            "COFF archive index names missing definition"))))
     (if (and (>= (array-length raw) 20) (= (le.read-u16 (& raw) 0) 0))
       (match (coff.read
         (& raw)
@@ -284,14 +296,14 @@
               (< id 0)
               (let
                 [name (string.copy (& (array-ref g.symbols.slots ref).name))]
-                [member
-                  (names.lookup-value-or
-                    (names.get-borrowed (& libs.index) (& name))
-                    -1)]
+                [hint
+                  (hints.lookup-value-or
+                    (hints.get-borrowed (& libs.index) (& name))
+                    (SymbolHint -1 0 0))]
                 [first g.symbols.len]
                 [previous (array-ref g.sections.slots 0).first-child]
-                (if (>= member 0)
-                  (try (extract! g libs s member))
+                (if (>= hint.member 0)
+                  (try (extract! g libs s hint))
                   (if (string.eq (& name) "_tls_index")
                     (let
                       [sec g.sections.len]
@@ -314,6 +326,14 @@
                 (set! id (graph.winner g ref))
                 (when
                   (< id 0)
+                  (when
+                    (>= hint.member 0)
+                    (let
+                      [file (array-ref libs.members.slots hint.member).file]
+                      (return
+                        (missing-definition
+                          (& (array-ref libs.files.slots file).path)
+                          hint))))
                   (return
                     (Err "archive member does not define requested symbol")))))
             (select-symbol! g s (&mut q) (&mut replaceable) id)

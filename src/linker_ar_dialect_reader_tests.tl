@@ -224,7 +224,9 @@
     [(StringOffset) 9]
     [(UnterminatedSymbol) 10]
     [(TrailingData) 11]
-    [(UnsortedIndex) 12]))
+    [(UnsortedIndex) 12]
+    [(EmptyLongNameTable) 13]
+    [(UnusedLongNameData) 14]))
 
 (define (reject
   [data : (& d str)]
@@ -636,6 +638,77 @@
         "!<arch>\n"
         (member "__.SYMDEF" (word (cast 0 : u64) 8 false)))]
     (accept (& data) (BsdLittleEndian) (limits))))
+
+(test
+  gnu-empty-index-producer-padding
+  (let
+    [gnu-index (word 0 4 false)]
+    [llvm-index (word 0 8 false)]
+    [object (member "local.o/" "x")]
+    (accept
+      (&
+        (cat.str-cat
+          "!<arch>\n"
+          (member "/" gnu-index)
+          (string.copy (& object))))
+      (GnuSystemV)
+      (limits))
+    (let
+      [data (cat.str-cat "!<arch>\n" (member "/" llvm-index) object)]
+      (accept (& data) (GnuSystemV) (limits))
+      (reject (& data) (MicrosoftCoff) (limits) 11)
+      (let
+        [bad (patch (& data) 75 "x")]
+        (match (ar.read (& bad) (identity) (GnuSystemV) (limits))
+          [(ReadFailed error)
+            (test.assert-i64-eq (code error.kind) 11 "nonzero LLVM index tail")
+            (test.assert-i64-eq error.member 0 "first index member")
+            (test.assert-i64-eq error.offset 75 "offending tail byte")]
+          [_ (test.assert-true false "nonzero empty index padding accepted")]))))
+  (reject
+    (& (cat.str-cat "!<arch>\n" (member "/" (word 0 6 false))))
+    (GnuSystemV)
+    (limits)
+    11))
+
+(test
+  coff-short-name-contract
+  (let
+    [prefix (cat.str-cat "!<arch>\n" (member "/" (word 0 4 false)))]
+    [header (string.string-length (& prefix))]
+    [data (cat.str-cat prefix (member "short name.obj/" "x"))]
+    (match (ar.read (& data) (identity) (MicrosoftCoff) (limits))
+      [(ReadArchive parsed)
+        (let
+          [entry (& (array-ref parsed.members 1))]
+          (test.assert-true
+            (string.eq
+              (text (& data) entry.name-offset entry.name-size)
+              "short name.obj")
+            "only the trailing slash is trimmed"))]
+      [_ (test.assert-true false "valid COFF short name rejected")])
+    (let
+      [names : (Array String 3) (array "short name.obj" "" "dir/file.obj/")]
+      [offsets : (Array i64 3) (array 14 0 3)]
+      [i : i64 0]
+      (while (< i 3)
+        (let
+          [bad
+            (patch
+              (& data)
+              header
+              (pad (string.copy (& (array-ref names i))) 16))]
+          (match (ar.read (& bad) (identity) (MicrosoftCoff) (limits))
+            [(ReadFailed error)
+              (test.assert-i64-eq (code error.kind) 2 "invalid short name")
+              (test.assert-i64-eq error.member 1 "ordinary member")
+              (test.assert-i64-eq error.entry -1 "no index entry")
+              (test.assert-i64-eq
+                error.offset
+                (+ header (array-ref offsets i))
+                "name byte")]
+            [_ (test.assert-true false "invalid COFF short name accepted")]))
+        (+= i 1)))))
 
 (test
   coff-long-name-contract

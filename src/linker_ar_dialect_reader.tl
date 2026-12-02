@@ -51,6 +51,8 @@
   (NameReference)
   (NameLength)
   (UnterminatedName)
+  (EmptyLongNameTable)
+  (UnusedLongNameData)
   (SpecialOrder)
   (IndexSize)
   (NumberOverflow)
@@ -142,6 +144,8 @@
       [(NameReference) "invalid archive long-name reference"]
       [(NameLength) "archive name exceeds member size"]
       [(UnterminatedName) "unterminated archive long name"]
+      [(EmptyLongNameTable) "empty archive long-name table"]
+      [(UnusedLongNameData) "unused archive long-name table data"]
       [(SpecialOrder) "unexpected archive index or long-name member"]
       [(IndexSize) "invalid archive index size or mapping"]
       [(NumberOverflow) "archive index word out of range"]
@@ -427,20 +431,25 @@
       (match kind
         [(Ordinary)
           (when
-            (and
-              short-name
-              (slash-names? dialect)
+            (and short-name (slash-names? dialect))
+            (if (and
               (> size 0)
               (= (string.string-ref data (+ start (- size 1))) '/'))
-            (set! size (- size 1)))]
-        [_ unit])
+              (set! size (- size 1))
+              (when coff (fail! check (BadName) (+ start size) (cast 0 : u64)))))]
+        [_ (set! short-name false)])
       (when
         (charge! check size start)
         (let
           [at : i64 0]
           (while (< at size)
             (when
-              (= (string.string-ref data (+ start at)) '\0')
+              (or
+                (= (string.string-ref data (+ start at)) '\0')
+                (and
+                  coff
+                  short-name
+                  (= (string.string-ref data (+ start at)) '/')))
               (fail! check (BadName) (+ start at) (cast 0 : u64)))
             (set! at (+ at 1)))))
       (ArMember kind start size content content-size))))
@@ -650,6 +659,8 @@
                     (set! next-name (+ name-end 1))))
                 (set! at (+ at 1)))
               (when check.ok (set! check.error.entry -1))
+              ;; LLVM writes a four-byte zero count plus four zero bytes
+              ;; for an empty GNU index. Other GNU indexes align to two bytes.
               (check-tail!
                 check
                 directory.bytes
@@ -658,7 +669,7 @@
                   strings-end
                   next-name)
                 end
-                (if bsd
+                (if (or bsd (and (= width 4) (= count 0) (not (coff? dialect))))
                   8
                   2))
               hints)))]

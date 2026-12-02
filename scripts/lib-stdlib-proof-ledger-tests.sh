@@ -156,11 +156,12 @@ awk -F '\t' '
     $1=="reaches-operation" && $2=="function:main" && $3=="surface:neg"
 ' "$w/fixture.graph" > "$w/operators"
 [ "$(wc -l < "$w/operators")" -eq 4 ] || die 'missing checked operator witnesses'
-for safety in safe unsafe conditional unassessed absent; do
+for pair in conditional:safe unsafe:unassessed unassessed:unsafe safe:conditional absent:safe conditional:absent; do
     cp "$w/policy-header" "$w/mock-policy"
     : > "$w/expected-join"
     printf 'authority-columns\t%s\n' "$(cat "$w/policy-header")" >> "$w/expected-join"
     for id in surface:replace! surface:neg; do
+        case "$id" in surface:replace!) safety=${pair%:*} ;; surface:neg) safety=${pair#*:} ;; esac
         if [ "$safety" != absent ]; then
             printf '%s\tfixture\t-\t-\tfixture\t%s\treachable\t-\t-\t-\t-\t-\tfixture\ttest\tlinux\tfixture.tl\n' "$id" "$safety" > "$w/policy-row"
             cat "$w/policy-row" >> "$w/mock-policy"
@@ -168,6 +169,11 @@ for safety in safe unsafe conditional unassessed absent; do
         fi
     done
     while IFS= read -r observation; do
+        case "$observation" in
+            *"$tab"surface:replace!) safety=${pair%:*} ;;
+            *"$tab"surface:neg) safety=${pair#*:} ;;
+            *) die "unexpected operator: $observation" ;;
+        esac
         if [ "$safety" = absent ]; then
             printf 'missing-policy\t%s\n' "$observation"
         else
@@ -177,7 +183,7 @@ for safety in safe unsafe conditional unassessed absent; do
     "$w/policy$suffix" "$w/operators" "$w/mock-policy" > "$w/join"
     sort -u "$w/expected-join" > "$w/expected"
     sort -u "$w/join" > "$w/actual"
-    diff -u "$w/expected" "$w/actual" || die "wrong operator join: $safety"
+    diff -u "$w/expected" "$w/actual" || die "wrong operator join: $pair"
 done
 mkdir "$w/mock-bin"
 printf '#!/bin/sh\necho CLOSED\n' > "$w/mock-bin/gh"

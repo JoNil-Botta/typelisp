@@ -1,0 +1,8 @@
+path	required	advisory	reason
+stdlib/crypto_p256_ecdh.tl	stage2-inline-typelisp-tests,stage2-native-integration-corpus-opt-levels,stage2-safety-corpus,stage2-crypto-stack-residue,stage2-stdlib-modules-and-fixtures,stage2-stdlib-selfhost-verifier,stage2-codegen-target-parity	@stdlib	P-256 key-generation and ECDH module, cleanup, runtime consumers and production boundary.
+tests/inline/p256_ecdh.tl	stage2-inline-typelisp-tests	@corpus	NIST CDH, two-party symmetry, deterministic RNG, exhaustion and allocation coverage.
+tests/integration/stdlib_p256_ecdh.tl	stage2-native-integration-corpus-opt-levels	@corpus	External stdlib-root production key generation, agreement and malformed SEC1 peers.
+tests/integration/manifest.d/p256-ecdh.manifest	stage2-native-integration-corpus-opt-levels	@corpus	P-256 ECDH production integration at all three optimization levels.
+tests/safety/p256_ecdh_*_reject.tl	stage2-safety-corpus	@corpus	Importer safety cases for the opaque move-only pair and absent production test seam.
+tests/safety/manifest.d/p256-ecdh.manifest	stage2-safety-corpus	@corpus	P-256 ECDH importer safety inventory.
+tests/fixtures/p256-ecdh/measure.tl	stage2-codegen-target-parity	@corpus	Isolated Linux and Windows ABI measurement entry points.

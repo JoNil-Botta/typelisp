@@ -519,6 +519,26 @@ exit 43
 stdout empty
 stderr empty
 
+step fetched-package-edit-state
+# Track the edit area in a second revision so the cache can authenticate the
+# checkout and the package graph must audit it without recovering its state.
+sh mv "{{dir}}/remote.offline" "{{dir}}/remote"
+file remote/.typelisp-package-edit/note
+ordinary checkout data
+end-file
+sh git -C "{{dir}}/remote" add .typelisp-package-edit/note && git -C "{{dir}}/remote" -c user.email=typelisp@example.invalid -c user.name=typelisp commit -q -m "package edit state"
+sh CCV_editrev=$(git -C "{{dir}}/remote" rev-parse HEAD)
+sh sed "s/{{rev}}/{{editrev}}/" "{{dir}}/root/typelisp.pkg" > "{{dir}}/next.pkg" && mv "{{dir}}/next.pkg" "{{dir}}/root/typelisp.pkg" && rm "{{dir}}/root/typelisp.lock"
+exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0
+exit 1
+stderr contains fetched checkout contains package edit state
+sh CCV_note=$(find "{{dir}}/root/target/typelisp/cache/packages/v2/git" -path '*/.typelisp-package-edit/note' -print)
+test -f "{{note}}"
+in file {{note}}
+contains ordinary checkout data
+sh CCV_checkout=$(dirname "$(dirname "{{note}}")")
+test ! -e "{{checkout}}/target/typelisp/locks/package-lock.writer-lock"
+
 # The package cache: a first fetch fills it, an offline rebuild hits it, a
 # cache entry is confined to its locked checkout, and a corrupt entry is
 # preserved and refetched. The git remote is local, through insteadOf.
@@ -581,6 +601,17 @@ step selfhost-cli-package-graph-github-cache-hit
 exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0
 stderr empty
 stdout contains Fresh {{native-dir}}/root/target/dev/gc_root{{exe}}
+step fetched-edit-guard-confined
+sh mkdir -p "{{dir}}/external-locks" && printf 'sentinel\n' > "{{dir}}/external-locks/package-lock.writer-lock"
+sh mkdir -p "{{entry}}/target/typelisp" && if test -d "{{entry}}/target/typelisp/locks"; then mv "{{entry}}/target/typelisp/locks" "{{dir}}/saved-locks"; fi
+sh cc_dir_link "{{entry}}/target/typelisp/locks" "{{dir}}/external-locks"
+exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --locked --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0
+exit 1
+stderr contains error[E0410]:
+stderr contains fetched package edit guard path is not a physical directory
+in file {{dir}}/external-locks/package-lock.writer-lock
+contains sentinel
+sh cc_dir_unlink "{{entry}}/target/typelisp/locks" && if test -d "{{dir}}/saved-locks"; then mv "{{dir}}/saved-locks" "{{entry}}/target/typelisp/locks"; fi
 sh cp "{{entry}}/src/lib.tl" "{{dir}}/lib.before"
 sh sed 's/47/48/' "{{dir}}/lib.before" > "{{entry}}/src/lib.tl"
 step git-cache-changed-source
@@ -865,7 +896,7 @@ end-if
 # wins.
 sh : > "{{dir}}/identical.release" && CCV_release=$(cc_native_path "{{dir}}/identical.release")
 sh TYPELISP_PACKAGE_LOCK_TEST_PAUSE=before-lock TYPELISP_PACKAGE_LOCK_TEST_RELEASE_FILE="{{release}}" GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0 --update-lock > "{{dir}}/package-lock-identical-first.out" 2> "{{dir}}/package-lock-identical-first.err" & CCV_first=$!
-sh WORKDIR="{{dir}}" wait_for_package_lock_stage "{{dir}}/root" "{{first}}" package-lock-identical-first
+sh WORKDIR="{{dir}}" wait_for_package_lock_text "{{dir}}/identical.release.ready" ready "{{first}}" package-lock-identical-first
 sh cp "{{dir}}/root/typelisp.lock" "{{dir}}/concurrent-locked.before"
 step package-lock-concurrent-locked
 exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0 --locked
@@ -891,7 +922,7 @@ same "{{dir}}/lock-rev2" "{{dir}}/root/typelisp.lock"
 sh cp "{{dir}}/lock-before-stale" "{{dir}}/root/typelisp.lock" && git -C "{{dir}}/remote" branch -f next "{{rev2}}"
 sh : > "{{dir}}/conflict.release" && CCV_release=$(cc_native_path "{{dir}}/conflict.release")
 sh TYPELISP_PACKAGE_LOCK_TEST_PAUSE=before-lock TYPELISP_PACKAGE_LOCK_TEST_RELEASE_FILE="{{release}}" GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0 --update-lock > "{{dir}}/package-lock-conflict-first.out" 2> "{{dir}}/package-lock-conflict-first.err" & CCV_first=$!
-sh WORKDIR="{{dir}}" wait_for_package_lock_stage "{{dir}}/root" "{{first}}" package-lock-conflict-first
+sh WORKDIR="{{dir}}" wait_for_package_lock_text "{{dir}}/conflict.release.ready" ready "{{first}}" package-lock-conflict-first
 file remote/src/lib.tl
 (define (remote-answer) : i64 53)
 end-file
@@ -1543,3 +1574,21 @@ stderr empty
 exec "{{dir}}/unstamped{{exe}}"
 stderr empty
 same "{{stdout}}" "{{dir}}/unstamped.expected"
+
+case pe
+sh . "{{root}}/scripts/lib-package-lock-test-wait.sh"
+file old.pkg
+(package (name "before") (version "1") (kind bin))
+end-file
+file new.pkg
+;; café
+(package (name "after") (version "2") (kind bin))
+end-file
+file new.lock
+(typelisp-lock (version "v1") (dependencies (dependency (alias "recovered") (url "https://github.com/a/b.git") (pin (branch "main")) (commit "2222222222222222222222222222222222222222"))))
+end-file
+step package-edit-probe-build
+run build "{{root}}/tests/fixtures/package_edit_writer.tl" --stdlib-root "{{root}}/src" --stdlib-root "{{root}}/stdlib" --opt-level 0 -o "{{dir}}/writer{{exe}}"
+exit 0
+step package-edit-recovery-transcript
+sh verify_package_edit_interruptions "{{dir}}" "{{dir}}/writer{{exe}}" "{{compiler}}"

@@ -177,3 +177,6 @@ It writes a complete binary zlib member to stdout.
         (io.stdout-write (byte_buf.as-bytes (& member.bytes)))
         0])))
 ```
+
+For short reads, short writes and file transforms, see the
+[encoding adapters](encode-adapters.md) and [decoding adapters](decode-adapters.md).

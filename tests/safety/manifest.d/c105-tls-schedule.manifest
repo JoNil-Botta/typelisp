@@ -1,0 +1,5 @@
+c105_tls_schedule_boundary_reject|check-fail|tests/safety/c105_tls_schedule_boundary_reject.tl|-|argument 2 type mismatch: expected (Ptr stdlib.net.tls_transcript/TlsTranscriptHash), found stdlib.crypto_sha256/Sha256Digest
+c105_tls_schedule_clone_reject|check-fail|tests/safety/c105_tls_schedule_clone_reject.tl|-|unsupported cleanup-owning type struct_21_stdlibZ2etls_schedule21_TlsApplicationTraffic at clone.deep
+c105_tls_schedule_format_reject|check-fail|tests/safety/c105_tls_schedule_format_reject.tl|-|format: unsupported nominal type struct_21_stdlibZ2etls_schedule21_TlsApplicationTraffic
+c105_tls_schedule_retired_reject|check-fail|tests/safety/c105_tls_schedule_retired_reject.tl|-|use of moved value `traffic`
+c105_tls_schedule_serialization_reject|check-fail|tests/safety/c105_tls_schedule_serialization_reject.tl|stdlib/serialize.tl:1:1|cannot reflect an opaque field outside its module family

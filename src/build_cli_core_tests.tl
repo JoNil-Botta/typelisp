@@ -300,7 +300,8 @@
     (load.compiler-pkg-settings-empty)
     ""
     ""
-    ""))
+    ""
+    (load.compiler-pkg-unread-lock)))
 
 (define (build-package-graph-test-manifest-with-deps
   [name : String]
@@ -315,7 +316,8 @@
     (load.compiler-pkg-settings-empty)
     ""
     ""
-    ""))
+    ""
+    (load.compiler-pkg-unread-lock)))
 
 (define (build-package-graph-test-node [manifest-path : String] [name : String]) : build.BuildPackageGraphNode
   (build.BuildPackageGraphNode
@@ -366,7 +368,8 @@
           (load.compiler-pkg-settings-empty)
           ""
           ""
-          "")]
+          ""
+          (load.compiler-pkg-unread-lock))]
       [bin-node : build.BuildPackageGraphNode
         (build.BuildPackageGraphNode
           "root/app/typelisp.pkg"
@@ -1482,7 +1485,8 @@
         (load.compiler-pkg-settings-empty)
         ""
         ""
-        "")
+        ""
+        (load.compiler-pkg-unread-lock))
       provenance)))
 
 ;; wa and wb each export `m` for every target, their own vendored library and

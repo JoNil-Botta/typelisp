@@ -441,21 +441,37 @@ names the package, field, requested path, and allowed checkout root. This
 physical boundary applies only to fetched packages; local root and path
 dependencies keep their existing relative, absolute, and symlink behavior.
 
-Lock updates are transactional. If canonical output is byte-identical to the
-generation used for resolution, TypeLisp leaves the file and its modification
-time untouched. Otherwise it exclusively creates a process-unique sibling,
-flushes and reparses the complete stage, then serializes committers with a
-crash-released guard under `target/typelisp/locks`. After acquiring the guard it
-rechecks the exact original generation: an identical concurrent winner is
-reused, while a different winner produces a conflict and asks the command to be
-rerun instead of overwriting it. The final substitution is `rename(2)` on Linux
-or replacing `MoveFileExA` on Windows; Windows never deletes the old lock first.
-Concurrent readers therefore see a complete old or new lock, including
-`--locked` builds. Handled failures remove their own stage, and stages abandoned
-by termination are ignored because only the exact `typelisp.lock` path is read.
-The staged file is flushed, but TypeLisp does not yet flush the parent directory,
-so this guarantees atomic visibility rather than durability across sudden power
-loss.
+Package edits publish one generation of `typelisp.pkg` and the optional
+`typelisp.lock`. The package reader recovers outstanding edits under the
+crash-released `target/typelisp/locks/package-lock.writer-lock` guard. A
+reader in a pristine package can capture its inputs without creating build
+artifacts if the guard and private ownership marker are still absent after the last file read. Dependency resolution binds the exact manifest and lock bytes
+before fetching. The dependency worker receives those bytes over stdin.
+Compilation and network access take place after guard release.
+
+A writer reacquires the guard, recovers an interrupted transaction, and
+compares both current files with its proposal and original snapshot. An
+identical winner is reused. After a conflict, rerun the command against the current files. Byte-identical documents keep their
+modification times. A lock-only update flushes, rereads and reparses the stage
+before its single atomic replacement.
+
+For a manifest edit, a claim beside the guard reserves a private
+`.typelisp-package-edit` directory on the package filesystem. A pre-existing
+unclaimed directory blocks publication. An ownership marker inside the reserved area lets readers recover even after derived files under `target/` have been cleared. The writer stages the old and new
+images, including lock absence, then publishes their versioned SHA-256 journal
+by atomic rename. A reader after process termination discards a partial
+preparation before journal publication or completes the published edit. It
+checks both destinations against the recorded generations before replay.
+Unrelated destination bytes or damaged journal data produce a diagnostic and
+preserve the evidence. Restore the expected bytes before retrying recovery.
+Only the four fixed image names, ownership marker, replacement stage and journal belong to the
+transaction. Journal data never supplies a pathname.
+
+These guarantees cover cooperating processes and process termination on Linux
+and Windows. Editors outside the protocol can observe the individual renames.
+An external edit that races the final comparison and OS replacement requires
+coordination by the editor. The filesystem flushes staged files. Directory entries have no
+sudden-power-loss durability guarantee.
 
 Every dependency package must be a dependency-free static library. The graph
 is therefore exactly one level deep, with every normal edge and remote pin

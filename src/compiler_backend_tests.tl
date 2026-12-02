@@ -14534,10 +14534,13 @@ f:
                     scalar
                     "    movdqu %xmm2, -128(%rbp)\n"
                     "    movdqu -128(%rbp), %xmm2\n")
+                  ;; The edge's function writes no 256-bit value, so its AVX2
+                  ;; park is the VEX 128-bit form (no upper-state duty).
+                  (asm-lacks? avx2 "%ymm2")
                   (compiler-backend-phi-xmm-stage-bracket-shape?
                     avx2
-                    "    vmovdqu %ymm2, -128(%rbp)\n"
-                    "    vmovdqu -128(%rbp), %ymm2\n")
+                    "    vmovdqu %xmm2, -128(%rbp)\n"
+                    "    vmovdqu -128(%rbp), %xmm2\n")
                   (compiler-backend-phi-xmm-stage-bracket-shape?
                     avx512
                     "    vmovdqu64 %zmm2, -128(%rbp)\n"
@@ -36948,10 +36951,28 @@ entry:
         (be_operand.compiler-backend-emergency-add!
           (be_state.compiler-backend-state-function-state backend-state)
           "%xmm2"))]
+    ;; Without the upper-state duty the AVX2 park is the VEX 128-bit form, so
+    ;; the function stays clean and owes no `vzeroupper`.
     [avx2 : String
+      (be_scalar.compiler-backend-emergency-wrap "    nop\n" backend-state)]
+    [_avx2-duty-init : unit
+      (begin
+        (be_state.compiler-backend-function-state-set-bool!
+          (be_state.compiler-backend-state-function-state backend-state)
+          be_state.compiler-backend-function-bool-vzeroupper-calls
+          true)
+        (be_operand.compiler-backend-emergency-add!
+          (be_state.compiler-backend-state-function-state backend-state)
+          "%xmm2"))]
+    ;; A function with the duty can hold a 256-bit value, so it parks all of %ymm.
+    [avx2-duty : String
       (be_scalar.compiler-backend-emergency-wrap "    nop\n" backend-state)]
     [_avx512-init : unit
       (begin
+        (be_state.compiler-backend-function-state-set-bool!
+          (be_state.compiler-backend-state-function-state backend-state)
+          be_state.compiler-backend-function-bool-vzeroupper-calls
+          false)
         (be_state.compiler-backend-set-current-mode!
           (be_state.compiler-backend-state-function-state backend-state)
           (Avx512))
@@ -36970,6 +36991,11 @@ entry:
           -576)
         (asm-has?
           avx2
+          "    vmovdqu %xmm2, -512(%rbp)\n"
+          "    vmovdqu -512(%rbp), %xmm2\n")
+        (asm-lacks? avx2 "%ymm2")
+        (asm-has?
+          avx2-duty
           "    vmovdqu %ymm2, -512(%rbp)\n"
           "    vmovdqu -512(%rbp), %ymm2\n")
         (asm-has?

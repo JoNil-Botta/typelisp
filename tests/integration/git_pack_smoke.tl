@@ -467,7 +467,7 @@
             [_ false]))]
       [_ false])))
 
-(define (large-member-test [wide : bool]) : bool
+(define (large-member-test [wide : bool] [bytewise : bool]) : bool
   (let
     [input (from-hex (fixtures.bomb wide))]
     [empty : (Array git.GitObjectRecord 0) (make-array git.GitObjectRecord 0)]
@@ -476,17 +476,23 @@
         [(Ok reader) reader]
         [_ (return false)])]
     [size (bytes.len (& input))]
-    (for [i (iterator.range 0 size)]
+    [offset : i64 0]
+    (while (< offset size)
       (let
+        [count
+          (if bytewise
+            1
+            size)]
         [step
           (pack.feed!
             (&mut reader)
-            (bytes.bytes-slice-view (bytes.as-bytes (& input)) i 1)
+            (bytes.bytes-slice-view (bytes.as-bytes (& input)) offset count)
             proceed)]
+        (+= offset count)
         (unless
-          (if (= (+ i 1) size)
-            (ended? (& step) 1)
-            (awaiting? (& step) 1))
+          (if (= offset size)
+            (ended? (& step) count)
+            (awaiting? (& step) count))
           (return false))))
     (match (pack.finish reader (& empty) proceed)
       [(Ok store)
@@ -568,6 +574,8 @@
         (bad-fixture? wide (fixtures.bad-dictionary wide) any-error))
       (return 13))
     (unless (empty-test wide) (return 14))
+    (with-arena staging (unless (large-member-test wide false) (return 17)))
+    (with-arena staging (unless (large-member-test wide true) (return 18)))
     (unless
       (bad-fixture? wide (fixtures.mixed (not wide)) any-error)
       (return 15))

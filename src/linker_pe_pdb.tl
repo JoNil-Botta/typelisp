@@ -490,7 +490,6 @@
   (= left.record right.record))
 
 (import (stdlib.vector.vector Public) as publics)
-(import (stdlib.sort.vec Public) as public_sort)
 
 (define (ascii? [name : (& str)]) : bool
   (for [i (iterator.range 0 (string.string-length name))]
@@ -502,7 +501,7 @@
     (+ c 32)
     c))
 
-(define (public-hash-less? [left : Public] [right : Public]) : bool
+(define (public-hash-less? [left : (& Public)] [right : (& Public)]) : bool
   (when (!= left.bucket right.bucket) (return (< left.bucket right.bucket)))
   (let
     [length (string.string-length (& left.name))]
@@ -518,17 +517,55 @@
           (when (!= a b) (return (< a b)))))
       (< left.record right.record))))
 
-(define (public-address-less? [left : Public] [right : Public]) : bool
+(define (public-address-less? [left : (& Public)] [right : (& Public)]) : bool
   (if (= left.address right.address)
     (sort.string-less-borrowed? (& left.name) (& right.name))
     (< left.address right.address)))
 
-(define (public-hash [items : (&mut items publics.Vec)]) : msf.Stream
+;; Stable merge of record indices. Keep the public records and their names in
+;; place for both orders, including address ties in the preceding hash order.
+(define (sort-public-indices!
+  [items : (& items publics.Vec)]
+  [order : (&mut (__tl_dyn-array i64))]
+  [scratch : (&mut (__tl_dyn-array i64))]
+  [lo : i64]
+  [hi : i64]
+  [by-address : bool]) : unit
+  (when (<= (- hi lo) 1) (return unit))
+  (let
+    [mid (/ (+ lo hi) 2)]
+    [a lo]
+    [b mid]
+    (sort-public-indices! items order scratch lo mid by-address)
+    (sort-public-indices! items order scratch mid hi by-address)
+    (for [i (iterator.range lo hi)]
+      (if (or
+        (= a mid)
+        (and
+          (< b hi)
+          (let
+            [right (& (array-ref items.slots (array-ref order b)))]
+            [left (& (array-ref items.slots (array-ref order a)))]
+            (if by-address
+              (public-address-less? right left)
+              (public-hash-less? right left)))))
+        (begin
+          (set! (array-ref scratch i) (array-ref order b))
+          (+= b 1))
+        (begin
+          (set! (array-ref scratch i) (array-ref order a))
+          (+= a 1))))
+    (for [i (iterator.range lo hi)]
+      (set! (array-ref order i) (array-ref scratch i)))))
+
+(define (public-hash [items : (& items publics.Vec)]) : msf.Stream
   (let
     [out (bytes.byte-buf-builder-new)]
     [buckets (bytes.byte-buf-builder-new)]
     [record-bytes (* items.len 8)]
     [bitmap-bytes : i64 516]
+    [order (__tl_make-array i64 items.len)]
+    [scratch (__tl_make-array i64 items.len)]
     (le.push-u32! (&mut out) 0)
     ;; Patched with hash substream extent below.
     (le.push-u32! (&mut out) (* items.len 4))
@@ -538,14 +575,17 @@
     (le.push-u32! (&mut out) 0xf12f091a)
     (le.push-u32! (&mut out) record-bytes)
     (le.push-u32! (&mut out) 0)
-    (public_sort.sort! items public-hash-less?)
+    (for [i (iterator.range 0 items.len)]
+      (set! (array-ref order i) i))
+    (sort-public-indices! items (&mut order) (&mut scratch) 0 items.len false)
     (bytes.byte-buf-builder-reserve (&mut out) (+ record-bytes bitmap-bytes))
     (let
       [bitmap (+ out.len record-bytes)]
       [prior : i64 -1]
       (for [i (iterator.range 0 items.len)]
         (let
-          [item : (& items Public) (& (array-ref items.slots i))]
+          [item : (& items Public)
+            (& (array-ref items.slots (array-ref order i)))]
           (le.push-u32! (&mut out) (+ item.record 1))
           (le.push-u32! (&mut out) 1)
           (when
@@ -567,9 +607,11 @@
       buckets.len)
     (le.set-u32! (&mut out.slots) 0 (- out.len 28))
     (le.set-u32! (&mut out.slots) 40 (+ bitmap-bytes buckets.len))
-    (public_sort.sort! items public-address-less?)
+    (sort-public-indices! items (&mut order) (&mut scratch) 0 items.len true)
     (for [i (iterator.range 0 items.len)]
-      (le.push-u32! (&mut out) (array-ref items.slots i).record))
+      (le.push-u32!
+        (&mut out)
+        (array-ref items.slots (array-ref order i)).record))
     (stream (& out))))
 
 (define (build-publics!
@@ -629,7 +671,7 @@
                       (bit-or (shl span.number 32) offset)
                       record)))))))))
     (set! (array-ref streams symbols-index) (stream (& out)))
-    (set! (array-ref streams publics-index) (public-hash (&mut items)))
+    (set! (array-ref streams publics-index) (public-hash (& items)))
     (Ok)))
 
 (define identity-domain

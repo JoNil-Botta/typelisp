@@ -312,6 +312,26 @@ for opt in 0 2; do
     done
 done
 
+# Exercise the exact rename boundary with files the shell can damage after
+# writing. Force a mkdir retry for both possible staging prefixes.
+"$TL" build tools/pe-static-oracle/pair_stage_checks.tl --no-prebuilt-stdlib \
+    --stdlib-root src --stdlib-root stdlib -o "$RUN/stage-checks.exe"
+mkdir "$RUN/collisions"
+(cd "$RUN/collisions" && "$RUN/stage-checks.exe")
+test -z "$(ls -A "$RUN/collisions")"
+
+for name in NUL.pdb con.log.pdb 'PrN .pdb' AUX.pdb cOm1.pdb lPt9.pdb \
+    COM¹.pdb lpt².pdb COM³.pdb 'a<b.pdb' 'a>b.pdb' 'a"b.pdb' 'a|b.pdb' \
+    'a?b.pdb' 'a*b.pdb' 'a:b.pdb' 'a/b.pdb' 'a\b.pdb' "$(printf 'a\037b.pdb')"; do
+    if "$ORACLE" --rsds "$RUN/root.obj" "$RUN/bad-name" "$name" "$RUN/comdat.lib" 2> "$RUN/name.err"; then exit 1; fi
+    grep -Fx 'expected a PDB basename' "$RUN/name.err" >/dev/null
+    test ! -e "$RUN/bad-name"
+done
+for name in COM0.pdb COM10.pdb auxiliary.pdb .hidden.pdb; do
+    "$ORACLE" --rsds "$RUN/root.obj" "$RUN/valid-$name" "$name" "$RUN/comdat.lib"
+    "$ORACLE" --check-pair "$RUN/valid-$name/image.exe" "$RUN/valid-$name/$name"
+done
+
 # Corrupt serialized bytes selected using LLVM's independently decoded offsets.
 (
     cd "$RUN/cv-a"
@@ -354,6 +374,28 @@ done
         flip damaged/probe-0.pdb "$at"
         reject_pair "$field"
     done
+    reject_stage() {
+        # The unchanged content identity still agrees. Byte fidelity is the
+        # only reason publication should fail, even to a fresh destination.
+        "$ORACLE" --check-pair damaged/image.exe damaged/probe-0.pdb
+        for dest in new-generation "$pair"; do
+            if "$RUN/stage-checks.exe" "$pair/image.exe" "$pair/probe-0.pdb" damaged "$dest" 2> damaged/error; then exit 1; fi
+            grep -Fx "staged $1 bytes differ" damaged/error
+        done
+        test ! -e new-generation
+        cmp "$pair/image.exe" "$RUN/cv-b/rsds-0/pair/image.exe"
+        cmp "$pair/probe-0.pdb" "$RUN/cv-b/rsds-0/pair/probe-0.pdb"
+    }
+    cp "$pair/probe-0.pdb" damaged/probe-0.pdb
+    set -- $(section damaged/image.exe '.text')
+    flip damaged/image.exe "$(($2))"
+    reject_stage PE
+    cp "$pair/image.exe" damaged/image.exe
+    page=$(awk '$1=="Stream" {hit=($2==1)} hit && $1=="Blocks:" {gsub(/[^0-9]/,"",$2);print $2;exit}' damaged/streams)
+    name_at=$((4096*page + 32))
+    test "$(dd if=damaged/probe-0.pdb bs=1 skip="$name_at" count=6 2>/dev/null)" = /names
+    printf /games | dd of=damaged/probe-0.pdb bs=1 seek="$name_at" conv=notrunc 2>/dev/null
+    reject_stage PDB
     # Attempt to publish a different, valid pair over this generation.
     if "$ORACLE" --rsds probe-2.obj "$pair" probe-0.pdb dep/target/release/pe_cv_dep.lib > damaged/out 2> damaged/error; then exit 1; fi
     test -s damaged/error

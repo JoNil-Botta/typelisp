@@ -21,6 +21,41 @@
   (Ok Request)
   (Err String))
 
+(define (device-prefix? [name : (& str)] [prefix : (& str)]) : bool
+  (for [i (iterator.range 0 3)]
+    (unless
+      (=
+        (pdb.lower-ascii (cast (string.string-ref name i) : i64))
+        (cast (string.string-ref prefix i) : i64))
+      (return false)))
+  true)
+
+;; Win32 recognizes devices before the first extension, even with spaces
+;; between the device and the dot. COM/LPT also accept superscript 1, 2, 3.
+(define (device-basename? [name : (& str)]) : bool
+  (let
+    [end (string.index-of-byte name 0 (cast '.' : u8))]
+    (while (and (> end 0) (= (string.string-ref name (- end 1)) ' '))
+      (-= end 1))
+    (cond
+      [(= end 3)
+        (or
+          (device-prefix? name "con")
+          (device-prefix? name "prn")
+          (device-prefix? name "aux")
+          (device-prefix? name "nul"))]
+      [(and
+          (or (= end 4) (= end 5))
+          (or (device-prefix? name "com") (device-prefix? name "lpt")))
+        (let
+          [last (cast (string.string-ref name (- end 1)) : i64)]
+          (or
+            (and (= end 4) (>= last 49) (<= last 57))
+            (and
+              (or (= end 4) (= (cast (string.string-ref name 3) : i64) 194))
+              (or (= last 185) (= last 178) (= last 179)))))]
+      [else false])))
+
 (define (reserve! [g : (&mut graph.Graph)] [name : (& str)]) : Reserved
   (let
     [length (string.string-length name)]
@@ -30,13 +65,13 @@
     (let
       [suffix (string.substring name (- length 4) 4)]
       (unless
-        (string.eq (& suffix) ".pdb")
+        (and (string.eq (& suffix) ".pdb") (not (device-basename? name)))
         (return (Err "expected a PDB basename"))))
     (for [i (iterator.range 0 length)]
       (let
         [c (string.string-ref name i)]
         (when
-          (or (< (cast c : i64) 32) (= c '/') (= c '\\') (= c ':'))
+          (or (< (cast c : i64) 32) (string.contains-char "<>:\\\"/|?*" c))
           (return (Err "expected a PDB basename")))))
     (Ok
       (Request

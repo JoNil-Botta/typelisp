@@ -1,0 +1,4 @@
+path	required	advisory	reason
+src/git_checkout_component_core.tl	stage2-native-integration-corpus-opt-levels	@compiler	Checks portable component admission at all supported test optimization levels on both hosts.
+tests/integration/git_checkout_component_smoke.tl	stage2-native-integration-corpus-opt-levels	@corpus	Native byte, policy, budget and ownership fixtures for one component.
+tests/integration/manifest.d/git-checkout-component.manifest	stage2-native-integration-corpus-opt-levels	@corpus	Selects the checkout component fixture on both hosts.

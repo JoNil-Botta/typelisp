@@ -3135,20 +3135,6 @@
         "compiler-surface-producer")
       cfgs)))
 
-(define (build-ensure-package-output-dirs
-  [manifest-dir : String]
-  [_name : (& _name str)]
-  [profile : pkg_profile.PackageProfile])
-  (:cold) : bool
-  (let
-    [target-dir : String
-      (load.compiler-load-join-root-path manifest-dir "target")]
-    [profile-dir : String
-      (load.compiler-load-join-root-path
-        (string.copy target-dir)
-        (pkg_profile.package-profile-name profile))]
-    (and (build-mkdir-ok? target-dir) (build-mkdir-ok? profile-dir))))
-
 ;: Resolve a manifest `search-paths` value against the manifest directory.
 ;: Relative paths are joined and normalized so package builds do not depend on
 ;: the caller's working directory; absolute paths are left as written.
@@ -5478,29 +5464,62 @@
     ""
     tlci-path))
 
-(define (build-package-remove-staged-file [path : String])
-  (:cold) : unit
-  (fs.try-remove-file-if-exists (& path))
+(define (build-package-report-stage-cleanup [result : io.ResultIoUnit])
+  (:cold) : i64
+  (match result
+    [(OkIoUnit) 0]
+    [(ErrIoUnit error)
+      (events.report-error
+        (str_cat.str-cat
+          "build: failed to clean package stage: "
+          (io.error-message error)))
+      1]))
+
+(define (build-package-remove-staged-file
+  [path : String]
+  [preserve-backup : bool])
+  (:cold) : i64
+  (if (string.eq (& path) "")
+    0
+    (let
+      [status : i64
+        (build-package-report-stage-cleanup
+          (fs.try-remove-file-if-exists (& path)))]
+      (if preserve-backup
+        status
+        (let
+          [backup : String (str_cat.str-cat path ".previous")]
+          [result : io.ResultIoUnit (fs.try-remove-file-if-exists (& backup))]
+          (+
+            status
+            (build-package-report-stage-cleanup
+              (cfg
+                windows
+                (match result
+                  [(ErrIoUnit (IoPermissionDenied _))
+                    (fs.try-remove-read-only-file (& backup))]
+                  [_ result])
+                result))))))))
+
+(define (build-package-clean-stage-checked [paths : BuildPackageStagePaths])
+  (:cold) : i64
   (let
-    [backup : String (str_cat.str-cat path ".previous")]
-    (fs.try-remove-file-if-exists (& backup)))
-  unit)
+    [status : i64
+      (+
+        (build-package-remove-staged-file paths.asm false)
+        (build-package-remove-staged-file paths.obj false)
+        (build-package-remove-staged-file paths.artifact false)
+        (build-package-remove-staged-file paths.fingerprint false)
+        (build-package-remove-staged-file paths.tli false)
+        (build-package-remove-staged-file paths.tlci false))]
+    (if (= status 0)
+      (build-package-report-stage-cleanup
+        (fs.try-remove-dir-if-exists (& paths.dir)))
+      1)))
 
 (define (build-package-clean-stage [paths : BuildPackageStagePaths])
   (:cold) : unit
-  (build-package-remove-staged-file paths.asm)
-  (build-package-remove-staged-file paths.obj)
-  (build-package-remove-staged-file paths.artifact)
-  (build-package-remove-staged-file paths.fingerprint)
-  (when
-    (> (string.string-length (& paths.tli)) 0)
-    (build-package-remove-staged-file paths.tli))
-  (when
-    (> (string.string-length (& paths.tlci)) 0)
-    (build-package-remove-staged-file paths.tlci))
-  (let
-    [dir : String paths.dir]
-    (fs.try-remove-dir-if-exists (& dir)))
+  (build-package-clean-stage-checked paths)
   unit)
 
 (define (build-package-rollback-preserves-backup?
@@ -5523,22 +5542,19 @@
   [path : String]
   [rollback : (& rollback BuildPackageRollbackDisposition)])
   (:cold) : unit
-  (fs.try-remove-file-if-exists (& path))
   (let
-    [backup : String (str_cat.str-cat path ".previous")]
-    (if (build-package-rollback-preserves-backup? rollback backup)
-      unit
-      (let
-        [_ : io.ResultIoUnit (fs.try-remove-file-if-exists (& backup))]
-        unit)))
+    [backup : String (str_cat.str-cat (string.copy (& path)) ".previous")]
+    (build-package-remove-staged-file
+      path
+      (build-package-rollback-preserves-backup? rollback (& backup))))
   unit)
 
 (define (build-package-clean-stage-after-rollback
   [paths : (& paths BuildPackageStagePaths)]
   [rollback : BuildPackageRollbackDisposition])
   (:cold) : unit
-  ;; Always discard new staged data. Delete only superseded `.previous` files;
-  ;; a retained entry also keeps the containing stage directory recoverable.
+  ;; Always discard new staged data. A retained backup keeps the stage
+  ;; directory recoverable.
   (let
     [paths : BuildPackageStagePaths
       (owned_view.compiler-owned-reference-shared-view paths)]
@@ -5546,19 +5562,15 @@
     (build-package-remove-staged-file-after-rollback paths.obj rollback)
     (build-package-remove-staged-file-after-rollback paths.artifact rollback)
     (build-package-remove-staged-file-after-rollback paths.fingerprint rollback)
-    (when
-      (> (string.string-length (& paths.tli)) 0)
-      (build-package-remove-staged-file-after-rollback paths.tli rollback))
-    (when
-      (> (string.string-length (& paths.tlci)) 0)
-      (build-package-remove-staged-file-after-rollback paths.tlci rollback))
-    (let
-      [dir : String paths.dir]
-      (if (build-package-rollback-recovery-required? rollback)
-        unit
-        (let
-          [_ : io.ResultIoUnit (fs.try-remove-dir-if-exists (& dir))]
-          unit)))
+    (build-package-remove-staged-file-after-rollback paths.tli rollback)
+    (build-package-remove-staged-file-after-rollback paths.tlci rollback)
+    (unless
+      (build-package-rollback-recovery-required? rollback)
+      (let
+        [_ : i64
+          (build-package-report-stage-cleanup
+            (fs.try-remove-dir-if-exists (& paths.dir)))]
+        unit))
     unit))
 
 (define (build-package-commit-plan-new)
@@ -6067,21 +6079,7 @@
           (set! ok false)
           (set! error "build: package archive publication cancelled"))
         (if ok
-          (begin
-            (set! index 0)
-            (while (< index count)
-              (let
-                [item : BuildPackageCommitFile
-                  (owned_view.compiler-owned-array-element-shared-view
-                    plan.files
-                    index)]
-                (if item.had-old
-                  (let
-                    [backup : String item.backup-path]
-                    (fs.try-remove-file-if-exists (& backup)))
-                  io.OkIoUnit)
-                (+= index 1)))
-            (Ok))
+          (Ok)
           (Err
             error
             (build-package-commit-plan-rollback plan installed backed-up))))]))
@@ -6280,7 +6278,7 @@
             (build-package-commit-error-message message rollback stage.dir))
           1]
         [(Ok)
-          (build-package-clean-stage stage)
+          (when (!= (build-package-clean-stage-checked stage) 0) (return 1))
           (build-runtime-artifacts!
             identity
             "executable"
@@ -7121,8 +7119,10 @@
             (Err
               (build-package-commit-error-message message rollback stage.dir))]
           [(Ok)
-            (build-package-clean-stage stage)
-            (Ok digest tlci-dirty)])])))
+            (if (= (build-package-clean-stage-checked stage) 0)
+              (Ok digest tlci-dirty)
+              (Err
+                "build: package archive committed with incomplete stage cleanup"))])])))
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
@@ -7134,87 +7134,60 @@
     [tlci-text : String]
     [has-tlci : bool])
     (:cold) : i64
+    ;; The emit attempt holds the profile lock across freshness, staging
+    ;; and publication, for both native targets and interface-only builds.
     (let
-      ;; The interface path is shared by Linux/COFF outputs and interface-only
-      ;; builds. Keep this coordination file stable across all publishers.
-      [guard : String
-        (str_cat.str-cat (string.copy (& request.tli-path)) ".writer-lock")]
-      (match (fs.file-lock-acquire (& guard))
-        [(ErrFsFileLock error)
-          (build-package-clean-stage stage)
-          (events.report-error
-            (str_cat.str-cat
-              "build: failed to acquire package archive publication lock: "
-              (io.error-message error)))
-          1]
-        [(OkFsFileLock lock)
-          (let
-            ;; Wait for the lock with normal cancellation delivery. Once
-            ;; protected, recheck the public TLCI before preparing the plan.
-            [archive? : bool (not request.interface-only)]
-            [cancel-mask : i64
-              (if archive?
-                (build-package-publication-cancel-enter)
-                -1)]
-            [result : ResultBuildPackageLibraryPublication
-              (if (and archive? (= cancel-mask -1))
-                (begin
-                  (build-package-clean-stage stage)
-                  (Err
-                    "build: failed to defer cancellation during archive publication"))
-                (build-package-lib-commit-under-lock
-                  request
-                  stage
-                  input-transcript
-                  fingerprint-path
-                  tlci-text
-                  has-tlci
-                  cancel-mask))]
-            [release-status : i64
-              (match (fs.file-lock-release lock)
-                [(OkIoUnit) 0]
-                [(ErrIoUnit error)
-                  (events.report-error
-                    (str_cat.str-cat
-                      "build: failed to release package archive publication lock: "
-                      (io.error-message error)))
-                  1])]
-            (match (& result)
-              [(Err message) (events.report-error (string.copy message))]
-              [_ unit])
-            (let
-              [status : i64
-                (if (= cancel-mask -1)
-                  0
-                  (build-package-publication-cancel-leave cancel-mask))]
-              (when
-                (= status 1)
-                (events.report-error
-                  "build: failed to restore cancellation delivery"))
-              (cond
-                [(!= status 0) status]
-                [(!= release-status 0) release-status]
-                [else
-                  (match result
-                    [(Err _) 1]
-                    [(Ok digest tlci-dirty)
-                      (build-package-library-artifacts!
-                        request
-                        (& digest)
-                        archive?
-                        true
-                        has-tlci
-                        tlci-dirty)
-                      (if archive?
-                        (build-package-announce-freshness
-                          (string.copy (& request.artifact-path))
-                          (if has-tlci
-                            (string.copy (& request.tlci-path))
-                            "")
-                          true
-                          tlci-dirty
-                          request.announce)
-                        0)])])))]))))
+      [archive? : bool (not request.interface-only)]
+      [cancel-mask : i64
+        (if archive?
+          (build-package-publication-cancel-enter)
+          -1)]
+      [result : ResultBuildPackageLibraryPublication
+        (if (and archive? (= cancel-mask -1))
+          (begin
+            (build-package-clean-stage stage)
+            (Err
+              "build: failed to defer cancellation during archive publication"))
+          (build-package-lib-commit-under-lock
+            request
+            stage
+            input-transcript
+            fingerprint-path
+            tlci-text
+            has-tlci
+            cancel-mask))]
+      (match (& result)
+        [(Err message) (events.report-error (string.copy message))]
+        [_ unit])
+      (let
+        [status : i64
+          (if (= cancel-mask -1)
+            0
+            (build-package-publication-cancel-leave cancel-mask))]
+        (when
+          (= status 1)
+          (events.report-error "build: failed to restore cancellation delivery"))
+        (when (!= status 0) (return status))
+        (match result
+          [(Err _) 1]
+          [(Ok digest tlci-dirty)
+            (build-package-library-artifacts!
+              request
+              (& digest)
+              archive?
+              true
+              has-tlci
+              tlci-dirty)
+            (if archive?
+              (build-package-announce-freshness
+                (string.copy (& request.artifact-path))
+                (if has-tlci
+                  (string.copy (& request.tlci-path))
+                  "")
+                true
+                tlci-dirty
+                request.announce)
+              0)])))))
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
@@ -7836,6 +7809,10 @@
               [_ (build-package-runtime-scope-release! scope)]))
           result)))))
 
+(define (build-package-profile-lock-path [output-dir : (& str)])
+  (:cold) : String
+  (str_cat.str-cat (string.copy output-dir) ".typelisp-artifact.lock"))
+
 ;; Each package profile shares its artifact names across compiler processes.
 ;; Keep the guard beside the profile directory so clean can remove its outputs.
 ;; Hold it from freshness through publication, with preflight workers between
@@ -7848,8 +7825,7 @@
     (:cold) : ResultBuildPackageEmit
     (let
       [output-dir : String (fs.dirname (& request.artifact-path))]
-      [guard : String
-        (str_cat.str-cat-scoped output-dir ".typelisp-artifact.lock")]
+      [guard : String (build-package-profile-lock-path (& output-dir))]
       [lock : fs.FsFileLock
         (match (fs.file-lock-acquire (& guard))
           [(OkFsFileLock value) value]
@@ -7860,7 +7836,14 @@
                 (io.error-message error)))
             (return (Finished 1))])]
       [result : ResultBuildPackageEmit
-        (build-package-emit-attempt-unlocked request check-closure)]
+        (if (build-mkdir-ok? (& output-dir))
+          (build-package-emit-attempt-unlocked request check-closure)
+          (begin
+            (events.report-error
+              (str_cat.str-cat
+                "build: failed to create package output directory "
+                output-dir))
+            (Finished 1)))]
       (match (fs.file-lock-release lock)
         [(OkIoUnit) result]
         [(ErrIoUnit error)
@@ -8319,10 +8302,11 @@
       (if (or
         (> (string.string-length compile-context.error) 0)
         (not
-          (build-ensure-package-output-dirs
-            (owned_view.compiler-owned-shared-view manifest-dir)
-            name
-            profile)))
+          (build-mkdir-ok?
+            (&
+              (load.compiler-load-join-root-path
+                (string.copy (& manifest-dir))
+                "target")))))
         (let
           [message : String
             (if (> (string.string-length compile-context.error) 0)

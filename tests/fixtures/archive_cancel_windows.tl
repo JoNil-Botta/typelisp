@@ -140,7 +140,10 @@
           (not rollback?)
           "Ctrl+Break must roll back before commit")
         (await-cancellation!)
-        (build.build-package-clean-stage stage)]
+        (test.assert-i64-eq
+          (build.build-package-clean-stage-checked stage)
+          0
+          "committed stage cleanup")]
       [(Err message rollback)
         (unless rollback? (io.panic (& message)))
         (test.assert-string-eq
@@ -317,13 +320,26 @@
         (win.win-close-handle event)
         status))))
 
+(unsafe
+  (extern (set-file-attributes [path : (Ptr u8)] [attributes : u32]) : i32 (:symbol "SetFileAttributesA")))
+
+(define (make-read-only [path : (& str)]) : i64
+  (let
+    [bytes (io.c-string path)]
+    (test.assert-true
+      (unsafe
+        (!= (set-file-attributes (io.array-const-ptr bytes) 1) 0))
+      "set read-only file attribute")
+    0))
+
 (define (main) : i64
   (let
     [mode (io.arg 1)]
     (cond
       [(string.eq mode "detached") (run-detached-build (io.arg 2) (io.arg 3))]
+      [(string.eq mode "read-only") (make-read-only (io.arg 2))]
       [(string.eq mode "child")
         (run-publication (io.arg 2) (io.arg 3) (io.arg 4))]
       [(or (string.eq mode "rollback") (string.eq mode "post-commit"))
         (send-break-to-fixture mode (io.arg 2))]
-      [else (io.panic "expected detached, rollback, or post-commit")])))
+      [else (io.panic "expected detached, read-only, rollback, or post-commit")])))

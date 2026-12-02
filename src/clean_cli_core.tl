@@ -346,7 +346,7 @@
         (str_cat.str-cat "clean: refusing unsafe artifact path " path ""))
       1)))
 
-(define (clean-package-profile
+(define (clean-package-profile-outputs
   [manifest-dir : String]
   [name : String]
   [dry-run : bool]
@@ -481,6 +481,50 @@
             (& name)
             profile))))
     status))
+
+(define (clean-package-profile
+  [manifest-dir : String]
+  [name : String]
+  [dry-run : bool]
+  [profile : pkg_profile.PackageProfile])
+  (:cold) : i64
+  (when
+    dry-run
+    (return (clean-package-profile-outputs manifest-dir name true profile)))
+  (let
+    [output-dir : String
+      (build_cli_core.build-package-output-dir-profile
+        (string.copy (& manifest-dir))
+        (& name)
+        (pkg_profile.clone-package-profile (& profile)))]
+    [target-dir : String (fs.dirname (& output-dir))]
+    ;; A missing target has no outputs. Avoid creating a lock file there.
+    (match (io.try-file-exists? (& target-dir))
+      [(ErrIoBool error)
+        (return
+          (clean-report-error "clean: failed to inspect " (& target-dir) error))]
+      [(OkIoBool exists) (unless exists (return 0))])
+    (let
+      [guard : String
+        (build_cli_core.build-package-profile-lock-path (& output-dir))]
+      [lock : fs.FsFileLock
+        (match (fs.file-lock-acquire (& guard))
+          [(OkFsFileLock value) value]
+          [(ErrFsFileLock error)
+            (return
+              (clean-report-error
+                "clean: failed to lock package outputs "
+                (& output-dir)
+                error))])]
+      [status : i64
+        (clean-package-profile-outputs manifest-dir name false profile)]
+      (match (fs.file-lock-release lock)
+        [(OkIoUnit) status]
+        [(ErrIoUnit error)
+          (clean-report-error
+            "clean: failed to unlock package outputs "
+            (& output-dir)
+            error)]))))
 
 (define (clean-package-from-path [manifest-path : String] [dry-run : bool])
   (:cold) : i64

@@ -853,6 +853,8 @@ EOF
     [ -z "$(find "$work" -name '.t[0-9]*' -o -name typelisp.lock)" ] ||
         fail "found a leftover stage or lockfile ($work)"
 
+    echo "[windows-native-archive] retire a read-only macro sidecar"
+    "$probe" read-only "$(to_windows_path "$out/archive_cancel.tlci")"
     "$COMPILER" build --manifest-path "$manifest_win" --target windows-x86_64 \
         --no-prebuilt-stdlib --opt-level 0 --message-format json > "$work/rebuilt.ndjson"
     grep '"artifact_kind":"static-library".*"state":"rebuilt"' "$work/rebuilt.ndjson"
@@ -863,6 +865,8 @@ EOF
     [ -z "$(find "$work/target" -name '.t[0-9]*')" ] || fail "found a leftover stage ($work)"
     "$probe" detached "$compiler_win" "$manifest_win" < /dev/null > "$work/fresh.ndjson"
     grep '"artifact_kind":"static-library".*"state":"fresh"' "$work/fresh.ndjson"
+    "$COMPILER" clean --manifest-path "$manifest_win"
+    [ ! -e "$out" ] || fail "clean left the profile directory ($work)"
 }
 
 run_windows_link_smoke msvc-auto ""

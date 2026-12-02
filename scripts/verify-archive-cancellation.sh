@@ -21,6 +21,23 @@ export XDG_CONFIG_HOME="$WORK/config"
 export TMPDIR="$WORK/tmp"
 printf '{"version":1,"jobs":2}\n' > "$XDG_CONFIG_HOME/typelisp/config.json"
 
+cat > "$WORK/await-lock.sh" <<'SH'
+#!/bin/sh
+set -eu
+pid_file=$1
+attempt=0
+while [ "$attempt" -lt 200 ]; do
+    if [ -s "$pid_file" ] &&
+        awk -v pid="$(cat "$pid_file")" '$2 == "->" && $6 == pid { found = 1 } END { exit !found }' /proc/locks
+    then
+        exit 0
+    fi
+    sleep 0.05
+    attempt=$((attempt + 1))
+done
+exit 1
+SH
+
 check_guard_setup() {
     # Query SIGINT successfully, then fail the second disposition query.
     # The real query has no side effects. Change only its result.
@@ -80,7 +97,7 @@ GDB
     diff -r "$case_dir/before-lib" "$lib/target"
 
     # An unopenable lock must also leave the generation intact.
-    guard="$out/archive_cancel.tli.writer-lock"
+    guard="$lib/target/dev.typelisp-artifact.lock"
     mv "$guard" "$case_dir/saved-lock"
     mkdir "$guard"
     status=0
@@ -88,7 +105,7 @@ GDB
     rmdir "$guard"
     mv "$case_dir/saved-lock" "$guard"
     [ "$status" -eq 1 ] || fail "build continued without the publication lock"
-    grep -F 'failed to acquire package archive publication lock' "$case_dir/lock-failure.ndjson"
+    grep -F 'lock package artifact directory' "$case_dir/lock-failure.ndjson"
     diff -r "$case_dir/before-lib" "$lib/target"
 }
 
@@ -260,24 +277,6 @@ TL
 
     # Start the second build after the first backed up a public file. Observe
     # its actual blocked flock before letting the first publisher proceed.
-    cat > "$concurrent/start-peer.sh" <<'SH'
-#!/bin/sh
-set -eu
-cd "$1"
-cp cancel.tl src/lib.tl
-touch start-peer
-attempt=0
-while [ "$attempt" -lt 200 ]; do
-    if [ -s peer.pid ] &&
-        awk -v pid="$(cat peer.pid)" '$2 == "->" && $6 == pid { found = 1 } END { exit !found }' /proc/locks
-    then
-        exit 0
-    fi
-    sleep 0.05
-    attempt=$((attempt + 1))
-done
-exit 1
-SH
     cat > "$concurrent/success.gdb" <<GDB
 set confirm off
 set disable-randomization off
@@ -289,7 +288,7 @@ catch syscall rename
 commands
   silent
   if !\$paused && (long) \$rax == 0
-    shell sh "$concurrent/start-peer.sh" "$concurrent"
+    shell cd "$concurrent" && cp cancel.tl src/lib.tl && touch start-peer && sh "$WORK/await-lock.sh" peer.pid
     if \$_shell_exitcode != 0
       printf "second publisher did not wait for the output lock\n"
       quit 1
@@ -390,6 +389,61 @@ GDB
     grep '"artifact_kind":"static-library".*"state":"fresh"' "$concurrent/fresh.ndjson"
 }
 
+probe_clean() {
+    case_dir="$WORK/foreground"
+    lib="$case_dir/lib"
+    out="$lib/target/dev"
+    printf '(define (answer) : i64 44)\n' > "$lib/src/lib.tl"
+    cat > "$case_dir/clean.gdb" <<GDB
+set confirm off
+set disable-randomization off
+set debuginfod enabled off
+set startup-with-shell off
+set \$paused = 0
+catch syscall rename
+commands
+  silent
+  if !\$paused && (long) \$rax == 0
+    shell cd "$case_dir" && touch start-clean && sh "$WORK/await-lock.sh" clean.pid
+    if \$_shell_exitcode != 0
+      printf "clean did not wait for the output lock\n"
+      quit 1
+    end
+    set \$paused = 1
+  end
+  continue
+end
+run
+if !\$paused || \$_exitcode != 0
+  quit 1
+end
+GDB
+    (
+        attempt=0
+        until [ -e "$case_dir/start-clean" ]; do
+            [ "$attempt" -lt 400 ] || exit 1
+            sleep 0.05
+            attempt=$((attempt + 1))
+        done
+        timeout 30s sh -c 'printf "%s\n" "$$" > "$1"; shift; exec "$@"' sh \
+            "$case_dir/clean.pid" "$COMPILER" clean --manifest-path "$lib/typelisp.pkg" \
+            --message-format json > "$case_dir/clean.ndjson"
+    ) &
+    cleaner=$!
+    set -- "$COMPILER" build --manifest-path "$lib/typelisp.pkg" \
+        --target linux-x86_64 --no-prebuilt-stdlib --opt-level 0 --message-format json
+    status=0
+    timeout 30s gdb -nx -batch -x "$case_dir/clean.gdb" --args "$@" \
+        > "$case_dir/clean-build.log" 2>&1 || status=$?
+    wait "$cleaner" || fail "clean after publication failed (see $case_dir)"
+    [ "$status" -eq 0 ] || fail "build racing clean failed (see $case_dir/clean-build.log)"
+    grep '"artifact_kind":"static-library".*"state":"rebuilt"' "$case_dir/clean-build.log"
+    grep -F '"kind":"command-status","command":"clean","exit_code":0}' "$case_dir/clean.ndjson"
+    [ ! -e "$out" ] || fail "clean left the profile directory"
+    timeout 30s "$@" > "$case_dir/after-clean.ndjson"
+    grep '"artifact_kind":"static-library".*"state":"rebuilt"' "$case_dir/after-clean.ndjson"
+}
+
 probe_signal_mask() {
     fixture="$WORK/signal-mask"
     "$COMPILER" build --direct "$ROOT/tests/fixtures/archive_cancel_linux.tl" \
@@ -402,5 +456,6 @@ probe foreground INT 'r[.]a' linux-x86_64
 probe batch TERM 'f[.]runtime-inputs' linux-x86_64
 probe coff INT 'r[.]lib' windows-x86_64
 probe_concurrent
+probe_clean
 probe_signal_mask
 printf 'Archive cancellation checks passed. Logs in %s\n' "$WORK"

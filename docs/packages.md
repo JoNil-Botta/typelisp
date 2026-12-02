@@ -365,26 +365,27 @@ in-process assembler route, and a digest of the published archive bytes. The
 digest covers logical member identities, object bytes, and export indexes.
 The producer identity, manifest and source inputs govern when those bytes
 are regenerated. A failed render or staged write preserves the previous
-generation. Publishers that share an interface path take the same exclusive
-filesystem lock, including Linux and COFF builds and interface-only builds.
-The lock is held while checking the existing macro sidecar, preparing the
-publication plan, and committing or restoring the outputs and cleaning the
-stage. Each package output set has its own persistent `<name>.tli.writer-lock`
-file. Contending publishers wait with normal cancellation delivery. The host
-releases the advisory lock when its owner exits, and the coordination file
-stays in place for subsequent publishers.
+generation. Builds for the same package profile share a persistent lock
+beside the output directory, such as `target/dev.typelisp-artifact.lock`.
+Linux, COFF, and interface-only builds hold it from freshness checking
+through publication and stage cleanup. `typelisp clean` takes the same lock
+while removing the profile outputs. Contenders wait with normal cancellation
+delivery. The host releases the advisory lock when its owner exits, and the
+lock file stays in place for subsequent operations.
 
 The archive publisher keeps backups of the previous archive, assembly,
 interface, macro sidecar and fingerprint until the final cancellation check.
 During the transaction, Linux defers SIGINT and SIGTERM with default
 dispositions when the CLI thread did not already block them. Windows defers
 Ctrl+C and Ctrl+Break on attached consoles. Cancellation stays deferred
-through cleanup and lock release. Handled Windows console cancellation exits
+through stage cleanup. Handled Windows console cancellation exits
 with status 130. A cancellation observed at the final check triggers
 rollback and stage cleanup. If restoration fails, the diagnostic identifies
 the retained backups. An interruption before the transaction can leave staged
 files while preserving the previous generation. A cancellation that arrives
 after the check can end the command with the new generation already installed.
+If stage cleanup fails after commit, the build reports the failed path and
+leaves the new generation installed.
 Dependency workers use the same publication path. Stopping only the scheduler
 does not signal its workers.
 

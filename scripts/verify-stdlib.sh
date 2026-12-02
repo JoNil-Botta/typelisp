@@ -144,6 +144,7 @@ concurrency_registry.tl
 core_macros.tl
 crypto_aes_core.tl
 crypto_aes128_gcm.tl
+crypto_curve25519_field.tl
 crypto_ghash_core.tl
 crypto_hkdf_sha256.tl
 crypto_hmac_sha256.tl
@@ -179,6 +180,7 @@ hash.tl
 hashmap.tl
 leb128.tl
 net/dns/wire.tl
+net/http_auth.tl
 net/http_body_decode.tl
 net/http_body_encode.tl
 net/http_head_codec.tl

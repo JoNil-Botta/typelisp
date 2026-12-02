@@ -252,7 +252,7 @@
   (path String)
   (entries package_lock_entry_vec.Vec)
   (has-lock bool)
-  (original-source String))
+  (snapshot package_lock_core.PackageEditSnapshot))
 
 (defenum ResultBuildPackageLockState
   (Ok BuildPackageLockState)
@@ -561,7 +561,7 @@
             --worker-tools <linker> <cc> <archiver> <cwd> <as-origin> <link-origin> <cc-origin> <ar-origin>
             --worker-tool-env <role> <name> <value> --worker-stdlib-env <root>
             --worker-invocation <cwd> <stdlib> <exe> <remap> <temp> <lazy> <unified> <image> <verify> <force-source> <temp-origin> <lazy-origin> <image-origin> <program-origin> <git> <embedded-source-manifest>
-            --worker-source-inventory <root> <digest> --worker-lock-controls <fault> <pause> <has-release> <release> --worker-extra-tli <file> --worker-entry-boundary <dir> --worker-manifest-input <path> <kind> <entry> <boundary> <size> --worker-config-origins <directory> <target> <backend> <opt> <debug> <profile> --worker-root-origin <origin> --worker-cfg-origin <origin> --worker-logical-root <root> --graph-cfg <name> --graph-stdlib-root <dir> --graph-debug --worker-sysroot-env <root> "
+            --worker-source-inventory <root> <digest> --worker-lock-controls <fault> <pause> <has-release> <release> --worker-extra-tli <file> --worker-entry-boundary <dir> --worker-edit-input <manifest-size> <presence> <lock-size> --worker-manifest-input <path> <kind> <entry> <boundary> <size> --worker-config-origins <directory> <target> <backend> <opt> <debug> <profile> --worker-root-origin <origin> --worker-cfg-origin <origin> --worker-logical-root <root> --graph-cfg <name> --graph-stdlib-root <dir> --graph-debug --worker-sysroot-env <root> "
           (cli_option.cli-package-profile-options)
           (tli_cli.tli-sysroot-cli-options))
         idx
@@ -599,7 +599,8 @@
         (load.compiler-pkg-settings-empty)
         ""
         ""
-        "")]
+        ""
+        (load.compiler-pkg-unread-lock))]
     [has-metadata : bool false]
     [has-tools : bool false]
     [has-invocation : bool false]
@@ -729,6 +730,28 @@
               (load.CompilerPkgDep
                 (cli_option.cli-args-value-at (& args) 1)
                 (cli_option.cli-args-value-at (& args) 2))))]
+        [(string.eq args.name "--worker-edit-input")
+          (set!
+            manifest.source-text
+            (try
+              (build_run_core.source-tool-read-worker-manifest
+                (& (cli_option.cli-args-value-at (& args) 1)))))
+          (let
+            [presence : String (cli_option.cli-args-value-at (& args) 2)]
+            (unless
+              (or
+                (string.eq (& presence) "present")
+                (string.eq (& presence) "absent"))
+              (return (Err "build: invalid worker lock presence")))
+            (set!
+              manifest.lock-input
+              (Ok
+                (package_lock_core.PackageLockSnapshot
+                  ""
+                  (try
+                    (build_run_core.source-tool-read-worker-manifest
+                      (& (cli_option.cli-args-value-at (& args) 3))))
+                  (string.eq (& presence) "present")))))]
         [(string.eq args.name "--worker-entry-boundary")
           (set!
             manifest.entry-boundary
@@ -952,9 +975,16 @@
 
 (define (build-load-manifest [manifest-path : String])
   (:cold) : ResultBuildManifest
-  (match (load.compiler-load-read-manifest (& manifest-path))
-    [(Ok manifest) (Ok manifest)]
-    [(Err diag) (Err (ManifestFailure diag))]))
+  (build-admit-manifest manifest-path true))
+
+(define (build-admit-manifest [manifest-path : String] [coordinate : bool])
+  (:cold) : ResultBuildManifest
+  (let
+    [input
+      (load.compiler-load-admit-manifest-input (& manifest-path) "" coordinate)]
+    (match input.value
+      [(Admitted manifest) (Ok manifest)]
+      [(Rejected _ diag _ _) (Err (ManifestFailure diag))])))
 
 (define (build-package-output-dir-profile
   [manifest-dir : String]
@@ -1216,6 +1246,47 @@
                 "manifest"
                 "typelisp.pkg"
                 (string.copy (& checkout-root)))))]
+        [guard (package_lock_core.package-edit-guard-name (& checkout-root))]
+        [locks (fs.dirname (& guard))]
+        [tool-dir (fs.dirname (& locks))]
+        ;; A checkout cannot enroll a reader in edit recovery. Its derived
+        ;; target/ may contain arbitrary nodes. Check each guard ancestor
+        ;; before probing a child, including Windows reparse points.
+        (for [member
+          (array
+            (tuple
+              (package_lock_core.package-edit-area (& checkout-root))
+              false)
+            (tuple (fs.dirname (& tool-dir)) true)
+            (tuple tool-dir true)
+            (tuple locks true)
+            (tuple (string.copy (& guard)) false)
+            (tuple (package_lock_core.package-edit-claim (& guard)) false))]
+          (let
+            [path (tuple-ref member 0)]
+            [directory (tuple-ref member 1)]
+            (match (fs.try-file-kind-no-follow (& path))
+              [(OkFsFileKind kind)
+                (unless
+                  (and directory (fs.file-kind-directory? kind))
+                  (return
+                    (Err
+                      (build-package-failure
+                        CacheIntegrity
+                        (string.copy (& checkout-root))
+                        (if directory
+                          "build: fetched package edit guard path is not a physical directory"
+                          "build: fetched checkout contains package edit state")))))]
+              [(ErrFsFileKind error)
+                (match (& error)
+                  [(IoNotFound _) (when directory (return (Ok "")))]
+                  [_
+                    (return
+                      (Err
+                        (build-package-failure
+                          CacheIntegrity
+                          (string.copy (& checkout-root))
+                          (io.error-message error))))])])))
         (Ok ""))]))
 
 (define (build-package-fetched-search-paths
@@ -1509,38 +1580,64 @@
     manifest-dir
     (package_lock_core.package-lock-file-name)))
 
-(define (build-load-package-lock [manifest-dir : String])
+(define (build-load-package-lock
+  [controls : (& lock_controls.PackageLockTestControls)]
+  [manifest-path : (& str)]
+  [manifest-text : (& str)]
+  [input : (& package_lock_core.ResultPackageLockSnapshot)])
   (:cold) : ResultBuildPackageLockState
   (let
-    [path : String (build-package-lock-path manifest-dir)]
-    (match (package_lock_core.package-lock-transaction-read (string.copy path))
-      [(Err message)
-        (Err
-          (build-package-failure
-            LockPublication
-            (string.copy (& path))
-            (str_cat.str-cat "build: " message)))]
-      [(Ok snapshot)
-        (if snapshot.existed
-          (match (package_lock_core.package-lock-parse
-            (& (string.copy snapshot.source)))
-            [(Err message)
-              (Err
-                (build-package-failure
-                  LockFormat
-                  (string.copy (& path))
-                  (str_cat.str-cat
-                    "build: invalid package lock '"
-                    path
-                    "': "
-                    (if (events.machine?)
-                      "invalid lock syntax or fields"
-                      message))))]
-            [(Ok lock)
-              (Ok
-                (BuildPackageLockState path lock.entries true snapshot.source))])
-          (Ok
-            (BuildPackageLockState path (package_lock_entry_vec.new) false "")))])))
+    [path : String
+      (build-package-lock-path
+        (load.compiler-load-dirname (string.copy manifest-path)))]
+    [_
+      (match (package_lock_core.package-lock-transaction-maybe-pause
+        controls
+        "after-admission")
+        [(Ok _) unit]
+        [(Err message)
+          (return
+            (Err
+              (build-package-failure
+                LockPublication
+                (string.copy (& path))
+                message)))])]
+    [snapshot : package_lock_core.PackageEditSnapshot
+      (match input
+        [(Err message)
+          (return
+            (Err
+              (build-package-failure
+                LockPublication
+                (string.copy (& path))
+                (str_cat.str-cat "build: " (string.copy message)))))]
+        [(Ok file)
+          (package_lock_core.PackageEditSnapshot
+            (package_lock_core.PackageLockSnapshot
+              (string.copy manifest-path)
+              (string.copy manifest-text)
+              true)
+            (package_lock_core.PackageLockSnapshot
+              (string.copy (& path))
+              (string.copy (& file.source))
+              file.existed))])]
+    (if snapshot.lock.existed
+      (match (package_lock_core.package-lock-parse (& snapshot.lock.source))
+        [(Err message)
+          (Err
+            (build-package-failure
+              LockFormat
+              (string.copy (& path))
+              (str_cat.str-cat
+                "build: invalid package lock '"
+                path
+                "': "
+                (if (events.machine?)
+                  "invalid lock syntax or fields"
+                  message))))]
+        [(Ok lock) (Ok (BuildPackageLockState path lock.entries true snapshot))])
+      (Ok
+        (BuildPackageLockState path (package_lock_entry_vec.new) false snapshot)))))
 
 (define (build-write-package-lock
   [controls : (& lock_controls.PackageLockTestControls)]
@@ -1554,14 +1651,9 @@
         entries)]
     [text : String (package_lock_core.package-lock-emit (& lock))]
     [path : String state.path]
-    [snapshot : package_lock_core.PackageLockSnapshot
-      (package_lock_core.PackageLockSnapshot
-        (string.copy path)
-        state.original-source
-        state.has-lock)]
     (match (package_lock_core.package-lock-transaction-commit
       controls
-      snapshot
+      state.snapshot
       text)
       [(Ok _) (Ok path)]
       [(Err message)
@@ -2709,11 +2801,15 @@
                   dep.alias))))])]
     [(CompilerPkgKindBin)
       (let
-        [manifest-dir : String (load.compiler-load-dirname manifest-path)]
+        [manifest-dir : String
+          (load.compiler-load-dirname (string.copy (& manifest-path)))]
         [lock-state
           (try
             (build-load-package-lock
-              (owned_view.compiler-owned-shared-view manifest-dir)))]
+              (& paths.lock-controls)
+              (& manifest-path)
+              (& manifest.source-text)
+              (& manifest.lock-input)))]
         [resolved
           (try
             (build-package-resolve-deps-with-lock
@@ -2748,7 +2844,8 @@
               manifest.settings
               manifest.source-digest
               manifest.source-text
-              manifest.entry-boundary))))]))
+              manifest.entry-boundary
+              manifest.lock-input))))]))
 
 (define (build-package-normalize-manifest-path [manifest-path : String])
   (:cold) : String
@@ -4930,7 +5027,9 @@
             (let
               [dep-manifest-path : String
                 (fs.path-join (& dep-dir) "typelisp.pkg")]
-              (match (build-load-manifest (string.copy (& dep-manifest-path)))
+              (match (build-admit-manifest
+                (string.copy (& dep-manifest-path))
+                false)
                 [(Err _) unit]
                 [(Ok dep-manifest)
                   (set!
@@ -8478,6 +8577,7 @@
         (string.copy (& paths.cwd)))
       (& (load.compiler-load-serial-test-session-state))
       1
+      (byte_buf.new)
       (events.machine?))))
 
 (define (build-package-run-doctest-worker

@@ -1,0 +1,4 @@
+path	required	advisory	reason
+scripts/lib-package-lock-test-wait.sh	stage2-cli-build-run-and-chooser-smoke	-	Package publication race and interruption probes in the CLI transcript.
+tests/fixtures/package_edit_writer.tl	stage2-cli-build-run-and-chooser-smoke	-	Test client for recoverable edits exercised by the CLI transcript.
+scripts/cli-help-undocumented.tsv	cli-help-surface	-	The CLI help audit checks private worker options against this inventory.

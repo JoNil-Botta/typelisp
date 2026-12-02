@@ -1,3 +1,4 @@
+(import package_lock_core as package_edit)
 (import package_cache_core)
 (import cli_event_core as events)
 (import compiler_diagnostic as cdiag)
@@ -3185,10 +3186,11 @@
   [command : process.ProcessCommand]
   [state : (& load.CompilerLoadSessionState)]
   [start : i64]
+  [prefix-bytes : byte_buf.ByteBuf]
   [machine? : bool]) : ResultSourceToolWorkerCommand
   (let
     [payload : SourceToolWorkerPayload
-      (SourceToolWorkerPayload (process.args-empty) (byte_buf.new))]
+      (SourceToolWorkerPayload (process.args-empty) prefix-bytes)]
     (for [index (iterator.range start (array-length state.manifests))]
       (match (source-tool-worker-append-input
         payload
@@ -3257,8 +3259,32 @@
         (target_cfg.clone-compiler-target-cfg (& target)))]
     [worker-paths : cli_option.CompilerInvocationPaths
       (cli_option.clone-compiler-invocation-paths (& options.paths))]
+    [lock-file
+      (match (package_edit.package-edit-clone-lock (& manifest.lock-input))
+        [(Err message)
+          (return
+            (Err
+              (Reported
+                (cdiag.compiler-diagnostic-render-tool-source
+                  (&
+                    (cdiag.compiler-diagnostic-package-at-start
+                      LockPublication
+                      (string.copy manifest-path)
+                      (string.copy message)))))))]
+        [(Ok snapshot) snapshot])]
+    ;; The worker header travels on stdin. Freeze the pair before dispatch,
+    ;; alongside the already acquired manifest metadata and native inputs.
     [opts : process.ProcessStringList
-      (source-tool-worker-append-manifest a3 manifest)]
+      (source-tool-args-append
+        (source-tool-args-append
+          (source-tool-worker-append-option
+            (source-tool-worker-append-manifest a3 manifest)
+            "--worker-edit-input"
+            (string.int->string (string.string-length (& manifest.source-text))))
+          (if lock-file.existed
+            "present"
+            "absent"))
+        (string.int->string (string.string-length (& lock-file.source))))]
     ;; The subprocess runs the unified compiler image with a build subcommand.
     (set! worker-paths.executable (string.copy (& exe)))
     (set!
@@ -3311,6 +3337,11 @@
             (string.copy (& options.paths.cwd)))
           (& (load.compiler-load-serial-test-session-state))
           1
+          (byte_buf.append-bytes
+            (byte_buf.append-bytes
+              (byte_buf.new)
+              (byte_buf.str-as-bytes (& manifest.source-text)))
+            (byte_buf.str-as-bytes (& lock-file.source)))
           (events.machine?))
           [(Ok command) command]
           [(Err failure) (return (Err (ManifestFailure failure)))])]

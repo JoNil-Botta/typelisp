@@ -1,6 +1,5 @@
 ;# Windows x64 socket ownership, sockaddr, error and readiness boundary.
 (cfg windows (import stdlib.arena))
-(cfg windows (import stdlib.time))
 (import stdlib.net)
 (import stdlib.net.ip)
 (cfg windows (import stdlib.net_windows_winsock as ws))
@@ -175,9 +174,8 @@
   (defstruct Slot
     (:opaque)
     (:cleanup cleanup-slot)
-    (lock i64)
-    (generation i64)
-    (live i64)
+    (lifecycle i64)
+    (claim i64)
     (socket u64)
     (refs (MutPtr i64))
     (family i64)
@@ -197,7 +195,10 @@
     (slots (MutPtr Slot) (:opaque))
     (counts (MutPtr i64) (:opaque))))
 
-;: Process-lifetime slots with a separate lock and generation per owner.
+;: Each generation uses eight states. In the first word, base is free,
+;: base+1 reserved, base+2 published, and base+4 revoked. The second word
+;: starts at base+2. An exclusive operation adds one and the revoker adds
+;: two. Whichever reaches base+4 performs cleanup before freeing the slot.
 (cfg
   windows
   (define registry : Registry
@@ -373,42 +374,31 @@
             [p : (MutPtr Slot)
               (unsafe
                 (ptr-offset registry.slots i))]
-            [lock : (MutPtr i64)
+            [state
               (unsafe
                 (ptr-cast p : (MutPtr i64)))]
-            (when
-              (=
-                (unsafe
-                  (atomic-cas! lock 0 1))
-                0)
-              (when
-                (and
-                  (=
-                    (unsafe
-                      (deref p).live)
-                    0)
-                  (<
-                    (unsafe
-                      (deref p).generation)
-                    (/ 9223372036854775807 (capacity))))
-                (let
-                  [generation : i64
-                    (+
-                      1
-                      (unsafe
-                        (deref p).generation))]
-                  (unsafe
-                    (set! (deref p).generation generation)
-                    (set! (deref p).socket socket)
-                    (set! (deref p).refs refs)
-                    (set! (deref p).family family)
-                    (set! (deref p).arena-handle home)
-                    (set! (deref p).owner (ws.WinsockAcquired lease))
-                    (set! (deref p).live 1)
-                    (atomic-store! lock 0))
-                  (return (net.Created (+ (* generation (capacity)) i)))))
+            [old
               (unsafe
-                (atomic-store! lock 0))))
+                (atomic-load state))]
+            (when
+              (and
+                (= (% old 8) 0)
+                (< (/ old 8) (/ 9223372036854775807 (capacity)))
+                (=
+                  (unsafe
+                    (atomic-cas! state old (+ old 1)))
+                  old))
+              (let
+                [live (+ old 10)]
+                (unsafe
+                  (set! (deref p).socket socket)
+                  (set! (deref p).refs refs)
+                  (set! (deref p).family family)
+                  (set! (deref p).arena-handle home)
+                  (set! (deref p).owner (ws.WinsockAcquired lease))
+                  (atomic-store! (ptr-offset state 1) live)
+                  (atomic-store! state live))
+                (return (net.Created (+ (* (/ live 8) (capacity)) i))))))
           (+= i 1))
         (unsafe
           (release-socket refs table socket))
@@ -444,39 +434,36 @@
 (cfg
   windows
   (unsafe
-    (define (lock-token [token : i64] [closing? : bool]) : SlotLookup
+    (define (lock-token [token : i64]) : SlotLookup
       (when
         (< token (capacity))
         (return (LookupError (net.error (net.Closed)))))
       (let
-        [p : (MutPtr Slot)
+        [p
           (unsafe
             (ptr-offset registry.slots (% token (capacity))))]
-        [lock : (MutPtr i64)
+        [state
           (unsafe
             (ptr-cast p : (MutPtr i64)))]
-        (while (!=
+        [live (+ (* (/ token (capacity)) 8) 2)]
+        [seen
           (unsafe
-            (atomic-cas! lock 0 1))
-          0)
-          ;; Only mandatory consuming close can wait for an in-flight call.
-          ;; Every native operation holding the lock is nonblocking or sliced.
-          (unless closing? (return (LookupError (net.error (net.Busy)))))
-          (time.windows-sleep 1))
-        (if (and
+            (atomic-cas! (ptr-offset state 1) live (+ live 1)))]
+        [published?
           (=
             (unsafe
-              (deref p).live)
-            1)
-          (=
-            (unsafe
-              (deref p).generation)
-            (/ token (capacity))))
-          (Locked p)
-          (begin
-            (unsafe
-              (atomic-store! lock 0))
-            (LookupError (net.error (net.Closed)))))))))
+              (atomic-load state))
+            live)]
+        (when (and (= seen live) published?) (return (Locked p)))
+        (when
+          (= seen live)
+          (unsafe
+            (unlock p)))
+        (LookupError
+          (net.error
+            (if (and (= seen (+ live 1)) published?)
+              (net.Busy)
+              (net.Closed))))))))
 
 ;: Dispatch holds this slot lock throughout the one bounded host operation.
 (cfg
@@ -498,49 +485,79 @@
   windows
   (unsafe
     (define (unlock [p : (MutPtr Slot)]) : unit
-      (unsafe
-        (atomic-store! (ptr-cast p : (MutPtr i64)) 0)))))
+      (let
+        [state
+          (unsafe
+            (ptr-cast p : (MutPtr i64)))]
+        [seen
+          (unsafe
+            (atomic-fetch-add! (ptr-offset state 1) -1))]
+        (when
+          (= (% seen 8) 5)
+          (let
+            [_closed
+              (unsafe
+                (close-slot p (- seen 5)))]
+            unit))))))
+
+;: The close CAS revokes only the named generation. Adding two to its claim
+;: transfers cleanup to the active operation, or claims cleanup immediately.
+(cfg
+  windows
+  (unsafe
+    (define (close-token [token : i64] [calls : (&mut i64)]) : net.NetStep
+      (when (< token (capacity)) (return (net.Failed (net.error (net.Closed)))))
+      (let
+        [p
+          (unsafe
+            (ptr-offset registry.slots (% token (capacity))))]
+        [state
+          (unsafe
+            (ptr-cast p : (MutPtr i64)))]
+        [base (* (/ token (capacity)) 8)]
+        [live (+ base 2)]
+        (unless
+          (=
+            (unsafe
+              (atomic-cas! state live (+ base 4)))
+            live)
+          (return (net.Failed (net.error (net.Closed)))))
+        (unless
+          (=
+            (unsafe
+              (atomic-fetch-add! (ptr-offset state 1) 2))
+            live)
+          (return (net.Complete)))
+        (set! (deref calls) 1)
+        (unsafe
+          (close-slot p base))))))
 
 (cfg
   windows
   (unsafe
-    (define (lock-owner [token : i64] [closing? : bool]) : OwnerLookup
-      (let
-        [p : (MutPtr Slot)
-          (match (unsafe
-            (lock-token token closing?))
-            [(LookupError e) (return (OwnerError e))]
-            [(Locked slot) slot])]
-        [lookup : OwnerLookup
-          (match (unsafe
-            (deref p).owner)
-            [(WinsockAcquireErr _)
-              (OwnerError (net.error (net.AdapterCorrupt)))]
-            [(WinsockAcquired lease)
-              (let
-                [table : ws.WinsockTableResult
-                  (unsafe
-                    (ws.winsock-table-for-lease (& lease)))]
-                (unsafe
-                  (set! (deref p).owner (ws.WinsockAcquired lease)))
-                (match table
-                  [(WinsockTableErr e)
-                    (OwnerError (net.step-error (create-error e)))]
-                  [(WinsockTableOk t)
-                    (Owner
-                      (BorrowedSocket
-                        p
-                        (unsafe
-                          (deref p).socket)
-                        (unsafe
-                          (deref p).family)
-                        t))]))])]
-        (match lookup
-          [(OwnerError _)
+    (define (borrow-locked [p : (MutPtr Slot)]) : OwnerLookup
+      (match (unsafe
+        (deref p).owner)
+        [(WinsockAcquireErr _) (OwnerError (net.error (net.AdapterCorrupt)))]
+        [(WinsockAcquired lease)
+          (let
+            [table
+              (unsafe
+                (ws.winsock-table-for-lease (& lease)))]
             (unsafe
-              (unlock p))]
-          [_ unit])
-        lookup))))
+              (set! (deref p).owner (ws.WinsockAcquired lease)))
+            (match table
+              [(WinsockTableErr e)
+                (OwnerError (net.step-error (create-error e)))]
+              [(WinsockTableOk t)
+                (Owner
+                  (BorrowedSocket
+                    p
+                    (unsafe
+                      (deref p).socket)
+                    (unsafe
+                      (deref p).family)
+                    t))]))]))))
 
 ;: Pin the shared socket before dropping the generation-checked source lock.
 ;: The pin and fresh lease transfer to publish, including its rollback path.
@@ -553,7 +570,7 @@
       [home : i64]
       [table : ws.WinsockTable]) : net.NetStep
       (match (unsafe
-        (lock-token token false))
+        (lock-token token))
         [(LookupError e)
           (ws.cleanup-winsock-lease lease)
           (net.Failed e)]
@@ -577,23 +594,22 @@
 (cfg
   windows
   (unsafe
-    (define (close-locked [owner : BorrowedSocket]) : net.NetStep
+    (define (close-slot [p : (MutPtr Slot)] [base : i64]) : net.NetStep
       (let
-        [p : (MutPtr Slot) owner.slot]
-        (unsafe
-          (set! (deref p).live 0)
-          (set! (deref p).socket ws.winsock-invalid-socket))
-        (let
-          [step : net.NetStep
-            (unsafe
-              (release-socket (deref p).refs owner.table owner.socket))]
+        [step
           (match (unsafe
-            (deref p).owner)
-            [(WinsockAcquired lease) (ws.cleanup-winsock-lease lease)]
-            [_ unit])
-          (unsafe
-            (set!
-              (deref p).owner
-              (ws.WinsockAcquireErr (ws.WinsockLeaseInvalid)))
-            (retire (deref p).arena-handle))
-          step)))))
+            (borrow-locked p))
+            [(OwnerError e) (net.Failed e)]
+            [(Owner owner)
+              (unsafe
+                (set! (deref p).socket ws.winsock-invalid-socket)
+                (release-socket (deref p).refs owner.table owner.socket))])]
+        (match (unsafe
+          (deref p).owner)
+          [(WinsockAcquired lease) (ws.cleanup-winsock-lease lease)]
+          [_ unit])
+        (unsafe
+          (set! (deref p).owner (ws.WinsockAcquireErr (ws.WinsockLeaseInvalid)))
+          (retire (deref p).arena-handle)
+          (atomic-store! (ptr-cast p : (MutPtr i64)) base))
+        step))))

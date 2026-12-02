@@ -13,9 +13,40 @@
     [(OkTimeMs ms) ms]
     [_ -1]))
 
-;: Pass this capability to net.udp-bind on Windows x64.
+;: Prepare the process-wide DLL table before starting a budgeted operation.
+;: A later adapter construction retries a failed load.
 (define (adapter) : net.NetAdapter
-  (net.NetAdapter 0 now-ms dispatch))
+  (cfg
+    windows
+    (match (unsafe
+      (ws.winsock-ensure-table))
+      [(WinsockTableOk _) (net.NetAdapter 0 now-ms dispatch)]
+      [(WinsockTableErr e)
+        (net.NetAdapter
+          (match e
+            [(WinsockLoadUnavailable code) (cast code : i64)]
+            [_ -1])
+          now-ms
+          unavailable-dispatch)])
+    (net.NetAdapter 0 now-ms dispatch)))
+
+(cfg
+  windows
+  (define (unavailable-dispatch
+    [context : i64]
+    [req : net.NetRequest]
+    [buffer : buf.ByteBuf]) : net.NetReply
+    (let
+      [host (net.NetAdapter context now-ms unavailable-dispatch)]
+      [step
+        (match (core.setup-limit host req 0)
+          [(Err e) (net.Failed e)]
+          [(Ok)
+            (if (< context 0)
+              (core.unavailable)
+              (core.create-error
+                (ws.WinsockLoadUnavailable (cast context : u32))))])]
+      (net.NetReply step buffer 0))))
 
 ;: On failure the caller still owns the fresh lease and the socket.
 (cfg
@@ -120,6 +151,14 @@
       [host : net.NetAdapter]
       [req : net.NetRequest]
       [calls : (&mut i64)]) : net.NetStep
+      ;; Direct dispatch also requires a prepared adapter. A published table
+      ;; stays available for the process lifetime.
+      (unless
+        (=
+          (unsafe
+            (atomic-load (ptr-addr-of ws.winsock-publication-state)))
+          2)
+        (return (core.unavailable)))
       (let
         [home : i64 (arena.tl_arena_make_small)]
         [dup? : bool
@@ -394,27 +433,42 @@
   windows
   (unsafe
     (define (operate
+      [host : net.NetAdapter]
       [socket : u64]
       [family : i64]
       [table : ws.WinsockTable]
       [req : net.NetRequest]
-      [buffer : (&mut buf.ByteBuf)]) : net.NetStep
+      [buffer : (&mut buf.ByteBuf)]
+      [calls : (&mut i64)]) : net.NetStep
       (match req.operation
-        [(LocalAddress)
+        [(or (WaitRead) (WaitWrite))
+          (when
+            (req.limits.canceled)
+            (return (net.Failed (net.error (net.Canceled)))))
+          (match (net.wait-slice host req.limits)
+            [(SliceError e) (return (net.Failed e))]
+            [(SliceMs left)
+              (let
+                [read?
+                  (match req.operation
+                    [(WaitRead) true]
+                    [_ false])]
+                (set! (deref calls) 1)
+                (return
+                  (unsafe
+                    (core.wait-one
+                      table
+                      socket
+                      read?
+                      (if (< req.value left)
+                        req.value
+                        left)))))])]
+        [_ unit])
+      (set! (deref calls) 1)
+      (match req.operation
+        [(or (LocalAddress) (PeerAddress) (Preflight))
           (unsafe
             (socket-name table socket family req))]
-        [(PeerAddress)
-          (unsafe
-            (socket-name table socket family req))]
-        [(Preflight)
-          (unsafe
-            (socket-name table socket family req))]
-        [(WaitRead)
-          (unsafe
-            (core.wait-one table socket true req.value))]
-        [(WaitWrite)
-          (unsafe
-            (core.wait-one table socket false req.value))]
         [(ConnectDatagram)
           (when
             (!= family (net.address-family req.address))
@@ -457,11 +511,24 @@
         (not (net.limits-valid? req.limits))
         (return (net.Failed (net.error (net.InvalidRange)))))
       (match req.operation
-        [(Close) unit]
-        [_
-          (match (core.setup-limit host req 0)
-            [(Err e) (return (net.Failed e))]
-            [_ unit])])
+        [(Close)
+          (return
+            (unsafe
+              (core.close-token req.token calls)))]
+        [_ unit])
+      (match req.operation
+        [(Preflight)
+          (when
+            (or (< req.value 0) (> req.value 1))
+            (return (net.Failed (net.error (net.InvalidRange)))))]
+        [(or (WaitRead) (WaitWrite))
+          (when
+            (or (< req.value 1) (> req.value 100))
+            (return (net.Failed (net.error (net.InvalidRange)))))]
+        [_ unit])
+      (match (core.setup-limit host req 0)
+        [(Err e) (return (net.Failed e))]
+        [_ unit])
       (match req.operation
         [(Create)
           (when (!= req.token -1) (return (core.corrupt)))
@@ -470,7 +537,7 @@
               (create host req calls)))]
         [(Duplicate)
           (match (unsafe
-            (core.lock-token req.token false))
+            (core.lock-token req.token))
             [(LookupError e) (return (net.Failed e))]
             [(Locked p)
               (unsafe
@@ -479,26 +546,28 @@
             (unsafe
               (create host req calls)))]
         [_ unit])
-      (let
-        [closing? : bool
-          (match req.operation
-            [(Close) true]
-            [_ false])]
-        (match (unsafe
-          (core.lock-owner req.token closing?))
-          [(OwnerError e) (net.Failed e)]
-          [(Owner owner)
-            (set! (deref calls) 1)
-            (let
-              [step : net.NetStep
-                (if closing?
+      (match (unsafe
+        (core.lock-token req.token))
+        [(LookupError e) (net.Failed e)]
+        [(Locked p)
+          (let
+            [step
+              (match (unsafe
+                (core.borrow-locked p))
+                [(OwnerError e) (net.Failed e)]
+                [(Owner owner)
                   (unsafe
-                    (core.close-locked owner))
-                  (unsafe
-                    (operate owner.socket owner.family owner.table req buffer)))]
-              (unsafe
-                (core.unlock owner.slot))
-              step)])))))
+                    (operate
+                      host
+                      owner.socket
+                      owner.family
+                      owner.table
+                      req
+                      buffer
+                      calls))])]
+            (unsafe
+              (core.unlock p))
+            step)]))))
 
 ;: Validate capability context and hand back the original transfer storage.
 (define (dispatch
@@ -513,7 +582,11 @@
         (cfg
           windows
           (unsafe
-            (dispatch-step (adapter) _req (&mut buffer) (&mut calls)))
+            (dispatch-step
+              (net.NetAdapter 0 now-ms dispatch)
+              _req
+              (&mut buffer)
+              (&mut calls)))
           (net.Failed (net.error (net.UnsupportedTarget)))))]
     (net.NetReply step buffer calls)))
 

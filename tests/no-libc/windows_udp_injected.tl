@@ -71,9 +71,14 @@
   0)
 (define ticks : i64
   100)
+(define tick-step : i64
+  0)
 
 (define (now-ms [_context : i64]) : i64
-  ticks)
+  (let
+    [now ticks]
+    (+= ticks tick-step)
+    now))
 
 (define (script-adapter) : net.NetAdapter
   (net.NetAdapter 0 now-ms script-dispatch))
@@ -460,9 +465,10 @@
       (=
         (unsafe
           (deref timeout).microseconds)
-        (if (= fault wait-expiry)
-          20000
-          100000)))
+        (cond
+          [(= tick-step 13) 7000]
+          [(= fault wait-expiry) 20000]
+          [else 100000])))
     "bounded fresh select")
   (+= waits 1)
   (when (= fault wait-expiry) (set! ticks 120))
@@ -657,6 +663,99 @@
     (test.assert-i64-eq closes (+ before 1) "final reference closes once")
     (test.assert-i64-eq startups cleanups "all owner leases discharged")))
 
+(define (cancel-second-probe) : bool
+  (+= probes 1)
+  (= probes 2))
+
+;: Advance time between dispatch validation and select on a live socket.
+(define (dispatch-boundaries) : unit
+  (set! fault 0)
+  (let
+    [token (new-token (net.Create) -1)]
+    [req (net.request (net.WaitRead) (net.Datagram) token)]
+    [before waits]
+    (set! req.value 100)
+    (set! req.limits (net.NetLimits (net.Deadline 120) net.never-canceled 1))
+    (set! ticks 100)
+    (set! tick-step 13)
+    (let
+      [reply (script-dispatch 0 req (buf.new))]
+      (test.assert-i64-eq reply.calls 1 "clamped wait"))
+    (set! req.operation (net.WaitWrite))
+    (set! ticks 100)
+    (set! tick-step 20)
+    (let
+      [reply (script-dispatch 0 req (buf.new))]
+      (test.assert-i64-eq reply.calls 0 "expired before select")
+      (match reply.step
+        [(Failed e)
+          (match e.kind
+            [(TimedOut) unit]
+            [_ (io.panic "expired wait kind")])]
+        [_ (io.panic "expired wait")]))
+    (set! ticks 100)
+    (set! probes 0)
+    (set! req.limits (net.NetLimits (net.Deadline 120) cancel-second-probe 1))
+    (match (script-dispatch 0 req (buf.new)).step
+      [(Failed e)
+        (match e.kind
+          [(Canceled) unit]
+          [_ (io.panic "cancel priority")])]
+      [_ (io.panic "canceled select")])
+    (test.assert-i64-eq waits (+ before 1) "only clamped select reached host")
+    (set! ticks 100)
+    (set! tick-step 0)
+    (set! req.operation (net.Preflight))
+    (set! req.limits (net.default-limits))
+    (let
+      [peers peer-calls]
+      (for [i (iterator.range 0 2)]
+        (set!
+          req.value
+          (if (= i 0)
+            -1
+            2))
+        (let
+          [reply (script-dispatch 0 req (buf.new))]
+          (test.assert-i64-eq reply.calls 0 "invalid preflight costs no calls")
+          (match reply.step
+            [(Failed e)
+              (match e.kind
+                [(InvalidRange) unit]
+                [_ (io.panic "preflight kind")])]
+            [_ (io.panic "invalid preflight accepted")])))
+      (test.assert-i64-eq
+        peer-calls
+        peers
+        "invalid preflight skipped getpeername"))
+    (close-token token)))
+
+;: Hold a claim across close. Revocation must finish before this claim returns.
+(cfg
+  windows
+  (define (deferred-close) : unit
+    (let
+      [token (new-token (net.Create) -1)]
+      [before closes]
+      [leases cleanups]
+      (match (unsafe
+        (core.lock-token token))
+        [(LookupError _) (io.panic "claim live owner")]
+        [(Locked slot)
+          (close-token token)
+          (match (owner-step (net.PeerAddress) token)
+            [(Failed e)
+              (match e.kind
+                [(Closed) unit]
+                [_ (io.panic "claim revoked generation")])]
+            [_ (io.panic "revoked owner live")])
+          (test.assert-i64-eq closes before "active socket retained")
+          (test.assert-i64-eq cleanups leases "active startup retained")
+          (unsafe
+            (core.unlock slot))])
+      (test.assert-i64-eq closes (+ before 1) "last user closes socket")
+      (test.assert-i64-eq cleanups (+ leases 1) "last user releases startup"))))
+
 (define (run-cases) : unit
   (cfg
     windows
@@ -668,6 +767,9 @@
           [_ (io.panic "loader code domain")])]
       [_ (io.panic "loader failure")])
     unit)
+  (dispatch-boundaries)
+  (cfg windows (deferred-close) unit)
+  (set! waits 0)
   (reused-handle)
   (duplicate-race true)
   (duplicate-race false)
@@ -972,6 +1074,36 @@
   (test.assert-i64-eq closes creates "lexical close did not retry"))
 
 (define (main) : i64
+  (cfg
+    windows
+    (let
+      [req (net.request (net.Create) (net.Datagram) -1)]
+      [cold (udp.dispatch 0 req (buf.new))]
+      (test.assert-i64-eq cold.calls 0 "unprepared dispatch cannot load DLL")
+      (match cold.step
+        [(Failed e)
+          (match e.kind
+            [(Unavailable) unit]
+            [_ (io.panic "cold dispatch kind")])]
+        [_ (io.panic "unprepared dispatch initialized Winsock")])
+      (let
+        [prepared (udp.adapter)]
+        (test.assert-i64-eq
+          (unsafe
+            (atomic-load (ptr-addr-of ws.winsock-publication-state)))
+          2
+          "adapter prepares all exports")
+        (set! req.limits (net.NetLimits (net.NoDeadline) net.never-canceled 1))
+        (let
+          [warm (prepared.dispatch prepared.context req (buf.new))]
+          (test.assert-i64-eq warm.calls 1 "one startup work unit")
+          (match warm.step
+            [(Failed e)
+              (match e.kind
+                [(WorkExhausted) unit]
+                [_ (io.panic "warm budget")])]
+            [_ (io.panic "one-unit bind published")]))))
+    unit)
   (match (ws.winsock-acquire)
     [(WinsockAcquireErr _) (io.panic "acquire Winsock")]
     [(WinsockAcquired owner)

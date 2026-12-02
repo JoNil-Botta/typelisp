@@ -128,16 +128,13 @@
   (tail i64)
   (count i64))
 
-;: One cell per advertised byte, shared by both FIFOs. Recycle consumed cells
-;: before taking virgin cells. Sequence numbers also identify stale acknowledgments.
-(defstruct Cell
-  (value u8)
-  (sequence i64)
-  (next i64))
-
-;: Preallocated receive cells, free list and the two stream cursors.
+;: Both stream FIFOs share one slot per advertised byte. Parallel arrays avoid
+;: padding around the byte and the link. The window ceiling fits a signed i32
+;: index, including the -1 sentinel. Sequence numbers span the i64 byte budget.
 (defstruct OutputPool
-  (cells (__tl_dyn-array Cell))
+  (values (__tl_dyn-array u8))
+  (sequences (__tl_dyn-array i64))
+  (links (__tl_dyn-array i32))
   (used i64)
   (free i64)
   (sequence i64)
@@ -168,6 +165,8 @@
   (env Environment)
   (command String)
   (phase Phase)
+  (exec-sent bool)
+  (awaiting-reply bool)
   (flags HalfClose)
   (exit Exit)
   (has-exit bool)
@@ -270,7 +269,15 @@
           (SetEnv name value)])]
     [empty (Queue -1 -1 0)]
     [output
-      (OutputPool (__tl_make-array Cell limits.window) 0 -1 0 empty empty)]
+      (OutputPool
+        (__tl_make-array u8 limits.window)
+        (__tl_make-array i64 limits.window)
+        (__tl_make-array i32 limits.window)
+        0
+        -1
+        0
+        empty
+        empty)]
     (Ready
       (Session
         (Core
@@ -280,6 +287,8 @@
           checked-env
           command
           (Configured)
+          false
+          false
           (HalfClose false false false false false false)
           (MissingExit)
           false
@@ -325,13 +334,13 @@
           (begin
             (set! slot pool.used)
             (set! pool.used (+ pool.used 1)))
-          (set! pool.free (array-ref pool.cells slot).next))
-        (set!
-          (array-ref pool.cells slot)
-          (Cell (buf.bytes-ref bytes i) pool.sequence -1))
+          (set! pool.free (cast (array-ref pool.links slot) : i64)))
+        (set! (array-ref pool.values slot) (buf.bytes-ref bytes i))
+        (set! (array-ref pool.sequences slot) pool.sequence)
+        (set! (array-ref pool.links slot) -1)
         (if (< q.tail 0)
           (set! q.head slot)
-          (set! (array-ref pool.cells q.tail).next slot))
+          (set! (array-ref pool.links q.tail) (cast slot : i32)))
         (set! q.tail slot)
         (set! q.count (+ q.count 1))
         (set! pool.sequence (+ pool.sequence 1))
@@ -354,15 +363,15 @@
     [slot q.head]
     (when (< slot 0) (return (Read 0 0)))
     (let
-      [first (array-ref pool.cells slot).sequence]
+      [first (array-ref pool.sequences slot)]
       [i : i64 0]
       [n (math.i64-min limit (buf.bytes-mut-length dest))]
       (while (and
         (>= slot 0)
         (< i n)
-        (= (array-ref pool.cells slot).sequence (+ first i)))
-        (buf.bytes-set! dest i (array-ref pool.cells slot).value)
-        (set! slot (array-ref pool.cells slot).next)
+        (= (array-ref pool.sequences slot) (+ first i)))
+        (buf.bytes-set! dest i (array-ref pool.values slot))
+        (set! slot (cast (array-ref pool.links slot) : i64))
         (set! i (+ i 1)))
       (Read first i))))
 
@@ -380,8 +389,8 @@
     (while (< i n)
       (let
         [slot q.head]
-        (set! q.head (array-ref pool.cells slot).next)
-        (set! (array-ref pool.cells slot).next pool.free)
+        (set! q.head (cast (array-ref pool.links slot) : i64))
+        (set! (array-ref pool.links slot) (cast pool.free : i32))
         (set! pool.free slot))
       (set! i (+ i 1)))
     (set! q.count (- q.count n))
@@ -500,15 +509,10 @@
     [(Opening) false]
     [_ true]))
 
-;: Test the interval in which the peer may report an exit.
-(define (exec-sent? [p : (& Phase)]) : bool
-  (match p
-    [(ExecPending) true]
-    [(Running) true]
-    [_ false]))
-
 ;: Issue the one correlated exec request.
 (define (send-exec! [c : (&mut Core)]) : Decision
+  (set! c.exec-sent true)
+  (set! c.awaiting-reply true)
   (enter! c (ExecPending))
   (Progress (SendExec c.remote (string.copy (& c.command)))))
 
@@ -583,14 +587,14 @@
         (<= n 0)
         (> n q.count)
         (> n c.limits.chunk)
-        (!= (array-ref c.output.cells slot).sequence sequence))
+        (!= (array-ref c.output.sequences slot) sequence))
       (return (invalid)))
     ;; Acknowledgments can cover only a prefix of one observable run.
     (while (< i n)
       (when
-        (!= (array-ref c.output.cells slot).sequence (+ sequence i))
+        (!= (array-ref c.output.sequences slot) (+ sequence i))
         (return (invalid)))
-      (set! slot (array-ref c.output.cells slot).next)
+      (set! slot (cast (array-ref c.output.links slot) : i64))
       (set! i (+ i 1)))
     (discard! (&mut c.output) stream n)
     (when (= c.pending-credit 0) (set! c.credit-since c.now))
@@ -624,6 +628,7 @@
           (let
             [action (SendEnv remote (string.copy name) (string.copy value))]
             (set! c.env (NoEnv))
+            (set! c.awaiting-reply true)
             (enter! c (EnvPending))
             (Progress action))])]
     [(OpenFailure code text language)
@@ -654,19 +659,19 @@
   ;; this dispatch so none of them can inadvertently pop the request slot.
   (match event
     [(RequestReply ok)
-      (match c.phase
-        [(EnvPending)
-          (if ok
-            (send-exec! c)
-            (refuse! c (RefusedEnv)))]
-        [(ExecPending)
-          (if ok
-            (begin
-              (set! c.flags.accepted true)
-              (enter! c (Running))
-              (quiet))
-            (refuse! c (RefusedExec)))]
-        [_ (Stop (LateReply) (Idle))])]
+      (when (not c.awaiting-reply) (return (Stop (LateReply) (Idle))))
+      (set! c.awaiting-reply false)
+      (when c.flags.local-close (return (quiet)))
+      (if c.exec-sent
+        (if ok
+          (begin
+            (set! c.flags.accepted true)
+            (enter! c (Running))
+            (quiet))
+          (refuse! c (RefusedExec)))
+        (if ok
+          (send-exec! c)
+          (refuse! c (RefusedEnv))))]
     [(Adjustment amount)
       (let
         [n (cast amount : i64)]
@@ -699,9 +704,7 @@
                 (MissingReply (phase-value (& c.phase))))])
           action))]
     [(ExitStatus reply code)
-      (when
-        (or reply c.has-exit (not (exec-sent? (& c.phase))))
-        (return (invalid)))
+      (when (or reply c.has-exit (not c.exec-sent)) (return (invalid)))
       (set! c.has-exit true)
       (set! c.exit (Status (cast code : i64)))
       (quiet)]
@@ -710,7 +713,7 @@
         (or
           reply
           c.has-exit
-          (not (exec-sent? (& c.phase)))
+          (not c.exec-sent)
           (not (valid-signal? (& name) c.limits.metadata-cap))
           (not (valid-text? (& text) c.limits.metadata-cap))
           (not (valid-text? (& language) c.limits.metadata-cap)))
@@ -776,14 +779,8 @@
 ;: At most one cancellation changes state or emits sends. Repeated local
 ;: cancellation observations are inert even after ordinary work is exhausted.
 (define (cancel! [c : (&mut Core)]) : Decision
-  (when
-    (match c.close-cause
-      [(CancelledClose) true]
-      [_ false])
-    (return (quiet)))
   (set! c.close-cause (CancelledClose))
   (when (not (bound? (& c.phase))) (return (Stop (Cancelled) (Idle))))
-  (when c.flags.local-close (return (quiet)))
   (set! c.flags.local-close true)
   (let
     [send-eof (and c.flags.accepted (not c.flags.local-eof))]
@@ -796,12 +793,22 @@
 
 ;: Charge one operation and apply one semantic input.
 (define (transition! [c : (&mut Core)] [event : Event]) : Decision
+  ;; An existing close owns its outcome and deadline. Repeated cancellation
+  ;; cannot consume the budget for observations while awaiting the peer.
+  (when
+    (and
+      c.flags.local-close
+      (match (& event)
+        [(Cancel) true]
+        [_ false]))
+    (return (quiet)))
   ;; Reserve teardown progress after a data or control flood. Cancellation
   ;; can issue one close attempt. Peer close and disconnect terminate.
   (when
     (= c.remaining-events 0)
     (return
       (match event
+        [(Channel id (PeerEof)) (channel! c id (PeerEof))]
         [(Channel id (PeerClose)) (channel! c id (PeerClose))]
         [(Cancel) (cancel! c)]
         [(Disconnect) (Stop (Disconnected) (Idle))]

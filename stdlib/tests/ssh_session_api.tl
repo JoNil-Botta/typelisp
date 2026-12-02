@@ -238,8 +238,8 @@
     [7 (Row "001111" (channel (ssh.PeerClose)))]
     [8 (Row "001100" (channel (ssh.RequestReply true)))]
     [9 (Row "001100" (channel (ssh.RequestReply false)))]
-    [10 (Row "000110" (channel (ssh.ExitStatus false 1)))]
-    [11 (Row "000110" (channel (ssh.ExitSignal false "TERM" false "" "")))]
+    [10 (Row "000111" (channel (ssh.ExitStatus false 1)))]
+    [11 (Row "000111" (channel (ssh.ExitSignal false "TERM" false "" "")))]
     [12 (Row "001111" (channel (ssh.UnknownRequest false 0)))]
     [13 (Row "111111" (ssh.GlobalRequest false 0))]
     [14 (Row "000000" (ssh.GlobalReply))]
@@ -336,6 +336,7 @@
     [s (make-phase 3)]
     (set! s (advance s (output (ssh.Stderr) "1234") (ssh.Idle)))
     (set! s (advance s (output (ssh.Stderr) "5678") (ssh.Idle)))
+    (set! s (advance s (channel (ssh.PeerEof)) (ssh.Idle)))
     (protocol-error s (output (ssh.Stdout) "9")))
   (let
     [s (advance (make-phase 4) (channel (ssh.PeerEof)) (ssh.Idle))]
@@ -726,10 +727,11 @@
       [s (accepted l 0 1)]
       (set! s (advance s (output (ssh.Stderr) "1234") (ssh.Idle)))
       (set! s (advance s (output (ssh.Stderr) "5678") (ssh.Idle)))
+      (set! s (advance s (channel (ssh.PeerEof)) (ssh.Idle)))
       (let
         [r (finish s (channel (ssh.PeerClose)) (ssh.SendClose 3))]
         (test.assert-true
-          (and r.flags.local-close r.flags.peer-close)
+          (and r.flags.local-close r.flags.peer-close r.flags.peer-eof)
           "reserved close"))))
   (let
     [s
@@ -762,7 +764,121 @@
       (set! s (advance s (ssh.Poll) (ssh.SendData 3 (buf.from-string "cd"))))
       (test.assert-i64-eq (ssh.flow (& s)).remote-window 6 "app chunk framing"))))
 
+(define (cancelled-request [phase : i64] [ok : bool]) : ssh.Session
+  (let
+    [s (advance (make-phase phase) (output (ssh.Stderr) "pre") (ssh.Idle))]
+    [dest (buf.from-string "...")]
+    (set! s (advance s (ssh.Cancel) (ssh.SendClose 3)))
+    (set! s (advance s (channel (ssh.RequestReply ok)) (ssh.Idle)))
+    (test.assert-i64-eq
+      (ssh.peek! (& s) (ssh.Stderr) (buf.as-mut-bytes (&mut dest))).count
+      0
+      "cancelled request retains quarantine")
+    s))
+
+(define (closing-controls) : unit
+  (let
+    [p : i64 2]
+    (while (<= p 3)
+      (let
+        [s (cancelled-request p true)]
+        [r (finish s (channel (ssh.PeerClose)) (ssh.Idle))]
+        [dest (buf.from-string "...")]
+        (test.assert-true
+          (match r.reason
+            [(ssh.Cancelled) true]
+            [_ false])
+          "cancelled in-flight request")
+        (test.assert-false
+          r.flags.accepted
+          "cancelled exec never releases output")
+        (assert-run
+          (ssh.take-prefix!
+            (&mut r)
+            (ssh.Stderr)
+            (buf.as-mut-bytes (&mut dest)))
+          (& dest)
+          0
+          "pre"))
+      (let
+        [r
+          (finish
+            (cancelled-request p false)
+            (channel (ssh.RequestReply true))
+            (ssh.Idle))]
+        (test.assert-true
+          (match r.reason
+            [(ssh.LateReply) true]
+            [_ false])
+          "closed request slot rejects second reply"))
+      (set! p (+ p 1))))
+  (protocol-error (cancelled-request 2 true) (channel (ssh.ExitStatus false 1)))
+  (let
+    [s
+      (advance
+        (make-phase 5)
+        (channel (ssh.ExitStatus false 4294967295))
+        (ssh.Idle))]
+    [r (finish s (channel (ssh.PeerClose)) (ssh.Idle))]
+    (test.assert-true
+      (match r.exit
+        [(ssh.Status n) (= n 4294967295)]
+        [_ false])
+      "status in flight after local close"))
+  (let
+    [s
+      (advance
+        (cancelled-request 3 true)
+        (channel (ssh.ExitSignal false "TERM" false "" ""))
+        (ssh.Idle))]
+    (protocol-error s (channel (ssh.ExitStatus false 0))))
+  (let
+    [l (limits)]
+    (set! l.event-budget 3)
+    (let
+      [s (pending l 0 1)]
+      (set! s (advance s (output (ssh.Stdout) "x") (ssh.Idle)))
+      (set! s (advance s (channel (ssh.PeerEof)) (ssh.Idle)))
+      (protocol-error s (channel (ssh.PeerEof))))
+    (let
+      [r (finish (accepted l 0 1) (ssh.Channel 16 (ssh.PeerEof)) (ssh.Idle))]
+      (test.assert-true
+        (match r.reason
+          [(ssh.WrongRecipient) true]
+          [_ false])
+        "reserved EOF checks recipient")))
+  (let
+    [l (limits)]
+    (set! l.event-budget 5)
+    (let
+      [s (advance (pending l 0 1) (ssh.Cancel) (ssh.SendClose 3))]
+      (set! s (advance s (ssh.Observe 2) (ssh.Idle)))
+      (set! s (advance s (ssh.Cancel) (ssh.Idle)))
+      (set! s (advance s (ssh.Cancel) (ssh.Idle)))
+      (let
+        [r (finish s (ssh.Observe 3) (ssh.Idle))]
+        (test.assert-true
+          (match r.reason
+            [(ssh.TimedOut (ssh.Closing)) true]
+            [_ false])
+          "repeated cancel preserves budget and close deadline"))))
+  (let
+    [s
+      (advance
+        (make-phase 2)
+        (channel (ssh.RequestReply false))
+        (ssh.SendClose 3))]
+    (set! s (advance s (ssh.Cancel) (ssh.Idle)))
+    (let
+      [r (finish s (channel (ssh.PeerClose)) (ssh.Idle))]
+      (test.assert-true
+        (match r.reason
+          [(ssh.EnvRefused) true]
+          [_ false])
+        "cancel preserves first refusal"))))
+
 (define (suite) : unit
+  (closing-controls)
   (reserved-close-and-fields)
   (transcript)
   (phase-matrix)

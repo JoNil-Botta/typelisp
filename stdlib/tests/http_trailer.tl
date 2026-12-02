@@ -1,4 +1,5 @@
 (import stdlib.byte_buf)
+(import stdlib.io)
 (import stdlib.net.http_trailer as trailer)
 (import stdlib.net.http_trailer_policy as trailer_policy)
 (import stdlib.net.http_types)
@@ -57,26 +58,13 @@
     [spelling-bytes : (& spelling bytes) (byte_buf.str-as-bytes (& spelling))]
     (http_types.header-name-set-add declared spelling-bytes)))
 
-(define (fallback-parser) : trailer.HttpResponseTrailerParser
-  (trailer.HttpResponseTrailerParser
-    (byte_buf.new)
-    0
-    false
-    0
-    0
-    (http_types.headers-empty)
-    (http_types.header-name-set-empty)
-    (trailer_policy.trailer-policy-empty)
-    (trailer.default-response-trailer-limits)
-    (HttpResponseTrailerOpen)))
-
 (define (new-parser-with
   [limits : trailer.HttpResponseTrailerLimits]
   [declared : http_types.HttpHeaderNameSet]) : trailer.HttpResponseTrailerParser
   (match (trailer.response-trailer-parser-new limits (sample-policy) declared)
     [(HttpResponseTrailerParserNewErr _)
       (fail "valid trailer parser construction")
-      (fallback-parser)]
+      (io.panic "expected valid HTTP trailer parser")]
     [(HttpResponseTrailerParserNewOk parser) parser]))
 
 (define (new-parser) : trailer.HttpResponseTrailerParser
@@ -553,12 +541,12 @@
     [empty : String ""]
     [view : (& empty bytes) (byte_buf.str-as-bytes (& empty))]
     [parser : trailer.HttpResponseTrailerParser (new-parser)]
-    [capacity : i64 (byte_buf.capacity (& parser.line))]
+    [capacity : i64 (trailer.response-trailer-parser-line-capacity (& parser))]
     (match (trailer.response-trailer-parser-feed parser view)
       [(HttpResponseTrailerFeedNeedInput next consumed)
         (test.assert-i64-eq consumed 0 "empty trailer feed consumed")
         (test.assert-i64-eq
-          (byte_buf.capacity (& next.line))
+          (trailer.response-trailer-parser-line-capacity (& next))
           capacity
           "empty trailer feed allocation-free")
         (match (trailer.response-trailer-parser-finish next)

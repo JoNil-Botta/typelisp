@@ -178,6 +178,7 @@ hash.tl
 hashmap.tl
 leb128.tl
 net/dns/wire.tl
+net/http_body_decode.tl
 net/http_body_encode.tl
 net/http_head_codec.tl
 net/http_trailer.tl

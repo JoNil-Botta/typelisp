@@ -319,118 +319,125 @@
   (slots (__tl_dyn-array Transfer))
   (count i64))
 
-;: The two free stacks and their allocation home are process-wide. The lock
-;: protects checkout, return, and initialization. No callback runs under it.
+;: Shared staging storage. Its arena and backing allocations live for the program.
 (defstruct TransferBank
   (:opaque)
-  (home arena.Arena)
   (streams TransferStack)
-  (datagrams TransferStack)
-  (initialized? bool)
+  (datagrams TransferStack))
+
+;: A sealed handle to the permanent bank. The directory lock guards all stack access.
+(defstruct TransferPool
+  (bank (MutPtr TransferBank) (:opaque)))
+
+;: Ordinary sockets do not initialize the bank. Only its handle is published here.
+(defstruct TransferDirectory
+  (:opaque)
+  (pool TransferPool)
+  (home arena.Arena)
   (lock i64))
 
-;: Ordinary socket construction does not allocate or initialize the pool.
-(define transfer-bank : TransferBank
-  (TransferBank
+;: The first checkout permanently installs the allocation home and bank together.
+(define transfer-directory : TransferDirectory
+  (TransferDirectory
+    (TransferPool (ptr-null : (MutPtr TransferBank)))
     (arena.current)
-    (TransferStack (__tl_make-array Transfer 0) 0)
-    (TransferStack (__tl_make-array Transfer 0) 0)
-    false
     0))
 
-;: Acquire the process-wide free-stack lock.
+;: Acquire the bank lock. No user callback runs with the lock held.
 (unsafe
   (define (lock-transfers!) : unit
     (while (!=
       (unsafe
-        (atomic-cas! (ptr-addr-of transfer-bank.lock) 0 1))
+        (atomic-cas! (ptr-addr-of transfer-directory.lock) 0 1))
       0)
       unit)))
 
-;: Release the process-wide free-stack lock.
+;: Release the bank lock after moving an exclusive owner.
 (unsafe
   (define (unlock-transfers!) : unit
     (unsafe
-      (atomic-store! (ptr-addr-of transfer-bank.lock) 0))))
+      (atomic-store! (ptr-addr-of transfer-directory.lock) 0))))
 
-;: Seed one buffer per protocol. The shared arena lives as long as any adapter.
-(define (prepare-transfers!) : unit
+;: Construct a seeded stack in the active bank arena.
+(define (seed-transfers [capacity : i64]) : TransferStack
+  (TransferStack
+    (__tl_make-array
+      (Transfer (byte_buf.from-array (__tl_make-array u8 capacity))))
+    1))
+
+;: Seed the permanent arena once. Only storage allocated inside it supplies the handle.
+(define (transfer-pool) : TransferPool
   (unsafe
     (lock-transfers!))
-  (unless
-    transfer-bank.initialized?
-    (set! transfer-bank.home (arena.make-atomic))
-    (set!
-      transfer-bank.streams
-      (in-arena
-        transfer-bank.home
-        (TransferStack
+  (when
+    (ptr-null? transfer-directory.pool.bank)
+    (set! transfer-directory.home (arena.make-atomic))
+    (let
+      [storage
+        (in-arena
+          transfer-directory.home
           (__tl_make-array
-            (Transfer
-              (byte_buf.from-array (__tl_make-array u8 stream-transfer-max))))
-          1)))
-    (set!
-      transfer-bank.datagrams
-      (in-arena
-        transfer-bank.home
-        (TransferStack
-          (__tl_make-array
-            (Transfer (byte_buf.from-array (__tl_make-array u8 datagram-max))))
-          1)))
-    (set! transfer-bank.initialized? true))
-  (unsafe
-    (unlock-transfers!)))
+            (TransferBank
+              (seed-transfers stream-transfer-max)
+              (seed-transfers datagram-max))))]
+      (set!
+        transfer-directory.pool
+        (TransferPool
+          (unsafe
+            (__tl_array-data storage))))))
+  (let
+    [pool transfer-directory.pool]
+    (unsafe
+      (unlock-transfers!))
+    pool))
 
 ;: The compile-profile lifetime ledger can snapshot this arena while exchanges are idle.
 (cfg
   compile-profile
   (define (transfer-pool-profile-root) : i64
-    (prepare-transfers!)
-    (in-arena transfer-bank.home (arena.tl_arena_current))))
+    (transfer-pool)
+    (in-arena transfer-directory.home (arena.tl_arena_current))))
 
 ;: Take the last idle buffer or allocate at a new high-water mark.
 (define (take-transfer! [stack : (&mut TransferStack)] [capacity : i64]) : Transfer
   (if (= stack.count 0)
     (in-arena
-      transfer-bank.home
+      transfer-directory.home
       (Transfer (byte_buf.from-array (__tl_make-array u8 capacity))))
     (begin
       (set! stack.count (- stack.count 1))
       (replace! (array-ref stack.slots stack.count) (Transfer (empty-payload))))))
 
-;: Move one permanent owner out of the appropriate stack.
-(define (checkout-transfer [kind : SocketKind]) : Transfer
-  (prepare-transfers!)
+;: Move one permanent owner out of the appropriate stack. Only the lock holder
+;: can access the bank between its typed read and writeback.
+(define (checkout-transfer [pool : TransferPool] [kind : SocketKind]) : Transfer
   (unsafe
     (lock-transfers!))
   (let
+    [bank
+      (unsafe
+        (ptr-read pool.bank))]
     [transfer
       (if (= (kind-code kind) 3)
-        (take-transfer! (&mut transfer-bank.datagrams) datagram-max)
-        (take-transfer! (&mut transfer-bank.streams) stream-transfer-max))]
+        (take-transfer! (&mut bank.datagrams) datagram-max)
+        (take-transfer! (&mut bank.streams) stream-transfer-max))]
+    (unsafe
+      (ptr-write! pool.bank bank))
     (unsafe
       (unlock-transfers!))
     transfer))
-
-;: Only this module can issue a checkout against the prepared program-lifetime pool.
-(defstruct TransferPool
-  (checkout (-> SocketKind Transfer) (:opaque)))
-
-;: Initialize the shared pool before the first exchange and issue its checkout operation.
-(define (transfer-pool) : TransferPool
-  (prepare-transfers!)
-  (TransferPool checkout-transfer))
 
 ;: Return an exclusive owner. Grow the free-stack descriptors in the same home.
 (define (push-transfer! [stack : (&mut TransferStack)] [transfer : Transfer]) : unit
   (if (< stack.count (array-length stack.slots))
     (set! (array-ref stack.slots stack.count) transfer)
-    (in-arena transfer-bank.home (__tl_array-push! stack.slots transfer)))
+    (in-arena transfer-directory.home (__tl_array-push! stack.slots transfer)))
   (set! stack.count (+ stack.count 1)))
 
 ;: A receipt identifies the original program-lived backing allocation.
 (defstruct TransferReceipt
   (:opaque)
+  (pool TransferPool)
   (base u64)
   (capacity i64))
 
@@ -466,9 +473,15 @@
         (+= index 1)))
     (unsafe
       (lock-transfers!))
-    (if (= receipt.capacity datagram-max)
-      (push-transfer! (&mut transfer-bank.datagrams) (Transfer buffer))
-      (push-transfer! (&mut transfer-bank.streams) (Transfer buffer)))
+    (let
+      [bank
+        (unsafe
+          (ptr-read receipt.pool.bank))]
+      (if (= receipt.capacity datagram-max)
+        (push-transfer! (&mut bank.datagrams) (Transfer buffer))
+        (push-transfer! (&mut bank.streams) (Transfer buffer)))
+      (unsafe
+        (ptr-write! receipt.pool.bank bank)))
     (unsafe
       (unlock-transfers!))))
 
@@ -1080,11 +1093,12 @@
       [(CreateError failure) (Err failure)]
       [(NewToken created)
         (let
-          [issued (pool.checkout kind)]
+          [issued (checkout-transfer pool kind)]
           [buffer issued.buffer]
           [origin
             (PoolBuffer
               (TransferReceipt
+                pool
                 (unsafe
                   (transfer-id (& buffer)))
                 (array-length buffer.slots)))]

@@ -1,0 +1,35 @@
+# Checked public-language surface
+
+The [reviewed inventory](../tools/public-language-surface/policy.tsv) is a tab-separated table with one row per exact spelling. For example, look up `surface:ptr-read` for the raw pointer read, its typechecker site, SPEC section and caller obligation. The ID preserves case, punctuation, qualification and internal whitespace. Slot numbers and process-local intern IDs can change independently. A row can list several roles for the same spelling.
+
+Run `scripts/check-public-language-surface.sh --emit` from a checkout to print the four compiler-derived columns. Set `TYPELISP_BIN` to the compiler under test. Without arguments the script regenerates twice, checks the reviewed table and probes ordinary resolution of registered private fallbacks. The gate runs on both hosts.
+
+| Field | How to read it |
+| --- | --- |
+| id | Portable key prefixed with `surface:`. Internal slots include diagnostic markers and even the empty spelling. |
+| sites | Comma-separated recognition evidence. See the owners below. |
+| unsafe_call | `unsafe-call` when the ordinary fallback classifier requires an unsafe context. |
+| private_fallback | `private-fallback` for the compiler’s private fallback classifier. |
+| class | `public`, `stdlib`, `compiler-private` or `transitional`. Compiler-private includes implementation-only labels in the intern tables. |
+| safety | `unsafe` requires a caller obligation. `conditional` depends on the operand, overload or context. `safe` records a reviewed positive case. `unassessed` leaves the question open. |
+| ordinary_source | `reachable`, `conditional`, `unavailable` or `unassessed`, in the recorded role. |
+| spec | Repository path or numbered section of SPEC.md. Internal records may refer to a definition. |
+| diagnostic, risk, obligation | Diagnostic family, hazard and caller obligation for unsafe or conditional operations. |
+| issue, decision | Removal or admission tracker and path to any required public-language decision. A dash means no recorded value. |
+| category, availability, owner | Reviewed category, evidenced target or phase, and defining repository path. Unassessed availability needs further analysis. |
+
+The fixed and CTFE columns in `sites` come from [builtin intern tables](../src/compiler_builtin_ids.tl). CTFE table membership alone cannot establish that an expression executes at comptime. Parser entries come from the dispatch table and literal builtin slot reads in the [parser](../src/compiler_parse_core.tl). The [typechecker](../src/compiler_typecheck_core.tl) supplies late slice, process-entry, CPU and layout classifications. The inspector records direct literal unsafe-context guards by enclosing function. The builtin unsafe-call predicate also covers atomics and volatile operations without fixed intern slots.
+
+Prelude sites identify the declaration path, target and explicit unsafe modifier. The inspector parses both runtime and core macro roots under the standard Linux and Windows target cfgs. LSP sites come from the language server’s [completion providers](../src/lsp_frame_core.tl). They report advertised labels, including the legacy completion for `export`. Some spellings are recognized solely to diagnose removed forms.
+
+
+## Reviewing changes
+
+1. Inspect the new or changed recognition evidence and update the reviewed row. Record the defining site, SPEC or defining document, visibility and safety contract. Cite the diagnostic and caller obligation for an unsafe route. Review context-sensitive roles together, including macro expansion and ordinary shadowing.
+2. For every new public identity, set `decision` to a repository-relative TSV file. The eight rows each have a label and a value, in order. Use `id` for the exact key and `rationale` for the goal-pillar justification. Explain why an ordinary function, typed Lisp macro and comptime generation cannot express it. Supply repository evidence paths for `diagnostic`, `parser`, `typechecker`, `formatter`, `docs` and `lsp`. Each test or documentation file must contain the admitted spelling. Review the actual cases in those files.
+3. Remove transitional identities as their migrations finish. Each needs a numbered removal issue. The gate compares against the base policy and rejects adding or reintroducing a transitional ID. This budget does not limit public feature count.
+4. Run the gate and the affected public-tool corpus. Inspect both the generated diff and ordinary-module behavior before approving a class or visibility change.
+
+## Coverage limits
+
+The inventory covers the registered sites above. Dynamic unsafe guards, macro-built AST nodes, non-default cfgs, hover, and additional name comparisons outside those registries need further coverage. The seven current private fallback spellings resolve in ordinary source. The checker probes well-typed calls with and without a forged stdlib module header, and inside a `foreach` body. The three float probes pass in all three contexts. The four string probes produce an unbound-name diagnostic inside `foreach`. The checker prevents growth in the recorded exceptions. Definition-site authority for generated code and uniform admission across SPMD and CTFE still need compiler enforcement. See [issue 7069](https://github.com/JoNil-Botta/typelisp/issues/7069).

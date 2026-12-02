@@ -140,7 +140,7 @@ so this section only maps the modules by area. Import a module with
   `net/http_types`, `net/http_head_codec`,
   `net/http_trailer`, `net/http_trailer_policy`, `net/ip`, `net/tls_wire`,
   `net/dns_name`, `net/resolver_config`, `net/resolver_config_linux`,
-  `net/resolver_policy`,
+  `net/resolver_policy`, `net/resolver_query`,
   `net/tls_transcript`,
   `net/url`, `net_windows_udp` (Windows x64 UDP capability),
   `net_windows_socket` (sockaddr and readiness), `net_windows_winsock`, `ssh_known_hosts_parse`, `ssh_wire_core`,
@@ -327,6 +327,30 @@ perform no I/O.
               1))]
         [_ 1])]))
 ```
+
+`net/resolver_query.resolve` resolves one rooted policy name for A (1) or
+AAAA (28) over an injected `net.NetAdapter`. Pass an absolute monotonic
+millisecond deadline from the adapter's clock, a cancellation predicate
+and a callback that draws a fresh unpredictable `u16` from caller-supplied
+entropy. The adapter implements connected UDP delivery and TCP streams. It
+binds UDP port zero to a randomized ephemeral port and delivers packets
+only for the connected remote and assigned local endpoint.
+
+The resolver tries the snapshot's servers in order for up to two rounds.
+EDNS downgrade and TCP fallback share the current server attempt's
+deadline. Following CNAMEs starts a fresh server scan under the original
+caller deadline. A result includes the original question, the terminal
+wire name, each exact CNAME edge, and the endpoints and transport that
+supplied the records. Positive TTL is the minimum over the address set and
+chain. Negative SOA TTL belongs to the terminal, while the CNAME TTL
+belongs to the alias chain. A terminal NXDOMAIN denies the terminal name.
+
+See [the module example](net/resolver_query.tl) for the public call signature.
+
+The in-memory example in
+[`tests/integration/net_resolver_query.tl`](../tests/integration/net_resolver_query.tl)
+constructs a snapshot, injects a connected transport and runs the public
+API with deterministic reference packets.
 
 `crypto_hkdf_sha256` implements RFC 5869 Extract/Expand over HMAC-SHA-256.
 Callers supply all six HKDF budgets and explicit HMAC key/message limits.

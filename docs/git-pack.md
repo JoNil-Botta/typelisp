@@ -16,16 +16,20 @@ verified store or an error. An unfinished reader reports `Truncated`.
 `lookup-id` and `lookup-offset` borrow records from the verified store.
 `object-count` counts all pack entries and `object-offset` enumerates offsets
 in pack order. A duplicate with the same type and content retains both offsets.
-Each REF base is located by its canonical ID. Thin bases are rehashed under the
-negotiated format before use. An unresolved graph after all available bases
-have been considered reports `IncompleteDeltaGraph`.
+REF uses the shallowest verified representation of its canonical ID. OFS
+uses the entry at the named offset. Thin bases are rehashed under the
+negotiated format before use. Missing producers report
+`IncompleteDeltaGraph`. Dependencies blocked by the depth cap report
+`DeltaLimit` once available bases have been considered.
 
 Use a dedicated TypeLisp allocation scope for each acquisition. For example,
 invoke your read, verify, and consume function as
 `(with-arena staging (acquire-and-use-pack))`. Feed chunks, finish the reader,
 and use the borrowed records within that function. The scope reclaims the
-reader's buffers and the store together on exit, including on failure. The
-pack layer holds zero file handles and writes zero temporary disk bytes.
+reader's staging buffers and the store together on exit, including on failure.
+The reader reuses one inflater history window and one growable output buffer
+across members. The pack layer holds zero file handles and writes zero temporary
+disk bytes.
 The transport owns its input, its handles, and any surrounding protocol data.
 
 ## Limits and interruption
@@ -35,17 +39,17 @@ can size the limits independently.
 
 - `max-pack-bytes` includes the header, compressed member data, and trailer.
   `max-entries` and `max-index-bytes` bound the offset-ordered entry table
-  and ID index storage before allocating them.
+  and dependency, queue, and ID index storage before allocating them.
 - `inflate` caps each member's compressed length, output length, history,
   work, and expansion. The entry header further bounds the inflated length.
   `max-inflated-bytes` caps the sum of stored object bodies and delta
   instruction bytes. Buffer space grows as bytes are produced.
 - `max-inflate-work` bounds cumulative inflater work, including each member's
-  decoder workspace initialization. Set it alongside the byte and entry
-  limits to bound retained workspace in the acquisition arena.
+  decoder workspace initialization.
 - `delta` bounds object size, instruction bytes, depth, lookup probes, copied
-  bytes, expansion, and work. Reconstruction retries pending dependencies
-  under the same work budget and memoizes every successful reconstruction.
+  bytes, expansion, and work. Indexed waiters queue a delta when its base
+  becomes available at a better depth. Each delta's content is reconstructed
+  once, and later depth improvements reuse it.
   `max-object-bytes-total` bounds the sum of reconstructed object bytes and
   the bytes of any external bases verified during completion.
 - Both feed functions and `finish` accept a checkpoint function. Return

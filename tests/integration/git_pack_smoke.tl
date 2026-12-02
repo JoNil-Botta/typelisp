@@ -2,6 +2,9 @@
 (import git_pack_core as pack)
 (import git_pack_fixtures as fixtures)
 (import stdlib.byte_buf as bytes)
+(import stdlib.byte_buf_core as builder)
+(import stdlib.compress.adler32)
+(import stdlib.io)
 (import stdlib.iterator)
 (import stdlib.string)
 
@@ -362,6 +365,35 @@
         [(Err (Cancelled)) true]
         [_ false]))))
 
+(define (independent-readers-test [wide : bool] [input : (& input bytes)]) : bool
+  (let
+    [empty : (Array git.GitObjectRecord 0) (make-array git.GitObjectRecord 0)]
+    [abandoned
+      (match (pack.new (repo-format wide) (pack.default-limits))
+        [(Ok reader) reader]
+        [_ (return false)])]
+    [other
+      (match (pack.new (repo-format wide) (pack.default-limits))
+        [(Ok reader) reader]
+        [_ (return false)])]
+    [first (bytes.bytes-slice-view input 0 19)]
+    [rest (bytes.bytes-slice-view input 19 (- (bytes.bytes-length input) 19))]
+    (unless
+      (and
+        (awaiting? (& (pack.feed! (&mut abandoned) first proceed)) 19)
+        (awaiting? (& (pack.feed! (&mut other) first proceed)) 19))
+      (return false))
+    (and
+      (match (pack.finish abandoned (& empty) proceed)
+        [(Err (Truncated)) true]
+        [_ false])
+      (ended?
+        (& (pack.feed! (&mut other) rest proceed))
+        (bytes.bytes-length rest))
+      (match (pack.finish other (& empty) proceed)
+        [(Ok store) (check-mixed (& store) wide)]
+        [_ false]))))
+
 (define (caps-test [wide : bool] [input : (& input bytes)]) : bool
   (let
     [empty : (Array git.GitObjectRecord 0) (make-array git.GitObjectRecord 0)]
@@ -501,6 +533,241 @@
           [_ false])]
       [_ false])))
 
+;; Generated fixtures use short RFC 1950 members with one uncompressed block.
+(define (push-be32! [out : (&mut builder.ByteBufBuilder)] [value : i64]) : unit
+  (for [i (iterator.range 0 4)]
+    (builder.byte-buf-builder-push out (cast (shr value (* 8 (- 3 i))) : u8))))
+
+(define (pack-header [count : i64]) : builder.ByteBufBuilder
+  (let
+    [out (builder.byte-buf-builder-new)]
+    (push-be32! (&mut out) 1346454347)
+    (push-be32! (&mut out) 2)
+    (push-be32! (&mut out) count)
+    out))
+
+(define (append-member!
+  [out : (&mut builder.ByteBufBuilder)]
+  [code : i64]
+  [base : (& str)]
+  [body : (& str)]) : unit
+  (let
+    [len (string.string-length body)]
+    (when (> len 15) (io.panic "fixture member exceeds a one-byte size"))
+    (builder.byte-buf-builder-push out (cast (+ (shl code 4) len) : u8))
+    (builder.byte-buf-builder-append-string out (string.copy base))
+    (builder.byte-buf-builder-push out 120)
+    (builder.byte-buf-builder-push out 1)
+    (builder.byte-buf-builder-push out 1)
+    (builder.byte-buf-builder-push out (cast len : u8))
+    (builder.byte-buf-builder-push out 0)
+    (builder.byte-buf-builder-push out (cast (- 255 len) : u8))
+    (builder.byte-buf-builder-push out 255)
+    (builder.byte-buf-builder-append-string out (string.copy body))
+    (push-be32! out (adler32.checksum (bytes.str-as-bytes body)))))
+
+(define (seal-pack [out : (&mut builder.ByteBufBuilder)] [wide : bool]) : bytes.ByteBuf
+  (let
+    [sum
+      (pack.object-digest
+        (repo-format wide)
+        (builder.byte-buf-builder-finish-string out))]
+    (builder.byte-buf-builder-append-string out sum)
+    (bytes.from-array (builder.byte-buf-builder-finish-array out))))
+
+(define (small-body [i : i64]) : String
+  (string.int->string (+ 1000 i)))
+
+(define (blob-id [wide : bool] [body : (& str)]) : git.GitObjectId
+  (match (pack.identity (repo-format wide) (git.Blob) body)
+    [(Ok id) id]
+    [_ (io.panic "fixture object could not be hashed")]))
+
+(define (literal-delta [i : i64]) : String
+  (let
+    [prefix (from-hex "040404")]
+    (string.concat
+      (bytes.bytes-to-string (bytes.as-bytes (& prefix)))
+      (small-body i))))
+
+(define (build-and-check
+  [wide : bool]
+  [out : (&mut builder.ByteBufBuilder)]
+  [limits : pack.GitPackLimits]
+  [thin : (& thin (Slice git.GitObjectRecord))]
+  [count : i64]
+  [first : i64]) : bool
+  (let
+    [input (seal-pack out wide)]
+    [reader
+      (match (pack.new (repo-format wide) limits)
+        [(Ok reader) reader]
+        [_ (return false)])]
+    (unless
+      (ended?
+        (& (pack.feed-exact! (&mut reader) (bytes.as-bytes (& input)) proceed))
+        (bytes.len (& input)))
+      (return false))
+    (match (pack.finish reader thin proceed)
+      [(Ok store)
+        (and
+          (= (pack.object-count (& store)) count)
+          (match (pack.lookup-offset (& store) 12)
+            [(Found object) (string.eq (& object.content) (small-body first))]
+            [_ false]))]
+      [_ false])))
+
+(define (many-stored-test [wide : bool] [count : i64]) : bool
+  (let
+    [out (pack-header count)]
+    [empty : (Array git.GitObjectRecord 0) (make-array git.GitObjectRecord 0)]
+    (for [i (iterator.range 0 count)]
+      (append-member! (&mut out) 3 "" (small-body i)))
+    (build-and-check wide (&mut out) (pack.default-limits) (& empty) count 0)))
+
+(define (history-reuse-test [wide : bool]) : bool
+  (let
+    [original (from-hex (fixtures.bomb wide))]
+    [length
+      (-
+        (- (bytes.len (& original)) 12)
+        (git.git-object-id-bytes (repo-format wide)))]
+    [out (pack-header 3)]
+    [empty : (Array git.GitObjectRecord 0) (make-array git.GitObjectRecord 0)]
+    (builder.byte-buf-builder-append-array-range
+      (&mut out)
+      (& original.slots)
+      12
+      length)
+    (append-member! (&mut out) 3 "" (small-body 0))
+    (let
+      [last-offset out.len]
+      (builder.byte-buf-builder-append-array-range
+        (&mut out)
+        (& original.slots)
+        12
+        length)
+      (let
+        [input (seal-pack (&mut out) wide)]
+        [reader
+          (match (pack.new (repo-format wide) (pack.default-limits))
+            [(Ok reader) reader]
+            [_ (return false)])]
+        (unless
+          (ended?
+            (&
+              (pack.feed-exact!
+                (&mut reader)
+                (bytes.as-bytes (& input))
+                proceed))
+            (bytes.len (& input)))
+          (return false))
+        (match (pack.finish reader (& empty) proceed)
+          [(Ok store)
+            (match (pack.lookup-offset (& store) 12)
+              [(Found first)
+                (match (pack.lookup-offset (& store) last-offset)
+                  [(Found last)
+                    (and
+                      (= (pack.object-count (& store)) 3)
+                      (= (string.string-length (& first.content)) 16384)
+                      (string.eq (& first.content) (& last.content)))]
+                  [_ false])]
+              [_ false])]
+          [_ false])))))
+
+(define (forward-chain-test [wide : bool]) : bool
+  (let
+    [count : i64 512]
+    [out (pack-header (+ count 1))]
+    [limits (pack.default-limits)]
+    [empty : (Array git.GitObjectRecord 0) (make-array git.GitObjectRecord 0)]
+    (set! limits.delta.max-depth count)
+    (set! limits.delta.max-total-work 32768)
+    (for [i (iterator.range 0 count)]
+      (let
+        [base (- count (+ i 1))]
+        [id (blob-id wide (small-body base))]
+        (append-member! (&mut out) 7 (& id.binary) (literal-delta (+ base 1)))))
+    (append-member! (&mut out) 3 "" (small-body 0))
+    (build-and-check wide (&mut out) limits (& empty) (+ count 1) count)))
+
+(define (many-thin-test [wide : bool]) : bool
+  (let
+    [count : i64 512]
+    [out (pack-header count)]
+    [limits (pack.default-limits)]
+    [bases (__tl_make-array git.GitObjectRecord count)]
+    (set! limits.delta.max-lookups (* count 16))
+    (for [i (iterator.range 0 count)]
+      (let
+        [content (small-body i)]
+        [id (blob-id wide (& content))]
+        (append-member! (&mut out) 7 (& id.binary) (literal-delta (+ count i)))
+        (set! (array-ref bases i) (git.GitObjectRecord id (git.Blob) content))))
+    (build-and-check
+      wide
+      (&mut out)
+      limits
+      (slice-view bases 0 count)
+      count
+      count)))
+
+(define (delta-limit? [error : (& pack.GitPackError)]) : bool
+  (match error
+    [(DeltaLimit) true]
+    [_ false]))
+
+;; A -> B -> C -> D with a depth cap of two. A later stored C suffices
+;; for REF D only. A thin B also makes C shallower at its original offset.
+(define (depth-test [wide : bool] [ofs : bool] [external : bool]) : bool
+  (let
+    [count : i64
+      (if external
+        4
+        5)]
+    [out (pack-header count)]
+    [limits (pack.default-limits)]
+    [a (blob-id wide (small-body 0))]
+    [b (blob-id wide (small-body 1))]
+    [c (blob-id wide (small-body 2))]
+    [empty : (Array git.GitObjectRecord 0) (make-array git.GitObjectRecord 0)]
+    (set! limits.delta.max-depth 2)
+    (append-member! (&mut out) 3 "" (small-body 0))
+    (append-member! (&mut out) 7 (& a.binary) (literal-delta 1))
+    (let
+      [start out.len]
+      (append-member! (&mut out) 7 (& b.binary) (literal-delta 2))
+      (if ofs
+        (let
+          [distance (bytes.from-array (__tl_make-array u8 1))]
+          (bytes.bytes-set!
+            (bytes.as-mut-bytes (&mut distance))
+            0
+            (cast (- out.len start) : u8))
+          (append-member!
+            (&mut out)
+            6
+            (bytes.bytes-to-string (bytes.as-bytes (& distance)))
+            (literal-delta 3)))
+        (append-member! (&mut out) 7 (& c.binary) (literal-delta 3))))
+    (if external
+      (let
+        [thin (array (git.GitObjectRecord b (git.Blob) (small-body 1)))]
+        (build-and-check wide (&mut out) limits (& thin) count 0))
+      (begin
+        (append-member! (&mut out) 3 "" (small-body 2))
+        (if ofs
+          (let
+            [input (seal-pack (&mut out) wide)]
+            (expect-failure
+              wide
+              (bytes.as-bytes (& input))
+              limits
+              (& empty)
+              delta-limit?))
+          (build-and-check wide (&mut out) limits (& empty) count 0))))))
+
 (define (run-format [wide : bool]) : i64
   (let
     [mixed (from-hex (fixtures.mixed wide))]
@@ -579,6 +846,18 @@
     (unless
       (bad-fixture? wide (fixtures.mixed (not wide)) any-error)
       (return 15))
+    (with-arena staging (unless (many-stored-test wide 4096) (return 19)))
+    (with-arena staging (unless (forward-chain-test wide) (return 20)))
+    (with-arena staging (unless (many-thin-test wide) (return 21)))
+    (with-arena staging (unless (depth-test wide false false) (return 22)))
+    (with-arena staging (unless (depth-test wide true false) (return 23)))
+    (with-arena staging (unless (depth-test wide true true) (return 24)))
+    (with-arena
+      staging
+      (unless
+        (independent-readers-test wide (bytes.as-bytes (& mixed)))
+        (return 25)))
+    (with-arena staging (unless (history-reuse-test wide) (return 26)))
     0))
 
 (define (main) : i64

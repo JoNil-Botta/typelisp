@@ -150,6 +150,7 @@
   (Failed))
 
 (defstruct PackReaderState
+  (:opaque)
   (format git.GitObjectFormat)
   (limits GitPackLimits)
   (phase PackPhase)
@@ -252,9 +253,7 @@
 (define (fail! [reader : (&mut reader PackReaderState)] [error : GitPackError]) : unit
   (set! reader.failure error)
   (set! reader.phase (Failed))
-  (set! reader.entries (__tl_make-array PackEntry 0))
-  (set! reader.member (array-ref (make-array zlib.Decoder 1) 0))
-  (set! reader.body (builder.byte-buf-builder-with-capacity 1)))
+  (set! reader.entries (__tl_make-array PackEntry 0)))
 
 (define (pack-be32 [field : (& bytes.ByteBuf)] [start : i64]) : i64
   (let
@@ -277,10 +276,16 @@
     [count (pack-be32 (& reader.field) 8)]
     [width (git.git-object-id-bytes (format-copy (& reader.format)))]
     [payload (- (- reader.limits.max-pack-bytes 12) width)]
-    ;; Two ID slots, the inline record, and up to four ID widths of strings
-    ;; (the REF base, canonical binary ID, and canonical hexadecimal ID).
+    ;; Store and REF slots, an entry and dependency node, one queue slot,
+    ;; and four ID widths (REF base, binary ID, and hexadecimal ID).
     [index-bytes-per-entry
-      (+ (+ (comptime (size-of (type PackEntry))) 16) (* width 4))]
+      (+
+        (comptime
+          (+
+            (size-of (type PackEntry))
+            (size-of (type Dependency))
+            (* 2 (size-of (type RefBucket)))))
+        (+ 24 (* width 4)))]
     (cond
       [(or (!= magic 1346454347) (and (!= version 2) (!= version 3)))
         (fail! reader (InvalidHeader))]
@@ -321,22 +326,46 @@
       (return unit))
     (when (< max-member-input 8) (fail! reader (PackLimit)) (return unit))
     (let
+      [window policy.window-bytes]
+      [work
+        (if (< work-left policy.max-work)
+          work-left
+          policy.max-work)]
       [limits : deflate.DeflateLimits
         (deflate.DeflateLimits
           (if (< max-member-input policy.max-input)
             max-member-input
             policy.max-input)
           reader.size
-          policy.window-bytes
-          (if (< work-left policy.max-work)
-            work-left
-            policy.max-work)
+          0
+          (if (< work window)
+            0
+            (- work window))
           policy.ratio
           policy.startup-bytes)]
+      ;; Construct fresh framing, counters, and Huffman workspace with an
+      ;; empty history, then install the pack's history before the first step.
+      ;; The constructor still checks its fixed cost plus the window cost
+      ;; reserved above. With no dictionary, DEFLATE can only read history
+      ;; that this member has already written.
       (match (zlib.decoder-new (& limits) (& (zlib.ForbidDictionary)))
         [(ZlibNewOk decoder)
-          ;; Grow only for bytes actually emitted by the inflater.
-          (set! reader.body (builder.byte-buf-builder-with-capacity 1))
+          (when
+            (> window 0)
+            (let
+              [history
+                (if (= (bytes.len (& reader.member.raw.history)) window)
+                  (replace!
+                    reader.member.raw.history
+                    (array-ref (make-array bytes.ByteBuf 1) 0))
+                  (bytes.from-array (__tl_make-array u8 window)))]
+              (set! decoder.raw.history history)))
+          (set! decoder.raw.limits.window-bytes window)
+          (set! decoder.raw.limits.max-work work)
+          (+= decoder.raw.work window)
+          ;; Geometric growth only for bytes emitted, with capacity reused
+          ;; across members. Completion copies each live body once.
+          (set! reader.body.len 0)
           (set! reader.member decoder)
           (set! reader.phase (Body))]
         [(ZlibNewErr error) (fail! reader (Inflater error))]))))
@@ -442,7 +471,7 @@
         reader.offset
         reader.code
         reader.base-offset
-        (string.copy (& reader.base-id))
+        (replace! reader.base-id "")
         (builder.byte-buf-builder-finish-string (& reader.body))
         -1
         (array-ref (make-array git.GitObjectRecord 1) 0))]
@@ -450,7 +479,6 @@
     (+= reader.count 1)
     (+= reader.inflated reader.size)
     (+= reader.inflate-work (zlib.work-total (& reader.member)))
-    (set! reader.member (array-ref (make-array zlib.Decoder 1) 0))
     (set!
       reader.phase
       (if (= reader.count (array-length reader.entries))
@@ -591,21 +619,23 @@
       [(Ok id) (Ok id)]
       [(Err _) (Err (ObjectIdentity))])))
 
-(define (offset-index
+(define (offset-probe
   [entries : (& entries (__tl_dyn-array PackEntry))]
-  [offset : i64]) : i64
+  [offset : i64]) : (Tuple i64 i64)
   (let
     [lo : i64 0]
     [hi : i64 (array-length entries)]
+    [probes : i64 0]
     (while (< lo hi)
+      (+= probes 1)
       (let
         [mid (+ lo (/ (- hi lo) 2))]
         [candidate (array-ref entries mid).offset]
         (cond
           [(< candidate offset) (set! lo (+ mid 1))]
           [(> candidate offset) (set! hi mid)]
-          [else (return mid)])))
-    -1))
+          [else (return (tuple mid probes))])))
+    (tuple -1 probes)))
 
 (define (id-start [id : (& str)] [capacity : i64]) : i64
   (let
@@ -637,13 +667,36 @@
   (delta delta.GitDeltaBudget)
   (object-bytes i64))
 
-(defenum Resolution
-  (Resolved git.GitObjectRecord i64)
-  (Pending))
-
 (defenum ResolveResult
-  (Ok Resolution)
+  (Ok git.GitObjectRecord)
   (Err GitPackError))
+
+(defenum ResolveStatus
+  (Ok unit)
+  (Err GitPackError))
+
+(defstruct Dependency
+  ;; One outgoing base edge per delta. Its waiter link belongs either to
+  ;; a REF bucket or to the exact OFS entry's waiter list. Links are 1-based.
+  (source i64)
+  (next i64)
+  (ofs-waiters i64)
+  (queued bool)
+  (blocked bool))
+
+(defstruct RefBucket
+  (waiters i64)
+  (base i64)
+  (depth i64))
+
+(defstruct PackGraph
+  (nodes (__tl_dyn-array Dependency))
+  (refs (__tl_dyn-array RefBucket))
+  (queue (__tl_dyn-array i64))
+  (read i64)
+  (size i64)
+  (blocked i64)
+  (remaining i64))
 
 (defenum IndexResult
   (Ok i64)
@@ -688,14 +741,164 @@
       (& limits.delta)
       size)))
 
+(define (ref-probe
+  [entries : (& entries (__tl_dyn-array PackEntry))]
+  [refs : (& refs (__tl_dyn-array RefBucket))]
+  [id : (& str)]
+  [limits : (& limits delta.GitDeltaLimits)]
+  [budget : (&mut budget delta.GitDeltaBudget)]) : IndexResult
+  (let
+    [capacity (array-length refs)]
+    [bucket (id-start id capacity)]
+    (while (delta.git-delta-budget-charge-lookup! budget limits)
+      (let
+        [head (array-ref refs bucket).waiters]
+        (when
+          (or
+            (= head 0)
+            (string.eq id (& (array-ref entries (- head 1)).base-id)))
+          (return (Ok bucket))))
+      (set! bucket (% (+ bucket 1) capacity)))
+    (Err (DeltaLimit))))
+
+(define (register-dependency!
+  [graph : (&mut graph PackGraph)]
+  [entries : (& entries (__tl_dyn-array PackEntry))]
+  [index : i64]
+  [limits : (& limits delta.GitDeltaLimits)]
+  [budget : (&mut budget delta.GitDeltaBudget)]) : ResolveStatus
+  (let
+    [entry : (& entries PackEntry) (& (array-ref entries index))]
+    (cond
+      [(= entry.code 6)
+        (let
+          [result (offset-probe entries entry.base-offset)]
+          [base (tuple-ref result 0)]
+          (unless
+            (and
+              (delta.git-delta-budget-charge-lookup! budget limits)
+              (delta.git-delta-budget-charge-work!
+                budget
+                limits
+                (tuple-ref result 1)))
+            (return (Err (DeltaLimit))))
+          (when (or (< base 0) (>= base index)) (return (Err (InvalidBase))))
+          (set! (array-ref graph.nodes index).source base)
+          (set!
+            (array-ref graph.nodes index).next
+            (array-ref graph.nodes base).ofs-waiters)
+          (set! (array-ref graph.nodes base).ofs-waiters (+ index 1)))]
+      [(= entry.code 7)
+        (let
+          [bucket
+            (try
+              (ref-probe entries (& graph.refs) (& entry.base-id) limits budget))]
+          (set! (array-ref graph.nodes index).source bucket)
+          (set!
+            (array-ref graph.nodes index).next
+            (array-ref graph.refs bucket).waiters)
+          (set! (array-ref graph.refs bucket).waiters (+ index 1)))]
+      [else unit])
+    (Ok unit)))
+
+(define (enqueue-waiters!
+  [graph : (&mut graph PackGraph)]
+  [head : i64]
+  [limits : (& limits delta.GitDeltaLimits)]
+  [budget : (&mut budget delta.GitDeltaBudget)]
+  [checkpoint : (-> bool)]) : ResolveStatus
+  (let
+    [link head]
+    [capacity (array-length graph.queue)]
+    (while (> link 0)
+      (unless (checkpoint) (return (Err (Cancelled))))
+      (unless
+        (delta.git-delta-budget-charge-work! budget limits 1)
+        (return (Err (DeltaLimit))))
+      (let
+        [index (- link 1)]
+        (unless
+          (array-ref graph.nodes index).queued
+          (set!
+            (array-ref graph.queue (% (+ graph.read graph.size) capacity))
+            index)
+          (set! (array-ref graph.nodes index).queued true)
+          (+= graph.size 1))
+        (set! link (array-ref graph.nodes index).next)))
+    (Ok unit)))
+
+(define (check-duplicate
+  [left : (& left git.GitObjectRecord)]
+  [right : (& right git.GitObjectRecord)]
+  [limits : (& limits delta.GitDeltaLimits)]
+  [budget : (&mut budget delta.GitDeltaBudget)]) : ResolveStatus
+  (unless
+    (delta.git-delta-budget-charge-work!
+      budget
+      limits
+      (string.string-length (& left.content)))
+    (return (Err (DeltaLimit))))
+  (if (same-object? left right)
+    (Ok unit)
+    (Err (ConflictingObject))))
+
+(define (publish!
+  [graph : (&mut graph PackGraph)]
+  [entries : (& entries (__tl_dyn-array PackEntry))]
+  [slots : (&mut slots (__tl_dyn-array i64))]
+  [index : i64]
+  [fresh : bool]
+  [limits : (& limits delta.GitDeltaLimits)]
+  [budget : (&mut budget delta.GitDeltaBudget)]
+  [checkpoint : (-> bool)]) : ResolveStatus
+  (let
+    [entry : (& entries PackEntry) (& (array-ref entries index))]
+    [id : (& entries str) (& entry.object.id.binary)]
+    [bucket (try (bounded-probe entries slots id limits budget))]
+    [existing (- (array-ref slots bucket) 1)]
+    (when
+      (and fresh (>= existing 0))
+      (try
+        (check-duplicate
+          (& entry.object)
+          (& (array-ref entries existing).object)
+          limits
+          budget)))
+    (try
+      (enqueue-waiters!
+        graph
+        (array-ref graph.nodes index).ofs-waiters
+        limits
+        budget
+        checkpoint))
+    ;; OFS always uses the exact offset. REF only needs notification when
+    ;; the best known depth for its ID decreases.
+    (when
+      (or
+        (< existing 0)
+        (= existing index)
+        (< entry.depth (array-ref entries existing).depth))
+      (set! (array-ref slots bucket) (+ index 1))
+      (let
+        [ref (try (ref-probe entries (& graph.refs) id limits budget))]
+        [head (array-ref graph.refs ref).waiters]
+        (when
+          (and
+            (> head 0)
+            (or
+              (= (array-ref graph.refs ref).base 0)
+              (< entry.depth (array-ref graph.refs ref).depth)))
+          (set! (array-ref graph.refs ref).base (+ index 1))
+          (set! (array-ref graph.refs ref).depth entry.depth)
+          (try (enqueue-waiters! graph head limits budget checkpoint)))))
+    (Ok unit)))
+
 (define (resolve-from
   [format : git.GitObjectFormat]
   [entry : (& entry PackEntry)]
   [base : (& base git.GitObjectRecord)]
-  [depth : i64]
   [limits : (& limits GitPackLimits)]
   [budget : (&mut budget PackResolveBudget)]) : ResolveResult
-  (when (>= depth limits.delta.max-depth) (return (Err (DeltaLimit))))
   (let
     [first
       (match (delta.git-delta-read-size-varint (& entry.body) 0)
@@ -718,155 +921,157 @@
       [code (kind-code (& base.kind))]
       [id (try (identity format (entry-kind code) (& result)))]
       (+= budget.object-bytes length)
-      (Ok
-        (Resolved (git.GitObjectRecord id (entry-kind code) result) (+ depth 1))))))
+      (Ok (git.GitObjectRecord id (entry-kind code) result)))))
 
-(define (resolve-entry
+(define (verify-thin
   [format : git.GitObjectFormat]
+  [base : (& base git.GitObjectRecord)]
+  [limits : (& limits GitPackLimits)]
+  [budget : (&mut budget PackResolveBudget)]) : ResolveStatus
+  (let
+    [size (string.string-length (& base.content))]
+    [kind (entry-kind (kind-code (& base.kind)))]
+    (when
+      (or
+        (> size limits.delta.max-object-bytes)
+        (not (charge-object! limits budget size)))
+      (return (Err (ObjectLimit))))
+    (unless
+      (with-arena
+        validation
+        (and
+          (git.git-object-id-valid? format (& base.id))
+          (let
+            [actual (identity-binary format kind (& base.content))]
+            (string.eq (& actual) (& base.id.binary)))))
+      (return (Err (InvalidBase))))
+    (+= budget.object-bytes size)
+    (Ok unit)))
+
+(define (seed-thin!
+  [format : git.GitObjectFormat]
+  [graph : (&mut graph PackGraph)]
   [entries : (& entries (__tl_dyn-array PackEntry))]
-  [slots : (& slots (__tl_dyn-array i64))]
-  [index : i64]
   [thin : (& thin (Slice git.GitObjectRecord))]
-  [allow-thin : bool]
   [limits : (& limits GitPackLimits)]
   [budget : (&mut budget PackResolveBudget)]
-  [checkpoint : (-> bool)]) : ResolveResult
-  (let
-    [entry : (& entries PackEntry) (& (array-ref entries index))]
+  [checkpoint : (-> bool)]) : ResolveStatus
+  (when (> (length thin) limits.max-entries) (return (Err (EntryLimit))))
+  (for [i (iterator.range 0 (length thin))]
+    (unless (checkpoint) (return (Err (Cancelled))))
+    (let
+      [base : (& thin git.GitObjectRecord) (& (array-ref thin i))]
+      (try (verify-thin format base limits budget))
+      (let
+        [bucket
+          (try
+            (ref-probe
+              entries
+              (& graph.refs)
+              (& base.id.binary)
+              (& limits.delta)
+              (&mut budget.delta)))]
+        [head (array-ref graph.refs bucket).waiters]
+        [previous (array-ref graph.refs bucket).base]
+        (when
+          (> head 0)
+          (if (< previous 0)
+            (try
+              (check-duplicate
+                base
+                (& (array-ref thin (- -1 previous)))
+                (& limits.delta)
+                (&mut budget.delta)))
+            (begin
+              (set! (array-ref graph.refs bucket).base (- 0 (+ i 1)))
+              (set! (array-ref graph.refs bucket).depth 0)
+              (try
+                (enqueue-waiters!
+                  graph
+                  head
+                  (& limits.delta)
+                  (&mut budget.delta)
+                  checkpoint))))))))
+  (Ok unit))
+
+(define (drain!
+  [format : git.GitObjectFormat]
+  [graph : (&mut graph PackGraph)]
+  [entries : (&mut entries (__tl_dyn-array PackEntry))]
+  [slots : (&mut slots (__tl_dyn-array i64))]
+  [thin : (& thin (Slice git.GitObjectRecord))]
+  [limits : (& limits GitPackLimits)]
+  [budget : (&mut budget PackResolveBudget)]
+  [checkpoint : (-> bool)]) : ResolveStatus
+  (while (> graph.size 0)
+    (unless (checkpoint) (return (Err (Cancelled))))
     (unless
       (delta.git-delta-budget-charge-work!
         (&mut budget.delta)
         (& limits.delta)
         1)
       (return (Err (DeltaLimit))))
-    (when
-      (< entry.code 6)
-      (let
-        [size (string.string-length (& entry.body))]
-        [kind (entry-kind entry.code)]
-        (unless
-          (charge-object! limits budget size)
-          (return (Err (ObjectLimit))))
-        (let
-          [id (try (identity format (entry-kind entry.code) (& entry.body)))]
-          (+= budget.object-bytes size)
-          (return
-            (Ok
-              (Resolved
-                (git.GitObjectRecord id kind (string.copy (& entry.body)))
-                0))))))
     (let
-      [target
-        (if (= entry.code 6)
-          (let
-            [address (offset-index entries entry.base-offset)]
-            (unless
-              (delta.git-delta-budget-charge-lookup!
-                (&mut budget.delta)
-                (& limits.delta))
-              (return (Err (DeltaLimit))))
-            (when
-              (or (< address 0) (>= address index))
-              (return (Err (InvalidBase))))
-            address)
-          (let
-            [bucket
+      [index (array-ref graph.queue graph.read)]
+      [source (array-ref graph.nodes index).source]
+      [ofs (= (array-ref entries index).code 6)]
+      [base
+        (if ofs
+          (+ source 1)
+          (array-ref graph.refs source).base)]
+      [depth
+        (if ofs
+          (array-ref entries source).depth
+          (array-ref graph.refs source).depth)]
+      [old-depth (array-ref entries index).depth]
+      (set! graph.read (% (+ graph.read 1) (array-length graph.queue)))
+      (-= graph.size 1)
+      (set! (array-ref graph.nodes index).queued false)
+      (when
+        (>= depth limits.delta.max-depth)
+        (unless
+          (array-ref graph.nodes index).blocked
+          (set! (array-ref graph.nodes index).blocked true)
+          (+= graph.blocked 1))
+        (continue))
+      (when (and (>= old-depth 0) (<= old-depth (+ depth 1))) (continue))
+      (when
+        (< old-depth 0)
+        (let
+          [object
+            (if (< base 0)
               (try
-                (bounded-probe
-                  entries
-                  slots
-                  (& entry.base-id)
-                  (& limits.delta)
-                  (&mut budget.delta)))]
-            (- (array-ref slots bucket) 1)))]
-      (when
-        (>= target 0)
-        (let
-          [base : (& entries PackEntry) (& (array-ref entries target))]
-          (if (< base.depth 0)
-            (return (Ok (Pending)))
-            (return
-              (resolve-from
-                format
-                entry
-                (& base.object)
-                base.depth
-                limits
-                budget)))))
-      (when
-        allow-thin
-        (let
-          [found : i64 -1]
-          (for [i (iterator.range 0 (length thin))]
-            (unless (checkpoint) (return (Err (Cancelled))))
-            (unless
-              (delta.git-delta-budget-charge-lookup!
-                (&mut budget.delta)
-                (& limits.delta))
-              (return (Err (DeltaLimit))))
-            (let
-              [candidate : (& thin git.GitObjectRecord) (& (array-ref thin i))]
-              (when
-                (string.eq (& candidate.id.binary) (& entry.base-id))
-                (when
-                  (>= found 0)
-                  (unless
-                    (delta.git-delta-budget-charge-work!
-                      (&mut budget.delta)
-                      (& limits.delta)
-                      (string.string-length (& candidate.content)))
-                    (return (Err (DeltaLimit))))
-                  (unless
-                    (same-object? candidate (& (array-ref thin found)))
-                    (return (Err (ConflictingObject)))))
-                (set! found i))))
-          (when
-            (>= found 0)
-            (return
-              (resolve-from
-                format
-                entry
-                (& (array-ref thin found))
-                0
-                limits
-                budget)))))
-      (Ok (Pending)))))
-
-(defenum ThinResult
-  (Ok unit)
-  (Err GitPackError))
-
-(define (verify-thin
-  [format : git.GitObjectFormat]
-  [thin : (& thin (Slice git.GitObjectRecord))]
-  [limits : (& limits GitPackLimits)]
-  [budget : (&mut budget PackResolveBudget)]
-  [checkpoint : (-> bool)]) : ThinResult
-  (when (> (length thin) limits.max-entries) (return (Err (EntryLimit))))
-  (for [i (iterator.range 0 (length thin))]
-    (unless (checkpoint) (return (Err (Cancelled))))
-    (let
-      [base : (& thin git.GitObjectRecord) (& (array-ref thin i))]
-      [size (string.string-length (& base.content))]
-      (when
-        (or
-          (> size limits.delta.max-object-bytes)
-          (not (charge-object! limits budget size)))
-        (return (Err (ObjectLimit))))
-      (unless
-        (git.git-object-id-valid? format (& base.id))
-        (return (Err (InvalidBase))))
-      (let
-        [actual
-          (try
-            (identity
-              format
-              (entry-kind (kind-code (& base.kind)))
-              (& base.content)))]
-        (unless
-          (string.eq (& actual.binary) (& base.id.binary))
-          (return (Err (InvalidBase)))))
-      (+= budget.object-bytes size)))
+                (resolve-from
+                  format
+                  (& (array-ref entries index))
+                  (& (array-ref thin (- -1 base)))
+                  limits
+                  budget))
+              (try
+                (resolve-from
+                  format
+                  (& (array-ref entries index))
+                  (& (array-ref entries (- base 1)).object)
+                  limits
+                  budget)))]
+          (set! (array-ref entries index).object object)
+          (set! (array-ref entries index).body "")
+          (-= graph.remaining 1))
+        (when
+          (array-ref graph.nodes index).blocked
+          (set! (array-ref graph.nodes index).blocked false)
+          (-= graph.blocked 1)))
+      (set! (array-ref entries index).depth (+ depth 1))
+      (try
+        (publish!
+          graph
+          entries
+          slots
+          index
+          (< old-depth 0)
+          (& limits.delta)
+          (&mut budget.delta)
+          checkpoint))))
   (Ok unit))
 
 ;; An external seed can have the same ID as an object reconstructed later.
@@ -876,7 +1081,7 @@
   [slots : (& slots (__tl_dyn-array i64))]
   [limits : (& limits delta.GitDeltaLimits)]
   [budget : (&mut budget delta.GitDeltaBudget)]
-  [checkpoint : (-> bool)]) : ThinResult
+  [checkpoint : (-> bool)]) : ResolveStatus
   (for [base thin]
     (unless (checkpoint) (return (Err (Cancelled))))
     (let
@@ -909,98 +1114,123 @@
     (let
       [count reader.count]
       [entries reader.entries]
+      [format (format-copy (& reader.format))]
+      [limits : (& reader GitPackLimits) (& reader.limits)]
       [slots : (__tl_dyn-array i64) (__tl_make-array i64 (* count 2))]
-      [budget : PackResolveBudget
-        (PackResolveBudget (delta.git-delta-budget-new) 0)]
-      [unresolved count]
-      [allow-thin : bool false]
+      [graph
+        (PackGraph
+          (__tl_make-array Dependency count)
+          (__tl_make-array RefBucket (* count 2))
+          (__tl_make-array i64 count)
+          0
+          0
+          0
+          count)]
+      [budget (PackResolveBudget (delta.git-delta-budget-new) 0)]
       (unless (checkpoint) (return (Err (Cancelled))))
-      (while (> unresolved 0)
+      (for [i (iterator.range 0 count)]
+        (unless (checkpoint) (return (Err (Cancelled))))
+        (unless
+          (delta.git-delta-budget-charge-work!
+            (&mut budget.delta)
+            (& limits.delta)
+            1)
+          (return (Err (DeltaLimit))))
+        (try
+          (register-dependency!
+            (&mut graph)
+            (& entries)
+            i
+            (& limits.delta)
+            (&mut budget.delta))))
+      ;; Publish every stored representation before any delta is dequeued.
+      (for [i (iterator.range 0 count)]
+        (unless (checkpoint) (return (Err (Cancelled))))
+        (unless
+          (delta.git-delta-budget-charge-work!
+            (&mut budget.delta)
+            (& limits.delta)
+            1)
+          (return (Err (DeltaLimit))))
         (let
-          [before unresolved]
-          (for [i (iterator.range 0 count)]
-            (unless (checkpoint) (return (Err (Cancelled))))
-            (unless
-              (delta.git-delta-budget-charge-work!
-                (&mut budget.delta)
-                (& reader.limits.delta)
-                1)
-              (return (Err (DeltaLimit))))
-            (when
-              (< (array-ref entries i).depth 0)
-              (match (try
-                (resolve-entry
-                  (format-copy (& reader.format))
-                  (& entries)
-                  (& slots)
-                  i
-                  thin
-                  allow-thin
-                  (& reader.limits)
-                  (&mut budget)
-                  checkpoint))
-                [(Pending) unit]
-                [(Resolved object depth)
-                  (let
-                    [bucket
-                      (try
-                        (bounded-probe
-                          (& entries)
-                          (& slots)
-                          (& object.id.binary)
-                          (& reader.limits.delta)
-                          (&mut budget.delta)))]
-                    [existing (- (array-ref slots bucket) 1)]
-                    (when
-                      (>= existing 0)
-                      (let
-                        [size (string.string-length (& object.content))]
-                        (unless
-                          (delta.git-delta-budget-charge-work!
-                            (&mut budget.delta)
-                            (& reader.limits.delta)
-                            size)
-                          (return (Err (DeltaLimit))))
-                        (unless
-                          (same-object?
-                            (& object)
-                            (& (array-ref entries existing).object))
-                          (return (Err (ConflictingObject))))))
-                    (when
-                      (or
-                        (< existing 0)
-                        (< depth (array-ref entries existing).depth))
-                      (set! (array-ref slots bucket) (+ i 1)))
-                    (set! (array-ref entries i).object object)
-                    (set! (array-ref entries i).depth depth)
-                    (-= unresolved 1))])))
-          ;; A REF names content. Until a producer is verified, an internal
-          ;; forward edge and an absent base have the same representation.
+          [entry : (&mut entries PackEntry) (&mut (array-ref entries i))]
           (when
-            (= before unresolved)
-            (when
-              (or allow-thin (= (length thin) 0))
-              (return (Err (IncompleteDeltaGraph))))
-            (try
-              (verify-thin
-                (format-copy (& reader.format))
-                thin
-                (& reader.limits)
-                (&mut budget)
-                checkpoint))
-            (set! allow-thin true))))
+            (< entry.code 6)
+            (let
+              [size (string.string-length (& entry.body))]
+              (unless
+                (charge-object! limits (&mut budget) size)
+                (return (Err (ObjectLimit))))
+              (let
+                [id
+                  (try (identity format (entry-kind entry.code) (& entry.body)))]
+                (set!
+                  entry.object
+                  (git.GitObjectRecord
+                    id
+                    (entry-kind entry.code)
+                    (replace! entry.body "")))
+                (set! entry.depth 0)
+                (+= budget.object-bytes size)
+                (-= graph.remaining 1)
+                (try
+                  (publish!
+                    (&mut graph)
+                    (& entries)
+                    (&mut slots)
+                    i
+                    true
+                    (& limits.delta)
+                    (&mut budget.delta)
+                    checkpoint)))))))
+      (try
+        (drain!
+          format
+          (&mut graph)
+          (&mut entries)
+          (&mut slots)
+          thin
+          limits
+          (&mut budget)
+          checkpoint))
       (when
-        allow-thin
+        (and (> graph.remaining 0) (> (length thin) 0))
+        (try
+          (seed-thin!
+            format
+            (&mut graph)
+            (& entries)
+            thin
+            limits
+            (&mut budget)
+            checkpoint))
+        (try
+          (drain!
+            format
+            (&mut graph)
+            (&mut entries)
+            (&mut slots)
+            thin
+            limits
+            (&mut budget)
+            checkpoint))
         (try
           (check-thin-overlap
             thin
             (& entries)
             (& slots)
-            (& reader.limits.delta)
+            (& limits.delta)
             (&mut budget.delta)
             checkpoint)))
+      (when
+        (> graph.remaining 0)
+        (return
+          (Err
+            (if (> graph.blocked 0)
+              (DeltaLimit)
+              (IncompleteDeltaGraph)))))
       (unless (checkpoint) (return (Err (Cancelled))))
-      (Ok (GitPackStore (format-copy (& reader.format)) entries slots)))))
+      (Ok (GitPackStore format entries slots)))))
 
 (define (object-count [store : (& store GitPackStore)]) : i64
   (array-length store.entries))
@@ -1013,7 +1243,7 @@
 (define (lookup-offset [store : (& store GitPackStore)] [offset : i64]) : (GitPackLookup
     store)
   (let
-    [index (offset-index (& store.entries) offset)]
+    [index (tuple-ref (offset-probe (& store.entries) offset) 0)]
     (if (< index 0)
       (Missing)
       (Found (& (array-ref store.entries index).object)))))

@@ -105,7 +105,9 @@
     (cond
       [(= fault 10) -1]
       [(= fault 11) 1048577]
-      [(= fault 12) 1048576]
+      [(or (= fault 12) (= fault 22)) 1048576]
+      [(= fault 23) 23]
+      [(= fault 24) 1]
       [else 0]))
   (!= fault 13))
 
@@ -124,7 +126,7 @@
             (byte_buf.bytes-set! buf 0 (cast '!' : u8))
             1)
           0)]
-      [(or (= fault 18) (= fault 19))
+      [(or (= fault 18) (= fault 19) (= fault 22))
         (if (= reads 129)
           (begin
             (test.assert-i64-eq n 1 "one-byte cap probe")
@@ -142,7 +144,10 @@
             n))]
       [else
         (let
-          [text : String "127.0.0.1 A a\r\n# comment\r\n::1 b"]
+          [text : String
+            (if (= fault 23)
+              "127.0.0.1 alpha\n::1 bb\n"
+              "127.0.0.1 A a\r\n# comment\r\n::1 b")]
           [len : i64 (string.string-length (& text))]
           (if (> reads len)
             0
@@ -172,7 +177,7 @@
   (set! providers (+ providers 1))
   (test.assert-i64-eq
     (config.binding-count (& data))
-    (if (= fault 19)
+    (if (or (= fault 19) (= fault 22))
       0
       2)
     "shared hosts parser")
@@ -219,10 +224,10 @@
       0
       "explicit bypass"))
   (let
-    [expected : (Array i64 22)
-      (array 0 5 206 0 0 13 13 5 5 50 13 223 0 5 5 13 5 13 223 0 6 232)]
+    [expected : (Array i64 25)
+      (array 0 5 206 0 0 13 13 5 5 50 13 223 0 5 5 13 5 13 223 0 6 232 0 0 0)]
     [i : i64 0]
-    (while (< i 22)
+    (while (< i 25)
       (test.assert-i64-eq (job i) (array-ref expected i) "hosts scenario")
       (test.assert-i64-eq
         directories

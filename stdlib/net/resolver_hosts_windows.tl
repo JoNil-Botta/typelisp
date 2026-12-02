@@ -1,5 +1,6 @@
 ;# Bounded synchronous Windows hosts-file snapshot, with injectable file and directory operations.
 (import stdlib.byte_buf)
+(import stdlib.math)
 (import stdlib.net.resolver_config as config)
 (import stdlib.string)
 (cfg windows (import stdlib.io))
@@ -74,18 +75,20 @@
   (HostsSnapshotErr
     (config.ConfigError (ConfigWindowsHosts) 0 0 (ConfigUnavailable) code)))
 
+;: Complete file bytes at EOF or the primary error captured before cleanup.
+(defenum FileRead
+  (FileReadOk byte_buf.ByteBuf)
+  (FileReadError config.ConfigError))
+
 ;: Close the handle in the caller, including every early failure from this loop.
-(define (read-open!
-  [ops : (& FileOps)]
-  [handle : i64]
-  [out : (&mut byte_buf.ByteBuf)]) : config.ConfigStatus
+(define (read-open [ops : (& FileOps)] [handle : i64]) : FileRead
   (let
     [kind : u32 (ops.kind handle)]
     [size : i64 0]
     (when
       (!= kind 1)
       (return
-        (ConfigInvalid
+        (FileReadError
           (config.ConfigError
             (ConfigWindowsHosts)
             0
@@ -97,7 +100,7 @@
     (when
       (not (ops.size handle (&mut size)))
       (return
-        (ConfigInvalid
+        (FileReadError
           (config.ConfigError
             (ConfigWindowsHosts)
             0
@@ -107,68 +110,79 @@
     (when
       (< size 0)
       (return
-        (ConfigInvalid
+        (FileReadError
           (config.ConfigError (ConfigWindowsHosts) 0 0 (ConfigUnavailable) 13))))
     (when
       (> size 1048576)
       (return
-        (ConfigInvalid
+        (FileReadError
           (config.error-at (ConfigWindowsHosts) 0 1048576 (ConfigFileTooLarge)))))
-    ;; Probe for growth after an admitted size hint.
+    ;; Start with at most one read. Honor a larger hint only when the file
+    ;; actually outgrows this buffer. Power-of-two capacities keep subsequent
+    ;; growth within the cap, even if the hint goes stale.
     (let
-      [probe : byte_buf.ByteBuf (byte_buf.with-capacity 1)]
-      [used : i64 0]
-      (set! probe.len 1)
-      (set! out.len 1048576)
-      (while true
-        (let
-          [count : i64
-            (if (= used 1048576)
-              1
-              (if (< used 1040384)
-                8192
-                (- 1048576 used)))]
-          [got : i64
-            (if (= used 1048576)
-              (ops.read handle (byte_buf.as-mut-bytes (&mut probe)))
-              (ops.read
-                handle
-                (byte_buf.bytes-mut-slice-view
-                  (byte_buf.as-mut-bytes out)
-                  used
-                  count)))]
-          (when
-            (< got 0)
-            (return
-              (ConfigInvalid
-                (config.ConfigError
-                  (ConfigWindowsHosts)
-                  0
-                  used
-                  (ConfigUnavailable)
-                  (cast (ops.last-error) : i64)))))
-          (when
-            (> got count)
-            (return
-              (ConfigInvalid
-                (config.ConfigError
-                  (ConfigWindowsHosts)
-                  0
-                  used
-                  (ConfigUnavailable)
-                  13))))
-          (when (= got 0) (set! out.len used) (return (ConfigValid)))
-          (when
-            (= used 1048576)
-            (return
-              (ConfigInvalid
-                (config.error-at
-                  (ConfigWindowsHosts)
-                  0
-                  used
-                  (ConfigFileTooLarge)))))
-          (set! used (+ used got))))))
-  (ConfigValid))
+      [hint-capacity : i64
+        (if (= size 0)
+          8192
+          1)]
+      (while (< hint-capacity size)
+        (set! hint-capacity (* hint-capacity 2)))
+      (let
+        [initial : i64 (math.i64-min 8192 hint-capacity)]
+        [out : byte_buf.ByteBuf (byte_buf.with-capacity initial)]
+        [chunk : byte_buf.ByteBuf (byte_buf.with-capacity initial)]
+        [got : i64 1]
+        (while (> got 0)
+          (let
+            [used : i64 (byte_buf.len (& out))]
+            [capacity : i64 (byte_buf.capacity (& out))]
+            [count : i64
+              (if (= used 1048576)
+                1
+                (math.i64-min (math.i64-min 8192 capacity) (- 1048576 used)))]
+            (set! chunk (byte_buf.grow-to chunk count))
+            (set! chunk.len count)
+            (set! got (ops.read handle (byte_buf.as-mut-bytes (&mut chunk))))
+            (when
+              (< got 0)
+              (return
+                (FileReadError
+                  (config.ConfigError
+                    (ConfigWindowsHosts)
+                    0
+                    used
+                    (ConfigUnavailable)
+                    (cast (ops.last-error) : i64)))))
+            (when
+              (> got count)
+              (return
+                (FileReadError
+                  (config.ConfigError
+                    (ConfigWindowsHosts)
+                    0
+                    used
+                    (ConfigUnavailable)
+                    13))))
+            (when
+              (and (> got 0) (= used 1048576))
+              (return
+                (FileReadError
+                  (config.error-at
+                    (ConfigWindowsHosts)
+                    0
+                    used
+                    (ConfigFileTooLarge)))))
+            (when
+              (and (> (+ used got) capacity) (> hint-capacity capacity))
+              (set! out (byte_buf.grow-to out hint-capacity)))
+            (set!
+              out
+              (byte_buf.append-bytes-range
+                out
+                (byte_buf.as-bytes (& chunk))
+                0
+                got))))
+        (FileReadOk out)))))
 
 ;: Parse only after EOF and a successful close. Primary failures survive cleanup.
 (define (load-with [ops : (& FileOps)]) : config.HostsSnapshotResult
@@ -176,7 +190,6 @@
     [(PathError code) (failure code)]
     [(PathOk path)
       (let
-        [out : byte_buf.ByteBuf (byte_buf.with-capacity 1048576)]
         [handle : i64
           (ops.open
             (& path)
@@ -188,11 +201,11 @@
             0)]
         (when (= handle -1) (return (failure (cast (ops.last-error) : i64))))
         (let
-          [status : config.ConfigStatus (read-open! ops handle (&mut out))]
+          [result : FileRead (read-open ops handle)]
           [closed : bool (ops.close handle)]
-          (match status
-            [(ConfigInvalid e) (HostsSnapshotErr e)]
-            [_
+          (match result
+            [(FileReadError e) (HostsSnapshotErr e)]
+            [(FileReadOk out)
               (if closed
                 (match (config.parse-hosts (byte_buf.as-bytes (& out)))
                   [(HostsSnapshotErr e)

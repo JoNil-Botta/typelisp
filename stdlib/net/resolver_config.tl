@@ -100,20 +100,22 @@
   (offset i64)
   (kind ConfigDiagnosticKind))
 
-;: Complete normalized replacement, built before publication to the caller.
+;: Complete normalized replacement. Only the provider constructs or edits its
+;: fields, so a resolver can consume one without revalidating the snapshot.
 (defstruct ResolverConfig
-  (host-data HostsSnapshot)
-  (servers (Array Nameserver 8))
-  (server-len i64)
-  (suffixes (Array dns_name.DnsName 6))
-  (suffix-len i64)
-  (timeout-ms i64)
-  (diagnostics (Array ConfigDiagnostic 64))
-  (diagnostic-len i64)
-  (ignored-directives i64))
+  (host-data HostsSnapshot (:opaque))
+  (servers (Array Nameserver 8) (:opaque))
+  (server-len i64 (:opaque))
+  (suffixes (Array dns_name.DnsName 6) (:opaque))
+  (suffix-len i64 (:opaque))
+  (timeout-ms i64 (:opaque))
+  (diagnostics (Array ConfigDiagnostic 64) (:opaque))
+  (diagnostic-len i64 (:opaque))
+  (ignored-directives i64 (:opaque)))
 
 ;: Unpublished mutable construction state, distinct from the snapshot type.
 (defstruct ConfigBuilder
+  (:opaque)
   (host-data HostsSnapshot)
   (servers (Array Nameserver 8))
   (server-len i64)

@@ -66,7 +66,8 @@ jobs:
 
       # Fails every lane when scripts/ci-gates.d/*.tsv leaves a gate unassigned,
       # assigns one twice or omits a declared duplicate, or the affected-path
-      # fragments are invalid. The build-invariance reservation covers four workers.
+      # fragments are invalid. Build-invariance reserves the full linux-1 budget
+      # so its four workers have the four vCPUs to themselves.
       - name: Plan CI lane
         id: plan
         shell: bash

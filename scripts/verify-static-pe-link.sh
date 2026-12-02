@@ -216,7 +216,7 @@ ASM
 clang --target=x86_64-pc-windows-msvc -c "$RUN/unused-member.s" -o "$RUN/unused-member.obj"
 clang --target=x86_64-pc-windows-msvc -c "$RUN/tls-start.s" -o "$RUN/tls-start.obj"
 clang --target=x86_64-pc-windows-msvc -Wa,-defsym,archive_tls=1 \
-    -c tools/pe-static-oracle/static-tls.s -o "$RUN/tls-member.obj"
+    -c tools/pe-static-oracle/static-tls.s -o "$RUN/tls-archive-member.obj"
 # Some llvm-lib versions write a GNU archive even for COFF objects. Check
 # for Microsoft's second "/" member independently of the TypeLisp reader.
 write_coff_archive() (
@@ -224,9 +224,9 @@ write_coff_archive() (
     cd "$RUN" || return 1
     rm -f tls.lib
     if "$prefix"llvm-ar --help 2>/dev/null | grep -q '=coff'; then
-        "$prefix"llvm-ar --format=coff rcsD tls.lib tls-member.obj unused-member.obj
+        "$prefix"llvm-ar --format=coff rcsD tls.lib tls-archive-member.obj unused-member.obj
     elif command -v "$prefix"llvm-lib >/dev/null 2>&1; then
-        MSYS2_ARG_CONV_EXCL='/out:' "$prefix"llvm-lib /out:tls.lib tls-member.obj unused-member.obj
+        MSYS2_ARG_CONV_EXCL='/out:' "$prefix"llvm-lib /out:tls.lib tls-archive-member.obj unused-member.obj
     else
         return 1
     fi || return 1

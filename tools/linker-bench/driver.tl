@@ -358,6 +358,7 @@
                   (input.extract!
                     (&mut g)
                     (&mut groups)
+                    path
                     (& (byte_buf.to-string contents))))]
               [(bytes-is-elf? (byte_buf.as-bytes (& contents)))
                 (try
@@ -432,6 +433,7 @@
                         (input.extract!
                           (&mut g)
                           (&mut groups)
+                          path
                           (& (byte_buf.to-string contents))))
                       (+= ns-extract-archives (- (profile.now-ticks) t2)))]
                   [(bytes-is-elf? (byte_buf.as-bytes (& contents)))
@@ -447,7 +449,8 @@
                       (+= ns-elf-parse-objs (- t3 t2))
                       (match parsed
                         [(ReadFailed error)
-                          (return (input.read-error (&mut g) (& error)))]
+                          (return
+                            (input.read-error (&mut g) (& error) path -1 0))]
                         [(ReadObject obj)
                           (let
                             [t4 : i64 (profile.now-ticks)]

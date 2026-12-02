@@ -197,6 +197,8 @@ net/tls_transcript.tl
 net/tls_wire.tl
 tls_schedule.tl
 net/url.tl
+net_windows_socket.tl
+net_windows_udp.tl
 net_windows_winsock.tl
 ssh_known_hosts_parse.tl
 ssh_wire_core.tl

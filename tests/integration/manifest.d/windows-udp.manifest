@@ -1,0 +1,3 @@
+# The host-result oracle is portable. Loopback exercises the actual Windows provider.
+windows_udp_results|all|0,1,2|tests/integration/windows_udp_results.tl|42|-|-|-|stage-stdlib
+windows_udp_loopback|windows|0,1,2|tests/integration/windows_udp_loopback.tl|42|-|-|-|stage-stdlib

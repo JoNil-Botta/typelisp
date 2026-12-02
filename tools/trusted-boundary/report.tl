@@ -138,7 +138,6 @@
 
 (define (expand-reference [tag : (& str)]) : String
   (when (string.eq tag "callbacks") (return (callbacks)))
-  (when (string.eq tag "inventories") (return (inventories.render)))
   (let
     [first : i64 (string.index-of-byte tag 0 124)]
     [second : i64 (string.index-of-byte tag (+ first 1) 124)]
@@ -213,6 +212,7 @@
     [out : text_buf.TextBuf (text_buf.empty)]
     [pos : i64 0]
     [tables : i64 0]
+    [inventory (inventories.render)]
     [inventory-sections : i64 0]
     (while (< pos (string.string-length template))
       (let
@@ -231,7 +231,14 @@
               (string.slice template (+ start 2) (- end (+ start 2)))]
             (when (string.eq (& tag) "inventories") (+= inventory-sections 1))
             (when (string.eq (& tag) "callbacks") (+= tables 1))
-            (text_buf.append! out (expand-reference (& tag))))
+            (text_buf.append!
+              out
+              (cond
+                [(string.eq (& tag) "inventories")
+                  (string.copy (& inventory.body))]
+                [(string.eq (& tag) "audit-status")
+                  (string.copy (& inventory.status))]
+                [else (expand-reference (& tag))])))
           (set! pos (+ end 2)))))
     (unless
       (= inventory-sections 1)

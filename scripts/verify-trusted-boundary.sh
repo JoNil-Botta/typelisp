@@ -60,12 +60,14 @@ fi
 fixture=$work/fixture
 mkdir -p "$fixture/src" "$fixture/tools/public-language-surface" "$fixture/tools/stdlib-safety-audit"
 cp src/compiler_embedded_stdlib_tlci.tl "$fixture/src/"
-printf '%s\n' '{{inventories}}' '{{callbacks}}' > "$fixture/template"
+printf '%s\n' '{{audit-status}}' '{{inventories}}' '{{callbacks}}' > "$fixture/template"
 generate_fixture() (
     cd "$fixture"
     "$ROOT/$exe" template report.md
 )
+expected() { grep -Fq "$1" "$fixture/report.md" || { echo "missing report text: $1" >&2; exit 1; }; }
 generate_fixture
+expected "The surface policy and proof ledger are absent."
 grep -Fq 'Missing input: `tools/public-language-surface/policy.tsv`' "$fixture/report.md"
 grep -Fq 'Missing input: `tools/stdlib-safety-audit/ledger.tsv`' "$fixture/report.md"
 
@@ -81,6 +83,8 @@ cat > "$policy" <<'POLICY'
 class	id	sites	unsafe_call	private_fallback	safety	ordinary_source	spec	diagnostic	risk	obligation	issue	decision	category	availability	owner
 public	surface:Example?	test	-	-	conditional	conditional	owner.tl	-	test	check the fixture	-	-	expression	parse	owner.tl
 POLICY
+generate_fixture
+expected 'The surface policy is available. The proof ledger is absent.'
 cat > "$ledger" <<'LEDGER'
 schema	stdlib-proof-ledger-v1
 scope	checked-import-closure	owner.tl
@@ -92,21 +96,31 @@ proofs	partial
 evidence	function:example/owner	memory-validity	inline|owner.tl|example-positive|linux-0	inline|owner.tl|example-negative|linux-0
 proof	function:example/owner	safe-wrapper	submitted	pre	post	-	-
 LEDGER
+mv "$policy" "$work/policy"
 generate_fixture
-expected() { grep -Fq "$1" "$fixture/report.md" || { echo "missing report text: $1" >&2; exit 1; }; }
+expected 'The proof ledger is available. The surface policy is absent.'
+mv "$work/policy" "$policy"
+generate_fixture
+expected '1 of 1 distinct observed operations match the surface policy.'
 expected 'policy.tsv): 1.'
 expected 'Every owner in this import closure has an explicit disposition.'
-expected 'Blocked: 0. Submitted: 1.'
+expected 'Blocked proofs: 0. Submitted proofs: 1.'
 expected 'operations without a matching surface ID: 0.'
+cp "$ledger" "$work/matched"
+awk -F '\t' '$1 != "operation"' "$work/matched" > "$ledger"
+generate_fixture
+expected 'The ledger records no direct operations to join.'
+cp "$work/matched" "$ledger"
 sed 's/submitted	pre	post	-	-/blocked	pre	post	-	fixture#2/' "$ledger" > "$work/blocked"
 cp "$work/blocked" "$ledger"
 generate_fixture
 expected 'Every owner in this import closure has an explicit disposition.'
-expected 'Blocked: 1. Submitted: 0.'
+expected 'Blocked proofs: 1. Submitted proofs: 0.'
 expected 'fixture#2'
 # A change of case leaves the operation unbound.
 sed 's/surface:Example?/surface:example?/' "$work/blocked" > "$ledger"
 generate_fixture
+expected '0 of 1 distinct observed operations match the surface policy.'
 expected 'operations without a matching surface ID: 1. `surface:example?`'
 reject_fixture() {
     if generate_fixture > "$work/log" 2>&1; then
@@ -121,6 +135,62 @@ sed 's/|owner.tl|/|absent-source.tl|/' "$work/blocked" > "$ledger"
 reject_fixture 'unbound witness'
 sed 's/linux-0	linux	none/linux-0		none/' "$work/blocked" > "$ledger"
 reject_fixture 'missing target applicability'
+# Two profiles share a call site and a blocked caller. Only the Linux
+# graph declares the forwarding wrapper. Its closure contains the gap.
+cat > "$fixture/owner.tl" <<'SOURCE'
+(define (owner [f : (-> i64)]) : i64
+  (+ (f) (+ (f) (f))))
+(cfg linux (define (forward [f : (-> i64)]) : i64 (owner f)))
+(cfg linux (define (leaf) : i64 1))
+(cfg linux (test example-positive (= (leaf) 1)))
+(cfg linux (test example-negative (not (= (leaf) 2))))
+SOURCE
+cat > "$ledger" <<'GRAPH'
+schema	stdlib-proof-ledger-v1
+scope	checked-import-closure	owner.tl
+configuration	linux-0	linux	none	linux-0
+configuration	linux-1	linux	compiler-backtrace	linux-0
+configuration	windows-0	windows	none	windows-0
+profile	linux-0
+decl	function:example/owner	function	owner.tl	1	1	ordinary	-	-	-
+decl	function:example/forward	function	owner.tl	3	12	ordinary	-	-	-
+decl	function:example/leaf	function	owner.tl	4	12	ordinary	-	-	-
+call	function:example/forward	function:example/owner
+operation	function:example/owner	surface:+
+unresolved-call	function:example/owner	unknown@2:6
+unresolved-call	function:example/owner	unknown@2:13
+unresolved-call	function:example/owner	unknown@2:17
+blocked-call-closure	function:example/owner	unknown
+blocked-call-closure	function:example/forward	unknown
+profile	windows-0
+decl	function:example/owner	function	owner.tl	1	1	ordinary	-	-	-
+operation	function:example/owner	surface:+
+unresolved-call	function:example/owner	unknown@2:6
+unresolved-call	function:example/owner	unknown@2:13
+unresolved-call	function:example/owner	unknown@2:17
+blocked-call-closure	function:example/owner	unknown
+proofs	partial
+proof	function:example/owner	safe-wrapper	blocked	-	post	-	fixture#2
+coverage	function:example/forward	unreviewed
+evidence	function:example/leaf	memory-validity	inline|owner.tl|example-positive|linux-0	inline|owner.tl|example-negative|linux-0
+proof	function:example/leaf	safe-wrapper	submitted	pre	post	-	-
+GRAPH
+generate_fixture
+expected 'Distinct unresolved call sites (owner and site): 3. Owners with unresolved sites: 1. Owners with blocked call closures: 2.'
+expected 'Unreviewed owners: 1. Blocked proofs: 1. Submitted proofs: 1.'
+expected 'function:example/owner` (safe-wrapper, blocked). Applicability: G1.'
+expected '| G1 | linux-0, windows-0 |'
+expected 'function:example/leaf` (safe-wrapper, submitted). Applicability: G2.'
+expected '| G2 | linux-0 |'
+expected '| linux-1 | linux | compiler-backtrace | linux-0 |'
+# A graph gap persists when the affected owner has no submitted proof.
+awk -F '\t' '$1 == "proof" && $2 == "function:example/owner" {
+    print "coverage\t" $2 "\tunreviewed"; next
+} {print}' "$ledger" > "$work/unreviewed"
+cp "$work/unreviewed" "$ledger"
+generate_fixture
+expected 'Unreviewed owners: 2. Blocked proofs: 0. Submitted proofs: 1.'
+expected 'Owners with blocked call closures: 2.'
 cp "$work/blocked" "$ledger"
 tail -n 1 "$policy" > "$work/duplicate"
 cat "$work/duplicate" >> "$policy"

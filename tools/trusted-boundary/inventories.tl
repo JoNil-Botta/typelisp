@@ -11,6 +11,11 @@
 (import stdlib.vector)
 (import (vector.vector String) as strings)
 (import (hashmap.hashmap String i64) as ids)
+(import (hashmap.hashmap String String) as labels)
+
+(defstruct Projection
+  (status String)
+  (body String))
 
 (define policy-path : String
   "tools/public-language-surface/policy.tsv")
@@ -202,18 +207,44 @@
       (invalid ledger-path owner (cat.str-cat "unbound witness " value)))
     (cat.str-cat "[`" value "`](../" path ")")))
 
-(define (ledger-report [known : (& ids.Map)]) : String
+(define (record-declaration!
+  [owners : (&mut labels.Map)]
+  [section : (& str)]
+  [id : String]) : unit
+  (when
+    (string.eq section "")
+    (invalid ledger-path (& id) "declaration outside graph"))
+  (let
+    [prior (labels.lookup-value-or (labels.get-borrowed owners (& id)) "")]
+    (labels.insert-ref!
+      owners
+      id
+      (if (string.eq (& prior) "")
+        (string.copy section)
+        (cat.str-cat prior ", " (string.copy section))))))
+
+(define (ledger-report [known : (& ids.Map)]) : Projection
   (let
     [lines (optional-lines ledger-path)]
     (when
       (= (strings.len (& lines)) 0)
       (return
-        "Missing input: `tools/stdlib-safety-audit/ledger.tsv` (#7463). No wrapper disposition or owner-bound family evidence is available."))
+        (Projection
+          (if (= (ids.len known) 0)
+            "The surface policy and proof ledger are absent."
+            "The surface policy is available. The proof ledger is absent.")
+          "Missing input: `tools/stdlib-safety-audit/ledger.tsv` (#7463). No wrapper disposition or owner-bound family evidence is available.")))
     (unless
       (string.eq (col (& lines) 0) "schema\tstdlib-proof-ledger-v1")
       (invalid ledger-path "schema" "unsupported proof ledger"))
     (let
-      [declarations (ids.new)]
+      [declarations (labels.new)]
+      [section : String ""]
+      [configured (ids.new)]
+      [observed (ids.new)]
+      [sites (ids.new)]
+      [affected (ids.new)]
+      [closures (ids.new)]
       [dispositions (ids.new)]
       [configs (ids.new)]
       [profiles (ids.new)]
@@ -222,6 +253,8 @@
       [missing-names (text_buf.empty)]
       [platforms (text_buf.empty)]
       [proofs (text_buf.empty)]
+      [groups (ids.new)]
+      [group-rows (text_buf.empty)]
       [unreviewed : i64 0]
       [blocked : i64 0]
       [submitted : i64 0]
@@ -252,6 +285,7 @@
                   (classification? (col (& fields) 2) "|linux|windows|"))
                 (invalid ledger-path (& id) "missing target applicability"))
               (strings.push-ref! (&mut used-profiles) (col (& fields) 4))
+              (ids.insert-ref! (&mut configured) (col (& fields) 4) i)
               (unique! (&mut configs) (string.copy (& id)) ledger-path i)
               (text_buf.append!
                 platforms
@@ -266,12 +300,28 @@
                   (col (& fields) 4)
                   " |\n"))]
             [(string.eq (& kind) "profile")
+              (unless
+                (ids.contains? (& configured) (string.copy (& id)))
+                (invalid ledger-path (& id) "profile has no configuration"))
+              (set! section (string.copy (& id)))
               (unique! (&mut profiles) id ledger-path i)]
             [(string.eq (& kind) "decl")
-              (ids.insert-ref! (&mut declarations) id i)]
+              (record-declaration! (&mut declarations) (& section) id)]
+            [(string.eq (& kind) "unresolved-call")
+              (unless
+                (= n 3)
+                (invalid ledger-path (& id) "invalid unresolved call"))
+              (ids.insert-ref! (&mut sites) (col (& lines) i) i)
+              (ids.insert-ref! (&mut affected) id i)]
+            [(string.eq (& kind) "blocked-call-closure")
+              (unless
+                (= n 3)
+                (invalid ledger-path (& id) "invalid blocked closure"))
+              (ids.insert-ref! (&mut closures) id i)]
             [(string.eq (& kind) "operation")
               (let
                 [op (col (& fields) 2)]
+                (ids.insert-ref! (&mut observed) (string.copy (& op)) i)
                 (when
                   (and
                     (not (ids.contains? known (string.copy (& op))))
@@ -285,7 +335,7 @@
               (set! partial true)]
             [(or (string.eq (& kind) "proof") (string.eq (& kind) "coverage"))
               (unless
-                (ids.contains? (& declarations) (string.copy (& id)))
+                (labels.contains? (& declarations) (string.copy (& id)))
                 (invalid ledger-path (& id) "unbound disposition"))
               (unique! (&mut dispositions) (string.copy (& id)) ledger-path i)
               (if (string.eq (& kind) "coverage")
@@ -296,6 +346,14 @@
                   (+= unreviewed 1))
                 (let
                   [status (col (& fields) 3)]
+                  [graphs
+                    (labels.lookup-value-or
+                      (labels.get-borrowed (& declarations) (& id))
+                      "")]
+                  [group
+                    (ids.lookup-value-or
+                      (ids.get-borrowed (& groups) (& graphs))
+                      0)]
                   (unless
                     (= n 8)
                     (invalid ledger-path (& id) "invalid proof width"))
@@ -304,16 +362,33 @@
                     [(string.eq (& status) "submitted") (+= submitted 1)]
                     [else
                       (invalid ledger-path (& id) "unsupported disposition")])
+                  (when
+                    (= group 0)
+                    (set! group (+ (ids.len (& groups)) 1))
+                    (ids.insert-ref!
+                      (&mut groups)
+                      (string.copy (& graphs))
+                      group)
+                    (text_buf.append!
+                      group-rows
+                      (cat.str-cat
+                        "| G"
+                        (string.int->string group)
+                        " | "
+                        graphs
+                        " |\n")))
                   (text_buf.append!
                     proofs
                     (cat.str-cat
                       "\n- `"
-                      id
+                      (string.copy (& id))
                       "` ("
                       (col (& fields) 2)
                       ", "
                       status
-                      "). Preconditions: "
+                      "). Applicability: G"
+                      (string.int->string group)
+                      ". Preconditions: "
                       (col (& fields) 4)
                       ". Postconditions: "
                       (col (& fields) 5)
@@ -326,7 +401,7 @@
               (unless
                 (and
                   (= n 5)
-                  (ids.contains? (& declarations) (string.copy (& id))))
+                  (labels.contains? (& declarations) (string.copy (& id))))
                 (invalid ledger-path (& id) "unbound evidence"))
               (text_buf.append!
                 proofs
@@ -355,41 +430,79 @@
           partial
           (> (ids.len (& configs)) 0)
           (> (string.string-length (& scope)) 0)
-          (> (ids.len (& declarations)) 0)
-          (= (ids.len (& declarations)) (ids.len (& dispositions))))
+          (> (labels.len (& declarations)) 0)
+          (= (labels.len (& declarations)) (ids.len (& dispositions))))
         (invalid
           ledger-path
           "coverage"
           "missing scope, configurations, declarations or dispositions"))
-      (cat.str-cat
-        "The [ledger](../tools/stdlib-safety-audit/ledger.tsv) covers the import closure of [its roots](../"
-        scope
-        "). Other production roots remain unassessed. Its `decl` and `coverage` records identify individual owners, including generated specializations.\n\n"
-        (if (= unreviewed 0)
-          "Every owner in this import closure has an explicit disposition. "
-          "Disposition coverage in this import closure is incomplete. ")
-        "Unreviewed owners: "
-        (string.int->string unreviewed)
-        ". Blocked: "
-        (string.int->string blocked)
-        ". Submitted: "
-        (string.int->string submitted)
-        ". Submission records an obligation and witnesses. Substantive review and execution remain release requirements.\n\n"
-        "Distinct observed operations without a matching surface ID: "
-        (string.int->string (ids.len (& missing)))
-        "."
-        (text_buf.render missing-names)
-        "\n\n| Configuration | Host | Configuration flags | Graph profile |\n|---|---|---|---|\n"
-        (text_buf.render platforms)
-        (text_buf.render proofs)))))
+      (Projection
+        (cat.str-cat
+          (cond
+            [(= (ids.len known) 0)
+              "The proof ledger is available. The surface policy is absent."]
+            [(= (ids.len (& observed)) 0)
+              "The ledger records no direct operations to join."]
+            [else
+              (cat.str-cat
+                (string.int->string
+                  (- (ids.len (& observed)) (ids.len (& missing))))
+                " of "
+                (string.int->string (ids.len (& observed)))
+                " distinct observed operations match the surface policy.")])
+          " Unreviewed owners: "
+          (string.int->string unreviewed)
+          ". Blocked proofs: "
+          (string.int->string blocked)
+          ". Submitted proofs awaiting substantive review: "
+          (string.int->string submitted)
+          ". Other production roots remain unassessed.")
+        (cat.str-cat
+          "The [ledger](../tools/stdlib-safety-audit/ledger.tsv) covers the import closure of [its roots](../"
+          scope
+          "). Other production roots remain unassessed. Its `decl` and `coverage` records identify individual owners, including generated specializations.\n\n"
+          (if (= unreviewed 0)
+            "Every owner in this import closure has an explicit disposition. "
+            "Disposition coverage in this import closure is incomplete. ")
+          "Unreviewed owners: "
+          (string.int->string unreviewed)
+          ". Blocked proofs: "
+          (string.int->string blocked)
+          ". Submitted proofs: "
+          (string.int->string submitted)
+          ". Submission records an obligation and witnesses. Substantive review and execution remain release requirements.\n\n"
+          "Distinct unresolved call sites (owner and site): "
+          (string.int->string (ids.len (& sites)))
+          ". Owners with unresolved sites: "
+          (string.int->string (ids.len (& affected)))
+          ". Owners with blocked call closures: "
+          (string.int->string (ids.len (& closures)))
+          ". Counts combine identical records across graph profiles.\n\n"
+          (if (= (ids.len known) 0)
+            "Operation IDs cannot be joined until the surface policy is available."
+            (cat.str-cat
+              "Distinct observed operations without a matching surface ID: "
+              (string.int->string (ids.len (& missing)))
+              "."
+              (text_buf.render missing-names)))
+          "\n\n| Configuration | Host | Configuration flags | Graph profile |\n|---|---|---|---|\n"
+          (text_buf.render platforms)
+          (if (= (ids.len (& groups)) 0)
+            ""
+            (cat.str-cat
+              "\n| Proof group | Graph profiles |\n|---|---|\n"
+              (text_buf.render group-rows)))
+          (text_buf.render proofs))))))
 
-(define (render) : String
+(define (render) : Projection
   (let
     [known (ids.new)]
     [surface (policy-report (&mut known))]
     [ledger (ledger-report (& known))]
-    (cat.str-cat
-      "### Source operations\n\n"
-      surface
-      "\n\n### Safe wrappers and unsafe declarations\n\n"
-      ledger)))
+    (Projection
+      ledger.status
+      (cat.str-cat
+        "### Source operations\n\n"
+        surface
+        "\n\n### Safe wrappers and unsafe declarations\n\n"
+        ledger.body))))

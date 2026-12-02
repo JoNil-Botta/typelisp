@@ -137591,8 +137591,13 @@
                   field-name-str
                   cleanup-name
                   resolved-ty))]
+            ;; A field without cleanup metadata is not cleaned, so it cannot
+            ;; hold an obligation, directly or through a box, an array or a
+            ;; tuple.
             [(No)
-              (if field-cleanup-owning
+              (if (tc-field-reaches-cleanup?
+                ctx
+                (ast.clone-ast-type (& resolved-ty)))
                 (Err
                   (tc-struct-field-cleanup-owning-without-owned-message
                     struct-name
@@ -137862,8 +137867,13 @@
                     (tc-global-shared-view variant-name)
                     cleanup-name
                     resolved-ty))]
+              ;; A payload without cleanup metadata is not cleaned, so it
+              ;; cannot hold an obligation, directly or through a box, an
+              ;; array or a tuple.
               [(No)
-                (if payload-cleanup-owning
+                (if (tc-field-reaches-cleanup?
+                  ctx
+                  (ast.clone-ast-type (& resolved-ty)))
                   (Err
                     (tc-enum-payload-cleanup-owning-without-owned-message
                       (tc-global-shared-view enum-name)

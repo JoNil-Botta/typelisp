@@ -627,6 +627,7 @@
                   [_closed : bool
                     (unsafe
                       (mutex-close family (& authority)))]
+                  (registry.cleanup-concurrency-authority authority)
                   (ConcurrencyShareErr))]
               [(ConcurrencyToken grant)
                 (unsafe

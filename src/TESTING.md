@@ -2822,6 +2822,13 @@ to preserve native Windows exit codes. Use this layer for behavior that
 only shows up after execution: exit status, stdout/stderr, diagnostic rendering,
 deterministic file output, and import-aware driver behavior.
 
+The bounded process gates exercise `process.start-bounded` and
+`process.wait-for-capture` on Linux and Windows. The fixtures check a live
+cap-plus-one crossing, exact binary prefixes, timeout ownership transfer,
+cancellation, and typed capture faults. The containment fixture checks that
+a limit crossing reaps the leader and descendant writers before readback.
+The prefix fixture checks sparse captures above 4 GiB under a 128 MiB cap.
+
 Every case run has a 300 s wall-clock deadline
 (`INTEGRATION_CASE_TIMEOUT_SECONDS`). On Linux, GNU `timeout` kills the case's
 whole process group; on Windows, the queue runner kills the case's process

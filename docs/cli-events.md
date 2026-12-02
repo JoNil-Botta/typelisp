@@ -37,6 +37,12 @@ require a schema version increment.
   edits. Each edit has its own span and replacement. An empty secondary or
   edit path inherits the primary path before serialization. The phase can
   be null when the producer has no separate phase value.
+- **`diagnostic-summary`** follows the last reported error when parsing a
+  compiled root stops at the error limit with forms left to read. It carries
+  `code` (`E0900`), `phase` (`parse`), `reported_errors`, `budget`,
+  `truncated` (true), and `suppressed_declarations` (zero during parsing).
+  Parsing stops before counting the remaining forms, so this record omits
+  `unchecked_declarations`.
 - **`command-error`** carries a message for a CLI or tool failure without a
   source diagnostic.
 - **`artifact`** identifies a published output by `package`, `target`,

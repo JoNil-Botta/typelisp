@@ -1022,6 +1022,12 @@
     [58 (compiler-diagnostic-package-code (LockPublication))]
     [59 (compiler-diagnostic-package-code (CacheAdmission))]
     [60 (compiler-diagnostic-package-code (CacheIntegrity))]
+    [61
+      (CompilerCommandDiagnosticCode
+        "E0900"
+        "driver"
+        "error limit reached"
+        "compiler driver")]
     [_ (CompilerCommandDiagnosticCode "" "" "" "")]))
 
 ;; Machine-readable inventory for the public diagnostic surface. Keep this in
@@ -1030,7 +1036,7 @@
 ;; detailed explanation. `owner` identifies the subsystem responsible for
 ;; keeping the classification and explanation current.
 (define (compiler-diagnostic-code-registry-count) : i64
-  61)
+  62)
 
 (define (compiler-diagnostic-code-registry-code [index : i64])
   (:cold) : String
@@ -1674,6 +1680,30 @@
               head-path
               tail-path)))))
     (CompilerDiagnosticFixSeq dst count)))
+
+(define compiler-error-budget-default : i64
+  50)
+
+(define (compiler-diagnostic-parse-budget-summary [reported : i64])
+  (:cold) : CompilerDiagnostic
+  (compiler-diagnostic-new
+    (str_cat.str-cat
+      "aborting after "
+      (string.int->string reported)
+      " errors; the rest of the file was not parsed")
+    CompilerDiagnosticError
+    (CompilerDiagnosticSomeString "E0900")
+    (CompilerDiagnosticSomeString "driver")
+    (CompilerDiagnosticSpan "" 0 0 0 0)
+    (CompilerDiagnosticSomeString
+      "fix the errors above, or raise the limit with --max-errors <N> (1 to 1000000)")
+    (compiler-diagnostic-label-list-empty)
+    (compiler-diagnostic-note-list-empty)))
+
+(define (compiler-diagnostic-budget-summary? [diag : (& CompilerDiagnostic)]) : bool
+  (match (& diag.code)
+    [(CompilerDiagnosticSomeString code) (string.eq code "E0900")]
+    [CompilerDiagnosticNoString false]))
 
 (define (compiler-diagnostic-simple
   [path : String]
@@ -2452,6 +2482,15 @@
   [diag : (& diag CompilerDiagnostic)]
   [source : (& source CompilerDiagnosticSource)]
   [labels : String]) : String
+  (when
+    (compiler-diagnostic-budget-summary? diag)
+    (return
+      (str_cat.str-cat
+        (compiler-diagnostic-render-header
+          diag
+          (compiler-diagnostic-level diag)
+          (& diag.code))
+        (compiler-diagnostic-render-help (& diag.help)))))
   (let
     [primary-span : CompilerDiagnosticSpan
       (compiler-diagnostic-primary-span diag)]

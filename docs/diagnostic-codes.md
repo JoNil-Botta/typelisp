@@ -60,6 +60,7 @@ duplicate rows.
 | E0608 | doc | documentation example failed | documentation tools | `doc-test-run-failure-render` | detailed |
 | E0609 | test | test harness failed | test driver | harness preparation and execution below | detailed |
 | E0610 | test | inline test failed | test driver | `tltest-report-inline-failure` | detailed |
+| E0900 | driver | error limit reached | compiler driver | `compiler-diagnostic-parse-budget-summary` | detailed |
 | E0401 | package | cannot read package manifest | manifest loader | `compiler-load-capture-manifest-input`; command discovery in build, run, clean and config show; `compiler-load-package-entry-manifest-missing` | detailed |
 | E0402 | package | malformed package manifest | manifest loader | `compiler-load-manifest-source-error-diagnostic` and `compiler-load-manifest-form-error` | detailed |
 | E0403 | package | invalid package manifest | manifest loader | `compiler-load-manifest-setting-error`, `compiler-load-manifest-setting-expected`, `compiler-load-manifest-validation-diagnostic` | detailed |

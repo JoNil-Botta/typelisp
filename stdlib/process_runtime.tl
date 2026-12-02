@@ -196,13 +196,18 @@
   (stdin-context i64 (:opaque))
   (containment i64 (:opaque))
   (pending-drain i64 (:opaque))
-  (slot i64 (:opaque)))
+  (slot i64 (:opaque))
+  (capture-limits-word i64 (:opaque)))
 
 ;: Settlement owns auxiliary native resources. Success leaves only the two
 ;: captures open. A finished failure has already released those as well.
 (defenum ProcessRuntimeContainedSettlement
   (ProcessRuntimeContainedSettled i64)
-  (ProcessRuntimeContainedSettlementFailed ProcessRuntimeError bool))
+  (ProcessRuntimeContainedSettlementFailed ProcessRuntimeError bool)
+  (ProcessRuntimeContainedProtectionFailed
+    ProcessCaptureStream
+    ProcessCaptureError
+    ProcessRuntimeError))
 
 ;: Internal result of reserving capacity before any native spawn operation.
 (defenum ProcessRuntimeChildReservation
@@ -260,6 +265,11 @@
 
 ;: Native stderr capture descriptors retained for issued children.
 (define process-runtime-child-registry-stderr : (MutPtr i64)
+  (unsafe
+    (process-runtime-child-registry-make-table)))
+
+;: Packed bounded-capture limits, stored behind the same lease as the files.
+(define process-runtime-child-registry-capture : (MutPtr i64)
   (unsafe
     (process-runtime-child-registry-make-table)))
 
@@ -460,6 +470,10 @@
         slot
         -1)
       (process-runtime-child-registry-set!
+        process-runtime-child-registry-capture
+        slot
+        0)
+      (process-runtime-child-registry-set!
         process-runtime-child-registry-containment
         slot
         0)
@@ -484,7 +498,7 @@
     [lease? : bool]) : ProcessRuntimeChildClaim
     (let
       [claim : ProcessRuntimeChildClaim
-        (ProcessRuntimeChildClaim false -1 -1 -1 0 0 0 -1)]
+        (ProcessRuntimeChildClaim false -1 -1 -1 0 0 0 -1 0)]
       (when (<= token 0) (return claim))
       (unsafe
         (process-runtime-child-registry-lock!)
@@ -535,7 +549,10 @@
                   (process-runtime-child-registry-ref
                     process-runtime-child-registry-pending
                     slot)
-                  slot)))
+                  slot
+                  (process-runtime-child-registry-ref
+                    process-runtime-child-registry-capture
+                    slot))))
             (cond
               [(and lease? (= state 1))
                 (process-runtime-child-registry-set!
@@ -1449,6 +1466,8 @@
 ;: A failed final read cannot publish partial bytes.
 (defenum ProcessCaptureError
   (CaptureInvalidCap i64)
+  (CaptureWriterExclusionFailed i64)
+  (CaptureLockFailed i64)
   (CaptureSeekFailed i64)
   (CapturePositionChanged i64 i64)
   (CaptureSizeChanged i64 i64)
@@ -1456,10 +1475,70 @@
   (CaptureShortRead i64 i64)
   (CaptureInvalidReadCount i64 i64))
 
+;: The only stream identifiers reported by the capture adapters.
+(defenum ProcessCaptureStream
+  (CaptureStdout)
+  (CaptureStderr))
+
+(cfg
+  windows
+  (defenum ProcessWindowsCaptureProtection
+    (CaptureProtected)
+    (CaptureProtectionFailed ProcessCaptureStream ProcessCaptureError)))
+
+;: Per-stream live snapshot. The two files are sampled independently.
+(defstruct ProcessCaptureSizes
+  (stdout-bytes i64)
+  (stderr-bytes i64))
+
+;: Independent size samples or a native observation failure for one stream.
+(defenum ProcessCaptureSizesResult
+  (CaptureSizesOk ProcessCaptureSizes)
+  (CaptureSizeFailed ProcessCaptureStream i64))
+
 ;: The owned snapshot or the reason it could not be produced.
 (defenum ProcessCapturePrefixResult
   (CapturePrefixOk ProcessCapturePrefix)
   (CapturePrefixFailed ProcessCaptureError))
+
+;: The final byte prefixes and counts after capture writers have stopped.
+(defstruct ProcessCapturePrefixes
+  (stdout ProcessCapturePrefix)
+  (stderr ProcessCapturePrefix))
+
+;: A complete bounded readback or the typed failure of one stream.
+(defenum ProcessCapturePrefixesResult
+  (CapturePrefixesOk ProcessCapturePrefixes)
+  (CaptureStreamReadFailed ProcessCaptureStream ProcessCaptureError))
+
+;: Checked output from a bounded asynchronous child.
+(defstruct ProcessRuntimeCapturedOutput
+  (status i64)
+  (stdout ProcessCapturePrefix)
+  (stderr ProcessCapturePrefix))
+
+;: A native process failure or an error attributed to one capture stream.
+(defenum ProcessRuntimeCaptureFailure
+  (ProcessRuntimeCaptureProcessFailed ProcessRuntimeError)
+  (ProcessRuntimeCaptureObservationFailed ProcessCaptureStream i64)
+  (ProcessRuntimeCaptureReadbackFailed ProcessCaptureStream ProcessCaptureError))
+
+;: A matching issued child's size sample or the reason it could not be read.
+(defenum ProcessRuntimeCaptureSizesResult
+  (ProcessRuntimeCaptureSizesReady ProcessCaptureSizes)
+  (ProcessRuntimeCaptureSizesErr ProcessRuntimeCaptureFailure))
+
+;: Bounded wait outcome. A timeout leaves the runtime authority live.
+(defenum ProcessRuntimeCaptureWaitResult
+  (ProcessRuntimeCaptureReady ProcessRuntimeCapturedOutput)
+  (ProcessRuntimeCaptureOutputLimit ProcessRuntimeCapturedOutput)
+  (ProcessRuntimeCaptureTimeout)
+  (ProcessRuntimeCaptureWaitErr ProcessRuntimeCaptureFailure))
+
+;: Result of closing the native captures after bounded readback.
+(defenum ProcessRuntimeCaptureCloseStatus
+  (ProcessRuntimeCapturesClosed)
+  (ProcessRuntimeCaptureCloseFailed ProcessRuntimeError))
 
 ;: Completion of the exact read into already allocated storage.
 (defenum ProcessCaptureReadStatus
@@ -1470,6 +1549,79 @@
 ;: lengths are independent of that ceiling and retain the full seek range.
 (define process-capture-max-retained : i64
   2147483647)
+
+;: Two 31-bit limits and the one-based offset fit in the magnitude. Zero
+;: denotes an unbounded child, and a negative word records a limit crossing.
+(define process-capture-limit-radix : i64
+  2147483648)
+
+;: Whether a checked byte capture policy is attached to the lease.
+(define (capture-bounded? [claim : (& ProcessRuntimeChildClaim)]) : bool
+  (!= claim.capture-limits-word 0))
+
+;: Keep a crossed limit sticky even when native termination must be retried.
+(define (capture-limit-observed? [claim : (& ProcessRuntimeChildClaim)]) : bool
+  (< claim.capture-limits-word 0))
+
+;: Decode the magnitude without the offset reserved to distinguish zero caps.
+(define (capture-packed-caps [claim : (& ProcessRuntimeChildClaim)]) : i64
+  (-
+    (if (capture-limit-observed? claim)
+      (neg claim.capture-limits-word)
+      claim.capture-limits-word)
+    1))
+
+;: Configured maximum for the retained stdout prefix.
+(define (capture-stdout-cap [claim : (& ProcessRuntimeChildClaim)]) : i64
+  (/ (capture-packed-caps claim) process-capture-limit-radix))
+
+;: Configured maximum for the retained stderr prefix.
+(define (capture-stderr-cap [claim : (& ProcessRuntimeChildClaim)]) : i64
+  (% (capture-packed-caps claim) process-capture-limit-radix))
+
+;: Check the same retained byte range at start and before prefix allocation.
+(define (capture-cap-valid? [cap : i64]) : bool
+  (and (>= cap 0) (<= cap process-capture-max-retained)))
+
+;: Bind a validated policy to a newly issued authority before exposing it to
+;: callers. Both limits were checked before starting the child.
+(unsafe
+  (define (bind-child-capture-limits
+    [authority : (&mut (Box i64))]
+    [stdout-cap : i64]
+    [stderr-cap : i64]) : bool
+    (unsafe
+      (unless
+        (and (capture-cap-valid? stdout-cap) (capture-cap-valid? stderr-cap))
+        (return false))
+      (let
+        [claim : ProcessRuntimeChildClaim
+          (process-runtime-child-lease authority)]
+        (unless claim.ok (return false))
+        (when
+          (= claim.containment 0)
+          (process-runtime-child-release (& claim) authority false)
+          (return false))
+        (process-runtime-child-registry-lock!)
+        (process-runtime-child-registry-set!
+          process-runtime-child-registry-capture
+          claim.slot
+          (+ 1 (* stdout-cap process-capture-limit-radix) stderr-cap))
+        (process-runtime-child-registry-unlock!)
+        (process-runtime-child-release (& claim) authority false)
+        true))))
+
+;: Remember a crossing before requesting termination, which may fail while
+;: leaving the original owner live. The active lease still holds the same caps.
+(unsafe
+  (define (record-child-capture-limit [claim : (& ProcessRuntimeChildClaim)]) : unit
+    (unsafe
+      (process-runtime-child-registry-lock!)
+      (process-runtime-child-registry-set!
+        process-runtime-child-registry-capture
+        claim.slot
+        (neg claim.capture-limits-word))
+      (process-runtime-child-registry-unlock!))))
 
 ;: First execution failure plus the first later cleanup failure. Raw negative
 ;: syscall results stay private and no acquired descriptor or child identity is
@@ -1675,6 +1827,10 @@
 ;: Synthesize a waitid si_code for the requested child.
 (define process-linux-syscall-observe-code : i64
   20)
+
+;: Cursor-neutral capture size sampling.
+(define process-linux-syscall-capture-size : i64
+  21)
 
 ;: Sentinel distinct from every Linux syscall result.
 (define process-linux-no-injection : i64
@@ -3157,6 +3313,96 @@
         -1
         (neg code)))))
 
+(cfg
+  windows
+  (unsafe
+    (extern (win-get-file-size-ex [file : i64] [size : (MutPtr i64)]) : i32 (:symbol "GetFileSizeEx"))))
+
+;: Observe a live capture's length without changing the file offset shared
+;: with the child. Return a nonnegative byte count or a negative native error.
+(unsafe
+  (define (capture-size [file : i64]) : i64
+    (unsafe
+      (cfg
+        windows
+        (let
+          [size : i64 -1]
+          (cond
+            [(or
+                (cfg process-windows-test-hooks (windows-test-take 33) false)
+                (= (win-get-file-size-ex file (ptr-addr-of size)) 0))
+              (windows-capture-error)]
+            [(< size 0) -534]
+            ; ERROR_ARITHMETIC_OVERFLOW
+            [else size]))
+        (let
+          ;; Linux x86-64 fstat writes a 144-byte struct with st_size at byte 48.
+          [stat : (Array i64 18) (make-array i64 18)]
+          [address : i64 (cast (ptr->int (ptr-addr-of stat)) : i64)]
+          [status : i64 -4]
+          (while (= status -4)
+            (let
+              [injected : i64
+                (linux-injected-result process-linux-syscall-capture-size)]
+              (set!
+                status
+                (if (= injected process-linux-no-injection)
+                  (syscall 5 file address)
+                  injected))))
+          (cond
+            [(< status 0) status]
+            [(< (array-ref stat 6) 0) -75]
+            ; EOVERFLOW
+            [else (array-ref stat 6)]))))))
+
+;: Sample both native capture handles without seeking or reading either.
+(unsafe
+  (define (capture-sizes [stdout : i64] [stderr : i64]) : ProcessCaptureSizesResult
+    (unsafe
+      (let
+        [stdout-bytes : i64 (capture-size stdout)]
+        (when
+          (< stdout-bytes 0)
+          (return (CaptureSizeFailed (CaptureStdout) stdout-bytes)))
+        (let
+          [stderr-bytes : i64 (capture-size stderr)]
+          (if (< stderr-bytes 0)
+            (CaptureSizeFailed (CaptureStderr) stderr-bytes)
+            (CaptureSizesOk (ProcessCaptureSizes stdout-bytes stderr-bytes))))))))
+
+;: Keep raw capture handles behind the issued child's lease, even for a size
+;: sample that neither waits for nor consumes the child.
+(unsafe
+  (define (process-runtime-capture-sizes [authority : (&mut (Box i64))]) : ProcessRuntimeCaptureSizesResult
+    (unsafe
+      (let
+        [claim : ProcessRuntimeChildClaim
+          (process-runtime-child-lease authority)]
+        (unless
+          claim.ok
+          (return
+            (ProcessRuntimeCaptureSizesErr
+              (ProcessRuntimeCaptureProcessFailed
+                (ProcessRuntimeWaitFailed
+                  "process: invalid or consumed child capability")))))
+        (unless
+          (capture-bounded? (& claim))
+          (process-runtime-child-release (& claim) authority false)
+          (return
+            (ProcessRuntimeCaptureSizesErr
+              (ProcessRuntimeCaptureProcessFailed
+                (ProcessRuntimeInvalidCommand
+                  "process: child was started without capture limits")))))
+        (let
+          [sizes : ProcessCaptureSizesResult
+            (capture-sizes claim.stdout-handle claim.stderr-handle)]
+          (process-runtime-child-release (& claim) authority false)
+          (match sizes
+            [(CaptureSizesOk value) (ProcessRuntimeCaptureSizesReady value)]
+            [(CaptureSizeFailed stream code)
+              (ProcessRuntimeCaptureSizesErr
+                (ProcessRuntimeCaptureObservationFailed stream code))]))))))
+
 (unsafe
   (define (capture-seek [file : i64] [whence : i64]) : i64
     (unsafe
@@ -3257,7 +3503,7 @@
   (define (read-capture-prefix [file : i64] [cap : i64]) : ProcessCapturePrefixResult
     (unsafe
       (when
-        (or (< cap 0) (> cap process-capture-max-retained))
+        (not (capture-cap-valid? cap))
         (return (CapturePrefixFailed (CaptureInvalidCap cap))))
       (let
         [observed : i64 (capture-seek file 2)]
@@ -3308,6 +3554,64 @@
                     observed
                     retained
                     (> observed cap)))])))))))
+
+;: Read independently limited prefixes from a quiescent pair of captures.
+;: A failure on either stream prevents publication of the entire snapshot.
+(unsafe
+  (define (read-capture-prefixes
+    [stdout : i64]
+    [stderr : i64]
+    [stdout-cap : i64]
+    [stderr-cap : i64]) : ProcessCapturePrefixesResult
+    (unsafe
+      (unless
+        (capture-cap-valid? stderr-cap)
+        (return
+          (CaptureStreamReadFailed
+            (CaptureStderr)
+            (CaptureInvalidCap stderr-cap))))
+      (match (read-capture-prefix stdout stdout-cap)
+        [(CapturePrefixFailed error)
+          (CaptureStreamReadFailed (CaptureStdout) error)]
+        [(CapturePrefixOk out)
+          (match (read-capture-prefix stderr stderr-cap)
+            [(CapturePrefixFailed error)
+              (CaptureStreamReadFailed (CaptureStderr) error)]
+            [(CapturePrefixOk err)
+              (CapturePrefixesOk (ProcessCapturePrefixes out err))])]))))
+
+;: Only invoke this after the contained finalizer has confirmed quiescence.
+;: A live crossing still classifies as OutputLimit if the final length has
+;: since changed. The stream fields report the exact final snapshot.
+(unsafe
+  (define (read-bounded-child-output
+    [claim : (& ProcessRuntimeChildClaim)]
+    [status : i64]
+    [limit-observed? : bool]) : ProcessRuntimeCaptureWaitResult
+    (unsafe
+      (match (read-capture-prefixes
+        claim.stdout-handle
+        claim.stderr-handle
+        (capture-stdout-cap claim)
+        (capture-stderr-cap claim))
+        [(CaptureStreamReadFailed stream error)
+          (ProcessRuntimeCaptureWaitErr
+            (ProcessRuntimeCaptureReadbackFailed stream error))]
+        [(CapturePrefixesOk prefixes)
+          (let
+            [limit? : bool
+              (or
+                limit-observed?
+                prefixes.stdout.exceeded
+                prefixes.stderr.exceeded)]
+            [output : ProcessRuntimeCapturedOutput
+              (ProcessRuntimeCapturedOutput
+                status
+                prefixes.stdout
+                prefixes.stderr)]
+            (if limit?
+              (ProcessRuntimeCaptureOutputLimit output)
+              (ProcessRuntimeCaptureReady output)))]))))
 
 ;: Preserve the unbounded Linux output path and its errno-style diagnostics.
 (unsafe
@@ -4856,16 +5160,21 @@
                 (linux-contained-owner-wait
                   claim.pid
                   (- claim.containment 1)
-                  (or drop? (!= claim.pending-drain 0)))
+                  (or
+                    drop?
+                    (!= claim.pending-drain 0)
+                    (capture-bounded? (& claim))))
                 (linux-failure-none))
                 [(ProcessRuntimeContainedSettled status)
                   (linux-read-and-close
                     claim.stdout-handle
                     claim.stderr-handle
                     status
-                    (not drop?)
+                    (and (not drop?) (not (capture-bounded? (& claim))))
                     (linux-failure-none))]
                 [(ProcessRuntimeContainedSettlementFailed error _)
+                  (output-error error)]
+                [(ProcessRuntimeContainedProtectionFailed _ _ error)
                   (output-error error)])))
           (let
             [waited : ProcessLinuxChildWait (linux-reap-child claim.pid 0)]
@@ -4960,9 +5269,16 @@
                 (!= claim.containment 0)
                 (or
                   (!= claim.pending-drain 0)
-                  (>
-                    (linux-contained-read-word (- claim.containment 1) 0x62)
-                    process-linux-rejected-terminal)))
+                  (let
+                    [word : i64
+                      (linux-contained-read-word (- claim.containment 1) 0x62)]
+                    ;; A bounded wait can settle while the supervisor drains.
+                    ;; Keep its start marker queued for settlement and retries.
+                    (or
+                      (> word process-linux-rejected-terminal)
+                      (and
+                        (capture-bounded? claim)
+                        (= word process-linux-draining))))))
               (ProcessRuntimeChildExited)]
             [(= milliseconds 0) (ProcessRuntimeChildRunning)]
             [else
@@ -7315,8 +7631,9 @@
   (unsafe
     (define (windows-seal-capture
       [reader : (&mut i64)]
+      [stream : ProcessCaptureStream]
       [started : u64]
-      [failure : (&mut ProcessWindowsFailure)]) : unit
+      [failure : (&mut ProcessWindowsFailure)]) : ProcessWindowsCaptureProtection
       (unsafe
         (while true
           (let
@@ -7346,21 +7663,29 @@
                         0x7fffffff
                         (__tl_array-data offset)))
                     0)
-                  (windows-cleanup-failed
-                    failure
-                    "LockFileEx(capture)"
-                    (windows-last-error))))
-              (return unit))
+                  (let
+                    [code : i64 (windows-last-error)]
+                    (windows-fail failure "LockFileEx(capture)" code false)
+                    (return
+                      (CaptureProtectionFailed
+                        stream
+                        (CaptureLockFailed (neg code)))))))
+              (return (CaptureProtected)))
             (let
               [code : i64 (windows-last-error)]
               (when
                 (or (!= code 32) (= (windows-job-time-left started) 0))
-                (windows-cleanup-failed
+                (windows-fail
                   failure
                   "ReOpenFile(exclude capture writers)"
-                  code)
-                (return unit))))
-          (win-sleep 1))))))
+                  code
+                  false)
+                (return
+                  (CaptureProtectionFailed
+                    stream
+                    (CaptureWriterExclusionFailed (neg code)))))))
+          (win-sleep 1))
+        (CaptureProtected)))))
 
 ;: Finalize the Job only after member drain has been confirmed. The process
 ;: handle stays live until the stdin worker has stopped using it.
@@ -7385,20 +7710,42 @@
           (windows-join-stdin claim.stdin-context failure)
           (windows-close-owned (&mut process) failure "CloseHandle(process)")
           (let
-            [started : u64 (win-job-tick-count)]
-            (windows-seal-capture (&mut claim.stdout-handle) started failure)
-            (windows-seal-capture (&mut claim.stderr-handle) started failure))
-          (if (and
-            (= (__tl_string_length (& failure.operation)) 0)
-            (= (__tl_string_length (& failure.cleanup)) 0))
-            (ProcessRuntimeContainedSettled status)
+            [protection : ProcessWindowsCaptureProtection
+              (if (and
+                (= (__tl_string_length (& failure.operation)) 0)
+                (= (__tl_string_length (& failure.cleanup)) 0))
+                (let
+                  [started : u64 (win-job-tick-count)]
+                  (match (windows-seal-capture
+                    (&mut claim.stdout-handle)
+                    (CaptureStdout)
+                    started
+                    failure)
+                    [(CaptureProtected)
+                      (windows-seal-capture
+                        (&mut claim.stderr-handle)
+                        (CaptureStderr)
+                        started
+                        failure)]
+                    [(CaptureProtectionFailed stream cause)
+                      (CaptureProtectionFailed stream cause)]))
+                (CaptureProtected))]
+            (when
+              (and
+                (= (__tl_string_length (& failure.operation)) 0)
+                (= (__tl_string_length (& failure.cleanup)) 0))
+              (return (ProcessRuntimeContainedSettled status)))
+            (windows-close-captures
+              (&mut claim.stdout-handle)
+              (&mut claim.stderr-handle)
+              failure)
             (let
-              [stdout : i64 claim.stdout-handle]
-              [stderr : i64 claim.stderr-handle]
-              (windows-close-captures (&mut stdout) (&mut stderr) failure)
-              (ProcessRuntimeContainedSettlementFailed
-                (windows-failure-error failure)
-                true))))))))
+              [error : ProcessRuntimeError (windows-failure-error failure)]
+              (match protection
+                [(CaptureProtectionFailed stream cause)
+                  (ProcessRuntimeContainedProtectionFailed stream cause error)]
+                [(CaptureProtected)
+                  (ProcessRuntimeContainedSettlementFailed error true)]))))))))
 
 (cfg
   windows
@@ -7438,8 +7785,12 @@
         (let
           [failure : ProcessWindowsFailure
             (ProcessWindowsFailure "" 0 false "" 0)]
+          [drain? : bool
+            (or
+              force?
+              (and (capture-bounded? claim) (!= claim.pending-drain 0)))]
           (when
-            force?
+            drain?
             (unless
               (windows-drain-job
                 claim.containment
@@ -7456,7 +7807,7 @@
               (windows-finalize-contained
                 claim
                 true
-                force?
+                drain?
                 false
                 (&mut failure))]
             [(ProcessRuntimeChildObservationFailed message _)
@@ -7538,6 +7889,7 @@
                 [exited? : bool
                   (and
                     (not force?)
+                    (not (capture-bounded? (& claim)))
                     (windows-wait-terminal claim.pid (&mut failure)))]
                 (match (windows-finalize-contained
                   (&mut claim)
@@ -7546,8 +7898,13 @@
                   true
                   (&mut failure))
                   [(ProcessRuntimeContainedSettled status)
-                    (windows-read-settled-contained (& claim) status capture?)]
+                    (windows-read-settled-contained
+                      (& claim)
+                      status
+                      (and capture? (not (capture-bounded? (& claim)))))]
                   [(ProcessRuntimeContainedSettlementFailed error _)
+                    (output-error error)]
+                  [(ProcessRuntimeContainedProtectionFailed _ _ error)
                     (output-error error)]))]))))))
 
 ;; ---------------------------------------------------------------------------
@@ -7681,7 +8038,21 @@
             result)]
         [(ProcessRuntimeContainedSettlementFailed error finished?)
           (process-runtime-child-release claim authority finished?)
+          (output-error error)]
+        [(ProcessRuntimeContainedProtectionFailed _ _ error)
+          (process-runtime-child-release claim authority true)
           (output-error error)]))))
+
+;: Leave the bounded authority with its owner when the legacy API is called.
+(unsafe
+  (define (reject-legacy-capture-wait
+    [claim : (& ProcessRuntimeChildClaim)]
+    [authority : (&mut (Box i64))]) : ResultProcessRuntimeOutput
+    (unsafe
+      (process-runtime-child-release claim authority false)
+      (output-error
+        (ProcessRuntimeInvalidCommand
+          "process: use the capture wait API for a bounded child")))))
 
 ;: A contained wait retains the owner on recoverable native failures.
 (unsafe
@@ -7693,6 +8064,8 @@
         (cond
           [(not claim.ok)
             (output-wait-failed "process: invalid or consumed child capability")]
+          [(capture-bounded? (& claim))
+            (reject-legacy-capture-wait (& claim) authority)]
           [(!= claim.containment 0)
             (process-runtime-finish-contained (&mut claim) authority false)]
           [else
@@ -7713,9 +8086,11 @@
     (unsafe
       (cfg
         windows
-        (windows-observe-child
-          claim.pid
-          (cast (time.windows-sleep-chunk-ms milliseconds) : i32))
+        (if (and (capture-bounded? claim) (!= claim.pending-drain 0))
+          (ProcessRuntimeChildExited)
+          (windows-observe-child
+            claim.pid
+            (cast (time.windows-sleep-chunk-ms milliseconds) : i32)))
         (linux-child-window claim milliseconds)))))
 
 ;: Wait until an exit is observed or the monotonic budget expires. Use elapsed
@@ -7779,6 +8154,11 @@
             (ProcessRuntimeWaitFinished
               (output-wait-failed
                 "process: invalid or consumed child capability"))))
+        (when
+          (capture-bounded? (& claim))
+          (return
+            (ProcessRuntimeWaitFinished
+              (reject-legacy-capture-wait (& claim) authority))))
         (match (process-runtime-observe-until (& claim) milliseconds)
           [(ProcessRuntimeChildExited)
             (ProcessRuntimeWaitFinished
@@ -7826,6 +8206,9 @@
           (return
             (output-wait-failed "process: invalid or consumed child capability")))
         (when
+          (capture-bounded? (& claim))
+          (return (reject-legacy-capture-wait (& claim) authority)))
+        (when
           (!= claim.containment 0)
           (return
             (process-runtime-finish-contained (&mut claim) authority true)))
@@ -7870,6 +8253,191 @@
             (if (= code -10)
               (linux-release-unwaitable-child (& claim) authority)
               (linux-reap-leased-child (& claim) authority 0))))))))
+
+;: Close both capture handles after quiescence, including after a failed read.
+;: A readback error is primary if a close also fails.
+(unsafe
+  (define (finish-bounded-child-output
+    [claim : (& ProcessRuntimeChildClaim)]
+    [status : i64]
+    [limit-observed? : bool]) : ProcessRuntimeCaptureWaitResult
+    (unsafe
+      (let
+        [result : ProcessRuntimeCaptureWaitResult
+          (read-bounded-child-output claim status limit-observed?)]
+        [close : ProcessRuntimeCaptureCloseStatus
+          (cfg
+            windows
+            (let
+              [stdout : i64 claim.stdout-handle]
+              [stderr : i64 claim.stderr-handle]
+              [failure : ProcessWindowsFailure
+                (ProcessWindowsFailure "" 0 false "" 0)]
+              (windows-close-captures
+                (&mut stdout)
+                (&mut stderr)
+                (&mut failure))
+              (if (= (__tl_string_length (& failure.cleanup)) 0)
+                (ProcessRuntimeCapturesClosed)
+                (ProcessRuntimeCaptureCloseFailed
+                  (windows-failure-error (& failure)))))
+            (let
+              [failure : ProcessLinuxFailure
+                (linux-close-captures
+                  claim.stdout-handle
+                  claim.stderr-handle
+                  (linux-failure-none))]
+              (if (linux-failure-present? (& failure))
+                (ProcessRuntimeCaptureCloseFailed
+                  (ProcessRuntimeWaitFailed (linux-failure-message (& failure))))
+                (ProcessRuntimeCapturesClosed))))]
+        (match close
+          [(ProcessRuntimeCapturesClosed) result]
+          [(ProcessRuntimeCaptureCloseFailed close-error)
+            (match result
+              [(ProcessRuntimeCaptureWaitErr read-error)
+                (ProcessRuntimeCaptureWaitErr read-error)]
+              [_
+                (ProcessRuntimeCaptureWaitErr
+                  (ProcessRuntimeCaptureProcessFailed close-error))])])))))
+
+(unsafe
+  (define (settle-bounded-child
+    [claim : (&mut ProcessRuntimeChildClaim)]
+    [authority : (&mut (Box i64))]
+    [force? : bool]
+    [limit-observed? : bool]) : ProcessRuntimeCaptureWaitResult
+    (unsafe
+      (match (process-runtime-settle-contained claim force?)
+        [(ProcessRuntimeContainedSettled status)
+          (let
+            [result : ProcessRuntimeCaptureWaitResult
+              (finish-bounded-child-output claim status limit-observed?)]
+            (process-runtime-child-release claim authority true)
+            result)]
+        [(ProcessRuntimeContainedSettlementFailed error finished?)
+          (process-runtime-child-release claim authority finished?)
+          (ProcessRuntimeCaptureWaitErr
+            (ProcessRuntimeCaptureProcessFailed error))]
+        [(ProcessRuntimeContainedProtectionFailed stream cause _)
+          (process-runtime-child-release claim authority true)
+          (ProcessRuntimeCaptureWaitErr
+            (ProcessRuntimeCaptureReadbackFailed stream cause))]))))
+
+;: Maximum requested native wait between samples. Scheduling and syscall
+;: latency can extend the actual interval, and writers may overshoot a cap.
+(define process-capture-checkpoint-ms : i64
+  10)
+
+;: A zero budget polls. Longer native waits are split at capture checkpoints.
+(define (capture-checkpoint-wait-ms [remaining : i64]) : i64
+  (if (> remaining process-capture-checkpoint-ms)
+    process-capture-checkpoint-ms
+    remaining))
+
+(unsafe
+  (define (wait-for-bounded-child
+    [claim : (&mut ProcessRuntimeChildClaim)]
+    [authority : (&mut (Box i64))]
+    [milliseconds : i64]) : ProcessRuntimeCaptureWaitResult
+    (unsafe
+      (let
+        [start : i64
+          (if (= milliseconds 0)
+            0
+            (time.ms-or (time.monotonic-ms) -1))]
+        [remaining : i64 milliseconds]
+        (when
+          (< start 0)
+          (process-runtime-child-release claim authority false)
+          (return
+            (ProcessRuntimeCaptureWaitErr
+              (ProcessRuntimeCaptureProcessFailed
+                (ProcessRuntimeWaitFailed
+                  "process: monotonic clock unavailable")))))
+        (while true
+          (match (capture-sizes claim.stdout-handle claim.stderr-handle)
+            [(CaptureSizesOk sizes)
+              (when
+                (or
+                  (> sizes.stdout-bytes (capture-stdout-cap claim))
+                  (> sizes.stderr-bytes (capture-stderr-cap claim)))
+                (record-child-capture-limit claim)
+                (return (settle-bounded-child claim authority true true)))]
+            [(CaptureSizeFailed stream code)
+              (process-runtime-child-release claim authority false)
+              (return
+                (ProcessRuntimeCaptureWaitErr
+                  (ProcessRuntimeCaptureObservationFailed stream code)))])
+          (match (process-runtime-observe-window
+            claim
+            (capture-checkpoint-wait-ms remaining))
+            [(ProcessRuntimeChildExited)
+              (return (settle-bounded-child claim authority false false))]
+            [(ProcessRuntimeChildRunning)
+              (when
+                (= remaining 0)
+                (process-runtime-child-release claim authority false)
+                (return (ProcessRuntimeCaptureTimeout)))]
+            [(ProcessRuntimeChildObservationFailed message authority-lost?)
+              (let
+                [error : ProcessRuntimeError
+                  (if authority-lost?
+                    (process-runtime-unwaitable-contained-error claim)
+                    (ProcessRuntimeWaitFailed message))]
+                (process-runtime-child-release claim authority authority-lost?)
+                (return
+                  (ProcessRuntimeCaptureWaitErr
+                    (ProcessRuntimeCaptureProcessFailed error))))])
+          (let
+            [now : i64 (time.ms-or (time.monotonic-ms) -1)]
+            (when
+              (< now start)
+              (process-runtime-child-release claim authority false)
+              (return
+                (ProcessRuntimeCaptureWaitErr
+                  (ProcessRuntimeCaptureProcessFailed
+                    (ProcessRuntimeWaitFailed
+                      "process: monotonic clock unavailable")))))
+            (let
+              [elapsed : i64 (- now start)]
+              (set!
+                remaining
+                (if (>= elapsed milliseconds)
+                  0
+                  (- milliseconds elapsed))))))
+        (ProcessRuntimeCaptureTimeout)))))
+
+;: The bounded start route supplied the only policy and always owns the tree.
+(unsafe
+  (define (process-runtime-wait-capture
+    [authority : (&mut (Box i64))]
+    [milliseconds : i64]
+    [force? : bool]) : ProcessRuntimeCaptureWaitResult
+    (unsafe
+      (let
+        [claim : ProcessRuntimeChildClaim
+          (process-runtime-child-lease authority)]
+        (unless
+          claim.ok
+          (return
+            (ProcessRuntimeCaptureWaitErr
+              (ProcessRuntimeCaptureProcessFailed
+                (ProcessRuntimeWaitFailed
+                  "process: invalid or consumed child capability")))))
+        (unless
+          (capture-bounded? (& claim))
+          (process-runtime-child-release (& claim) authority false)
+          (return
+            (ProcessRuntimeCaptureWaitErr
+              (ProcessRuntimeCaptureProcessFailed
+                (ProcessRuntimeInvalidCommand
+                  "process: child was started without capture limits")))))
+        (cond
+          [(capture-limit-observed? (& claim))
+            (settle-bounded-child (&mut claim) authority true true)]
+          [force? (settle-bounded-child (&mut claim) authority true false)]
+          [else (wait-for-bounded-child (&mut claim) authority milliseconds)])))))
 
 ;: Cleanup adapter for a still-live runtime/public child authority. The registry
 ;: claim happens before any OS operation, so fabricated or duplicate values are

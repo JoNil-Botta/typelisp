@@ -527,6 +527,13 @@ stderr empty
 # remote-package cases keep short ids (the runner uses them as directory
 # names; see verify-selfhost-cli-build-run.sh).
 case ghc
+step package-graph-github-cache-cancellation
+run build "{{root}}/src/package_cache_fetch_smoke.tl" --stdlib-root "{{root}}/stdlib" --opt-level 0 -o "{{dir}}/cache-fetch-smoke{{exe}}"
+stderr empty
+exec env PATH="{{dir}}/no-git" "{{dir}}/cache-fetch-smoke{{exe}}"
+exit 42
+stdout empty
+stderr empty
 file remote/typelisp.pkg
 (package
   (name "gc_remote")
@@ -551,11 +558,96 @@ file root/src/main.tl
 (import remote.src.lib as remote)
 (define (main) : i64 (remote.remote-answer))
 end-file
+# Two ordinary Git fetches start from the same empty slot. The benign
+# checkout hook holds each process in its own claimed stage.
+file hooks/post-checkout
+#!/bin/sh
+[ -n "${CACHE_FIXTURE_READY:-}" ] || exit 0
+pwd > "$CACHE_FIXTURE_READY.tmp" && mv "$CACHE_FIXTURE_READY.tmp" "$CACHE_FIXTURE_READY" || exit 1
+attempt=0
+while [ "$attempt" -lt 600 ]; do
+    [ -e "$CACHE_FIXTURE_RELEASE" ] || exit 0
+    sleep 0.1
+    attempt=$((attempt + 1))
+done
+exit 1
+end-file
+sh chmod +x "{{dir}}/hooks/post-checkout"
 file -x gitconfig
+[core]
+    hooksPath = "{{native-dir}}/hooks"
 [url "{{dir}}/remote"]
     insteadOf = https://github.com/a/b.git
 end-file
 sh CCV_gitconfig=$(cc_native_path "{{dir}}/gitconfig")
+sh . "{{root}}/scripts/lib-package-lock-test-wait.sh"
+sh cp -R "{{dir}}/root" "{{dir}}/race"
+sh : > "{{dir}}/cache-first.pause" && : > "{{dir}}/cache-second.pause"
+sh CCV_first_ready=$(cc_native_path "{{dir}}/cache-first.ready") && CCV_first_release=$(cc_native_path "{{dir}}/cache-first.pause")
+sh CCV_second_ready=$(cc_native_path "{{dir}}/cache-second.ready") && CCV_second_release=$(cc_native_path "{{dir}}/cache-second.pause")
+sh CACHE_FIXTURE_READY="{{first_ready}}" CACHE_FIXTURE_RELEASE="{{first_release}}" GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --deps-only --message-format json --manifest-path "{{dir}}/race/typelisp.pkg" --target {{host-target}} --opt-level 0 > "{{dir}}/cache-first.out" 2> "{{dir}}/cache-first.err" & CCV_first=$!
+sh CACHE_FIXTURE_READY="{{second_ready}}" CACHE_FIXTURE_RELEASE="{{second_release}}" GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --deps-only --message-format json --manifest-path "{{dir}}/race/typelisp.pkg" --target {{host-target}} --opt-level 0 > "{{dir}}/cache-second.out" 2> "{{dir}}/cache-second.err" & CCV_second=$!
+sh WORKDIR="{{dir}}" wait_for_package_lock_text "{{dir}}/cache-first.ready" "dep-" "{{first}}" cache-first
+sh WORKDIR="{{dir}}" wait_for_package_lock_text "{{dir}}/cache-second.ready" "dep-" "{{second}}" cache-second
+step package-graph-github-cache-independent-stages
+sh CCV_stage_root="{{dir}}/race/target/typelisp/cache/packages/v2/_staging"
+test "$(find "{{stage_root}}" -mindepth 1 -maxdepth 1 -type d -name 'dep-*' | wc -l)" -eq 2
+test "$(cat "{{dir}}/cache-first.ready")" != "$(cat "{{dir}}/cache-second.ready")"
+test -z "$(find "{{dir}}/race/target/typelisp/cache/packages/v2/git" -name .typelisp-cache-complete -print -quit)"
+sh rm "{{dir}}/cache-first.pause" && wait "{{first}}"
+step package-graph-github-cache-published-winner
+in file {{dir}}/cache-first.err
+empty
+sh jq -es '[.[] | select(.kind == "git-cache") | .outcome] == ["miss", "published"]' "{{dir}}/cache-first.out" >/dev/null
+sh CCV_winner=$(find "{{dir}}/race/target/typelisp/cache/packages/v2/git" -name .typelisp-cache-complete -print -quit)
+sh CCV_winner=$(dirname "{{winner}}")
+test -n "{{winner}}"
+test "$(find "{{stage_root}}" -mindepth 1 -maxdepth 1 -type d -name 'dep-*' | wc -l)" -eq 1
+sh cp "{{winner}}/typelisp-cache-entry.txt" "{{dir}}/winner-metadata" && cp "{{winner}}/.typelisp-cache-inventory" "{{dir}}/winner-inventory"
+sh rm "{{dir}}/cache-second.pause" && wait "{{second}}"
+step package-graph-github-cache-revalidated-winner
+in file {{dir}}/cache-second.err
+empty
+sh jq -es '[.[] | select(.kind == "git-cache") | .outcome] == ["miss", "hit"] and ([.[] | select(.kind == "git-invocation") | .operation] == ["clone", "checkout", "rev-parse"])' "{{dir}}/cache-second.out" >/dev/null
+test -z "$(find "{{stage_root}}" -mindepth 1 -maxdepth 1 -print -quit)"
+test "$(find "{{dir}}/race/target/typelisp/cache/packages/v2/git" -name .typelisp-cache-complete | wc -l)" -eq 1
+same "{{winner}}/typelisp-cache-entry.txt" "{{dir}}/winner-metadata"
+same "{{winner}}/.typelisp-cache-inventory" "{{dir}}/winner-inventory"
+
+# A fixture process exits itself inside a claimed stage, before the transaction
+# unwinds: the unreferenced stage and its sentinel survive and no complete entry
+# exists. A later ordinary fetch of the same key, in its own process against
+# the same cache, publishes a valid entry and leaves the abandoned stage
+# untouched.
+step package-graph-github-cache-abrupt-exit
+sh CCV_crash_root=$(cc_native_path "{{dir}}/crash")
+exec env PATH="{{dir}}/no-git" "{{dir}}/cache-fetch-smoke{{exe}}" abrupt-exit "{{crash_root}}"
+exit 47
+stdout empty
+stderr empty
+sh CCV_cache_root="{{dir}}/crash/target/typelisp/cache/packages/v2"
+test -z "$(find "{{cache_root}}/git" -name .typelisp-cache-complete -print -quit)"
+test "$(find "{{cache_root}}/_staging" -mindepth 1 -maxdepth 1 -type d | wc -l)" -eq 1
+sh CCV_sentinel=$(find "{{cache_root}}/_staging" -name abrupt-exit.sentinel -print -quit)
+test -n "{{sentinel}}"
+sh CCV_stage=${CCV_sentinel%/abrupt-exit.sentinel}
+test -d "{{stage}}"
+test "$(cat "{{sentinel}}")" = "benign abrupt exit sentinel"
+test -z "$(find "{{stage}}" -name .typelisp-cache-complete -print -quit)"
+step package-graph-github-cache-abrupt-exit-retry
+exec env PATH="{{dir}}/no-git" "{{dir}}/cache-fetch-smoke{{exe}}" fetch "{{crash_root}}"
+stdout empty
+stderr empty
+sh CCV_marker=$(find "{{cache_root}}/git" -name .typelisp-cache-complete -print -quit)
+test -n "{{marker}}"
+sh CCV_entry=$(dirname "{{marker}}")
+test -f "{{entry}}/.typelisp-cache-inventory"
+test -f "{{entry}}/typelisp.pkg"
+test -f "{{entry}}/src/lib.tl"
+test -d "{{stage}}"
+test "$(cat "{{sentinel}}")" = "benign abrupt exit sentinel"
+test "$(find "{{cache_root}}/_staging" -mindepth 1 -maxdepth 1 -type d | wc -l)" -eq 1
+
 step selfhost-cli-package-graph-github-cache-first
 exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0
 stderr empty
@@ -1059,7 +1151,7 @@ exec "{{dir}}/root/target/dev/fail_root{{exe}}"
 exit 42
 
 # A fetched library's normal dependency is refused after acquisition, before
-# resolution; its private lock does not take part in root resolution.
+# publication or dependency resolution. Its private lock is never read.
 # Short id for Windows paths; see ghc.
 case gld
 file remote/typelisp.pkg
@@ -1104,9 +1196,10 @@ stderr contains declare `runtime` directly in the consuming application
 stderr not-contains not-a-valid-lock
 stderr not-contains must-not-resolve
 sh CCV_entry=$(find "{{dir}}/root/target/typelisp/cache/packages/v2/git" -name typelisp.pkg -print | head -n 1)
-test -n "{{entry}}"
-sh CCV_entry=${CCV_entry%/typelisp.pkg}
-test ! -d "{{entry}}/target"
+test -z "{{entry}}"
+sh CCV_staged=$(find "{{dir}}/root/target/typelisp/cache/packages/v2/_staging" -mindepth 1 -print -quit)
+test -z "{{staged}}"
+test ! -e "{{dir}}/root/typelisp.lock"
 
 case selfhost-cli-package-graph-bad-kind
 file root/typelisp.pkg

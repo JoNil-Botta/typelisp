@@ -1,0 +1,472 @@
+;; The configured cache root and its ancestors are caller-trusted. The cache
+;; owns the staging namespace. Cooperating writers never mutate another
+;; attempt and serialize every destination mutation through the same guard.
+(import package_cache_core as cache)
+(import stdlib.fs)
+(import stdlib.fs_rooted as rooted)
+(import stdlib.io)
+(import stdlib.iterator)
+(import stdlib.string)
+(import stdlib.str_cat_runtime as str_cat)
+
+(defenum Checkpoint
+  (Root)
+  (DestinationParent)
+  (StagingParent)
+  (Begin)
+  (Populate)
+  (Checkout)
+  (ReadRevision)
+  (ReadProof)
+  (ValidateCheckout)
+  (ValidateInventory)
+  (Metadata)
+  (Marker)
+  (ValidateStage)
+  (LockSlot)
+  (Rename)
+  (ValidateWinner)
+  (ReuseWinner)
+  (Quarantine))
+
+(define (never-cancelled [_phase : Checkpoint]) : bool
+  false)
+
+(define (cancel-message [phase : Checkpoint]) : String
+  (str_cat.str-cat-scoped
+    "cache transaction cancelled before "
+    (match phase
+      [(Root) "cache root"]
+      [(DestinationParent) "destination parent"]
+      [(StagingParent) "staging parent"]
+      [(Begin) "stage claim"]
+      [(Populate) "population"]
+      [(Checkout) "checkout"]
+      [(ReadRevision) "revision lookup"]
+      [(ReadProof) "proof acquisition"]
+      [(ValidateCheckout) "checkout validation"]
+      [(ValidateInventory) "inventory validation"]
+      [(Metadata) "metadata"]
+      [(Marker) "completion marker"]
+      [(ValidateStage) "stage validation"]
+      [(LockSlot) "slot lock"]
+      [(Rename) "publication rename"]
+      [(ValidateWinner) "winner validation"]
+      [(ReuseWinner) "winner reuse"]
+      [(Quarantine) "quarantine"])))
+
+(defenum StageState
+  (Active)
+  (Committed)
+  (Finished))
+
+(defstruct Stage
+  (:cleanup drop-stage)
+  (directory rooted.Directory (:opaque) (:owned))
+  (name String (:opaque))
+  (path String (:opaque))
+  (state StageState (:opaque)))
+
+(defenum ResultStage
+  (:cleanup drop-result-stage)
+  (Ok Stage (:owned))
+  (Err String))
+
+(defenum Admission
+  (Admitted cache.PackageVerifiedInventory)
+  (Invalid String)
+  (Unavailable String))
+
+(defenum Publication
+  (Published)
+  (ReusedWinner))
+
+(defstruct PublishedEntry
+  (outcome Publication)
+  (proof cache.PackageVerifiedInventory))
+
+(defenum ResultPublication
+  (Ok PublishedEntry)
+  (Err String))
+
+(define (outcome-text [status : rooted.Outcome]) : String
+  (match status
+    [(Ok) "ok"]
+    [(InvalidComponent) "invalid component"]
+    [(InvalidUtf8 _) "invalid UTF-8"]
+    [(NameTooLong) "name too long"]
+    [(NotFound) "not found"]
+    [(AlreadyExists) "already exists"]
+    [(UnsafeResolution) "unsafe resolution"]
+    [(WrongKind) "wrong kind"]
+    [(PermissionDenied) "permission denied"]
+    [(Unsupported) "operation unsupported"]
+    [(IoFailure) "I/O failure"]
+    [(Cancelled) "cancelled"]
+    [(LengthMismatch) "tree or data limit exceeded"]
+    [(WriteFailure) "write failed"]
+    [(ModeFailure) "mode change failed"]
+    [(FlushFailure) "flush failed"]
+    [(CloseFailure) "close failed"]
+    [(Closed) "closed"]
+    [(SharingViolation) "sharing violation"]
+    [(ReadOnly) "read only"]))
+
+;; An empty diagnostic denotes success. Report any close independently of
+;; the operation that triggered it.
+(define (status-error [action : (& str)] [status : rooted.Status]) : String
+  (let
+    [operation : String
+      (if (rooted.ok? status.operation)
+        ""
+        (str_cat.str-cat-scoped
+          (string.copy action)
+          ": "
+          (outcome-text status.operation)))]
+    (match status.close
+      [(or (Ok) (Closed)) operation]
+      [_
+        (join-errors
+          (& operation)
+          (&
+            (str_cat.str-cat-scoped
+              (string.copy action)
+              " close: "
+              (outcome-text status.close))))])))
+
+(define (join-errors [first : (& str)] [second : (& str)]) : String
+  (cond
+    [(string.eq first "") (string.copy second)]
+    [(string.eq second "") (string.copy first)]
+    [else (string.concat3-borrowed first "; " second)]))
+
+(define (mutation-error [action : (& str)] [result : rooted.Mutation]) : String
+  (let
+    [operation : String
+      (status-error action (rooted.Status result.operation result.close))]
+    (match result.flush
+      [(or (Ok) (Closed)) operation]
+      [_
+        (join-errors
+          (& operation)
+          (&
+            (str_cat.str-cat-scoped
+              (string.copy action)
+              " flush: "
+              (outcome-text result.flush))))])))
+
+(define (stage-component [attempt : i64]) : String
+  (str_cat.str-cat-scoped
+    "dep-"
+    (string.int->string (fs.process-id))
+    "-"
+    (string.int->string attempt)))
+
+(define (begin-attempt
+  [parent : (& rooted.Directory)]
+  [parent-path : (& str)]
+  [cancel : (-> Checkpoint bool)]
+  [attempt : i64]) : ResultStage
+  (when (cancel Begin) (return (Err (cancel-message Begin))))
+  (when (> attempt 64) (return (Err "cache stage collision limit reached")))
+  (let
+    [name : String (stage-component attempt)]
+    ;; Defer cancellation between exclusive creation and handle acquisition.
+    ;; Linux mkdirat can succeed before a handle is available.
+    [dir : rooted.Directory
+      (rooted.create-directory parent (& name) rooted.never-cancelled)]
+    [status : rooted.Status (rooted.directory-status (& dir))]
+    (match status.operation
+      [(Ok)
+        (let
+          [path : String (fs.path-join parent-path (& name))]
+          (Ok (Stage dir name path Active)))]
+      [(AlreadyExists)
+        (rooted.drop-directory dir)
+        (match status.close
+          [(or (Ok) (Closed))
+            (begin-attempt parent parent-path cancel (+ attempt 1))]
+          [_ (Err (status-error "claim cache stage" status))])]
+      [_
+        (rooted.drop-directory dir)
+        (Err (status-error "claim cache stage" status))])))
+
+(define (begin
+  [parent : (& rooted.Directory)]
+  [parent-path : (& str)]
+  [cancel : (-> Checkpoint bool)]) : ResultStage
+  (begin-attempt parent parent-path cancel 1))
+
+(define (open-parent [root : (& rooted.Directory)] [name : (& str)]) : rooted.Directory
+  (let
+    [dir : rooted.Directory
+      (rooted.create-directory root name rooted.never-cancelled)]
+    (match (rooted.directory-status (& dir)).operation
+      [(AlreadyExists)
+        (rooted.drop-directory dir)
+        (rooted.reopen-directory root name)]
+      [_ dir])))
+
+(define (stage-path [stage : (& stage Stage)]) : (& stage str)
+  (& stage.path))
+
+(define (finish! [stage : (&mut Stage)] [parent : (& rooted.Directory)]) : String
+  (let
+    [cleanup : String
+      (match stage.state
+        [(Active)
+          (status-error
+            "cache stage cleanup"
+            (rooted.remove-owned-tree!
+              parent
+              (& stage.name)
+              (&mut stage.directory)))]
+        [(Committed) ""]
+        [(Finished) (return "")])]
+    (set! stage.state Finished)
+    (join-errors
+      (& cleanup)
+      (&
+        (status-error
+          "cache stage"
+          (rooted.Status
+            rooted.Ok
+            (rooted.close-directory! (&mut stage.directory))))))))
+
+(define (quarantine
+  [parent : (& rooted.Directory)]
+  [component : (& str)]
+  [cancel : (-> Checkpoint bool)]) : String
+  (for [attempt (iterator.range 1 65)]
+    (when (cancel Quarantine) (return (cancel-message Quarantine)))
+    (let
+      [backup : String
+        (str_cat.str-cat-scoped
+          (string.copy component)
+          ".corrupt."
+          (string.int->string attempt))]
+      [result : rooted.Mutation
+        (rooted.quarantine-entry parent component (& backup))]
+      (match result.operation
+        [(AlreadyExists)
+          (match result.close
+            [(or (Ok) (Closed)) unit]
+            [_
+              (return (mutation-error "quarantine invalid cache winner" result))])]
+        [_ (return (mutation-error "quarantine invalid cache winner" result))])))
+  "cache quarantine collision limit reached")
+
+(define (try-publish!
+  [stage : (&mut Stage)]
+  [staging : (& rooted.Directory)]
+  [destination : (& rooted.Directory)]
+  [component : (& str)]
+  [cancel : (-> Checkpoint bool)]) : rooted.Mutation
+  (let
+    [result : rooted.Mutation
+      (rooted.publish-directory!
+        staging
+        (& stage.name)
+        (&mut stage.directory)
+        destination
+        component
+        (lambda () : bool
+          (cancel Rename)))]
+    (when (rooted.ok? result.operation) (set! stage.state Committed))
+    result))
+
+(define (resolve-winner!
+  [stage : (&mut Stage)]
+  [staging : (& rooted.Directory)]
+  [destination : (& rooted.Directory)]
+  [component : (& str)]
+  [admission : Admission]
+  [staged-proof : cache.PackageVerifiedInventory]
+  [cancel : (-> Checkpoint bool)]) : ResultPublication
+  (match admission
+    [(Admitted proof)
+      (if (cancel ReuseWinner)
+        (Err (cancel-message ReuseWinner))
+        (Ok (PublishedEntry ReusedWinner proof)))]
+    [(Unavailable reason)
+      (Err
+        (str_cat.str-cat-scoped
+          "cache publish race: could not validate winner: "
+          reason))]
+    [(Invalid reason)
+      (let
+        [quarantined : String (quarantine destination component cancel)]
+        (unless
+          (string.eq (& quarantined) "")
+          (return
+            (Err
+              (join-errors
+                (& (str_cat.str-cat-scoped "invalid cache winner: " reason))
+                (& quarantined)))))
+        (let
+          ;; After quarantine, an interruption leaves the backup and an
+          ;; empty slot that a subsequent attempt can fill.
+          [published : rooted.Mutation
+            (try-publish! stage staging destination component cancel)]
+          [failure : String
+            (mutation-error "publish repaired cache entry" published)]
+          (if (string.eq (& failure) "")
+            (Ok (PublishedEntry Published staged-proof))
+            (Err failure))))]))
+
+(define (admit-winner
+  [destination : (& rooted.Directory)]
+  [component : (& str)]
+  [path : (& str)]
+  [key : (& identity cache.PackageCacheKey)]
+  [cancel : (-> Checkpoint bool)]
+  [validate
+    : (-> (& candidate str) (& identity cache.PackageCacheKey) Admission)]) : Admission
+  (when
+    (cancel ValidateWinner)
+    (return (Unavailable (cancel-message ValidateWinner))))
+  (with
+    ([observed
+        (rooted.reopen-directory destination component)
+        rooted.drop-directory])
+    (let
+      [status : rooted.Status (rooted.directory-status (& observed))]
+      (match status.close
+        [(or (Ok) (Closed)) unit]
+        [_ (return (Unavailable (status-error "open cache winner" status)))])
+      (match status.operation
+        [(Ok)
+          (let
+            [admission : Admission (validate path key)]
+            [closed : rooted.Outcome (rooted.close-directory! (&mut observed))]
+            (if (rooted.ok? closed)
+              admission
+              (let
+                [failure : String
+                  (status-error "cache winner" (rooted.Status rooted.Ok closed))]
+                (match admission
+                  [(Admitted _) (Unavailable failure)]
+                  [(or (Invalid reason) (Unavailable reason))
+                    (Unavailable (join-errors (& reason) (& failure)))]))))]
+        [(or (WrongKind) (UnsafeResolution))
+          ;; A link or file is corrupt, but a directory rejected by the
+          ;; rooted opener (for example a mount) must remain untouched.
+          (match (fs.try-file-kind-no-follow path)
+            [(OkFsFileKind kind)
+              (if (fs.file-kind-directory? kind)
+                (Unavailable (status-error "open cache winner" status))
+                (Invalid
+                  "checkout inventory: cache root is not a physical directory"))]
+            [_ (Unavailable (status-error "open cache winner" status))])]
+        [_ (Unavailable (status-error "open cache winner" status))]))))
+
+(define (guard-path-error [path : (& str)]) : String
+  (match (fs.try-file-kind-no-follow path)
+    [(OkFsFileKind kind)
+      (if (fs.file-kind-regular? kind)
+        ""
+        "cache slot guard must be a physical file")]
+    [(ErrFsFileKind (IoNotFound _)) ""]
+    [(ErrFsFileKind error) (io.error-message error)]))
+
+(define (slot-component? [component : (& str)]) : bool
+  (let
+    [length : i64 (string.string-length component)]
+    (unless (and (> length 0) (<= length 64)) (return false))
+    (for [i (iterator.range 0 length)]
+      (let
+        [letter : char (string.char-at component i)]
+        (unless
+          (or
+            (and (>= letter 'a') (<= letter 'z'))
+            (and (>= letter '0') (<= letter '9'))
+            (= letter '-'))
+          (return false))))
+    true))
+
+;; The caller populated the stage and wrote completion data. The same
+;; admission check must pass for the stage and for a concurrent winner.
+(define (publish!
+  [stage : (&mut Stage)]
+  [staging : (& rooted.Directory)]
+  [destination : (& rooted.Directory)]
+  [destination-path : (& str)]
+  [component : (& str)]
+  [key : (& identity cache.PackageCacheKey)]
+  [cancel : (-> Checkpoint bool)]
+  [admit : (-> (& candidate str) (& identity cache.PackageCacheKey) Admission)]) : ResultPublication
+  (match stage.state
+    [(Active) unit]
+    [_ (return (Err "cache stage is no longer active"))])
+  (unless
+    (slot-component? component)
+    (return (Err "invalid package cache slot")))
+  (when (cancel ValidateStage) (return (Err (cancel-message ValidateStage))))
+  (let
+    [staged-proof : cache.PackageVerifiedInventory
+      (match (admit (& stage.path) key)
+        [(Admitted proof) proof]
+        [(or (Invalid reason) (Unavailable reason))
+          (return
+            (Err (str_cat.str-cat-scoped "validate cache stage: " reason)))])]
+    [entry : String (fs.path-join destination-path component)]
+    [guard : String (str_cat.str-cat-scoped (string.copy (& entry)) ".lock")]
+    [guard-error : String (guard-path-error (& guard))]
+    (when (cancel LockSlot) (return (Err (cancel-message LockSlot))))
+    (unless
+      (string.eq (& guard-error) "")
+      (return (Err (str_cat.str-cat-scoped "lock cache entry: " guard-error))))
+    (let
+      [lock : fs.FsFileLock
+        (match (fs.file-lock-acquire (& guard))
+          [(OkFsFileLock lock) lock]
+          [(ErrFsFileLock error)
+            (return
+              (Err
+                (str_cat.str-cat-scoped
+                  "lock cache entry: "
+                  (io.error-message error))))])]
+      [attempted : rooted.Mutation
+        (try-publish! stage staging destination component cancel)]
+      [result : ResultPublication
+        (match attempted.operation
+          [(AlreadyExists)
+            (let
+              [status : String
+                (mutation-error
+                  "cache publish race"
+                  (rooted.Mutation rooted.Ok attempted.flush attempted.close))]
+              (if (string.eq (& status) "")
+                (resolve-winner!
+                  stage
+                  staging
+                  destination
+                  component
+                  (admit-winner
+                    destination
+                    component
+                    (& entry)
+                    key
+                    cancel
+                    admit)
+                  staged-proof
+                  cancel)
+                (Err status)))]
+          [_
+            (let
+              [failure : String
+                (mutation-error "publish cache stage" attempted)]
+              (if (string.eq (& failure) "")
+                (Ok (PublishedEntry Published staged-proof))
+                (Err failure)))])]
+      (match (fs.file-lock-release lock)
+        [(OkIoUnit) result]
+        [(ErrIoUnit error)
+          (let
+            [close : String
+              (str_cat.str-cat-scoped
+                "unlock cache entry: "
+                (io.error-message error))]
+            (match result
+              [(Err reason) (Err (join-errors (& reason) (& close)))]
+              [(Ok _) (Err close)]))]))))

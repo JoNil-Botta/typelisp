@@ -1,5 +1,7 @@
 ;; package_cache_smoke.tl - Runnable package cache helper smoke.
 (import package_cache_core as cache)
+(import package_cache_transaction as tx)
+(import stdlib.fs_rooted as rooted)
 (import package_cache_inventory as proof)
 (import git_checkout_inventory_core as inventory)
 (import stdlib.byte_buf_core as buffer)
@@ -238,7 +240,331 @@
           [(Err message) (io.panic message)])]
       [_
         (try (cache.package-cache-write-file root "typelisp.pkg" (& manifest)))]
-      (cache.package-cache-write-complete-marker root key (& raw) (& encoded)))))
+      (cache.package-cache-write-complete-marker
+        root
+        key
+        (& raw)
+        (& encoded)
+        (lambda ([_phase : cache.CompletionWrite]) : bool
+          false)))))
+
+(define (transaction-admit
+  [candidate : (& str)]
+  [key : (& cache.PackageCacheKey)]) : tx.Admission
+  (match (cache.package-cache-verify-entry candidate key)
+    [(Ok proof) (Admitted proof)]
+    [(Err failure)
+      (if failure.unavailable
+        (Unavailable failure.reason)
+        (Invalid failure.reason))]))
+
+(define (transaction-winner-unavailable
+  [candidate : (& str)]
+  [key : (& cache.PackageCacheKey)]) : tx.Admission
+  (let
+    [name : String (fs.basename candidate)]
+    (if (string.eq (& name) "slot")
+      (Unavailable "fixture read failure")
+      (transaction-admit candidate key))))
+
+(define (transaction-require [condition : bool] [message : (& str)]) : unit
+  (unless condition (io.panic message)))
+
+(define (transaction-stage [parent : (& rooted.Directory)] [path : (& str)]) : tx.Stage
+  (match (tx.begin parent path tx.never-cancelled)
+    [(Ok attempt) attempt]
+    [(Err reason) (io.panic (& reason))]))
+
+(define (transaction-finish
+  [stage : (&mut tx.Stage)]
+  [parent : (& rooted.Directory)]) : unit
+  (let
+    [reason : String (tx.finish! stage parent)]
+    (unless (string.eq (& reason) "") (io.panic (& reason)))))
+
+(define (transaction-read-file [path : String]) : String
+  (let
+    [content : ByteBuf (io.read-file path)]
+    (byte_buf.bytes-to-string (byte_buf.as-bytes (& content)))))
+
+(define repair-quarantine-started : bool
+  false)
+
+(define (cancel-rename-after-quarantine [phase : tx.Checkpoint]) : bool
+  (match phase
+    [(Quarantine)
+      (set! repair-quarantine-started true)
+      false]
+    [(Rename) repair-quarantine-started]
+    [_ false]))
+
+(define (transaction-repair
+  [staging : (& rooted.Directory)]
+  [staging-path : (& str)]
+  [destination : (& rooted.Directory)]
+  [destination-path : (& str)]
+  [key : (& cache.PackageCacheKey)]) : unit
+  (let
+    [entry : String (fs.path-join destination-path "repair")]
+    [first-backup : String (fs.path-join destination-path "repair.corrupt.1")]
+    [backup : String (fs.path-join destination-path "repair.corrupt.2")]
+    (package-cache-expect-ok
+      (fs.try-mkdir (& entry))
+      "create incomplete entry: ")
+    (package-cache-expect-ok
+      (cache.package-cache-write-file (& entry) "original" "corrupt")
+      "write incomplete entry: ")
+    (package-cache-expect-ok
+      (cache.package-cache-write-file
+        destination-path
+        "repair.corrupt.1"
+        "older backup")
+      "write prior backup: ")
+    (with
+      ([stage (transaction-stage staging staging-path) tx.drop-stage])
+      (let
+        [stage-path : String (string.copy (tx.stage-path (& stage)))]
+        (package-cache-expect-ok
+          (package-cache-write-fixture (& stage-path) key)
+          "write repair stage: ")
+        (match (tx.publish!
+          (&mut stage)
+          staging
+          destination
+          destination-path
+          "repair"
+          key
+          (lambda ([phase : tx.Checkpoint]) : bool
+            (match phase
+              [(Quarantine) true]
+              [_ false]))
+          transaction-admit)
+          [(Err message)
+            (transaction-require
+              (string.contains (& message) "cancelled before quarantine")
+              (& message))]
+          [(Ok _) (io.panic "cancelled repair published")])
+        (transaction-require
+          (io.file-exists? (string.copy (& entry)))
+          "quarantine moved the entry after cancellation")
+        (transaction-require
+          (not (io.file-exists? (string.copy (& backup))))
+          "unexpected backup before quarantine")
+        (set! repair-quarantine-started false)
+        (match (tx.publish!
+          (&mut stage)
+          staging
+          destination
+          destination-path
+          "repair"
+          key
+          cancel-rename-after-quarantine
+          transaction-admit)
+          [(Err message)
+            (transaction-require
+              (string.contains (& message) "cancelled")
+              (& message))]
+          [(Ok _) (io.panic "repair published after cancellation")])
+        (transaction-finish (&mut stage) staging)
+        (transaction-require
+          (not (io.file-exists? (string.copy (& entry))))
+          "repair left a visible incomplete slot")
+        (transaction-require
+          (not (io.file-exists? stage-path))
+          "repair stage was not cleaned")
+        (transaction-require
+          (string.eq (transaction-read-file first-backup) "older backup")
+          "quarantine overwrote an older backup")
+        (transaction-require
+          (string.eq
+            (transaction-read-file (fs.path-join (& backup) "original"))
+            "corrupt")
+          "quarantine lost the incomplete entry")))
+    (with
+      ([retry (transaction-stage staging staging-path) tx.drop-stage])
+      (package-cache-expect-ok
+        (package-cache-write-fixture (tx.stage-path (& retry)) key)
+        "write retry stage: ")
+      (match (tx.publish!
+        (&mut retry)
+        staging
+        destination
+        destination-path
+        "repair"
+        key
+        tx.never-cancelled
+        transaction-admit)
+        [(Ok result)
+          (match result.outcome
+            [(Published) unit]
+            [(ReusedWinner) (io.panic "empty slot unexpectedly reused")])]
+        [(Err reason) (io.panic (& reason))])
+      (transaction-finish (&mut retry) staging))
+    (match (transaction-admit (& entry) key)
+      [(Admitted _) unit]
+      [_ (io.panic "repair retry did not publish an admitted entry")])))
+
+(define (transaction-exercise
+  [root-path : (& str)]
+  [root : (& rooted.Directory)]
+  [key : (& cache.PackageCacheKey)]) : unit
+  (let
+    [staging-path : String (fs.path-join root-path "attempts")]
+    [destination-path : String (fs.path-join root-path "slots")]
+    [entry : String (fs.path-join (& destination-path) "slot")]
+    (with
+      ([staging (tx.open-parent root "attempts") rooted.drop-directory]
+        [destination (tx.open-parent root "slots") rooted.drop-directory])
+      (with
+        ([first (transaction-stage (& staging) (& staging-path)) tx.drop-stage]
+          [second
+            (transaction-stage (& staging) (& staging-path))
+            tx.drop-stage])
+        (let
+          [first-path : String (string.copy (tx.stage-path (& first)))]
+          [second-path : String (string.copy (tx.stage-path (& second)))]
+          (transaction-require
+            (not (string.eq (& first-path) (& second-path)))
+            "active attempts must acquire different directories")
+          (package-cache-expect-ok
+            (package-cache-write-fixture (& first-path) key)
+            "write first stage: ")
+          (package-cache-expect-ok
+            (package-cache-write-fixture (& second-path) key)
+            "write second stage: ")
+          (match (tx.publish!
+            (&mut first)
+            (& staging)
+            (& destination)
+            (& destination-path)
+            "slot"
+            key
+            tx.never-cancelled
+            transaction-admit)
+            [(Ok publication)
+              (match publication.outcome
+                [(Published) unit]
+                [_ (io.panic "first stage did not publish")])]
+            [(Err reason) (io.panic (& reason))])
+          (transaction-finish (&mut first) (& staging))
+          (match (tx.publish!
+            (&mut second)
+            (& staging)
+            (& destination)
+            (& destination-path)
+            "slot"
+            key
+            (lambda ([phase : tx.Checkpoint]) : bool
+              (match phase
+                [(ValidateWinner) true]
+                [_ false]))
+            transaction-admit)
+            [(Err reason)
+              (transaction-require
+                (string.contains
+                  (& reason)
+                  "cancelled before winner validation")
+                (& reason))]
+            [_ (io.panic "cancelled winner validation reused an entry")])
+          (match (tx.publish!
+            (&mut second)
+            (& staging)
+            (& destination)
+            (& destination-path)
+            "slot"
+            key
+            (lambda ([phase : tx.Checkpoint]) : bool
+              (match phase
+                [(ReuseWinner) true]
+                [_ false]))
+            transaction-admit)
+            [(Err reason)
+              (transaction-require
+                (string.contains (& reason) "cancelled before winner reuse")
+                (& reason))]
+            [_ (io.panic "cancelled winner reuse succeeded")])
+          (match (tx.publish!
+            (&mut second)
+            (& staging)
+            (& destination)
+            (& destination-path)
+            "slot"
+            key
+            tx.never-cancelled
+            transaction-winner-unavailable)
+            [(Err reason)
+              (transaction-require
+                (string.eq
+                  (& reason)
+                  "cache publish race: could not validate winner: fixture read failure")
+                "winner I/O failure was flattened")]
+            [_ (io.panic "unreadable winner was reused or moved")])
+          (match (tx.publish!
+            (&mut second)
+            (& staging)
+            (& destination)
+            (& destination-path)
+            "slot"
+            key
+            tx.never-cancelled
+            transaction-admit)
+            [(Ok publication)
+              (match publication.outcome
+                [(ReusedWinner) unit]
+                [_ (io.panic "second stage did not reuse winner")])]
+            [(Err reason) (io.panic (& reason))])
+          (transaction-finish (&mut second) (& staging))
+          (transaction-require
+            (and
+              (not (io.file-exists? first-path))
+              (not (io.file-exists? second-path)))
+            "a finished stage remained in the staging namespace")))
+      (with
+        ([failed (transaction-stage (& staging) (& staging-path)) tx.drop-stage])
+        (let
+          [path : String (string.copy (tx.stage-path (& failed)))]
+          [nested : String (fs.path-join (& path) "nested")]
+          (package-cache-expect-ok
+            (fs.try-mkdir (& nested))
+            "create nested stage directory: ")
+          (package-cache-expect-ok
+            (cache.package-cache-write-file (& nested) "partial" "fixture")
+            "write partial stage: ")
+          (match (cache.package-cache-write-file
+            (& path)
+            "unavailable/proof"
+            "fixture")
+            [(ErrIoUnit _) unit]
+            [_ (io.panic "the injected stage write should fail")])
+          (match (tx.publish!
+            (&mut failed)
+            (& staging)
+            (& destination)
+            (& destination-path)
+            "never-published"
+            key
+            tx.never-cancelled
+            transaction-admit)
+            [(Err _) unit]
+            [_ (io.panic "incomplete stage was published")])
+          (transaction-finish (&mut failed) (& staging))
+          (transaction-require
+            (not (io.file-exists? path))
+            "failed attempt was left behind")
+          (transaction-require
+            (not
+              (io.file-exists?
+                (fs.path-join (& destination-path) "never-published")))
+            "failed attempt exposed a final path")))
+      (transaction-repair
+        (& staging)
+        (& staging-path)
+        (& destination)
+        (& destination-path)
+        key)
+      (match (transaction-admit (& entry) key)
+        [(Admitted _) unit]
+        [_ (io.panic "the earlier winner was lost")]))))
 
 (define (package-cache-filesystem-self-test-ok?) : bool
   (let
@@ -297,6 +623,11 @@
         (& mismatch-marker-path)
         (byte_buf.str-as-bytes (& marker)))
       "write mismatch marker: ")
+    (with
+      ([anchor
+          (rooted.open-root (& root) rooted.never-cancelled)
+          rooted.drop-directory])
+      (transaction-exercise (& root) (& anchor) (& complete-key)))
     (and
       (package-cache-state-miss?
         (cache.package-cache-entry-state missing (& key)))

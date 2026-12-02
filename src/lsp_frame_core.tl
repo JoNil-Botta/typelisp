@@ -1719,39 +1719,43 @@
           (lsp-cache-diagnostic-uris-copy (& doc.diagnostic-uris))))
       Missing)))
 
+(define (lsp-document-install-disk-text!
+  [doc : (&mut lsp_vector_families.LspDocument)]
+  [text : (& str)])
+  (:cold) : unit
+  (lsp-semantic-snapshot-release! (&mut doc.semantic))
+  (set! doc.text (string.copy text))
+  (set! doc.outline "")
+  (set! doc.decls (lsp_decl_vec.new))
+  (set! doc.decls-valid false)
+  (set! doc.check-cache LspCheckCacheInvalid)
+  (set! doc.semantic (lsp-semantic-snapshot-empty)))
+
+(define (lsp-document-refresh-disk-text!
+  [doc : (&mut lsp_vector_families.LspDocument)])
+  (:cold) : bool
+  (when (or (>= doc.version 0) (string.eq (& doc.path) "")) (return true))
+  (match (io.try-read-file (& doc.path))
+    [(OkIoBytes bytes)
+      (let
+        [text (byte_buf.to-string bytes)]
+        (unless
+          (string.eq (& text) (& doc.text))
+          (if (> lsp-document-cache-arena 0)
+            (in-arena
+              (unsafe
+                (arena.from-raw-handle lsp-document-cache-arena))
+              (lsp-document-install-disk-text! doc (& text)))
+            (lsp-document-install-disk-text! doc (& text))))
+        true)]
+    [(ErrIoBytes _) false]))
+
 (define (lsp-document-refresh-from-disk
   [docs : lsp_document_vec.Vec]
   [index : i64])
   (:cold) : lsp_vector_families.LspDocument
-  (let
-    [path : String (string.copy (& (array-ref docs.slots index).path))]
-    ;; Versioned documents are client-owned open buffers. Only unversioned
-    ;; entries loaded by tooling may be refreshed from disk.
-    (if (or (string.eq (& path) "") (>= (array-ref docs.slots index).version 0))
-      (lsp-document-copy (& (array-ref docs.slots index)))
-      (match (io.try-read-file (& path))
-        [(OkIoBytes disk-contents)
-          (let
-            [disk-text : String (byte_buf.to-string disk-contents)]
-            (if (string.eq (& disk-text) (& (array-ref docs.slots index).text))
-              (lsp-document-copy (& (array-ref docs.slots index)))
-              (begin
-                (lsp-semantic-snapshot-release!
-                  (&mut (array-ref docs.slots index).semantic))
-                (set! (array-ref docs.slots index).path path)
-                (set! (array-ref docs.slots index).text disk-text)
-                (set! (array-ref docs.slots index).version -1)
-                (set! (array-ref docs.slots index).outline "")
-                (set! (array-ref docs.slots index).decls (lsp_decl_vec.new))
-                (set! (array-ref docs.slots index).decls-valid false)
-                (set!
-                  (array-ref docs.slots index).check-cache
-                  LspCheckCacheInvalid)
-                (set!
-                  (array-ref docs.slots index).semantic
-                  (lsp-semantic-snapshot-empty))
-                (lsp-document-copy (& (array-ref docs.slots index))))))]
-        [(ErrIoBytes _) (lsp-document-copy (& (array-ref docs.slots index)))]))))
+  (lsp-document-refresh-disk-text! (&mut (array-ref docs.slots index)))
+  (lsp-document-copy (& (array-ref docs.slots index))))
 
 (define (lsp-documents-lookup-resynced
   [docs : lsp_document_vec.Vec]
@@ -11445,6 +11449,7 @@
   (quoted bool)
   (generator String)
   (module-header bool)
+  (in-test bool)
   (close i64)
   (position LspLineCol)
   (name String)
@@ -11549,6 +11554,45 @@
       [close (array-ref tree.slots i).close]
       [group (array-ref tree.slots i).group]
       [head (array-ref tree.slots i).head]
+      (set!
+        (array-ref tree.slots i).in-test
+        (array-ref tree.slots group).in-test)
+      ;; Inline test bodies are checked by the test runner, outside the document
+      ;; semantic index. Leading bracket bindings of a written let have exact
+      ;; source ranges even in that case.
+      (when
+        (and
+          lsp-hierarchical-symbols
+          (array-ref tree.slots i).in-test
+          (not (array-ref tree.slots i).quoted)
+          (> close head)
+          (> head 0)
+          (match (& (array-ref tree.stream.tokens (- i 1)))
+            [(LParen) true]
+            [_ false])
+          (match (& (array-ref tree.stream.tokens (- head 1)))
+            [(Symbol kw) (string.eq kw "let")]
+            [_ false]))
+        (let
+          [binding (lsp-outline-next-datum tree (+ head 1) close)]
+          (while (and
+            (< binding close)
+            (> (array-ref tree.slots binding).close 0)
+            (match (& (array-ref tree.stream.tokens (- binding 1)))
+              [(LBracket) true]
+              [_ false]))
+            (let
+              [binder (array-ref tree.slots binding).head]
+              (match (& (array-ref tree.stream.tokens (- binder 1)))
+                [(Symbol name)
+                  (lsp-outline-name! tree binding binder (string.copy name) 13)]
+                [_ unit]))
+            (set!
+              binding
+              (lsp-outline-next-datum
+                tree
+                (+ (array-ref tree.slots binding).close 1)
+                close)))))
       (when
         (and
           (> close head)
@@ -11590,12 +11634,15 @@
                   (let
                     [start (array-ref tree.stream.starts (- sel 1))]
                     [end
-                      (lsp-scan-ident
+                      (lexer.scan-symbol-end
                         text
                         start
                         (array-ref tree.stream.starts (- close 1)))]
                     (when
                       (> end start)
+                      (set!
+                        (array-ref tree.slots i).in-test
+                        (string.eq kw "test"))
                       (when
                         (= kind 2)
                         (let
@@ -11655,6 +11702,7 @@
         ;; Keep the resolved macro owner, including through an import alias.
         (when
           (and
+            lsp-hierarchical-symbols
             (= idx (array-ref tree.slots group).head)
             (or
               (= (array-ref tree.slots group).group 0)
@@ -11703,11 +11751,38 @@
                   (lsp-semantic-record-exact-editable? record)
                   (match record.role
                     [(Definition) true]
-                    [_ false])
-                  (match record.kind
-                    [(or (Field) (EnumMember) (Parameter) (Local)) true]
                     [_ false]))
                 (return unit))
+              (unless
+                (match record.kind
+                  [(or (Field) (EnumMember) (Parameter) (Local)) true]
+                  [_ false])
+                ;; The checked binder also identifies active declarations inside
+                ;; cfg wrappers, which the recovery pass cannot decide alone.
+                (let
+                  [form
+                    (if (= idx (array-ref tree.slots group).head)
+                      (array-ref tree.slots group).group
+                      group)]
+                  (when
+                    (and
+                      (> form 0)
+                      (> (array-ref tree.slots form).close 0)
+                      (not (array-ref tree.slots form).quoted)
+                      (match (&
+                        (array-ref
+                          tree.stream.tokens
+                          (- (array-ref tree.slots form).head 1)))
+                        [(Symbol kw) (lsp-def-keyword? kw)]
+                        [_ false]))
+                    (lsp-outline-name!
+                      tree
+                      form
+                      idx
+                      (string.copy (& record.display-name))
+                      kind)))
+                (return unit))
+              (unless lsp-hierarchical-symbols (return unit))
               (let
                 [node
                   (if (and
@@ -11726,6 +11801,7 @@
               ;; invocation. Synthetic names and template-only helpers have no row.
               (when
                 (and
+                  lsp-hierarchical-symbols
                   (match record.role
                     [(Definition) true]
                     [_ false])
@@ -11910,9 +11986,6 @@
   (let
     [tree (lsp-outline-init (& doc.text))]
     (lsp-outline-forms! (&mut tree) (& doc.text))
-    (unless
-      lsp-hierarchical-symbols
-      (return (lsp-flat-outline-json (& tree) (& doc.uri))))
     (match (lsp-document-semantic-snapshot-status doc)
       [(Current _ _)
         (for [i (iterator.range 0 doc.semantic.index.len)]
@@ -11927,6 +12000,9 @@
                 (& doc.text)
                 record))))]
       [_ unit])
+    (unless
+      lsp-hierarchical-symbols
+      (return (lsp-flat-outline-json (& tree) (& doc.uri))))
     (lsp-outline-generated! (&mut tree) (& doc.text))
     (lsp-outline-link! (&mut tree))
     (lsp-outline-children (& tree) 0)))
@@ -11934,7 +12010,7 @@
 (define (lsp-flat-outline-json [tree : (& tree LspOutline)] [uri : (& str)])
   (:cold) : json.Json
   ;; Legacy SymbolInformation uses locations and lists completed declarations
-  ;; in source order. The semantic member pass is unnecessary for this shape.
+  ;; in source order.
   (let
     [count : i64 0]
     (for [i (iterator.range 1 (+ tree.stream.count 1))]
@@ -11982,6 +12058,10 @@
           (let
             [doc : (&mut docs lsp_vector_families.LspDocument)
               (&mut (array-ref docs.slots i))]
+            (unless
+              (lsp-document-refresh-disk-text! doc)
+              (lsp-write-response id (lsp-json-array (json.list-empty)))
+              (return unit))
             (when
               (string.eq (& doc.outline) "")
               (let

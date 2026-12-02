@@ -1,10 +1,12 @@
 [
-  {"jsonrpc":"2.0","method":"initialize","params":{"capabilities":{"textDocument":{"documentSymbol":{"hierarchicalDocumentSymbolSupport":false}}}},"id":1},
+  {"jsonrpc":"2.0","method":"initialize","params":{"capabilities":{"textDocument":{"documentSymbol":{"hierarchicalDocumentSymbolSupport":false}}},"initializationOptions":{"target":"linux-x86_64"}},"id":1},
   {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"${{TMP_URI}}/example.tl","languageId":"typelisp","version":1,"text":"(module example)\n(define prefix : String \"𝄞\") (defstruct Pair (left i64) (right i64))\n(defenum Choice (None) (Some i64))\n(defmacro (emit [name : Expr]) : Decls\n  `(begin (define (,name) : i64 1) (define (hidden-helper) : i64 2)))\n(emit answer)\n(define (shadow [x : i64]) : i64\n  (let [f : (-> i64 i64) (lambda ([x : i64]) : i64 (let [y x] y))]\n    (f x)))\n(test outline (let [local 1] (when (= local 1) unit)))\n"}}},
   {"jsonrpc":"2.0","method":"textDocument/documentSymbol","params":{"textDocument":{"uri":"${{TMP_URI}}/example.tl"}},"id":2},
   {"jsonrpc":"2.0","method":"textDocument/documentSymbol","params":{"textDocument":{"uri":"${{TMP_URI}}/example.tl"}},"id":3},
   {"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"${{TMP_URI}}/example.tl","version":2},"contentChanges":[{"text":"(define fresh : i64 1)\n(define (unfinished [old : i64])"}]}},
   {"jsonrpc":"2.0","method":"textDocument/documentSymbol","params":{"textDocument":{"uri":"${{TMP_URI}}/example.tl"}},"id":4},
+  {"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"${{TMP_URI}}/example.tl","version":3},"contentChanges":[{"text":"(define prefix : String \"𝄞\") (define value:i64 1)\n(cfg linux (defstruct Pair (left i64)))\n(cfg windows (defstruct Inactive (unused i64)))\n(cfg linux (define (identity [x : i64]) : i64 x))\n"}]}},
+  {"jsonrpc":"2.0","method":"textDocument/documentSymbol","params":{"textDocument":{"uri":"${{TMP_URI}}/example.tl"}},"id":6},
   {"jsonrpc":"2.0","method":"shutdown","params":null,"id":5},
   {"jsonrpc":"2.0","method":"exit"}
 ]

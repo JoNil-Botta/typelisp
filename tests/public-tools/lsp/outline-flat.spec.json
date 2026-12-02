@@ -5,6 +5,7 @@
     {"jsonpath_id": 2, "raw_contains": "\"name\":\"Pair\",\"kind\":23,\"location\":{\"uri\":", "raw_not_contains": "\"selectionRange\""},
     {"jsonpath_id": 2, "raw_not_contains": "\"children\""},
     {"jsonpath_id": 2, "raw_not_contains": "\"name\":\"left\""},
-    {"jsonpath_id": 4, "raw_contains": "\"result\":[{\"name\":\"fresh\",\"kind\":13,\"location\":{\"uri\":\"${{TMP_URI}}/example.tl\",\"range\":{\"start\":{\"line\":0,\"character\":8},\"end\":{\"line\":0,\"character\":13}}}}]"}
+    {"jsonpath_id": 4, "raw_contains": "\"result\":[{\"name\":\"fresh\",\"kind\":13,\"location\":{\"uri\":\"${{TMP_URI}}/example.tl\",\"range\":{\"start\":{\"line\":0,\"character\":8},\"end\":{\"line\":0,\"character\":13}}}}]"},
+    {"jsonpath_id": 6, "raw_contains": "\"result\":[{\"name\":\"prefix\",\"kind\":13,\"location\":{\"uri\":\"${{TMP_URI}}/example.tl\",\"range\":{\"start\":{\"line\":0,\"character\":8},\"end\":{\"line\":0,\"character\":14}}}},{\"name\":\"value\",\"kind\":13,\"location\":{\"uri\":\"${{TMP_URI}}/example.tl\",\"range\":{\"start\":{\"line\":0,\"character\":38},\"end\":{\"line\":0,\"character\":43}}}},{\"name\":\"Pair\",\"kind\":23,\"location\":{\"uri\":\"${{TMP_URI}}/example.tl\",\"range\":{\"start\":{\"line\":1,\"character\":22},\"end\":{\"line\":1,\"character\":26}}}},{\"name\":\"identity\",\"kind\":12,\"location\":{\"uri\":\"${{TMP_URI}}/example.tl\",\"range\":{\"start\":{\"line\":3,\"character\":20},\"end\":{\"line\":3,\"character\":28}}}}]"}
   ]
 }

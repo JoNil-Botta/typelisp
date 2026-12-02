@@ -39,6 +39,12 @@ fn runtime(output: &Path) -> io::Result<()> {
     save("argument-implicit", format!("{} {}", 3, 4))?;
     save("argument-indexed", format!("{01} {0} {01}", 3, 4))?;
     save("argument-named", format!("{name}/{name}", name = 7))?;
+    let mut bytes = Vec::with_capacity(64);
+    bytes.extend([0u8, 9, 255]);
+    let owner = format!("{bytes:?}|{bytes:#?}|{bytes:x?}|{bytes:X?}|{bytes:#X?}");
+    let shared = format!("{0:?}|{0:#?}|{0:x?}|{0:X?}", &bytes[1..]);
+    let mutable = format!("{0:?}|{0:#?}|{0:x?}|{0:X?}", &mut bytes[..2]);
+    save("debug-bytes", format!("{owner}\n{shared}\n{mutable}\n"))?;
     save("escape-close", format!("{}}}", 7))?;
     save("escape-open", format!("{{{}", 7))?;
     save(

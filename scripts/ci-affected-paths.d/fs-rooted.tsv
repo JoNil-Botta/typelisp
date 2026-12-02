@@ -1,0 +1,7 @@
+path	required	advisory	reason
+stdlib/fs_rooted.tl	stage2-stdlib-modules-and-fixtures,embedded-stdlib-build-payload,stage2-rooted-linux-filesystem-boundary,stage2-windows-coff-batch-plan	@stdlib	Portable filesystem ownership and both native link routes.
+tests/fixtures/fs_rooted.tl	stage2-rooted-linux-filesystem-boundary,stage2-windows-coff-batch-plan	@corpus	Shared native caller for the portable creation contract.
+scripts/verify-fs-rooted-linux.sh	stage2-rooted-linux-filesystem-boundary	@corpus	Native Linux rooted filesystem checks.
+tests/safety/fs_rooted_directory_copy_reject.tl	stage2-safety-corpus	@corpus	Portable directory cleanup ownership rejection.
+tests/safety/fs_rooted_file_copy_reject.tl	stage2-safety-corpus	@corpus	Portable file cleanup ownership rejection.
+tests/safety/manifest.d/fs-rooted.manifest	stage2-safety-corpus	@corpus	Portable rooted ownership rejection cases.

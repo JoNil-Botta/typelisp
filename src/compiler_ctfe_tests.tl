@@ -59,7 +59,8 @@
     (ctfe.compiler-ctfe-serial-macro-state)
     module-id
     name-id
-    (& ty)))
+    (& ty)
+    false))
 
 (define (ctfe-module-value-type-id [module-id : i64] [name-id : i64]) : ctfe.CtfeMaybeModuleValueType
   (ctfe.ctfe-module-value-type-id-for-state
@@ -980,7 +981,7 @@
     (if (compiler-ctfe-eval-string-ok?
       (compiler-ctfe-call1 (ctfe.ctfe-builtin "type-key") str-ref-ty)
       env
-      "ref_r_str")
+      "ref_1_r3_str")
       unit
       (set! ok false))
     (if (compiler-ctfe-eval-string-ok?
@@ -1286,13 +1287,13 @@
     (ctfe-module-value-reset!)
     (ctfe-module-value-add-id! module-id name-id (I64))
     (match (ctfe-module-value-type-id module-id name-id)
-      [(Some _) false]
+      [(Some _ _) false]
       [(None)
         (ctfe-module-value-reflection-enable! true)
         (ctfe-module-value-reset!)
         (ctfe-module-value-add-id! module-id name-id (I64))
         (match (ctfe-module-value-type-id module-id name-id)
-          [(Some ty)
+          [(Some ty _)
             (let
               [found : bool (ctfe.ctfe-type-eq (& ty) (& (I64)))]
               (ctfe-module-value-reflection-enable! false)
@@ -1300,7 +1301,7 @@
               (and
                 found
                 (match (ctfe-module-value-type-id module-id name-id)
-                  [(Some _) false]
+                  [(Some _ _) false]
                   [(None) true])))]
           [(None) false])])))
 
@@ -2117,7 +2118,7 @@
       [(Ok value _)
         (match value
           [(String key _)
-            (if (string.eq key "slice_bool")
+            (if (string.eq key "slice_4_bool")
               unit
               (set! ok false))]
           [_ (set! ok false)])]

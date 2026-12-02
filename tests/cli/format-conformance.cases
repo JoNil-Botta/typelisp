@@ -169,6 +169,13 @@ exec sh "{{root}}/scripts/verify-format-conformance.sh" --case "{{compiler}}" "{
 exit 0
 stderr empty
 
+case format-conformance-debug-bytes
+source tests/format_conformance/runtime/debug-bytes.tl
+each source embedded
+exec sh "{{root}}/scripts/verify-format-conformance.sh" --case "{{compiler}}" "{{dir}}" "{{root}}/tests/format_conformance/runtime/debug-bytes.tl" "{{root}}/tests/format_conformance/runtime/debug-bytes.expected" runtime-success String "{{each}}"
+exit 0
+stderr empty
+
 case format-conformance-escape-close
 source tests/format_conformance/runtime/escape-close.tl
 each source embedded
@@ -490,6 +497,12 @@ each source embedded
 exec sh "{{root}}/scripts/verify-format-conformance.sh" --case "{{compiler}}" "{{dir}}" "{{root}}/tests/format_conformance/runtime/rust-doc-writer-empty.tl" "{{root}}/tests/format_conformance/runtime/rust-doc-writer-empty.expected" runtime-success caller-writer "{{each}}"
 exit 0
 stderr empty
+
+case format-conformance-seeded-templates
+exec sh "{{root}}/scripts/verify-format-conformance.sh" --property-case "{{compiler}}" "{{dir}}" "{{root}}/tests/format_conformance/property/seeded-templates.in" "{{root}}/tests/format_conformance/property/seeded-templates.expected"
+exit 0
+stderr empty
+stdout contains both routes twice
 
 case format-conformance-selector-binary
 source tests/format_conformance/runtime/selector-binary.tl

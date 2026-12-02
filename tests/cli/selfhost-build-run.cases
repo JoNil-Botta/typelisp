@@ -463,51 +463,81 @@ stderr contains use `link` for native libraries
 test ! -d "{{dir}}/libdep/layer/target"
 test ! -d "{{dir}}/libdep/runtime/target"
 
-# A prefetched git dependency checkout builds without the network.
-case selfhost-cli-package-graph-github-prefetch
-file root/typelisp.pkg
-(package
-  (name "github_prefetch_root")
-  (version "0.1.0")
-  (kind bin)
-  (dependencies
-    (remote (github "JoNil-Botta/typelisp-test-dep" (rev "0123456789abcdef0123456789abcdef01234567")))))
-end-file
-file root/src/main.tl
-(import remote.src.lib as remote)
-(define (main) : i64 (remote.remote-answer))
-end-file
-file root/target/typelisp/git-deps/remote/typelisp.pkg
+# A locked, verified Git dependency builds with its remote offline.
+case gpf
+file remote/typelisp.pkg
 (package
   (name "github_prefetch_remote")
   (version "0.1.0")
   (kind staticlib))
 end-file
-file root/target/typelisp/git-deps/remote/src/lib.tl
-(define (remote-answer) : i64 43)
+file remote/src/lib.tl
+(import middle)
+(define (remote-answer) : i64 (middle.answer))
 end-file
-run build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0
+file remote/src/middle.tl
+(import leaf)
+(define (answer) : i64 (+ 1 (leaf.value)))
+end-file
+file remote/src/leaf.tl
+(import stdlib.string)
+(include-str message "message.txt")
+(define (value) : i64 (if (string.contains (& message) "hello") 42 0))
+end-file
+file remote/src/message.txt
+hello
+end-file
+sh git -C "{{dir}}/remote" init -q && git -C "{{dir}}/remote" add typelisp.pkg src/lib.tl src/middle.tl src/leaf.tl src/message.txt
+sh git -C "{{dir}}/remote" -c user.email=typelisp@example.invalid -c user.name=typelisp commit -q -m "offline build fixture"
+sh CCV_rev=$(git -C "{{dir}}/remote" rev-parse HEAD)
+file -x root/typelisp.pkg
+(package
+  (name "github_prefetch_root")
+  (version "0.1.0")
+  (kind bin)
+  (dependencies
+    (remote (github "p/f" (rev "{{rev}}")))))
+end-file
+file root/src/main.tl
+(import remote.src.lib as remote)
+(define (main) : i64 (remote.remote-answer))
+end-file
+file -x gitconfig
+[url "{{dir}}/remote"]
+    insteadOf = https://github.com/p/f.git
+end-file
+sh CCV_gitconfig=$(cc_native_path "{{dir}}/gitconfig")
+exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0
 stderr empty
-stdout contains Built {{native-dir}}/root/target/typelisp/git-deps/remote/target/dev/{{lib-prefix}}github_prefetch_remote{{lib-suffix}}
+sh mv "{{dir}}/remote" "{{dir}}/remote.offline" && rm -rf "{{dir}}/root/target/dev"
+exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --locked --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0
+stderr empty
 stdout contains Built {{native-dir}}/root/target/dev/github_prefetch_root{{exe}}
-step package-graph-github-prefetch-program
-exec "{{dir}}/root/target/dev/github_prefetch_root{{exe}}"
+step package-graph-github-cache-prefetch-program
+exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" run --locked --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0
 exit 43
 stdout empty
 stderr empty
 
 step fetched-package-edit-state
-# Exercise the same legacy prefetch admission as the first build.
-sh rm "{{dir}}/root/typelisp.lock"
-file root/target/typelisp/git-deps/remote/.typelisp-package-edit/note
+# Track the edit area in a second revision so the cache can authenticate the
+# checkout and the package graph must audit it without recovering its state.
+sh mv "{{dir}}/remote.offline" "{{dir}}/remote"
+file remote/.typelisp-package-edit/note
 ordinary checkout data
 end-file
-run build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0
+sh git -C "{{dir}}/remote" add .typelisp-package-edit/note && git -C "{{dir}}/remote" -c user.email=typelisp@example.invalid -c user.name=typelisp commit -q -m "package edit state"
+sh CCV_editrev=$(git -C "{{dir}}/remote" rev-parse HEAD)
+sh sed "s/{{rev}}/{{editrev}}/" "{{dir}}/root/typelisp.pkg" > "{{dir}}/next.pkg" && mv "{{dir}}/next.pkg" "{{dir}}/root/typelisp.pkg" && rm "{{dir}}/root/typelisp.lock"
+exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0
 exit 1
 stderr contains fetched checkout contains package edit state
-in file {{dir}}/root/target/typelisp/git-deps/remote/.typelisp-package-edit/note
+sh CCV_note=$(find "{{dir}}/root/target/typelisp/cache/packages/v2/git" -path '*/.typelisp-package-edit/note' -print)
+test -f "{{note}}"
+in file {{note}}
 contains ordinary checkout data
-test ! -e "{{dir}}/root/target/typelisp/git-deps/remote/target/typelisp/locks/package-lock.writer-lock"
+sh CCV_checkout=$(dirname "$(dirname "{{note}}")")
+test ! -e "{{checkout}}/target/typelisp/locks/package-lock.writer-lock"
 
 # The package cache: a first fetch fills it, an offline rebuild hits it, a
 # cache entry is confined to its locked checkout, and a corrupt entry is
@@ -550,7 +580,7 @@ step selfhost-cli-package-graph-github-cache-first
 exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0
 stderr empty
 stdout contains Built {{native-dir}}/root/target/dev/gc_root{{exe}}
-sh CCV_entry=$(find "{{dir}}/root/target/typelisp/cache/packages/v1/git" -name typelisp.pkg -print | head -n 1)
+sh CCV_entry=$(find "{{dir}}/root/target/typelisp/cache/packages/v2/git" -name typelisp.pkg -print | head -n 1)
 test -n "{{entry}}"
 sh CCV_entry=${CCV_entry%/typelisp.pkg}
 test -f "{{entry}}/.typelisp-cache-complete"
@@ -565,10 +595,53 @@ contains (url "https://github.com/a/b.git")
 contains (pin (rev "{{rev}}"))
 contains (commit "{{rev}}")
 sh mv "{{dir}}/remote" "{{dir}}/remote.offline"
+sh mv "{{entry}}/.git" "{{dir}}/cached-git"
+sh printf 'derived note\n' > "{{entry}}/target/derived.note"
 step selfhost-cli-package-graph-github-cache-hit
 exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0
 stderr empty
 stdout contains Fresh {{native-dir}}/root/target/dev/gc_root{{exe}}
+step fetched-edit-guard-confined
+sh mkdir -p "{{dir}}/external-locks" && printf 'sentinel\n' > "{{dir}}/external-locks/package-lock.writer-lock"
+sh mkdir -p "{{entry}}/target/typelisp" && if test -d "{{entry}}/target/typelisp/locks"; then mv "{{entry}}/target/typelisp/locks" "{{dir}}/saved-locks"; fi
+sh cc_dir_link "{{entry}}/target/typelisp/locks" "{{dir}}/external-locks"
+exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --locked --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0
+exit 1
+stderr contains error[E0410]:
+stderr contains fetched package edit guard path is not a physical directory
+in file {{dir}}/external-locks/package-lock.writer-lock
+contains sentinel
+sh cc_dir_unlink "{{entry}}/target/typelisp/locks" && if test -d "{{dir}}/saved-locks"; then mv "{{dir}}/saved-locks" "{{entry}}/target/typelisp/locks"; fi
+sh cp "{{entry}}/src/lib.tl" "{{dir}}/lib.before"
+sh sed 's/47/48/' "{{dir}}/lib.before" > "{{entry}}/src/lib.tl"
+step git-cache-changed-source
+exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --locked --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0
+exit 1
+stdout empty
+stderr contains error[E0410]:
+stderr contains checkout inventory: changed file at `src/lib.tl`
+test -f "{{entry}}/target/derived.note"
+sh cp "{{dir}}/lib.before" "{{entry}}/src/lib.tl"
+sh cp "{{entry}}/typelisp.pkg" "{{dir}}/manifest.before"
+sh sed 's/gc_remote/gc_other/' "{{dir}}/manifest.before" > "{{entry}}/typelisp.pkg"
+step git-cache-changed-manifest
+exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --locked --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0
+exit 1
+stdout empty
+stderr contains error[E0410]:
+stderr contains checkout inventory: changed file at `typelisp.pkg`
+sh cp "{{dir}}/manifest.before" "{{entry}}/typelisp.pkg"
+sh mkdir -p "{{entry}}/src/nested"
+sh cp "{{entry}}/typelisp.pkg" "{{entry}}/src/nested/typelisp.pkg"
+sh printf '(define (extra) : i64 0)\n' > "{{entry}}/src/extra.tl"
+step git-cache-extra-inputs
+exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --locked --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0
+exit 1
+stdout empty
+stderr contains error[E0410]:
+stderr contains checkout inventory: unexpected checkout entries at `src`
+sh rm "{{entry}}/src/extra.tl" "{{entry}}/src/nested/typelisp.pkg" && rmdir "{{entry}}/src/nested"
+sh mv "{{dir}}/cached-git" "{{entry}}/.git"
 sh mv "{{entry}}" "{{entry}}.saved" && cp -R "{{entry}}.saved" "{{entry}}.manifest-outside"
 sh echo outside-manifest-sentinel-was-read > "{{entry}}.manifest-outside/typelisp.pkg"
 sh cc_dir_link "{{entry}}" "{{entry}}.manifest-outside"
@@ -577,7 +650,7 @@ exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --manifest-path 
 exit 1
 stdout empty
 stderr contains error[E0410]:
-stderr contains build: fetched package `remote` field `manifest` path `typelisp.pkg` is not confined to locked checkout `
+stderr contains checkout inventory: cache root is not a physical directory
 stderr not-contains outside-manifest-sentinel-was-read
 sh cc_dir_unlink "{{entry}}" && mv "{{entry}}.saved" "{{entry}}" && rm -rf "{{entry}}.manifest-outside"
 sh mv "{{entry}}/src" "{{entry}}/src.saved" && mkdir -p "{{entry}}.outside"
@@ -588,15 +661,28 @@ exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --manifest-path 
 exit 1
 stdout empty
 stderr contains error[E0410]:
-stderr contains build: fetched package `gc_remote` field `entry` path `src/lib.tl` is not confined to locked checkout `
+stderr contains checkout inventory: invalid checkout directory at `src`
 stderr not-contains outside-sentinel-was-read
 sh cc_dir_unlink "{{entry}}/src" && mv "{{entry}}/src.saved" "{{entry}}/src" && rm -rf "{{entry}}.outside"
 sh mv "{{dir}}/remote.offline" "{{dir}}/remote"
 sh printf 'typelisp-package-cache-v1\nurl=%s\ncommit=stale\n' https://github.com/a/b.git > "{{entry}}/typelisp-cache-entry.txt"
+sh GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --locked --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0 > "{{dir}}/refetch-1.out" 2> "{{dir}}/refetch-1.err" & CCV_first=$!
+sh GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --locked --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0 > "{{dir}}/refetch-2.out" 2> "{{dir}}/refetch-2.err" & CCV_second=$!
+sh CCV_first_status=0 CCV_second_status=0; wait "{{first}}" || CCV_first_status=$?; wait "{{second}}" || CCV_second_status=$?
 step selfhost-cli-package-graph-github-cache-refetch
-exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0
-stderr empty
-stdout contains Fresh {{native-dir}}/root/target/dev/gc_root{{exe}}
+test {{first_status}} -eq 0
+test {{second_status}} -eq 0
+in file {{dir}}/refetch-1.err
+empty
+in file {{dir}}/refetch-2.err
+empty
+in file {{dir}}/refetch-1.out
+contains Fresh {{native-dir}}/root/target/dev/gc_root{{exe}}
+in file {{dir}}/refetch-2.out
+contains Fresh {{native-dir}}/root/target/dev/gc_root{{exe}}
+test ! -d "{{entry}}.corrupt.2"
+sh CCV_staged=$(find "{{dir}}/root/target/typelisp/cache/packages/v2/_staging" -mindepth 1 -print -quit)
+test -z "{{staged}}"
 test -d "{{entry}}.corrupt.1"
 in file {{entry}}/typelisp-cache-entry.txt
 contains commit={{rev}}
@@ -665,7 +751,7 @@ file remote/src/lib.tl
 end-file
 sh git -C "{{dir}}/remote" add src/lib.tl
 sh git -C "{{dir}}/remote" -c user.email=typelisp@example.invalid -c user.name=typelisp commit -q -m "move branch after lock"
-sh CCV_rev2=$(git -C "{{dir}}/remote" rev-parse HEAD) && rm -rf "{{dir}}/root/target/typelisp/git-deps"
+sh CCV_rev2=$(git -C "{{dir}}/remote" rev-parse HEAD)
 sh touch -r "{{dir}}/root/typelisp.lock" "{{dir}}/lock-before-replay.mtime" && sleep 2
 step selfhost-cli-package-graph-github-lock-replay
 exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0
@@ -699,7 +785,7 @@ file root/typelisp.pkg
   (dependencies
     (remote (github "l/b" (branch "next")))))
 end-file
-sh rm -rf "{{dir}}/root/target/typelisp/git-deps" && cp "{{dir}}/root/typelisp.lock" "{{dir}}/lock-before-stale"
+sh cp "{{dir}}/root/typelisp.lock" "{{dir}}/lock-before-stale"
 step selfhost-cli-package-graph-github-lock-stale
 exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0 --locked
 exit 1
@@ -707,7 +793,6 @@ stdout empty
 stderr contains error[E0407]:
 stderr contains build: package lock entry for remote dependency `remote` is stale
 same "{{dir}}/lock-before-stale" "{{dir}}/root/typelisp.lock"
-sh rm -rf "{{dir}}/root/target/typelisp/git-deps"
 step package-graph-github-lock-fault-before-stage
 exec env TYPELISP_PACKAGE_LOCK_TEST_FAULT=before-stage GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --manifest-path "{{dir}}/root/typelisp.pkg" --target {{host-target}} --opt-level 0 --update-lock
 exit 1
@@ -1049,7 +1134,7 @@ stderr contains library package `remote_layer` cannot declare normal dependency 
 stderr contains declare `runtime` directly in the consuming application
 stderr not-contains not-a-valid-lock
 stderr not-contains must-not-resolve
-sh CCV_entry=$(find "{{dir}}/root/target/typelisp/cache/packages/v1/git" -name typelisp.pkg -print | head -n 1)
+sh CCV_entry=$(find "{{dir}}/root/target/typelisp/cache/packages/v2/git" -name typelisp.pkg -print | head -n 1)
 test -n "{{entry}}"
 sh CCV_entry=${CCV_entry%/typelisp.pkg}
 test ! -d "{{entry}}/target"

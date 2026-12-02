@@ -1,0 +1,9 @@
+path	required	advisory	reason
+scripts/verify-debugger-gdb.sh	stage2-dwarf-parameters	-	Linux debugger and DWARF verifier harness.
+tests/fixtures/dwarf-parameters/*	stage2-dwarf-parameters	@corpus	Native parameter and source stepping fixtures.
+src/compiler_linux_asm_debug.tl	stage2-dwarf-parameters	@compiler	DWARF line, frame, type and location writer.
+src/compiler_linux_asm_reader.tl	stage2-dwarf-parameters	@compiler	Reads final assembly and DWARF directives.
+src/compiler_backend_scalar.tl	stage2-dwarf-parameters	@compiler	Supplies source files and declaration identities.
+src/compiler_backend_state.tl	stage2-dwarf-parameters	@compiler	Owns file IDs and the optimization level used for DWARF.
+tools/dwarf-inventory/main.tl	stage2-dwarf-parameters	@compiler	The independent TypeLisp scanner entry point.
+src/linker_dwarf_scan_core.tl	stage2-dwarf-parameters	@compiler	Independent parser of emitted DWARF.

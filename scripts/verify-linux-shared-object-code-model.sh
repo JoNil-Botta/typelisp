@@ -47,8 +47,8 @@ case "$SHARED_OBJECT_WORKERS" in
         ;;
 esac
 # Compiler batches dominate wall time and can each reach about 1 GiB. Keep
-# three in flight within the gate's 3,328 MiB reservation and join before
-# starting the separate assemble/link/check pool.
+# three in flight and join before starting the separate assemble/link/check
+# pool.
 SHARED_OBJECT_COMPILE_WORKERS=${TYPELISP_SHARED_OBJECT_COMPILE_WORKERS:-3}
 case "$SHARED_OBJECT_COMPILE_WORKERS" in
     1 | 2 | 3 | 4) ;;
@@ -459,6 +459,146 @@ if ! "$DL/driver" "$DL/libworker.so" > "$DL/driver.stdout" 2> "$DL/driver.stderr
     exit 1
 fi
 echo "[shared-object] dlopen test: two threads allocate through the DSO's arenas"
+
+# A --backtrace shared object must assemble and link at every optimization
+# level, with and without --cfg compile-profile (#8975): the code model splits
+# the backtrace table into relocation-carrying rows and read-only path strings,
+# so every declaration of the map section needs the writable flags. A read-only
+# one makes GNU as reject the changed section attributes and would need a text
+# relocation. A fatal fault inside such a DSO must also abort with its own
+# source location and a symbolized frame.
+FAULT="$WORKDIR/backtrace-fault"
+mkdir -p "$FAULT"
+# The C halves of the test are written here for the same reason as the dlopen
+# test above: TypeLisp is the implementation language and C fixtures live in
+# scripts.
+cat > "$FAULT/shim.c" <<'SHIM_C'
+/* shim.c - the export of the shared-object backtrace regression (#8975). It
+ * hands the runtime this thread's stack bounds, runs the program's global
+ * initializers once, then calls the TypeLisp function that divides by the
+ * driver's zero. */
+#define _GNU_SOURCE
+#include <pthread.h>
+#include <stddef.h>
+
+extern void tl_shared_object_init(void);
+extern void tl_backtrace_stack_set(void *, void *);
+extern long _tl_backtrace_fault_fault(long divisor);
+
+long typelisp_test_fault(long divisor) {
+    pthread_attr_t attr;
+    void *stack;
+    size_t size;
+    if (pthread_getattr_np(pthread_self(), &attr) != 0) return 7;
+    int result = pthread_attr_getstack(&attr, &stack, &size);
+    pthread_attr_destroy(&attr);
+    if (result != 0) return 8;
+    tl_shared_object_init();
+    tl_backtrace_stack_set(stack, (char *)stack + size);
+    return _tl_backtrace_fault_fault(divisor);
+}
+SHIM_C
+cat > "$FAULT/driver.c" <<'DRIVER_C'
+/* driver.c - host of the shared-object backtrace regression (#8975). It loads
+ * the DSO built from backtrace_fault.tl and shim.c and calls the export with a
+ * zero divisor. The TypeLisp division check must abort with the legacy
+ * division status and a symbolized frame instead of returning. */
+#include <dlfcn.h>
+#include <stdio.h>
+
+int main(int argc, char **argv) {
+    if (argc != 2) {
+        fprintf(stderr, "usage: driver LIBRARY\n");
+        return 2;
+    }
+    void *library = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
+    if (library == NULL) {
+        fprintf(stderr, "dlopen: %s\n", dlerror());
+        return 1;
+    }
+    long (*fault)(long) = (long (*)(long))dlsym(library, "typelisp_test_fault");
+    if (fault == NULL) {
+        fprintf(stderr, "dlsym: %s\n", dlerror());
+        return 1;
+    }
+    fault(0);
+    fprintf(stderr, "shared-object fault returned instead of aborting\n");
+    return 1;
+}
+DRIVER_C
+cc -fPIC -c "$FAULT/shim.c" -o "$FAULT/shim.o"
+cc "$FAULT/driver.c" -o "$FAULT/driver" -ldl
+for level in 0 1 2; do
+    for profiled in no yes; do
+        profile_flags=''
+        suffix=''
+        if [ "$profiled" = yes ]; then
+            profile_flags='--cfg compile-profile'
+            suffix='-profile'
+        fi
+        fault_case="$FAULT/backtrace_fault-$level$suffix"
+        if ! TYPELISP_BACKEND_CODE_MODEL=shared-object "$COMPILER" compile \
+            "$ROOT/tests/shared-object/backtrace_fault.tl" --backtrace \
+            --opt-level "$level" $profile_flags -o "$fault_case.s" \
+            --stdlib-root "$ROOT/stdlib" \
+            > "$fault_case.compile.stdout" 2> "$fault_case.compile.stderr"; then
+            echo "shared-object backtrace fixture compile failed at $level$suffix" >&2
+            sed 's/^/  /' "$fault_case.compile.stderr" >&2
+            exit 1
+        fi
+        # Every switch to the backtrace table carries the writable relocation
+        # flags, and the symbolized strings stay in their own read-only section.
+        awk '
+            /[[:space:]]\.(push)?section/ && /typelisp_backtrace/ {
+                if ($2 != ".data.rel.ro.typelisp_backtrace,\"aw\",@progbits") bad = 1
+                count++
+            }
+            END { if (count < 1 || bad) exit 1 }
+        ' "$fault_case.s" || \
+            fail "shared-object backtrace fixture has a read-only backtrace map section at $level$suffix"
+        grep -q '^[[:space:]]*\.section tl_backtrace_string_data,"a",@progbits$' "$fault_case.s" || \
+            fail "shared-object backtrace fixture has no read-only backtrace string section at $level$suffix"
+        "$COMPILER" assemble "$fault_case.s" -o "$fault_case.o"
+        # -z text rejects the relocated backtrace table if it lands in a
+        # read-only section; -z defs keeps the DSO's runtime wholly inside
+        # itself.
+        cc -shared -Wl,-z,text,-z,defs -o "$fault_case.so" "$fault_case.o"
+        # The linked table bounds must be writable data enclosing the emitted
+        # rows, and the paths the rows name read-only data.
+        nm -P -t d "$fault_case.so" | awk '
+            $1 == "__start_tl_backtrace_map_data" { begin = $3; if ($2 != "d") bad = 1 }
+            $1 == "__stop_tl_backtrace_map_data" { end = $3 }
+            $1 == "__start_tl_backtrace_string_data" { strings_begin = $3; if ($2 != "r") bad = 1 }
+            $1 == "__stop_tl_backtrace_string_data" { strings_end = $3 }
+            END {
+                exit !(begin != "" && end != "" && (begin + 0) < (end + 0) && strings_begin != "" &&
+                    strings_end != "" && (strings_begin + 0) < (strings_end + 0) && !bad)
+            }
+        ' || fail "shared-object backtrace DSO has unwritable table bounds or writable path strings at $level$suffix"
+        # --opt-level 2 inlines `fault` into `main`, so only the levels that keep
+        # the export below run it through the shim.
+        if [ "$level" != 2 ]; then
+            cc -shared -Wl,-z,text,-z,defs -o "$fault_case.fault.so" \
+                "$fault_case.o" "$FAULT/shim.o" -lpthread
+            result=0
+            "$FAULT/driver" "$fault_case.fault.so" \
+                > "$fault_case.fault.stdout" 2> "$fault_case.fault.stderr" || result=$?
+            [ "$result" -eq 135 ] || \
+                fail "shared-object arithmetic fault exited $result at $level$suffix, expected 135"
+            [ ! -s "$fault_case.fault.stdout" ] || \
+                fail "shared-object arithmetic fault wrote to stdout at $level$suffix"
+            grep -Fx 'stack backtrace:' "$fault_case.fault.stderr" > /dev/null || \
+                fail "shared-object arithmetic fault printed no backtrace at $level$suffix"
+            grep -F "tl: $ROOT/tests/shared-object/backtrace_fault.tl:7:6: integer division or remainder error: dividend=42 divisor=0" \
+                "$fault_case.fault.stderr" > /dev/null || \
+                fail "shared-object arithmetic fault lost its source location at $level$suffix"
+            grep -F "backtrace_fault.tl::fault at $ROOT/tests/shared-object/backtrace_fault.tl:7:3" \
+                "$fault_case.fault.stderr" > /dev/null || \
+                fail "shared-object arithmetic fault lost its symbolized frame at $level$suffix"
+        fi
+    done
+done
+echo "[shared-object] dlopen arithmetic fault: source-located division abort with a symbolized frame"
 
 # A --no-entry library object is sectioned: each literal unit gets its own
 # quoted `.rodata.<label>` section, whose relocated descriptors must still move

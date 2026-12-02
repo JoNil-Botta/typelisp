@@ -102,25 +102,31 @@
                 (DocTestError.Error line (string.copy message)))]))
         (Extraction out-examples out-errors))]))
 
-;; Package discovery tolerates a path disappearing before checking.
 ;; The source bytes and line/fence scanner are disposable; only extracted code,
 ;; runnable output expectations and errors survive into compiler typechecking.
 (define (doc-test-extract-package-file-text [path : String])
   (:cold) : DocTestExtraction
   (with-scratch
-    (match (io.try-read-file (& path))
-      [(ErrIoBytes _) (Extraction (doc_example_vec.new) (doc_error_vec.new))]
-      [(OkIoBytes contents)
-        (doc-test-extract-source (byte_buf.to-string contents))])))
+    (match (compiler_load.compiler-load-try-read-optional-file-text (& path))
+      [(OkIoString text) (doc-test-extract-source text)]
+      [(ErrIoString error)
+        (Extraction
+          (doc-test-example-list-empty)
+          (doc-test-error-list-append
+            (doc-test-error-list-empty)
+            (DocTestError.Error 1 (io.error-message error))))])))
 
-(define (doc-test-package-file-has-examples? [path : (& str)])
-  (:cold) : bool
+(defenum DocTestPackageDiscovery
+  (Readable bool)
+  (Unreadable))
+
+(define (doc-test-discover-package-file [path : (& str)])
+  (:cold) : DocTestPackageDiscovery
   (with-scratch
-    (match (io.try-read-file path)
-      [(ErrIoBytes _) false]
-      [(OkIoBytes contents)
-        (let
-          [text : String (byte_buf.to-string contents)]
+    (match (compiler_load.compiler-load-try-read-optional-file-text path)
+      [(ErrIoString _) (Unreadable)]
+      [(OkIoString text)
+        (Readable
           (and
             (string.contains (& text) "```")
             (match (doc-test-extract-source text)

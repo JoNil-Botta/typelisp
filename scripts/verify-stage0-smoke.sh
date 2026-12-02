@@ -15,7 +15,8 @@ usage() {
 usage: scripts/verify-stage0-smoke.sh <typelisp-binary>
 
 Checks that a freshly built stage0 can typecheck ordinary sources through both
-the source-stdlib override path and the embedded no-root path.
+the source-stdlib override path and the embedded no-root path, execute programs,
+and publish owned package archives for both targets.
 EOF
 }
 
@@ -142,7 +143,7 @@ echo "[stage0-smoke] compare source-root and embedded stdlib diagnostics"
         exit 1
     fi
     if ! grep -F \
-        "queue.deque: cleanup-owning element type struct_CleanupToken is unsupported" \
+        "queue.deque: cleanup-owning element type struct_0_12_CleanupToken is unsupported" \
         source-root.stderr >/dev/null; then
         echo "deque cleanup boundary diagnostic changed" >&2
         sed 's/^/  /' source-root.stderr >&2 || true
@@ -164,5 +165,8 @@ echo "[stage0-smoke] compare source-root and embedded stdlib diagnostics"
 
 echo "[stage0-smoke] check src/main.tl with compiler roots"
 "$TL" check src/main.tl --stdlib-root stdlib --stdlib-root src
+
+echo "[stage0-smoke] verify owned package archive publication"
+TYPELISP_BIN="$TL_ABS" scripts/verify-owned-archives.sh --package-only
 
 echo "[stage0-smoke] passed"

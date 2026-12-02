@@ -12,6 +12,7 @@
 (import stdlib.hashmap)
 (import (hashmap.hashmap i64 i64) as ctfe_key_map)
 (import stdlib.arena)
+(import stdlib.byte_buf)
 (import compiler_ast_types as ast)
 (import compiler_comptime_diagnostics_core as comptime_diagnostics)
 (import compiler_builtin_ids as cbi)
@@ -559,10 +560,12 @@
 
 (define (ctfe-builtin-module-value-id? [name-id : i64]) : bool
   (ctfe-builtin-refresh!)
-  (ctfe-builtin-id-any2?
-    name-id
-    (ctfe-builtin "module-value?")
-    (ctfe-builtin "module-value-type")))
+  (or
+    (= name-id (ctfe-builtin "borrowed-owner-hook"))
+    (ctfe-builtin-id-any2?
+      name-id
+      (ctfe-builtin "module-value?")
+      (ctfe-builtin "module-value-type"))))
 
 (define (ctfe-builtin-direct-inspector-id? [name-id : i64]) : bool
   (or
@@ -2927,7 +2930,7 @@
 ;; public signature and identical top-level types remain hash-consed.
 (defenum CtfeMaybeModuleValueType
   (None)
-  (Some ast.AstType))
+  (Some ast.AstType bool))
 
 (define (ctfe-module-value-reflection-enable-for-state!
   [state : CompilerCtfeMacroState]
@@ -2960,7 +2963,8 @@
   [state : CompilerCtfeMacroState]
   [module-id : i64]
   [name-id : i64]
-  [ty : (& ast.AstType)]) : unit
+  [ty : (& ast.AstType)]
+  [unsafe? : bool]) : unit
   (let
     [data : CompilerCtfeMacroStateData (compiler-ctfe-macro-state-data state)]
     (when
@@ -2971,7 +2975,11 @@
       (ctfe_key_map.insert-ref!
         (&mut data.module-value-type-ids)
         (ctfe-qualified-name-key-id module-id name-id)
-        (ast.ty-node-push ty))
+        (let
+          [id : i64 (ast.ty-node-push ty)]
+          (if unsafe?
+            (bit-not id)
+            id)))
       (compiler-ctfe-macro-state-data-set! state data))))
 
 (define (ctfe-module-value-type-id-for-state
@@ -2984,7 +2992,11 @@
       (match (ctfe_key_map.get
         (& data.module-value-type-ids)
         (ctfe-qualified-name-key-id module-id name-id))
-        [(LookupFound type-id) (Some (ast.ty-node-get type-id))]
+        [(LookupFound type-id)
+          ;; A complemented handle records an unsafe declaration in the same map.
+          (if (< type-id 0)
+            (Some (ast.ty-node-get (bit-not type-id)) true)
+            (Some (ast.ty-node-get type-id) false))]
         [(LookupMissing) (None)])
       (None))))
 
@@ -4663,6 +4675,12 @@
       (match (ctfe-reflect-info-canonical-type-lookup infos name)
         [(Some canonical) canonical]
         [(No) ty])]
+    [(or (StructArgs name lifetimes) (EnumArgs name lifetimes)
+         (VarArgs name lifetimes))
+      (match (ctfe-reflect-info-canonical-type-lookup infos name)
+        [(Some (Struct canonical)) (StructArgs canonical lifetimes)]
+        [(Some (Enum canonical)) (EnumArgs canonical lifetimes)]
+        [_ ty])]
     [_ ty]))
 
 ;; Nominal resolution without a whole-list clone: the map lookup and the
@@ -4742,48 +4760,146 @@
         (& (ast.ast-node-pool-context-type-get pools inner)))]
     [_ (None)]))
 
-(define (ctfe-int-key [n : i64]) : String
-  (if (< n 0)
-    (str_cat.str-cat "m" (string.int->string (- 0 n)))
-    (string.int->string n)))
+;; Decimal byte length followed by an underscore and exactly that many bytes.
+;; The resulting keys can be joined with dots in generated module names.
+(define (ctfe-type-key-component [text : String]) : String
+  (str_cat.str-cat (string.int->string (string.string-length text)) "_" text))
 
-(define (ctfe-type-list-key-with-pools
+;; Keep all key bytes in the identifier alphabet that survives symbol mangling
+;; unchanged. Escape arbitrary name bytes as Z followed by two hex digits.
+(define (ctfe-type-key-name-text [text : (& text str)]) : String
+  (let
+    [len : i64 (string.string-length text)]
+    [encoded : byte_buf.ByteBuf (byte_buf.with-capacity len)]
+    [hex : String "0123456789abcdef"]
+    (for [index (iterator.range 0 len)]
+      (let
+        [c : char (string.string-ref text index)]
+        [byte : u8 (cast c : u8)]
+        (if (or
+          (and (>= c 'a') (<= c 'z'))
+          (and (>= c 'A') (< c 'Z'))
+          (and (>= c '0') (<= c '9'))
+          (= c '_'))
+          (set! encoded (byte_buf.push encoded byte))
+          (let
+            [code : i64 (cast byte : i64)]
+            (set! encoded (byte_buf.push encoded (cast 'Z' : u8)))
+            (set!
+              encoded
+              (byte_buf.push
+                encoded
+                (cast (string.string-ref (& hex) (/ code 16)) : u8)))
+            (set!
+              encoded
+              (byte_buf.push
+                encoded
+                (cast (string.string-ref (& hex) (% code 16)) : u8)))))))
+    (ctfe-type-key-component (byte_buf.to-string encoded))))
+
+(define (ctfe-type-key-name
+  [session : cis.InternStructuralSessionHandle]
+  [id : i64]) : String
+  (let
+    [source-id : i64 (ctfe-name-source-id-for-session session id)]
+    (ctfe-type-key-name-text
+      (&
+        (cond
+          [(cis.intern-structural-session-source-name-component-valid?
+              session
+              source-id)
+            (ci.intern-source-name-session-handle-str
+              (cis.intern-structural-session-handle-source-names session)
+              source-id)]
+          [(ci.intern-renderable-id? source-id) (ci.intern-str source-id)]
+          [else "<structural-name>"])))))
+
+;; Canonicalize source-qualified names to the same owner/base pair as their
+;; structural forms. Triple identities retain their extra component.
+(define (ctfe-type-key-nominal
+  [session : cis.InternStructuralSessionHandle]
+  [name : i64]) : String
+  (let
+    [key : i64 (ast.ast-nominal-name-id-key name)]
+    (cond
+      [(ci.intern-composite-pair-id? key)
+        (str_cat.str-cat
+          (ctfe-type-key-name
+            session
+            (ci.intern-composite-left-id-unchecked key))
+          (ctfe-type-key-name
+            session
+            (ci.intern-composite-right-id-unchecked key)))]
+      [(ci.intern-composite-triple-id? key)
+        (str_cat.str-cat
+          "triple_"
+          (ctfe-type-key-name
+            session
+            (ci.intern-composite-left-id-unchecked key))
+          (ctfe-type-key-name
+            session
+            (ci.intern-composite-middle-id-unchecked key))
+          (ctfe-type-key-name
+            session
+            (ci.intern-composite-right-id-unchecked key)))]
+      [else (str_cat.str-cat "0_" (ctfe-type-key-name session key))])))
+
+(define (ctfe-type-key-child
+  [session : cis.InternStructuralSessionHandle]
   [pools : ast.AstNodePoolContext]
   [infos : (& infos CtfeReflectInfoList)]
-  [types : (& ast.AstTypeList)]) : String
-  (ctfe-type-list-key-with-pools-at pools infos types 0))
+  [id : i64]) : String
+  (ctfe-type-key-component
+    (ctfe-type-key-with-reflections-and-pools
+      session
+      pools
+      infos
+      (& (ast.ast-node-pool-context-type-get pools id)))))
+
+(define (ctfe-type-list-key-with-pools
+  [session : cis.InternStructuralSessionHandle]
+  [pools : ast.AstNodePoolContext]
+  [infos : (& infos CtfeReflectInfoList)]
+  [types : (& types ast.AstTypeList)]) : String
+  (str_cat.str-cat
+    (ctfe-type-key-component (string.int->string (ast.ast-type-list-len types)))
+    (ctfe-type-list-key-with-pools-at session pools infos types 0)))
 
 (define (ctfe-type-list-key-with-pools-at
+  [session : cis.InternStructuralSessionHandle]
   [pools : ast.AstNodePoolContext]
   [infos : (& infos CtfeReflectInfoList)]
   [types : (& types ast.AstTypeList)]
   [index : i64]) : String
   (if (>= index (ast.ast-type-list-len types))
-    "nil"
+    ""
     (str_cat.str-cat
-      (ctfe-type-key-with-reflections-and-pools
+      (ctfe-type-key-child
+        session
         pools
         infos
-        (&
-          (ast.ast-node-pool-context-type-get
-            pools
-            (ast.ast-type-list-get types index (ast.ast-type-id-fallback)))))
-      "_"
-      (ctfe-type-list-key-with-pools-at pools infos types (+ index 1)))))
+        (ast.ast-type-list-get types index (ast.ast-type-id-fallback)))
+      (ctfe-type-list-key-with-pools-at session pools infos types (+ index 1)))))
 
 (define (ctfe-lifetime-list-key-at
+  [session : cis.InternStructuralSessionHandle]
   [lifetimes : (& lifetimes ast.AstLifetimeList)]
   [index : i64]) : String
   (if (>= index (ast.ast-lifetime-list-len lifetimes))
-    "nil"
+    ""
     (str_cat.str-cat
-      (ci.intern-str
+      (ctfe-type-key-name
+        session
         (ast.ast-lifetime-list-get lifetimes index (ast.ast-lifetime-fallback)))
-      "_"
-      (ctfe-lifetime-list-key-at lifetimes (+ index 1)))))
+      (ctfe-lifetime-list-key-at session lifetimes (+ index 1)))))
 
-(define (ctfe-lifetime-list-key [lifetimes : (& ast.AstLifetimeList)]) : String
-  (ctfe-lifetime-list-key-at lifetimes 0))
+(define (ctfe-lifetime-list-key
+  [session : cis.InternStructuralSessionHandle]
+  [lifetimes : (& ast.AstLifetimeList)]) : String
+  (str_cat.str-cat
+    (ctfe-type-key-component
+      (string.int->string (ast.ast-lifetime-list-len lifetimes)))
+    (ctfe-lifetime-list-key-at session lifetimes 0)))
 
 (define (ctfe-lifetime-list-eq
   [a : (& ast.AstLifetimeList)]
@@ -4793,6 +4909,7 @@
     (owned_view.compiler-owned-reference-shared-view b)))
 
 (define (ctfe-type-key-with-reflections-and-pools
+  [session : cis.InternStructuralSessionHandle]
   [pools : ast.AstNodePoolContext]
   [infos : (& infos CtfeReflectInfoList)]
   [ty : (& ast.AstType)]) : String
@@ -4822,139 +4939,73 @@
     [(Func args ret)
       (str_cat.str-cat
         "fn_"
-        (ctfe-type-list-key-with-pools pools infos (& (deref args)))
-        "_to_"
-        (ctfe-type-key-with-reflections-and-pools
-          pools
-          infos
-          (& (ast.ast-node-pool-context-type-get pools ret))))]
+        (ctfe-type-list-key-with-pools session pools infos (& (deref args)))
+        (ctfe-type-key-child session pools infos ret))]
     [(CFunc signature mode)
       (str_cat.str-cat
         "cfn_"
-        (ast.ast-c-function-mode-name mode)
-        "_"
-        (ctfe-type-key-with-reflections-and-pools
-          pools
-          infos
-          (& (ast.ast-node-pool-context-type-get pools signature))))]
+        (ctfe-type-key-name-text (& (ast.ast-c-function-mode-name mode)))
+        (ctfe-type-key-child session pools infos signature))]
     [(Tuple elems)
       (str_cat.str-cat
         "tuple_"
-        (ctfe-type-list-key-with-pools pools infos (& (deref elems))))]
+        (ctfe-type-list-key-with-pools session pools infos (& (deref elems))))]
     [(Array elem count)
       (str_cat.str-cat
         "array_"
-        (ctfe-type-key-with-reflections-and-pools
-          pools
-          infos
-          (& (ast.ast-node-pool-context-type-get pools elem)))
-        "_"
-        (ctfe-int-key count))]
+        (ctfe-type-key-name-text (& (string.int->string count)))
+        (ctfe-type-key-child session pools infos elem))]
     [(DynArray elem)
       (str_cat.str-cat
         "dynarray_"
-        (ctfe-type-key-with-reflections-and-pools
-          pools
-          infos
-          (& (ast.ast-node-pool-context-type-get pools elem))))]
+        (ctfe-type-key-child session pools infos elem))]
     [(Slice elem)
-      (str_cat.str-cat
-        "slice_"
-        (ctfe-type-key-with-reflections-and-pools
-          pools
-          infos
-          (& (ast.ast-node-pool-context-type-get pools elem))))]
+      (str_cat.str-cat "slice_" (ctfe-type-key-child session pools infos elem))]
     [(Box elem)
-      (str_cat.str-cat
-        "box_"
-        (ctfe-type-key-with-reflections-and-pools
-          pools
-          infos
-          (& (ast.ast-node-pool-context-type-get pools elem))))]
+      (str_cat.str-cat "box_" (ctfe-type-key-child session pools infos elem))]
     [(Ptr elem)
-      (str_cat.str-cat
-        "ptr_"
-        (ctfe-type-key-with-reflections-and-pools
-          pools
-          infos
-          (& (ast.ast-node-pool-context-type-get pools elem))))]
+      (str_cat.str-cat "ptr_" (ctfe-type-key-child session pools infos elem))]
     [(MutPtr elem)
-      (str_cat.str-cat
-        "mutptr_"
-        (ctfe-type-key-with-reflections-and-pools
-          pools
-          infos
-          (& (ast.ast-node-pool-context-type-get pools elem))))]
+      (str_cat.str-cat "mutptr_" (ctfe-type-key-child session pools infos elem))]
     [(Ref region inner)
       (str_cat.str-cat
         "ref_"
-        (ci.intern-str region)
-        "_"
-        (ctfe-type-key-with-reflections-and-pools
-          pools
-          infos
-          (& (ast.ast-node-pool-context-type-get pools inner))))]
+        (ctfe-type-key-name session region)
+        (ctfe-type-key-child session pools infos inner))]
     [(MutRef region inner)
       (str_cat.str-cat
         "mutref_"
-        (ci.intern-str region)
-        "_"
-        (ctfe-type-key-with-reflections-and-pools
-          pools
-          infos
-          (& (ast.ast-node-pool-context-type-get pools inner))))]
+        (ctfe-type-key-name session region)
+        (ctfe-type-key-child session pools infos inner))]
     [(Region region inner)
       (str_cat.str-cat
         "region_"
-        (ci.intern-str region)
-        "_"
-        (ctfe-type-key-with-reflections-and-pools
-          pools
-          infos
-          (& (ast.ast-node-pool-context-type-get pools inner))))]
+        (ctfe-type-key-name session region)
+        (ctfe-type-key-child session pools infos inner))]
     [(Invalidate lifetime inner)
       (str_cat.str-cat
         "invalidate_"
-        (ci.intern-str lifetime)
-        "_"
-        (ctfe-type-key-with-reflections-and-pools
-          pools
-          infos
-          (& (ast.ast-node-pool-context-type-get pools inner))))]
-    [(Enum name)
-      (str_cat.str-cat "enum_" (ast.ast-nominal-name-id-display name))]
+        (ctfe-type-key-name session lifetime)
+        (ctfe-type-key-child session pools infos inner))]
+    [(Enum name) (str_cat.str-cat "enum_" (ctfe-type-key-nominal session name))]
     [(EnumArgs name lifetimes)
       (str_cat.str-cat
         "enumargs_"
-        (ast.ast-nominal-name-id-display name)
-        "_"
-        (ctfe-lifetime-list-key (& (deref lifetimes))))]
+        (ctfe-type-key-nominal session name)
+        (ctfe-lifetime-list-key session (& (deref lifetimes))))]
     [(Struct name)
-      (str_cat.str-cat "struct_" (ast.ast-nominal-name-id-display name))]
+      (str_cat.str-cat "struct_" (ctfe-type-key-nominal session name))]
     [(StructArgs name lifetimes)
       (str_cat.str-cat
         "structargs_"
-        (ast.ast-nominal-name-id-display name)
-        "_"
-        (ctfe-lifetime-list-key (& (deref lifetimes))))]
-    [(Var name) (str_cat.str-cat "var_" (ci.intern-str name))]
+        (ctfe-type-key-nominal session name)
+        (ctfe-lifetime-list-key session (& (deref lifetimes))))]
+    [(Var name) (str_cat.str-cat "var_" (ctfe-type-key-name session name))]
     [(VarArgs name lifetimes)
       (str_cat.str-cat
         "varargs_"
-        (ci.intern-str name)
-        "_"
-        (ctfe-lifetime-list-key (& (deref lifetimes))))]))
-
-(define (ctfe-type-key-with-reflections
-  [infos : (& CtfeReflectInfoList)]
-  [ty : (& ast.AstType)]) : String
-  (ctfe-type-key-with-reflections-and-pools
-    (ast.ast-node-pool-context-capture-active)
-    infos
-    ty))
-
-(define (ctfe-type-key [ty : (& ast.AstType)]) : String
-  (ctfe-type-key-with-reflections (& (ctfe-reflect-info-list-empty)) ty))
+        (ctfe-type-key-name session name)
+        (ctfe-lifetime-list-key session (& (deref lifetimes))))]))
 
 (define (ctfe-type-kind-with-reflections-and-pools
   [pools : ast.AstNodePoolContext]
@@ -5214,6 +5265,7 @@
   (let
     [reflections : CtfeReflectInfoList (ctfe-env-reflections env)]
     (ctfe-type-key-with-reflections-and-pools
+      (ctfe-env-structural-session env)
       (ctfe-env-pools env)
       reflections
       ty)))
@@ -6168,7 +6220,7 @@
     [(string.eq name "type-key")
       (Ok
         (ctfe-generated-string-value
-          (ctfe-type-key-with-reflections-and-pools pools infos ty)))]
+          (ctfe-type-key-with-reflections-and-pools session pools infos ty)))]
     [(or
         (string.eq name "tuple-element-count")
         (string.eq name "tuple-element-type"))
@@ -7198,9 +7250,98 @@
         (= name-id (ctfe-root-owner-authority-id session)))]
     [_ false]))
 
-;; Look up a module value by its resolved identities. `query-kind` 0 answers
-;; module-value?, 1 its public signature (module-value-type), and 2 a reference
-;; to it (module-value-expr).
+(defenum CtfeResolvedModuleValue
+  (Missing)
+  (Found ast.AstType bool i64 i64))
+
+;; Resolve once for presence, signature, declaration identity and safety.
+(define (ctfe-module-value-resolve
+  [state : CompilerCtfeMacroState]
+  [module : (& str)]
+  [module-id : i64]
+  [name : (& str)]
+  [name-id : i64]) : CtfeResolvedModuleValue
+  (let
+    [resolved-module-id : i64 module-id]
+    [resolved-name-id : i64 name-id]
+    [found : CtfeMaybeModuleValueType
+      (ctfe-module-value-type-id-for-state state module-id name-id)]
+    (match (& found)
+      [(Some _ _) unit]
+      [(None)
+        ;; Native TLCI templates hydrated from `.tli` interfaces can introduce
+        ;; declaration names via `intern-source-slice` after the parse-time
+        ;; `source-count` boundary. A read-only lookup bridges a computed
+        ;; generated string (e.g. `"clone-" + "vec"`) to that exact slot.
+        (let
+          [alt-name-id : i64
+            (match (ci.intern-lookup-content (string.copy name))
+              [(InternLookupFound id) id]
+              [(InternLookupMissing) name-id])]
+          (when
+            (!= alt-name-id name-id)
+            (match (ctfe-module-value-type-id-for-state
+              state
+              module-id
+              alt-name-id)
+              [(Some ty unsafe?)
+                (set! resolved-name-id alt-name-id)
+                (set! found (Some ty unsafe?))]
+              [(None) unit]))
+          (match (& found)
+            [(Some _ _) unit]
+            [(None)
+              (when
+                (not (string.eq module ""))
+                (let
+                  [alt-module-id : i64
+                    (match (ci.intern-lookup-content (string.copy module))
+                      [(InternLookupFound id) id]
+                      [(InternLookupMissing) module-id])]
+                  (when
+                    (!= alt-module-id module-id)
+                    (match (ctfe-module-value-type-id-for-state
+                      state
+                      alt-module-id
+                      alt-name-id)
+                      [(Some ty unsafe?)
+                        (set! resolved-module-id alt-module-id)
+                        (set! resolved-name-id alt-name-id)
+                        (set! found (Some ty unsafe?))]
+                      [(None)
+                        (when
+                          (!= alt-name-id name-id)
+                          (match (ctfe-module-value-type-id-for-state
+                            state
+                            alt-module-id
+                            name-id)
+                            [(Some ty unsafe?)
+                              (set! resolved-module-id alt-module-id)
+                              (set! found (Some ty unsafe?))]
+                            [(None) unit]))]))))]))])
+    (match found
+      [(Some ty unsafe?) (Found ty unsafe? resolved-module-id resolved-name-id)]
+      [(None) (Missing)])))
+
+(define (ctfe-module-value-reference-node
+  [state : CompilerCtfeMacroState]
+  [pools : ast.AstNodePoolContext]
+  [module-id : i64]
+  [name-id : i64]
+  [root-authority : bool]) : i64
+  (ast.ast-node-pool-context-expr-push
+    pools
+    (Var
+      (if (ctfe-root-module-id? module-id)
+        (ctfe-root-reference-id state name-id root-authority)
+        (cis.intern-macro-global-identity-raw
+          (cis.intern-structural-session-macro-global-identity
+            (compiler-ctfe-macro-state-structural-session state)
+            cis.InternMacroGlobalRole.Context
+            module-id
+            name-id))))))
+
+;; 0 answers module-value?, 1 module-value-type, and 2 module-value-expr.
 (define (ctfe-module-value
   [state : CompilerCtfeMacroState]
   [pools : ast.AstNodePoolContext]
@@ -7210,99 +7351,279 @@
   [name : String]
   [name-id : i64]
   [root-authority : bool]) : CtfeBuilt
-  (let
-    [resolved-module-id : i64 module-id]
-    [resolved-name-id : i64 name-id]
-    [found : CtfeMaybeModuleValueType
-      (ctfe-module-value-type-id-for-state state module-id name-id)]
-    (match (& found)
-      [(Some _) unit]
-      [(None)
-        ;; Native TLCI templates hydrated from `.tli` interfaces can introduce
-        ;; declaration names via `intern-source-slice` after the parse-time
-        ;; `source-count` boundary. A read-only lookup bridges a computed
-        ;; generated string (e.g. `"clone-" + "vec"`) to that exact slot.
-        (let
-          [alt-name-id : i64
-            (match (ci.intern-lookup-content (string.copy (& name)))
-              [(InternLookupFound id) id]
-              [(InternLookupMissing) name-id])]
-          (when
-            (!= alt-name-id name-id)
-            (match (ctfe-module-value-type-id-for-state
-              state
-              module-id
-              alt-name-id)
-              [(Some ty)
-                (set! resolved-name-id alt-name-id)
-                (set! found (Some ty))]
-              [(None) unit]))
-          (match (& found)
-            [(Some _) unit]
-            [(None)
-              (when
-                (not (string.eq (& module) ""))
+  (match (ctfe-module-value-resolve state (& module) module-id (& name) name-id)
+    [(Found ty _ scope id)
+      (Ok
+        (match query-kind
+          [0 (Bool true)]
+          [1 (Type ty)]
+          [_
+            (Expr
+              (ctfe-module-value-reference-node
+                state
+                pools
+                scope
+                id
+                root-authority)
+              (ctfe-untyped-expr-type))]))]
+    [(Missing)
+      (if (= query-kind 0)
+        (Ok (Bool false))
+        (Err
+          (str_cat.str-cat
+            (if (= query-kind 1)
+              "module-value-type"
+              "module-value-expr")
+            ": module "
+            module
+            " does not define value "
+            name)))]))
+
+;; The leading argument must be an immutable borrow of the exact nominal
+;; receiver. Binder lifetimes are checked against the actual call by typecheck.
+(define (ctfe-owner-hook-matches?
+  [env : CtfeEnv]
+  [receiver : (& ast.AstType)]
+  [signature : (& ast.AstType)]
+  [tail : (& ast.AstType)]) : bool
+  (match signature
+    [(Func params result)
+      (match tail
+        [(Func expected-params expected-result)
+          (let
+            [n : i64 (ctfe-type-list-count expected-params)]
+            [pools : ast.AstNodePoolContext (ctfe-env-pools env)]
+            [bases : i64 (ast.ast-node-pool-context-type-segment-bases pools)]
+            [fallback : i64 (ast.ast-type-id-fallback)]
+            (unless (= (ctfe-type-list-count params) (+ n 1)) (return false))
+            (match (ctfe-ty-get env (ast.ast-type-list-get params 0 fallback))
+              [(Ref _ target)
+                (unless
+                  (ast.ast-type-abi-eq-with-seg-bases?
+                    bases
+                    (ctfe-ty-get env target)
+                    (ast.clone-ast-type receiver))
+                  (return false))]
+              [_ (return false)])
+            (let
+              [i : i64 0]
+              (while (< i n)
                 (let
-                  [alt-module-id : i64
-                    (match (ci.intern-lookup-content (string.copy (& module)))
-                      [(InternLookupFound id) id]
-                      [(InternLookupMissing) module-id])]
-                  (when
-                    (!= alt-module-id module-id)
-                    (match (ctfe-module-value-type-id-for-state
-                      state
-                      alt-module-id
-                      alt-name-id)
-                      [(Some ty)
-                        (set! resolved-module-id alt-module-id)
-                        (set! resolved-name-id alt-name-id)
-                        (set! found (Some ty))]
-                      [(None)
-                        (when
-                          (!= alt-name-id name-id)
-                          (match (ctfe-module-value-type-id-for-state
-                            state
-                            alt-module-id
-                            name-id)
-                            [(Some ty)
-                              (set! resolved-module-id alt-module-id)
-                              (set! found (Some ty))]
-                            [(None) unit]))]))))]))])
-    (match found
-      [(Some ty)
-        (Ok
-          (cond
-            [(= query-kind 0) (Bool true)]
-            [(= query-kind 1) (Type ty)]
-            [else
-              (Expr
-                (ast.ast-node-pool-context-expr-push
-                  pools
-                  (Var
-                    (if (string.eq module "")
-                      (ctfe-root-reference-id
-                        state
-                        resolved-name-id
-                        root-authority)
-                      (cis.intern-macro-global-identity-raw
-                        (cis.intern-structural-session-macro-global-identity
-                          (compiler-ctfe-macro-state-structural-session state)
-                          cis.InternMacroGlobalRole.Context
-                          resolved-module-id
-                          resolved-name-id)))))
-                (ctfe-untyped-expr-type))]))]
-      [(None)
-        (if (= query-kind 0)
-          (Ok (Bool false))
-          (Err
-            (str_cat.str-cat
-              (if (= query-kind 1)
-                "module-value-type"
-                "module-value-expr")
-              ": module "
-              module
-              " does not define value "
-              name)))])))
+                  [arg : ast.AstType
+                    (ctfe-ty-get
+                      env
+                      (ast.ast-type-list-get params (+ i 1) fallback))]
+                  [want : ast.AstType
+                    (ctfe-ty-get
+                      env
+                      (ast.ast-type-list-get expected-params i fallback))]
+                  (unless
+                    (match (& arg)
+                      [(MutRef _ a)
+                        (match (& want)
+                          [(MutRef _ b)
+                            (ctfe-type-eq-in-env
+                              env
+                              (& (ctfe-ty-get env a))
+                              (& (ctfe-ty-get env b)))]
+                          [_ false])]
+                      [_ (ctfe-type-eq-in-env env (& arg) (& want))])
+                    (return false))
+                  (+= i 1))))
+            (ctfe-type-eq-in-env
+              env
+              (& (ctfe-ty-get env result))
+              (& (ctfe-ty-get env expected-result))))]
+        [_ false])]
+    [_ false]))
+
+;; The first expression is the classification. A valid hook also carries its
+;; declaration reference as syntax, to be used only in direct call position.
+(define (ctfe-owner-hook-result [env : CtfeEnv] [status : i64] [callee : i64]) : CtfeBuilt
+  (let
+    [items : ast.AstExprList (ast.ast-expr-list-new)]
+    (ast.ast-expr-list-push
+      (&mut items)
+      (ctfe-ast-push env (Literal (ast.ast-lit-int status))))
+    (when (>= callee 0) (ast.ast-expr-list-push (&mut items) callee))
+    (Ok (ExprList items))))
+
+;; A valid plain hook for a different nominal in the same owner module does
+;; not compete with the selected nominal's qualified hook.
+(define (ctfe-owner-hook-for-other-type?
+  [env : CtfeEnv]
+  [module-id : i64]
+  [signature : (& ast.AstType)]
+  [tail : (& ast.AstType)]) : bool
+  (match signature
+    [(Func params _)
+      (if (= (ctfe-type-list-count params) 0)
+        false
+        (match (ctfe-ty-get
+          env
+          (ast.ast-type-list-get params 0 (ast.ast-type-id-fallback)))
+          [(Ref _ target-id)
+            (let
+              [target : ast.AstType (ctfe-ty-get env target-id)]
+              (match (ctfe-reflect-info-for-type-with-pools
+                (ctfe-env-pools env)
+                (& (ctfe-env-reflections (& env)))
+                (& target))
+                [(Some info)
+                  (and
+                    (= (ctfe-reflect-info-nominal-module-id (& info)) module-id)
+                    (ctfe-owner-hook-matches? env (& target) signature tail))]
+                [(None) false]))]
+          [_ false]))]
+    [_ false]))
+
+(define (ctfe-borrowed-owner-hook
+  [env : CtfeEnv]
+  [receiver : (& ast.AstType)]
+  [base : String]
+  [tail : (& ast.AstType)]) : CtfeBuilt
+  (match (ctfe-reflect-info-for-type-with-pools
+    (ctfe-env-pools env)
+    (& (ctfe-env-reflections (& env)))
+    receiver)
+    [(None) (ctfe-owner-hook-result env 0 -1)]
+    [(Some info)
+      (let
+        [state : CompilerCtfeMacroState (ctfe-env-macro-state env)]
+        [module-id : i64 (ctfe-reflect-info-nominal-module-id (& info))]
+        [module : String
+          (if (ctfe-root-module-id? module-id)
+            ""
+            (ctfe-name-text-for-session
+              (ctfe-env-structural-session (& env))
+              module-id))]
+        [nominal-name : String
+          (ctfe-name-text-for-session
+            (ctfe-env-structural-session (& env))
+            (ctfe-reflect-info-nominal-name-id (& info)))]
+        [qualified : String
+          (str_cat.str-cat (string.copy (& base)) "-" nominal-name)]
+        [plain-value : CtfeResolvedModuleValue
+          (ctfe-owner-hook-lookup state (& module) module-id (& base))]
+        [qualified-value : CtfeResolvedModuleValue
+          (ctfe-owner-hook-lookup state (& module) module-id (& qualified))]
+        (match qualified-value
+          [(Found signature unsafe? scope id)
+            (let
+              [plain-status : i64
+                (match plain-value
+                  [(Found other _ _ _)
+                    (cond
+                      [(ctfe-owner-hook-matches? env receiver (& other) tail) 4]
+                      [(ctfe-owner-hook-for-other-type?
+                          env
+                          module-id
+                          (& other)
+                          tail)
+                        0]
+                      [else 3])]
+                  [(Missing) 0])]
+              (if (= plain-status 0)
+                (ctfe-classify-owner-hook
+                  env
+                  receiver
+                  tail
+                  (& signature)
+                  unsafe?
+                  scope
+                  id)
+                (if (ctfe-owner-hook-matches? env receiver (& signature) tail)
+                  (ctfe-owner-hook-result env plain-status -1)
+                  (ctfe-owner-hook-result env 3 -1))))]
+          [(Missing)
+            (match plain-value
+              [(Found signature unsafe? scope id)
+                (ctfe-classify-owner-hook
+                  env
+                  receiver
+                  tail
+                  (& signature)
+                  unsafe?
+                  scope
+                  id)]
+              [(Missing) (ctfe-owner-hook-result env 0 -1)])]))]))
+
+(define (ctfe-owner-hook-lookup
+  [state : CompilerCtfeMacroState]
+  [module : (& str)]
+  [module-id : i64]
+  [name : (& str)]) : CtfeResolvedModuleValue
+  (match (ci.intern-lookup-content (string.copy name))
+    [(InternLookupMissing) (Missing)]
+    [(InternLookupFound id)
+      (ctfe-module-value-resolve state module module-id name id)]))
+
+(define (ctfe-classify-owner-hook
+  [env : CtfeEnv]
+  [receiver : (& ast.AstType)]
+  [tail : (& ast.AstType)]
+  [signature : (& ast.AstType)]
+  [unsafe? : bool]
+  [module-id : i64]
+  [name-id : i64]) : CtfeBuilt
+  (if (ctfe-owner-hook-matches? env receiver signature tail)
+    (ctfe-owner-hook-result
+      env
+      (if unsafe?
+        2
+        1)
+      (ctfe-module-value-reference-node
+        (ctfe-env-macro-state env)
+        (ctfe-env-pools env)
+        module-id
+        name-id
+        true))
+    (ctfe-owner-hook-result env 3 -1)))
+
+(define (ctfe-eval-borrowed-owner-hook-call
+  [args : (& ast.AstExprList)]
+  [expr : (& ast.AstExpr)]
+  [env : CtfeEnv]
+  [fuel : i64]) : ResultCtfe
+  (if (= (ctfe-expr-arg-count args) 3)
+    (let
+      [receiver-arg : ast.AstExpr (ctfe-expr-arg args 0 env)]
+      [name-arg : ast.AstExpr (ctfe-expr-arg args 1 env)]
+      [tail-arg : ast.AstExpr (ctfe-expr-arg args 2 env)]
+      (match (ctfe-eval-type-arg
+        (& receiver-arg)
+        expr
+        env
+        fuel
+        "borrowed-owner-hook")
+        [(Err d) (Err d)]
+        [(Ok receiver next-fuel)
+          (match (ctfe-eval-string-arg
+            (& name-arg)
+            expr
+            env
+            next-fuel
+            "borrowed-owner-hook")
+            [(Err d) (Err d)]
+            [(Ok name _ name-fuel)
+              (match (ctfe-eval-type-arg
+                (& tail-arg)
+                expr
+                env
+                name-fuel
+                "borrowed-owner-hook")
+                [(Err d) (Err d)]
+                [(Ok tail tail-fuel)
+                  (ctfe-built-result
+                    (ctfe-borrowed-owner-hook env (& receiver) name (& tail))
+                    expr
+                    tail-fuel)])])]))
+    (Err
+      (box
+        (ctfe-diagnostic-at-expr
+          (ComptimeEvaluation)
+          expr
+          "borrowed-owner-hook expects receiver type, base name and signature tail")))))
 
 (define (ctfe-current-module
   [state : CompilerCtfeMacroState]
@@ -10884,6 +11205,8 @@
                     "current-module expects no arguments"))))]
           [(= call-id (ctfe-builtin "module-value?"))
             (ctfe-eval-module-value-call "module-value?" 0 args expr env fuel)]
+          [(= call-id (ctfe-builtin "borrowed-owner-hook"))
+            (ctfe-eval-borrowed-owner-hook-call args expr env fuel)]
           [(= call-id (ctfe-builtin "module-value-type"))
             (ctfe-eval-module-value-call
               "module-value-type"

@@ -749,6 +749,9 @@
   [module-ownership
     : LowerModuleOwnership
     (unobserved (LowerModuleOwnership.Disabled))]
+  [debug-formals
+    : ir.CompilerDebugFormals
+    (unobserved ir.CompilerDebugFormals.None)]
   [profile : profile_state.CompilerProfileState (unobserved seed.profile-state)])
 
 (define (compiler-lower-state-new-with-intern-state-and-profile-state
@@ -8842,6 +8845,9 @@
   (lower-reach-scratch-state-reset! lower-state)
   (lower-module-decl-index-reset! lower-state)
   (lower-comptime-error-ids-reset! lower-state)
+  (compiler-lower-state-set-debug-formals!
+    lower-state
+    (ir.CompilerDebugFormals.None))
   (compiler-lower-checked-dest-pools-clear! lower-state))
 
 (define (lower-reset-file-state!) : unit
@@ -22324,6 +22330,53 @@
     (Param "__tl_env" (U64) 0)
     (lower-internal-param-list ctx mode params source-start leading-sret?)))
 
+(define (lower-record-debug-formals!
+  [owner : CompilerLowerState]
+  [ctx : tc_core.TcContext]
+  [function : i64]
+  [params : (& ast.AstParamList)]
+  [source-start : i64]) : unit
+  (when
+    (compiler-lower-state-debug-info owner)
+    (let
+      [count : i64 (ast.ast-param-list-len params)]
+      [total : i64 (+ source-start count)]
+      [types : LowerDebugTypes (compiler-lower-state-debug-types owner)]
+      (when
+        (> total 0)
+        ;; Like debug type roots, these facts outlive the function scratch.
+        (in-arena
+          (unsafe
+            (arena.from-raw-handle types.arena))
+          (let
+            [kinds : (__tl_dyn-array i8) (__tl_make-array i8 total)]
+            (for [i (iterator.range 0 source-start)]
+              (set! (array-ref kinds i) (cast -1 : i8)))
+            (for [i (iterator.range 0 count)]
+              (match (ast.ast-param-list-get params i (ast.ast-param-fallback))
+                [(Param _ ty _)
+                  (let
+                    [kind : i8
+                      (match (lower-debug-type-resolve ctx ty)
+                        [(I8) 1]
+                        [(I16) 2]
+                        [(I32) 3]
+                        [(I64) 4]
+                        [(U8) 5]
+                        [(U16) 6]
+                        [(U32) 7]
+                        [(U64) 8]
+                        [(Bool) 9]
+                        [(Char) 10]
+                        [_ 0])]
+                    (set! (array-ref kinds (+ source-start i)) kind))]))
+            (compiler-lower-state-set-debug-formals!
+              owner
+              (ir.compiler-debug-formals-add
+                (compiler-lower-state-debug-formals owner)
+                function
+                kinds))))))))
+
 (define (lower-function-with-captures
   [ctx : tc_core.TcContext]
   [top-env : tc_core.TcTypeEnv]
@@ -22361,6 +22414,13 @@
       [structural-params? : bool
         (lower-internal-param-list-contains-structural? ctx params)]
       [sret-var : i64 ret-slot.sret-var]
+      [_debug-formals : unit
+        (lower-record-debug-formals!
+          (compiler-lower-state-from-name-cache names)
+          ctx
+          logical-name
+          (& params)
+          source-start)]
       [function-spans : ir.CompilerSourceSpans
         (lower-record-function-span
           (compiler-lower-state-from-name-cache names)
@@ -34126,6 +34186,7 @@
   (let
     [empty-infos : ctfe.CtfeReflectInfoList (ctfe.ctfe-reflect-info-list-empty)]
     (ctfe.ctfe-type-key-with-reflections-and-pools
+      (tc_core.tc-context-structural-session-owned ctx)
       (tc_core.tc-context-pools ctx)
       empty-infos
       (& (tc_core.tc-type-strip-region (tc_core.tc-resolve-type ctx ty))))))
@@ -72496,6 +72557,13 @@
             (tc_core.tc-hygiene-global-env top-env)
             params)
           (ast.clone-ast-type (& ret-ty)))]
+      [_debug-formals : unit
+        (lower-record-debug-formals!
+          (compiler-lower-state-from-name-cache names)
+          ctx
+          logical-name
+          (& params)
+          source-start)]
       [function-spans : ir.CompilerSourceSpans
         (lower-record-function-span
           (compiler-lower-state-from-name-cache names)

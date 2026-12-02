@@ -269,6 +269,7 @@
           emit-entry
           false
           false
+          (&mut (__tl_make-array i64 0))
           (profile_state.compiler-profile-state-new)))]
     (Ok (text_buf.render buf))))
 
@@ -11591,6 +11592,7 @@ high:
               true
               false
               false
+              (&mut (__tl_make-array i64 0))
               (profile_state.compiler-profile-state-new))
               [(Ok raw)
                 (let
@@ -16602,7 +16604,7 @@ f:
           [_ false])
         (=
           (be_state.compiler-backend-debug-file-number
-            (owned_view.compiler-owned-shared-view disabled-index)
+            (& disabled-index)
             path-a)
           0)
         (match (be_state.compiler-backend-source-span-index-lookup
@@ -16619,18 +16621,14 @@ f:
           [(Files _ _ count) (= count 2)]
           [(No) false])
         (=
-          (be_state.compiler-backend-debug-file-number
-            (owned_view.compiler-owned-shared-view enabled-index)
-            path-a)
+          (be_state.compiler-backend-debug-file-number (& enabled-index) path-a)
           1)
         (=
-          (be_state.compiler-backend-debug-file-number
-            (owned_view.compiler-owned-shared-view enabled-index)
-            path-b)
+          (be_state.compiler-backend-debug-file-number (& enabled-index) path-b)
           2)
         (=
           (be_state.compiler-backend-debug-file-number
-            (owned_view.compiler-owned-shared-view enabled-index)
+            (& enabled-index)
             (- 0 99))
           0)
         (match (be_state.compiler-backend-source-span-index-lookup
@@ -16897,11 +16895,11 @@ f:
           [(Files _ _ count) (= count 2)]
           [(No) false])
         (=
-          (be_state.compiler-backend-debug-file-number
-            (owned_view.compiler-owned-shared-view enabled-index)
-            path-a)
+          (be_state.compiler-backend-debug-file-number (& enabled-index) path-a)
           1)
-        (= (be_state.compiler-backend-debug-file-number enabled-index path-b) 2))]
+        (=
+          (be_state.compiler-backend-debug-file-number (& enabled-index) path-b)
+          2))]
     [_clear-emission : unit
       (be_state.compiler-backend-state-clear-emission-arena! backend-state)]
     [owner-mark-after : arena.ArenaMark (arena.mark)]
@@ -17080,6 +17078,7 @@ f:
           false
           false
           false
+          (&mut (__tl_make-array i64 0))
           (profile_state.compiler-profile-state-new)))]
     [normal-b1 : be_state.ResultCompilerBackendBuffer
       (begin
@@ -17094,6 +17093,7 @@ f:
           false
           false
           false
+          (&mut (__tl_make-array i64 0))
           (profile_state.compiler-profile-state-new)))]
     [normal-a2 : be_state.ResultCompilerBackendBuffer
       (begin
@@ -17108,6 +17108,7 @@ f:
           false
           false
           false
+          (&mut (__tl_make-array i64 0))
           (profile_state.compiler-profile-state-new)))]
     [normal-b2 : be_state.ResultCompilerBackendBuffer
       (begin
@@ -17122,6 +17123,7 @@ f:
           false
           false
           false
+          (&mut (__tl_make-array i64 0))
           (profile_state.compiler-profile-state-new)))]
     [final-a1 : be_state.ResultCompilerBackendBuffer
       (begin
@@ -17333,6 +17335,7 @@ f:
         false
         false
         false
+        (&mut (__tl_make-array i64 0))
         (profile_state.compiler-profile-state-new))]
     [_windows-result : be_state.ResultCompilerBackendBuffer
       (backend.compiler-backend-emit-program-target-with-mode-buffer-with-type-segment-bases-and-crt-and-profile-state-backend-state
@@ -17345,6 +17348,7 @@ f:
         false
         false
         false
+        (&mut (__tl_make-array i64 0))
         (profile_state.compiler-profile-state-new))]
     [_pic-result : be_state.ResultCompilerBackendPic
       (backend.compiler-backend-emit-program-pic-target-with-mode-with-type-segment-bases-and-crt-and-profile-state-backend-state
@@ -40968,6 +40972,7 @@ b_keep:
         false
         false
         false
+        (&mut (__tl_make-array i64 0))
         (profile_state.compiler-profile-state-new))]
     [failure-ok : bool
       (match failure-result

@@ -105,24 +105,7 @@
         ["enum" "aggregate"]
         [_ "unsupported"])]
     [module-key-k : String (type-key K)]
-    ;; These two spellings preserve the already-published family identities;
-    ;; value admission above is kind-based and does not depend on this mapping.
-    [module-key-v : String
-      (match (type-key V)
-        ["struct_stdlib.hashmap/HashPayload"
-          "struct_stdlib.hashmap.HashPayload"]
-        ["enum_stdlib.hashmap/HashState" "enum_stdlib.hashmap.HashState"]
-        [_
-          (match value-kind
-            ["aggregate"
-              (let
-                [nominal-module : String (type-nominal-module V)]
-                (if (string.eq nominal-module "")
-                  (type-key V)
-                  (comptime.string-append
-                    nominal-module
-                    (comptime.string-append "." (type-nominal-name V)))))]
-            [_ (type-key V)])])]
+    [module-key-v : String (type-key V)]
     [module-name-text : String
       (comptime.string-append
         "stdlib.hashmap.generated."

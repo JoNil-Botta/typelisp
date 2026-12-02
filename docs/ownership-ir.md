@@ -94,7 +94,18 @@ that view's loan (`opaque-route-loans`, `normalize-opaque-referent-of!`), so a w
 through a binding follows the same rule and makes the matched path exclusive,
 and lowering binds the patterns of such a match to the viewed storage
 (`lower-state-view-match?`). A `&mut` payload bound through a shared view is
-downgraded like any other `&mut` reached through a `&`. A read through a
+downgraded like any other `&mut` reached through a `&`. Moved out of its
+binding, it keeps the binding's route (`normalize-carry-route!`): through a
+`let`, a join or a reassigned binder it still writes through the view, and
+anywhere else (returned, passed, stored or built into a value) it writes
+through the view at once (#10309). A part of a binding keeps its route too
+(`normalize-place-route`): a `&mut` in a field of it, or behind a `Box` it
+holds (the box contents are reached through the box binder), is reached
+through the view as well, and a field of a binding typing leaves unshaped (a
+struct holding a `&mut`) is a part of its opaque referent, so moving it out is
+a move out of borrowed content (#10331, #10332). A store through a view of a `&mut` writes
+the referent behind that reference (`normalize-access-referents!`). A read
+through a
 reference that may point to several places sees the loans of all of them, so
 writing a place only one of them borrows can be rejected while another is
 read (main rejects that too; Rust accepts it). A raw address
@@ -797,8 +808,9 @@ that parameter's own lifetime and those its types place over it (`y` in
 So no other operand may hold a lender the invalidated operand holds under any
 other lifetime. An operand whose shape lines up with its formal's is compared
 position by position, by its own region node at each; any other operand, and
-an indirect call's callee value, counts whole. Typing's check of the
-argument's type (`tc-check-invalidate-call`) cannot see a value whose brand
+an indirect call's callee value, counts whole. This is the only check of the
+other operands and of the result: typing's check of their types is deleted
+(below). A type check could not see a value whose brand
 was shortened to a local lifetime, as `w` in `[w : (& y i64) v]` passed to
 `[w : (& y i64)]`: the callee would read it after destroying the arena. Such a
 call is rejected at the operand with the same E0212, "an :invalidate call
@@ -808,6 +820,33 @@ the arena's lifetime, and a closure's capture
 (`arena_invalidate_call_held_ref_reject`, `..._held_struct_reject`,
 `..._held_field_reject`, `..._held_capture_reject`). A value of another arena
 passes (`arena_invalidate_call_other_arena_defined`).
+
+The invalidated operand is compared with itself the same way (#10324): a
+position whose formal lifetime is outside that set may hold no lender that a
+position inside it holds. `st.val` of `[st : (Store r q) (:invalidate r)]`
+is read after `st.arena` is destroyed, so `(g (Store ar (& (deref cell))))`
+with `cell` in `ar` is rejected with the same E0212, as is the field
+shortened to a local lifetime and a helper forwarding its own `:invalidate`
+argument (`arena_invalidate_call_own_field_reject`, `..._direct_reject`,
+`..._forward_reject`). A field of another arena or of a local, and a field
+typed with the arena's own lifetime, pass
+(`arena_invalidate_call_own_field_defined`). A shape too long to be flat
+is laid out position by position as a borrow pairing it with a flat one lays
+it out (`normalize-shape-names-past!`, up to 256 positions); only past that
+does the operand count whole (`..._wide_reject`, `..._wide15_reject`,
+`..._wide_defined`). This comparison takes its
+lenders from a second solve of the lane that leaves out the well-formedness
+edges within each `:invalidate` call's instance: there every lifetime of the
+formal outlives the parameter's own, so the operand's `q` lenders would
+return at its `r` positions through the formal (`normalize-lender-own-bits!`).
+
+The comparison is by position and lifetime, not by which fields the callee
+reads after the end, so it rejects a sound shape: a field
+`(val (& q (RefBox o)))` of `[st : (Store2 r q) (:invalidate r)]` holds the
+arena's lender at its `q` position (the referent's `o` outlives `q`), and the
+call is rejected even when the callee reads `st.val` only before the destroy.
+Telling it apart from the same field read after the destroy needs a per-field
+analysis of the callee.
 
 For that comparison the lane relates an operand with its `:invalidate` formal
 as an identity past the formal's head position (`NormalizeShapes.call-ends`).
@@ -830,35 +869,49 @@ was allocated in (`arena_branded_call_other_arena_rewind_reject`), so the
 gate stays until phases are lenders. The inline test
 `arena-lender-owner-loans` pins all three.
 
-**Typing kept.** With scoped ends in the graph, each typing-side arena or
-region escape check was switched off in turn and `check` compared over the
-safety corpus and 5,105 inputs in all (`tests/`, `stdlib/`, `examples/`,
-`benchmarks/`). No check is one the graph decides for every case, so none is
-deleted. "Flips" are rows that became accepted; the last column is who
-rejected the rows that stayed rejected.
+**The division (#9256).** The graph decides every arena *end* by identity,
+by the values a use holds: scoped exits, `arena.destroy-safe!`, `:invalidate`
+calls (their other operands and their result included) and `with` cleanup
+destroys, E0205 for a later use and E0212 for an `:invalidate` call's operand.
+Typing keeps the type-level rules: a type that names an arena or brand cannot
+flow into a wider region, signatures, the callee-store summaries (#8681) and
+the #9593 name rule. Each typing check below was switched off in turn and
+`check` compared over 5,552 inputs (`tests/`, `stdlib/`, `examples/`,
+`benchmarks/`, main 92921c355). "Flips" are rows that became accepted; every
+kept check has rows the graph does not reject, for the reason given.
 
-| Check | Flips | Rows that need it, or who else rejects |
+| Check (`src/compiler_typecheck_core.tl`) | Flips | Why the graph does not decide it |
 | --- | --- | --- |
-| `with-arena` result carries its region (`tc-infer-selected-with-region`) | 1 | `callable_binder_scoped_arena_name_reject`: a lambda type naming the region allocates nothing. Of 45 other rows the graph rejects 21, the exit-flow check 16. |
-| Early exit crosses an arena (`tc-check-early-exit-regions`), `try` error exit (`tc-check-try-exit-regions`) | 2 | The exit-flow check rejects 12 of 13 rows and E0211 one; the graph none. The exit-flow check exempts an active atomic owner because this check rejects it: `arena_atomic_owner_return_reject`, `arena_atomic_owner_try_reject`. |
-| Store flow with explicit ends (`tc-ensure-regions-can-flow-into`) | 14 | With owner loans the graph rejects five of the former 19 by identity (E0205): `arena_activation_destroy_store_reject`, `arena_activation_distinct_owner_store_reject`, `arena_owner_after_activation_store_reject`, `arena_owner_value_scoped_slot_destroy_reject`, `arena_owner_value_slot_while_cond_reject`. The 14 that still flip store a value that is never read after its arena ends, or go through a bare parameter (#8173) or a scratch body: `arena_bare_param_return_reject`, `arena_bare_param_branded_caller_reject`, `scratch_body_global_store_reject`, `arena_store_outer_array_growth_reject`, `arena_activation_rewind_store_reject`, `arena_tail_untied_copy_reject` and eight more store rows. |
-| Constructor field flow (`tc-ensure-constructor-field-can-flow-into`) | 0 | `arena_branded_in_arena_wrong_storage_reject` is otherwise rejected only as unsupported (E0211). |
-| Lambda capture of a region-tagged value | 2 | `arena_cookbook_closure_capture_reject`, `in_arena_ordinary_lambda_capture_reject`. |
-| Region-tagged value passed by value to a plain parameter | 2 | `arena_branded_in_arena_plain_field_reject`, `vector_aggregate_ref_rvalue_call_reject`. |
-| Clone-out result (`tc-clone-out-type`) | 0 | Typing's clone-out type rule (E0206) rejects the one row; the graph does not see clone-out types. |
-| Lambda result is region-tagged (`tc-lambda-return-type`) | 0 | A lambda returning an arena string and called inside the arena is accepted without it; the one corpus row falls to the capture rule. |
-| `with-arena` name must be new (`tc-with-region-collides?`, #9593) | 4 | The four `region_arena_collision_*_reject` rows, all harmless programs. With the rule off the graph rejects 16 of the 21 unsound same-name rows (including `arena_identity_nested_same_name_field_store_reject`) and typing's other checks the remaining 5. Typing's remaining region checks compare names, so the rule stays while they do. |
-| Exit flow into the declared result (`tc-selected-early-exit-flow`, #9442) | 15 | The `arena_return_untied_*`, `arena_return_*_activation_reject` and `arena_try_untied_*` rows. |
+| `with-arena` result carries its region (`tc-infer-selected-with-region`) | 1 | `callable_binder_scoped_arena_name_reject`: a type naming the arena leaves the form while holding nothing allocated in it. |
+| Early exit crosses an arena (`tc-check-early-exit-regions`) | 2 | `arena_atomic_owner_return_reject`, `arena_atomic_owner_try_reject`: leaving a function ends no atomic owner made in it, and the exit-flow check exempts active atomic owners. |
+| `try` error exit (`tc-check-try-exit-regions`) | 1 | `arena_atomic_owner_try_reject`, as above. |
+| Store flow (`tc-ensure-region-value-can-flow-into`) | 14 | An escape never read after its arena ends, a bare arena parameter (#8173), a scratch body's global store, a rewind: `arena_bare_param_return_reject`, `scratch_body_global_store_reject`, `arena_activation_rewind_store_reject`, `arena_tail_untied_copy_reject` and ten more. |
+| Constructor field flow (`tc-ensure-constructor-field-can-flow-into`) | 1 | `copy_aggregate_element_struct_ref_reject` (never read); `arena_branded_in_arena_wrong_storage_reject` otherwise falls to E0211. |
+| Lambda captures a region-tagged value | 2 | `arena_cookbook_closure_capture_reject`, `in_arena_ordinary_lambda_capture_reject`: the closure's type outlives the region whether or not it is called. |
+| Region-tagged value by value to a plain parameter | 2 | `arena_branded_in_arena_plain_field_reject`, `vector_aggregate_ref_rvalue_call_reject`: the parameter's type is wider than the region. |
+| Clone-out result names the scratch region (`tc-clone-out-type`) | 0 | Its row falls to typing's clone-out type rule (E0206); clone-out result types are not in the graph. |
+| Lambda result is region-tagged (`tc-lambda-return-type`) | 0 | Its row falls to the capture-return rule; it also rejects sound programs (a lambda allocating in the arena, called inside it) that the graph accepts, so deleting it would widen the language. |
+| `with-arena` name must be new (`tc-with-region-collides?`, #9593) | 4 | The four `region_arena_collision_*_reject` rows; types compare arenas by name. |
+| Exit flow into the declared result (`tc-selected-exit-flow-failure`, #9442) | 15 | The `arena_return_untied_*`, `arena_return_*_activation_reject` and `arena_try_untied_*` rows: a type-level rule on the declared result. |
 | Callee stores under a scoped arena (`tc-arena-store-late-diagnostics`, #8681) | 37 | The `arena_store_*` rows: the graph is per body. |
 
-Owner loans and the E0205 lender diagnostic (above) were the first two
-conditions for deleting any of them. With them in, the switch runs were
-repeated over 5,175 inputs for the store flow, constructor field, exit flow,
-early exit and `try` exit checks: 14, 0, 15, 1 and 1 rows flip, and the
-constructor row is still rejected only as unsupported, so all five stay. What
-is still missing: phase lenders (a rewind ends no loan), and a decision that
-an escape which is never read is legal, as in Rust, since typing rejects it
-and the graph does not.
+**Typing deleted: the `:invalidate` operand and result types (#9256).**
+`tc-check-invalidate-call` refused an argument whose type carried the
+invalidated brand under a formal that does not name its lifetime, and a call
+whose result type carried it. With each switched off, and with both, no row
+over the 5,552 inputs flips. The ten operand rows are rejected by
+`normalize-lender-passed!` with the same E0212 at the same place:
+`arena_invalidate_call_held_{ref,struct,field,capture}_reject`,
+`arena_invalidate_call_own_field{,_direct,_forward,_wide,_wide15}_reject`,
+`arena_invalidate_independent_ref_reject`; their twins
+`arena_invalidate_call_other_arena_defined` and
+`arena_invalidate_call_own_field{,_wide}_defined` stay accepted. A signature
+cannot name the invalidated lifetime in its result, so a result carries the
+arena only through an argument the graph rejects:
+`arena_invalidate_result_tied_reject` now reports that argument, and
+`arena_invalidate_result_tied_discarded_reject` (result never read) is
+rejected the same way. Typing keeps the brand checks of the invalidated
+argument itself (a destroyable brand, not twice, not inside the arena).
 
 **Typing deleted: the invalidated-brand ordering (#9612).** Typing refused to
 shorten an `:invalidate` parameter's brand to a lifetime of the body (E0210,
@@ -1275,8 +1328,9 @@ borrows, as rustc's borrow checker does, whatever the names.
 - **Typing kept.** No typing check is superseded in the sense that every
   case it rejects the graph rejects too, so none is deleted. The store and
   assignment checks ("cannot store reference into longer-lived ...") also
-  decide arena regions, which the graph's types erase (since #9256 a scoped
-  arena is a lender instead; first-class arenas are still brands). The fixtures that witnessed
+  decide arena regions, which the graph's types erase (since #9256 every
+  arena end except a phase rewind is decided by identity instead, and typing keeps the type-level
+  rules: see [Arena ends by identity](#arena-ends-by-identity-9256)). The fixtures that witnessed
   this, `region_arena_store_param_array_reject`,
   `region_arena_shadow_store_mut_param_reject` and
   `region_arena_shadow_assign_reject` (each a dangling reference into a reset

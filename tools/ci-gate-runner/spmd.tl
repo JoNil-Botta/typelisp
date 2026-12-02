@@ -1,5 +1,6 @@
 (import stdlib.fs)
 (import stdlib.io)
+(cfg windows (import stdlib.iterator))
 (import stdlib.string)
 (import stdlib.vector)
 (import (vector.vector String) as words)
@@ -15,7 +16,8 @@
   (stem String)
   (diagnostic String)
   (route String)
-  (cell i64))
+  (cell i64)
+  (coff-archive i64))
 
 (import (vector.vector Cell core) as cells)
 (import (vector.vector Row core) as rows)
@@ -65,6 +67,13 @@
     (unless (> (fs.file-size (& list)) 0) (return (proc.file-empty? (& list))))
     (let
       [args : words.Vec (compile-args cell list true)]
+      [_coff-options : unit
+        (cfg
+          windows
+          (begin
+            (words.push-ref! (&mut args) "--windows-coff-plan")
+            (words.push-ref! (&mut args) (string.append (& stem) ".plan")))
+          unit)]
       [status : i64
         (proc.run (& config.compiler) (& args) (& stem) config.batch-seconds)]
       [ok : bool
@@ -95,6 +104,9 @@
         status
         proc.launch-failed))))
 
+(define (runnable? [row : (& row Row)]) : bool
+  (or (string.eq (& row.route) "native") (string.eq (& row.route) "sde")))
+
 (define (verify-row [row : (& row Row)] [cell : (& cell Cell)]) : String
   (let
     [compile : String (string.append (& row.stem) ".compile")]
@@ -114,8 +126,8 @@
             (& row.diagnostic))
           (proc.dump-streams (& compile))
           (return "failed"))))
-    (unless
-      (> (fs.file-size (& asm)) 0)
+    (when
+      (and (< row.coff-archive 0) (<= (fs.file-size (& asm)) 0))
       (let
         [batch-stem : String (fs.path-join (& cell.dir) "batch")]
         [status : String
@@ -142,17 +154,25 @@
           (proc.dump-streams (& compile))
           (return "failed"))))
     (unless
-      (or (string.eq (& row.route) "native") (string.eq (& row.route) "sde"))
+      (runnable? row)
       (return
         (if complete
           "compile-only"
           "failed")))
     (unless
-      (proc.assemble-link
-        (& row.stem)
-        (& config.tools)
-        true
-        config.step-seconds)
+      (if (< row.coff-archive 0)
+        (proc.assemble-link
+          (& row.stem)
+          (& config.tools)
+          true
+          config.step-seconds)
+        (proc.link-object
+          (& row.stem)
+          (& config.tools)
+          "_tl_start"
+          (= row.coff-archive 1)
+          true
+          config.step-seconds))
       (return "failed"))
     (let
       [exe : String (proc.program-path (& row.stem))]
@@ -244,14 +264,99 @@
             (words.get (& fields) 1 "")
             (words.get (& fields) 2 "")
             route
-            cell)))
+            cell
+            -1)))
       (set! index (+ index 1)))
     (> index 0)))
+
+;; The gate validator has already checked each plan against its batch list.
+;; Consume the normalized rows in the same order as the positive matrix rows.
+(cfg
+  windows
+  (define (load-coff-artifacts! [path : (& str)]) : bool
+    (let
+      [lines : words.Vec (proc.read-lines path)]
+      [line : i64 0]
+      [direct-runs : i64 0]
+      (for [index (iterator.range 0 (rows.len (& cases)))]
+        (when
+          (=
+            (string.string-length (& (array-ref cases.slots index).diagnostic))
+            0)
+          (unless (< line (words.len (& lines))) (return false))
+          (let
+            [fields : words.Vec
+              (proc.split (words.get (& lines) line "") (cast '|' : u8))]
+            [source : String (words.get (& fields) 0 "")]
+            [kind : String (words.get (& fields) 1 "")]
+            [selected : String (words.get (& fields) 2 "")]
+            [archive : bool
+              (string.eq (words.get (& fields) 7 "") "stdlib-archive")]
+            [direct : bool (string.eq (& kind) "coff-object")]
+            [stem : String (string.copy (& (array-ref cases.slots index).stem))]
+            [artifact : String
+              (string.append
+                (& stem)
+                (if direct
+                  ".obj"
+                  ".s"))]
+            (unless
+              (and
+                (string.eq (& source) (& (array-ref cases.slots index).source))
+                (string.eq (& selected) (& artifact))
+                (> (fs.file-size (& artifact)) 0))
+              (return false))
+            (when
+              direct
+              (set!
+                (array-ref cases.slots index).coff-archive
+                (if archive
+                  1
+                  0))
+              (when
+                (runnable? (& (array-ref cases.slots index)))
+                (+= direct-runs 1))))
+          (+= line 1)))
+      (io.println
+        "[spmd-simd] Windows direct COFF runnable rows={} (assembler launches avoided)"
+        direct-runs)
+      (= line (words.len (& lines))))))
+
+(cfg
+  windows
+  (define (verify-coff-plans
+    [plan-list : (& str)]
+    [awk : (& str)]
+    [validator : (& str)]) : bool
+    (let
+      [args : words.Vec (words.new)]
+      [stem : String (string.append plan-list ".validated")]
+      (words.push-ref! (&mut args) "-f")
+      (words.push-ref! (&mut args) (string.copy validator))
+      (words.push-ref! (&mut args) "-v")
+      (words.push-ref! (&mut args) "multi=1")
+      (words.push-ref! (&mut args) (string.copy plan-list))
+      (let
+        [status : i64 (proc.run awk (& args) (& stem) config.batch-seconds)]
+        (if (and
+          (= status 0)
+          (proc.file-empty? (string.append (& stem) ".err"))
+          (load-coff-artifacts! (string.append (& stem) ".out")))
+          true
+          (begin
+            (io.eprintln
+              "[spmd-simd] invalid Windows COFF batch plans ({})"
+              (proc.status-text status))
+            (proc.dump-streams (& stem))
+            false))))))
 
 (define (verify
   [cell-list : (& cell-list str)]
   [row-list : (& row-list str)]
-  [options : Config]) : i64
+  [options : Config]
+  [_plan-list : (& str)]
+  [_awk : (& str)]
+  [_validator : (& str)]) : i64
   (unless
     (and
       (> options.workers 0)
@@ -265,8 +370,13 @@
   (let
     [batch-ok : bool
       (proc.run-queue (cells.len (& matrix)) config.workers batch)]
+    [plans-ok : bool
+      (cfg
+        windows
+        (and batch-ok (verify-coff-plans _plan-list _awk _validator))
+        true)]
     [rows-ok : bool
       (proc.run-queue (rows.len (& cases)) config.workers execute)]
-    (if (and batch-ok rows-ok)
+    (if (and batch-ok plans-ok rows-ok)
       0
       1)))

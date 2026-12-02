@@ -2731,61 +2731,57 @@
   [cache-scope-prefix : String]
   [invocation : (& TestInvocation)])
   (:cold) : i64
-  (if (tltest-source-has-inline-tests? (& source))
-    (let
-      [test-cfgs : sym_i64_env.SymI64Env (tltest-inline-typecheck-cfgs cfgs)]
-      [legacy-roots : cli_svec.Vec (cli_svec.clone-vec (& roots))]
-      (match (tltest-package-open-tli-and-deps!
-        (& source)
-        (compiler_check_core.compiler-check-target-from-cfgs test-cfgs)
-        (& legacy-roots)
-        (& manifest-dir)
-        (& deps)
-        test-cfgs
-        graph-cfgs
-        graph-roots
-        1
-        false)
-        [(Err diag)
+  (let
+    [test-cfgs : sym_i64_env.SymI64Env (tltest-inline-typecheck-cfgs cfgs)]
+    [legacy-roots : cli_svec.Vec (cli_svec.clone-vec (& roots))]
+    (match (tltest-package-open-tli-and-deps!
+      (& source)
+      (compiler_check_core.compiler-check-target-from-cfgs test-cfgs)
+      (& legacy-roots)
+      (& manifest-dir)
+      (& deps)
+      test-cfgs
+      graph-cfgs
+      graph-roots
+      1
+      false)
+      [(Err diag)
+        (tltest-package-release-tli-and-deps!)
+        (io.print-error
+          (compiler_load.compiler-load-render-package-diagnostic (deref diag)))
+        1]
+      [(Ok)
+        (let
+          [status : i64
+            (match (driver.compiler-driver-load-package-file-with-runtime-owned-cfg
+              (owned_view.compiler-owned-shared-view source)
+              (owned_view.compiler-owned-shared-view legacy-roots)
+              (owned_view.compiler-owned-shared-view manifest-dir)
+              (owned_view.compiler-owned-shared-view package-owner)
+              deps
+              true
+              test-cfgs)
+              [(Ok decls paths _ _)
+                (tltest-inline-typecheck-loaded
+                  (compiler_load.compiler-load-package-owned-path
+                    (string.copy (& package-owner))
+                    (& manifest-dir)
+                    (& legacy-roots)
+                    (string.copy (& source)))
+                  (tltest-diagnostic-source source (& decls) (& paths))
+                  decls
+                  paths
+                  roots
+                  test-cfgs
+                  cache-scope-prefix
+                  invocation)]
+              [(Err diag)
+                (events.report-error
+                  (driver.compiler-driver-emit-or-render-source-diagnostic
+                    (tltest-diagnostic-with-source-fallback source (deref diag))))
+                1])]
           (tltest-package-release-tli-and-deps!)
-          (io.print-error
-            (compiler_load.compiler-load-render-package-diagnostic (deref diag)))
-          1]
-        [(Ok)
-          (let
-            [status : i64
-              (match (driver.compiler-driver-load-package-file-with-runtime-owned-cfg
-                (owned_view.compiler-owned-shared-view source)
-                (owned_view.compiler-owned-shared-view legacy-roots)
-                (owned_view.compiler-owned-shared-view manifest-dir)
-                (owned_view.compiler-owned-shared-view package-owner)
-                deps
-                true
-                test-cfgs)
-                [(Ok decls paths _ _)
-                  (tltest-inline-typecheck-loaded
-                    (compiler_load.compiler-load-package-owned-path
-                      (string.copy (& package-owner))
-                      (& manifest-dir)
-                      (& legacy-roots)
-                      (string.copy (& source)))
-                    (tltest-diagnostic-source source (& decls) (& paths))
-                    decls
-                    paths
-                    roots
-                    test-cfgs
-                    cache-scope-prefix
-                    invocation)]
-                [(Err diag)
-                  (io.print-error
-                    (driver.compiler-driver-render-source-diagnostic
-                      (tltest-diagnostic-with-source-fallback
-                        source
-                        (deref diag))))
-                  1])]
-            (tltest-package-release-tli-and-deps!)
-            status)]))
-    0))
+          status)])))
 
 (define (tltest-inline-typecheck-package-source-scoped
   [source : String]
@@ -2875,22 +2871,30 @@
     (while (and (= status 0) (< cursor count))
       (let
         [source : String (cli_svec.get (& sources) cursor "")]
-        [has-inline-tests : bool (tltest-source-has-inline-tests? (& source))]
-        (if has-inline-tests
-          (set!
-            status
-            (tltest-inline-typecheck-package-source-scoped
-              (owned_view.compiler-owned-shared-view source)
-              (owned_view.compiler-owned-shared-view roots)
-              (owned_view.compiler-owned-shared-view manifest-dir)
-              (owned_view.compiler-owned-shared-view package-owner)
-              (owned_view.compiler-owned-shared-view deps)
-              (owned_view.compiler-owned-shared-view cfg-names)
-              (& graph-cfg-names)
-              graph-roots
-              (owned_view.compiler-owned-shared-view cache-scope-prefix)
-              invocation))
-          (set! status 0))
+        (match (tltest-discover-inline-tests (& source))
+          [(Readable found)
+            (when
+              found
+              (set!
+                status
+                (tltest-inline-typecheck-package-source-scoped
+                  (owned_view.compiler-owned-shared-view source)
+                  (owned_view.compiler-owned-shared-view roots)
+                  (owned_view.compiler-owned-shared-view manifest-dir)
+                  (owned_view.compiler-owned-shared-view package-owner)
+                  (owned_view.compiler-owned-shared-view deps)
+                  (owned_view.compiler-owned-shared-view cfg-names)
+                  (& graph-cfg-names)
+                  graph-roots
+                  (owned_view.compiler-owned-shared-view cache-scope-prefix)
+                  invocation)))]
+          [(Unreadable)
+            (events.report-error
+              (driver.compiler-driver-emit-or-render-source-diagnostic
+                (deref
+                  (compiler_load.compiler-load-source-read-diagnostic
+                    (& source)))))
+            (set! status 1)])
         (if (= status 0)
           unit
           (io.print-error
@@ -3085,11 +3089,13 @@
         [(>= provenance 0) (tc_core.tc-provenance-display-path provenance)]
         [else (string.copy (& path))])]
     [text : cdiag.CompilerDiagnosticSource
-      (driver.compiler-driver-diagnostic-source-read
-        (&
-          (compiler_load.compiler-load-prelude-source-path
-            (& physical-path)
-            (cdiag.compiler-diagnostic-load-failure? (& located)))))]
+      (if (cdiag.compiler-diagnostic-source-read-failure? (& located))
+        (cdiag.compiler-diagnostic-source-unavailable)
+        (driver.compiler-driver-diagnostic-source-read
+          (&
+            (compiler_load.compiler-load-prelude-source-path
+              (& physical-path)
+              (cdiag.compiler-diagnostic-load-failure? (& located))))))]
     (cdiag.compiler-diagnostic-render-indexed-source (& located) (& text))))
 
 (define (tltest-executable-spawn-detail [bin-path : String])
@@ -3479,17 +3485,25 @@
             (set! open false)])))
     found))
 
+(define (tltest-text-has-inline-tests? [text : (& str)]) : bool
+  (tltest-source-has-inline-tests-from text 0 (string.string-length text) true))
+
+(defenum TltestInlineDiscovery
+  (Readable bool)
+  (Unreadable))
+
+(define (tltest-discover-inline-tests [path : (& str)]) : TltestInlineDiscovery
+  (with-scratch
+    (match (compiler_load.compiler-load-try-read-file-text path)
+      [(OkIoString text) (Readable (tltest-text-has-inline-tests? (& text)))]
+      [(ErrIoString _) (Unreadable)])))
+
 (define (tltest-scan-source-for-inline-tests?
   [source : (& str)]
   [required : bool]) : bool
   (with-scratch
     (match (compiler_load.compiler-load-try-read-file-text source)
-      [(OkIoString text)
-        (tltest-source-has-inline-tests-from
-          (& text)
-          0
-          (string.string-length (& text))
-          true)]
+      [(OkIoString text) (tltest-text-has-inline-tests? (& text))]
       [(ErrIoString error)
         (if required
           (cli_option.cli-tool-panic-read error)
@@ -6049,17 +6063,29 @@
                       test-file-indices)
                     (let
                       [total-tests : i64 (array-length all-tests)]
+                      [file-test-heads : (__tl_dyn-array i64)
+                        (__tl_make-array i64 file-count)]
+                      [next-tests : (__tl_dyn-array i64)
+                        (__tl_make-array i64 total-tests)]
                       [dropped-tests? : bool
                         (let
                           [dropped : bool false]
                           [f : i64 0]
                           (for [j (iterator.range 0 file-count)]
-                            (set! (array-ref file-counts j) 0))
-                          (for [t (iterator.range 0 total-tests)]
+                            (set! (array-ref file-counts j) 0)
+                            (set! (array-ref file-test-heads j) -1))
+                          ;; Prepend in reverse collection order so each file's
+                          ;; runner sees the original order before any shuffle.
+                          (for [j (iterator.range 0 total-tests)]
                             (let
+                              [t : i64 (- (- total-tests 1) j)]
                               [idx : i64 (array-ref test-file-indices t)]
                               (when
                                 (and (>= idx 0) (< idx file-count))
+                                (set!
+                                  (array-ref next-tests t)
+                                  (array-ref file-test-heads idx))
+                                (set! (array-ref file-test-heads idx) t)
                                 (set!
                                   (array-ref file-counts idx)
                                   (+ (array-ref file-counts idx) 1)))))
@@ -6182,19 +6208,16 @@
                                       (__tl_make-array InlineTest 0)]
                                     [file-source : String
                                       (cli_svec.get paths f "")]
-                                    (for [t (iterator.range 0 total-tests)]
-                                      (when
-                                        (= (array-ref test-file-indices t) f)
-                                        (__tl_array-push!
-                                          file-tests
-                                          (clone-inline-test
-                                            (& (array-ref all-tests t))))))
+                                    [t : i64 (array-ref file-test-heads f)]
+                                    (while (>= t 0)
+                                      (__tl_array-push!
+                                        file-tests
+                                        (clone-inline-test
+                                          (& (array-ref all-tests t))))
+                                      (set! t (array-ref next-tests t)))
                                     (tltest-shuffle-tests!
                                       (&mut file-tests)
                                       invocation)
-                                    (set!
-                                      (array-ref file-counts f)
-                                      (array-length file-tests))
                                     (let
                                       [runner-id : i64
                                         (tltest-combined-file-runner-id f)]

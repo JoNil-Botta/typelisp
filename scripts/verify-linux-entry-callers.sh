@@ -104,23 +104,21 @@ EOF
         END {if (!complete) exit 1}
     ' "$ROOT/scripts/$entry_script.sh" >> "$entry_fixture"
     if [ "$entry_script" = verify-integration ]; then
-        # Retain the actual Linux runtime/timing path and assertion call after
-        # the link block; omit only the enclosing platform branch terminator.
+        # Retain the runtime and assertion path from the real Linux case
+        # function after its build/link branch has completed.
         awk '
-            /ld "\$obj".*-e "\$entry"/ {linked=1}
-            linked && /^        set \+e$/ {copying=1}
-            copying && /^    fi$/ {copying=0; runtime=1; next}
-            runtime && /^    assert_manifest_case / {copying=1}
-            copying && /^done </ {complete=1; exit}
-            copying {print}
-            END {if (!complete) exit 1}
+            /^integration_linux_case\(\)/ { in_case=1 }
+            in_case && /ld "\$obj".*-e "\$entry"/ { linked=1 }
+            linked && /^    set \+e$/ { copying=1 }
+            copying && /^}$/ { complete=1; exit }
+            copying { print }
+            END { if (!complete) exit 1 }
         ' "$ROOT/scripts/verify-integration.sh" >> "$entry_fixture"
     fi
     cat >> "$entry_fixture" <<'EOF'
         [ "$mode_code" -eq 0 ] || return 1
         printf 'dependent\n' >> "$entry_case/trace"
     done
-    [ "$failed" -eq 0 ]
 }
 # Helper-error controls deliberately disable errexit. The explicit caller
 # guard must retain the status even in an enclosing status-tested context.
@@ -128,6 +126,7 @@ case "$entry_control" in first-error | second-error | tool-status) set +e ;; esa
 entry_caller
 entry_result=$?
 [ "$entry_result" -eq 0 ] || exit "$entry_result"
+[ "$failed" -eq 0 ] || exit 1
 [ "$mode_code" -eq 0 ] || exit 1
 EOF
     for entry_control in modern legacy fallback first-error second-error tool-status link-error; do

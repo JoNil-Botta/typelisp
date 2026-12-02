@@ -4,13 +4,23 @@ param(
     [string] $Tag,
 
     [Parameter(Position = 1)]
-    [string] $OutputDir
+    [string] $OutputDir,
+
+    [string] $AtCommit
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
-if (-not $PSBoundParameters.ContainsKey("Tag")) {
+$PinCommit = $PSBoundParameters.ContainsKey("AtCommit")
+if ($PinCommit) {
+    if ($PSBoundParameters.ContainsKey("Tag")) {
+        throw "specify a stage0 tag or -AtCommit, not both"
+    }
+    if ($AtCommit -cnotmatch '^[0-9a-f]{40}\z') {
+        throw "-AtCommit needs a lowercase 40-digit commit id: $AtCommit"
+    }
+} elseif (-not $PSBoundParameters.ContainsKey("Tag")) {
     $Tag = if ($env:TYPELISP_STAGE0_TAG) { $env:TYPELISP_STAGE0_TAG } else { "stage0-latest" }
 }
 if (-not $PSBoundParameters.ContainsKey("OutputDir")) {
@@ -18,7 +28,7 @@ if (-not $PSBoundParameters.ContainsKey("OutputDir")) {
 }
 $Repo = if ($env:TYPELISP_STAGE0_REPO) { $env:TYPELISP_STAGE0_REPO } else { "JoNil-Botta/typelisp" }
 
-if ([string]::IsNullOrWhiteSpace($Tag)) {
+if (-not $PinCommit -and [string]::IsNullOrWhiteSpace($Tag)) {
     throw "stage0 tag must not be empty"
 }
 
@@ -52,7 +62,13 @@ $OutputDirPath = if ([System.IO.Path]::IsPathRooted($OutputDir)) {
 # stage0-latest alias falls back to a permanent release on 404 or after
 # repeated SHA256SUMS mismatches exhaust its retries.
 $RequestedTag = $Tag
-$RequireSums = ($Tag -ceq "stage0-latest")
+$RequireSums = $PinCommit -or ($Tag -ceq "stage0-latest")
+
+$ApiOptions = @{}
+$ApiToken = $env:TYPELISP_STAGE0_API_TOKEN
+if (-not $ApiToken) { $ApiToken = $env:GH_TOKEN }
+if (-not $ApiToken) { $ApiToken = $env:GITHUB_TOKEN }
+if ($ApiToken) { $ApiOptions.Headers = @{ Authorization = "Bearer $ApiToken" } }
 
 function Test-Stage0NotFound {
     param($Failure)
@@ -61,9 +77,11 @@ function Test-Stage0NotFound {
 }
 
 function Get-ImmutableMainRelease {
+    param([string] $Head = "main")
+
     $Api = "https://api.github.com/repos/$Repo"
     for ($Page = 1; ; $Page++) {
-        $PageText = (Invoke-WebRequest -Uri "$Api/releases?per_page=100&page=$Page" -UseBasicParsing).Content
+        $PageText = (Invoke-WebRequest -Uri "$Api/releases?per_page=100&page=$Page" -UseBasicParsing @ApiOptions).Content
         if (-not $PageText.TrimStart().StartsWith('[')) { throw "invalid stage0 release list" }
         $Items = @($PageText | ConvertFrom-Json)
         $Candidates = $Items | Where-Object {
@@ -75,7 +93,7 @@ function Get-ImmutableMainRelease {
         } | Sort-Object -Property published_at, tag_name -Descending
         foreach ($Candidate in $Candidates) {
             try {
-                $Comparison = (Invoke-WebRequest -Uri "$Api/compare/$($Candidate.tag_name)...main" -UseBasicParsing).Content | ConvertFrom-Json
+                $Comparison = (Invoke-WebRequest -Uri "$Api/compare/$($Candidate.tag_name)...$Head" -UseBasicParsing @ApiOptions).Content | ConvertFrom-Json
             } catch {
                 if (Test-Stage0NotFound $_) { continue }
                 throw
@@ -85,6 +103,9 @@ function Get-ImmutableMainRelease {
             }
         }
         if ($Items.Count -lt 100) { break }
+    }
+    if ($Head -cne "main") {
+        throw "no permanent stage0 release was built from $Head or an ancestor of it; refusing the mutable stage0-latest"
     }
     throw "no published immutable main release with $SingleAsset and SHA256SUMS"
 }
@@ -113,6 +134,10 @@ $TempDir = Join-Path $OutputDirFull (".stage0-download." + [Guid]::NewGuid().ToS
 New-Item -ItemType Directory -Path $TempDir -Force -Confirm:$false | Out-Null
 
 try {
+    if ($PinCommit) {
+        $Tag = Get-ImmutableMainRelease -Head $AtCommit
+        Write-Output "[stage0] newest permanent release at or before $AtCommit is $Tag"
+    }
     $script:Tag = $Tag
     $script:BaseUrl = "https://github.com/$Repo/releases/download/$($script:Tag)"
     $SumsTmp = Join-Path $TempDir "SHA256SUMS"

@@ -1,0 +1,11 @@
+# Compile-only bounded byte-view and callback contracts for OS randomness.
+# The fixtures select the host target's adapter. crypto_random is source-loaded.
+# Format: id|mode|source|expected-diagnostic-location-or--|stderr-contains-or--
+crypto_random_bounded_adapter_ok|check-ok|tests/safety/crypto_random_bounded_adapter_ok.tl|-|-
+crypto_random_adapter_direct_reject|check-fail|tests/safety/crypto_random_adapter_direct_reject.tl|-|expected (&mut chunk bytes), found stdlib.byte_buf/ByteBuf
+crypto_random_adapter_qualified_reject|check-fail|tests/safety/crypto_random_adapter_qualified_reject.tl|-|random-step expected 1 argument, got 2 arguments
+crypto_random_adapter_alias_reject|check-fail|tests/safety/crypto_random_adapter_alias_reject.tl|-|expected (&mut chunk bytes), found (& buf bytes)
+crypto_random_adapter_value_reject|check-fail|tests/safety/crypto_random_adapter_value_reject.tl|-|found (-> (&mut chunk bytes) stdlib.crypto_random/CryptoRandomHostStep); function parameter/result variance failed
+crypto_random_driver_callable_reject|check-fail|tests/safety/crypto_random_driver_callable_reject.tl|-|expected (-> (&mut chunk bytes) stdlib.crypto_random/CryptoRandomHostStep), found (-> (MutPtr u8) i64 stdlib.crypto_random/CryptoRandomHostStep)
+crypto_random_test_provider_production_reject|check-fail|tests/safety/crypto_random_test_provider_production_reject.tl|-|unbound name crypto_random.test-host-partial
+crypto_random_windows_loader_value_reject|check-fail|tests/safety/crypto_random_windows_loader_value_reject.tl|-|is an unsafe callable and cannot be used as a plain function value

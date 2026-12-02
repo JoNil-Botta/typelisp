@@ -19455,14 +19455,27 @@
       (opt.opt-inline-checked-wrapper-shaped?
         (& (opt-inline-pos-blocks 10))
         (opt.opt-inline-checked-pos-dispatch)))
-    ;; ...and a spine block that CALLS is no spine: the arms below it stop being
-    ;; free to reach, and the floor stands for both of them.
-    (= (opt-inline-pos-site 11 4 "d_arm3") (opt.opt-inline-checked-pos-none))
-    (= (opt-inline-pos-site 11 3 "d_arm2") (opt.opt-inline-checked-pos-none))
+    ;; ...and a spine block that CALLS is still spine: the arm below it runs at
+    ;; most once per invocation whatever the routing calls, and the verdict
+    ;; prices the merged path (`jp-skip-ws` ahead of `jp-parse-value`'s cond).
+    (=
+      (opt-inline-pos-site 11 4 "d_arm3")
+      (opt.opt-inline-checked-pos-dispatch))
+    (=
+      (opt-inline-pos-site 11 3 "d_arm2")
+      (opt.opt-inline-checked-pos-dispatch))
+    ;; ...except in a FIXED-WORK caller, the stdlib crypto namespace, which
+    ;; keeps the call-free spine and so its audited shape.
+    (opt.opt-inline-checked-fixed-work-caller?
+      (ir.compiler-ir-symbol
+        "stdlib/crypto_aes_core.tl::stdlib.crypto_aes_core/encrypt-checked!"))
+    (not
+      (opt.opt-inline-checked-fixed-work-caller?
+        (ir.compiler-ir-symbol "bench.tl::jp-parse-value")))
     ;; SW-SPINE: the selector spelled as the `switch` the cond lowering emits
     ;; for literal compares on one value (`sccp-normalize-const`'s class
     ;; dispatch). Every case target and the default is an arm; the arm reading
-    ;; has no branch to read; and a call in the switch block unmakes the spine
+    ;; has no branch to read; and a call in the switch block keeps the spine
     ;; exactly as it does the branch one.
     (=
       (opt-inline-pos-site 14 1 "s_arm1")
@@ -19480,8 +19493,12 @@
           blocks
           (ir.compiler-ir-label "entry")
           (ir.compiler-ir-label "s_arm1"))))
-    (= (opt-inline-pos-site 15 1 "s_arm1") (opt.opt-inline-checked-pos-none))
-    (= (opt-inline-pos-site 15 3 "s_arm3") (opt.opt-inline-checked-pos-none))
+    (=
+      (opt-inline-pos-site 15 1 "s_arm1")
+      (opt.opt-inline-checked-pos-dispatch))
+    (=
+      (opt-inline-pos-site 15 3 "s_arm3")
+      (opt.opt-inline-checked-pos-dispatch))
     ;; ...and the `(or a b)` spelling: jump blocks feeding the phi merge that
     ;; selects are walked through, so the arms below the merge are dispatch
     ;; arms -- the first of them is what the post-arm reading refuses (its

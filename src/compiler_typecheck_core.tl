@@ -134985,8 +134985,12 @@
     (while (not done)
       (begin
         (cfg compile-profile (compiler-tc-walk-decl-sample-flush!))
-        (cond
-          [(macro-segmented-program-empty? walk-state)
+        (match (if (macro-segmented-program-empty? walk-state)
+          (ast.AstDeclListStep.Nil)
+          (ast.AstDeclListStep.Cons
+            (macro-segmented-program-current-decl walk-state)
+            (ast.ast-decl-list-new)))
+          [(Nil)
             (let
               [final-decls : ast.AstDeclList
                 (macro-decl-list-reverse (tc-global-shared-view out-rev))]
@@ -135020,10 +135024,8 @@
                       (& output-deferred)
                       cfgs)))
                 (set! done true)))]
-          [else
+          [(Cons decl _rest)
             (let
-              [decl : ast.AstDecl
-                (macro-segmented-program-current-decl walk-state)]
               [_close-output-scopes : unit
                 (macro-decl-output-scopes-close!
                   (&mut output-scopes)

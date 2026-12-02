@@ -234,8 +234,7 @@
 (defstruct Position
   (:opaque)
   (location Location)
-  (path String)
-  (slot collision.GitCollisionParent))
+  (path String))
 
 (defstruct Builder
   (:opaque)
@@ -445,9 +444,8 @@
 (define (add-collision!
   [build : (&mut Builder)]
   [parent : collision.GitCollisionParent]
-  [at : (& Location)]
   [admitted : (& component.Component)]
-  [directory : bool]) : i64
+  [directory : bool]) : collision.GitCollisionInsert
   (in-arena
     build.arena
     (let
@@ -464,9 +462,7 @@
           collision-allocation-cap
           (+ used.work headroom))]
       (match (collision.git-collision-tighten! (&mut build.index) limit)
-        [(Err issue)
-          (record-error! build at (Collision issue))
-          (return -1)]
+        [(Err issue) (return (Err issue))]
         [(Ok) unit])
       (let
         [answer : collision.GitCollisionInsert
@@ -479,20 +475,10 @@
             (if directory
               (collision.Directory)
               (collision.File)))]
-        (match answer
-          [(Err issue)
-            (record-error! build at (Collision issue))
-            -1]
-          [(DirectoryAdded slot)
-            (+=
-              build.usage.work
-              (- (collision.git-collision-usage (& build.index)).work used.work))
-            slot.node]
-          [(FileAdded)
-            (+=
-              build.usage.work
-              (- (collision.git-collision-usage (& build.index)).work used.work))
-            0])))))
+        (+=
+          build.usage.work
+          (- (collision.git-collision-usage (& build.index)).work used.work))
+        answer))))
 
 (define row-chunk-size : i64
   128)
@@ -550,6 +536,7 @@
 (define (visit-tree
   [build : (&mut Builder)]
   [current : (& position Position)]
+  [handle : collision.GitCollisionParent]
   [active : (&mut (Array git.GitObjectId 129))]
   [source : (& Source)]) : bool
   (let
@@ -571,11 +558,12 @@
       ;; Tree decoding has local storage. All retained rows and index
       ;; allocations explicitly target build.arena.
       (unsafe
-        (read-tree! build current active source)))))
+        (read-tree! build current handle active source)))))
 
 (define (read-tree!
   [build : (&mut Builder)]
   [current : (& position Position)]
+  [handle : collision.GitCollisionParent]
   [active : (&mut (Array git.GitObjectId 129))]
   [source : (& Source)]) : bool
   (let
@@ -633,6 +621,7 @@
                       (visit-entry
                         build
                         current
+                        handle
                         active
                         source
                         (& (array-ref tree.entries i)))))
@@ -654,6 +643,7 @@
 (define (visit-entry
   [build : (&mut Builder)]
   [parent : (& Position)]
+  [parent-handle : collision.GitCollisionParent]
   [active : (&mut (Array git.GitObjectId 129))]
   [source : (& Source)]
   [child : (& git.GitTreeEntry)]) : bool
@@ -699,7 +689,7 @@
           directory)
         (return false))
       (let
-        [node : i64
+        [inserted : collision.GitCollisionInsert
           (match (component.admit
             (& child.name)
             (component.Limits
@@ -707,46 +697,35 @@
               build.limits.component.max-utf16-units
               build.limits.component.max-key-bytes))
             [(Rejected issue)
-              (record-error! build (& at) (Component issue.kind issue.offset))
-              -1]
+              (return (fail build (& at) (Component issue.kind issue.offset)))]
             [(Admitted admitted)
-              (add-collision!
-                build
-                (collision.GitCollisionParent
-                  parent.slot.scope
-                  parent.slot.node)
-                (& at)
-                (& admitted)
-                directory)])]
-        (when (< node 0) (return false))
-        (let
-          [length : i64
-            (if directory
-              0
+              (add-collision! build parent-handle (& admitted) directory)])]
+        [length : i64
+          (match inserted
+            [(Err issue) (return (fail build (& at) (Collision issue)))]
+            [(DirectoryAdded _) 0]
+            [(FileAdded)
               (if (preflight-lookup! build (& at))
                 (scoped-blob-length! build (& at) source)
-                -1))]
-          (when (< length 0) (return false))
-          (in-arena
-            build.arena
-            (store-entry-in-scratch!
-              build
-              (& at)
-              parent
-              (& child.name)
-              kind
-              length
-              part-start))
-          (if directory
+                -1)])]
+        (when (< length 0) (return false))
+        (in-arena
+          build.arena
+          (store-entry-in-scratch!
+            build
+            (& at)
+            parent
+            (& child.name)
+            kind
+            length
+            part-start))
+        (match inserted
+          [(DirectoryAdded handle)
             (let
               [path : String (path-copy-at build at.index)]
-              [next : Position
-                (Position
-                  at
-                  path
-                  (collision.GitCollisionParent parent.slot.scope node))]
-              (visit-tree build (& next) active source))
-            true))))))
+              [next : Position (Position at path)]
+              (visit-tree build (& next) handle active source))]
+          [_ true])))))
 
 (define (copy-kind [row : (& Entry)]) : inventory.GitInventoryKind
   (match (& row.kind)
@@ -900,7 +879,6 @@
     [initial : Error (plan-error (InvalidBinding) -1 0 (& root.binary) "")]
     [index
       (match (collision.git-collision-new
-        1
         (collision.GitCollisionLimits
           (+ lim.entries 1)
           lim.entries
@@ -911,11 +889,12 @@
         [(Ok value) value]
         [(Err issue)
           (return (Err (plan-error (Collision issue) -1 0 (& root.binary) "")))])]
+    [root-handle : collision.GitCollisionParent
+      (collision.git-collision-root (& index))]
     [top : Position
       (Position
         (Location -1 0 (git.git-object-id-copy (object-format root) root) "")
-        ""
-        (collision.git-collision-root (& index)))]
+        "")]
     [active : (Array git.GitObjectId 129) (make-array git.GitObjectId 129)]
     [build : Builder
       (Builder
@@ -929,7 +908,7 @@
     ;; All recursive marks apply to the caller arena. Build storage lives in
     ;; the independent scratch arena, so rollback never invalidates its rows.
     (unless
-      (visit-tree (&mut build) (& top) (&mut active) source)
+      (visit-tree (&mut build) (& top) root-handle (&mut active) source)
       (return (Err build.error)))
     (let
       [used : collision.GitCollisionLimits

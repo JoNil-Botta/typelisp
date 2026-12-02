@@ -54,14 +54,19 @@ else
 fi
 gate_compiler_absolute
 gate_require_compiler
-for name in configs observe graph verify policy; do
+for name in configs anchors observe graph verify policy; do
     "$COMPILER" build "$tool/$name.tl" --stdlib-root stdlib --stdlib-root src --opt-level 0 -o "$w/$name$suffix" >&2
 done
 
-# Evidence is an exact inline test or an exact source line in the reviewed tree.
-# Field components are separated by |. Check paths before any file access.
+# Manifest membership identifies the executable fixture. Within one fixture,
+# two opposing claims must resolve to different assertion sites.
+awk -F '|' '!/^#/ && $4 ~ /^tests\/integration\/.*\.tl$/ {print $4}' tests/integration/manifest.d/*.manifest > "$w/fixture-paths"
+awk -F '|' '!/^#/ && $3 ~ /^tests\/safety\/.*\.tl$/ {print $3}' tests/safety/manifest.d/*.manifest >> "$w/fixture-paths"
+mkdir "$w/sites"
 check_evidence() {
     value=$1
+    witness=-
+    site=
     [ "$value" != - ] || return 0
     IFS='|' read -r kind path selector variant extra <<END
 $value
@@ -70,6 +75,7 @@ END
     [ -n "$selector" ] && [ -z "$extra" ] || die "invalid evidence ID: $value"
     case "$kind:$path" in
       inline:stdlib/*.tl)
+        [ "$value" = "inline|$path|$selector|$variant" ] || die "invalid evidence ID: $value"
         case "$variant" in linux-*|windows-*) ;; *) die "invalid inline-test target: $value";; esac
         case "${variant#*-}" in ''|*[!0-9]*|0[0-9]*) die "invalid inline-test matrix ID: $value";; esac
         inline_mask=${variant#*-}
@@ -84,9 +90,35 @@ END
             case "$listed" in "$selector $path:"*) matched=$((matched+1));; esac
         done < "$w/list"
         [ "$matched" -eq 1 ] || die "unresolved inline evidence: $value"
+        witness="inline|$path|$selector"
         ;;
-      fixture:tests/integration/*|fixture:tests/safety/*|gate:scripts/*.sh)
-        [ -z "$variant" ] && grep -Fxq -- "$selector" "$path" || die "unresolved exact evidence line: $value" ;;
+      fixture:tests/integration/*.tl|fixture:tests/safety/*.tl|gate:scripts/*.sh)
+        [ "$value" = "$kind|$path|$selector" ] || die "invalid evidence ID: $value"
+        number=$(SELECTOR="$selector" awk '$0==ENVIRON["SELECTOR"] {n++; line=NR} END {if(n==1) print line}' "$path")
+        [ -n "$number" ] || die "missing or ambiguous evidence line: $value"
+        witness=$path
+        if [ "$kind" = fixture ]; then
+            anchors="$w/sites/$path"
+            if [ ! -f "$anchors" ]; then
+                mkdir -p "$(dirname "$anchors")"
+                "$w/anchors$suffix" "$path" > "$anchors" || die "unreadable fixture: $path"
+            fi
+            site=$(awk -v line="$number" '$1==line {code=1; if ($2 && !seen[$2]++) {n++; site=$2}}
+                END {if (!code) exit 1; if (n==1) print site}' "$anchors") || die "no source expression at evidence line: $value"
+            [ -n "$site" ] || grep -Fxq -- "$path" "$w/fixture-paths" || die "unregistered fixture without assertion: $value"
+        else
+            # Only commands checking a result or failing a gate are anchors.
+            printf '%s\n' "$selector" | grep -Eq '^[[:space:]]*(\*\)[[:space:]]+)?(assert_[[:alnum:]_]+|check_[[:alnum:]_]+|cmp|fail)[[:space:]]+[^[:space:]#]' || die "expected gate assertion: $value"
+            # A command-shaped line inside a here-document or multiline
+            # string is data. Inserting invalid shell syntax there still parses.
+            shell=sh
+            case "$(head -n 1 "$path")" in *bash) shell=bash ;; esac
+            "$shell" -n "$path" || die "invalid gate script: $path"
+            awk -v line="$number" 'NR==line {print ") ) )"} {print}' "$path" > "$w/probe.sh"
+            if "$shell" -n "$w/probe.sh" 2>/dev/null; then die "inert gate assertion: $value"; fi
+            site=$number
+        fi
+        ;;
       *) die "unsupported evidence: $value";;
     esac
 }
@@ -107,9 +139,18 @@ set_cfg_args() {
         bit=$((bit*2))
     done
 }
+check_pair() {
+    check_evidence "$1"
+    first=$witness
+    first_site=$site
+    check_evidence "$2"
+    if [ "$first" != - ] && [ "$first" = "$witness" ]; then
+        [ -n "$first_site" ] && [ -n "$site" ] && [ "$first_site" != "$site" ] ||
+            die "opposing claims require distinct witnesses: $1 / $2"
+    fi
+}
 while IFS="$tab" read -r owner risk positive adversarial; do
-    check_evidence "$positive"
-    check_evidence "$adversarial"
+    check_pair "$positive" "$adversarial"
 done < "$w/evidence"
 
 mkdir "$w/profiles"

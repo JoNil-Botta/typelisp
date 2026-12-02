@@ -126,6 +126,21 @@ expect_failure 'without proof owner' run_proof "$w/empty" "$w/test.evidence" "$t
 expect_failure 'no risk record' run_proof "$w/test.rows" "$w/empty" "$tool/open-gaps.txt"
 check_evidence 'inline|stdlib/arena.tl|arena-first-class-api|linux-0'
 expect_failure 'unresolved inline evidence' check_evidence 'inline|stdlib/arena.tl|absent-ledger-witness|linux-0'
+# Matrix aliases and operands of one multiline assertion are one witness.
+expect_failure 'opposing claims' check_pair 'inline|stdlib/arena.tl|arena-first-class-api|linux-0' 'inline|stdlib/arena.tl|arena-first-class-api|windows-0'
+arena_case='fixture|tests/integration/in_arena.tl|'
+restored="${arena_case}"'    (test.assert-true (arena.eq? after home) "in-arena restores active arena")'
+kept="${arena_case}"'    (test.assert-string-eq (& kept) (& expected-kept) "in-arena kept result")'
+check_pair "$restored" "$kept"
+expect_failure 'opposing claims' check_pair "$restored" "$restored"
+expect_failure 'opposing claims' check_pair "${arena_case}      (& noise)" "${arena_case}      (& expected-noise)"
+expect_failure 'no source expression' check_evidence "${arena_case};; A value allocated through a bare arena parameter cannot leave the call"
+gate_case='gate|scripts/verify-compiler-arena-debug.sh|'
+gate_destroy="${gate_case}"'check_operation destroy 134 "tl: never-reset arena destroy"'
+check_pair "$gate_destroy" "${gate_case}"'check_operation pool-install 134 "tl: never-reset arena pool install"'
+expect_failure 'opposing claims' check_pair "$gate_destroy" "$gate_destroy"
+expect_failure 'expected gate assertion' check_evidence "${gate_case}#!/usr/bin/env sh"
+expect_failure 'expected gate assertion' check_evidence "${gate_case}set -eu"
 printf 'call\tfunction:outer\tfunction:absent\n' >> "$w/fixture.events"
 expect_failure 'missing checked declaration' "$w/graph$suffix" "$w/fixture.events"
 

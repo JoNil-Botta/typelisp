@@ -150,8 +150,19 @@ these forms.
 | ID form | Offline check |
 | --- | --- |
 | `inline\|stdlib/arena.tl\|arena-first-class-api\|linux-0` | Exactly one compiler-listed inline test at that path in that configuration |
-| `fixture\|tests/safety/…\|exact line` or `fixture\|tests/integration/…\|exact line` | The named assertion or diagnostic anchor occurs as a whole line |
-| `gate\|scripts/…sh\|exact line` | The named gate case or target anchor occurs as a whole line |
+| `fixture\|tests/safety/…\|exact line` or `fixture\|tests/integration/…\|exact line` | One exact source line identifies a parsed assertion site or a fixture listed in the corresponding test manifest |
+| `gate\|scripts/…sh\|exact line` | One exact line identifies a shell assertion, check, comparison or failure command |
+
+Positive and adversarial evidence for one owner/risk must identify different
+tests or different assertion sites. An inline test retains its identity across
+matrix variants. Two citations into one fixture must resolve to separate
+checks. The fixture reader groups operands of a multiline assertion at its
+start line and recognizes individual boolean conditions. A manifest-listed
+negative compile test can also be identified by its diagnostic source line.
+Comments, repeated exact lines and shell data such as here-documents cannot
+identify assertion sites. An assertion identifies a location for human review.
+The verifier does not execute the cited cases or decide whether they prove
+the stated contract.
 
 Use `JoNil-Botta/typelisp#N` for gap IDs. The explicit maintainer command
 `scripts/verify-stdlib-proof-ledger.sh --refresh-gaps` collects the unique

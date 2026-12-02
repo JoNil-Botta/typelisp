@@ -10266,9 +10266,10 @@
   (:cleanup cleanup-leaf)
   (handle FileHandle (:owned))
   (tag i64))
+(define (cleanup-mixed [mixed : (Tuple (Array (Tuple Leaf i64) 2) i64)]) : unit unit)
 (defstruct Holder
   (:cleanup cleanup-holder)
-  (mixed (Tuple (Array (Tuple Leaf i64) 2) i64)))
+  (mixed (Tuple (Array (Tuple Leaf i64) 2) i64) (:cleanup cleanup-mixed)))
 (define (take-leaf [leaf : Leaf]) : unit unit)
 (define (bad-owner-projection-deep-mixed-repeat [p : Holder]) : unit
   (begin

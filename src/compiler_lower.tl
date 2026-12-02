@@ -28673,7 +28673,9 @@
                           index-name
                           index-var)]
                       [drains? : bool
-                        (lower-for-owned-drain-array? ctx (& source-ty))]
+                        (tc_core.tc-type-reaches-cleanup?
+                          ctx
+                          (ast.clone-ast-type (& source-ty)))]
                       ;; The drain names the state by private names unique to
                       ;; its variables: an exit from a nested loop over the
                       ;; same `for` expansion must not find the inner state.
@@ -28779,23 +28781,6 @@
         (ast.ast-type-cons
           (& (Var index-name))
           (& (ast.ast-type-cons (& (Unit)) (& (ast.ast-type-list-new)))))))))
-
-;; An owned fixed array whose elements need cleanup: cleanup-owning structs or
-;; enums, or fixed arrays of them.
-(define (lower-for-owned-drain-array?
-  [ctx : tc_core.TcContext]
-  [ty : (& ast.AstType)]) : bool
-  (match (tc_core.tc-type-strip-region
-    (tc_core.tc-resolve-type ctx (ast.clone-ast-type ty)))
-    [(Array elem-id _)
-      (let
-        [elem-ty : ast.AstType (tc_core.tc-context-type-get ctx elem-id)]
-        (or
-          (tc_core.tc-cleanup-owning-aggregate-type?
-            ctx
-            (ast.clone-ast-type (& elem-ty)))
-          (lower-for-owned-drain-array? ctx (& elem-ty))))]
-    [_ false]))
 
 ;; Clean the elements a `for` over an owned fixed array has not visited, the
 ;; ones from its hidden index on, in index order (SPEC: "Cleanup-owning
@@ -28915,7 +28900,7 @@
                                   (let
                                     [cleaned : LowerState
                                       (try
-                                        (lower-for-owned-drain-item
+                                        (lower-emit-value-cleanup
                                           ctx
                                           (lower-state-emit
                                             (lower-state-emit
@@ -28947,9 +28932,14 @@
           (lower-diagnostic
             "lower: owned-array drain requires a fixed-array source")))]))
 
-;; A cleanup-owning element runs its declared cleanup, resolved as a global
-;; so no user local can shadow it. A fixed-array element is drained whole.
-(define (lower-for-owned-drain-item
+;; Clean `item`, a value of type `item-ty` held by storage the compiler owns
+;; (SPEC 4.7.1): a cleanup-owning struct or enum runs its declared cleanup,
+;; resolved as a global so no user local can shadow it; a fixed array cleans
+;; its elements in index order, a tuple its slots in order and a box its
+;; contents. A type that carries no cleanup emits nothing. Only the hidden
+;; names are bound while lowering a projection, so no user local can shadow
+;; them.
+(define (lower-emit-value-cleanup
   [ctx : tc_core.TcContext]
   [state : LowerState]
   [type-env : tc_core.TcTypeEnv]
@@ -28957,42 +28947,167 @@
   [index-name : i64]
   [item : ir.CompilerIrValue]
   [item-ty : (& ast.AstType)]) : ResultLowerState
-  (if (tc_core.tc-cleanup-owning-aggregate-type?
-    ctx
-    (ast.clone-ast-type item-ty))
-    (match (lower-cleanup-symbol-for-type
-      ctx
-      state
-      (sym_i64_env.sym-i64-empty)
-      (ast.clone-ast-type item-ty))
-      [(Ok cleanup-symbol)
-        (match (lower-state-alloc-var state)
-          [(Alloc allocated var-id)
-            (Ok
-              (lower-state-emit
-                allocated
-                (Call var-id cleanup-symbol (One item) (Unit))))])]
-      [(Err message) (Err (box (lower-diagnostic message)))])
-    (match (lower-state-alloc-var state)
-      [(Alloc source-state source-var)
-        (match (lower-state-alloc-var source-state)
-          [(Alloc index-state index-var)
-            (lower-for-owned-drain-from
-              ctx
-              (lower-state-emit
+  (cond
+    [(not (tc_core.tc-type-reaches-cleanup? ctx (ast.clone-ast-type item-ty)))
+      (Ok state)]
+    [(tc_core.tc-cleanup-owning-aggregate-type?
+        ctx
+        (ast.clone-ast-type item-ty))
+      (match (lower-cleanup-symbol-for-type
+        ctx
+        state
+        (sym_i64_env.sym-i64-empty)
+        (ast.clone-ast-type item-ty))
+        [(Ok cleanup-symbol)
+          (match (lower-state-alloc-var state)
+            [(Alloc allocated var-id)
+              (Ok
                 (lower-state-emit
-                  index-state
-                  (Mov
+                  allocated
+                  (Call var-id cleanup-symbol (One item) (Unit))))])]
+        [(Err message) (Err (box (lower-diagnostic message)))])]
+    [else
+      (match (lower-state-alloc-var state)
+        [(Alloc source-state source-var)
+          (let
+            [held : LowerState
+              (lower-state-emit
+                source-state
+                (Mov
+                  source-var
+                  item
+                  (lower-one-word-register-storage-type ctx item-ty)))]
+            (match (tc_core.tc-type-strip-region
+              (tc_core.tc-resolve-type ctx (ast.clone-ast-type item-ty)))
+              [(Array _ _)
+                (match (lower-state-alloc-var held)
+                  [(Alloc index-state index-var)
+                    (lower-for-owned-drain-from
+                      ctx
+                      (lower-state-emit
+                        index-state
+                        (Mov index-var (I64 0) (I64)))
+                      type-env
+                      source-name
+                      index-name
+                      source-var
+                      index-var
+                      item-ty)])]
+              [(Tuple elem-tys)
+                (lower-emit-tuple-cleanup
+                  ctx
+                  held
+                  type-env
+                  source-name
+                  index-name
+                  source-var
+                  item-ty
+                  (& (deref elem-tys))
+                  0)]
+              [(Box elem-id)
+                (let
+                  [pools : ast.AstNodePoolContext
+                    (tc_core.tc-context-pools ctx)]
+                  (lower-emit-projection-cleanup
+                    ctx
+                    held
+                    type-env
+                    source-name
+                    index-name
                     source-var
-                    item
-                    (lower-one-word-register-storage-type ctx item-ty)))
-                (Mov index-var (I64 0) (I64)))
-              type-env
-              source-name
-              index-name
-              source-var
-              index-var
-              item-ty)])])))
+                    item-ty
+                    (ast.ast-expr-box-take-with-pools
+                      pools
+                      (ast.ast-node-pool-context-expr-push
+                        pools
+                        (Var source-name)))
+                    (& (tc_core.tc-context-type-get ctx elem-id))))]
+              [_
+                (Err
+                  (box
+                    (lower-diagnostic
+                      "lower: no cleanup for a value of this type")))]))])]))
+
+;; Clean slot `index` and the slots after it of the tuple held in `source-var`.
+(define (lower-emit-tuple-cleanup
+  [ctx : tc_core.TcContext]
+  [state : LowerState]
+  [type-env : tc_core.TcTypeEnv]
+  [source-name : i64]
+  [index-name : i64]
+  [source-var : i64]
+  [tuple-ty : (& ast.AstType)]
+  [elem-tys : (& ast.AstTypeList)]
+  [index : i64]) : ResultLowerState
+  (if (>= index (ast.ast-type-list-len elem-tys))
+    (Ok state)
+    (let
+      [pools : ast.AstNodePoolContext (tc_core.tc-context-pools ctx)]
+      [cleaned : LowerState
+        (try
+          (lower-emit-projection-cleanup
+            ctx
+            state
+            type-env
+            source-name
+            index-name
+            source-var
+            tuple-ty
+            (ast.ast-expr-tuple-ref-with-pools
+              pools
+              (ast.ast-node-pool-context-expr-push pools (Var source-name))
+              index)
+            (&
+              (tc_core.tc-context-type-get
+                ctx
+                (ast.ast-type-list-get
+                  elem-tys
+                  index
+                  (ast.ast-type-id-fallback))))))]
+      (lower-emit-tuple-cleanup
+        ctx
+        cleaned
+        type-env
+        source-name
+        index-name
+        source-var
+        tuple-ty
+        elem-tys
+        (+ index 1)))))
+
+;; Clean the part of type `part-ty` that `projection` reads out of the value
+;; of type `holder-ty` held in `source-var`, bound to `source-name`.
+(define (lower-emit-projection-cleanup
+  [ctx : tc_core.TcContext]
+  [state : LowerState]
+  [type-env : tc_core.TcTypeEnv]
+  [source-name : i64]
+  [index-name : i64]
+  [source-var : i64]
+  [holder-ty : (& ast.AstType)]
+  [projection : i64]
+  [part-ty : (& ast.AstType)]) : ResultLowerState
+  (if (not (tc_core.tc-type-reaches-cleanup? ctx (ast.clone-ast-type part-ty)))
+    (Ok state)
+    (match (try
+      (lower-expr
+        ctx
+        state
+        (sym_i64_env.sym-i64-bind-id
+          (sym_i64_env.sym-i64-empty)
+          source-name
+          source-var)
+        (tc_core.tc-bind-id type-env source-name (ast.clone-ast-type holder-ty))
+        (lower-context-expr-get ctx projection)))
+      [(Expr part-state part-value _)
+        (lower-emit-value-cleanup
+          ctx
+          part-state
+          type-env
+          source-name
+          index-name
+          part-value
+          part-ty)])))
 
 (define (lower-for-owned-step-generated
   [ctx : tc_core.TcContext]

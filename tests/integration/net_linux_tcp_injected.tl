@@ -242,9 +242,9 @@
 (define (pending [api : net.NetAdapter]) : unit
   (set! interest 4)
   (let
-    [errors : (Array i64 4) (array 111 101 110 104)]
+    [errors : (Array i64 5) (array 111 101 110 104 106)]
     [i : i64 0]
-    (while (< i 4)
+    (while (< i 5)
       (let
         [code (array-ref errors i)]
         (start -115)
@@ -305,12 +305,21 @@
   (expect 271 17 1 16)
   (expect 55 17 0 114)
   (expect 271 17 1 4)
-  (expect 55 17 0 106)
+  (expect 55 17 0 0)
   (match (net.tcp-stream-connect api (addr) (limits 8))
     [(StreamOk s)
       (expect 3 17 0 0)
       (net.cleanup-tcp-stream s)]
     [_ (io.panic "committed connect")])
+  (reset)
+  (start -4)
+  (expect 271 17 1 4)
+  (expect 55 17 0 0)
+  (match (net.tcp-stream-connect api (addr) (limits 4))
+    [(StreamOk s)
+      (expect 3 17 0 0)
+      (net.cleanup-tcp-stream s)]
+    [_ (io.panic "connect interrupted before readiness")])
   (reset))
 
 (define (accept-error [r : net.TcpAcceptResult]) : net.NetError

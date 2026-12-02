@@ -15,6 +15,9 @@
 (define (limits [ms : i64]) : net.NetLimits
   (net.NetLimits (net.Deadline (+ (linux.now-ms 0) ms)) net.never-canceled 1024))
 
+(define (canceled) : bool
+  true)
+
 (define (check-transfer [result : net.NetTransfer] [expected : i64]) : unit
   (test.assert-true
     (and (net.status-ok? result.status) (= result.count expected))
@@ -194,6 +197,18 @@
           [(AcceptOk s _)
             (net.cleanup-tcp-stream s)
             (io.panic "unexpected child")])
+        (match (net.tcp-listener-accept!
+          (&mut listener)
+          (net.NetLimits budget.deadline canceled budget.work))
+          [(AcceptError failure)
+            (test.assert-true
+              (match failure.kind
+                [(Canceled) true]
+                [_ false])
+              "accept cancellation")]
+          [(AcceptOk s _)
+            (net.cleanup-tcp-stream s)
+            (io.panic "canceled accept returned a stream")])
         (match (unsafe
           (thread.spawn client (+ (* family 65536) port)))
           [(ThreadSpawnErr _) (io.panic "spawn")]

@@ -149,14 +149,9 @@
                     (sys.option backend fd family req false))]
                 (match step
                   [(PendingError failure)
-                    (cond
-                      [(match failure.kind
-                          [(AlreadyConnected) true]
-                          [_ false])
-                        (return (net.Complete))]
-                      [(sys.pending-connect? failure.code)
-                        (set! phase (WaitConnect))]
-                      [else (return (net.Failed failure))])]
+                    (if (sys.pending-connect? failure.code)
+                      (set! phase (WaitConnect))
+                      (return (net.Failed failure)))]
                   [(Interrupt) unit]
                   [(Blocked) (set! phase (WaitConnect))]
                   [_ (return step)]))])))

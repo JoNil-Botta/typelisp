@@ -146,7 +146,9 @@
 
 ;: Check the result of the initial connect before entering the wait state.
 (define (connect-pending-result? [raw : i64]) : bool
-  (pending-connect? (linux.host-errno raw)))
+  (let
+    [code (linux.host-errno raw)]
+    (or (= code linux.eintr) (pending-connect? code))))
 
 ;: Pending connect results are valid only in the nonblocking connect state machine.
 (define (pending-connect? [code : i64]) : bool

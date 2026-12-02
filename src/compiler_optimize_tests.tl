@@ -77972,10 +77972,10 @@ done:
 ;; single `movzbq`. The reversed pair spells `not c`: when `c` is the comparison
 ;; the source branched on, read by nothing else, the pass flips its predicate
 ;; and emits that same cast, so the negation costs one `setcc`; an integer pair
-;; over any other condition keeps its branch. Two vars become a `Select` only
-;; in the contiguous diamond under a header phi. Arms holding
-;; INSTRUCTIONS are still refused: the pass never moves work above the branch,
-;; so it never speculates.
+;; over any other condition keeps its branch. Two vars become a `Select` on
+;; either join when the condition is a compare only the branch reads. Arms
+;; holding INSTRUCTIONS are still refused: the pass never moves work above the
+;; branch, so it never speculates.
 (define (opt-ifc-instr-kind [instr : (& ir.CompilerIrInstr)]) : i64
   (match instr
     [(Cast _ _ _ _) 1]
@@ -78130,12 +78130,9 @@ done:
        %11 = phi [%12, then], [%0, else] : i64
        return %11"))
 
-;; (f) Two vars, both already computed above the branch, on a join only the
-;; generalised pass can see -- a triangle. It is deliberately NOT folded: this
-;; backend's select lowering re-materialises the mask instead of reusing the
-;; compare's flags, so trading the branch for a cmov here spends more
-;; instructions than it saves. The constant forms have no such trade, so they
-;; convert on exactly this shape.
+;; (f) Two vars, both already computed above the branch, on a triangle whose
+;; source opens with no phi. The compare has no other reader, so the select
+;; lowers off its flags (one `cmov`) and the join folds.
 (define (opt-ifc-var-arms-blocks) : ir.CompilerIrBlockList
   (irt.blocks
     "entry:
@@ -78193,6 +78190,59 @@ done:
        %13 = add %11, %12 : i64
        return %13"))
 
+;; (h) A min chain as inlining leaves it: the first diamond's source opens with
+;; its compare, and the second branches from the first join. Both fold, so the
+;; chain is two selects and no phi.
+(define (opt-ifc-chain-blocks) : ir.CompilerIrBlockList
+  (irt.blocks
+    "entry:
+       %10 = lt %0, %1 : i64
+       branch %10, then, else
+     then:
+       jump merge
+     else:
+       jump merge
+     merge:
+       %11 = phi [%0, then], [%1, else] : i64
+       %12 = gt %11, %1 : i64
+       branch %12, then2, else2
+     then2:
+       jump merge2
+     else2:
+       jump merge2
+     merge2:
+       %13 = phi [%1, then2], [%11, else2] : i64
+       return %13"))
+
+;; (i) A triangle whose arm loads its value. The load could trap on the path
+;; that never wanted it, so the branch stays.
+(define (opt-ifc-load-arm-blocks) : ir.CompilerIrBlockList
+  (irt.blocks
+    "entry:
+       %10 = lt %0, %1 : i64
+       branch %10, arm, merge
+     arm:
+       %12 = load %0 : i64
+       jump merge
+     merge:
+       %11 = phi [%12, arm], [%1, entry] : i64
+       return %11"))
+
+;; (j) Two vars over a compare the join also reads. The bool stays
+;; materialised, the select could only test it, so the branch stays.
+(define (opt-ifc-var-read-again-blocks) : ir.CompilerIrBlockList
+  (irt.blocks
+    "entry:
+       %10 = lt %0, %1 : i64
+       branch %10, arm, merge
+     arm:
+       jump merge
+     merge:
+       %11 = phi [%0, arm], [%1, entry] : i64
+       %12 = cast %10 : bool to i64
+       %13 = add %11, %12 : i64
+       return %13"))
+
 ;; Returns 42 only when every conversion and every refusal holds.
 (define (compiler-optimize-join-select-self-test) : i64
   (let
@@ -78207,6 +78257,10 @@ done:
     [legacy : ir.CompilerIrBlockList (opt-ifc-run (opt-ifc-legacy-blocks))]
     [read-again : ir.CompilerIrBlockList
       (opt-ifc-run (opt-ifc-read-again-blocks))]
+    [chain : ir.CompilerIrBlockList (opt-ifc-run (opt-ifc-chain-blocks))]
+    [load-arm : ir.CompilerIrBlockList (opt-ifc-run (opt-ifc-load-arm-blocks))]
+    [var-read-again : ir.CompilerIrBlockList
+      (opt-ifc-run (opt-ifc-var-read-again-blocks))]
     (cond
       ;; (a) `phi [1, then], [0, else]` is the condition itself: one cast, no
       ;; select, no phi, no negation, and the predicate untouched.
@@ -78249,11 +78303,10 @@ done:
       [(not (= (opt-ifc-count (ir.compiler-ir-block-list-view legacy) 2) 1)) 21]
       [(not (= (opt-ifc-count (ir.compiler-ir-block-list-view legacy) 3) 1)) 22]
       [(not (= (opt-ifc-count (ir.compiler-ir-block-list-view legacy) 1) 0)) 23]
-      ;; (f) the same two computed vars on a newly visible join stay a branch:
-      ;; the select is not widened past the shapes it already covered.
-      [(not (= (opt-ifc-count (ir.compiler-ir-block-list-view vars) 2) 0)) 24]
+      ;; (f) two computed vars on a phi-less triangle fold to one select.
+      [(not (= (opt-ifc-count (ir.compiler-ir-block-list-view vars) 2) 1)) 24]
       [(not (= (opt-ifc-count (ir.compiler-ir-block-list-view vars) 1) 0)) 25]
-      [(not (= (opt-ifc-count (ir.compiler-ir-block-list-view vars) 3) 1)) 26]
+      [(not (= (opt-ifc-count (ir.compiler-ir-block-list-view vars) 3) 0)) 26]
       ;; (g) a comparison the join also reads keeps its predicate, so the
       ;; reversed integer pair keeps its branch: the phi is still there, and
       ;; the source's own comparison is still the untouched `lt`.
@@ -78263,6 +78316,25 @@ done:
         28]
       [(not (= (opt-ifc-count (ir.compiler-ir-block-list-view read-again) 7) 0))
         29]
+      ;; (h) both links of the chain fold.
+      [(not (= (opt-ifc-count (ir.compiler-ir-block-list-view chain) 2) 2)) 30]
+      [(not (= (opt-ifc-count (ir.compiler-ir-block-list-view chain) 3) 0)) 31]
+      ;; (i) a loading arm is refused: the phi stays and no select appears.
+      [(not (= (opt-ifc-count (ir.compiler-ir-block-list-view load-arm) 3) 1))
+        32]
+      [(not (= (opt-ifc-count (ir.compiler-ir-block-list-view load-arm) 2) 0))
+        33]
+      ;; (j) a compare the join also reads keeps the var/var branch.
+      [(not
+          (=
+            (opt-ifc-count (ir.compiler-ir-block-list-view var-read-again) 3)
+            1))
+        34]
+      [(not
+          (=
+            (opt-ifc-count (ir.compiler-ir-block-list-view var-read-again) 2)
+            0))
+        35]
       [else 42])))
 
 (test
@@ -78270,7 +78342,7 @@ done:
   (test.assert-i64-eq
     (compiler-optimize-join-select-self-test)
     42
-    "join selection finds the arms and the merge through the CFG index rather than the block layout, folds the triangle as well as the diamond, and spells a literal 1/0 join as a bool zero-extension, with the reversed pair flipping a single-use comparison's predicate; computed vars still fold to a select in the lowered-if diamond, a comparison the join also reads is never flipped, and an arm holding an instruction is still refused"))
+    "join selection finds the arms and the merge through the CFG index rather than the block layout, folds the triangle as well as the diamond, and spells a literal 1/0 join as a bool zero-extension, with the reversed pair flipping a single-use comparison's predicate; computed vars fold to a select on either join when only the branch reads the compare, a comparison the join also reads is never flipped, and an arm holding an instruction or a load is still refused"))
 
 ;; --- T2-2: load-CSE precision (MF-1 keys, MF-4 call filtering, MF-5 cells) ---
 ;;

@@ -41,6 +41,10 @@
       (unless (= reserved 0) (wire.decoder-fail! d f.error-field at))
       (KexInit (wire.SshSpan 0 d.end) cookie lists follows reserved))))
 
+;: EXT_INFO uses five header bytes and at least nine bytes per name/value pair.
+(define (max-extension-count [lim : (& wire.SshWireLimits)]) : i64
+  (/ (- lim.max-packet-length 5) 9))
+
 ;: Bound the entry count by the configured limit and remaining wire bytes before allocation.
 (define (read-extensions!
   [d : (&mut wire.SshDecoder)]
@@ -50,7 +54,7 @@
     [at d.pos]
     [count (wire.decoder-uint32! d v)]
     (when
-      (> count lim.max-name-list-entries)
+      (> count (max-extension-count lim))
       (wire.decoder-fail! d wire.error-too-many-names at))
     (when
       (> count (/ (wire.decoder-remaining d) 9))
@@ -94,7 +98,7 @@
   (let
     [count (array-length body.entries)]
     (when
-      (> count lim.max-name-list-entries)
+      (> count (max-extension-count lim))
       (f.reject! w wire.error-too-many-names))
     (f.integer! w count 4)
     (let

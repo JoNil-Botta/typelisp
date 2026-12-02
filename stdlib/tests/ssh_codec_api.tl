@@ -2,6 +2,8 @@
 (import stdlib.ssh_wire_core as wire)
 (import stdlib.ssh_codec as ssh)
 (import stdlib.ssh_key_blob as blob)
+(import stdlib.ssh_channel_bodies as ch)
+(import stdlib.ssh_userauth as auth)
 (import stdlib.ssh_message_fields as f)
 (import stdlib.byte_buf as buf)
 (import stdlib.iterator)
@@ -944,6 +946,83 @@
           (test.assert-i64-eq e.code f.error-context "sealed bytes")]
         [_ (test.assert-true false "sealed reader")]))))
 
+(define (extension-count) : unit
+  (let
+    [ctx (ssh.Context true true true false false)]
+    [lim (wire.default-limits)]
+    [ext (fx.hex "07 00000101")]
+    [entry (fx.hex "00000001 61 00000000")]
+    (for [i (iterator.range 0 257)]
+      (set! ext (buf.append-bytes ext (buf.as-bytes (& entry)))))
+    (let
+      [v (buf.as-bytes (& ext))]
+      (roundtrip v (& ctx) (& lim))
+      (set! lim.max-packet-length ext.len)
+      (let
+        [m (message (ssh.decode v (& ctx) (& lim)))]
+        (set! lim.max-packet-length (- ext.len 1))
+        (match (ssh.encode (& m) v (& ctx) (& lim))
+          [(EncodeError e)
+            (test.assert-i64-eq
+              e.code
+              wire.error-too-many-names
+              "extension count budget")]
+          [_ (test.assert-true false "over extension count budget")])))))
+
+;; The modes string starts at payload offset 41 after the empty terminal
+;; name and four dimensions. Expected offsets use the same origin on encode.
+(define (pty-modes [field : String] [code : i64] [offset : i64]) : unit
+  (let
+    [ctx (ssh.initial-context)]
+    [lim (wire.default-limits)]
+    [header
+      (fx.hex
+        "62 00000000 00000007 7074792d726571 00 00000000 00000000 00000000 00000000 00000000")]
+    [suffix (fx.hex field)]
+    [data (buf.append-bytes header (buf.as-bytes (& suffix)))]
+    [v (buf.as-bytes (& data))]
+    (if (= code 0)
+      (roundtrip v (& ctx) (& lim))
+      (let
+        [body
+          (ch.Pty (wire.SshSpan 0 0) 0 0 0 0 (wire.SshSpan 41 (- data.len 41)))]
+        (match (ssh.decode v (& ctx) (& lim))
+          [(Malformed e)
+            (test.assert-i64-eq e.code code "invalid modes")
+            (test.assert-i64-eq e.offset offset "mode error position")]
+          [_ (test.assert-true false "malformed modes decoded")])
+        (match (ssh.encode
+          (& (ssh.ChannelRequest 0 false body))
+          v
+          (& ctx)
+          (& lim))
+          [(EncodeError e)
+            (test.assert-i64-eq e.code code "invalid outgoing modes")
+            (test.assert-i64-eq e.offset offset "outgoing mode error position")]
+          [_ (test.assert-true false "malformed modes encoded")])))))
+
+(define (signed-error-offset [start : i64]) : unit
+  (let
+    [ctx (ssh.initial-context)]
+    [lim (wire.default-limits)]
+    [prefix (fx.hex "32 00000001 ff")]
+    [source
+      (buf.append-bytes
+        (buf.from-array (__tl_make-array u8 start))
+        (buf.as-bytes (& prefix)))]
+    [empty (wire.SshSpan 0 0)]
+    [p (auth.PublicKeyFields empty empty empty empty)]
+    [req (auth.Signed p (wire.SshSpan start prefix.len) empty)]
+    (match (ssh.encode
+      (& (ssh.UserauthRequest req))
+      (buf.as-bytes (& source))
+      (& ctx)
+      (& lim))
+      [(EncodeError e)
+        (test.assert-i64-eq e.code f.error-utf8 "invalid signed username")
+        (test.assert-i64-eq e.offset 5 "signed username payload offset")]
+      [_ (test.assert-true false "invalid signed prefix encoded")])))
+
 (define (main) : i64
   (vectors)
   (malformed)
@@ -952,5 +1031,15 @@
   (private-signature)
   (transcript)
   (boundaries)
+  (extension-count)
+  (pty-modes "0000000b 01 ffffffff 9f 01020304 00" 0 0)
+  (pty-modes "00000000" wire.error-truncated 41)
+  (pty-modes "00000004 9f 112233" wire.error-truncated 42)
+  (pty-modes "00000005 01 00000000" wire.error-truncated 46)
+  (pty-modes "00000002 00 ff" wire.error-trailing 42)
+  (pty-modes "00000004 a0 01 ff 00" 0 0)
+  (pty-modes "00000001 ff" 0 0)
+  (signed-error-offset 0)
+  (signed-error-offset 7)
   (fuzz)
   42)

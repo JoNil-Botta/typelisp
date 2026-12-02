@@ -83,6 +83,30 @@
           (wire.decoder-fail! d f.error-field at))))
     cookie))
 
+;: Validate the bounded RFC 4254 mode stream. Future opcodes stop parsing
+;: because their operand width is unknown. Preserve the whole string span.
+(define (read-modes! [d : (&mut wire.SshDecoder)] [v : (& bytes)] [max : i64]) : wire.SshSpan
+  (let
+    [modes (wire.decoder-string! d v max)]
+    [cursor (wire.decoder-sub (& modes))]
+    (unless
+      d.failed
+      (while (not cursor.failed)
+        (let
+          [opcode (wire.decoder-byte! (&mut cursor) v)]
+          (cond
+            [(= opcode 0)
+              (wire.decoder-finish! (&mut cursor))
+              (break)]
+            [(>= opcode 160) (break)]
+            [else
+              (wire.decoder-take! (&mut cursor) 4)
+              unit])))
+      (when
+        cursor.failed
+        (wire.decoder-fail! d cursor.error.code cursor.error.offset)))
+    modes))
+
 ;: Decode the type-specific fields after the common envelope.
 (define (read-channel-request!
   [d : (&mut wire.SshDecoder)]
@@ -100,7 +124,7 @@
           (wire.decoder-uint32! d v)
           (wire.decoder-uint32! d v)
           (wire.decoder-uint32! d v)
-          (wire.decoder-string! d v lim.max-string-bytes))]
+          (read-modes! d v lim.max-string-bytes))]
       [(X11ReqName)
         (X11Request
           (wire.decoder-boolean! d v)

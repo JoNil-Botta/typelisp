@@ -106,7 +106,8 @@
                 (& (wire.SshSpan (+ prefix.start 1) (- prefix.count 1)))
                 false
                 w.max)]
-            [(SshWireErr e) (f.reject! w e.code)])
+            [(SshWireErr e)
+              (unless w.failed (set! w.failed true) (set! w.error e))])
           (f.reject! w wire.error-length-range))
         (f.part! w v (& sig) true max)]
       [(OtherMethod user service method suffix)

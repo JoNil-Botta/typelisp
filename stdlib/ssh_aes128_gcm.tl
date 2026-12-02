@@ -72,21 +72,40 @@
     (<= (/ body 16) (- hard.blocks used.blocks))
     (<= (+ body 20) (- hard.wire-bytes used.wire-bytes))))
 
+;: Inclusive trigger on successful operations, independent of hard admission.
+(define (soft-reached? [used : (& SshVolume)] [soft : (& SshVolume)]) : bool
+  (or
+    (>= used.packets soft.packets)
+    (>= used.blocks soft.blocks)
+    (>= used.wire-bytes soft.wire-bytes)))
+
 ;: Move the KDF key and IV together. A 12-byte IV uses a variable-size secret owner.
 (defstruct SshKeyMaterial
   (:cleanup close-material)
   (key secret.SecretFixed (:owned))
   (iv secret.SecretBytes (:owned)))
 
-;: Local send key and IV, selected by transport role.
-(defstruct SshSealMaterial
-  (:cleanup close-seal-material)
+;: SSH KDF A (IV) and C (encryption key) for client-to-server traffic.
+(defstruct ClientToServer
+  (:cleanup close-client-to-server)
   (material SshKeyMaterial (:owned)))
 
-;: Peer send key and IV, selected by transport role.
-(defstruct SshOpenMaterial
-  (:cleanup close-open-material)
+;: SSH KDF B (IV) and D (encryption key) for server-to-client traffic.
+(defstruct ServerToClient
+  (:cleanup close-server-to-client)
   (material SshKeyMaterial (:owned)))
+
+;: Select the outgoing KDF direction by local transport role.
+(defenum SshSealMaterial
+  (:cleanup close-seal-material)
+  (ClientSeal ClientToServer (:owned))
+  (ServerSeal ServerToClient (:owned)))
+
+;: Select the incoming KDF direction by local transport role.
+(defenum SshOpenMaterial
+  (:cleanup close-open-material)
+  (ClientOpen ServerToClient (:owned))
+  (ServerOpen ClientToServer (:owned)))
 
 ;: Private fields keep the context, IV, usage and validated limits together for their full lifetime.
 (defstruct SshDirection
@@ -95,7 +114,8 @@
   (iv secret.SecretBytes (:owned) (:opaque))
   (policy SshPolicy (:opaque))
   (cap i64 (:opaque))
-  (usage SshUsage (:opaque)))
+  (usage SshUsage (:opaque))
+  (client? bool (:opaque)))
 
 ;: Move-only outbound owner. A mutable borrow serializes packet invocations.
 (defstruct SshSealState
@@ -148,6 +168,7 @@
 ;: Validate and install fresh KDF material. Clean both inputs on failure.
 (define (new-direction
   [material : SshKeyMaterial]
+  [client? : bool]
   [sequence : u32]
   [p : SshPolicy]
   [limits : (& wire.SshWireLimits)]) : SshDirectionResult
@@ -175,7 +196,8 @@
                   material.iv
                   p
                   limits.max-packet-length
-                  (SshUsage (SshVolume 0 0 0) 0 sequence status)))]
+                  (SshUsage (SshVolume 0 0 0) 0 sequence status)
+                  client?))]
             [(GcmKeyErr _)
               (secret.close-bytes material.iv)
               (InvalidDirection)]))])
@@ -189,7 +211,9 @@
   [seq : u32]
   [policy : SshPolicy]
   [limits : (& wire.SshWireLimits)]) : SshSealStateResult
-  (match (new-direction input.material seq policy limits)
+  (match (match input
+    [(ClientSeal k) (new-direction k.material true seq policy limits)]
+    [(ServerSeal k) (new-direction k.material false seq policy limits)])
     [(DirectionOk d) (SealStateOk (SshSealState d))]
     [(InvalidDirection) (InvalidSealState)]))
 
@@ -199,7 +223,9 @@
   [seq : u32]
   [policy : SshPolicy]
   [limits : (& wire.SshWireLimits)]) : SshOpenStateResult
-  (match (new-direction input.material seq policy limits)
+  (match (match input
+    [(ClientOpen k) (new-direction k.material true seq policy limits)]
+    [(ServerOpen k) (new-direction k.material false seq policy limits)])
     [(DirectionOk d) (OpenStateOk (SshOpenState d))]
     [(InvalidDirection) (InvalidOpenState)]))
 
@@ -230,17 +256,16 @@
     (wire.packet-length-aligned? (& (wire.SshFrameAesGcm)) n)
     (room? (& d.usage.volume) (& d.policy.hard) n)))
 
-;: The borrowed pointer is valid only for a live exact-size direction IV.
+;: Erase the adapter's 12-byte invocation scratch following the synchronous AEAD call.
 (unsafe
-  (define (current-nonce [iv : (MutPtr u8)]) : gcm.GcmNonce
+  (define (wipe-nonce! [p : (MutPtr gcm.GcmNonce)]) : unit
     (let
-      [n : gcm.GcmNonce (gcm.GcmNonce (make-array u8 12))]
-      (for [i (iterator.range 0 12)]
-        (set!
-          (array-ref n.octets i)
-          (unsafe
-            (ptr-read (ptr-offset iv i)))))
-      n)))
+      [words : (MutPtr u32)
+        (unsafe
+          (ptr-cast p : (MutPtr u32)))]
+      (for [i (iterator.range 0 3)]
+        (unsafe
+          (volatile-store! (ptr-offset words i) (cast 0 : u32)))))))
 
 ;: Commit after GCM, including the last unique invocation. The low eight
 ;: bytes advance big-endian without ever writing a wrapped invocation.
@@ -280,9 +305,7 @@
                     (nonce-headroom?
                       (ptr-cast iv : (Ptr u8))
                       d.policy.reserve.packets)))
-                (>= used.packets d.policy.soft.packets)
-                (>= used.blocks d.policy.soft.blocks)
-                (>= used.wire-bytes d.policy.soft.wire-bytes))
+                (soft-reached? (& used) (& d.policy.soft)))
               (RekeyRequired)]
             [else (Ready)])]
         (set!
@@ -358,8 +381,12 @@
           (let
             [nonce : gcm.GcmNonce
               (unsafe
-                (current-nonce iv))]
-            (match (gcm.seal (& state.direction.key) (& nonce) aad body)
+                (ptr-read (ptr-cast iv : (Ptr gcm.GcmNonce))))]
+            [result : gcm.GcmSealResult
+              (gcm.seal (& state.direction.key) (& nonce) aad body)]
+            (unsafe
+              (wipe-nonce! (ptr-addr-of nonce)))
+            (match result
               [(GcmSealOk output)
                 (for [i (iterator.range 0 16)]
                   (set! t (buf.push t (array-ref output.tag.octets i))))
@@ -400,13 +427,17 @@
             (let
               [nonce : gcm.GcmNonce
                 (unsafe
-                  (current-nonce iv))]
-              (match (gcm.open
-                (& state.direction.key)
-                (& nonce)
-                aad
-                body
-                (& expected))
+                  (ptr-read (ptr-cast iv : (Ptr gcm.GcmNonce))))]
+              [result : gcm.GcmOpenResult
+                (gcm.open
+                  (& state.direction.key)
+                  (& nonce)
+                  aad
+                  body
+                  (& expected))]
+              (unsafe
+                (wipe-nonce! (ptr-addr-of nonce)))
+              (match result
                 [(GcmOpenErr _) (OpenRejected)]
                 [(GcmOpenOk plain)
                   (match (wire.open-plain-body (buf.as-bytes (& plain)) 4)
@@ -437,6 +468,16 @@
   (old SshOpenState (:owned))
   (fresh SshOpenMaterial (:owned)))
 
+;: Transport may preserve or strictly reset the sequence, but its local role
+;: cannot change during key exchange. A poisoned connection cannot rekey.
+(define (handoff-valid? [old : (& SshDirection)] [client? : bool] [seq : u32]) : bool
+  (and
+    (= old.client? client?)
+    (or (= seq old.usage.sequence) (= seq (cast 0 : u32)))
+    (match old.usage.status
+      [(Poisoned) false]
+      [_ true])))
+
 ;: Consume the old send owner and install its successor after sending NEWKEYS.
 (define (rekey-seal
   [input : SealHandoff]
@@ -445,11 +486,12 @@
   [limits : (& wire.SshWireLimits)]) : SshSealStateResult
   (let
     [allowed : bool
-      (and
-        (or (= seq input.old.direction.usage.sequence) (= seq (cast 0 : u32)))
-        (match input.old.direction.usage.status
-          [(Poisoned) false]
-          [_ true]))]
+      (handoff-valid?
+        (& input.old.direction)
+        (match (& input.fresh)
+          [(ClientSeal _) true]
+          [_ false])
+        seq)]
     (close-seal input.old)
     (if allowed
       (new-seal input.fresh seq p limits)
@@ -465,11 +507,12 @@
   [limits : (& wire.SshWireLimits)]) : SshOpenStateResult
   (let
     [allowed : bool
-      (and
-        (or (= seq input.old.direction.usage.sequence) (= seq (cast 0 : u32)))
-        (match input.old.direction.usage.status
-          [(Poisoned) false]
-          [_ true]))]
+      (handoff-valid?
+        (& input.old.direction)
+        (match (& input.fresh)
+          [(ClientOpen _) true]
+          [_ false])
+        seq)]
     (close-open input.old)
     (if allowed
       (new-open input.fresh seq p limits)

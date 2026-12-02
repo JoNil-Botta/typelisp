@@ -11,6 +11,8 @@
 (import stdlib.iterator)
 (import stdlib.io)
 (import stdlib.test)
+(cfg test (import stdlib.crypto_aes128_gcm as gcm))
+(cfg test (import stdlib.crypto_aes_core as aes))
 
 (define (key-hex [reverse : bool]) : String
   (if reverse
@@ -54,7 +56,7 @@
 
 (define (sender [key : String] [iv : String] [seq : u32]) : ssh.SshSealState
   (match (ssh.new-seal
-    (ssh.SshSealMaterial (material key iv))
+    (ssh.ClientSeal (ssh.ClientToServer (material key iv)))
     seq
     (policy)
     (& (limits)))
@@ -63,7 +65,7 @@
 
 (define (receiver [key : String] [iv : String] [seq : u32]) : ssh.SshOpenState
   (match (ssh.new-open
-    (ssh.SshOpenMaterial (material key iv))
+    (ssh.ServerOpen (ssh.ClientToServer (material key iv)))
     seq
     (policy)
     (& (limits)))
@@ -168,7 +170,8 @@
     (match (ssh.rekey-seal
       (ssh.SealHandoff
         s
-        (ssh.SshSealMaterial (material (key-hex true) (iv-hex true))))
+        (ssh.ClientSeal
+          (ssh.ClientToServer (material (key-hex true) (iv-hex true)))))
       next
       (policy)
       (& (limits)))
@@ -176,7 +179,8 @@
         (match (ssh.rekey-open
           (ssh.OpenHandoff
             r
-            (ssh.SshOpenMaterial (material (key-hex true) (iv-hex true))))
+            (ssh.ServerOpen
+              (ssh.ClientToServer (material (key-hex true) (iv-hex true)))))
           next
           (policy)
           (& (limits)))
@@ -196,6 +200,7 @@
       [p : buf.ByteBuf (packet false false)]
       [seq : u32 (cast 0 : u32)]
       [r : ssh.SshOpenState (receiver (key-hex (= m 6)) (iv-hex (= m 7)) seq)]
+      [_before : i64 (cfg test gcm.payload-blocks 0)]
       (when
         (< m 3)
         (let
@@ -228,6 +233,13 @@
             15
             16)))
         [(OpenRejected)
+          (cfg
+            test
+            (test.assert-i64-eq
+              gcm.payload-blocks
+              _before
+              "rejection did no plaintext GCTR")
+            unit)
           (test.assert-true (!= m 9) "only unmodified packet succeeds")]
         [(Opened _ _ _)
           (test.assert-true (= m 9) "invalid candidate released output")])
@@ -315,9 +327,15 @@
             [(Opened _ _ _) unit]
             [_ (io.panic "KEX headroom")])]
         [_ (io.panic "early hard refusal")]))
-    (match (send (&mut s) (cast 3 : u32) (& f))
-      [(SealRejected) unit]
-      [_ (io.panic "hard+1")])
+    (let
+      [_before : i64 (cfg test aes.source-work 0)]
+      (match (send (&mut s) (cast 3 : u32) (& f))
+        [(SealRejected) unit]
+        [_ (io.panic "hard+1")])
+      (cfg
+        test
+        (test.assert-i64-eq aes.source-work _before "hard refusal did no AES")
+        unit))
     (let
       [usage : (& s ssh.SshUsage) (ssh.seal-usage (& s))]
       (test.assert-i64-eq usage.volume.blocks 6 "encrypted blocks")
@@ -328,16 +346,251 @@
   (let
     [f : buf.ByteBuf (frame false)]
     [s : ssh.SshSealState
-      (sender (key-hex false) "01020304ffffffffffffffff" (cast 0 : u32))]
-    (match (send (&mut s) (cast 0 : u32) (& f))
-      [(Sealed _ (Exhausted)) unit]
-      [_ (io.panic "last unique invocation")])
-    (match (send (&mut s) (cast 1 : u32) (& f))
+      (sender (key-hex false) "01020304fffffffffffffffe" (cast 0 : u32))]
+    [r : ssh.SshOpenState
+      (receiver (key-hex false) "01020304fffffffffffffffe" (cast 0 : u32))]
+    (test.assert-true
+      (match (ssh.seal-usage (& s)).status
+        [(RekeyRequired) true]
+        [_ false])
+      "initial invocation budget reserves the last two packets")
+    (for [i (iterator.range 0 2)]
+      (match (send (&mut s) (cast i : u32) (& f))
+        [(Sealed p hint)
+          (test.assert-true
+            (match hint
+              [(RekeyRequired) (= i 0)]
+              [(Exhausted) (= i 1)]
+              [_ false])
+            "last two invocations")
+          (match (ssh.open!
+            (&mut r)
+            (cast i : u32)
+            (ssh.header (& p))
+            (ssh.ciphertext (& p))
+            (ssh.tag (& p)))
+            [(Opened _ _ hint)
+              (test.assert-true
+                (match hint
+                  [(RekeyRequired) (= i 0)]
+                  [(Exhausted) (= i 1)]
+                  [_ false])
+                "last two authenticated receives")]
+            [_ (io.panic "last receive")])]
+        [_ (io.panic "last send")]))
+    (match (send (&mut s) (cast 2 : u32) (& f))
       [(SealRejected) unit]
       [_ (io.panic "wrapped nonce")])
+    (match (receive (&mut r) (cast 2 : u32) (& (packet false false)))
+      [(OpenRejected) unit]
+      [_ (io.panic "wrapped receive")])
+    (ssh.close-open r)
     (ssh.close-seal s)))
 
+(define (server-direction) : unit
+  (let
+    [n : u32 (cast 86 : u32)]
+    (match (ssh.new-seal
+      (ssh.ServerSeal
+        (ssh.ServerToClient (material (key-hex true) (iv-hex true))))
+      n
+      (policy)
+      (& (limits)))
+      [(SealStateOk s)
+        (match (ssh.new-open
+          (ssh.ClientOpen
+            (ssh.ServerToClient (material (key-hex true) (iv-hex true))))
+          n
+          (policy)
+          (& (limits)))
+          [(OpenStateOk r)
+            (kat (&mut s) (&mut r) true false n)
+            (kat (&mut s) (&mut r) true true (+ n (cast 1 : u32)))
+            (ssh.close-open r)]
+          [_ (io.panic "client receive")])
+        (ssh.close-seal s)]
+      [_ (io.panic "server send")])))
+
+(define (arithmetic) : unit
+  (let
+    [soft : ssh.SshVolume (ssh.SshVolume 2147483648 4294967294 1000)]
+    [hard : ssh.SshVolume (ssh.SshVolume 4294967296 4294967296 2000)]
+    [reserve : ssh.SshVolume (ssh.SshVolume 1 1 36)]
+    [p : ssh.SshPolicy (ssh.SshPolicy soft hard reserve)]
+    (for [i (iterator.range 0 3)]
+      (test.assert-true
+        (=
+          (ssh.soft-reached? (& (ssh.SshVolume (+ 2147483647 i) 0 0)) (& soft))
+          (> i 0))
+        "2^31 packet trigger")
+      (test.assert-true
+        (=
+          (ssh.soft-reached? (& (ssh.SshVolume 0 (+ 4294967293 i) 0)) (& soft))
+          (> i 0))
+        "block trigger")
+      (test.assert-true
+        (=
+          (ssh.soft-reached? (& (ssh.SshVolume 0 0 (+ 999 i))) (& soft))
+          (> i 0))
+        "wire byte trigger")
+      (test.assert-true
+        (=
+          (ssh.room? (& (ssh.SshVolume 0 (+ 4294967294 i) 0)) (& hard) 16)
+          (< i 2))
+        "2^32 block ceiling")
+      (test.assert-true
+        (= (ssh.room? (& (ssh.SshVolume 0 0 (+ 1963 i))) (& hard) 16) (< i 2))
+        "absolute wire byte ceiling"))
+    (test.assert-true
+      (ssh.policy-valid? (& p) 32)
+      "soft plus overshoot and reserve")
+    (set! p.hard.blocks 4294967297)
+    (test.assert-true (not (ssh.policy-valid? (& p) 32)) "excess block cap")
+    (set! p.hard.blocks 4294967296)
+    (set! p.soft.blocks 4294967295)
+    (test.assert-true
+      (not (ssh.policy-valid? (& p) 32))
+      "insufficient block reserve")
+    (set! p.soft.blocks 1)
+    (set! p.soft.packets 2147483649)
+    (test.assert-true
+      (not (ssh.policy-valid? (& p) 16))
+      "excess packet trigger")
+    (set! p.soft.packets 1)
+    (set! p.hard.wire-bytes 9223372036854775807)
+    (set! p.soft.wire-bytes 9223372036854775807)
+    (test.assert-true
+      (not (ssh.policy-valid? (& p) 16))
+      "headroom addition cannot wrap")
+    (set! p.soft.wire-bytes 1)
+    (test.assert-true (ssh.policy-valid? (& p) 4294967264) "RFC maximum body")
+    (test.assert-true
+      (not (ssh.policy-valid? (& p) 4294967265))
+      "RFC maximum plus one")))
+
+(define (invalid-inputs) : unit
+  (let
+    [zero : u32 (cast 0 : u32)]
+    [f : buf.ByteBuf (frame false)]
+    [s : ssh.SshSealState (sender (key-hex false) (iv-hex false) zero)]
+    [r : ssh.SshOpenState (receiver (key-hex false) (iv-hex false) zero)]
+    [p : buf.ByteBuf
+      (fixture.hex
+        "00000010cfcba4d6f9283b469adf9cacb0993d8b94e8d44c40dfa5763ba48c24cf06e363")]
+    ; AsyncSSH produced this valid tag over an all-zero body (padding_length=0).
+    (match (receive (&mut r) zero (& p))
+      [(OpenRejected) unit]
+      [_ (io.panic "invalid authenticated padding")])
+    (match (ssh.rekey-open
+      (ssh.OpenHandoff
+        r
+        (ssh.ServerOpen
+          (ssh.ClientToServer (material (key-hex true) (iv-hex true)))))
+      zero
+      (policy)
+      (& (limits)))
+      [(InvalidOpenState) unit]
+      [(OpenStateOk bad)
+        (ssh.close-open bad)
+        (io.panic "revived poison")])
+    (for [n (iterator.range 15 18)]
+      (test.assert-true
+        (= (ssh.can-seal? (& s) zero (part (& f) 0 4) n) (= n 16))
+        "length/alignment preflight"))
+    (buf.bytes-set! (buf.as-mut-bytes (&mut f)) 4 (cast 15 : u8))
+    (match (send (&mut s) zero (& f))
+      [(SealRejected) unit]
+      [_ (io.panic "empty payload")])
+    (test.assert-i64-eq
+      (ssh.seal-usage (& s)).volume.packets
+      0
+      "empty refused before AES")
+    (ssh.close-seal s)
+    (match (ssh.new-seal
+      (ssh.ClientSeal (ssh.ClientToServer (material (key-hex false) "010203")))
+      zero
+      (policy)
+      (& (limits)))
+      [(InvalidSealState) unit]
+      [(SealStateOk bad)
+        (ssh.close-seal bad)
+        (io.panic "short IV")])
+    (match (secret.bytes-from-bytes (part (& f) 0 12) 12)
+      [(SecretBytesOk iv)
+        (match (ssh.new-open
+          (ssh.ServerOpen
+            (ssh.ClientToServer
+              (ssh.SshKeyMaterial (secret.fixed-zero (secret.Secret32)) iv)))
+          zero
+          (policy)
+          (& (limits)))
+          [(InvalidOpenState) unit]
+          [(OpenStateOk bad)
+            (ssh.close-open bad)
+            (io.panic "AES-256 key")])]
+      [_ (io.panic "IV allocation")])))
+
+; Test probe over retained, arena-live storage of at least two allocated words.
+(unsafe
+  (define (retired? [h : secret.SecretHandle]) : bool
+    (let
+      [data : (MutPtr u8)
+        (unsafe
+          (secret.storage-data h.storage))]
+      (and
+        (not
+          (unsafe
+            (secret.storage-live? h.storage h.generation)))
+        (all? [i (iterator.range 0 16)]
+          (=
+            (unsafe
+              (ptr-read (ptr-offset data i)))
+            (cast 0 : u8)))))))
+
+(define (retirement) : unit
+  (let
+    [m : ssh.SshKeyMaterial (material (key-hex true) (iv-hex true))]
+    [key : secret.SecretHandle m.key.handle]
+    [iv : secret.SecretHandle m.iv.handle]
+    (match (ssh.new-seal
+      (ssh.ServerSeal (ssh.ServerToClient m))
+      (cast 0 : u32)
+      (policy)
+      (& (limits)))
+      [(SealStateOk owner)
+        (test.assert-true
+          (unsafe
+            (retired? key))
+          "retired KDF key")
+        (let
+          [fresh : ssh.SshKeyMaterial (material (key-hex false) (iv-hex false))]
+          [fresh-key : secret.SecretHandle fresh.key.handle]
+          [fresh-iv : secret.SecretHandle fresh.iv.handle]
+          (match (ssh.rekey-seal
+            (ssh.SealHandoff owner (ssh.ClientSeal (ssh.ClientToServer fresh)))
+            (cast 0 : u32)
+            (policy)
+            (& (limits)))
+            [(InvalidSealState) unit]
+            [(SealStateOk bad)
+              (ssh.close-seal bad)
+              (io.panic "changed local role")])
+          (test.assert-true
+            (and
+              (unsafe
+                (retired? iv))
+              (unsafe
+                (retired? fresh-key))
+              (unsafe
+                (retired? fresh-iv)))
+            "failed handoff wipes retired IV and all rejected fresh material"))]
+      [_ (io.panic "retirement setup")])))
+
 (define (main) : i64
+  (retirement)
+  (arithmetic)
+  (invalid-inputs)
+  (server-direction)
   (boundaries)
   (mutations)
   (splits)

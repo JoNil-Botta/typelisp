@@ -1,0 +1,85 @@
+file wrong-role.tl
+(import stdlib.ssh_aes128_gcm as ssh)
+(define (bad [input : ssh.ServerToClient]) : ssh.SshSealMaterial
+  (ssh.ClientSeal input))
+end-file
+
+file clone.tl
+(import stdlib.clone)
+(import stdlib.ssh_aes128_gcm as ssh)
+(define (bad [state : (& state ssh.SshSealState)]) : ssh.SshSealState
+  (clone.deep (deref state)))
+end-file
+
+file moved.tl
+(import stdlib.ssh_aes128_gcm as ssh)
+(define (bad [state : ssh.SshOpenState]) : u32
+  (ssh.close-open state)
+  (ssh.open-usage (& state)).sequence)
+end-file
+
+file iv.tl
+(import stdlib.ssh_aes128_gcm as ssh)
+(define (bad [state : (& ssh.SshOpenState)]) : u32
+  state.direction.usage.sequence)
+end-file
+
+# Focused developer matrix. The stdlib fixture manifest runs the same public
+# driver at its native default on both hosts.
+case ssh-protection-native
+source stdlib/tests/ssh_aes128_gcm_api.tl
+args --stdlib-root {{root}}/stdlib --no-prebuilt-stdlib --cfg test
+do tl-run
+target -
+opt 0 1 2
+exit 42
+
+case ssh-protection-cross-target
+source stdlib/tests/ssh_aes128_gcm_api.tl
+args --stdlib-root {{root}}/stdlib --no-prebuilt-stdlib
+target linux-x86_64 windows-x86_64
+opt 0 1 2
+assemble
+
+case ssh-protection-primitive-boundary
+do none
+target -
+opt -
+in file stdlib/ssh_aes128_gcm.tl
+match \(gcm\.seal
+match \(gcm\.open
+match \(wire\.open-plain-body
+not-match \(import stdlib\.(crypto_ghash|crypto_aes_core|ffi|process)
+not-match \(define \((sbox|expand-key|ghash|gctr|tag-equal|encode-frame|frame-plan)
+
+case ssh-protection-wrong-role
+do none
+target -
+opt -
+run check "{{work}}/wrong-role.tl" --stdlib-root "{{root}}/stdlib"
+exit nonzero
+stderr contains type mismatch
+
+case ssh-protection-clone-rejected
+do none
+target -
+opt -
+run check "{{work}}/clone.tl" --stdlib-root "{{root}}/stdlib"
+exit nonzero
+stderr contains gen-clone: unsupported cleanup-owning type
+
+case ssh-protection-moved-rejected
+do none
+target -
+opt -
+run check "{{work}}/moved.tl" --stdlib-root "{{root}}/stdlib"
+exit nonzero
+stderr contains use of moved value
+
+case ssh-protection-hidden-state
+do none
+target -
+opt -
+run check "{{work}}/iv.tl" --stdlib-root "{{root}}/stdlib"
+exit nonzero
+stderr contains opaque

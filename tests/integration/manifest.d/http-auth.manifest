@@ -1,0 +1,2 @@
+# Checked-head authentication challenge parsing.
+http_auth_challenges|all|0,1,2|tests/integration/http_auth_challenges.tl|0|-|-|-|stage-stdlib

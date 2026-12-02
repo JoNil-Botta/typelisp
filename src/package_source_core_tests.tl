@@ -55,11 +55,11 @@
 (test
   package-source-skips-package-test-directories
   (if (and
-    (pkgsrc.package-source-skip-dir? "target")
-    (pkgsrc.package-source-skip-dir? ".git")
-    (pkgsrc.package-source-skip-dir? "tests")
-    (not (pkgsrc.package-source-skip-dir? "tests_extra"))
-    (not (pkgsrc.package-source-skip-dir? "src")))
+    (pkgsrc.package-source-skip-dir? "target" true)
+    (pkgsrc.package-source-skip-dir? ".git" true)
+    (pkgsrc.package-source-skip-dir? "tests" true)
+    (not (pkgsrc.package-source-skip-dir? "tests_extra" true))
+    (not (pkgsrc.package-source-skip-dir? "src" true)))
     unit
     (io.panic "package-source: skip-dir self-test mismatch")))
 
@@ -194,7 +194,8 @@
       (compiler_load.compiler-pkg-settings-empty)
       ""
       ""
-      "")))
+      ""
+      (compiler_load.compiler-pkg-unread-lock))))
 
 (cfg
   test
@@ -763,9 +764,13 @@
         [a-name : String "a.tl"]
         [a : String (fs.path-join (& root) (& a-name))]
         [nested-name : String "typelisp.lock.stage.1.2.3.tl"]
-        [nested-dir-name : String "sub"]
+        [nested-dir-name : String "src"]
         [sub : String (fs.path-join (& root) (& nested-dir-name))]
         [resembling : String (fs.path-join (& sub) (& nested-name))]
+        [private : String (fs.path-join (& root) ".typelisp-package-edit")]
+        [nested : String (fs.path-join (& sub) ".typelisp-package-edit")]
+        [ignored : String (fs.path-join (& private) "ignored.tl")]
+        [ordinary : String (fs.path-join (& nested) "ordinary.tl")]
         [stage-dir-name : String "typelisp.lock.stage.4.5.6"]
         [stage-dir : String (fs.path-join (& root) (& stage-dir-name))]
         [hidden-name : String "hidden.tl"]
@@ -784,6 +789,14 @@
             (match (fs.try-mkdir-if-missing (& stage-dir))
               [(OkIoUnit) true]
               [(ErrIoUnit _) false])
+            (match (fs.try-mkdir-if-missing (& private))
+              [(OkIoUnit) true]
+              [_ false])
+            (match (fs.try-mkdir-if-missing (& nested))
+              [(OkIoUnit) true]
+              [_ false])
+            (package-source-binding-test-write (& ignored) "(hidden)\n")
+            (package-source-binding-test-write (& ordinary) "(ordinary)\n")
             (package-source-binding-test-write (& a) "(a)\n")
             (package-source-binding-test-write (& resembling) "(r)\n")
             (package-source-binding-test-write (& hidden) "(h)\n")
@@ -808,10 +821,24 @@
           [(Ok items)
             (unless
               (and
-                (= (svec.len (& items)) 2)
+                (= (svec.len (& items)) 3)
+                (pkgsrc.package-source-path-eligible-for-root?
+                  (& root)
+                  (& ordinary))
+                (not
+                  (pkgsrc.package-source-path-eligible-for-root?
+                    (& root)
+                    (& ignored)))
+                (string.eq
+                  (svec.get (& items) 1 "")
+                  (compiler_load.compiler-load-normalize-path ordinary))
                 (string.eq (svec.get (& items) 0 "") expected-a)
-                (string.eq (svec.get (& items) 1 "") expected-resembling))
+                (string.eq (svec.get (& items) 2 "") expected-resembling))
               (io.panic "package-source: stage-named entries were scanned"))])
+        (package-source-binding-test-remove (& ordinary))
+        (package-source-binding-test-remove (& ignored))
+        (fs.try-remove-dir-if-exists (& nested))
+        (fs.try-remove-dir-if-exists (& private))
         (package-source-binding-test-remove (& hidden))
         (package-source-binding-test-remove (& stage-file))
         (package-source-binding-test-remove (& resembling))

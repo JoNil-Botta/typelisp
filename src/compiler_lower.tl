@@ -72056,7 +72056,9 @@
       [(Param name ty _)
         (let
           [source-ty : ast.AstType
-            (tc_core.tc-type-without-regions (tc_core.tc-resolve-type ctx ty))]
+            (tc_core.tc-type-without-regions
+              (tc_core.tc-type-strip-invalidate
+                (tc_core.tc-resolve-type ctx ty)))]
           [physical-value : ir.CompilerIrValue (Var physical-index)]
           [classification : LowerCAbiAggregate
             (lower-internal-param-class
@@ -72663,6 +72665,131 @@
   [ty : ast.AstType]) : bool
   (lower-supported-reference-type? ctx ty))
 
+(define (lower-function-reference-support-diagnostic) : cdiag.CompilerDiagnostic
+  (lower-diagnostic (lower-reference-support-message)))
+
+;; Only direct mutable references to callable parameters need this check.
+;; Keep the normal check path to a signature scan, with no reachability state
+;; or IR allocation for programs without a candidate.
+(define (lower-param-list-has-unsupported-callable-reference?
+  [ctx : tc_core.TcContext]
+  [module-id : i64]
+  [params : (& ast.AstParamList)]) : bool
+  (for [index (iterator.range 0 (ast.ast-param-list-len params))]
+    (match (ast.ast-param-list-get params index (ast.ast-param-fallback))
+      [(Param _ ty _)
+        (match (& ty)
+          [(MutRef _ inner)
+            (match (tc_core.tc-context-type-get ctx inner)
+              [(Func _ _)
+                (let
+                  [module : String (ci.intern-syntax-name-text-or module-id "")]
+                  [decl-ctx : tc_core.TcContext
+                    (tc_core.tc-context-with-module-id ctx (& module) module-id)]
+                  (unless
+                    (lower-supported-function-param-type? decl-ctx ty)
+                    (return true)))]
+              [_ unit])]
+          [_ unit])]))
+  false)
+
+(define (lower-program-has-unsupported-callable-reference-parameter?
+  [ctx : tc_core.TcContext]
+  [program : (& ast.AstProgram)]) : bool
+  (match program
+    [(Program decls)
+      (let
+        [module-id : i64 cbi.compiler-builtin-id-fix-empty]
+        (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
+          (match (ast.ast-decl-unwrapped
+            (ast.ast-decl-list-ref-borrowed decls index))
+            [(Module next) (set! module-id next)]
+            [(DefFn _ _ params _ _ _)
+              (when
+                (and
+                  (!= module-id cbi.compiler-builtin-id-fix-stdlib_dot_comptime)
+                  (lower-param-list-has-unsupported-callable-reference?
+                    ctx
+                    module-id
+                    (& params)))
+                (return true))]
+            [_ unit]))
+        false)]))
+
+(define (lower-source-keep-all-decls?
+  [load-state : (& load.CompilerLoadSessionState)]) : bool
+  (>
+    (array-length
+      (load.compiler-load-session-state-tli-source-stdlib-needed load-state))
+    0))
+
+(define (lower-reachable-unsupported-callable-reference-parameter?
+  [entry-path : (& str)]
+  [ctx : tc_core.TcContext]
+  [pools : ast.AstNodePoolContext]
+  [program : ast.AstProgram]
+  [paths : ast.AstDeclPathList]) : bool
+  (let
+    [state : CompilerLowerState (compiler-lower-state-new)]
+    [_entry : unit
+      (lower-entry-main-selection-install!
+        state
+        (lower-entry-main-selection-for-program
+          state
+          entry-path
+          (& program)
+          (& paths)))]
+    [names : LowerNameEnv
+      (match (& program)
+        [(Program decls)
+          (lower-name-env-from-decls-with-state
+            state
+            decls
+            (& paths)
+            (string.copy entry-path)
+            Nil)])]
+    [pruned : LowerPrunedProgramWithPlan
+      (lower-prune-unreachable-functions-with-plan
+        state
+        pools
+        (string.copy entry-path)
+        program
+        paths
+        names)]
+    (compiler-lower-state-release-arenas! state)
+    (match (& pruned)
+      [(Program kept _ _)
+        (lower-program-has-unsupported-callable-reference-parameter? ctx kept)])))
+
+(define (lower-checked-program-has-unsupported-callable-reference-parameter?
+  [load-state : (& load.CompilerLoadSessionState)]
+  [entry-path : (& str)]
+  [ctx : tc_core.TcContext]
+  [paths : ast.AstDeclPathList]) : bool
+  (let
+    [program : ast.AstProgram (tc_core.tc-context-program ctx)]
+    [pools : ast.AstNodePoolContext (tc_core.tc-context-pools ctx)]
+    [saved : ast.AstPoolSelection (ast.ast-pool-selection-save)]
+    (unsafe
+      (ast.ast-node-pool-context-install! pools))
+    (let
+      [unsupported? : bool
+        (and
+          (lower-program-has-unsupported-callable-reference-parameter?
+            ctx
+            (& program))
+          (or
+            (lower-source-keep-all-decls? load-state)
+            (lower-reachable-unsupported-callable-reference-parameter?
+              entry-path
+              ctx
+              pools
+              program
+              paths)))]
+      (unsafe
+        (ast.ast-pool-selection-restore! saved))
+      unsupported?)))
+
 (define (lower-type-contains-inline-aggregate?
   [ctx : tc_core.TcContext]
   [ty : ast.AstType]) : bool
@@ -72745,7 +72872,7 @@
     (lower-param-list-contains-unsupported-reference? ctx params)
     (not (lower-supported-reference-type? ctx (ast.clone-ast-type (& ret)))))
     (ResultLowerFunction.Err
-      (box (lower-diagnostic (lower-reference-support-message))))
+      (box (lower-function-reference-support-diagnostic)))
     (let
       [param-count : i64 (lower-param-count params)]
       [ret-ty : ast.AstType
@@ -78090,11 +78217,7 @@
               ;; optimize, and codegen are gated on reachability. This up-front
               ;; walk records the dense declaration selection consumed by the
               ;; final linear prune.
-              (match (if (>
-                (array-length
-                  (load.compiler-load-session-state-tli-source-stdlib-needed
-                    (& load-state)))
-                0)
+              (match (if (lower-source-keep-all-decls? (& load-state))
                 (Program
                   (lower-global-shared-view specialized)
                   (lower-global-shared-view specialized-paths)

@@ -1424,8 +1424,11 @@
           limits.stdout-bytes
           limits.stderr-bytes))
         (OkProcessChild child)
-        (child-error-public
-          (ProcessSpawnFailed "process: could not attach capture limits")))]
+        (begin
+          ;; The tree is already running: stop and reap it before reporting.
+          (cleanup-process-child child)
+          (child-error-public
+            (ProcessSpawnFailed "process: could not attach capture limits"))))]
     [(ErrProcessChild error) (child-error-public error)]))
 
 ;: Start an isolated test-harness child wired to a parent result channel and

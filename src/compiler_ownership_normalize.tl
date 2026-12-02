@@ -1378,9 +1378,12 @@
 ;; A pattern node as the normalizer sees it: variant and literal tests are
 ;; opaque reads of their position.
 (defenum NormalizePattern
-  (Wildcard)
+  ;; True when the arm takes its enum owner's shell over, as for `Test`.
+  (Wildcard bool)
   (Bind typed.TypedBinderId)
-  (Test)
+  ;; True when the arm takes its enum owner's shell over
+  ;; (`typed.TypedPattern.Variant`).
+  (Test bool)
   (Tuple)
   ;; An arm's binding or-pattern: its children are the candidate patterns.
   (Alternatives)
@@ -1416,8 +1419,10 @@
   (Return bool)
   ;; A call through its checked signature; the key is the declared callee's
   ;; canonical name key, or -1 for a callee value. Arguments are its children.
-  ;; The first flag marks a call of the declared cleanup function of its
-  ;; argument's type: it discharges a cleanup obligation. The second marks a
+  ;; The first flag marks a call that takes over the cleanup obligation of an
+  ;; owner passed by value: a constructor, the declared cleanup function of
+  ;; its argument's type, or a function whose parameter then owns it (any
+  ;; declared or indirect call, not a foreign one). The second marks a
   ;; call through a function value, its child 0. Last, the typed type record
   ;; of the callee's signature (-1 when not yet read): the call relates its
   ;; operands and result through it (`normalize-region-edges`). Then the
@@ -1638,11 +1643,14 @@
             [(typed.TypedPattern.Bind id)
               (NormalizePattern.Bind
                 (typed.TypedBinderId (normalize-handle-copy id.handle)))]
-            [(typed.TypedPattern.Wildcard) NormalizePattern.Wildcard]
+            [(typed.TypedPattern.Wildcard shell?)
+              (NormalizePattern.Wildcard shell?)]
             [(typed.TypedPattern.Tuple) NormalizePattern.Tuple]
             [(typed.TypedPattern.Alternatives) NormalizePattern.Alternatives]
             [(typed.TypedPattern.Slice) NormalizePattern.Slice]
-            [_ NormalizePattern.Test])))]
+            [(typed.TypedPattern.Variant _ shell?)
+              (NormalizePattern.Test shell?)]
+            [_ (NormalizePattern.Test false)])))]
     [(typed.TypedOperation.MovePlace _)
       (NormalizeOperationResult.Ok NormalizeOperation.TakePlace)]
     [(typed.TypedOperation.AssignPlace _)
@@ -1828,6 +1836,9 @@
   ;; flag the place walk sets while forming it.
   (formed-fixed bool)
   (walk-fixed bool)
+  ;; The position of the arm pattern being walked when it takes its enum
+  ;; owner's shell over (`normalize-shell-taken!`), or -1.
+  (arm-shell i64)
   ;; Bindings recorded by match patterns awaiting their arm's block, and
   ;; whether each position is owned box contents (its place is the box).
   (pattern-binders (__tl_dyn-array typed.TypedBinderId))
@@ -2275,9 +2286,13 @@
             [(typed.TypedCallKind.Indirect _) true]
             [_ false])]
         ;; A constructor takes owners over into its value, as the declared
-        ;; cleanup function discharges them.
+        ;; cleanup function discharges them; any other function takes an
+        ;; owner passed by value over into its parameter, which owns its
+        ;; obligation (SPEC 4.7.1). A foreign function only borrows.
         [discharge? : bool
           (match (& call.kind)
+            [(typed.TypedCallKind.Declared _) true]
+            [(typed.TypedCallKind.Indirect _) true]
             [(typed.TypedCallKind.Discharge _) true]
             [(typed.TypedCallKind.Construct) true]
             [_ false])]
@@ -2766,6 +2781,7 @@
             [(typed.TypedBinderKind.MoveAwareOwner _) false]
             [(typed.TypedBinderKind.Affine) false]
             [(typed.TypedBinderKind.InvalidateParameter _) true]
+            [(typed.TypedBinderKind.OwnerParameter _) true]
             ;; Initialized by the first child of the place formed on it.
             [(typed.TypedBinderKind.Temporary) false]
             [(typed.TypedBinderKind.Global _) false]
@@ -2783,7 +2799,8 @@
             global?
             binder.name
             (match (& binder.kind)
-              [(typed.TypedBinderKind.Owner declared?)
+              [(or (typed.TypedBinderKind.Owner declared?)
+                   (typed.TypedBinderKind.OwnerParameter declared?))
                 (if declared?
                   1
                   10)]
@@ -2968,6 +2985,7 @@
               (match (& binder.kind)
                 [(typed.TypedBinderKind.Parameter) 1]
                 [(typed.TypedBinderKind.InvalidateParameter _) 1]
+                [(typed.TypedBinderKind.OwnerParameter _) 1]
                 [(typed.TypedBinderKind.Capture) 2]
                 [_ 0])]
             [(typed.TypedBinderView.Err error)
@@ -2995,10 +3013,17 @@
               (when
                 frame-view-param?
                 (normalize-push! state.frame-view-places place))]
-            [_brand : unit
-              (when
-                (>= (normalize-binder-lifetime (& state) place) 0)
-                (try (normalize-brand-owner! state place)))]
+            [_owner : unit
+              (cond
+                [(>= (normalize-binder-lifetime (& state) place) 0)
+                  (try (normalize-parameter-owner! state place 5))]
+                [(normalize-let-owner? (normalize-binder-owner (& state) place))
+                  (try
+                    (normalize-parameter-owner!
+                      state
+                      place
+                      (normalize-binder-owner (& state) place)))]
+                [else unit])]
             (when
               (> kind 0)
               (let
@@ -4076,19 +4101,22 @@
             (normalize-place-id (& state) sentinel))
           source))]))
 
-;; An `:invalidate` parameter's brand obligation (owner kind 5): a marker
-;; local set at entry (as a parameter is), ended by `EndBrand`, and required
-;; empty at every exit of the function.
-(define (normalize-brand-owner!
+;; A parameter's obligation, owned for the whole function: an `:invalidate`
+;; parameter's brand (owner kind 5), a marker ended by `EndBrand`, or a
+;; cleanup-owning by-value parameter's (`normalize-let-owner?`), discharged as
+;; a `let` owner's is. Its marker local is set at entry (as a parameter is) and
+;; required empty at every exit of the function.
+(define (normalize-parameter-owner!
   [state : (&mut state NormalizeState)]
-  [place : i64]) : NormalizeUnit
+  [place : i64]
+  [kind : i64]) : NormalizeUnit
   (let
     [source : own.OwnershipSource
       (try (normalize-place-source-copy! state place))]
     [marker : i64 (try (normalize-local! state 1 true (& source)))]
     (try (normalize-charge! state 0 4 0))
     (normalize-push! state.owner-places place)
-    (normalize-push! state.owner-kinds 5)
+    (normalize-push! state.owner-kinds kind)
     (normalize-push! state.owner-depths 0)
     (normalize-push! state.owner-markers marker)
     (set! state.owner-count (+ state.owner-count 1))
@@ -8838,6 +8866,98 @@
 
 ;; A box, fixed-array, dynamic-array or tuple literal whose value carries a
 ;; cleanup obligation (SPEC 4.7.1): it owns its operands' obligations.
+;; The place a store's receiver loan `loan` names: through an implicit
+;; reborrow of a reference binder (a slice store through
+;; `(&mut r (Slice T))`), the binder's referent.
+(define (normalize-store-target [state : (& state NormalizeState)] [loan : i64]) : i64
+  (if (or
+    (normalize-i64-member? (& state.reborrow-loans) loan)
+    (and
+      (normalize-i64-member? (& state.reservation-loans) loan)
+      (normalize-i64-member? (& state.reborrow-loans) (- loan 1))))
+    (normalize-direct-referent-place
+      state
+      (array-ref state.body.loans loan).place.index)
+    (array-ref state.body.loans loan).place.index))
+
+;; Whether a push or element store (forms 104, 105) moves its value into
+;; storage that a cleanup-owning aggregate's own cleanup releases: its
+;; receiver (borrowed by loans `first` up to `end`) lies inside a value of
+;; such a type, as a generated container's slots do (SPEC 4.7.1). A raw
+;; `ptr-write!` does too when its pointer is formed from such storage's
+;; element data (form 101), as a generated container refills a slot it took
+;; empty. The store takes the value's obligation over; into any other
+;; storage, a raw pointer write included, it is lost.
+(define (normalize-container-store?
+  [state : (& state NormalizeState)]
+  [node : (& node NormalizeNode)]
+  [first : i64]
+  [end : i64]
+  [slot-write? : bool]) : bool
+  (let
+    [loan : i64 first]
+    [found : bool false]
+    (when
+      (or
+        slot-write?
+        (normalize-builtin-code? node 104)
+        (normalize-builtin-code? node 105))
+      (while (and (not found) (< loan end))
+        (let
+          [place : i64
+            (own.ownership-parent
+              (&
+                (array-ref
+                  state.body.places
+                  (normalize-store-target state loan))))]
+          (while (and (not found) (>= place 0))
+            (if (normalize-cleanup-type?
+              state
+              (array-ref state.body.places place).type.index)
+              (set! found true)
+              (set!
+                place
+                (own.ownership-parent (& (array-ref state.body.places place))))))
+          (set! loan (+ loan 1)))))
+    found))
+
+;; Whether `node` is a raw `ptr-write!` whose pointer operand is spelled
+;; `(ptr-offset (__tl_array-data array) index)`: a write into an element of an
+;; array's own storage (see `normalize-container-store?`).
+(define (normalize-slot-write?
+  [store : (&mut store typed.TypedStore)]
+  [lease : (& lease (typed.TypedBodyLease intern))]
+  [node : (& node NormalizeNode)]) : NormalizeBool
+  (match (& node.operation)
+    [(NormalizeOperation.Primitive (typed.TypedPrimitive.PtrWrite))
+      (let
+        [offset : typed.TypedOccurrenceId (normalize-child-id node 0)]
+        (if (try (normalize-primitive-occurrence? store lease offset 193))
+          (match (typed.typed-child-get! store lease offset 0)
+            [(typed.TypedChildResult.Ok data)
+              (normalize-primitive-occurrence? store lease data 101)]
+            [(typed.TypedChildResult.Err error) (normalize-bool-typed error)])
+          (NormalizeBool.Ok false)))]
+    [_ (NormalizeBool.Ok false)]))
+
+;; Whether occurrence `id` is `ptr-offset` (193) or builtin form `code`.
+(define (normalize-primitive-occurrence?
+  [store : (&mut store typed.TypedStore)]
+  [lease : (& lease (typed.TypedBodyLease intern))]
+  [id : typed.TypedOccurrenceId]
+  [code : i64]) : NormalizeBool
+  (match (typed.typed-occurrence-get! store lease id)
+    [(typed.TypedNodeResult.Ok view)
+      (NormalizeBool.Ok
+        (match (& view.operation)
+          [(typed.TypedOperation.Primitive (typed.TypedPrimitive.PtrOffset))
+            (= code 193)]
+          [(typed.TypedOperation.Primitive
+              (typed.TypedPrimitive.Builtin found _))
+            (= found code)]
+          [_ false]))]
+    [(typed.TypedNodeResult.Err error) (normalize-bool-typed error)]))
+
 (define (normalize-owning-literal?
   [state : (& state NormalizeState)]
   [node : (& node NormalizeNode)]) : bool
@@ -9366,6 +9486,7 @@
           [_ false]))]
     [first-loan : i64 state.loan-count]
     [store-end : i64 -1]
+    [slot-write? : bool (try (normalize-slot-write? store lease node))]
     ;; A store's receiver place is formed in order (its index operands run
     ;; first) but reserved only at the store, after the stored value (SPEC
     ;; 5.10: the destination is resolved again after the right-hand side, which
@@ -9472,8 +9593,8 @@
                     [_ false])
                   ;; A constructor's arguments are stored (3); a call's are passed (2).
                   (match (& node.operation)
-                    [(NormalizeOperation.Call key _ discharge? _ _ _)
-                      (if (and discharge? (< key 0))
+                    [(NormalizeOperation.Call key _ discharge? indirect? _ _)
+                      (if (and discharge? (< key 0) (not indirect?))
                         3
                         2)]
                     [_ 0])))])]
@@ -9624,16 +9745,7 @@
           (!= (normalize-reference-kind (& state) stored) 0)
           (while (< loan store-end)
             (let
-              [target : i64
-                (if (or
-                  (normalize-i64-member? (& state.reborrow-loans) loan)
-                  (and
-                    (normalize-i64-member? (& state.reservation-loans) loan)
-                    (normalize-i64-member? (& state.reborrow-loans) (- loan 1))))
-                  (normalize-direct-referent-place
-                    (& state)
-                    (array-ref state.body.loans loan).place.index)
-                  (array-ref state.body.loans loan).place.index)]
+              [target : i64 (normalize-store-target (& state) loan)]
               (try (normalize-note-flow! state stored target))
               (set! loan (+ loan 1)))))))
     ;; A call that may assign a module value writes it here, after its
@@ -9671,16 +9783,28 @@
     (set! index 0)
     (while (< index (array-length operands))
       (begin
-        ;; An owner's value passed on is discharged only by its declared
-        ;; cleanup function, a cleanup-owning aggregate's constructor or an
-        ;; aggregate literal whose value then carries its cleanup.
+        ;; An owner's value passed on is discharged by a call that takes it
+        ;; over (its declared cleanup function, a cleanup-owning aggregate's
+        ;; constructor, or a function whose parameter then owns it), an
+        ;; aggregate literal whose value then carries its cleanup, or a store
+        ;; into a container's own storage.
         (try
           (normalize-obligation-consume!
             state
             (array-ref operands index)
             (match (& node.operation)
               [(NormalizeOperation.Call _ _ discharge? _ _ _) discharge?]
-              [_ (normalize-owning-literal? (& state) node)])
+              [_
+                (or
+                  (normalize-owning-literal? (& state) node)
+                  (and
+                    (= index (- (array-length operands) 1))
+                    (normalize-container-store?
+                      (& state)
+                      node
+                      first-loan
+                      store-end
+                      slot-write?)))])
             (& node.source)))
         (try
           (normalize-emit!
@@ -10618,8 +10742,9 @@
     (match (& node.operation)
       [(NormalizeOperation.Pattern kind)
         (match kind
-          [(NormalizePattern.Test)
+          [(NormalizePattern.Test shell?)
             (set! refutable 1)
+            (try (normalize-note-shell! state shell? borrowed? position))
             (try
               (normalize-emit!
                 state
@@ -10669,6 +10794,8 @@
             (return
               (normalize-int-structural
                 "ownership normalization: binding or-pattern below an arm's top"))]
+          [(NormalizePattern.Wildcard shell?)
+            (try (normalize-note-shell! state shell? borrowed? position))]
           [_ unit])]
       [_
         (return
@@ -10972,6 +11099,7 @@
   [first : i64]
   [depth : i64]
   [source : (& source own.OwnershipSource)]) : NormalizeArmEntryResult
+  (set! state.arm-shell -1)
   (let
     [node : NormalizeNode (try (normalize-node! state store lease id))]
     [alternatives? : bool
@@ -11063,7 +11191,65 @@
               entry.block
               true
               source))
+          (try (normalize-shell-taken! state entry.block source))
           (NormalizeArmEntryResult.Ok entry)]))))
+
+;; The arm's top pattern at `position` takes its owner's shell over: the
+;; first noted, the top one, is the arm's.
+(define (normalize-note-shell!
+  [state : (&mut state NormalizeState)]
+  [shell? : bool]
+  [borrowed? : bool]
+  [position : i64]) : NormalizeUnit
+  (when
+    (and shell? (not borrowed?) (< state.arm-shell 0))
+    (set! state.arm-shell position))
+  (NormalizeUnit.Ok unit))
+
+;; An arm that takes its enum owner's shell over (`typed.TypedPattern.Variant`)
+;; leaves the owner empty once its binders hold the payloads that carried
+;; cleanup, so no exit finds it undischarged: a whole `let` owner's place and
+;; marker, or a part of an owner discharged part by part.
+(define (normalize-shell-taken!
+  [state : (&mut state NormalizeState)]
+  [block : i64]
+  [source : (& source own.OwnershipSource)]) : NormalizeUnit
+  (let
+    [place : i64 state.arm-shell]
+    [whole? : bool
+      (and (>= place 0) (= (normalize-binder-owner (& state) place) 1))]
+    [marker : i64
+      (if whole?
+        (normalize-owner-marker (& state) place)
+        -1)]
+    (set! state.arm-shell -1)
+    (cond
+      [(and whole? (< marker 0)) (NormalizeUnit.Ok unit)]
+      [(or
+        whole?
+        (and
+          (>= place 0)
+          (=
+            (normalize-binder-owner
+              (& state)
+              (normalize-place-root (& state) place))
+            10)))
+        (when
+          (>= marker 0)
+          (try
+            (normalize-emit!
+              state
+              block
+              (own.OwnershipOperation.Invalidate
+                (normalize-place-id (& state) marker))
+              source)))
+        (normalize-emit!
+          state
+          block
+          (own.OwnershipOperation.Invalidate
+            (normalize-place-id (& state) place))
+          source)]
+      [else (NormalizeUnit.Ok unit)])))
 
 ;; One candidate of a binding or-pattern: its test from `active`, then its
 ;; bindings in the block it matches into.
@@ -11105,6 +11291,7 @@
           entry.block
           declare?
           source))
+      (try (normalize-shell-taken! state entry.block source))
       (NormalizeArmEntryResult.Ok entry)]))
 
 ;; A refutable pattern (1) branches from `active` on its test into a block of
@@ -20291,6 +20478,7 @@
           false
           false
           false
+          -1
           (__tl_make-array typed.TypedBinderId 0)
           (normalize-no-i64s)
           (normalize-no-bools)

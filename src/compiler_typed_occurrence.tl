@@ -183,7 +183,11 @@
   (Affine)
   ;; A parameter declared `(:invalidate r T)`, with its lifetime `r`: the
   ;; function must end the arena brand `r` exactly once on every normal exit.
-  (InvalidateParameter i64))
+  (InvalidateParameter i64)
+  ;; A by-value parameter of a type that carries a cleanup obligation (SPEC
+  ;; 4.7.1): initialized by its caller's move, it owns the obligation as an
+  ;; `Owner` binding does, with the same flag.
+  (OwnerParameter bool))
 
 (defenum TypedProjectionKind
   (StructField TypedResolvedGlobal i64)
@@ -383,11 +387,15 @@
 ;; the rest are sub-patterns; in a borrowed match (through a reference) there
 ;; are no positions and binders are references derived from the scrutinee.
 (defenum TypedPattern
-  (Wildcard)
+  ;; Matches anything; true when the arm takes its enum owner's shell over, as
+  ;; for `Variant`.
+  (Wildcard bool)
   ;; Binds the matched position (a by-value copy/move, or a reference).
   (Bind TypedBinderId)
   ;; Tests the enum variant ordinal; sub-patterns match its payload fields.
-  (Variant i64)
+  ;; True when the arm takes its enum owner's shell over (SPEC 4.7.1): the
+  ;; matched owner owes nothing more on the arm's path.
+  (Variant i64 bool)
   ;; Tests equality with a scalar literal.
   (Literal ast.AstLiteral)
   ;; Matches each element by its sub-pattern.
@@ -1426,6 +1434,7 @@
     binder.owned?
     (match (& binder.kind)
       [(TypedBinderKind.Parameter) true]
+      [(TypedBinderKind.OwnerParameter _) true]
       [_ false])))
 
 (define (typed-projection-add!
@@ -1695,7 +1704,7 @@
             [(TypedPattern.Bind id)
               (try (typed-binder-ok store id))
               (<= count 1)]
-            [(TypedPattern.Wildcard) (<= count 1)]
+            [(TypedPattern.Wildcard _) (<= count 1)]
             [(TypedPattern.Literal _) (<= count 1)]
             [(TypedPattern.Or) (<= count 1)]
             [(TypedPattern.Alternatives) (>= count 2)]

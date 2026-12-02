@@ -66,9 +66,7 @@
     [result
       ((lambda ([input : secret.SecretTransferInput]) : ScalarResult
           (match (unsafe
-            (secret.transfer-fixed-input
-              (secret.SecretTransferInput input.value)
-              (secret.Secret32)))
+            (secret.transfer-fixed-input input (secret.Secret32)))
             [(SecretNominalErr error) (ScalarErr (StorageError error))]
             [(SecretNominalOk owner)
               (match (unsafe

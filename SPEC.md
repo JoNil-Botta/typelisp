@@ -4975,11 +4975,16 @@ these edges:
 
 - a call to the type's declared cleanup function, which discharges it;
 - the initializer of another `let`, which takes over the obligation;
+- a by-value argument of a function parameter whose type carries an
+  obligation, which the parameter then owns (below);
 - the initializer of a `with` binding, which cleans it;
 - an argument of a cleanup-owning struct or enum constructor, or an element of
   a `box`, `array` or `tuple` literal, whose value then carries the obligation;
 - the source of a `for` over an owned fixed array, whose hidden state cleans
   each element it has not yet yielded on every exit of the loop;
+- a push or element store into storage that a cleanup-owning aggregate's own
+  cleanup releases, such as a generated vector's slots, which then carries it;
+  a raw pointer write elsewhere loses it, and is rejected;
 - a `return`;
 - the `let`'s own value, which hands the obligation to that value.
 
@@ -4991,8 +4996,33 @@ slot, may stay. A pattern binder that takes such a part out of a box, array or
 tuple binding, or out of a matched temporary box, array or tuple, owns it as a
 `let` binding does, and a wildcard leaves its part undischarged. A part moved
 out by `tuple-ref`, `array-ref` or `deref` leaves only through the edges
-above, so passing it by value to any other function is rejected as for the
-whole binding. A sequence may not discard a value that carries an obligation:
+above, so moving it anywhere else is rejected as for the whole binding.
+
+A cleanup-owning struct whose fields with cleanup metadata are all `(:owned)`
+is treated the same way: its binding is discharged once every such field has
+moved out, each moved field taking its own obligation with it. A
+`(:cleanup f)` hook must still run, so a struct with one is discharged only
+whole, whatever the field's type, unless the hook only forwards: `f` is a
+function of one parameter whose body is exactly one call `(cleanup-T p)` or,
+for a `(Box T)` field, `(cleanup-T (deref p))`, where `cleanup-T` is the
+declared cleanup of `T`, spelled as a bare name that no import of the module
+may bind. `f`, the owner type, `T` and `T`'s declared cleanup must all be
+declared in one module. Such a hook counts as `(:owned)`, here and for enum
+payloads below, so a recursive list whose tail is a hooked box can still be
+taken apart. Any other hook, including one whose declaration is not visible,
+never counts.
+
+A `match` that takes an owned enum binding (or such a part of a box, array,
+tuple or struct binding as above) by value can take its shell over. In an arm
+whose variant's cleanup plan is known to do nothing, nothing is owed. In an
+arm whose pattern binds every `(:owned)` payload of its variant, whose other
+payloads have no cleanup metadata, the binders own those payloads and the
+binding is discharged. A `_` arm owes nothing when every variant it receives
+(those no earlier arm matches whole) has an empty plan. Any other `(:cleanup f)`
+payload hook must still run, so its variant keeps the binding obligated; so
+does a `_` that receives a variant with a non-empty plan, or an arm that
+leaves an `(:owned)` payload unbound, which leaves the binding only partly
+discharged. A sequence may not discard a value that carries an obligation:
 a non-final form of `begin` (or of a body) with such a value is rejected,
 because nothing would discharge it.
 
@@ -5001,13 +5031,18 @@ propagation, and a `break` or `continue` that leaves the loop the binding is in.
 The declared cleanup function is identified by its declaration, so a
 module-qualified or import-aliased call counts, while a same-named or
 same-typed function does not. The following are rejected with a diagnostic
-naming the binding: passing the value by value to any other function, leaving
+naming the binding: moving the value anywhere else, leaving
 it only partly discharged at a normal exit, leaving it on one exit edge, and
 discharging it on only some of the paths that meet at an `if`, `match`,
 `and`/`or` or loop exit. A path
 that ends in a call of a `never` function, such as a panic, needs no discharge.
-Function parameters do not yet carry a cleanup obligation (#6947); an
-`(:invalidate r)` parameter carries the destroy obligation of section 5.16.
+A by-value function parameter whose type carries an obligation owns it as a
+`let` binding does, from the function's entry to each of its normal exits,
+under the same edges and diagnostics: a function that neither cleans,
+transfers nor returns such a parameter is rejected with E0211 (#6947). The
+caller's argument is discharged at the call, since the callee now owns it.
+A reference parameter owns nothing. An `(:invalidate r)` parameter carries the
+destroy obligation of section 5.16 instead.
 
 A partial move does not discharge the whole binding. As with other
 cleanup-owning structs, a moved field may be definitely reinitialized before

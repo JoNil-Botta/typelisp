@@ -1,5 +1,8 @@
-;; #8116 negative twin: a cleanup that repeats one lifetime cannot take a
-;; resource borrowing two distinct locals.
+;; #8116 negative twin, a known limitation: a cleanup that repeats one
+;; lifetime is rejected for a resource borrowing two distinct locals.
+;; Shortening both to a common lifetime would be sound, as an ordinary call
+;; coerces its argument, but `with` compares the instantiated resource type
+;; for exact equality.
 (define cleanup-observed : i64
   0)
 

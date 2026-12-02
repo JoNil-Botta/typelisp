@@ -70,28 +70,33 @@
   [kind : (& str)]
   [offset : i64]
   [limits : component.Limits]) : component.AdmissionError
-  (match (component.admit input limits)
-    [(component.Rejected failure)
-      (let
-        [actual : String (failure-name (& failure.kind))]
-        (unless
-          (and (string.eq (& actual) kind) (= failure.offset offset))
-          (io.eprintln
-            "expected {} at {}, got {} at {} for {}"
-            (string.copy kind)
-            offset
-            actual
-            failure.offset
-            failure.context)
-          (io.panic "component rejection differs")))
-      failure]
-    [_
-      (io.eprintln
-        "expected {} at {} for {}"
-        (string.copy kind)
-        offset
-        (format.format-debug-string-core input))
-      (io.panic "expected rejected component")]))
+  (let
+    [original : String (string.copy input)]
+    (match (component.admit input limits)
+      [(component.Rejected failure)
+        (let
+          [actual : String (failure-name (& failure.kind))]
+          (unless
+            (and (string.eq (& actual) kind) (= failure.offset offset))
+            (io.eprintln
+              "expected {} at {}, got {} at {} for {}"
+              (string.copy kind)
+              offset
+              actual
+              failure.offset
+              failure.context)
+            (io.panic "component rejection differs")))
+        (require
+          (string.eq input (& original))
+          "rejection changed original bytes")
+        failure]
+      [_
+        (io.eprintln
+          "expected {} at {} for {}"
+          (string.copy kind)
+          offset
+          (format.format-debug-string-core input))
+        (io.panic "expected rejected component")])))
 
 (define (reject-v1 [input : (& str)] [kind : (& str)] [offset : i64]) : unit
   (let
@@ -384,6 +389,29 @@
       (string.eq (& escaped.context) "\"\\0\\t\\n\\r\\\\\\\"\\x1b\\xff\"")
       "literal Debug escape oracle")))
 
+(define (assert-key-error-order) : unit
+  ;; U+0F73 expands to U+0F71 U+0F72, which reorder before U+0301.
+  (let
+    [marks : String (octets 0xcc 0x81 0xe0 0xbd 0xb3)]
+    [key : String (octets 0xe0 0xbd 0xb1 0xe0 0xbd 0xb2 0xcc 0x81)]
+    [_ (reject (& marks) "key" 2 (component.Limits 5 2 6))]
+    [_ (reject (& marks) "utf16" 2 (component.Limits 5 1 6))]
+    (accept (& marks) (& key) 2 (component.Limits 5 2 8))
+    (require
+      (string.eq (& marks) (octets 0xcc 0x81 0xe0 0xbd 0xb3))
+      "admitted combining marks retain their original order"))
+  ;; A sharp-s expands to "ss" before the invalid lead byte is reached.
+  (let
+    [broken : String (octets 0xc3 0x9f 0xff)]
+    [_ (reject (& broken) "key" 0 (component.Limits 3 2 1))]
+    [_ (reject (& broken) "InvalidLead" 2 (component.Limits 3 2 2))]
+    [slash-first : String (octets 47 0xc3 0x9f 0xff)]
+    [_ (reject (& slash-first) "forbidden" 0 (component.Limits 4 3 2))]
+    [_ (reject (& slash-first) "forbidden" 0 (component.Limits 4 3 3))]
+    ;; At byte two the forbidden slash and the first excess key byte coincide.
+    [_ (reject "ß/" "forbidden" 2 (component.Limits 3 2 2))]
+    unit))
+
 (define (overwrite! [text : (& str)] [offset : i64] [value : u8]) : unit
   ;; Each caller supplies fresh owned storage with no other live borrow.
   (unsafe
@@ -454,6 +482,7 @@
   (assert-controls)
   (assert-limits)
   (assert-precedence)
+  (assert-key-error-order)
   (assert-ownership)
   (assert-seeded-corpus)
   42)

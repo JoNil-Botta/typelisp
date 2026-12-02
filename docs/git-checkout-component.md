@@ -37,8 +37,9 @@ exercise independent UTF-16 and key failures with tightened profiles.
    Other scalar errors point at the scalar start, including the UTF-16 limit
    and Unicode key budget errors. At equal offsets, prefer malformed UTF-8,
    noncharacter, unassigned scalar, forbidden scalar, budget, then overflow.
-   A tied UTF-16 budget error precedes a key budget error. The Unicode key
-   builder checks input admission before computing its NFC output budget.
+   A tied UTF-16 budget error precedes a key budget error. The key builder
+   charges final NFC bytes in original scalar order. An earlier output-budget
+   error can therefore precede a later decoding error.
 3. Reject exact `.` and `..`, then a trailing ASCII space or dot, then
    reserved device bases, then Git control aliases. The trailing error points
    at the final byte. The other whole-name errors use offset zero.

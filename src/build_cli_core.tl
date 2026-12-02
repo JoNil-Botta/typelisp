@@ -5501,11 +5501,27 @@
                   [_ result])
                 result))))))))
 
+(define (build-package-remove-staged-pdb [artifact : (& str)])
+  (:cold) : i64
+  ;; A Windows debug link writes its private PDB beside the staged executable.
+  (let
+    [extension : String (fs.extension artifact)]
+    (if (string.eq (& extension) "exe")
+      (let
+        [pdb
+          (build_run_core.source-tool-replace-extension
+            (string.copy artifact)
+            ".pdb")]
+        (build-package-report-stage-cleanup
+          (fs.try-remove-file-if-exists (& pdb))))
+      0)))
+
 (define (build-package-clean-stage-checked [paths : BuildPackageStagePaths])
   (:cold) : i64
   (let
     [status : i64
       (+
+        (build-package-remove-staged-pdb (& paths.artifact))
         (build-package-remove-staged-file paths.asm false)
         (build-package-remove-staged-file paths.obj false)
         (build-package-remove-staged-file paths.artifact false)
@@ -5558,6 +5574,7 @@
   (let
     [paths : BuildPackageStagePaths
       (owned_view.compiler-owned-reference-shared-view paths)]
+    (build-package-remove-staged-pdb (& paths.artifact))
     (build-package-remove-staged-file-after-rollback paths.asm rollback)
     (build-package-remove-staged-file-after-rollback paths.obj rollback)
     (build-package-remove-staged-file-after-rollback paths.artifact rollback)

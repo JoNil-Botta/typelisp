@@ -1,2 +1,4 @@
 path	required	advisory	reason
-stdlib/tests/ssh_codec_api.tl	stage2-stdlib-modules-and-fixtures,stage2-stdlib-selfhost-verifier	@stdlib	Public contextual SSH message vectors and split-point regressions run in the stdlib fixture verifiers.
+stdlib/tests/ssh_codec_api.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels,stage2-stdlib-modules-and-fixtures,stage2-stdlib-selfhost-verifier	@stdlib	Public contextual SSH message vectors and split-point regressions run in the stdlib fixture verifiers.
+stdlib/tests/ssh_wire_core_api.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels,stage2-stdlib-modules-and-fixtures,stage2-stdlib-selfhost-verifier	@stdlib	Wire framing fixture exercised directly and by the contextual codec driver.
+tests/integration/manifest.d/c129-ssh-wire.manifest	stage2-native-integration-corpus-opt-levels	@corpus	SSH wire and message fixtures at all optimization levels on Linux and Windows.

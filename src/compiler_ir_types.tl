@@ -19,19 +19,19 @@
 (import (hashmap.hashmap String i64) as ir_label_map)
 (import (hashmap.hashmap i64 i64) as ir_i64_i64_map)
 
-(defstruct CompilerDebugFormalKinds
-  (items (__tl_dyn-array i8)))
+(defstruct CompilerDebugFormalTypes
+  (items (__tl_dyn-array i64)))
 
-(define (clone-compiler-debug-formal-kinds
-  [kinds : (& CompilerDebugFormalKinds)]) : CompilerDebugFormalKinds
+(define (clone-compiler-debug-formal-types
+  [types : (& CompilerDebugFormalTypes)]) : CompilerDebugFormalTypes
   (let
-    [count : i64 (array-length kinds.items)]
-    [items : (__tl_dyn-array i8) (__tl_make-array i8 count)]
+    [count : i64 (array-length types.items)]
+    [items : (__tl_dyn-array i64) (__tl_make-array i64 count)]
     (for [i (iterator.range 0 count)]
-      (set! (array-ref items i) (array-ref kinds.items i)))
-    (CompilerDebugFormalKinds items)))
+      (set! (array-ref items i) (array-ref types.items i)))
+    (CompilerDebugFormalTypes items)))
 
-(import (hashmap.hashmap i64 CompilerDebugFormalKinds) as ir_debug_formal_map)
+(import (hashmap.hashmap i64 CompilerDebugFormalTypes) as ir_debug_formal_map)
 
 (defmacro (compiler-ir-global-shared-view [place : Expr]) : Expr
   `(owned_view.compiler-owned-shared-view ,place))
@@ -13341,8 +13341,8 @@
   10)
 
 ;; A function's physical parameter order, recorded before ABI lowering
-;; erases source types. Hidden parameters have kind -1 and unsupported
-;; source types have kind 0. Positive kinds match .tl_dwarf_parameter.
+;; erases source types. Nonnegative entries identify nodes in the debug type
+;; graph. Hidden parameters use -1 and separate source storage uses -2.
 (defenum CompilerDebugFormals
   (None)
   (Table ir_debug_formal_map.Map))
@@ -13350,7 +13350,7 @@
 (define (compiler-debug-formals-add
   [formals : CompilerDebugFormals]
   [function : i64]
-  [kinds : (__tl_dyn-array i8)]) : CompilerDebugFormals
+  [types : (__tl_dyn-array i64)]) : CompilerDebugFormals
   (let
     [map
       (match formals
@@ -13359,18 +13359,18 @@
     (ir_debug_formal_map.insert-ref!
       (&mut map)
       function
-      (CompilerDebugFormalKinds kinds))
+      (CompilerDebugFormalTypes types))
     (Table map)))
 
 (define (compiler-debug-formals-lookup
   [formals : (& CompilerDebugFormals)]
-  [function : i64]) : (__tl_dyn-array i8)
+  [function : i64]) : (__tl_dyn-array i64)
   (match formals
     [(Table map)
       (match (ir_debug_formal_map.get map function)
-        [(LookupFound kinds) kinds.items]
-        [(LookupMissing) (__tl_make-array i8 0)])]
-    [(None) (__tl_make-array i8 0)]))
+        [(LookupFound types) types.items]
+        [(LookupMissing) (__tl_make-array i64 0)])]
+    [(None) (__tl_make-array i64 0)]))
 
 (defstruct CompilerDebugTypeNode
   (kind i64)

@@ -22461,9 +22461,21 @@
     (Param "__tl_env" (U64) 0)
     (lower-internal-param-list ctx mode params source-start leading-sret?)))
 
+(define (lower-param-needs-private-storage?
+  [ctx : tc_core.TcContext]
+  [function-state : CompilerLowerFunctionState]
+  [name : i64]
+  [source-ty : (& ast.AstType)]) : bool
+  (and
+    (compiler-lower-function-state-name-written? function-state name)
+    (or
+      (tc_core.tc-param-storage-type? ctx (ast.clone-ast-type source-ty))
+      (lower-type-dyn-array? ctx source-ty))))
+
 (define (lower-record-debug-formals!
   [owner : CompilerLowerState]
   [ctx : tc_core.TcContext]
+  [function-state : CompilerLowerFunctionState]
   [function : i64]
   [params : (& ast.AstParamList)]
   [source-start : i64]) : unit
@@ -22480,33 +22492,51 @@
           (unsafe
             (arena.from-raw-handle types.arena))
           (let
-            [kinds : (__tl_dyn-array i8) (__tl_make-array i8 total)]
+            [ids : (__tl_dyn-array i64) (__tl_make-array i64 total)]
             (for [i (iterator.range 0 source-start)]
-              (set! (array-ref kinds i) (cast -1 : i8)))
+              (set! (array-ref ids i) -1))
             (for [i (iterator.range 0 count)]
               (match (ast.ast-param-list-get params i (ast.ast-param-fallback))
-                [(Param _ ty _)
+                [(Param name ty _)
                   (let
-                    [kind : i8
-                      (match (lower-debug-type-resolve ctx ty)
-                        [(I8) 1]
-                        [(I16) 2]
-                        [(I32) 3]
-                        [(I64) 4]
-                        [(U8) 5]
-                        [(U16) 6]
-                        [(U32) 7]
-                        [(U64) 8]
-                        [(Bool) 9]
-                        [(Char) 10]
-                        [_ 0])]
-                    (set! (array-ref kinds (+ source-start i)) kind))]))
+                    [id
+                      (lower-debug-type-id!
+                        ctx
+                        (&mut types)
+                        (ast.clone-ast-type (& ty)))]
+                    [separate?
+                      (and
+                        (=
+                          (__tl-project-field
+                            (array-ref types.graph.nodes id)
+                            kind)
+                          ir.compiler-debug-type-struct)
+                        (=
+                          (__tl-project-field
+                            (array-ref types.graph.nodes id)
+                            register-words)
+                          0)
+                        (lower-param-needs-private-storage?
+                          ctx
+                          function-state
+                          name
+                          (& ty)))]
+                    (set!
+                      (array-ref ids (+ source-start i))
+                      (if (or
+                        separate?
+                        (tc_core.tc-type-move-only?
+                          ctx
+                          (ast.clone-ast-type (& ty))))
+                        -2
+                        id)))]))
             (compiler-lower-state-set-debug-formals!
               owner
               (ir.compiler-debug-formals-add
                 (compiler-lower-state-debug-formals owner)
                 function
-                kinds))))))))
+                ids))))
+        (compiler-lower-state-set-debug-types! owner types)))))
 
 (define (lower-function-with-captures
   [ctx : tc_core.TcContext]
@@ -22550,6 +22580,7 @@
         (lower-record-debug-formals!
           (compiler-lower-state-from-name-cache names)
           ctx
+          function-state
           logical-name
           (& params)
           source-start)]
@@ -72539,15 +72570,11 @@
                 ;; Copy (#7901, `tc-param-storage-type?`) or an inline dynamic
                 ;; array (whose in-place `__tl_array-push!` writes the 16-byte
                 ;; descriptor directly and must not mutate a caller's slot).
-                (and
-                  (compiler-lower-function-state-name-written?
-                    (lower-state-function-state state)
-                    name)
-                  (or
-                    (tc_core.tc-param-storage-type?
-                      ctx
-                      (ast.clone-ast-type (& source-ty)))
-                    (lower-type-dyn-array? ctx (& source-ty))))
+                (lower-param-needs-private-storage?
+                  ctx
+                  (lower-state-function-state state)
+                  name
+                  (& source-ty))
                 (lower-global-shared-view origin)))]
           (match materialized
             [(Expr next-state source-value _)
@@ -73343,6 +73370,7 @@
         (lower-record-debug-formals!
           (compiler-lower-state-from-name-cache names)
           ctx
+          function-state
           logical-name
           (& params)
           source-start)]

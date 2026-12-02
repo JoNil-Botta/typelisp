@@ -2047,6 +2047,18 @@
   ;; View-alias binders whose declaring scope is tracked for retirement only if
   ;; a later reassignment moves them into `frame-view-places`.
   (view-alias-places (__tl_dyn-array i64))
+  ;; Where each of `view-alias-places` was bound: its block and instruction.
+  (view-alias-blocks (__tl_dyn-array i64))
+  (view-alias-indices (__tl_dyn-array i64))
+  ;; Reassignments of view-alias binders, as positions (`normalize-view-paths!`,
+  ;; #10400): the binder, its block and instruction, and whether the binder's
+  ;; value from there on is surely its own frame's (1: a walked `set!`) or
+  ;; only may be (0: the condition block of a loop whose body reassigns it,
+  ;; standing for the back edge not formed yet).
+  (view-reassign-places (__tl_dyn-array i64))
+  (view-reassign-blocks (__tl_dyn-array i64))
+  (view-reassign-indices (__tl_dyn-array i64))
+  (view-reassign-kills (__tl_dyn-array i64))
   ;; Separate non-retired arena referent place for each arena-tagged `Box`
   ;; binder dereferenced directly (`normalize-arena-box-referent!`).
   (arena-box-binders (__tl_dyn-array i64))
@@ -2508,6 +2520,9 @@
       [prefix : i64 (array-ref state.opaque-prefix-loans found)]
       [holder : i64 (array-ref state.opaque-binders found)]
       [instant : i64 state.loan-count]
+      ;; A holder in a reassigned view binder's own place (a field of it,
+      ;; not the binder, whose referent is its view's) was reached by its own
+      ;; route (`normalize-view-own!`): it is that binder's storage.
       [direct? : bool
         (or
           (= prefix -1)
@@ -2515,7 +2530,13 @@
             (>= prefix 0)
             (normalize-i64-member?
               (& state.opaque-places)
-              (array-ref state.body.loans prefix).place.index)))]
+              (array-ref state.body.loans prefix).place.index))
+          (and
+            (= prefix -2)
+            (!= (normalize-place-root (& state) holder) holder)
+            (normalize-i64-member?
+              (& state.view-reassign-places)
+              (normalize-place-root (& state) holder))))]
       (when
         (not
           (or
@@ -4483,6 +4504,10 @@
     (cond
       [(and view-alias? view-type? (normalize-view-class? (& state) typed))
         (normalize-push! state.view-alias-places place)
+        (normalize-push! state.view-alias-blocks block)
+        (normalize-push!
+          state.view-alias-indices
+          (array-ref state.instruction-counts block))
         (if (= (normalize-binder-owner (& state) place) 7)
           (begin
             (normalize-push! state.function-places place)
@@ -5075,6 +5100,206 @@
       [else
         (NormalizeValueResult.Ok (NormalizeValue last-type last-place active))])))
 
+;; Record, at instruction 0 of loop condition block `block`, each view-alias
+;; binder (`view-alias-places`, bound before the loop) whose whole value an
+;; `Assign` in the occurrence tree at `id` replaces: the loop's back edge,
+;; not formed yet, may bring that binder's own frame value to the condition
+;; (`normalize-view-paths!`).
+(define (normalize-loop-reassigned-views!
+  [state : (&mut state NormalizeState)]
+  [store : (&mut store typed.TypedStore)]
+  [lease : (& lease (typed.TypedBodyLease intern))]
+  [id : typed.TypedOccurrenceId]
+  [block : i64]
+  [depth : i64]) : NormalizeUnit
+  (unless
+    (and (>= depth 0) (< depth state.limits.depth))
+    (return (normalize-unit-resource)))
+  (try (normalize-charge! state 0 1 0))
+  (let
+    [count : i64 0]
+    [assigned : i64 -1]
+    (match (typed.typed-occurrence-get!
+      store
+      lease
+      (typed.TypedOccurrenceId (normalize-handle-copy id.handle)))
+      [(typed.TypedNodeResult.Ok node)
+        (set! count node.child-count)
+        (match (& node.operation)
+          [(typed.TypedOperation.Assign binder)
+            (let
+              [known : i64
+                (normalize-table-ref (& state.binder-slots) binder.handle.index)]
+              (when
+                (and
+                  (> known 0)
+                  (typed.typed-handle-equal?
+                    (& (array-ref state.binders (- known 1)).handle)
+                    (& binder.handle)))
+                (set! assigned (array-ref state.binders (- known 1)).place)))]
+          [_ unit])]
+      [(typed.TypedNodeResult.Err error) (return (normalize-unit-typed error))])
+    (when
+      (and
+        (>= assigned 0)
+        (normalize-i64-member? (& state.view-alias-places) assigned))
+      (normalize-push! state.view-reassign-places assigned)
+      (normalize-push! state.view-reassign-blocks block)
+      (normalize-push! state.view-reassign-indices 0)
+      (normalize-push! state.view-reassign-kills 0))
+    (when
+      (> count 0)
+      (let
+        [children : (__tl_dyn-array typed.TypedOccurrenceId)
+          (__tl_make-array typed.TypedOccurrenceId count)]
+        [child : i64 0]
+        (match (typed.typed-children-copy-into!
+          store
+          lease
+          (& id)
+          (&mut children)
+          count)
+          [(typed.TypedResult.Ok _) unit]
+          [(typed.TypedResult.Err error) (return (normalize-unit-typed error))])
+        (while (< child count)
+          (try
+            (normalize-loop-reassigned-views!
+              state
+              store
+              lease
+              (typed.TypedOccurrenceId
+                (normalize-handle-copy (array-ref children child).handle))
+              block
+              (+ depth 1)))
+          (set! child (+ child 1)))))
+    (NormalizeUnit.Ok unit)))
+
+;; How view-alias binder `place` may hold its value at instruction `index` of
+;; block `block`, over the paths of the blocks formed so far (#10400): bit 1
+;; when a path from its binding gets there with no reassignment on it (it may
+;; still view its referent), bit 2 when a path from a reassignment does (it
+;; may hold its own frame's value). A join merges its predecessors' paths, so
+;; either holds if it holds on any of them. A loop's back edge, not formed
+;; yet, is its condition block's record (`normalize-loop-reassigned-views!`).
+;; A binder never reassigned views (1) and is not searched; a search is linear
+;; in the blocks, their edges and the reassignments, and is charged as work.
+(define (normalize-view-paths!
+  [state : (&mut state NormalizeState)]
+  [place : i64]
+  [block : i64]
+  [index : i64]) : NormalizeInt
+  (let
+    [blocks : i64 (array-length state.body.blocks)]
+    [records : i64 (array-length state.view-reassign-places)]
+    [bound : i64 -1]
+    [at : i64 0]
+    (while (< at (array-length state.view-alias-places))
+      (when (= (array-ref state.view-alias-places at) place) (set! bound at))
+      (set! at (+ at 1)))
+    (when
+      (or
+        (< bound 0)
+        (< block 0)
+        (>= block blocks)
+        (not (normalize-i64-member? (& state.view-reassign-places) place)))
+      (return (NormalizeInt.Ok 1)))
+    (try (normalize-charge! state 0 (+ (* 3 blocks) records) 0))
+    (let
+      [preds : NormalizePredecessors (normalize-block-predecessors (& state))]
+      ;; Per block, searched from its end: the last binding (1) or walked
+      ;; reassignment (2) of `place` in it and its instruction (-1 for none),
+      ;; and the last loop record's instruction (-1 for none). The start
+      ;; block is searched from `index` first, and from its end if a loop
+      ;; returns to it.
+      [stop-at : (__tl_dyn-array i64) (__tl_make-array i64 blocks)]
+      [stop-kind : (__tl_dyn-array i64) (__tl_make-array i64 blocks)]
+      [may-at : (__tl_dyn-array i64) (__tl_make-array i64 blocks)]
+      [seen : (__tl_dyn-array bool) (__tl_make-array bool blocks)]
+      ;; Each block is pushed once, and the start once more.
+      [pending : (__tl_dyn-array i64) (__tl_make-array i64 (+ blocks 1))]
+      [top : i64 1]
+      [found : i64 0]
+      ;; The start block from `index` back: its stop and loop record.
+      [first-stop : i64 -1]
+      [first-kind : i64 0]
+      [first-may : i64 -1]
+      (set! at 0)
+      (while (< at blocks)
+        (set! (array-ref stop-at at) -1)
+        (set! (array-ref may-at at) -1)
+        (set! at (+ at 1)))
+      (set! at -1)
+      (while (< at records)
+        (let
+          [rb : i64
+            (if (< at 0)
+              (array-ref state.view-alias-blocks bound)
+              (array-ref state.view-reassign-blocks at))]
+          [ri : i64
+            (if (< at 0)
+              (array-ref state.view-alias-indices bound)
+              (array-ref state.view-reassign-indices at))]
+          [kind : i64
+            (cond
+              [(< at 0) 1]
+              [(!= (array-ref state.view-reassign-places at) place) 0]
+              [(= (array-ref state.view-reassign-kills at) 1) 2]
+              [else 3])]
+          (when
+            (and (> kind 0) (>= rb 0) (< rb blocks))
+            (if (= kind 3)
+              (when
+                (> ri (array-ref may-at rb))
+                (set! (array-ref may-at rb) ri))
+              (when
+                (>= ri (array-ref stop-at rb))
+                (set! (array-ref stop-at rb) ri)
+                (set! (array-ref stop-kind rb) kind)))
+            (when
+              (and (= rb block) (<= ri index))
+              (if (= kind 3)
+                (when (> ri first-may) (set! first-may ri))
+                (when
+                  (>= ri first-stop)
+                  (set! first-stop ri)
+                  (set! first-kind kind))))))
+        (set! at (+ at 1)))
+      (set! (array-ref pending 0) block)
+      (while (and (> top 0) (!= found 3))
+        (set! top (- top 1))
+        (let
+          [b : i64 (array-ref pending top)]
+          [first? : bool (and (= b block) (not (array-ref seen b)))]
+          [stop : i64
+            (if first?
+              first-stop
+              (array-ref stop-at b))]
+          [may : i64
+            (if first?
+              first-may
+              (array-ref may-at b))]
+          (when (and (>= may 0) (>= may stop)) (set! found (bit-or found 2)))
+          (if (>= stop 0)
+            (set!
+              found
+              (bit-or
+                found
+                (if first?
+                  first-kind
+                  (array-ref stop-kind b))))
+            (let
+              [p : i64 (array-ref preds.start b)]
+              (while (< p (array-ref preds.start (+ b 1)))
+                (let
+                  [from : i64 (array-ref preds.list p)]
+                  (unless
+                    (array-ref seen from)
+                    (set! (array-ref seen from) true)
+                    (set! (array-ref pending top) from)
+                    (set! top (+ top 1))))
+                (set! p (+ p 1)))))))
+      (NormalizeInt.Ok found))))
+
 ;; A selected condition and body each expand once. Repetition exists only in
 ;; the canonical CFG, so condition effects run again after continue/backedges.
 ;; The scalar source language has no labelled exits: the bounded recursive
@@ -5093,6 +5318,24 @@
     ;; A diverging condition is an exit: the loop is entered once and never
     ;; completes, and its body is walked in a block nothing reaches.
     [diverged? : bool false]
+    (when
+      (> (array-length state.view-alias-places) 0)
+      (try
+        (normalize-loop-reassigned-views!
+          state
+          store
+          lease
+          (normalize-child-id node 0)
+          condition-block
+          depth))
+      (try
+        (normalize-loop-reassigned-views!
+          state
+          store
+          lease
+          (normalize-child-id node 1)
+          condition-block
+          depth)))
     (try
       (normalize-terminate!
         state
@@ -5413,6 +5656,18 @@
                           (array-ref state.opaque-places index)))
                       (& node.source))))
                 (set! index (+ index 1))))
+            ;; From here on the binder holds its own frame's value on this
+            ;; path (`normalize-view-paths`).
+            (when
+              (and
+                view-binder?
+                (normalize-i64-member? (& state.view-alias-places) dest))
+              (normalize-push! state.view-reassign-places dest)
+              (normalize-push! state.view-reassign-blocks value.block)
+              (normalize-push!
+                state.view-reassign-indices
+                (array-ref state.instruction-counts value.block))
+              (normalize-push! state.view-reassign-kills 1))
             (when
               (and
                 view-binder?
@@ -6789,7 +7044,19 @@
               (let
                 [own : i64
                   (try (normalize-field-place! state route.place step.ordinal))]
+                ;; A reassigned view binder that may hold its own frame's
+                ;; value here: its field is its own (`normalize-view-own!`).
+                [own-frame : i64
+                  (if (< own 0)
+                    -2
+                    (try
+                      (normalize-view-own!
+                        state
+                        (& route)
+                        (array-ref state.body.places route.place).type.index)))]
                 (cond
+                  [(>= own-frame 0)
+                    (NormalizePlaceRoute own -1 route.binder false false)]
                   ;; A view without fields of its own (typing gives a view of
                   ;; a struct holding a `&mut` no shape, as a binder of a
                   ;; payload matched through `&` is, #10332): its field is a
@@ -6931,11 +7198,20 @@
               (let
                 [found : NormalizePlaceRoute
                   (normalize-deref-route state (& route))]
-                [derefed : NormalizePlaceRoute
+                ;; A reassigned view binder that may hold its own frame's
+                ;; value here is its own referent (`normalize-view-own!`).
+                [own : i64
                   (if (< found.place 0)
-                    (try
-                      (normalize-opaque-referent! state (& route) type false))
-                    found)]
+                    (try (normalize-view-own! state (& route) type))
+                    -1)]
+                [derefed : NormalizePlaceRoute
+                  (cond
+                    [(>= own 0)
+                      (NormalizePlaceRoute own -1 route.binder false false)]
+                    [(< found.place 0)
+                      (try
+                        (normalize-opaque-referent! state (& route) type false))]
+                    [else found])]
                 (if (and
                   (>= derefed.place 0)
                   (>= derefed.loan 0)
@@ -8304,7 +8580,8 @@
 ;; Whether `route` is a view binder's own place (`normalize-view-binder!`),
 ;; not reached through a loan or an element, which stands for the place it
 ;; views. A region-tagged binder holding a value of its own frame (a call's
-;; result, a reassigned view) views nothing (#9288).
+;; result, a reassigned view) views nothing (#9288); a reassigned view binder
+;; of a struct may, by the path (`normalize-view-own!`).
 (define (normalize-view-binder-route?
   [state : (& state NormalizeState)]
   [store : (&mut store typed.TypedStore)]
@@ -8316,7 +8593,9 @@
     (>= route.place 0)
     (= (normalize-place-root state route.place) route.place)
     (> (normalize-reference-kind state route.place) 0)
-    (not (normalize-i64-member? (& state.frame-view-places) route.place)))
+    (or
+      (normalize-i64-member? (& state.view-reassign-places) route.place)
+      (not (normalize-i64-member? (& state.frame-view-places) route.place))))
     (normalize-view-binder! state store lease route.place)
     (NormalizeBool.Ok false)))
 
@@ -8356,6 +8635,95 @@
         (NormalizeUnit.Ok unit))
       (NormalizeUnit.Ok unit))))
 
+;; Whether normalized type `type` is a product (a struct or tuple).
+(define (normalize-product-type?
+  [state : (& state NormalizeState)]
+  [type : i64]) : bool
+  (and
+    (>= type 0)
+    (< type (array-length state.body.types))
+    (match (& (array-ref state.body.types type).kind)
+      [(own.OwnershipTypeKind.Product _) true]
+      [_ false])))
+
+;; The binder at `route`, a reassigned view-alias binder whose own type is the
+;; struct `type`, as its own place where a place is formed through it now, or
+;; -1 for its view route (-2 for any other binder). Where a reassignment may
+;; reach (`normalize-view-paths!`), the binder may hold its own frame's value
+;; (#9288): a borrow of it and its fields are its own places, on every path
+;; alike (#10400). Where its binding reaches too, it may still view its
+;; referent, so that referent is also accessed here through the view: a live
+;; loan of it, taken where the binder only viewed it, conflicts, and so does a
+;; loan of what the view borrows.
+(define (normalize-view-own!
+  [state : (&mut state NormalizeState)]
+  [route : (& route NormalizePlaceRoute)]
+  [type : i64]) : NormalizeInt
+  (if (or
+    (< state.form-block 0)
+    (>= route.loan 0)
+    route.indexed
+    (< route.place 0)
+    (!= (array-ref state.body.places route.place).type.index type)
+    (not (normalize-product-type? (& state) type))
+    (not (normalize-i64-member? (& state.view-reassign-places) route.place)))
+    (NormalizeInt.Ok -2)
+    (let
+      [paths : i64
+        (try
+          (normalize-view-paths!
+            state
+            route.place
+            state.form-block
+            (array-ref state.instruction-counts state.form-block)))]
+      (if (= (bit-and paths 2) 0)
+        (NormalizeInt.Ok -1)
+        (begin
+          ;; The access is the binder's own. Its referent is also written
+          ;; through the view, as an access through the view is (its kind is
+          ;; not known here), or read where the view cannot be written; the
+          ;; binder's loans are used there.
+          (when
+            (!= (bit-and paths 1) 0)
+            (let
+              [viewed : NormalizePlaceRoute
+                (try (normalize-opaque-referent! state route type false))]
+              [write? : bool
+                (and
+                  (>= viewed.loan 0)
+                  (< (normalize-unwritable-loan (& state) viewed.loan) 0))]
+              [source : own.OwnershipSource
+                (try (normalize-place-source-copy! state route.place))]
+              (when write? (normalize-view-loan-exclusive! state viewed.loan))
+              (try
+                (normalize-issue-deferred!
+                  state
+                  state.form-block
+                  viewed.loan
+                  write?))
+              (when
+                (and (>= viewed.place 0) (>= viewed.loan 0))
+                (try
+                  (normalize-emit!
+                    state
+                    state.form-block
+                    (own.OwnershipOperation.AccessThrough
+                      (own.OwnershipLoanId
+                        (typed.typed-body-copy (& state.body.id))
+                        viewed.loan)
+                      (normalize-place-id (& state) viewed.place)
+                      (if write?
+                        own.OwnershipAccess.Write
+                        own.OwnershipAccess.Read))
+                    (& source)))
+                (try
+                  (normalize-note-use!
+                    state
+                    state.form-block
+                    (- (array-ref state.instruction-counts state.form-block) 1)
+                    route.place)))))
+          (NormalizeInt.Ok route.place))))))
+
 ;; The referent route of `formed`, the place a borrow just formed, when it is
 ;; a view binder's own place (`normalize-view-binder!`): the place it views,
 ;; reached as a dereference of the binder (`normalize-place!`) is, of the
@@ -8385,14 +8753,29 @@
               store
               lease
               (array-ref state.place-typed formed.place)))]
+        [referent : i64
+          (if (> named 0)
+            named
+            container)]
         [_form : unit (set! state.form-block formed.block)]
+        [own : NormalizeInt (normalize-view-own! state (& route) referent)]
+        ;; A region-tagged binder holding a value of its own frame (a call's
+        ;; result, a reassigned view) views nothing (#9288); a reassigned view
+        ;; binder of a struct may, by the path (`normalize-view-own!`).
         [found : NormalizeRouteResult
-          (normalize-view-referent!
-            state
-            (& route)
-            (if (> named 0)
-              named
-              container))]
+          (match own
+            [(NormalizeInt.Ok at)
+              (if (or
+                (>= at 0)
+                (and
+                  (= at -2)
+                  (normalize-i64-member?
+                    (& state.frame-view-places)
+                    formed.place)))
+                (NormalizeRouteResult.Ok
+                  (NormalizePlaceRoute -1 -1 -1 false false))
+                (normalize-view-referent! state (& route) referent))]
+            [(NormalizeInt.Err failure) (NormalizeRouteResult.Err failure)])]
         (set! state.form-block -1)
         found)
       (NormalizeRouteResult.Ok (NormalizePlaceRoute -1 -1 -1 false false)))))
@@ -19943,6 +20326,12 @@
           0
           (normalize-i64s)
           (normalize-i64s)
+          (normalize-no-i64s)
+          (normalize-no-i64s)
+          (normalize-no-i64s)
+          (normalize-no-i64s)
+          (normalize-no-i64s)
+          (normalize-no-i64s)
           (normalize-no-i64s)
           (normalize-no-i64s)
           (normalize-no-i64s)

@@ -15892,7 +15892,10 @@
   (CastKey ir.CompilerIrValue ast.AstType ast.AstType)
   (BinKey ir.CompilerIrBinOp ir.CompilerIrValue ir.CompilerIrValue ast.AstType)
   (UnKey ir.CompilerIrUnOp ir.CompilerIrValue ast.AstType)
-  (SplatKey ir.CompilerIrValue i64 ast.AstType))
+  (SplatKey ir.CompilerIrValue i64 ast.AstType)
+  ;; Word `index` of a group var, in the call-free span its last two fields
+  ;; name (opt-global-key-in-span): a block id and the calls before it there.
+  (WordKey ir.CompilerIrValue i64 ast.AstType i64 i64))
 
 (define (clone-opt-global-expr-key [key : (& OptGlobalExprKey)]) : OptGlobalExprKey
   (match key
@@ -15920,7 +15923,14 @@
       (SplatKey
         (ir.compiler-ir-clone-value value)
         lanes
-        (ast.clone-ast-type ty))]))
+        (ast.clone-ast-type ty))]
+    [(WordKey value index ty block calls)
+      (WordKey
+        (ir.compiler-ir-clone-value value)
+        index
+        (ast.clone-ast-type ty)
+        block
+        calls)]))
 
 (defenum OptMaybeGlobalExprKey
   (No)
@@ -16016,6 +16026,16 @@
             (= alanes blanes)
             (opt-value-eq (& av) (& bv))
             (opt-type-eq type-segment-bases aty (& bty)))]
+        [_ false])]
+    [(WordKey av aindex aty ablock acalls)
+      (match b
+        [(WordKey bv bindex bty bblock bcalls)
+          (and
+            (= aindex bindex)
+            (= ablock bblock)
+            (= acalls bcalls)
+            (opt-value-eq (& av) (& bv))
+            (opt-type-eq type-segment-bases aty (& bty)))]
         [_ false])]))
 
 (define (opt-global-expr-key-hash
@@ -16069,7 +16089,17 @@
           (hash.i64 lanes)
           (hash.combine
             (opt-value-hash (& value))
-            (opt-type-hash type-segment-bases (& ty)))))]))
+            (opt-type-hash type-segment-bases (& ty)))))]
+    [(WordKey value index ty block calls)
+      (hash.combine
+        7
+        (hash.combine
+          (hash.combine (hash.i64 block) (hash.i64 calls))
+          (hash.combine
+            (hash.i64 index)
+            (hash.combine
+              (opt-value-hash (& value))
+              (opt-type-hash type-segment-bases (& ty))))))]))
 
 ;; Key operands must hold a single unchanging value for the fact's lifetime.
 ;; An `CompilerIrValue.Global` operand is a hidden LOAD of a mutable global (the backend
@@ -16124,7 +16154,31 @@
             lanes
             (ast.clone-ast-type ty)))
         (No))]
+    ;; Word `index` of a group var: under this pass's SSA gate the group has
+    ;; one definition, and an address-taken group (the only kind a store can
+    ;; rewrite in place) gives no fact (opt-global-key-uses-addr-taken?).
+    [(Word _ src index ty)
+      (if (opt-copy-safe-source? src)
+        (Some
+          (WordKey
+            (ir.compiler-ir-clone-value src)
+            index
+            (ast.clone-ast-type ty)
+            (- 0 1)
+            0))
+        (No))]
     [_ (No)]))
+
+;; `key` placed in the span of block `block-id` after `calls` calls. A word is
+;; a cheap extraction: reusing an earlier one across a call or a loop stretches
+;; a live range into a spill, so a word key equals only one of its own span.
+(define (opt-global-key-in-span
+  [key : OptGlobalExprKey]
+  [block-id : i64]
+  [calls : i64]) : OptGlobalExprKey
+  (match key
+    [(WordKey value index ty _ _) (WordKey value index ty block-id calls)]
+    [_ key]))
 
 (define (opt-global-fact-available?
   [def-block-id : i64]
@@ -16151,6 +16205,7 @@
   [items : (&mut items opt_global_fact_vec.Vec)]
   [block-id : i64]
   [pos : i64]
+  [calls : i64]
   [instr : (& instr ir.CompilerIrInstr)]) : unit
   (match kind
     [(Expr)
@@ -16164,7 +16219,11 @@
                 unit
                 (opt_global_fact_vec.push-ref!
                   items
-                  (OptGlobalFact.Expr key dst block-id pos)))]
+                  (OptGlobalFact.Expr
+                    (opt-global-key-in-span key block-id calls)
+                    dst
+                    block-id
+                    pos)))]
             [(None) unit])]
         [(No) unit])]
     ;; A group whose address is taken lives in memory: a store or a call
@@ -16240,6 +16299,7 @@
               (if late?
                 (opt-dce-late-precopy-body-end instrs)
                 instrs.len)]
+            [calls : i64 0]
             (for [at (iterator.range start end)]
               (let
                 [instr (ir.compiler-ir-instr-seq-borrow instrs at)]
@@ -16257,7 +16317,9 @@
                   (&mut items)
                   block-id
                   (+ at 1)
-                  instr))))]))
+                  calls
+                  instr)
+                (when (opt-inline-instr-call? instr) (+= calls 1)))))]))
     (OptGlobalFacts items)))
 
 (define (opt-global-facts-from-blocks
@@ -16721,7 +16783,7 @@
         (opt-addr-taken-value? addr-taken base)
         (opt-addr-taken-value? addr-taken offset))]
     [(or (MovKey value _) (CastKey value _ _) (UnKey _ value _)
-         (SplatKey value _ _))
+         (SplatKey value _ _) (WordKey value _ _ _ _))
       (opt-addr-taken-value? addr-taken value)]))
 
 (define (opt-global-fact-bucket-capacity [count : i64]) : i64
@@ -16741,6 +16803,7 @@
   [doms : (& doms OptDomInfo)]
   [block-id : i64]
   [pos : i64]
+  [calls : i64]
   [instr : (& ir.CompilerIrInstr)]) : OptMaybeInstr
   (match (opt-global-key-for-instr instr)
     [(Some key)
@@ -16749,7 +16812,7 @@
           (match (opt-global-fact-lookup
             type-segment-bases
             facts
-            (& (Expr key dst 0 0))
+            (& (Expr (opt-global-key-in-span key block-id calls) dst 0 0))
             doms
             block-id
             pos)
@@ -16768,7 +16831,8 @@
     ;; an address, typed as the allocator types it.
     [(Gep _ _ _ _)
       (Some (Mov dst earlier (reg.compiler-reg-addr-of-result-type)))]
-    [(or (Mov _ _ ty) (Cast _ _ _ ty) (UnOp _ _ _ ty) (Splat _ _ _ ty))
+    [(or (Mov _ _ ty) (Cast _ _ _ ty) (UnOp _ _ _ ty) (Splat _ _ _ ty)
+         (Word _ _ _ ty))
       (Some (Mov dst earlier (ast.clone-ast-type ty)))]
     [(BinOp _ op _ _ ty)
       (Some
@@ -16835,6 +16899,7 @@
       (opt-label-has-marker? block-label (opt-label-marker-unroll2))]
     [bool-chain? : bool
       (opt-bool-branch-chain-check-block? block-label (& instrs))]
+    [calls : i64 0]
     (for [index (iterator.range 0 instrs.len)]
       (let
         [instr (ir.compiler-ir-instr-seq-borrow instrs index)]
@@ -16852,6 +16917,7 @@
             doms
             block-id
             (+ index 1)
+            calls
             instr)
             [(Some rewritten)
               (unless
@@ -16859,7 +16925,8 @@
                 (set! out (opt-copy-instr-slots (& instrs)))
                 (set! changed? true))
               (set! (array-ref out index) rewritten)]
-            [(No) unit]))))
+            [(No) unit]))
+        (when (opt-inline-instr-call? instr) (+= calls 1))))
     (if changed?
       (ir.CompilerIrInstrSeq out instrs.len)
       instrs)))
@@ -44100,7 +44167,9 @@
 ;;
 ;; Two vars become a `select` only in the contiguous diamond a lowered `if`
 ;; leaves (arms at `id + 1`, `id + 2`, join at `id + 3`) under a header phi with
-;; a fresh compare as the condition. This backend materialises a select's mask
+;; a fresh compare as the condition. The vars are integers or f32/f64: a float
+;; select lowers to `minss`/`maxss` when that is bit-exact and to a branchless
+;; compare-mask blend otherwise (compiler-backend-emit-float-select). This backend materialises a select's mask
 ;; instead of reusing the compare's flags, so a var/var join is otherwise a
 ;; loss. It is also a loss when the compare reads a load nothing else reads:
 ;; the branch folds that load into its `cmp`, the select needs it in a register.
@@ -44230,7 +44299,7 @@
     [(Var t)
       (match on-false
         [(Var f)
-          (if (and var-shape? (opt-integer-type? ty))
+          (if (and var-shape? (or (opt-integer-type? ty) (opt-float-type? ty)))
             (Some
               (ir.ir-instr-select
                 dst
@@ -48443,7 +48512,7 @@
 (define (opt-dom-load-instr-candidate? [instr : (& ir.CompilerIrInstr)]) : bool
   (match instr
     [(or (Load _ _ _) (Gep _ _ _ _) (Cast _ _ _ _) (BinOp _ _ _ _ _)
-         (UnOp _ _ _ _) (Splat _ _ _ _))
+         (UnOp _ _ _ _) (Splat _ _ _ _) (Word _ _ _ _))
       true]
     [_ false]))
 
@@ -48455,7 +48524,7 @@
       (and
         (opt-gvn-value-stable? sources lhs)
         (opt-gvn-value-stable? sources rhs))]
-    [(or (CastKey value _ _) (UnKey _ value _))
+    [(or (CastKey value _ _) (UnKey _ value _) (WordKey value _ _ _ _))
       (opt-gvn-value-stable? sources value)]
     [(SplatKey value _ _)
       (or (opt-value-f64? value) (opt-gvn-value-stable? sources value))]
@@ -48503,7 +48572,7 @@
         [_ unit]))
     result))
 
-;; Number a pure instruction (Gep, Cast, BinOp, UnOp, Splat) of block `id` whose dst
+;; Number a pure instruction (Gep, Cast, BinOp, UnOp, Splat, Word) of block `id` whose dst
 ;; and operands hold one value each, its operands already copy-resolved: a
 ;; copy of an equal expression the block sees, or else the instruction, whose
 ;; expression `facts` then holds. An address-taken var gives no fact. A Gep
@@ -48518,46 +48587,49 @@
   [index : (& index OptCfgIndex)]
   [inherit : (& inherit (__tl_dyn-array i64))]
   [id : i64]
+  [calls : i64]
   [instr : ir.CompilerIrInstr]) : ir.CompilerIrInstr
   (match (opt-global-key-for-instr (& instr))
-    [(Some key)
-      (match (opt-instr-def-var (& instr))
-        [(Some dst)
-          (if (or
-            (not (opt-gvn-stable-var? sources dst))
-            (not (opt-dom-gvn-key-stable? sources (& key)))
-            (opt-addr-taken-var? (& opt-function-addr-taken.marks) dst)
-            (opt-global-key-uses-addr-taken?
-              (& opt-function-addr-taken.marks)
-              (& key)))
-            instr
-            (match (opt-dom-gvn-lookup
-              type-segment-bases
-              facts
-              index
-              inherit
-              id
-              (& key))
-              [(Some earlier)
-                (match (& instr)
-                  [(Gep _ _ _ _)
-                    (set!
-                      (deref addrs)
-                      (opt-copy-env-push
-                        (replace! (deref addrs) (opt-copy-env-empty))
-                        (OptCopyEntry.Copy dst earlier)))
-                    instr]
-                  [_
-                    (match (opt-global-cse-copy (& instr) dst earlier)
-                      [(Some copy) copy]
-                      [(No) instr])])]
-              [(No)
-                (opt-global-fact-table-add!
-                  type-segment-bases
-                  facts
-                  (& (OptGlobalFact.Expr key dst id 0)))
-                instr]))]
-        [(None) instr])]
+    [(Some unplaced)
+      (let
+        [key : OptGlobalExprKey (opt-global-key-in-span unplaced id calls)]
+        (match (opt-instr-def-var (& instr))
+          [(Some dst)
+            (if (or
+              (not (opt-gvn-stable-var? sources dst))
+              (not (opt-dom-gvn-key-stable? sources (& key)))
+              (opt-addr-taken-var? (& opt-function-addr-taken.marks) dst)
+              (opt-global-key-uses-addr-taken?
+                (& opt-function-addr-taken.marks)
+                (& key)))
+              instr
+              (match (opt-dom-gvn-lookup
+                type-segment-bases
+                facts
+                index
+                inherit
+                id
+                (& key))
+                [(Some earlier)
+                  (match (& instr)
+                    [(Gep _ _ _ _)
+                      (set!
+                        (deref addrs)
+                        (opt-copy-env-push
+                          (replace! (deref addrs) (opt-copy-env-empty))
+                          (OptCopyEntry.Copy dst earlier)))
+                      instr]
+                    [_
+                      (match (opt-global-cse-copy (& instr) dst earlier)
+                        [(Some copy) copy]
+                        [(No) instr])])]
+                [(No)
+                  (opt-global-fact-table-add!
+                    type-segment-bases
+                    facts
+                    (& (OptGlobalFact.Expr key dst id 0)))
+                  instr]))]
+          [(None) instr]))]
     [(No) instr]))
 
 ;; --- global cell reads as load keys (the `gvn` stage) --------------------------
@@ -48851,6 +48923,7 @@
     [current : OptLoadCseState state]
     [first : i64 minted.count]
     [bool-chain? : bool (opt-bool-branch-chain-check-block? label instrs)]
+    [calls : i64 0]
     (for [at (iterator.range 0 count)]
       (let
         [copied : ir.CompilerIrInstr
@@ -48890,6 +48963,7 @@
               index
               inherit
               id
+              calls
               celled))]
         [copy-dst : i64
           (match (& instr)
@@ -48923,7 +48997,10 @@
                         (opt-licm-guard-copy-resolve-ref env src)))))]
               [_ unit])
             (set! current next)
-            (set! (array-ref slots at) rewritten)])))
+            (set! (array-ref slots at) rewritten)])
+        (when
+          (opt-inline-instr-call? (ir.compiler-ir-instr-seq-borrow instrs at))
+          (+= calls 1))))
     (Rewrite
       current
       (if (= minted.count first)

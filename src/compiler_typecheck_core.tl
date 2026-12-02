@@ -20370,25 +20370,24 @@
     (match signature
       [(or (ast.AstType.Enum enum-name) (ast.AstType.EnumArgs enum-name _))
         (let
-          [result : ResultTcType
-            (tc-call-contextual-type
-              ctx
-              env
-              expected
-              (if (= args.len 0)
-                (tc-nullary-variant-call-expr
-                  ctx
-                  env
+          [constructed : ResultTcType
+            (if (= args.len 0)
+              (tc-nullary-variant-call-expr
+                ctx
+                env
+                func
+                enum-name
+                constructor?
+                (ast.clone-ast-type (& signature))
+                (& expected))
+              (Err
+                (tc-call-fixed-arity-message
+                  (tc-context-expr-segment-bases ctx)
                   func
-                  enum-name
-                  constructor?
-                  (ast.clone-ast-type (& signature)))
-                (Err
-                  (tc-call-fixed-arity-message
-                    (tc-context-expr-segment-bases ctx)
-                    func
-                    (ast.clone-ast-expr-list args)
-                    0))))]
+                  (ast.clone-ast-expr-list args)
+                  0)))]
+          [result : ResultTcType
+            (tc-call-contextual-type ctx env expected constructed)]
           (match (& sink)
             [(TcSelectedSink.Query) (tc-selected-unrepresented result sink)]
             [_
@@ -21243,6 +21242,39 @@
                           (ResultTcType.Ok owned)
                           after)])])])]))]))
 
+;; BINDING of NAME, with a module-level nullary variant read under EXPECTED
+;; taking the expected enum's lifetimes (`tc-nullary-variant-at-expected`).
+(define (tc-binding-nullary-variant-at-expected
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [name : i64]
+  [expected : (& expected ast.AstMaybeType)]
+  [binding : ResultTcBinding]) : ResultTcBinding
+  (match binding
+    [(ResultTcBinding.Ok actual copy? origin)
+      (if (and
+        (match expected
+          [(ast.AstMaybeType.Some _) true]
+          [(ast.AstMaybeType.No) false])
+        (match (& actual)
+          [(ast.AstType.EnumArgs _ _) true]
+          [_ false])
+        (match (& origin)
+          [(TcBindingOrigin.Unrepresented) true]
+          [_ false])
+        (not (tc-name-local-bound-before-module-scan-id? env name))
+        (tc-selected-symbol-kind?
+          ctx
+          name
+          (csym.compiler-symbol-kind-enum-variant)))
+        (ResultTcBinding.Ok
+          (tc-nullary-variant-at-expected ctx env expected actual)
+          copy?
+          origin)
+        (ResultTcBinding.Ok actual copy? origin))]
+    [(ResultTcBinding.Fault error) (ResultTcBinding.Fault error)]
+    [(ResultTcBinding.Err message) (ResultTcBinding.Err message)]))
+
 (define (tc-infer-selected-var
   [ctx : TcContext]
   [env : TcTypeEnv]
@@ -21258,14 +21290,19 @@
   ;; A tracked arena owner moves when read whole (a branded owner is
   ;; move-only, a bare one is an Affine binder); a bare `Arena` argument or an
   ;; `in-arena` target reads it through a borrow instead (form 123).
-  (match (tc-var-binding-after-local-field-check-mode
+  (match (tc-binding-nullary-variant-at-expected
     ctx
     env
     name
-    (tc-hygiene-name-text-id-for-session
-      (tc-context-structural-session ctx)
-      name)
-    false)
+    (& expected)
+    (tc-var-binding-after-local-field-check-mode
+      ctx
+      env
+      name
+      (tc-hygiene-name-text-id-for-session
+        (tc-context-structural-session ctx)
+        name)
+      false))
     [(ResultTcBinding.Fault error)
       (TcSelectedResult.Err (tc-selected-error error) sink)]
     [(ResultTcBinding.Err message) (TcSelectedResult.Err message sink)]
@@ -42681,9 +42718,49 @@
         (tc-type-collect-unbound-regions-into (& value-ty) Nil Nil)))
       Ok
       (Err
-        (tc-kind-message
-          (RegionEscape)
-          "typecheck: reference value would escape lexical scope")))))
+        (match (tc-unchosen-nominal-lifetime env (& value-ty))
+          [(Some lifetime) (tc-unchosen-lifetime-message lifetime (& value-ty))]
+          [(No)
+            (tc-kind-message
+              (RegionEscape)
+              "typecheck: reference value would escape lexical scope")])))))
+
+;; A lifetime argument of nominal VALUE-TY that names nothing visible in ENV:
+;; a declaration's formal that no argument, expected type or visible lifetime
+;; chose (`tc-constructor-unchosen-formals-innermost`).
+(define (tc-unchosen-nominal-lifetime
+  [env : TcTypeEnv]
+  [value-ty : (& ast.AstType)]) : TcMaybeNameId
+  (match (tc-type-strip-region (ast.clone-ast-type value-ty))
+    [(or (StructArgs _ lifetimes) (EnumArgs _ lifetimes))
+      (tc-lifetime-list-first-invisible env (& (deref lifetimes)) 0)]
+    [_ TcMaybeNameId.No]))
+
+(define (tc-lifetime-list-first-invisible
+  [env : TcTypeEnv]
+  [lifetimes : (& lifetimes ast.AstLifetimeList)]
+  [index : i64]) : TcMaybeNameId
+  (if (>= index (ast.ast-lifetime-list-len lifetimes))
+    TcMaybeNameId.No
+    (let
+      [lifetime : i64
+        (ast.ast-lifetime-list-get lifetimes index (ast.ast-lifetime-fallback))]
+      (if (tc-lifetime-visible-id? env lifetime)
+        (tc-lifetime-list-first-invisible env lifetimes (+ index 1))
+        (TcMaybeNameId.Some lifetime)))))
+
+(define (tc-unchosen-lifetime-message
+  [lifetime : i64]
+  [value-ty : (& ast.AstType)])
+  (:cold) : String
+  (tc-kind-message
+    (RegionEscape)
+    (str_cat.str-cat
+      "typecheck: lifetime `"
+      (tc-env-key-name-text lifetime)
+      "` of "
+      (tc-type-render (tc-type-without-regions (ast.clone-ast-type value-ty)))
+      " is not chosen: no constructor argument, expected type or lifetime in scope fixes it; annotate the binding with the lifetime its references live for, such as a local in scope; reference value would escape lexical scope")))
 
 (define (tc-ensure-reference-value-can-assign
   [env : TcTypeEnv]
@@ -62967,7 +63044,8 @@
   [func : ast.AstExpr]
   [enum-name-id : i64]
   [constructor? : bool]
-  [ret : ast.AstType]) : ResultTcType
+  [ret : ast.AstType]
+  [expected : (& expected ast.AstMaybeType)]) : ResultTcType
   (let
     [nid : i64
       (tc-expr-var-name-id
@@ -62995,7 +63073,7 @@
               (if (ast.ast-type-list-empty? (& fields))
                 (Ok
                   (let
-                    [ty (tc-nullary-variant-type ctx env ret)]
+                    [ty (tc-nullary-variant-at-expected ctx env expected ret)]
                     (if constructor?
                       (tc-tag-constructor-region ctx env ty)
                       (tc-tag-active-region env ty))))
@@ -63010,9 +63088,37 @@
             (tc-context-structural-session ctx)
             enum-name-id)
             (Ok
-              (tc-tag-active-region env (tc-nullary-variant-type ctx env ret)))
+              (tc-tag-active-region
+                env
+                (tc-nullary-variant-at-expected ctx env expected ret)))
             (Err "typecheck: call target is not a function"))))
       (Err "typecheck: call target is not a function"))))
+
+;; A nullary variant holds no reference, so the lifetimes of its enum RET are
+;; whatever the context asks for: under an EXPECTED type of the same enum it
+;; takes that type's lifetime arguments, invariant ones included, rather than
+;; keeping the declared formals (#10275); otherwise `tc-nullary-variant-type`.
+(define (tc-nullary-variant-at-expected
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [expected : (& expected ast.AstMaybeType)]
+  [ret : ast.AstType]) : ast.AstType
+  (let
+    [name : i64
+      (match (& ret)
+        [(EnumArgs name _) name]
+        [_ -1])]
+    [want : ast.AstType
+      (match expected
+        [(ast.AstMaybeType.Some want)
+          (tc-type-strip-region (tc-resolve-type ctx (ast.clone-ast-type want)))]
+        [(ast.AstMaybeType.No) ast.AstType.Unit])]
+    (match (& want)
+      [(EnumArgs want-name lifetimes)
+        (if (and (>= name 0) (tc-nominal-name-id-eq? name want-name))
+          (ast.ast-ty-enum-args name (ast.clone-ast-lifetime-list lifetimes))
+          (tc-nullary-variant-type ctx env ret))]
+      [_ (tc-nullary-variant-type ctx env ret)])))
 
 ;; A nullary variant holds no reference, so no lifetime of its enum is
 ;; constrained: a formal spelled like a binding at the call site is the
@@ -63720,28 +63826,17 @@
         (tc-name-id-list-contains tc-call-argument-owned-lifetimes actual)
         (not (tc-name-id-list-contains tc-constructor-hidden-formals actual)))
       (Ok subst)]
+    ;; An argument typed as its field's hidden formal echoes the hint it was
+    ;; typed under (`tc-infer-call-or-constructor-lifetime-subst`), such as a
+    ;; function value converted by place: it binds the formal by position, not
+    ;; by a lifetime of its own, so it chooses nothing and the expected result
+    ;; may (#10280).
+    [(and
+        (= formal actual)
+        (tc-name-id-list-contains tc-constructor-hidden-formals formal))
+      (Ok subst)]
     [(tc-lifetime-list-contains-at? params formal 0)
-      ;; An argument typed as its field's hidden formal echoes the expected
-      ;; type (`tc-infer-call-or-constructor-lifetime-subst`): only an unshadowed
-      ;; `program` or an unconstrained lifetime coerces to that unbound name, so
-      ;; it binds `program` where `program` is unshadowed, else the unconstrained
-      ;; lifetime.
-      (Ok
-        (tc-call-lifetime-record
-          subst
-          formal
-          (cond
-            [(not
-                (and
-                  (= formal actual)
-                  (tc-name-id-list-contains
-                    tc-constructor-hidden-formals
-                    formal)))
-              actual]
-            [(tc-name-bound-id? env (tc-program-lifetime-name-id))
-              (tc-unconstrained-lifetime-id)]
-            [else (tc-program-lifetime-name-id)])
-          variance))]
+      (Ok (tc-call-lifetime-record subst formal actual variance))]
     [(tc-lifetime-coercible-for-variance? env variance formal actual)
       (Ok subst)]
     [else (Err (tc-call-lifetime-subst-mismatch-message))]))
@@ -64484,7 +64579,7 @@
   (if (tc-call-actual-immutable-reference? ctx (tc-global-shared-view got))
     (Ok got)
     (let
-      [place : TcBorrowPlace (try (tc-borrow-place-var env name got))]
+      [place : TcBorrowPlace (try (tc-borrow-place-var env name got false))]
       (match place
         [(TcBorrowPlace lifetime referent-ty _ _)
           (Ok (ast.ast-ty-ref lifetime (& referent-ty)))]))))
@@ -64681,7 +64776,7 @@
   (if (tc-call-actual-immutable-reference? ctx (tc-global-shared-view got))
     (Ok arg)
     (let
-      [_ (try (tc-borrow-place-var env name got))]
+      [_ (try (tc-borrow-place-var env name got false))]
       (Ok (tc-call-auto-borrow-expr arg-id)))))
 
 ;; The call argument ARG as the callee's formal WANT receives it. ARG is the
@@ -64838,7 +64933,95 @@
           (not constructor?)))]
     [recorded : TcLifetimeSubst
       (tc-call-lifetime-record-result ctx env (& lifetimes) log ret expected)]
-    (Ok (tc-call-lifetime-solve env (& lifetimes) recorded))))
+    [solved : TcLifetimeSubst
+      (tc-call-lifetime-solve env (& lifetimes) recorded)]
+    (Ok
+      (if (and
+        constructor?
+        (not (ast.ast-expr-list-empty? (& args)))
+        (match expected
+          [(ast.AstMaybeType.No) true]
+          [_ false]))
+        (tc-constructor-unchosen-formals-innermost
+          env
+          (& lifetimes)
+          0
+          -1
+          solved)
+        solved))))
+
+;; SUBST with each formal of a constructor called with no expected type from
+;; INDEX on that no argument chose and that names no lifetime visible in ENV,
+;; fixed once to INNERMOST, the innermost lifetime visible at the call
+;; (`tc-env-innermost-binding-lifetime`, looked up on the first such formal
+;; when INNERMOST is -1): the narrowest lifetime the value can have while a
+;; binding made there lives (#10274). The value's type is then fixed, never
+;; chosen again per use, and every check of it runs as for an annotated one.
+;; A formal spelled like a binding infers under a hidden name and is restored
+;; as before (`tc-constructor-formal-subst-restore`). With no lifetime visible
+;; the formal stays unchosen (`tc-unchosen-lifetime-message`).
+(define (tc-constructor-unchosen-formals-innermost
+  [env : TcTypeEnv]
+  [lifetimes : (& lifetimes ast.AstLifetimeList)]
+  [index : i64]
+  [innermost : i64]
+  [subst : TcLifetimeSubst]) : TcLifetimeSubst
+  (if (>= index (ast.ast-lifetime-list-len lifetimes))
+    subst
+    (let
+      [formal : i64
+        (ast.ast-lifetime-list-get lifetimes index (ast.ast-lifetime-fallback))]
+      [unchosen? : bool
+        (and
+          (= (tc-lifetime-subst-apply subst formal) formal)
+          (not (tc-name-id-list-contains tc-constructor-hidden-formals formal))
+          (not (tc-lifetime-visible-id? env formal)))]
+      [chosen : i64
+        (if (and unchosen? (< innermost 0))
+          (tc-env-innermost-binding-lifetime env)
+          innermost)]
+      (tc-constructor-unchosen-formals-innermost
+        env
+        lifetimes
+        (+ index 1)
+        chosen
+        (if (and unchosen? (>= chosen 0))
+          (tc-lifetime-subst-push subst formal chosen)
+          subst)))))
+
+;; The newest lexical binding of ENV whose name is a lifetime visible there,
+;; or -1: the innermost lifetime at that point. Compiler markers and generated
+;; names in the scan are not lifetimes a program spells.
+(define (tc-env-innermost-binding-lifetime [env : TcTypeEnv]) : i64
+  (tc-env-innermost-binding-lifetime-scan
+    env
+    (tc-type-env-scoped-carrier-marker-cursor
+      (tc-type-env-scoped-carrier-from-marker-visible-env env))))
+
+(define (tc-env-innermost-binding-lifetime-scan
+  [env : TcTypeEnv]
+  [cursor : TcTypeEnvScopedMarkerCursor]) : i64
+  (match (tc-type-env-scoped-marker-step cursor)
+    [(Done) -1]
+    [(Bind key ty rest-cursor)
+      (if (and
+        (tc-program-spelled-binding-id? key)
+        (not (tc-type-carries-own-lifetime? (& ty) key))
+        (tc-name-lexically-bound-id? env key)
+        (tc-lifetime-visible-id? env key))
+        key
+        (tc-env-innermost-binding-lifetime-scan env rest-cursor))]))
+
+;; Whether binding KEY is spelled by the program rather than a compiler marker
+;; (`__tl_...`, ` __tl_...`) or a generated name (`\n__typelisp_...`).
+(define (tc-program-spelled-binding-id? [key : i64]) : bool
+  (let
+    [text : String (tc-env-key-name-text key)]
+    (and
+      (> (string.string-length (& text)) 0)
+      (not (tc-string-prefix? (& text) "__"))
+      (not (tc-string-prefix? (& text) " "))
+      (not (tc-string-prefix? (& text) "\n")))))
 
 ;; LOG with the call's result constraints: the declared result RET walked once
 ;; against the EXPECTED type it must coerce into, so its formals are bounded
@@ -65736,9 +65919,9 @@
 
 ;; INFERRED, which binds the hidden formals of HIDDEN, extended to bind each
 ;; declared formal from INDEX on to its hidden formal's inferred lifetime. A
-;; hidden formal no argument constrains stays its declared formal, except in a
-;; NULLARY? variant of RET, which holds no reference: there a formal RET is
-;; covariant or bivariant in is the unconstrained lifetime
+;; hidden formal nothing chose stays its declared formal, except in a NULLARY?
+;; variant of RET, which holds no reference: there a formal RET is covariant
+;; or bivariant in is the unconstrained lifetime
 ;; (`tc-unconstrained-lifetime-id`), which cannot meet an invariant or
 ;; contravariant expectation.
 (define (tc-constructor-formal-subst-restore
@@ -84718,6 +84901,10 @@
           (tc-struct-get-selected-id ctx env receiver-ty field-id))]
       [(Err message) (Err message)])))
 
+;; A value tagged with a reference's lifetime (a view binder, not an arena
+;; value: `tc-selected-view-binder-type?`) is reached through that reference,
+;; so a `&mut` stored in it reborrows for at most the tag's lifetime
+;; (`tc-borrow-place-projected-type`, #10394).
 (define (tc-borrow-place-var-by-value
   [env : TcTypeEnv]
   [name : i64]
@@ -84726,11 +84913,12 @@
     [(Some region)
       (let
         [referent : ast.AstType (tc-borrow-referent-type ty)]
+        [view? : bool (not (tc-selected-arena-region? env region))]
         ;; Borrowing an arena-tagged `Box` binder itself borrows its frame
         ;; slot (not the arena-allocated contents reached through `deref`).
         [local-box-slot? : bool
           (and
-            (tc-selected-arena-region? env region)
+            (not view?)
             (match (& referent)
               [(ast.AstType.Box _) true]
               [_ false]))]
@@ -84741,7 +84929,7 @@
               region)
             referent
             false
-            false)))]
+            view?)))]
     [(No) (Ok (TcBorrowPlace name (tc-borrow-referent-type ty) false false))]))
 
 (define (tc-reference-containing-place-borrow-ok? [ty : ast.AstType]) : bool
@@ -84775,7 +84963,11 @@
       (> (tc-lifetime-list-count (deref lifetimes)) 0)]
     [_ false]))
 
-(define (tc-borrow-place-var [env : TcTypeEnv] [name : i64] [ty : ast.AstType]) : ResultTcBorrowPlace
+(define (tc-borrow-place-var
+  [env : TcTypeEnv]
+  [name : i64]
+  [ty : ast.AstType]
+  [box-step : bool]) : ResultTcBorrowPlace
   (match (tc-type-strip-region (tc-global-shared-view ty))
     [(Ref lifetime referent-ty)
       (Ok
@@ -84793,6 +84985,7 @@
           true))]
     [_
       (if (and
+        (not box-step)
         (tc-type-contains-reference? (& ty))
         (not
           (tc-reference-containing-place-borrow-ok? (tc-global-shared-view ty))))
@@ -85036,12 +85229,24 @@
             (let
               [place : TcBorrowPlace
                 (try
-                  (tc-borrow-place-with-access
-                    ctx
+                  (match (ast.ast-expr-unspan-with-segment-bases
                     expr-bases
-                    env
-                    mutable
-                    receiver))]
+                    (& receiver))
+                    [(ast.AstExpr.Var raw-name)
+                      (tc-borrow-place-var-expr
+                        ctx
+                        expr-bases
+                        env
+                        mutable
+                        raw-name
+                        true)]
+                    [_
+                      (tc-borrow-place-with-access
+                        ctx
+                        expr-bases
+                        env
+                        mutable
+                        receiver)]))]
               [boxed : TcBorrowPlace (try (tc-borrow-place-box-get ctx place))]
               (match (tc-type-outer-region receiver-ty)
                 [(Some region)
@@ -85079,7 +85284,11 @@
                             shared
                             through-ref))])]
                   [_ (ResultTcBorrowPlace.Ok place)]))
-              (tc-borrow-place-var env -1 (tc-resolve-type ctx receiver-ty)))]
+              (tc-borrow-place-var
+                env
+                -1
+                (tc-resolve-type ctx receiver-ty)
+                false))]
           [_
             (ResultTcBorrowPlace.Err
               (tc-kind-message
@@ -85115,48 +85324,7 @@
             (tc-macro-unsafe-leave! ctx unsafe-save)
             result)])]
     [(ast.AstExpr.Var raw-name)
-      (let
-        [name : i64 (macro-expression-probe-name-id ctx env raw-name)]
-        [root : i64 (tc-dotted-place-root-source-id ctx env name)]
-        (if (>= root 0)
-          (match (tc-dotted-place-expr-id
-            (tc-context-structural-session ctx)
-            name
-            root)
-            [(ResultTcExprId.Ok virtual-id)
-              (tc-borrow-place-with-access
-                ctx
-                expr-bases
-                env
-                mutable
-                (ast.ast-expr-segment-bases-get expr-bases virtual-id))]
-            [(ResultTcExprId.Err message) (ResultTcBorrowPlace.Err message)])
-          (match (if (and
-            (macro-hygiene-global-id? (tc-context-structural-session ctx) name)
-            (not
-              (macro-hygiene-global-legacy-id?
-                (tc-context-structural-session ctx)
-                name)))
-            (tc-var-expr-after-local-field-check-mode
-              ctx
-              env
-              name
-              (tc-hygiene-name-text-id-for-session
-                (tc-context-structural-session ctx)
-                name)
-              false)
-            (tc-lookup-visible-id ctx env name))
-            [(ResultTcType.Ok ty) (tc-borrow-place-var env name ty)]
-            [(ResultTcType.Err message)
-              (match (tc-var-expr-after-local-field-check
-                ctx
-                env
-                name
-                (tc-hygiene-name-text-id-for-session
-                  (tc-context-structural-session ctx)
-                  name))
-                [(ResultTcType.Ok ty) (tc-borrow-place-var env name ty)]
-                [(ResultTcType.Err _) (ResultTcBorrowPlace.Err message)])])))]
+      (tc-borrow-place-var-expr ctx expr-bases env mutable raw-name false)]
     [(ast.AstExpr.StructGet receiver-box field)
       (let
         [receiver : ast.AstExpr
@@ -85232,6 +85400,60 @@
     [(ast.AstExpr.BoxTake receiver-box)
       (tc-borrow-place-deref ctx expr-bases env mutable receiver-box)]
     [_ (ResultTcBorrowPlace.Err (tc-borrow-place-error-message))]))
+
+;; The place a name denotes. With BOX-STEP the name is the receiver of a
+;; `(deref name)` through its Box, so only the Box's contents are borrowed:
+;; the representability check of a whole reference-containing place
+;; (`tc-borrow-place-var`) is left to the borrowed contents (#10362).
+(define (tc-borrow-place-var-expr
+  [ctx : TcContext]
+  [expr-bases : i64]
+  [env : TcTypeEnv]
+  [mutable : bool]
+  [raw-name : i64]
+  [box-step : bool]) : ResultTcBorrowPlace
+  (let
+    [name : i64 (macro-expression-probe-name-id ctx env raw-name)]
+    [root : i64 (tc-dotted-place-root-source-id ctx env name)]
+    (if (>= root 0)
+      (match (tc-dotted-place-expr-id
+        (tc-context-structural-session ctx)
+        name
+        root)
+        [(ResultTcExprId.Ok virtual-id)
+          (tc-borrow-place-with-access
+            ctx
+            expr-bases
+            env
+            mutable
+            (ast.ast-expr-segment-bases-get expr-bases virtual-id))]
+        [(ResultTcExprId.Err message) (ResultTcBorrowPlace.Err message)])
+      (match (if (and
+        (macro-hygiene-global-id? (tc-context-structural-session ctx) name)
+        (not
+          (macro-hygiene-global-legacy-id?
+            (tc-context-structural-session ctx)
+            name)))
+        (tc-var-expr-after-local-field-check-mode
+          ctx
+          env
+          name
+          (tc-hygiene-name-text-id-for-session
+            (tc-context-structural-session ctx)
+            name)
+          false)
+        (tc-lookup-visible-id ctx env name))
+        [(ResultTcType.Ok ty) (tc-borrow-place-var env name ty box-step)]
+        [(ResultTcType.Err message)
+          (match (tc-var-expr-after-local-field-check
+            ctx
+            env
+            name
+            (tc-hygiene-name-text-id-for-session
+              (tc-context-structural-session ctx)
+              name))
+            [(ResultTcType.Ok ty) (tc-borrow-place-var env name ty box-step)]
+            [(ResultTcType.Err _) (ResultTcBorrowPlace.Err message)])]))))
 
 (define (tc-borrow-place
   [ctx : TcContext]
@@ -124397,7 +124619,7 @@
         [path : String
           (tli_hydrate.tli-hydrate-strip-stdlib-provenance-prefix
             (& (array-ref source-names.pool-slots provenance-id)))]
-        (match (cload.compiler-load-session-try-read-input-text (& path))
+        (match (cload.compiler-load-session-try-read-input-text (& path) true)
           [(ErrIoString _) (Unavailable unavailable)]
           [(OkIoString text)
             (if (not

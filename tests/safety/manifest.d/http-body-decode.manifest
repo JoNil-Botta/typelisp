@@ -1,0 +1,9 @@
+# The decoder continuation and receive-buffer owner stay borrowed while Data is live.
+http_body_decode_live_view_refeed_reject|check-fail|tests/safety/http_body_decode_live_view_refeed_reject.tl|-|error[E0207]: typecheck: cannot move borrowed place `data-step`
+http_body_decode_view_assignment_mutation_reject|check-fail|tests/safety/http_body_decode_view_assignment_mutation_reject.tl|-|error[E0207]: typecheck: cannot move borrowed place `wire`
+http_body_decode_view_begin_mutation_reject|check-fail|tests/safety/http_body_decode_view_begin_mutation_reject.tl|-|error[E0207]: typecheck: cannot move borrowed place `wire`
+http_body_decode_view_escape_reject|check-fail|tests/safety/http_body_decode_view_escape_reject.tl|-|error[E0210]: typecheck: match arm result type mismatch
+http_body_decode_view_if_mutation_reject|check-fail|tests/safety/http_body_decode_view_if_mutation_reject.tl|-|error[E0207]: typecheck: cannot move borrowed place `wire`
+http_body_decode_view_let_mutation_reject|check-fail|tests/safety/http_body_decode_view_let_mutation_reject.tl|-|error[E0207]: typecheck: cannot move borrowed place `wire`
+http_body_decode_view_mutation_reject|check-fail|tests/safety/http_body_decode_view_mutation_reject.tl|-|error[E0207]: typecheck: cannot move borrowed place `wire`
+http_body_decode_view_retained_reject|check-fail|tests/safety/http_body_decode_view_retained_reject.tl|-|error[E0210]: typecheck: assignment type mismatch

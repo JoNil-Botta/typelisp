@@ -2529,17 +2529,28 @@
           [lanes (deref payload-box).lanes]
           [elem-ty
             (be_state.compiler-backend-box-field-shared-view payload-box ty)]
-          (be_simd.compiler-backend-emit-select
-            ctx.type-segment-bases
-            ctx.assignments
-            dst
-            mask
-            on-true
-            on-false
-            lanes
-            elem-ty
-            (compiler-backend-emission-instr-diagnostic ctx source-instr)
-            ctx.backend-state))]
+          (if (and
+            (= lanes 0)
+            (be_operand.compiler-backend-float-type? elem-ty))
+            (be_scalar.compiler-backend-emit-float-select
+              ctx.assignments
+              dst
+              (& mask)
+              (& on-true)
+              (& on-false)
+              (& elem-ty)
+              ctx.backend-state)
+            (be_simd.compiler-backend-emit-select
+              ctx.type-segment-bases
+              ctx.assignments
+              dst
+              mask
+              on-true
+              on-false
+              lanes
+              elem-ty
+              (compiler-backend-emission-instr-diagnostic ctx source-instr)
+              ctx.backend-state)))]
       [(VectorLoad dst base index lanes elem-ty)
         (be_simd.compiler-backend-emit-vector-load
           (be_operand.compiler-backend-vector-mode elem-ty lanes)
@@ -14269,27 +14280,41 @@
                     [select-ty ty])))
               (match (if (and
                 (= select-lanes 0)
-                (not float?)
                 (be_operand.compiler-backend-branch-uses-var? select-mask dst))
-                (be_simd.compiler-backend-emit-select-on-flags
-                  ctx.type-segment-bases
-                  ctx.assignments
-                  select-dst
-                  select-true
-                  select-false
-                  select-ty
-                  (be_state.compiler-backend-global-shared-view op)
-                  (be_state.compiler-backend-global-shared-view lhs)
-                  (be_state.compiler-backend-global-shared-view rhs)
-                  (be_scalar.compiler-backend-binop-operand-ty
-                    ctx.types
-                    (be_state.compiler-backend-global-shared-view
-                      ctx.global-types)
-                    op
-                    lhs
-                    rhs
-                    ty)
-                  ctx.backend-state)
+                (if float?
+                  ;; A float compare: `mins`/`maxs` or the compare-mask blend.
+                  (be_scalar.compiler-backend-emit-float-select-on-compare
+                    ctx.assignments
+                    select-dst
+                    (& select-true)
+                    (& select-false)
+                    (& select-ty)
+                    (& op)
+                    (& lhs)
+                    (& rhs)
+                    ;; A compare records its operand type; an old `Bool`
+                    ;; form is declined by the emitter.
+                    (& ty)
+                    ctx.backend-state)
+                  (be_simd.compiler-backend-emit-select-on-flags
+                    ctx.type-segment-bases
+                    ctx.assignments
+                    select-dst
+                    select-true
+                    select-false
+                    select-ty
+                    (be_state.compiler-backend-global-shared-view op)
+                    (be_state.compiler-backend-global-shared-view lhs)
+                    (be_state.compiler-backend-global-shared-view rhs)
+                    (be_scalar.compiler-backend-binop-operand-ty
+                      ctx.types
+                      (be_state.compiler-backend-global-shared-view
+                        ctx.global-types)
+                      op
+                      lhs
+                      rhs
+                      ty)
+                    ctx.backend-state))
                 (be_state.CompilerBackendMaybeAsm.No))
                 [(Some head)
                   (compiler-backend-emit-fused-result-rest
@@ -16218,7 +16243,19 @@
       (and
         (>= dst 0)
         (< dst (array-length offsets))
-        (> (array-ref offsets dst) 0))
+        (> (array-ref offsets dst) 0)
+        ;; The defining `word k` of a word alias re-reads its own home.
+        (not
+          (match instr
+            [(Word _ (Var src) word-index _)
+              (and
+                (>= src 0)
+                (< src (array-length offsets))
+                (> (array-ref offsets src) 0)
+                (=
+                  (array-ref offsets dst)
+                  (+ (array-ref offsets src) (* 8 word-index))))]
+            [_ false])))
       (set! (array-ref offsets dst) 0)
       (-= remaining 1)))
   (if (and count-hot? (> remaining 0))
@@ -16308,9 +16345,94 @@
               (when (<= remaining 0) (return 0))]))]))
   remaining)
 
-;; Identify incoming 8-byte scalar/f64 stack parameters that can be read
-;; directly from their caller-frame stack homes (`16+8*idx` SysV,
-;; `48+8*idx` Win64) without a prologue copy or local spill slot.
+;; A plan location that leaves a value in memory: a spill (scalar or group)
+;; or no assignment at all.
+(define (compiler-backend-direct-stack-plan-home?
+  [plan-assignments : compiler_regalloc.CompilerRegAssignmentTable]
+  [var : i64]) : bool
+  (match (compiler_regalloc.compiler-reg-assignment-table-lookup
+    plan-assignments
+    var)
+    [(Some location)
+      (match location
+        [(or (Spill _) (SpillPair _ _)) true]
+        [_ false])]
+    [(No) true]))
+
+;; True when `var` is the variable of one of `params`.
+(define (compiler-backend-direct-stack-param-var?
+  [params : (& compiler_ir_types.CompilerIrParamSeq)]
+  [var : i64]) : bool
+  (for [param-index (iterator.range 0 params.len)]
+    (match (compiler_ir_types.compiler-ir-param-seq-borrow params param-index)
+      [(Param _ _ var-id) (when (= var-id var) (return true))]))
+  false)
+
+;; A `word k` of a direct-home group parameter needs no copy of its own: an
+;; 8-byte extracted word that would be stack-homed reads the parameter's k-th
+;; incoming slot instead (`offsets[w] = offsets[p] + 8k`). `parents[w] = p`
+;; ties the alias to its parameter, so disqualifying `p` drops `w` as well.
+(define (compiler-backend-direct-stack-word-alias-instrs!
+  [type-segment-bases : i64]
+  [plan-assignments : compiler_regalloc.CompilerRegAssignmentTable]
+  [fn-group-vars : (& compiler_liveness.CompilerLiveI64Set)]
+  [slot-candidate-vars : i64]
+  [params : (& compiler_ir_types.CompilerIrParamSeq)]
+  [instrs : (& compiler_ir_types.CompilerIrInstrSeq)]
+  [offsets : (&mut offsets (__tl_dyn-array i64))]
+  [parents : (&mut parents (__tl_dyn-array i64))]
+  [candidate-count : i64]) : i64
+  (for [i
+    (iterator.range 0 (compiler_ir_types.compiler-ir-instr-seq-count instrs))]
+    (match (compiler_ir_types.compiler-ir-instr-seq-borrow instrs i)
+      [(Word dst (Var src) word-index ty)
+        (when
+          (and
+            (>= src 0)
+            (< src (array-length offsets))
+            (> (array-ref offsets src) 0)
+            (compiler_liveness.compiler-live-set-contains? fn-group-vars src)
+            (>= word-index 0)
+            (< word-index 2)
+            (>= dst 0)
+            (< dst (array-length offsets))
+            (< dst slot-candidate-vars)
+            (= (array-ref offsets dst) 0)
+            (not
+              (compiler_liveness.compiler-live-set-contains? fn-group-vars dst))
+            (compiler-backend-direct-stack-plan-home? plan-assignments dst)
+            ;; A reassigned parameter would take the group's slot as its home
+            ;; and its prologue spill would overwrite the slot.
+            (not (compiler-backend-direct-stack-param-var? params dst))
+            (=
+              (be_operand.compiler-backend-type-size type-segment-bases (& ty))
+              8))
+          (set!
+            (array-ref offsets dst)
+            (+ (array-ref offsets src) (* 8 word-index)))
+          (set! (array-ref parents dst) src)
+          (+= candidate-count 1))]
+      [_ unit]))
+  candidate-count)
+
+;; Identify incoming stack parameters that can be read directly from their
+;; caller-frame stack homes (`16+8*idx` SysV, `48+8*idx` Win64, rebased by the
+;; frame-offset translation for frames without a frame pointer) without a
+;; prologue copy or local spill slot: 8-byte scalar/f64 parameters, 2-word
+;; register groups (slices, small structs) whose words are BOTH passed on the
+;; stack, and 8-byte stack-homed `word k` extractions of such a group.
+;; The internal convention splits a group word by word on SysV and Win64 alike
+;; (Win64 passes aggregates by reference only under the C ABI, and C exports
+;; are excluded below), so the two incoming words are adjacent slots.
+;; Legality: the caller's incoming slot is never written while the function
+;; runs. The filter drops a parameter that any instruction or Phi defines
+;; (reassignment), that is `AddrOf`'d (any `&`/`&mut` borrow), or the whole
+;; function when a tail call may write its own incoming stack-argument area.
+;; Those are the only writers: the IR has no other way to form an address into
+;; the caller's argument area -- `Alloc` addresses this frame, `Store` names
+;; globals, and every StorePtr/StoreOwned/CopyBytes base derives from one of
+;; those, `AddrOf`, or a pointer the caller passed (which addresses caller
+;; locals, never its outgoing argument area).
 (define (compiler-backend-direct-stack-param-offsets
   [type-segment-bases : i64]
   [target : be_state.CompilerBackendTarget]
@@ -16345,6 +16467,7 @@
     (let
       [offsets : (__tl_dyn-array i64) (__tl_make-array i64 0)]
       [candidate-count : i64 0]
+      [group-candidates? : bool false]
       [banks : (Array i64 4) (make-array i64 4)]
       (for [param-index (iterator.range 0 params.len)]
         (match (compiler_ir_types.compiler-ir-param-seq-borrow
@@ -16352,6 +16475,7 @@
           param-index)
           [(Param param-name ty var-id)
             (let
+              [stack-before : i64 (array-ref banks 3)]
               [param-stack-idx : i64
                 (be_calls.compiler-backend-abi-bank-step!
                   type-segment-bases
@@ -16360,51 +16484,94 @@
                   program-index
                   (& ty)
                   (&mut banks))]
+              [group? : bool
+                (and
+                  (>= var-id 0)
+                  (compiler_liveness.compiler-live-set-contains?
+                    fn-group-vars
+                    var-id))]
+              [type-size : i64
+                (be_operand.compiler-backend-type-size
+                  type-segment-bases
+                  (& ty))]
+              [first-stack-idx : i64
+                (cond
+                  [(and (>= param-stack-idx 0) (not group?) (= type-size 8))
+                    param-stack-idx]
+                  [(and
+                      group?
+                      (< param-stack-idx 0)
+                      (= type-size 16)
+                      (= (- (array-ref banks 3) stack-before) 2)
+                      (be_facts.compiler-backend-group-type?
+                        type-segment-bases
+                        program-index
+                        (& ty)))
+                    stack-before]
+                  [else (- 0 1)])]
               (when
-                (>= param-stack-idx 0)
+                (>= first-stack-idx 0)
                 (let
                   [incoming-offset : i64
                     (be_facts.compiler-backend-incoming-stack-arg-offset
                       target
-                      param-stack-idx)]
-                  [stack-homed? : bool
-                    (match (compiler_regalloc.compiler-reg-assignment-table-lookup
-                      plan-assignments
-                      var-id)
-                      [(Some location)
-                        (match location
-                          [(Spill _) true]
-                          [_ false])]
-                      [(No) true])]
+                      first-stack-idx)]
                   (when
                     (and
                       (> incoming-offset 0)
                       (>= var-id 0)
                       (< var-id vars)
                       (< var-id slot-candidate-vars)
-                      stack-homed?
+                      (compiler-backend-direct-stack-plan-home?
+                        plan-assignments
+                        var-id)
                       (not
                         (compiler_regalloc.compiler-reg-spmd-wide-param?
-                          param-name))
-                      (not
-                        (compiler_liveness.compiler-live-set-contains?
-                          fn-group-vars
-                          var-id))
-                      (=
-                        (be_operand.compiler-backend-type-size
-                          type-segment-bases
-                          (& ty))
-                        8))
+                          param-name)))
                     (when
                       (= (array-length offsets) 0)
                       (set! offsets (__tl_make-array i64 vars)))
                     (when
                       (= (array-ref offsets var-id) 0)
                       (set! (array-ref offsets var-id) incoming-offset)
+                      (when group? (set! group-candidates? true))
                       (+= candidate-count 1))))))]))
       (if (= candidate-count 0)
         (__tl_make-array i64 0)
         (let
+          [parents : (__tl_dyn-array i64)
+            (if group-candidates?
+              (let
+                [out : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
+                (for [v (iterator.range 0 vars)]
+                  (set! (array-ref out v) (- 0 1)))
+                out)
+              (__tl_make-array i64 0))]
+          [_aliases : unit
+            (when
+              group-candidates?
+              (match blocks
+                [(Array seq)
+                  (for [b
+                    (iterator.range
+                      0
+                      (compiler_ir_types.compiler-ir-block-seq-count seq))]
+                    (match (compiler_ir_types.compiler-ir-block-seq-borrow
+                      seq
+                      b)
+                      [(Block _ instrs)
+                        (set!
+                          candidate-count
+                          (compiler-backend-direct-stack-word-alias-instrs!
+                            type-segment-bases
+                            plan-assignments
+                            fn-group-vars
+                            slot-candidate-vars
+                            params
+                            (& instrs)
+                            (&mut offsets)
+                            (&mut parents)
+                            candidate-count))]))]))]
           [remaining : i64
             (compiler-backend-direct-stack-param-filter-blocks!
               type-segment-bases
@@ -16415,15 +16582,28 @@
               (&mut offsets)
               (> vars 16)
               candidate-count)]
+          (when (<= remaining 0) (return (__tl_make-array i64 0)))
+          (for [v (iterator.range 0 (array-length parents))]
+            (let
+              [parent : i64 (array-ref parents v)]
+              (when
+                (and
+                  (>= parent 0)
+                  (> (array-ref offsets v) 0)
+                  (= (array-ref offsets parent) 0))
+                (set! (array-ref offsets v) 0)
+                (-= remaining 1))))
           (if (<= remaining 0)
             (__tl_make-array i64 0)
             offsets))))))
 
-;; Overlay positive caller-frame `(Spill +offset)` homes onto the post-coloring
-;; assignment table for eligible direct-home incoming stack parameters.
+;; Overlay positive caller-frame homes onto the post-coloring assignment table
+;; for eligible direct-home incoming stack parameters: `(Spill +offset)` for a
+;; scalar or word alias, `(SpillPair +offset +offset+8)` for a group parameter.
 (define (compiler-backend-overlay-direct-stack-params
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [coloring : (& compiler_regalloc.CompilerRegColoring)]
+  [fn-group-vars : (& compiler_liveness.CompilerLiveI64Set)]
   [direct-stack-offsets : (& (__tl_dyn-array i64))]) : compiler_regalloc.CompilerRegAssignmentTable
   (let
     [n : i64 (array-length direct-stack-offsets)]
@@ -16444,7 +16624,11 @@
                     (compiler_regalloc.compiler-reg-assignment-table-insert
                       out
                       (compiler_regalloc.compiler-reg-remap-id (& remap) v)
-                      (Spill off))))))
+                      (if (compiler_liveness.compiler-live-set-contains?
+                        fn-group-vars
+                        v)
+                        (SpillPair off (+ off 8))
+                        (Spill off)))))))
             out)]))))
 
 (define (compiler-backend-emit-param-spills-collect-group-word!
@@ -25155,6 +25339,7 @@
                   (compiler_regalloc.compiler-reg-plan-assignments
                     (& rewritten-reg-plan)))])
             (& coloring)
+            (& fn-group-vars)
             (& direct-stack-offsets))]
         ;; Install the final authoritative table for direct operand-home lookup
         ;; in large functions. Caller-save and

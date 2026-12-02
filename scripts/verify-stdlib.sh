@@ -219,6 +219,7 @@ ssh_kex.tl
 ssh_key_blob.tl
 ssh_known_hosts_parse.tl
 ssh_message_fields.tl
+ssh_private_key_format.tl
 ssh_userauth.tl
 ssh_wire_core.tl
 json.tl
@@ -345,6 +346,8 @@ stdlib/tests/net_tls_wire_encode_reject.tl|134|-|printf:tl: array index out of b
 stdlib/tests/net_url_api.tl|42|-|-|-
 stdlib/tests/ssh_codec_api.tl|42|-|-|-
 stdlib/tests/ssh_known_hosts_parse_api.tl|42|-|-|-
+stdlib/tests/ssh_private_key_format_api.tl|42|-|-|-
+stdlib/tests/ssh_private_key_format_bounds.tl|42|-|-|-
 stdlib/tests/ssh_wire_core_api.tl|42|-|-|-
 stdlib/tests/format_negative_dynamic_precision.tl|134|-|literal:format: precision count must be nonnegative|-
 stdlib/tests/format_negative_dynamic_width.tl|134|-|literal:format: dynamic width argument must be nonnegative|-
@@ -428,6 +431,7 @@ stdlib/tests/crypto_aes_raw_reject.tl|fail|cannot hold by value the opaque type 
 stdlib/tests/crypto_aes_rounds_reject.tl|fail|encrypt-checked! requires unsafe context
 stdlib/tests/crypto_aes_composed_reject.tl|fail|encrypt-composed-128! requires unsafe context
 stdlib/tests/crypto_secret_inline.tl|pass|-
+stdlib/tests/ssh_private_key_format/borrow_reject.tl|fail|cannot move borrowed place
 stdlib/tests/crypto_secret_unsafe_accessor_reject.tl|fail|crypto_secret/fixed-read-pointer requires unsafe context
 stdlib/tests/crypto_secret_storage_read_reject.tl|fail|cannot hold by value the opaque type stdlib.crypto_secret/SecretStorage
 stdlib/tests/crypto_secret_clone_reject.tl|fail|gen-clone: unsupported cleanup-owning type struct_22_stdlibZ2ecrypto_secret11_SecretFixed at clone.deep

@@ -2078,8 +2078,11 @@ as function boundaries, using the same closing-line classifier as abort-stub
 placement. Outlined blocks remain inside the function's debug and unwind range.
 The Linux opt0 assembler places parameter locations only after entry spills.
 It resolves their rbp-relative homes against the same CFA row used for
-unwinding, and excludes the instructions after each frame teardown. The CU
-declaration files and line rows use the same path index, including remapping.
+unwinding, and excludes the instructions after each frame teardown. Source
+type graph IDs survive ABI lowering alongside physical parameter order.
+Struct DIEs take member offsets from that graph. Their locations use the
+same stack slots as the prologue, including two-piece groups and pointer
+slots that still address a by-value source binding. The CU declaration files and line rows use the same path index, including remapping.
 Final scavenger intervals still describe the
 final emitted IR at instruction precision. Call-hole retry context retains its
 edge-precise liveness while candidate rewrites still consume it. These lifetimes

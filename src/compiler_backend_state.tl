@@ -1059,6 +1059,10 @@
   (None)
   (Program CompilerBackendProgramIndex))
 
+(defenum CompilerBackendDebugTypes
+  (None)
+  (Graph compiler_ir_types.CompilerDebugTypeGraph))
+
 (defstruct CompilerBackendStateData
   (intern-state ci.InternCompatState)
   (owner-arena i64)
@@ -1162,7 +1166,8 @@
   (library-object bool)
   (startup-init-symbols (__tl_dyn-array String))
   (debug-path-remap compiler_ir_types.CompilerDebugPathRemap)
-  (debug-formals compiler_ir_types.CompilerDebugFormals))
+  (debug-formals compiler_ir_types.CompilerDebugFormals)
+  (debug-types CompilerBackendDebugTypes))
 
 (defstruct CompilerBackendState
   (address i64))
@@ -1248,7 +1253,8 @@
         false
         (__tl_make-array String 0)
         (compiler_ir_types.compiler-debug-path-remap-parse debug-path-remap)
-        compiler_ir_types.CompilerDebugFormals.None))
+        compiler_ir_types.CompilerDebugFormals.None
+        (CompilerBackendDebugTypes.None)))
     (CompilerBackendState
       (cast
         (unsafe
@@ -1460,13 +1466,21 @@
 ;; The driver installs the lowering job's table for a single emission.
 (define (compiler-backend-state-set-debug-formals!
   [state : CompilerBackendState]
-  [formals : compiler_ir_types.CompilerDebugFormals]) : unit
+  [formals : compiler_ir_types.CompilerDebugFormals]
+  [types : CompilerBackendDebugTypes]) : unit
   (unsafe
-    (set! (deref (compiler-backend-state-ptr state)).debug-formals formals)))
+    (let
+      [data (compiler-backend-state-ptr state)]
+      (set! (deref data).debug-formals formals)
+      (set! (deref data).debug-types types))))
+
+(define (compiler-backend-state-debug-types [state : CompilerBackendState]) : CompilerBackendDebugTypes
+  (unsafe
+    (deref (compiler-backend-state-view state)).debug-types))
 
 (define (compiler-backend-state-debug-formals
   [state : CompilerBackendState]
-  [function : i64]) : (__tl_dyn-array i8)
+  [function : i64]) : (__tl_dyn-array i64)
   (let
     [formals : compiler_ir_types.CompilerDebugFormals
       (unsafe

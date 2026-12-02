@@ -85990,6 +85990,49 @@
                     (LifetimeMismatch)
                     "typecheck: borrow lifetime mismatch"))))]))]))
 
+;; A view binder (a value read through a reference, region-tagged with that
+;; reference's lifetime: `tc-borrow-place-var-by-value`) whose value names
+;; that region too, borrowed whole, is a fresh borrow for the binder's own
+;; scope, as a plain local's is, not one for the view's region. A borrow typed
+;; with that region would hold the binder for all of it (Rust's
+;; `&'r mut T<'r>`): every later use of the binder would keep the loan live
+;; (#10400). The view's region outlives the binder's scope, so the borrow
+;; still cannot outlive the viewed place. A view whose value does not name the
+;; region keeps it (a view alias returned at it, #9288).
+(define (tc-borrow-view-binder-place
+  [ctx : TcContext]
+  [expr-bases : i64]
+  [env : TcTypeEnv]
+  [place-expr : (& ast.AstExpr)]
+  [place : TcBorrowPlace]) : TcBorrowPlace
+  (match (ast.ast-expr-unspan-with-segment-bases expr-bases place-expr)
+    [(ast.AstExpr.Var raw-name)
+      (let
+        [name : i64 (macro-expression-probe-name-id ctx env raw-name)]
+        (if (>= (tc-dotted-place-root-source-id ctx env name) 0)
+          place
+          (match (tc-lookup-visible-id ctx env name)
+            [(ResultTcType.Ok ty)
+              (match (& ty)
+                [(ast.AstType.Region region inner)
+                  (if (or
+                    (tc-selected-arena-region? env region)
+                    (match (tc-type-strip-region (ast.ty-node-get inner))
+                      [(or (ast.AstType.Ref _ _) (ast.AstType.MutRef _ _)) true]
+                      [_ false])
+                    (not
+                      (tc-name-id-list-contains
+                        (tc-type-collect-reference-lifetimes
+                          (ast.ty-node-get inner))
+                        region)))
+                    place
+                    (match place
+                      [(TcBorrowPlace _ referent shared through-ref)
+                        (TcBorrowPlace name referent shared through-ref)]))]
+                [_ place])]
+            [(ResultTcType.Err _) place])))]
+    [_ place]))
+
 (define (tc-borrow-expr-with-policy
   [ctx : TcContext]
   [expr-bases : i64]
@@ -86005,12 +86048,21 @@
     env
     mutable
     (tc-global-shared-view place-expr))
-    [(Ok place)
-      (if (and mutable (not allow-mut-by-value-borrow))
-        (let
-          [_ (try (tc-mut-borrow-non-call-place-ok ctx env place-expr source))]
-          (tc-borrow-place-result-type mutable lifetime place source))
-        (tc-borrow-place-result-type mutable lifetime place source))]
+    [(Ok borrowed)
+      (let
+        [place : TcBorrowPlace
+          (tc-borrow-view-binder-place
+            ctx
+            expr-bases
+            env
+            (& place-expr)
+            borrowed)]
+        (if (and mutable (not allow-mut-by-value-borrow))
+          (let
+            [_
+              (try (tc-mut-borrow-non-call-place-ok ctx env place-expr source))]
+            (tc-borrow-place-result-type mutable lifetime place source))
+          (tc-borrow-place-result-type mutable lifetime place source)))]
     [(Err message)
       ;; A successfully typed place cannot be a temporary. Direct call
       ;; arguments recover temporary borrows from this error; other positions

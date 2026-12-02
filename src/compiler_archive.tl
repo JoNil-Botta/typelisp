@@ -1287,7 +1287,7 @@
             (cast 0 : u64))
           (return (DecodeFailed check.error)))))
     (when
-      (and (not windows?) (> count 0) (= count prefix))
+      (and (not windows?) (> count 0) (= count indices))
       (return (DecodeFailed check.error)))
     (when
       (< work-left 0)

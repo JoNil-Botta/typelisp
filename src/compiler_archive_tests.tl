@@ -446,6 +446,33 @@
             "table payload byte")]
         [_ (test.assert-true false "invalid owned long-name table accepted")]))))
 
+(test
+  gnu-long-name-table-without-members
+  (let
+    [format (target.CompilerBackendTarget.Linux)]
+    [data
+      (encode
+        (__tl_make-array (make-member format "1234567890123456" "" "" ""))
+        format)]
+    ;; Remove the empty ordinary member, leaving just the index and name table.
+    [prefix
+      (string.substring-view (& data) 0 (- (string.string-length (& data)) 60))]
+    (match (archive.decode
+      prefix
+      format
+      (core.ArchiveIdentity 37 91)
+      (archive.default-limits))
+      [(DecodeFailed error)
+        (test.assert-true
+          (match error.kind
+            [(UnusedLongNameData) true]
+            [_ false])
+          "unused GNU long-name table")
+        (test.assert-i64-eq error.member 1 "physical long-name table")
+        (test.assert-i64-eq error.entry -1 "no index entry")
+        (test.assert-i64-eq error.offset 132 "first unused name byte")]
+      [_ (test.assert-true false "unused long-name table accepted")])))
+
 (define (resolve-stale-hint
   [root : (& str)]
   [data : (& str)]

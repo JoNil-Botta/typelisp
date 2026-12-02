@@ -113,6 +113,10 @@ function addr(x,    t,r,v) {
     }
     return v+0
 }
+# Only canonical decimal displacements have a modeled byte offset.
+function directstack(x) {
+    return x ~ /^(0|-?[1-9][0-9]*)?\(%rsp\)$/
+}
 function stackloc(x) {
     if ((sp+int(x))%8) fail("unaligned stack access")
     if (sp+int(x) < -frame || sp+int(x) > 32) fail("stack access outside modeled frame")
@@ -127,7 +131,7 @@ function value(x) {
     if(x ~ /^%/) return state[reg(x)]+0
     if(x !~ /\(/) fail("unrecognized operand " x)
     if(addr(x)) fail("secret-dependent memory address")
-    if(x ~ /^-?[0-9]*\(%rsp\)$/) return state[stackloc(x)]+0
+    if(directstack(x)) return state[stackloc(x)]+0
     return 1
 }
 function writeval(x,v,op) {
@@ -137,7 +141,7 @@ function writeval(x,v,op) {
         state[reg(x)]=v; return
     }
     if(x !~ /\(/ || addr(x)) fail("invalid or secret-dependent store address")
-    if(x ~ /^-?[0-9]*\(%rsp\)$/) {
+    if(directstack(x)) {
         if(op !~ /q$/) fail("unsupported partial stack store")
         if (sp+int(x)>=0) fail("store outside private frame")
         state[stackloc(x)]=v
@@ -204,9 +208,15 @@ function analyze(    i,k,op,ops,n,a,d,v,ret,t) {
     for(k=1;k<=last;k++) {
         # Outside a fixed displacement load/store or a static adjustment,
         # using rsp can form an alias. It may escape via registers or memory.
-        t=code[k]
-        if(t !~ /^leaq /) gsub(/-?[0-9]*\(%rsp\)/,"",t)
-        if(t ~ /%(r|e)sp/ && t !~ /^(subq|addq) \$[0-9]+, %rsp$/) frameAlias=1
+        t=code[k]; op=t; sub(/ .*/, "",op)
+        sub(/^[^ ]+ */, "",t); n=split(t,a,/, /)
+        for(i=1;i<=n;i++) {
+            if(a[i] !~ /%(r|e)sp/) continue
+            if(directstack(a[i])) {
+                if(op=="leaq") frameAlias=1
+            } else if(a[i] ~ /\(/) fail("unsupported stack address")
+            else if(code[k] !~ /^(subq|addq) \$(0|[1-9][0-9]*), %rsp$/) frameAlias=1
+        }
         if(code[k] ~ /^subq \$[0-9]+, %rsp$/) frame+=int(substr(code[k],7))
         if(code[k] ~ /^pushq /) frame+=8
     }
@@ -244,6 +254,7 @@ function analyze(    i,k,op,ops,n,a,d,v,ret,t) {
         } else if(op=="pushq") {
             v=value(d); sp-=8; state["stack" sp]=v
         } else if(op=="popq") {
+            if(d !~ /^%/) fail("unsupported pop destination")
             writeval(d,state["stack" sp]+0,op); sp+=8
         } else if(op=="leaq") writeval(d,addr(a[1]),op)
         else if(op ~ /^mov(q|l|b|zbl)$/) writeval(d,value(a[1]),op)
@@ -316,5 +327,18 @@ _tl_crypto_curve25519_field_select_bang:
 EOF
     ); then exit 1; fi
     case "$diagnostic" in *"secret-dependent branch"*) ;; *) echo "$diagnostic" >&2; exit 1 ;; esac
+done
+# Unsupported forms must fail on their operand even when they carry public data.
+for instruction in 'movq $0, 0x28(%rsp)' 'popq 8(%rsp)'; do
+    case "$instruction" in popq*) expected='unsupported pop destination' ;; *) expected='unsupported stack address' ;; esac
+    if diagnostic=$(audit - 2>&1 <<EOF
+_tl_crypto_curve25519_field_select_bang:
+    subq \$136, %rsp
+    $instruction
+    addq \$136, %rsp
+    ret
+EOF
+    ); then exit 1; fi
+    case "$diagnostic" in *"$expected"*) ;; *) echo "$diagnostic" >&2; exit 1 ;; esac
 done
 audit "$assembly"

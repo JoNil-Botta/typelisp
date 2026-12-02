@@ -1,0 +1,6 @@
+# Native integration cases: parts taken out of box, array and tuple owners are each cleaned exactly once (#10284).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+owned_parts_cleanup_tuple_match|all|0,1,2|tests/integration/owned_parts_cleanup/tuple_match.tl|21|-|-|-|-
+owned_parts_cleanup_box_match|all|0,1,2|tests/integration/owned_parts_cleanup/box_match.tl|12|-|-|-|-
+owned_parts_cleanup_part_moves|all|0,1,2|tests/integration/owned_parts_cleanup/part_moves.tl|12|-|-|-|-

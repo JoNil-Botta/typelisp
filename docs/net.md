@@ -6,6 +6,22 @@ Linux and Windows host implementations are separate platform leaves. The
 `stdlib.net_fake` adapter and `stdlib.tests.net_conformance` fixture interface
 exercise the contract without network access, sleeps or external programs.
 
+On Windows x64, import `stdlib.net_windows_udp as udp` and pass
+`(udp.adapter)` to `net.udp-bind`. Each IPv4 or IPv6 UDP owner holds a
+non-inheritable, nonblocking socket and an independent Winsock startup lease.
+The adapter supports up to 256 simultaneous owners, including duplicates.
+Each duplicate holds a reference to the original socket. The last owner closes
+that socket before releasing its lease.
+
+On Windows Server build 26100, the `WSADuplicateSocketW` / `WSASocketW`
+sequence proposed in [#7379](https://github.com/JoNil-Botta/typelisp/issues/7379)
+returned a handle with `HANDLE_FLAG_INHERIT` set despite passing
+`WSA_FLAG_NO_HANDLE_INHERIT` at both creation sites. The adapter instead
+shares the verified descriptor within the process, as documented in
+[Shared Sockets](https://learn.microsoft.com/en-us/windows/win32/winsock/shared-sockets-2).
+
+An oversized send reports `MessageTooLarge` with its Winsock code.
+
 `TcpStream`, `TcpListener` and `UdpSocket` are move-only cleanup owners. Use
 `with` and the corresponding `cleanup-tcp-stream`, `cleanup-tcp-listener` or
 `cleanup-udp-socket` function. Explicit `*-close!` poisons the private state
@@ -69,7 +85,9 @@ interruption retry. UDP first checks the live connected state with a separately
 counted metadata call; this is not a promise of one total syscall. The preflight
 and data attempt share the budget and do not atomically serialize a concurrent
 reconnect. Wait-capable operations retry only bounded interrupted, would-block
-and spurious-readiness transitions. Native sockets are permanently nonblocking;
+and spurious-readiness transitions. A UDP adapter can return a host-coded
+`WouldBlock` or `Interrupted` transfer error. Try operations preserve that code.
+Wait-capable transfers retry it under the original limits. Native sockets are permanently nonblocking;
 mutable per-socket nonblocking modes and read/write timeouts are omitted.
 
 Duplicate, address, option and pending-error queries make one attempt. Their

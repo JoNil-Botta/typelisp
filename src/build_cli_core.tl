@@ -7918,8 +7918,7 @@
                   [metadata-link-inputs : build_run_core.SourceToolLinkInputs
                     (build_run_core.source-tool-link-inputs-from-decls
                       (& decls)
-                      (& paths)
-                      (build_run_core.source-tool-link-inputs-empty))]
+                      (& paths))]
                   ;; The dependency section keeps each package's raw arguments.
                   [effective-link-inputs : build_run_core.SourceToolLinkInputs
                     (build_run_core.clone-source-tool-link-inputs

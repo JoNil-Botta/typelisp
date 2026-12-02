@@ -258,3 +258,26 @@ exit 0
 exec "{{compiler}}" build --manifest-path typelisp.pkg --message-format json > fresh
 exit 0
 sh cd "{{dir}}" && for stream in rebuilt fresh; do jq -e -s --arg target "{{host-target}}" --arg state "$stream" -f plan.jq "$stream" >/dev/null || exit 1; done
+
+case extern-private-cache-path
+file git/ssh_x3a__x2f__x2f_EXTERN_FIXTURE_x40_host_x2f_repo/rev/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/ffi.tl
+(extern (first) : i64 (:link-search "native"))
+(extern (second) : i64 (:link-search "native"))
+(define (main) : i64 0)
+end-file
+file private-plan.jq
+def origin($name):
+  .kind == "search-path" and .value == "native" and
+  (.declared_by | gsub("\\\\"; "/") |
+    startswith("extern `" + $name + "` (") and
+    endswith("git/<redacted-remote>/rev/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/ffi.tl)"));
+[.[] | select(.kind == "link-plan") | .inputs] as $plans |
+($plans | length == 1) and
+($plans[0] | length == 2 and (.[0] | origin("first")) and (.[1] | origin("second"))) and
+.[-1].kind == "command-status" and .[-1].exit_code == 0
+end-file
+cwd .
+exec "{{compiler}}" build git/ssh_x3a__x2f__x2f_EXTERN_FIXTURE_x40_host_x2f_repo/rev/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/ffi.tl --message-format json -o main{{exe}} > events
+exit 0
+sh ! grep -F EXTERN_FIXTURE "{{dir}}/events"
+sh cd "{{dir}}" && jq -es -f private-plan.jq events >/dev/null

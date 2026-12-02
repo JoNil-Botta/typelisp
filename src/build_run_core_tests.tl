@@ -55,8 +55,7 @@
         [(Ok (Program decls))
           (build_run.source-tool-link-inputs-from-decls
             (& (deref decls))
-            (& (ast.ast-decl-path-list-new))
-            (build_run.source-tool-link-inputs-empty))]
+            (& (ast.ast-decl-path-list-new)))]
         [_ (return false)])]
     [explicit-inputs : build_run.SourceToolLinkInputs
       (build_run.source-tool-link-inputs-add-raw-arg

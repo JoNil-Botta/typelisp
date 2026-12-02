@@ -266,13 +266,21 @@
       end
       0)))
 
-;; Remote URLs can enter diagnostics directly or through the reversible
-;; cache path encoding. Mask them before escaping and before worker relay.
-(define (json-quote-with-cache-path
+(define (append-text-segment
   [out : (&mut EventRecord)]
   [value : (& str)]
-  [cache-path? : bool]) : unit
-  (append out "\"")
+  [json? : bool]) : unit
+  (if json?
+    (append-json-string-content out value)
+    (append out (string.copy value))))
+
+;; Remote URLs can enter diagnostics directly or through the reversible
+;; cache path encoding. Mask them before escaping and before worker relay.
+(define (append-redacted-content
+  [out : (&mut EventRecord)]
+  [value : (& str)]
+  [cache-path? : bool]
+  [json? : bool]) : unit
   (let
     [prefix : String "https_x3a__x2f__x2f_github_x2e_com_x2f_"]
     [limit : i64 (string.string-length value)]
@@ -322,16 +330,33 @@
               (set! end (legacy-private-cache-component-end value index limit)))])
         (if (> end index)
           (begin
-            (append-json-string-content
+            (append-text-segment
               out
-              (string.substring-view value start (- mask-start start)))
+              (string.substring-view value start (- mask-start start))
+              json?)
             (append out "<redacted-remote>")
             (set! start end)
             (set! index end))
           (+= index 1))))
-    (append-json-string-content
+    (append-text-segment
       out
-      (string.substring-view value start (- limit start))))
+      (string.substring-view value start (- limit start))
+      json?)))
+
+(define (redacted-cache-path [path : (& str)]) : String
+  (let
+    [out : EventRecord
+      (EventRecord
+        (buf.byte-buf-builder-with-capacity (string.string-length path)))]
+    (append-redacted-content (&mut out) path true false)
+    (buf.byte-buf-builder-finish-string (& out.bytes))))
+
+(define (json-quote-with-cache-path
+  [out : (&mut EventRecord)]
+  [value : (& str)]
+  [cache-path? : bool]) : unit
+  (append out "\"")
+  (append-redacted-content out value cache-path? true)
   (append out "\""))
 
 (define (json-quote [out : (&mut EventRecord)] [value : (& str)]) : unit

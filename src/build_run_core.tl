@@ -591,9 +591,15 @@
         (source-tool-link-inputs-archives inputs)
         (source-tool-link-inputs-origins inputs))]))
 
+(defstruct ExternLinkOrigins
+  (kinds cli_svec.Vec)
+  (values cli_svec.Vec)
+  (declared-by cli_svec.Vec))
+
 (define (source-tool-extern-link-inputs
   [inputs : SourceToolLinkInputs]
   [items : (& ast.AstExternLinkInputList)]
+  [origins : (&mut ExternLinkOrigins)]
   [owner : (& str)])
   (:cold) : SourceToolLinkInputs
   (let
@@ -605,37 +611,28 @@
             items
             index
             (ast.ast-extern-link-input-fallback))]
-        (set!
-          out
-          (match (& item)
-            [(Lib value)
-              (source-tool-link-inputs-add-origin
-                out
-                "library"
-                (string.copy value)
-                (string.copy owner))]
-            [(Search value)
-              (source-tool-link-inputs-add-origin
-                out
-                "search-path"
-                (string.copy value)
-                (string.copy owner))]
-            [(Arg value)
-              (source-tool-link-inputs-add-origin
-                out
-                "arg"
-                (string.copy value)
-                (string.copy owner))]))
+        (match (& item)
+          [(Lib value)
+            (cli_svec.push-ref! (&mut origins.kinds) "library")
+            (cli_svec.push-ref! (&mut origins.values) (string.copy value))]
+          [(Search value)
+            (cli_svec.push-ref! (&mut origins.kinds) "search-path")
+            (cli_svec.push-ref! (&mut origins.values) (string.copy value))]
+          [(Arg value)
+            (cli_svec.push-ref! (&mut origins.kinds) "arg")
+            (cli_svec.push-ref! (&mut origins.values) (string.copy value))])
+        (cli_svec.push-ref! (&mut origins.declared-by) (string.copy owner))
         (set! out (source-tool-link-inputs-add-ast out item))))
     out))
 
 (define (source-tool-link-inputs-from-decls
   [decls : (& ast.AstDeclList)]
-  [paths : (& ast.AstDeclPathList)]
-  [inputs : SourceToolLinkInputs])
+  [paths : (& ast.AstDeclPathList)])
   (:cold) : SourceToolLinkInputs
   (let
-    [out : SourceToolLinkInputs inputs]
+    [out : SourceToolLinkInputs (source-tool-link-inputs-empty)]
+    [origins : ExternLinkOrigins
+      (ExternLinkOrigins (cli_svec.new) (cli_svec.new) (cli_svec.new))]
     (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
       (match (ast.ast-decl-unwrapped
         (ast.ast-decl-list-ref-borrowed decls index))
@@ -650,12 +647,23 @@
                       "extern `"
                       (ast.ast-extern-metadata-symbol (& (deref metadata)))
                       "` ("
-                      (ast.ast-decl-path-list-get paths index "")
+                      (events.redacted-cache-path
+                        (& (ast.ast-decl-path-list-get paths index "")))
                       ")")]
                   (set!
                     out
-                    (source-tool-extern-link-inputs out items (& owner)))))])]
+                    (source-tool-extern-link-inputs
+                      out
+                      items
+                      (&mut origins)
+                      (& owner)))))])]
         [_ unit]))
+    (set!
+      out.origins
+      (SourceToolLinkOrigins
+        (process.args-from-string-vec (& origins.kinds))
+        (process.args-from-string-vec (& origins.values))
+        (process.args-from-string-vec (& origins.declared-by))))
     out))
 
 ;; Derive the native inputs before lowering can retire the declarations.
@@ -691,10 +699,7 @@
         (let
           [inputs : SourceToolLinkInputs
             (source-tool-link-inputs-merge
-              (source-tool-link-inputs-from-decls
-                decls
-                paths
-                (source-tool-link-inputs-empty))
+              (source-tool-link-inputs-from-decls decls paths)
               (clone-source-tool-link-inputs link-inputs))]
           (set!
             (deref link-inputs)

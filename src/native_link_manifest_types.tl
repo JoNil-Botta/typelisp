@@ -3,7 +3,6 @@
 ;# Adding a field or variant changes the wire schema and requires a version
 ;# decision, golden update, validation and a named consumer.
 (import stdlib.clone)
-(import stdlib.eq)
 
 (defenum NativeTarget
   (LinuxX86_64)
@@ -428,36 +427,6 @@
 (clone.gen-clone NativeToolchainProfile)
 
 (clone.gen-clone NativeLinkSemanticInput)
-
-(eq.gen NativeOutputKind)
-
-(eq.gen ContentIdentity)
-
-(eq.gen ExpectedContent)
-
-(eq.gen NativeFileKind)
-
-(eq.gen NativePathRef)
-
-(eq.gen LogicalRoot)
-
-(eq.gen ProfileFile)
-
-(eq.gen SystemImport)
-
-(eq.gen CapabilityKind)
-
-(eq.gen CapabilityReason)
-
-(eq.gen CapabilitySupport)
-
-(eq.gen CapabilityRow)
-
-(eq.gen HardeningFeature)
-
-(eq.gen HardeningRequirement)
-
-(eq.gen HardeningRow)
 
 (defstruct NativeRootBinding
   (root-id String)

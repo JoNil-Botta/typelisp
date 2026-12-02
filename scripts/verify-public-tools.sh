@@ -85,6 +85,7 @@ cli_transcripts_files() {
         3)
             printf '%s\n' \
                 tests/cli/public-check.cases \
+                tests/cli/public-parse-budget.cases \
                 tests/cli/public-loader-import-identity.cases \
                 tests/cli/public-cold-generated-import.cases \
                 tests/cli/public-target-cfg.cases \

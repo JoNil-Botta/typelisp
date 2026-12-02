@@ -1443,6 +1443,10 @@ native-link-v1 {
       },
       {
         "dll": "kernel32.dll",
+        "symbol": "GetFileSizeEx"
+      },
+      {
+        "dll": "kernel32.dll",
         "symbol": "GetFullPathNameW"
       },
       {

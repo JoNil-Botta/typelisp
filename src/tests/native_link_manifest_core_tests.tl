@@ -268,9 +268,10 @@
     [input : n.NativeLinkSemanticInput (support.golden-sample true)]
     [limits : core.NativeLinkLimits (core.default-limits)]
     [ordinal (- (array-length input.manifest.events) 2)]
-    [symbols : (Array String 10)
+    [symbols : (Array String 11)
       (array
         "GetFileInformationByHandle"
+        "GetFileSizeEx"
         "CreateJobObjectA"
         "GetTickCount64"
         "IsProcessInJob"

@@ -12,15 +12,15 @@
     "sha256": "63b17d53820d16a8b8a31103ad7811acb9c7051222ead502de3ccd38e9a37489"
   },
   "windows-profile.in": {
-    "bytes": 21654,
-    "sha256": "a78cd21fb90c33adfbd6b6f1f43bd6aba9d339bbae35c81782ea61b34e24ec30"
+    "bytes": 21727,
+    "sha256": "b78f35ec92f4253d939176b30bd47f854fab01f0bbffea614821d109351d676c"
   },
   "windows-manifest.in": {
     "bytes": 10953,
-    "sha256": "a31c50bfd31ff59aeec90dd8bce89c09eb2a301e9024d1ab6e51f9dc34ca875c"
+    "sha256": "78d7e1c0c22e846954ae0ebea3a16f8452a8418ae3cfceed06a16791e16adf57"
   },
   "windows-input.in": {
-    "bytes": 32611,
-    "sha256": "00a43feff125e7a2fcc7751352d2adb11e95b9fee8174fce690437bf4d571866"
+    "bytes": 32684,
+    "sha256": "852d4ac1966f0c9d99d8cb7808dfe6918c9f56380f02e4ee4a400e3ef7698360"
   }
 }

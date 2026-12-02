@@ -1,0 +1,2 @@
+git_checkout_parent_construct_reject|check-fail|tests/safety/git_checkout_parent_construct_reject.tl|-|cannot construct git_checkout_collision_core/GitCollisionParent with an opaque field outside its module family
+git_checkout_parent_field_reject|check-fail|tests/safety/git_checkout_parent_field_reject.tl|-|cannot access a private field of git_checkout_collision_core/GitCollisionParent with an opaque field outside its module family

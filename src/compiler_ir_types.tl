@@ -13309,12 +13309,10 @@
 ;;   a variant's tag value is its declaration index.
 ;; - array: `count` inline elements of `target`.
 ;; - pointer: 8 bytes addressing a `target` value (Box, Ptr, and references
-;;   other than the views and handles below).
+;;   other than the views below). A borrow of str points to a String descriptor.
 ;; - view: 16 bytes {data@0, len@8} over `target` elements: `(& (Slice T))`
-;;   and `(& bytes)`.
-;; - handle: 8 bytes addressing a {data@0, len@8} header over `target`
-;;   elements: String, str, DynArray, and borrows of str or DynArray, which
-;;   reuse the referent's handle.
+;;   and `(& bytes)`, DynArray, and String. String records both typed fields
+;;   and travels as a register pair.
 ;; - function: an 8-byte code pointer; forward: the nominal `target`;
 ;;   opaque: a type with no runtime layout.
 (define compiler-debug-type-scalar : i64
@@ -13331,14 +13329,12 @@
   5)
 (define compiler-debug-type-view : i64
   6)
-(define compiler-debug-type-handle : i64
-  7)
 (define compiler-debug-type-function : i64
-  8)
+  7)
 (define compiler-debug-type-forward : i64
-  9)
+  8)
 (define compiler-debug-type-opaque : i64
-  10)
+  9)
 
 ;; A function's physical parameter order, recorded before ABI lowering
 ;; erases source types. Nonnegative entries identify nodes in the debug type
@@ -13718,7 +13714,6 @@
     [(= kind compiler-debug-type-array) "array"]
     [(= kind compiler-debug-type-pointer) "pointer"]
     [(= kind compiler-debug-type-view) "view"]
-    [(= kind compiler-debug-type-handle) "handle"]
     [(= kind compiler-debug-type-function) "function"]
     [(= kind compiler-debug-type-forward) "forward"]
     [else "opaque"]))

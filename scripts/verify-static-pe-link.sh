@@ -149,29 +149,34 @@ grep -F 'Total Number of Resources: 1' "$RUN/readobj" >/dev/null
 grep -F 'IMAGE_DLL_CHARACTERISTICS_NX_COMPAT' "$RUN/readobj" >/dev/null
 if grep -E 'DYNAMIC_BASE|HIGH_ENTROPY_VA|GUARD_CF' "$RUN/readobj"; then exit 1; fi
 
-# Root the process runtime through a timed wait on a real contained child.
+# Root the process runtime through a bounded capture of a real contained child.
 cat > "$RUN/process.tl" <<'SRC'
 (import stdlib.io)
 (import stdlib.process)
 (define (main) : i64
   (when (> (io.arg-count) 1) (return 42))
-  (match (process.start-contained
-    (process.command (io.arg 0) (process.args-single "child")))
-    [(process.OkProcessChild child)
-      (with
-        ([owner child process.cleanup-process-child])
-        (match (process.wait-for (&mut owner) 10000)
-          [(process.ProcessWaitReady output) (process.output-status (& output))]
-          [(process.ProcessWaitErr error) (io.panic (process.error-message error))]
-          [_ (io.panic "contained child timed out")]))]
-    [(process.ErrProcessChild error) (io.panic (process.error-message error))]))
+  (let
+    [limits : process.ProcessCaptureLimits
+      (match (process.capture-limits 64 64 (process.FailAndTerminate))
+        [(process.OkProcessCaptureLimits value) value]
+        [_ (io.panic "invalid capture limits")])]
+    (match (process.start-bounded
+      (process.command (io.arg 0) (process.args-single "child"))
+      (& limits))
+      [(process.OkProcessChild child)
+        (with
+          ([owner child process.cleanup-process-child])
+          (match (process.wait-for-capture (&mut owner) 10000)
+            [(process.ProcessCaptureReady output) output.status]
+            [_ (io.panic "bounded capture failed")]))]
+      [(process.ErrProcessChild error) (io.panic (process.error-message error))])))
 SRC
 build process "$RUN/process.tl" --no-prebuilt-stdlib --stdlib-root stdlib \
     --cfg windows --cfg target-windows --cfg os-windows -o "$RUN/process.exe"
 llvm-readobj --coff-imports "$RUN/process.exe" > "$RUN/process.imports"
 awk '
     BEGIN {
-        n = split("CreateJobObjectA GetTickCount64 IsProcessInJob OpenProcess QueryInformationJobObject ReOpenFile ResumeThread SetInformationJobObject TerminateJobObject", names)
+        n = split("CreateJobObjectA GetFileSizeEx GetTickCount64 IsProcessInJob OpenProcess QueryInformationJobObject ReOpenFile ResumeThread SetInformationJobObject TerminateJobObject", names)
         for (i = 1; i <= n; i++) required[names[i]] = 1
     }
     $1 == "Name:" { dll = tolower($2) }
@@ -255,8 +260,8 @@ fi
 "$RUN/oracle.exe" "$RUN/tls-start.obj" "$RUN/tls-archive.exe" "$RUN/tls.lib"
 llvm-readobj --coff-tls-directory --sections "$RUN/tls-archive.exe" > "$RUN/tls-archive.txt"
 grep -E 'AddressOfCallBacks: 0x[1-9a-fA-F]' "$RUN/tls-archive.txt" >/dev/null
-# Two prevailing slots and the terminator occupy exactly 24 bytes.
-awk '/Name: \.CRT / { crt=1; next } crt && /VirtualSize:/ { ok=($2=="0x18"); crt=0 } END { exit !ok }' "$RUN/tls-archive.txt"
+# Three prevailing slots and the terminator occupy exactly 32 bytes.
+awk '/Name: \.CRT / { crt=1; next } crt && /VirtualSize:/ { ok=($2=="0x20"); crt=0 } END { exit !ok }' "$RUN/tls-archive.txt"
 execute "$RUN/tls-archive.exe"
 
 # Both SDK members come from the same kernel32 import library. Only the

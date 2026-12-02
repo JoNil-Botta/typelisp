@@ -228,35 +228,115 @@
     (http.HttpHeaderValue (byte_buf.from-string value))
     (HttpHeaderPublic)))
 
-;: Collect Connection's header nominations with the head codec's token parser.
-(define (redirect-connection-names [headers : (& headers http.HttpHeaders)]) : http.HttpHeaderNameSet
+;: An ASCII-folded trie node. Zero links mean absent; the root is at zero.
+(defstruct HttpRedirectNameNode
+  (byte u8)
+  (child i64)
+  (sibling i64)
+  (nominated bool))
+
+;: Trie storage reserved from the total byte length of actual field names.
+(defstruct HttpRedirectNameIndex
+  (nodes (__tl_dyn-array HttpRedirectNameNode))
+  (len i64))
+
+;: Walk an actual field name or a borrowed Connection option. Each sibling
+;: chain is bounded by the byte alphabet, independent of the number of fields.
+(define (redirect-name-node
+  [index : (&mut HttpRedirectNameIndex)]
+  [name : (& bytes)]
+  [insert : bool]) : i64
   (let
-    [names : http.HttpHeaderNameSet (http.header-name-set-empty)]
-    (for [index (iterator.range 0 (http.headers-len headers))]
+    [node : i64 0]
+    (for [offset (iterator.range 0 (byte_buf.bytes-length name))]
+      (let
+        [byte : u8 (http.ascii-lower (byte_buf.bytes-ref name offset))]
+        [first : i64 (array-ref index.nodes node).child]
+        [child : i64 first]
+        (while (and (!= child 0) (!= (array-ref index.nodes child).byte byte))
+          (set! child (array-ref index.nodes child).sibling))
+        (when
+          (= child 0)
+          (unless insert (return 0))
+          (set! child index.len)
+          (set! index.len (+ index.len 1))
+          (set!
+            (array-ref index.nodes child)
+            (HttpRedirectNameNode byte 0 first false))
+          (set! (array-ref index.nodes node).child child))
+        (set! node child)))
+    node))
+
+;: Index only actual fields, then mark the matching Connection nominations.
+(define (redirect-connection-fields [headers : (& headers http.HttpHeaders)]) : (__tl_dyn-array
+    bool)
+  (let
+    [count : i64 (http.headers-len headers)]
+    [nominated : (__tl_dyn-array bool) (__tl_make-array bool count)]
+    [capacity : i64 1]
+    [has-connection : bool false]
+    (for [index (iterator.range 0 count)]
       (let
         [field : (& headers http.HttpHeaderField)
           (http.headers-ref headers index)]
-        (when
-          (codec.name-eq-string (& field.name) "connection")
-          (let
-            [value : (& headers bytes)
-              (http.header-value-bytes (& field.value))]
-            [cursor : i64 (codec.skip-ows value 0)]
-            [size : i64 (byte_buf.bytes-length value)]
-            (while (< cursor size)
-              (let
-                [end : i64 (codec.skip-token value cursor)]
-                (when (= end cursor) (break))
-                (set!
-                  names
-                  (http.header-name-set-add
-                    names
-                    (byte_buf.bytes-slice-view value cursor (- end cursor))))
-                (set! cursor (codec.skip-ows value end))
-                (when
-                  (< cursor size)
-                  (set! cursor (codec.skip-ows value (+ cursor 1))))))))))
-    names))
+        (set!
+          capacity
+          (+
+            capacity
+            (byte_buf.bytes-length (http.header-name-bytes (& field.name)))))
+        (set!
+          has-connection
+          (or has-connection (codec.name-eq-string (& field.name) "connection")))))
+    (unless has-connection (return nominated))
+    (let
+      [names : HttpRedirectNameIndex
+        (HttpRedirectNameIndex
+          (__tl_make-array HttpRedirectNameNode capacity)
+          1)]
+      [terminals : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+      (for [index (iterator.range 0 count)]
+        (let
+          [field : (& headers http.HttpHeaderField)
+            (http.headers-ref headers index)]
+          (set!
+            (array-ref terminals index)
+            (redirect-name-node
+              (&mut names)
+              (http.header-name-bytes (& field.name))
+              true))))
+      (for [index (iterator.range 0 count)]
+        (let
+          [field : (& headers http.HttpHeaderField)
+            (http.headers-ref headers index)]
+          (when
+            (codec.name-eq-string (& field.name) "connection")
+            (let
+              [value : (& headers bytes)
+                (http.header-value-bytes (& field.value))]
+              [cursor : i64 (codec.skip-ows value 0)]
+              [size : i64 (byte_buf.bytes-length value)]
+              (while (< cursor size)
+                (let
+                  [end : i64 (codec.skip-token value cursor)]
+                  (when (= end cursor) (break))
+                  (let
+                    [node : i64
+                      (redirect-name-node
+                        (&mut names)
+                        (byte_buf.bytes-slice-view value cursor (- end cursor))
+                        false)]
+                    (when
+                      (!= node 0)
+                      (set! (array-ref names.nodes node).nominated true)))
+                  (set! cursor (codec.skip-ows value end))
+                  (when
+                    (< cursor size)
+                    (set! cursor (codec.skip-ows value (+ cursor 1))))))))))
+      (for [index (iterator.range 0 count)]
+        (set!
+          (array-ref nominated index)
+          (array-ref names.nodes (array-ref terminals index)).nominated)))
+    nominated))
 
 ;: Recognize standard request fields associated with the body or representation.
 (define (redirect-content-field? [name : (& name http.HttpHeaderName)]) : bool
@@ -302,7 +382,7 @@
 (define (redirect-field-decision
   [field : (& field http.HttpHeaderField)]
   [provenance : HttpRedirectProvenance]
-  [connection-names : (& http.HttpHeaderNameSet)]
+  [connection-nominated : bool]
   [drop-body : bool]
   [same-origin : bool]
   [disclosure : (& HttpRedirectDisclosure)]
@@ -325,9 +405,7 @@
           (codec.name-eq-string name "keep-alive")
           (codec.name-eq-string name "te")
           (codec.name-eq-string name "upgrade")
-          (http.header-name-set-contains?
-            connection-names
-            (http.header-name-bytes name)))
+          connection-nominated)
         (HttpRedirectRemove (HttpRedirectRemovedConnection))]
       [(and
           drop-body
@@ -382,10 +460,10 @@
       (HttpRedirectAudit
         from-key
         to-key
-        (__tl_make-array HttpRedirectAuditRecord (+ count 2))
+        (__tl_make-array HttpRedirectAuditRecord (+ count 3))
         0)]
-    [connection-names : http.HttpHeaderNameSet
-      (redirect-connection-names (& request.headers))]
+    [connection-fields : (__tl_dyn-array bool)
+      (redirect-connection-fields (& request.headers))]
     [drop-body : bool
       (match body-action
         [(HttpRedirectBodyDrop) true]
@@ -406,7 +484,7 @@
         (match (redirect-field-decision
           field
           source
-          (& connection-names)
+          (array-ref connection-fields index)
           drop-body
           same-origin
           (& policy.disclosure)
@@ -433,6 +511,28 @@
           (http.headers-push!
             (&mut headers)
             (http.clone-http-header-field field)))))
+    ;; The codec emits canonical framing even when no field supplied it.
+    (let
+      [framing : String
+        (match request.body-plan
+          [(HttpRequestPlanFixed _) "Content-Length"]
+          [(HttpRequestPlanChunked _ _) "Transfer-Encoding"]
+          [_ ""])]
+      (when
+        (and
+          (not (string.eq framing ""))
+          (<
+            (http.headers-find
+              (& request.headers)
+              (byte_buf.str-as-bytes (& framing)))
+            0))
+        (set!
+          (array-ref audit.records audit.len)
+          (HttpRedirectAuditRecord
+            (http.HttpHeaderName (byte_buf.from-string framing))
+            (HttpRedirectGenerated)
+            (HttpRedirectRemovedRebuilt)))
+        (set! audit.len (+ audit.len 1))))
     (let
       [host : http.HttpHeaderField
         (redirect-generated-field "Host" (redirect-host-value (& destination)))]
@@ -522,7 +622,7 @@
       (or
         (< request.headers.len 0)
         (> request.headers.len (length request.headers.slots))
-        (> request.headers.len (- 9223372036854775807 2))
+        (> request.headers.len (- 9223372036854775807 3))
         (< (length request.provenance) request.headers.len))
       (return (HttpRedirectRejected (HttpRedirectInvalidRequest))))
     (let

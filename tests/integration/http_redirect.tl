@@ -672,7 +672,138 @@
           (http.headers-len
             (redirect.redirect-request-headers (& exchange.request)))
           1
-          "only regenerated Host remains")))))
+          "only regenerated Host remains")
+        (test.assert-i64-eq
+          exchange.audit.len
+          5
+          "explicit framing is counted once")
+        (test.assert-true
+          (audit-has?
+            (& exchange.audit)
+            "Transfer-Encoding"
+            (HttpRedirectCaller)
+            (HttpRedirectRemovedRebuilt))
+          "explicit framing keeps its caller provenance")))))
+
+(define (check-synthesized-framing-audit) : unit
+  (let
+    [policy : redirect.HttpRedirectPolicy (redirect.default-redirect-policy)]
+    [history : redirect.HttpRedirectHistory (redirect.redirect-history-empty)]
+    [response : http.HttpResponseHead
+      (checked-response 303 "Location: /next\r\n")]
+    (for [mode (iterator.range 0 2)]
+      (let
+        [request : redirect.HttpRedirectRequest
+          (plain-request
+            "https://example.test/submit"
+            "POST"
+            (if (= mode 0)
+              (HttpRequestBodyFixed 5)
+              (HttpRequestBodyChunked (Http11ChunkedAuthorized))))]
+        [exchange : redirect.HttpRedirectExchange
+          (fresh
+            (redirect.plan-redirect
+              (& request)
+              (& response)
+              (& policy)
+              (& history)))]
+        (test.assert-owned-string-eq
+          (wire-head (& exchange.head))
+          "GET /next HTTP/1.1\r\nHost: example.test\r\n\r\n"
+          "303 drops the body and its synthesized framing")
+        (test.assert-i64-eq
+          exchange.audit.len
+          3
+          "Host removal, framing removal, Host rebuild")
+        (test.assert-true
+          (audit-has?
+            (& exchange.audit)
+            (if (= mode 0)
+              "Content-Length"
+              "Transfer-Encoding")
+            (HttpRedirectGenerated)
+            (HttpRedirectRemovedRebuilt))
+          "synthesized framing removal has generated provenance")))))
+
+(define (connection-options [absent-count : i64]) : String
+  (let
+    [value : byte_buf.ByteBuf (byte_buf.with-capacity (* absent-count 8))]
+    (for [index (iterator.range 0 absent-count)]
+      (set! value (byte_buf.append-string value "z"))
+      (set! value (byte_buf.append-string value (string.int->string index)))
+      (set! value (byte_buf.append-string value ", ")))
+    (set! value (byte_buf.append-string value "X-Nominated"))
+    (byte_buf.bytes-to-string (byte_buf.as-bytes (& value)))))
+
+(define (check-long-connection [absent-count : i64]) : unit
+  (let
+    [headers : http.HttpHeaders (http.headers-empty)]
+    [caller : redirect.HttpRedirectProvenance
+      (redirect.HttpRedirectProvenance (HttpRedirectCaller) false false)]
+    [generated : redirect.HttpRedirectProvenance
+      (redirect.HttpRedirectProvenance (HttpRedirectGenerated) false false)]
+    [sources : (Array redirect.HttpRedirectProvenance 8)
+      (array caller caller caller caller generated caller caller caller)]
+    [policy : redirect.HttpRedirectPolicy (redirect.default-redirect-policy)]
+    [history : redirect.HttpRedirectHistory (redirect.redirect-history-empty)]
+    [response : http.HttpResponseHead
+      (checked-response 307 "Location: /next\r\n")]
+    (http.headers-push! (&mut headers) (field "Host" "example.test"))
+    (http.headers-push!
+      (&mut headers)
+      (field "Connection" (connection-options absent-count)))
+    (http.headers-push!
+      (&mut headers)
+      (field "cOnNeCtIoN" "x-nOMINATED,\tX-Second"))
+    (http.headers-push! (&mut headers) (field "X-Nominated" "caller"))
+    (http.headers-push! (&mut headers) (field "x-nominated" "generated"))
+    (http.headers-push! (&mut headers) (field "X-Second" "other"))
+    (http.headers-push! (&mut headers) (field "X-Nominate" "retained"))
+    (http.headers-push! (&mut headers) (field "z0-Tail" "also retained"))
+    (let
+      [request : redirect.HttpRedirectRequest
+        (checked-request
+          "https://example.test/start"
+          "GET"
+          headers
+          (& sources)
+          (HttpRequestBodyNone))]
+      [exchange : redirect.HttpRedirectExchange
+        (fresh
+          (redirect.plan-redirect
+            (& request)
+            (& response)
+            (& policy)
+            (& history)))]
+      (test.assert-owned-string-eq
+        (wire-head (& exchange.head))
+        "GET /next HTTP/1.1\r\nX-Nominate: retained\r\nz0-Tail: also retained\r\nHost: example.test\r\n\r\n"
+        "only whole-name matches are stripped")
+      (test.assert-i64-eq
+        exchange.audit.len
+        7
+        "each stripped occurrence is audited once")
+      (test.assert-true
+        (audit-has?
+          (& exchange.audit)
+          "X-Nominated"
+          (HttpRedirectCaller)
+          (HttpRedirectRemovedConnection))
+        "caller occurrence removed by nomination")
+      (test.assert-true
+        (audit-has?
+          (& exchange.audit)
+          "x-nominated"
+          (HttpRedirectGenerated)
+          (HttpRedirectRemovedConnection))
+        "generated occurrence removed by nomination")
+      (test.assert-true
+        (audit-has?
+          (& exchange.audit)
+          "X-Second"
+          (HttpRedirectCaller)
+          (HttpRedirectRemovedConnection))
+        "nomination in second Connection field is audited"))))
 
 (define (main) : i64
   (check-method-matrix)
@@ -680,4 +811,6 @@
   (check-refusals)
   (check-headers)
   (check-chunked-drop)
+  (check-synthesized-framing-audit)
+  (check-long-connection 1024)
   42)

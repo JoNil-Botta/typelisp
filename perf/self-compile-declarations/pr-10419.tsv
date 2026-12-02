@@ -1,1 +1,1 @@
-self_compile/compile_cli_opt1	+45338.881	The compiler now builds the native-link manifest, its bounded input checks and the canonical profile encoder. Hosted run 46802626039 measured 120,266,323,021 instructions against 115,050,081,134 on main.
+self_compile/compile_cli_opt1	+45386.210	The compiler builds native-link manifest admission, including bounded ordered event validation and the canonical profile encoder. Matched local Cachegrind on base 2d2b255a2 measured 120,640,216,868 instructions against 115,402,533,236 on main.

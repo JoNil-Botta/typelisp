@@ -1,0 +1,4 @@
+# Native integration cases: Internal calls passing a register group next to register-homed scalar arguments.
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+group_call_register_scalar_args|all|0,1,2|tests/integration/group_call_register_scalar_args.tl|42|-|-|stdlib/io.tl|-

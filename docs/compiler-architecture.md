@@ -196,6 +196,14 @@ uses the original code owner's selected section number and offset after layout.
 Rows retain their recorded order and end at the next row or the contribution
 end, so equal PCs can produce empty ranges.
 
+The oracle's `--pdb OBJECT IMAGE PDB [ARCHIVE ...]` mode also writes a standalone
+[line-level PDB](../src/linker_pe_pdb.tl). Compilands use selected physical object
+identities and final section addresses. The PDB includes C13 lines and columns,
+`/names`, empty TPI/IPI, and public indexes for prevailing, addressable PE symbols.
+Its [MSF packer and read-back](../src/linker_pdb_msf.tl) bound the image to 64 MiB
+and validate the directory, block ownership, active free map and stream bytes.
+The oracle writes the ordinary verified PE alongside the PDB.
+
 Optimizer, backend, driver/CLI and LSP implementations consume shared IR; its
 supporting import closure must not depend back on them. AST, intern/identity
 and explicit standard-library support remain legitimate dependencies. The

@@ -6,6 +6,8 @@
 (import linker_pe_imports as imp)
 (import linker_pe_resolve as resolve)
 (import linker_pe_codeview as cv)
+(import linker_pe_pdb as pdb)
+(import msf_checks)
 (import linker_static_graph as graph)
 (import compiler_archive as archives)
 (import linker_archive_core as ar)
@@ -272,16 +274,22 @@
             row.column-start
             row.column-end))))))
 
-(define (codeview-lines) : graph.Status
-  (when
-    (< (io.arg-count) 4)
-    (return (Err "usage: --codeview-lines OBJECT IMAGE [ARCHIVE ...]")))
+(define (codeview-lines [make-pdb : bool]) : graph.Status
   (let
+    [first-lib : i64
+      (if make-pdb
+        5
+        4)]
     [inspect (resolve.inspection true)]
     [state (imp.new)]
     [libs (process.args-empty)]
     [i (- (io.arg-count) 1)]
-    (while (>= i 4)
+    (when
+      (< (io.arg-count) first-lib)
+      (return
+        (Err
+          "usage: --codeview-lines OBJECT IMAGE [ARCHIVE ...] or --pdb OBJECT IMAGE PDB [ARCHIVE ...]")))
+    (while (>= i first-lib)
       (set! libs (process.args-cons (string.copy (io.arg i)) libs))
       (-= i 1))
     (let
@@ -297,6 +305,20 @@
                   (& inspect)
                   (& (deref selected).graph)
                   (& (deref selected).plan)))]
+            (when
+              make-pdb
+              (let
+                [raw
+                  (try
+                    (pdb.build
+                      (& out)
+                      (& image.bytes.slots)
+                      (& (deref selected).graph)
+                      (& (deref selected).plan)))]
+                [owner (buf.from-array raw)]
+                (match (io.try-write-file (io.arg 4) (buf.as-bytes (& owner)))
+                  [(ErrIoUnit e) (return (Err (io.error-message e)))]
+                  [(OkIoUnit) unit])))
             (try (write-image (& image) (io.arg 3)))
             (dump-lines (& out) (& (deref selected).graph))
             (Ok))]
@@ -306,7 +328,9 @@
   (match (cond
     [(string.eq (io.arg 1) "--mutations") (mutations (io.arg 2))]
     [(string.eq (io.arg 1) "--archive-padding") (archive-padding (io.arg 2))]
-    [(string.eq (io.arg 1) "--codeview-lines") (codeview-lines)]
+    [(string.eq (io.arg 1) "--codeview-lines") (codeview-lines false)]
+    [(string.eq (io.arg 1) "--pdb") (codeview-lines true)]
+    [(string.eq (io.arg 1) "--msf-checks") (msf_checks.run)]
     [else
       (let
         [libs (process.args-empty)]

@@ -58,6 +58,64 @@ projected_rows() {
     ' "$1"
 }
 
+# LLVM's YAML view exposes the C13 fields (including columns and end-line
+# delta) that its human-readable line dump omits.
+check_pdb() {
+    pdb=$1
+    projection=$2
+    llvm-pdbutil dump -summary -streams -stream-blocks -named-streams -string-table \
+        -modules -section-contribs -section-map -section-headers -types -ids \
+        -files -publics -public-extras -l "$pdb" > "$pdb.dump" 2> "$pdb.stderr"
+    if [ -s "$pdb.stderr" ]; then
+        cat "$pdb.stderr" >&2
+        return 1
+    fi
+    grep -E 'Stream +0 +\( +0 bytes\)' "$pdb.dump" >/dev/null
+    grep -E 'Stream +7 +\(4294967295 bytes\)' "$pdb.dump" >/dev/null
+    grep -F 'Has Publics: true' "$pdb.dump" >/dev/null
+    grep -F '/names' "$pdb.dump" >/dev/null
+    test "$(grep -c 'Showing 0 records' "$pdb.dump")" -eq 2
+    llvm-pdbutil pdb2yaml --dbi-stream --modules --subsections=lines --subsections=fc \
+        "$pdb" > "$pdb.yaml"
+    awk '
+        function flush( i) {
+            for (i = 1; i <= rows; ++i)
+                print mod, file, seg, base, size, pc[i], line[i], delta[i], stmt[i], columns,
+                    columns ? low[i] : 0, columns ? high[i] : 0
+            rows = cols = 0
+        }
+        BEGIN { OFS = "\t" }
+        $2 == "Module:" { flush(); mod = $3 }
+        $2 == "!Lines" { flush(); active = 1 }
+        $2 == "!FileChecksums" { flush(); active = 0 }
+        !active { next }
+        $1 == "CodeSize:" { size = $2 }
+        $1 == "Flags:" { columns = ($0 ~ /HasColumnInfo/) ? 1 : 0 }
+        $1 == "RelocOffset:" { base = $2 }
+        $1 == "RelocSegment:" { seg = $2 }
+        $2 == "FileName:" { flush(); file = $3; gsub(/^["\047]|["\047]$/, "", file) }
+        $2 == "Offset:" { pc[++rows] = $3 }
+        $1 == "LineStart:" { line[rows] = $2 }
+        $1 == "EndDelta:" { delta[rows] = $2 }
+        $1 == "IsStatement:" { stmt[rows] = ($2 == "true") ? 1 : 0 }
+        $2 == "StartColumn:" { low[++cols] = $3 }
+        $1 == "EndColumn:" { high[cols] = $2 }
+        END { flush() }
+    ' "$pdb.yaml" > "$pdb.rows"
+    awk -F '\t' '
+        BEGIN { OFS = "\t" }
+        $1 == "file" { path[$2] = $3 }
+        $1 == "contribution" {
+            mod[$2] = ($4 < 0) ? "primary.obj" : "archive-" $3 "-member-" $4 ".obj"
+            seg[$2] = $11; base[$2] = $12; size[$2] = $13
+        }
+        $1 == "line" {
+            print mod[$2], path[$3], seg[$2], base[$2], size[$2], $5, $7, $8 - $7, $9, $10, $11, $12
+        }
+    ' "$projection" > "$pdb.expected"
+    diff -u "$pdb.expected" "$pdb.rows"
+}
+
 section() {
     llvm-readobj --sections "$1" > "$RUN/cv-sections.txt"
     awk -v name="$2" '
@@ -88,7 +146,17 @@ check_image_map() {
     ' "$dump"
 }
 
-"$ORACLE" --codeview-lines "$RUN/cv-root.obj" "$RUN/cv.exe" "$RUN/cv-comdat.lib" > "$RUN/cv.tsv"
+command -v llvm-pdbutil >/dev/null 2>&1 || {
+    echo 'Win64 PDB verification requires llvm-pdbutil.' >&2
+    exit 127
+}
+"$ORACLE" --msf-checks
+"$ORACLE" --pdb "$RUN/cv-root.obj" "$RUN/cv.exe" "$RUN/cv.pdb" "$RUN/cv-comdat.lib" > "$RUN/cv.tsv"
+check_pdb "$RUN/cv.pdb" "$RUN/cv.tsv"
+"$ORACLE" --pdb "$RUN/root.obj" "$RUN/empty-pdb.exe" "$RUN/empty.pdb" "$RUN/comdat.lib" > "$RUN/empty-pdb.tsv"
+cmp "$RUN/comdat.exe" "$RUN/empty-pdb.exe"
+test ! -s "$RUN/empty-pdb.tsv"
+check_pdb "$RUN/empty.pdb" "$RUN/empty-pdb.tsv"
 cmp "$RUN/comdat.exe" "$RUN/cv.exe"
 {
     llvm_rows "$RUN/cv-root.obj" primary choose
@@ -97,6 +165,27 @@ cmp "$RUN/comdat.exe" "$RUN/cv.exe"
 projected_rows "$RUN/cv.tsv" > "$RUN/cv.actual"
 diff -u "$RUN/cv.expected" "$RUN/cv.actual"
 check_image_map "$RUN/cv.exe" "$RUN/cv.tsv"
+
+# Read the public address order through LLVM's hash and address maps.
+awk '
+    $3 == "S_PUB32" { record = $1; name = $NF; gsub(/`/, "", name); names[record] = name }
+    $1 == "flags" { split($NF, addr, ":"); addresses[record] = addr[1] + 0 "\t" addr[2] + 0 }
+    /Hash Entries/ { mode = 1; next }
+    /Hash Buckets/ { mode = 0; next }
+    /Address Map/ { mode = 2; next }
+    $1 == "off" && mode == 1 { hashed[$3 - 1] = 1 }
+    $1 == "off" && mode == 2 {
+        if (!($3 in names) || !($3 in hashed) || seen[$3]++) exit 1
+        print names[$3] "\t" addresses[$3]
+    }
+' "$RUN/cv.pdb.dump" > "$RUN/cv.publics"
+awk -F '	' '
+    BEGIN { OFS = "	" }
+    $1 == "contribution" { print $14, $11, $12 }
+' "$RUN/cv.tsv" | sort > "$RUN/cv.publics.expected"
+awk -F '	' '$1 == "archive_value" || $1 == "choose"' "$RUN/cv.publics" | sort > "$RUN/cv.publics.actual"
+diff -u "$RUN/cv.publics.expected" "$RUN/cv.publics.actual"
+test "$(cut -f 1 "$RUN/cv.publics" | paste -sd ' ' -)" = '_tl_start archive_value choose shared_slot'
 
 set -- $(section "$RUN/cv-root.obj" '.text')
 root_size=$4
@@ -155,7 +244,8 @@ SRC
             printf '%s|%s|%s\n' "$source_root/probe.tl" "probe-$opt.obj" "probe-$opt.s" > jobs
             "$TL" compile --batch jobs --windows-coff-plan plan --target windows-x86_64 \
                 --no-prebuilt-stdlib --opt-level "$opt" -g
-            "$ORACLE" --codeview-lines "probe-$opt.obj" "probe-$opt.exe" "$lib" > "probe-$opt.tsv"
+            "$ORACLE" --pdb "probe-$opt.obj" "probe-$opt.exe" "probe-$opt.pdb" "$lib" > "probe-$opt.tsv"
+            check_pdb "probe-$opt.pdb" "probe-$opt.tsv"
             "$ORACLE" "probe-$opt.obj" "plain-$opt.exe" "$lib"
             cmp "probe-$opt.exe" "plain-$opt.exe"
             check_image_map "probe-$opt.exe" "probe-$opt.tsv"
@@ -172,6 +262,7 @@ done
 for opt in 0 2; do
     cmp "$RUN/cv-a/probe-$opt.tsv" "$RUN/cv-b/probe-$opt.tsv"
     cmp "$RUN/cv-a/probe-$opt.exe" "$RUN/cv-b/probe-$opt.exe"
+    cmp "$RUN/cv-a/probe-$opt.pdb" "$RUN/cv-b/probe-$opt.pdb"
 done
 
 # Corrupt individual fields of the known synthetic stream. All writes are
@@ -194,6 +285,14 @@ reject() {
     cmp "$RUN/comdat.exe" "$RUN/cv.exe"
 }
 reject "$cv_raw" '\000' "$cv_raw" 'expected C13 signature'
+if "$ORACLE" --pdb "$RUN/cv-damaged.obj" "$RUN/bad-pdb.exe" "$RUN/bad.pdb" "$RUN/cv-comdat.lib" \
+    > "$RUN/bad-pdb.tsv" 2> "$RUN/bad-pdb.log"; then
+    echo 'Malformed CodeView reached the PDB writer.' >&2
+    exit 1
+fi
+cmp "$RUN/cv-damaged.log" "$RUN/bad-pdb.log"
+test ! -e "$RUN/bad.pdb"
+test ! -e "$RUN/bad-pdb.exe"
 "$ORACLE" "$RUN/cv-damaged.obj" "$RUN/cv-release.exe" "$RUN/cv-comdat.lib"
 cmp "$RUN/comdat.exe" "$RUN/cv-release.exe"
 reject "$((cv_raw + 8))" '\377\377\377\377' "$((cv_raw + 8))" 'C13 subsection extent or alignment'
@@ -243,3 +342,4 @@ reject_member() {
 reject_member "$member_debug" '\000' 'expected C13 signature'
 reject_member "$((member_line + 34))" '\001' 'invalid C13 column range'
 echo 'Static PE CodeView lines match LLVM, the selected image map, and remapped builds.'
+echo 'Private PE PDB streams, publics, and C13 lines match LLVM and remapped builds.'

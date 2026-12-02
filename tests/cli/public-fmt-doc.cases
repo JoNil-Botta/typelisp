@@ -64,6 +64,105 @@ stdout empty
 stderr empty
 same "{{dir}}/{{each}}.tl" "{{dir}}/{{each}}.expected"
 
+case fmt-comment-attachment
+file lf.tl
+(defstruct Point (x i64) (y i64))
+
+(defenum Shape
+  (Circle i64)        ; radius
+  (Rect   i64 i64))   ; width height
+
+(define (area [s : Shape]) : i64
+  (match s
+    [(Circle r)   (* 3 (* r r))]
+    [(Rect w h)   (* w h)]))
+
+(define (main) : i64
+  (let [p : Point (Point 3 4)]
+    (+ p.x                         ; 3
+       (area (Rect 5 6)))))        ; 30  -> main returns 33
+
+;; temperature
+;; recorded at each station
+(defstruct Reading
+  (celsius i64) ; tenths of a degree
+  (station i64) ; station number
+)
+
+(defenum State
+  (Idle)
+  (Active i64) ; active count
+)
+
+(define (nested [x : i64]) : i64
+  (let [n (+ x 1) ; before bracket
+       ]
+    (+ n 2 ; before parens
+    )))
+end-file
+file -n attachment.expected
+(defstruct Point
+  (x i64)
+  (y i64))
+
+(defenum Shape
+  (Circle i64) ; radius
+  (Rect i64 i64)) ; width height
+
+(define (area [s : Shape]) : i64
+  (match s
+    [(Circle r) (* 3 (* r r))]
+    [(Rect w h) (* w h)]))
+
+(define (main) : i64
+  (let
+    [p : Point (Point 3 4)]
+    (+
+      p.x ; 3
+      (area (Rect 5 6))))) ; 30  -> main returns 33
+
+;; temperature
+;; recorded at each station
+(defstruct Reading
+  (celsius i64) ; tenths of a degree
+  (station i64) ; station number
+  )
+
+(defenum State
+  (Idle)
+  (Active i64) ; active count
+  )
+
+(define (nested [x : i64]) : i64
+  (let
+    [n
+      (+ x 1) ; before bracket
+      ]
+    (+
+      n
+      2 ; before parens
+      )))
+end-file
+sh awk '{printf "%s\r\n", $0}' "{{dir}}/lf.tl" > "{{dir}}/crlf.tl"
+step fmt-comment-attachment-before
+run fmt --check "{{dir}}/lf.tl" "{{dir}}/crlf.tl"
+exit 1
+stderr contains would reformat
+step fmt-comment-attachment-rewrite
+run fmt "{{dir}}/lf.tl" "{{dir}}/crlf.tl"
+same "{{dir}}/lf.tl" "{{dir}}/attachment.expected"
+same "{{dir}}/crlf.tl" "{{dir}}/attachment.expected"
+step fmt-comment-attachment-check
+run fmt --check "{{dir}}/lf.tl" "{{dir}}/crlf.tl"
+stderr empty
+step fmt-comment-attachment-idempotent
+run fmt "{{dir}}/lf.tl" "{{dir}}/crlf.tl"
+same "{{dir}}/lf.tl" "{{dir}}/attachment.expected"
+same "{{dir}}/crlf.tl" "{{dir}}/attachment.expected"
+step fmt-comment-attachment-delimiters
+run check "{{dir}}/lf.tl"
+stderr empty
+
 # The formatter is target-independent but accepts the shared selection flags.
 case fmt-cfg-target
 file main.tl

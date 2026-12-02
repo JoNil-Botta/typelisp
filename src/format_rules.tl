@@ -34,7 +34,7 @@
 (define (format-rules-node-comment? [node : cst.FormatCst])
   (:cold) : bool
   (match node
-    [(Comment _) true]
+    [(Comment _ _) true]
     [_ false]))
 
 (define (format-rules-node-colon-list? [node : (& cst.FormatCst)])
@@ -121,7 +121,7 @@
     [(Empty) seen]
     [(Item node rest)
       (match node
-        [(Comment _) (format-rules-bracket-binding-items? rest seen)]
+        [(Comment _ _) (format-rules-bracket-binding-items? rest seen)]
         [(BracketList _) (format-rules-bracket-binding-items? rest true)]
         [_ false])]))
 
@@ -156,7 +156,7 @@
   [text : String]
   [emit : bool]
   [_width : i64]
-  [_indent : i64]
+  [indent : i64]
   [col : i64]
   [_flat : bool]
   [limit : i64]
@@ -165,6 +165,11 @@
   (if emit
     (let
       [text-width : i64 (string.string-length text)]
+      (when
+        buf.line-comment
+        (when (string.eq text " ") (return col))
+        (fmt_buf.render-newline-into! buf indent)
+        (set! col indent))
       (fmt_buf.fmt-render-buf-append buf text)
       (+ col text-width))
     (if (> col limit)
@@ -181,7 +186,7 @@
   [buf : (&mut buf fmt_buf.FmtRenderBuf)])
   (:cold) : i64
   (if emit
-    (if flat
+    (if (and flat (not buf.line-comment))
       (begin
         (fmt_buf.fmt-render-buf-append buf " ")
         (+ col 1))
@@ -230,8 +235,10 @@
         flat
         limit
         buf)]
-    [(Comment text)
-      (format-rules-layout-text text emit width indent col flat limit buf)]
+    [(Comment text trailing)
+      (if emit
+        (fmt_buf.render-comment-into! buf text trailing indent col)
+        (format-rules-layout-hard-line false width indent col flat limit buf))]
     [(Prefix tok child)
       (format-rules-layout-cst
         (deref child)
@@ -2269,7 +2276,7 @@
         tail
         (match node
           [(cst.FormatCst.BracketList _) false]
-          [(cst.FormatCst.Comment _) ends-in-body]
+          [(cst.FormatCst.Comment _ _) ends-in-body]
           [_ true]))]))
 
 (define (format-rules-node-or-list? [node : cst.FormatCst])
@@ -2955,11 +2962,14 @@
               flat
               limit
               buf))
-          (set!
-            previous-comment
-            (format-rules-node-comment?
-              (owned_view.compiler-owned-shared-view node)))
-          (set! previous-family (format-rules-top-form-family node))))
+          (match (& node)
+            [(Comment _ true) unit]
+            [_
+              (set!
+                previous-comment
+                (format-rules-node-comment?
+                  (owned_view.compiler-owned-shared-view node)))
+              (set! previous-family (format-rules-top-form-family node))])))
       out)))
 
 (define (format-rules-layout-forms
@@ -3070,11 +3080,14 @@
               indent
               after-separator
               buf))
-          (set!
-            previous-comment
-            (format-rules-node-comment?
-              (owned_view.compiler-owned-shared-view node)))
-          (set! previous-family (format-rules-top-form-family node))))
+          (match (& node)
+            [(Comment _ true) unit]
+            [_
+              (set!
+                previous-comment
+                (format-rules-node-comment?
+                  (owned_view.compiler-owned-shared-view node)))
+              (set! previous-family (format-rules-top-form-family node))])))
       out)))
 
 (define (format-rules-render-forms-into

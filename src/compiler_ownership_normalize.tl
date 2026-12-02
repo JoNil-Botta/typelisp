@@ -3305,6 +3305,21 @@
       (set! cursor (+ cursor 1)))
     (NormalizeUnit.Ok unit)))
 
+;; Moving owned box contents `place` out consumes the box. The move takes the
+;; references the contents hold, as `normalize-transfer!` does, so it writes
+;; the referents behind them first (#10433).
+(define (normalize-consume-box!
+  [state : (&mut state NormalizeState)]
+  [block : i64]
+  [place : i64]
+  [source : (& source own.OwnershipSource)]) : NormalizeUnit
+  (try (normalize-access-referents! state block place true source))
+  (normalize-emit!
+    state
+    block
+    (own.OwnershipOperation.Consume (normalize-place-id (& state) place))
+    source))
+
 ;; A Copy value is copied. A move-only value is transferred and leaves its
 ;; source empty, so a later read of the source is rejected.
 (define (normalize-transfer!
@@ -7107,21 +7122,11 @@
                 NormalizeMaybeType.No
                 state.move-context
                 false))))
-        ;; It takes the references the contents hold, as `normalize-transfer!`
-        ;; does, so it writes the referents behind them (#10433).
         (try
-          (normalize-access-referents!
+          (normalize-consume-box!
             state
             formed.block
             formed.place
-            true
-            (& node.source)))
-        (try
-          (normalize-emit!
-            state
-            formed.block
-            (own.OwnershipOperation.Consume
-              (normalize-place-id (& state) formed.place))
             (& node.source)))
         ;; The moved part takes the box's loans with it (a `&mut` or a
         ;; reference holder taken out of a box holding references).
@@ -10375,13 +10380,7 @@
                       (normalize-place-id (& state) position))
                     source))]
               [(normalize-boxed-first? (& state) first index position)
-                (try
-                  (normalize-emit!
-                    state
-                    block
-                    (own.OwnershipOperation.Consume
-                      (normalize-place-id (& state) position))
-                    source))]
+                (try (normalize-consume-box! state block position source))]
               [else unit])
             (try
               (normalize-emit!

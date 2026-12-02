@@ -2463,6 +2463,106 @@
       elem-ty
       lanes)))
 
+;; Float lane-wise sqrt: `sqrtps`/`sqrtpd` in SSE2, `vsqrtps`/`vsqrtpd` in the
+;; VEX/EVEX modes. Each lane is correctly rounded, so it matches `sqrtss`/
+;; `sqrtsd` bit for bit. Legacy SSE takes its source in a register (a memory
+;; source would need 16-byte alignment); VEX/EVEX may read it from memory.
+(define (compiler-backend-vector-unop-mnemonic
+  [mode : be_state.CompilerBackendMode]
+  [op : (& op compiler_ir_types.CompilerIrUnOp)]
+  [elem-ty : (& elem-ty compiler_ast_types.AstType)]) : String
+  (match op
+    [(Sqrt)
+      (match elem-ty
+        [(F32)
+          (if (be_state.compiler-backend-mode-sse2? mode)
+            "sqrtps"
+            "vsqrtps")]
+        [(F64)
+          (if (be_state.compiler-backend-mode-sse2? mode)
+            "sqrtpd"
+            "vsqrtpd")]
+        [_ ""])]
+    [_ ""]))
+
+(define (compiler-backend-emit-vector-unop
+  [mode : be_state.CompilerBackendMode]
+  [type-segment-bases : i64]
+  [assignments : compiler_regalloc.CompilerRegAssignmentTable]
+  [dst : i64]
+  [op : compiler_ir_types.CompilerIrUnOp]
+  [src : compiler_ir_types.CompilerIrValue]
+  [lanes : i64]
+  [elem-ty : compiler_ast_types.AstType]
+  [instr-diag : compiler_diagnostic.CompilerDiagnostic]
+  [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
+  (if (be_operand.compiler-backend-mode-shape-ok? mode elem-ty lanes)
+    (let
+      [mnemonic : String
+        (compiler-backend-vector-unop-mnemonic mode (& op) (& elem-ty))]
+      (if (= (string.string-length mnemonic) 0)
+        (be_state.compiler-backend-instr-error
+          instr-diag
+          (compiler-backend-mode-unsupported mode "vector unary op"))
+        (match (if (be_state.compiler-backend-mode-sse2? mode)
+          (be_operand.compiler-backend-vector-register-use
+            assignments
+            src
+            "src"
+            (compiler-backend-mode-width mode)
+            elem-ty
+            (be_operand.compiler-backend-vector-spill-scratch
+              (compiler-backend-mode-width mode)
+              0)
+            backend-state)
+          (compiler-backend-vector-memory-or-register-use
+            assignments
+            src
+            "src"
+            (compiler-backend-mode-width mode)
+            elem-ty
+            backend-state))
+          [(Ok src-use)
+            (match src-use
+              [(Use src-asm src-op)
+                (match (compiler-backend-vector-dst-reg
+                  assignments
+                  dst
+                  "unop dst"
+                  (compiler-backend-mode-width mode)
+                  (be_operand.compiler-backend-vector-spill-scratch
+                    (compiler-backend-mode-width mode)
+                    0)
+                  backend-state)
+                  [(Ok dst-reg)
+                    (Ok
+                      (str_cat.str-cat
+                        src-asm
+                        "    "
+                        mnemonic
+                        " "
+                        src-op
+                        ", "
+                        dst-reg
+                        "\n"
+                        (compiler-backend-vector-store-dst
+                          assignments
+                          dst
+                          (compiler-backend-mode-width mode)
+                          elem-ty
+                          dst-reg
+                          backend-state)))]
+                  [(Err message)
+                    (be_state.compiler-backend-instr-error instr-diag message)])])]
+          [(Err message)
+            (be_state.compiler-backend-instr-error instr-diag message)])))
+    (compiler-backend-mode-shape-diagnostic
+      mode
+      type-segment-bases
+      instr-diag
+      elem-ty
+      lanes)))
+
 (define (compiler-backend-vector-binop-assoc-comm-int?
   [op : (& op compiler_ir_types.CompilerIrBinOp)]
   [elem-ty : (& elem-ty compiler_ast_types.AstType)]) : bool
@@ -3102,6 +3202,8 @@
       [(Splat dst _ lanes elem-ty)
         (when (= dst var) (return (Vector lanes elem-ty)))]
       [(VectorBinOp (box (fields dst lanes [elem-ty ty])))
+        (when (= dst var) (return (Vector lanes elem-ty)))]
+      [(VectorUnOp (box (fields dst lanes [elem-ty ty])))
         (when (= dst var) (return (Vector lanes elem-ty)))]
       [(VectorCompare (box (fields dst lanes)))
         (when (= dst var) (return (Mask lanes)))]

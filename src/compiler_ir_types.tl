@@ -1024,6 +1024,13 @@
   (lanes i64)
   (ty ast.AstType))
 
+(defstruct CompilerIrInstrVectorUnOpPayload
+  (dst i64)
+  (op CompilerIrUnOp)
+  (src CompilerIrValue)
+  (lanes i64)
+  (ty ast.AstType))
+
 (defstruct CompilerIrInstrVectorPrefixPayload
   (dst i64)
   (op CompilerIrVectorPrefixOp)
@@ -1257,8 +1264,8 @@
 ;; oversized rare variants boxed to keep `CompilerIrInstr` at 80 bytes:
 ;;   0..26 : inline dst-defining variants (`dst : i64` at field 0)
 ;;   27..43: non-defining variants
-;;   44..52: boxed dst-defining variants (`dst : i64` at field 0 of payload)
-;;   53    : `SpmdCall` (conditional dst)
+;;   44..53: boxed dst-defining variants (`dst : i64` at field 0 of payload)
+;;   54    : `SpmdCall` (conditional dst)
 (defenum CompilerIrInstr
   ;; --- 0..26: inline dst-defining (`dst : i64` at field 0) ---
   (Mov i64 CompilerIrValue ast.AstType)
@@ -1332,8 +1339,10 @@
   ;; The ordinary default edge may subsequently point through a jump-only
   ;; preheader; backends never infer this proof from rendered label text.
   (TotalEnumSwitch CompilerIrValue i64 CompilerIrSwitchCaseSeq i64 i64)
-  ;; --- 44..52: boxed dst-defining (`dst : i64` at field 0 of payload) ---
+  ;; --- 44..53: boxed dst-defining (`dst : i64` at field 0 of payload) ---
   (VectorBinOp (Box CompilerIrInstrVectorBinOpPayload))
+  ;; Lane-wise unary op. Only float `Sqrt` is produced today.
+  (VectorUnOp (Box CompilerIrInstrVectorUnOpPayload))
   ;; Inclusive, carry-seeded lane prefix. For associative `op`, the result
   ;; lanes are `out[0] = op(carry[lanes - 1], src[0])` and
   ;; `out[i] = op(out[i - 1], src[i])`. Sum with Unit carry is a
@@ -1347,7 +1356,7 @@
   (VectorShuffle (Box CompilerIrInstrVectorShufflePayload))
   (CallIndirect (Box CompilerIrInstrCallIndirectPayload))
   (CallIndirectC (Box CompilerIrInstrCallIndirectCPayload))
-  ;; --- 53: conditional dst ---
+  ;; --- 54: conditional dst ---
   (SpmdCall (Box CompilerIrInstrSpmdCallPayload)))
 
 (define (ir-instr-call-indirect
@@ -1397,6 +1406,14 @@
   [ty : ast.AstType]) : CompilerIrInstr
   (VectorBinOp
     (box (CompilerIrInstrVectorBinOpPayload dst op lhs rhs lanes ty))))
+
+(define (ir-instr-vector-un-op
+  [dst : i64]
+  [op : CompilerIrUnOp]
+  [src : CompilerIrValue]
+  [lanes : i64]
+  [ty : ast.AstType]) : CompilerIrInstr
+  (VectorUnOp (box (CompilerIrInstrVectorUnOpPayload dst op src lanes ty))))
 
 (define (ir-instr-vector-prefix
   [dst : i64]
@@ -1822,6 +1839,7 @@
          (Switch _ _ _ _) (TotalEnumSwitch _ _ _ _ _))
       none]
     [(VectorBinOp payload) payload.dst]
+    [(VectorUnOp payload) payload.dst]
     [(VectorPrefix payload) payload.dst]
     [(VectorCompare payload) payload.dst]
     [(Select payload) payload.dst]
@@ -1865,12 +1883,12 @@
         [(Value _ _ ty) (Some ty)])]
     [(or (Alloc _ _) (AddrOf _ _ _) (Gep _ _ _ _) (StoreOwned _ _ _)
          (StorePtr _ _ _) (CopyBytes _ _ _) (BoundsCheck _ _ _) (LaneId _ _ _)
-         (Splat _ _ _ _) (VectorBinOp _) (VectorPrefix _) (VectorCompare _)
-         (MaskBinOp _ _ _ _ _) (MaskNot _ _ _) (VectorLoad _ _ _ _ _)
-         (VectorStore _) (PredicatedStore _) (PredicatedLoad _) (GatherLoad _)
-         (VectorShuffle _) (TailMask _ _ _ _) (EntryArgc _) (EntryArgv _)
-         (EntryEnvp _) (CpuId _ _ _ _) (Xgetbv _ _) (Syscall _ _)
-         (CallCAbiStoreResult _) (CallIndirectCAbiStoreResult _)
+         (Splat _ _ _ _) (VectorBinOp _) (VectorUnOp _) (VectorPrefix _)
+         (VectorCompare _) (MaskBinOp _ _ _ _ _) (MaskNot _ _ _)
+         (VectorLoad _ _ _ _ _) (VectorStore _) (PredicatedStore _)
+         (PredicatedLoad _) (GatherLoad _) (VectorShuffle _) (TailMask _ _ _ _)
+         (EntryArgc _) (EntryArgv _) (EntryEnvp _) (CpuId _ _ _ _) (Xgetbv _ _)
+         (Syscall _ _) (CallCAbiStoreResult _) (CallIndirectCAbiStoreResult _)
          (TailCall _ _ _) (Store _ _ _) (Jump _) (Branch _ _ _)
          (TotalEnumBranch _ _ _) (Return _) (TailCallIndirect _ _ _)
          (Switch _ _ _ _) (TotalEnumSwitch _ _ _ _ _))
@@ -2440,6 +2458,8 @@
           [payload (compiler-ir-box-shared-view payload-box)]
           (compiler-ir-use-step value ,vector payload.lhs ,@tail)
           (compiler-ir-use-step value ,vector payload.rhs ,@tail))]
+      [(compiler_ir_types.CompilerIrInstr.VectorUnOp (box (fields src)))
+        (compiler-ir-use-step value ,vector src ,@tail)]
       [(compiler_ir_types.CompilerIrInstr.VectorPrefix payload-box)
         (let
           [payload (compiler-ir-box-shared-view payload-box)]
@@ -2725,6 +2745,14 @@
             (compiler-ir-map-use value ,vector payload.rhs ,@use-tail)
             payload.lanes
             (compiler-ir-map-field payload.ty ,@type-tail)))]
+      [(compiler_ir_types.CompilerIrInstr.VectorUnOp
+          (box (fields dst op src lanes ty)))
+        (ir-instr-vector-un-op
+          (compiler-ir-map-field dst ,@def-tail)
+          (clone-compiler-ir-un-op (& op))
+          (compiler-ir-map-use value ,vector src ,@use-tail)
+          lanes
+          (compiler-ir-map-field ty ,@type-tail))]
       [(compiler_ir_types.CompilerIrInstr.VectorPrefix payload-box)
         (let
           [payload (compiler-ir-box-shared-view payload-box)]
@@ -3196,6 +3224,7 @@
     [(VectorBinOp payload)
       (compiler-ir-value-push-var-id! out (& payload.lhs))
       (compiler-ir-value-push-var-id! out (& payload.rhs))]
+    [(VectorUnOp payload) (compiler-ir-value-push-var-id! out (& payload.src))]
     [(VectorPrefix payload)
       (compiler-ir-value-push-var-id! out (& payload.src))
       (compiler-ir-value-push-var-id! out (& payload.carry))]
@@ -3592,6 +3621,8 @@
     [(VectorBinOp payload)
       (compiler-ir-use-borrowed-push! out vars? (Vector) (& payload.lhs))
       (compiler-ir-use-borrowed-push! out vars? (Vector) (& payload.rhs))]
+    [(VectorUnOp payload)
+      (compiler-ir-use-borrowed-push! out vars? (Vector) (& payload.src))]
     [(VectorPrefix payload)
       (compiler-ir-use-borrowed-push! out vars? (Vector) (& payload.src))
       (compiler-ir-use-borrowed-push! out vars? (Scalar) (& payload.carry))]
@@ -3883,6 +3914,7 @@
     [(compiler_ir_types.CompilerIrInstr.LaneId _ _ _) unit]
     [(compiler_ir_types.CompilerIrInstr.Splat _ _ _ _) unit]
     [(compiler_ir_types.CompilerIrInstr.VectorBinOp _) unit]
+    [(compiler_ir_types.CompilerIrInstr.VectorUnOp _) unit]
     [(compiler_ir_types.CompilerIrInstr.VectorPrefix _) unit]
     [(compiler_ir_types.CompilerIrInstr.VectorReduce _ _ _ _ _) unit]
     [(compiler_ir_types.CompilerIrInstr.VectorCompare _) unit]
@@ -6640,6 +6672,7 @@
     [(CompilerIrInstr.LaneId _ _ _) false]
     [(CompilerIrInstr.Splat _ _ _ _) false]
     [(CompilerIrInstr.VectorBinOp _) false]
+    [(CompilerIrInstr.VectorUnOp _) false]
     [(CompilerIrInstr.VectorPrefix _) false]
     [(CompilerIrInstr.VectorReduce _ _ _ _ _) false]
     [(CompilerIrInstr.VectorCompare _) false]
@@ -7979,6 +8012,9 @@
         (clone-ast-extern-link-input (& (array-ref items.slots index)))))
     (ast.AstExternLinkInputList slots items.len)))
 
+(define (clone-compiler-ir-un-op [op : (& CompilerIrUnOp)]) : CompilerIrUnOp
+  (deref op))
+
 (define (clone-compiler-ir-bin-op [op : (& CompilerIrBinOp)]) : CompilerIrBinOp
   (deref op))
 
@@ -8259,6 +8295,13 @@
         (clone-compiler-ir-bin-op (& payload.op))
         (compiler-ir-clone-value (& payload.lhs))
         (compiler-ir-clone-value (& payload.rhs))
+        payload.lanes
+        (ast.clone-ast-type (& payload.ty)))]
+    [(VectorUnOp payload)
+      (ir-instr-vector-un-op
+        payload.dst
+        (clone-compiler-ir-un-op (& payload.op))
+        (compiler-ir-clone-value (& payload.src))
         payload.lanes
         (ast.clone-ast-type (& payload.ty)))]
     [(VectorPrefix payload)
@@ -9221,6 +9264,19 @@
     [(BitXor) "bit_xor"]
     [_ (compiler-ir-binop-name op)]))
 
+(define (compiler-ir-un-op-tag [op : (& CompilerIrUnOp)]) : i64
+  (match op
+    [(Neg) 0]
+    [(Not) 1]
+    [(BitNot) 2]
+    [(Sqrt) 3]
+    [(BitLength) 4]))
+
+(define (compiler-ir-un-op-eq?
+  [a : (& CompilerIrUnOp)]
+  [b : (& CompilerIrUnOp)]) : bool
+  (= (compiler-ir-un-op-tag a) (compiler-ir-un-op-tag b)))
+
 (define (compiler-ir-un-op-render [op : CompilerIrUnOp]) : String
   (match op
     [(Neg) "neg"]
@@ -9480,6 +9536,17 @@
         (compiler-ir-value-render lhs)
         ", "
         (compiler-ir-value-render rhs)
+        " lanes "
+        (string.int->string lanes)
+        " : "
+        (compiler-ir-type-render structural-session type-segment-bases (& ty)))]
+    [(VectorUnOp (box (fields dst op src lanes ty)))
+      (str_cat.str-cat
+        (compiler-ir-dst-render dst)
+        "vector_"
+        (compiler-ir-un-op-render op)
+        " "
+        (compiler-ir-value-render src)
         " lanes "
         (string.int->string lanes)
         " : "
@@ -10314,10 +10381,10 @@
   (match instr
     [(or (Mov _ _ _) (AddrOf _ _ _) (Gep _ _ _ _) (Cast _ _ _ _)
          (Bitcast _ _ _ _) (BinOp _ _ _ _ _) (UnOp _ _ _ _) (Phi _ _ _)
-         (LaneId _ _ _) (Splat _ _ _ _) (VectorBinOp _) (VectorPrefix _)
-         (VectorReduce _ _ _ _ _) (VectorCompare _) (MaskBinOp _ _ _ _ _)
-         (MaskNot _ _ _) (MaskReduce _ _ _ _) (Select _) (TailMask _ _ _ _)
-         (Pack _ _ _) (Word _ _ _ _))
+         (LaneId _ _ _) (Splat _ _ _ _) (VectorBinOp _) (VectorUnOp _)
+         (VectorPrefix _) (VectorReduce _ _ _ _ _) (VectorCompare _)
+         (MaskBinOp _ _ _ _ _) (MaskNot _ _ _) (MaskReduce _ _ _ _) (Select _)
+         (TailMask _ _ _ _) (Pack _ _ _) (Word _ _ _ _))
       Pure]
     [(or (Load _ _ _) (VectorLoad _ _ _ _ _) (PredicatedLoad _) (GatherLoad _)
          (EntryArgc _) (EntryArgv _) (EntryEnvp _))
@@ -10412,12 +10479,12 @@
     ;; Safe code reaches a memory access only through its explicit checks.
     [(or (Mov _ _ _) (AddrOf _ _ _) (Gep _ _ _ _) (Cast _ _ _ _)
          (Bitcast _ _ _ _) (UnOp _ _ _ _) (Phi _ _ _) (LaneId _ _ _)
-         (Splat _ _ _ _) (VectorPrefix _) (VectorReduce _ _ _ _ _)
-         (VectorCompare _) (MaskBinOp _ _ _ _ _) (MaskNot _ _ _)
-         (MaskReduce _ _ _ _) (Select _) (TailMask _ _ _ _) (Load _ _ _)
-         (StoreOwned _ _ _) (VectorLoad _ _ _ _ _) (PredicatedLoad _)
-         (GatherLoad _) (EntryArgc _) (EntryArgv _) (EntryEnvp _)
-         (CpuId _ _ _ _) (Xgetbv _ _) (Alloc _ _) (StorePtr _ _ _)
+         (Splat _ _ _ _) (VectorUnOp _) (VectorPrefix _)
+         (VectorReduce _ _ _ _ _) (VectorCompare _) (MaskBinOp _ _ _ _ _)
+         (MaskNot _ _ _) (MaskReduce _ _ _ _) (Select _) (TailMask _ _ _ _)
+         (Load _ _ _) (StoreOwned _ _ _) (VectorLoad _ _ _ _ _)
+         (PredicatedLoad _) (GatherLoad _) (EntryArgc _) (EntryArgv _)
+         (EntryEnvp _) (CpuId _ _ _ _) (Xgetbv _ _) (Alloc _ _) (StorePtr _ _ _)
          (CopyBytes _ _ _) (Store _ _ _) (VectorStore _) (PredicatedStore _)
          (Jump _) (Branch _ _ _) (TotalEnumBranch _ _ _) (Return _) (Pack _ _ _)
          (Word _ _ _ _) (Switch _ _ _ _) (TotalEnumSwitch _ _ _ _ _))

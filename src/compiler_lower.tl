@@ -2423,6 +2423,8 @@
   ;; when the shuffled value uses 32-bit lanes.
   (Shuffle (Box LowerVectorMapValue) (Box LowerVectorMapValue))
   (BinOp ir.CompilerIrBinOp (Box LowerVectorMapValue) (Box LowerVectorMapValue))
+  ;; Lane-wise float `Sqrt` of a varying operand (`__tl_float_sqrt`).
+  (UnOp ir.CompilerIrUnOp (Box LowerVectorMapValue))
   ;; A `let` binding: the staged value is evaluated first, for its loads and
   ;; checks, then the value. A read of the binding is the staged plan itself,
   ;; which the emitter's value cache resolves to the staged result (#7541).
@@ -2463,7 +2465,8 @@
   (BroadcastArray i64 ir.CompilerIrValue)
   (LaneIndex)
   (LaneCount)
-  (BinOp ir.CompilerIrBinOp ir.CompilerIrValue ir.CompilerIrValue))
+  (BinOp ir.CompilerIrBinOp ir.CompilerIrValue ir.CompilerIrValue)
+  (UnOp ir.CompilerIrUnOp ir.CompilerIrValue))
 
 (defstruct LowerVectorMapValueCache
   (keys (__tl_dyn-array LowerVectorMapValueKey))
@@ -2486,7 +2489,9 @@
       (BinOp
         (ir.clone-compiler-ir-bin-op op)
         (ir.compiler-ir-clone-value lhs)
-        (ir.compiler-ir-clone-value rhs))]))
+        (ir.compiler-ir-clone-value rhs))]
+    [(UnOp op src)
+      (UnOp (ir.clone-compiler-ir-un-op op) (ir.compiler-ir-clone-value src))]))
 
 (define (lower-clone-vector-map-value-cache
   [cache : (& LowerVectorMapValueCache)]) : LowerVectorMapValueCache
@@ -9036,7 +9041,102 @@
     type-env
     function-state
     func
-    (lower-spmd-inline-helper-name-id function-state ctx type-env shadowed func)))
+    (lower-spmd-inline-helper-name-id ctx type-env shadowed func)))
+
+;; A helper the typechecker routes to scalar-reference lowering whose whole
+;; body is a float sqrt intrinsic of a variable (stdlib `f32-sqrt`/`f64-sqrt`).
+;; The direct-map planner packs a call to it lane-wise with the same correctly
+;; rounded result; every other foreach shape keeps the scalar-reference call.
+(define (lower-spmd-float-sqrt-helper
+  [ctx : tc_core.TcContext]
+  [type-env : tc_core.TcTypeEnv]
+  [func : (& ast.AstExpr)]) : LowerSpmdInlineHelper
+  (match (lower-spmd-inline-helper-name-id
+    ctx
+    type-env
+    (& (lower-id-set-empty))
+    func)
+    [(Ok name lookup-id)
+      (let
+        [handle : i64
+          (csym.compiler-symbols-lookup-value-id-or
+            (tc_core.tc-context-symbols ctx)
+            lookup-id
+            (csym.compiler-symbols-missing-handle))]
+        (if (or
+          (string.eq name "")
+          (not (csym.compiler-symbols-handle-found? handle)))
+          (No)
+          (match (csym.compiler-symbols-decl-at-index
+            (tc_core.tc-context-symbols ctx)
+            (csym.compiler-symbol-handle-index handle))
+            [(Ok decl)
+              (match (lower-spmd-inline-helper-from-decl ctx handle decl)
+                [(Ok (Some found params ret body))
+                  (let
+                    [helper-ctx : tc_core.TcContext
+                      (lower-spmd-helper-context ctx handle)]
+                    [helper-env : tc_core.TcTypeEnv
+                      (tc_core.tc-spmd-inline-helper-env
+                        helper-ctx
+                        (tc_core.tc-hygiene-global-env type-env)
+                        (tc_core.tc-context-module helper-ctx)
+                        (tc_core.tc-context-module-id helper-ctx))]
+                    (if (and
+                      (= (ast.ast-param-list-len (& params)) 1)
+                      (lower-spmd-float-sqrt-of-var?
+                        helper-ctx
+                        helper-env
+                        (& body)))
+                      (Some found params ret body)
+                      (No)))]
+                [_ (No)])]
+            [(Err _) (No)])))]
+    [(Err _) (No)]))
+
+(define (lower-spmd-float-sqrt-callee?
+  [ctx : tc_core.TcContext]
+  [env : sym_i64_env.SymI64Env]
+  [type-env : tc_core.TcTypeEnv]
+  [func : (& func ast.AstExpr)]) : bool
+  ;; A parameter or local that shadows a sqrt name is an ordinary call.
+  (match (ast.ast-expr-unspan-with-segment-bases
+    (tc_core.tc-context-expr-bases ctx)
+    func)
+    [(Var name)
+      (and
+        (not (lower-spmd-name-locally-bound? env type-env name))
+        (or
+          (>= (lower-spmd-float-sqrt-call-id ctx env type-env func 1) 0)
+          (match (lower-spmd-float-sqrt-helper ctx type-env func)
+            [(Some _ _ _ _) true]
+            [_ false])))]
+    [_ false]))
+
+(define (lower-spmd-float-sqrt-of-var?
+  [ctx : tc_core.TcContext]
+  [type-env : tc_core.TcTypeEnv]
+  [body : (& body ast.AstExpr)]) : bool
+  (match (ast.ast-expr-unspan-with-segment-bases
+    (tc_core.tc-context-expr-bases ctx)
+    body)
+    [(Call func-box args)
+      (and
+        (= args.len 1)
+        (match (ast.ast-expr-unspan-with-segment-bases
+          (tc_core.tc-context-expr-bases ctx)
+          (& (lower-context-expr-get ctx (ast.ast-expr-list-get (& args) 0 0))))
+          [(Var _) true]
+          [_ false])
+        (>=
+          (lower-spmd-float-sqrt-call-id
+            ctx
+            (sym_i64_env.sym-i64-empty)
+            type-env
+            (& (lower-context-expr-get ctx func-box))
+            1)
+          0))]
+    [_ false]))
 
 (define (lower-spmd-inline-helper-lookup
   [ctx : tc_core.TcContext]
@@ -9052,8 +9152,9 @@
     (& shadowed)
     (& func)))
 
+;; The lookup id of a helper call's callee. Callers only test the name for
+;; emptiness, so a hygiene-global callee keeps its source spelling.
 (define (lower-spmd-inline-helper-name-id
-  [function-state : CompilerLowerFunctionState]
   [ctx : tc_core.TcContext]
   [type-env : tc_core.TcTypeEnv]
   [shadowed : (& LowerIdSet)]
@@ -9074,13 +9175,7 @@
             [(tc_core.macro-hygiene-global-id?
                 (tc_core.tc-context-structural-session ctx)
                 raw-name)
-              (Ok
-                (lower-hygiene-source-name-in-context-id
-                  (compiler-lower-function-state-owner function-state)
-                  ctx
-                  type-env
-                  raw-name)
-                source-id)]
+              (Ok raw-text source-id)]
             [(tc_core.tc-hygiene-global-name? raw-text)
               (Ok (tc_core.tc-hygiene-global-call-name raw-text) source-id)]
             [(tc_core.tc-source-slash-qualified-id?
@@ -24140,6 +24235,8 @@
     (lower-tls-current-arena-read-call state args result-ty)
     (lower-tls-current-arena-set-call scope state args result-ty)))
 
+;; Whether `func` names the `__tl_float_sqrt` builtin, resolved the way
+;; ordinary call lowering resolves a builtin spelling.
 (define (lower-float-sqrt-call
   [ctx : tc_core.TcContext]
   [state : LowerState]
@@ -47671,6 +47768,7 @@
             (lower-context-expr-get scope.ctx body)
             (lower-context-expr-get scope.ctx rewritten)
             true
+            false
             (& view-vars)))
           [(Expr row-state _ _) (set! s row-state)]))
       (for [g (iterator.range 0 group-count)]
@@ -51997,6 +52095,7 @@
       (and
         (lower-vector-shuffle-operand-plan? (deref staged))
         (lower-vector-shuffle-operand-plan? (deref value)))]
+    [(UnOp _ src) (lower-vector-shuffle-operand-plan? (deref src))]
     [_ false]))
 
 (define (lower-vector-map-value-has-shuffle? [plan : LowerVectorMapValue]) : bool
@@ -52006,6 +52105,7 @@
       (or
         (lower-vector-map-value-has-shuffle? (deref staged))
         (lower-vector-map-value-has-shuffle? (deref value)))]
+    [(UnOp _ src) (lower-vector-map-value-has-shuffle? (deref src))]
     [_ false]))
 
 ;; The plan a `let` bound NAME to, or `No` outside every binding.
@@ -52150,6 +52250,35 @@
                     (lower-global-shared-view locals))
                   (No))]
               [(Err _) (No)])]))]
+    ;; `__tl_float_sqrt`, or a helper that is only that call (stdlib
+    ;; `f32-sqrt`/`f64-sqrt`), is a lane-wise correctly rounded sqrt. A float
+    ;; cast in a SIMD plan is the identity, so its operand and result share the
+    ;; map's element type.
+    [(Call func-box args)
+      (if (and
+        (lower-mode-simd? mode)
+        (match dst-elem
+          [(or (F32) (F64)) true]
+          [_ false])
+        (= args.len 1)
+        (lower-spmd-float-sqrt-callee?
+          scope.ctx
+          scope.env
+          scope.type-env
+          (& (lower-context-expr-get scope.ctx func-box))))
+        (match (lower-simple-vector-map-value
+          scope
+          mode
+          numeric-context
+          index
+          dst-elem
+          (lower-context-expr-get
+            scope.ctx
+            (ast.ast-expr-list-get (& args) 0 0))
+          locals)
+          [(Some plan) (Some (UnOp (Sqrt) (box plan)))]
+          [(No) (No)])
+        (No))]
     [(ArrayRef _ _)
       (match (lower-array-ref-var-for-index
         scope.ctx
@@ -52382,7 +52511,8 @@
     [(or (Shuffle lhs rhs) (Stage lhs rhs) (BinOp _ lhs rhs))
       (lower-array-var-set-merge
         (lower-vector-map-value-array-vars (deref lhs))
-        (lower-vector-map-value-array-vars (deref rhs)))]))
+        (lower-vector-map-value-array-vars (deref rhs)))]
+    [(UnOp _ src) (lower-vector-map-value-array-vars (deref src))]))
 
 (define (lower-vector-map-value-uses-array?
   [plan : (& LowerVectorMapValue)]
@@ -52397,6 +52527,7 @@
       (or
         (lower-vector-map-value-uses-array? (deref source) array-var)
         (lower-vector-map-value-uses-array? (deref selector) array-var))]
+    [(UnOp _ src) (lower-vector-map-value-uses-array? (deref src) array-var)]
     [_ false]))
 
 (define (lower-vector-map-store-list-empty) : LowerVectorMapStoreList
@@ -53077,6 +53208,26 @@
         value
         lanes
         elem-ty)]))
+
+(define (lower-emit-vector-unop
+  [state : LowerState]
+  [op : ir.CompilerIrUnOp]
+  [src : ir.CompilerIrValue]
+  [lanes : i64]
+  [elem-ty : ast.AstType]) : LowerExpr
+  (let
+    [v : i64 (lower-fresh-var-id state)]
+    (Expr
+      (lower-state-emit
+        state
+        (ir.ir-instr-vector-un-op
+          v
+          op
+          src
+          lanes
+          (ast.clone-ast-type (& elem-ty))))
+      (Var v)
+      elem-ty)))
 
 (define (lower-emit-vector-binop
   [state : LowerState]
@@ -54466,6 +54617,7 @@
       (and
         (lower-reduce-group-relative? (deref left))
         (lower-reduce-group-relative? (deref right)))]
+    [(UnOp _ src) (lower-reduce-group-relative? (deref src))]
     [_ false]))
 
 (define (lower-reduce-group-rebase
@@ -55480,6 +55632,13 @@
             (lower-vector-map-binop-eq? left-op right-op)
             (lower-vector-map-ir-value-eq? left-lhs right-lhs)
             (lower-vector-map-ir-value-eq? left-rhs right-rhs))]
+        [_ false])]
+    [(UnOp left-op left-src)
+      (match right
+        [(UnOp right-op right-src)
+          (and
+            (ir.compiler-ir-un-op-eq? (& left-op) (& right-op))
+            (lower-vector-map-ir-value-eq? left-src right-src))]
         [_ false])]))
 
 (define (lower-vector-map-value-cache-empty) : LowerVectorMapValueCache
@@ -55567,6 +55726,8 @@
             elem-ty
             second
             next-cache)])]
+    [(UnOp _ src)
+      (lower-vector-map-preheader-cache-leaves state lanes elem-ty src cache)]
     [_ (Emit state Unit cache)]))
 
 (define (lower-vector-map-preheader-cache-array-data
@@ -56114,7 +56275,23 @@
                 (& rhs-value)
                 lanes
                 (ast.clone-ast-type elem-ty)
-                (lower-clone-vector-map-emit-mode emit-mode))])])]))
+                (lower-clone-vector-map-emit-mode emit-mode))])])]
+    [(UnOp op src)
+      (match (lower-emit-vector-map-value-for-mode
+        ctx
+        state
+        index-var
+        lanes
+        elem-ty
+        (deref src)
+        emit-mode)
+        [(Expr src-state src-value _)
+          (lower-emit-vector-unop
+            src-state
+            op
+            src-value
+            lanes
+            (ast.clone-ast-type elem-ty))])]))
 
 (define (lower-emit-vector-array-data-for-mode
   [state : LowerState]
@@ -56337,6 +56514,34 @@
                       (lower-clone-vector-map-emit-mode (& emit-mode)))
                     (BinOp op lhs-value rhs-value)
                     rhs-cache)])])])]
+    [(UnOp op src)
+      (match (lower-emit-vector-map-value-cached
+        ctx
+        state
+        index-var
+        lanes
+        elem-ty
+        (deref src)
+        emit-mode
+        cache)
+        [(Emit src-state src-value src-cache)
+          (match (lower-vector-map-value-cache-lookup
+            (& src-cache)
+            (&
+              (UnOp
+                (ir.clone-compiler-ir-un-op (& op))
+                (ir.compiler-ir-clone-value (& src-value)))))
+            [(Some value) (Emit src-state value src-cache)]
+            [(No)
+              (lower-vector-map-cache-emitted
+                (lower-emit-vector-unop
+                  src-state
+                  (ir.clone-compiler-ir-un-op (& op))
+                  (ir.compiler-ir-clone-value (& src-value))
+                  lanes
+                  (ast.clone-ast-type elem-ty))
+                (UnOp op src-value)
+                src-cache)])])]
     [_ (Emit state Unit cache)]))
 
 (define (lower-vector-map-value-needs-scalar-tail? [plan : LowerVectorMapValue]) : bool
@@ -56348,6 +56553,7 @@
       (or
         (lower-vector-map-value-needs-scalar-tail? (deref staged))
         (lower-vector-map-value-needs-scalar-tail? (deref value)))]
+    [(UnOp _ src) (lower-vector-map-value-needs-scalar-tail? (deref src))]
     [_ false]))
 
 (define (lower-vector-map-value-has-gather? [plan : LowerVectorMapValue]) : bool
@@ -56357,6 +56563,7 @@
       (or
         (lower-vector-map-value-has-gather? (deref staged))
         (lower-vector-map-value-has-gather? (deref value)))]
+    [(UnOp _ src) (lower-vector-map-value-has-gather? (deref src))]
     [_ false]))
 
 (define (lower-vector-map-store-list-needs-scalar-tail?
@@ -56646,6 +56853,26 @@
                 op
                 lhs-value
                 rhs-value
+                (ast.clone-ast-type elem-ty))])])]
+    [(UnOp op src)
+      (match (lower-emit-scalar-vector-map-value
+        ctx
+        state
+        base-index-var
+        current-index-var
+        lane-index
+        active-lanes
+        lanes
+        elem-ty
+        (deref src))
+        [(Expr src-state src-value _)
+          (match (lower-state-alloc-var src-state)
+            [(Alloc allocated var)
+              (Expr
+                (lower-state-emit
+                  allocated
+                  (UnOp var op src-value (ast.clone-ast-type elem-ty)))
+                (Var var)
                 (ast.clone-ast-type elem-ty))])])]))
 
 (define (lower-avx2-broadcast-tail-map-body
@@ -63468,7 +63695,25 @@
   [index-ty : ast.AstType]
   [diagnostic-body : ast.AstExpr]
   [body : ast.AstExpr]
-  [row? : bool]) : LowerForeachPlan
+  [row? : bool]
+  [packed-sqrt? : bool]) : LowerForeachPlan
+  ;; Only the direct map packs float sqrt; any other shape keeps the
+  ;; scalar-reference foreach.
+  (when
+    (and
+      packed-sqrt?
+      (lower-mode-simd? (lower-state-mode state))
+      (lower-type-i64? (ast.clone-ast-type (& index-ty))))
+    (return
+      (match (lower-simple-vector-map
+        binding.scope.ctx
+        (lower-state-mode state)
+        binding.scope.env
+        binding.scope.type-env
+        (string.copy index)
+        (lower-clone-ast-expr (& body)))
+        [(Some stores elem-ty lanes) (NativeMap stores elem-ty lanes)]
+        [(No first-reason) (Scalar first-reason)])))
   (if (and
     (lower-mode-simd? (lower-state-mode state))
     (lower-type-i64? (ast.clone-ast-type (& index-ty))))
@@ -63659,6 +63904,7 @@
   [diagnostic-body : ast.AstExpr]
   [body : ast.AstExpr]
   [row? : bool]
+  [packed-sqrt? : bool]
   [proven-views : (& proven-views (__tl_dyn-array i64))]) : ResultLowerExpr
   (when
     (lower-mode-simd? (lower-state-mode state))
@@ -63715,7 +63961,8 @@
     (ast.clone-ast-type (& index-ty))
     diagnostic-body
     (lower-clone-ast-expr (& body))
-    row?)
+    row?
+    packed-sqrt?)
     [(NativeMap stores elem-ty lanes)
       (lower-avx2-foreach-lowered
         binding
@@ -64836,7 +65083,8 @@
   [end-value : ir.CompilerIrValue]
   [body : ast.AstExpr]
   [inlined-body : ast.AstExpr]
-  [plan : LowerRowOriginPlan]) : ResultLowerExpr
+  [plan : LowerRowOriginPlan]
+  [packed-sqrt? : bool]) : ResultLowerExpr
   (let
     [pools : ast.AstNodePoolContext
       (tc_core.tc-context-pools binding.scope.ctx)]
@@ -65009,6 +65257,7 @@
             body
             (lower-context-expr-get binding.scope.ctx rewritten)
             true
+            packed-sqrt?
             (& empty-proven)))
           [(Expr native-state _ _)
             (lower-row-origin-close native-state (Jump join-label) scalar-label)
@@ -65034,7 +65283,8 @@
   [start-value : ir.CompilerIrValue]
   [end-value : ir.CompilerIrValue]
   [body : ast.AstExpr]
-  [row? : bool]) : ResultLowerExpr
+  [row? : bool]
+  [packed-sqrt? : bool]) : ResultLowerExpr
   (let
     [inlined-body
       (try
@@ -65082,7 +65332,8 @@
               end-value
               body
               inlined-body
-              plan)
+              plan
+              packed-sqrt?)
             (let
               [empty-proven : (__tl_dyn-array i64) (__tl_make-array i64 0)]
               (lower-foreach-lowered-inlined
@@ -65097,6 +65348,7 @@
                 body
                 inlined-body
                 row?
+                packed-sqrt?
                 (& empty-proven)))))])))
 
 ;; The foreach contract gives lane-independent bodies scalar reference
@@ -65108,7 +65360,67 @@
   (definition-fallback tc_core.TcTypeEnv)
   (simd bool)
   (needs-scalar bool)
+  ;; A float sqrt the direct-map planner packs; the foreach stays scalar when
+  ;; it does not plan as a direct map.
+  (packed-sqrt bool)
   (blocker String))
+
+(define (lower-spmd-float-scan-body
+  [ctx : tc_core.TcContext]
+  [function-state : CompilerLowerFunctionState]
+  [mode : CompilerLowerMode]
+  [env : sym_i64_env.SymI64Env]
+  [type-env : tc_core.TcTypeEnv]
+  [index-id : i64]
+  [index-ty : ast.AstType]
+  [body : ast.AstExpr]) : LowerSpmdFloatScan
+  (let
+    [scan : LowerSpmdFloatScan
+      (LowerSpmdFloatScan
+        (lower_i64_i64_map.with-capacity 0)
+        (tc_core.tc-hygiene-global-env type-env)
+        (lower-mode-simd? mode)
+        false
+        false
+        "")]
+    (lower-spmd-float-scan-expr!
+      ctx
+      function-state
+      env
+      (tc_core.tc-bind-id type-env index-id index-ty)
+      (&mut scan)
+      body)
+    scan))
+
+;; A call target name bound by a parameter or local, not a global function.
+(define (lower-spmd-name-locally-bound?
+  [env : sym_i64_env.SymI64Env]
+  [type-env : tc_core.TcTypeEnv]
+  [name : i64]) : bool
+  (or
+    (sym_i64_env.sym-i64-contains-id env name)
+    (tc_core.tc-name-lexically-bound-id? type-env name)))
+
+;; The builtin id of a call to a float sqrt intrinsic, or -1.
+(define (lower-spmd-float-sqrt-call-id
+  [ctx : tc_core.TcContext]
+  [env : sym_i64_env.SymI64Env]
+  [type-env : tc_core.TcTypeEnv]
+  [func : (& func ast.AstExpr)]
+  [arg-count : i64]) : i64
+  (match (ast.ast-expr-unspan-with-segment-bases
+    (tc_core.tc-context-expr-bases ctx)
+    func)
+    [(Var name)
+      (if (lower-spmd-name-locally-bound? env type-env name)
+        -1
+        (let
+          [id : i64
+            (tc_core.tc-spmd-float-intrinsic-id ctx type-env name arg-count)]
+          (if (and (>= id 0) (cbi.compiler-builtin-typecheck-float-sqrt-id? id))
+            id
+            -1)))]
+    [_ -1]))
 
 (define (lower-spmd-float-scan-call!
   [ctx : tc_core.TcContext]
@@ -65122,14 +65434,16 @@
     (tc_core.tc-context-expr-bases ctx)
     (& func))
     [(Var name)
-      (when
-        (or
-          (sym_i64_env.sym-i64-contains-id env name)
-          (tc_core.tc-name-lexically-bound-id? type-env name))
-        (return unit))
+      (when (lower-spmd-name-locally-bound? env type-env name) (return unit))
       (when
         (>= (tc_core.tc-spmd-float-intrinsic-id ctx type-env name arg-count) 0)
-        (set! scan.needs-scalar true)
+        (if (and
+          scan.simd
+          (>=
+            (lower-spmd-float-sqrt-call-id ctx env type-env (& func) arg-count)
+            0))
+          (set! scan.packed-sqrt true)
+          (set! scan.needs-scalar true))
         (return unit))]
     [_ (return unit)])
   (let
@@ -65142,12 +65456,19 @@
         env
         type-env
         (lower-id-set-empty)
-        func)]
+        (lower-clone-ast-expr (& func)))]
     (compiler-lower-function-state-recursion-detected-set!
       function-state
       prior-recursion?)
     (match helper
-      [(Ok (Scalar)) (set! scan.needs-scalar true)]
+      [(Ok (Scalar))
+        (if (and
+          scan.simd
+          (match (lower-spmd-float-sqrt-helper ctx type-env (& func))
+            [(Some _ _ _ _) true]
+            [_ false]))
+          (set! scan.packed-sqrt true)
+          (set! scan.needs-scalar true))]
       [(Ok (Imported _ _ _ _ _))
         (set! scan.blocker "the imported SPMD specialization")]
       [(Ok (Some handle params _ body))
@@ -65282,35 +65603,31 @@
   [row? : bool]) : ResultLowerExpr
   (let
     [scan : LowerSpmdFloatScan
-      (LowerSpmdFloatScan
-        (lower_i64_i64_map.with-capacity 0)
-        (tc_core.tc-hygiene-global-env binding.scope.type-env)
-        (lower-mode-simd? (lower-state-mode state))
-        false
-        "")]
-    (lower-spmd-float-scan-expr!
-      binding.scope.ctx
-      (lower-state-function-state state)
-      binding.scope.env
-      (tc_core.tc-bind-id
+      (lower-spmd-float-scan-body
+        binding.scope.ctx
+        (lower-state-function-state state)
+        (lower-state-mode state)
+        binding.scope.env
         binding.scope.type-env
         binding.index-id
-        (ast.clone-ast-type (& index-ty)))
-      (&mut scan)
-      (lower-clone-ast-expr (& body)))
+        (ast.clone-ast-type (& index-ty))
+        (lower-clone-ast-expr (& body)))]
+    (when
+      (and
+        scan.simd
+        (or scan.needs-scalar scan.packed-sqrt)
+        (not (string.eq scan.blocker "")))
+      (return
+        (Err
+          (box
+            (lower-diagnostic-at-expr
+              binding.scope.ctx
+              (lower-clone-ast-expr (& body))
+              (str_cat.str-cat
+                "lower: SPMD float intrinsic requires scalar-reference foreach lowering, which cannot preserve "
+                scan.blocker))))))
     (when
       scan.needs-scalar
-      (when
-        (and scan.simd (not (string.eq scan.blocker "")))
-        (return
-          (Err
-            (box
-              (lower-diagnostic-at-expr
-                binding.scope.ctx
-                (lower-clone-ast-expr (& body))
-                (str_cat.str-cat
-                  "lower: SPMD float intrinsic requires scalar-reference foreach lowering, which cannot preserve "
-                  scan.blocker))))))
       (return
         (lower-scalar-foreach-lowered
           binding
@@ -65319,85 +65636,88 @@
           index-ty
           start-value
           end-value
-          body))))
-  (if (and
-    (lower-mode-simd? (lower-state-mode state))
-    (lower-type-i64? (ast.clone-ast-type (& index-ty)))
-    (lower-spmd-expr-has-call?
-      binding.scope.ctx
-      (lower-state-function-state state)
-      binding.scope.env
-      binding.scope.type-env
-      (OutOfLine)
-      (lower-clone-ast-expr (& body))))
-    (match (lower-spmd-numeric-failure
-      binding.scope.ctx
-      (lower-state-function-state state)
-      (lower-state-mode state)
-      binding.scope.env
-      (tc_core.tc-bind-id
+          body)))
+    (if (and
+      (lower-mode-simd? (lower-state-mode state))
+      (lower-type-i64? (ast.clone-ast-type (& index-ty)))
+      (lower-spmd-expr-has-call?
+        binding.scope.ctx
+        (lower-state-function-state state)
+        binding.scope.env
         binding.scope.type-env
-        binding.index-id
-        (ast.clone-ast-type (& index-ty)))
-      (DirectMap)
-      (lower-clone-ast-expr (& body)))
-      [(Some origin decision)
-        (match decision.context
-          [(PrivateHelper)
-            (let
-              [fallback? : bool
-                (or row? (lower-mode-sse2? (lower-state-mode state)))]
-              (lower-spmd-select!
-                state
-                (if fallback?
-                  (CompilerFallback)
-                  (Rejected))
-                (PrivateHelper)
-                1)
-              (if fallback?
-                (lower-scalar-foreach-lowered
-                  binding
+        (OutOfLine)
+        (lower-clone-ast-expr (& body))))
+      (match (lower-spmd-numeric-failure
+        binding.scope.ctx
+        (lower-state-function-state state)
+        (lower-state-mode state)
+        binding.scope.env
+        (tc_core.tc-bind-id
+          binding.scope.type-env
+          binding.index-id
+          (ast.clone-ast-type (& index-ty)))
+        (DirectMap)
+        (lower-clone-ast-expr (& body)))
+        [(Some origin decision)
+          (match decision.context
+            [(PrivateHelper)
+              (let
+                [fallback? : bool
+                  (or row? (lower-mode-sse2? (lower-state-mode state)))]
+                (lower-spmd-select!
                   state
-                  index
-                  index-ty
-                  start-value
-                  end-value
-                  body)
-                (Err
-                  (box
-                    (lower-diagnostic-at-expr
-                      binding.scope.ctx
-                      origin
-                      (lower-spmd-numeric-failure-message decision))))))]
-          [_
-            (lower-foreach-lowered-after-numeric-admission
-              binding
-              state
-              index
-              index-ty
-              start-value
-              end-value
-              body
-              row?)])]
-      [(No)
-        (lower-foreach-lowered-after-numeric-admission
-          binding
-          state
-          index
-          index-ty
-          start-value
-          end-value
-          body
-          row?)])
-    (lower-foreach-lowered-after-numeric-admission
-      binding
-      state
-      index
-      index-ty
-      start-value
-      end-value
-      body
-      row?)))
+                  (if fallback?
+                    (CompilerFallback)
+                    (Rejected))
+                  (PrivateHelper)
+                  1)
+                (if fallback?
+                  (lower-scalar-foreach-lowered
+                    binding
+                    state
+                    index
+                    index-ty
+                    start-value
+                    end-value
+                    body)
+                  (Err
+                    (box
+                      (lower-diagnostic-at-expr
+                        binding.scope.ctx
+                        origin
+                        (lower-spmd-numeric-failure-message decision))))))]
+            [_
+              (lower-foreach-lowered-after-numeric-admission
+                binding
+                state
+                index
+                index-ty
+                start-value
+                end-value
+                body
+                row?
+                scan.packed-sqrt)])]
+        [(No)
+          (lower-foreach-lowered-after-numeric-admission
+            binding
+            state
+            index
+            index-ty
+            start-value
+            end-value
+            body
+            row?
+            scan.packed-sqrt)])
+      (lower-foreach-lowered-after-numeric-admission
+        binding
+        state
+        index
+        index-ty
+        start-value
+        end-value
+        body
+        row?
+        scan.packed-sqrt))))
 
 ;; LowerState is the function's mutable instruction builder. These projections
 ;; keep scalar CFG construction linear even as expressions allocate temporaries.

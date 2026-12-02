@@ -4789,8 +4789,8 @@ See §3.5.
 Cleanup-required values must be passed to a cleanup function exactly once
 before their owner scope exits. Ordinary aggregates do not own such values: a
 `defstruct` or `defenum` without cleanup metadata must reject
-cleanup-required fields or payloads and cleanup-owning aggregate fields or
-payloads. Ordinary aggregate construction therefore cannot silently hide
+cleanup-required fields or payloads, cleanup-owning aggregate fields or
+payloads, and boxes, fixed arrays or tuples holding them. Ordinary aggregate construction therefore cannot silently hide
 cleanup responsibility in a value with no cleanup plan.
 
 A cleanup-owning struct opts in with type-level `(:cleanup cleanup-fn)`
@@ -4948,17 +4948,36 @@ struct's declared cleanup function; any other cleanup function is rejected. A
 resource value moved into a cleanup-owning aggregate is not also cleaned by
 the source binding.
 
-An ordinary `let` never runs cleanup. A `let` that binds a cleanup-owning struct
-or enum value instead owns it under a discharge obligation, which the move
-checker enforces. On every normal exit of the binding's scope, the value must
-already have left the binding through one of these edges:
+An ordinary `let` never runs cleanup. A `let` that binds a value carrying a
+cleanup obligation instead owns it under a discharge obligation, which the move
+checker enforces. The obligation is structural: a value carries one when its
+type is a cleanup-owning struct or enum, or a `(Box T)`, `(Array T N)` or tuple
+type with such a type somewhere inside it. On every normal exit of the
+binding's scope, the value must already have left the binding through one of
+these edges:
 
 - a call to the type's declared cleanup function, which discharges it;
 - the initializer of another `let`, which takes over the obligation;
 - the initializer of a `with` binding, which cleans it;
-- an argument of a cleanup-owning struct or enum constructor;
+- an argument of a cleanup-owning struct or enum constructor, or an element of
+  a `box`, `array` or `tuple` literal, whose value then carries the obligation;
+- the source of a `for` over an owned fixed array, whose hidden state cleans
+  each element it has not yet yielded on every exit of the loop;
 - a `return`;
 - the `let`'s own value, which hands the obligation to that value.
+
+A box, array or tuple has no cleanup function of its own. Its binding is also
+discharged once every part that carries an obligation has moved out, for
+example through a `(box ...)` or `(tuple ...)` pattern; each moved part takes
+its own obligation with it. A part with no obligation, such as an `i64` tuple
+slot, may stay. A pattern binder that takes such a part out of a box, array or
+tuple binding, or out of a matched temporary box, array or tuple, owns it as a
+`let` binding does, and a wildcard leaves its part undischarged. A part moved
+out by `tuple-ref`, `array-ref` or `deref` leaves only through the edges
+above, so passing it by value to any other function is rejected as for the
+whole binding. A sequence may not discard a value that carries an obligation:
+a non-final form of `begin` (or of a body) with such a value is rejected,
+because nothing would discharge it.
 
 The normal exits are falling through the body, `return`, recoverable `try`
 propagation, and a `break` or `continue` that leaves the loop the binding is in.

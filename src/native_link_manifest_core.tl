@@ -1808,17 +1808,17 @@
 (define (same-identity?
   [a : (& a n.ContentIdentity)]
   [b : (& b n.ContentIdentity)]) : bool
-  (if (!= a.algorithm-version b.algorithm-version)
-    (return false)
-    unit)
   (let
+    [difference : u32 (bit-xor a.algorithm-version b.algorithm-version)]
     [i : i64 0]
     (while (< i 32)
-      (if (!= (array-ref a.sha256 i) (array-ref b.sha256 i))
-        (return false)
-        unit)
+      (set!
+        difference
+        (bit-or
+          difference
+          (cast (bit-xor (array-ref a.sha256 i) (array-ref b.sha256 i)) : u32)))
       (set! i (+ i 1)))
-    true))
+    (= difference (cast 0 : u32))))
 
 (define (same-content?
   [a : (& a n.ExpectedContent)]

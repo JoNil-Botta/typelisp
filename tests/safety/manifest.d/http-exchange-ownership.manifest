@@ -1,0 +1,2 @@
+http_exchange_adapter_reuse_reject|check-fail|tests/safety/http_exchange_adapter_reuse_reject.tl|-|error[E0208]: typecheck: use of moved value `adapter`
+http_exchange_response_construction_reject|check-fail|tests/safety/http_exchange_response_construction_reject.tl|-|error[E0221]: typecheck: cannot construct stdlib.net.http_exchange/HttpExchangeBody with an opaque field outside its module family

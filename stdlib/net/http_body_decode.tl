@@ -460,6 +460,18 @@
 (define (body-decoder-decoded [decoder : (& HttpBodyDecoder)]) : i64
   decoder.cursor.decoded)
 
+;: Authoritative remaining bytes for a fixed or absent body.
+(defenum HttpBodyRemaining
+  (HttpBodyKnownRemaining i64)
+  (HttpBodyUnknownRemaining))
+
+;: Chunked and close-delimited bodies have no known total remaining length.
+(define (body-decoder-remaining [decoder : (& HttpBodyDecoder)]) : HttpBodyRemaining
+  (match decoder.cursor.mode
+    [(HttpBodyModeNone) (HttpBodyKnownRemaining 0)]
+    [(HttpBodyModeFixed) (HttpBodyKnownRemaining decoder.cursor.remaining)]
+    [_ (HttpBodyUnknownRemaining)]))
+
 ;: Take trailers in wire order and the final totals from a completed decoder.
 (define (body-decoder-into-completion [decoder : HttpBodyDecoder]) : HttpBodyCompletionResult
   (match decoder.cursor.state

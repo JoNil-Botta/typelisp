@@ -1,0 +1,1 @@
+self_compile/compile_cli_opt1	+6369.727	The self-hosted CLI compiles the package staging transaction and rooted publication and cleanup helpers. Same-seed Cachegrind measured 115040440227 Ir on c88e1da0a and 115773216472 Ir on ecac1ed57.

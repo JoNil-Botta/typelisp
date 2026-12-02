@@ -21603,7 +21603,6 @@
   test
   (define (opt-addr-taken-contract [pass : (& pass str)]) : OptAddrTakenContract
     (cond
-      [(string.eq pass "noreturn_term") (Effect)]
       [(string.eq pass "fold") (Effect)]
       [(string.eq pass "affine") (Shared)]
       [(string.eq pass "ctor_fwd") (Effect)]
@@ -94263,160 +94262,6 @@
       (optimize-function-round-with-summaries pools state summaries)]
     next.func))
 
-;; --- runtime aborts end their block (noreturn_term) -------------------------
-;;
-;; A checked operation whose failure path calls a runtime abort (tl_oob_abort,
-;; tl_div_abort, tl_shift_abort, the abort label --
-;; ir.compiler-ir-runtime-control-flow-id?) may be lowered as a call typed to
-;; return, `call tl_oob_abort() : unit; jump ok`: the slice-view range check is
-;; one. The abort never returns, yet the CFG then carries an edge from the trap
-;; back into the checked path, so the `ok` block is not dominated by the passed
-;; check (its range facts are lost) and every value live into `ok` is live across
-;; a call -- a caller-saved home is refused, which for an f64 on SysV (no
-;; callee-saved XMM) spills the whole interval, e.g. a dot-product accumulator
-;; kept across the next iteration's view.
-;;
-;; The pass retypes such a call to `never`, which makes it the block's
-;; terminator (ir.compiler-ir-instr-terminator?), drops the unreachable tail and
-;; the phi inputs the cut edges carried. Later CFG cleanup removes whatever
-;; became unreachable. The call itself and its callee are unchanged, so the
-;; register allocator's runtime-abort rule (compiler-reg-noreturn-call-instr?)
-;; still recognizes it.
-;; Slot of the first runtime-abort call still typed to return, or -1.
-(define (opt-noreturn-term-cut [instrs : (& instrs ir.CompilerIrInstrSeq)]) : i64
-  (for [index (iterator.range 0 instrs.len)]
-    (match (ir.compiler-ir-instr-seq-borrow instrs index)
-      [(Call _ name _ ty)
-        (when
-          (and
-            (ir.compiler-ir-runtime-control-flow-id? name)
-            (match (& ty)
-              [(ast.AstType.Never) false]
-              [_ true]))
-          (return index))]
-      [_ unit]))
-  (- 0 1))
-
-(define (opt-noreturn-term-block
-  [label : i64]
-  [instrs : (& instrs ir.CompilerIrInstrSeq)]
-  [cut : i64]) : ir.CompilerIrBlock
-  (let
-    [slots : (__tl_dyn-array ir.CompilerIrInstr)
-      (__tl_make-array ir.CompilerIrInstr (+ cut 1))]
-    (for [index (iterator.range 0 cut)]
-      (set! (array-ref slots index) (ir.compiler-ir-instr-seq-ref instrs index)))
-    (set!
-      (array-ref slots cut)
-      (match (ir.compiler-ir-instr-seq-ref instrs cut)
-        [(Call dst name args _) (Call dst name args (ast.AstType.Never))]
-        [_ (ir.compiler-ir-instr-seq-ref instrs cut)]))
-    (Block label (ir.CompilerIrInstrSeq slots (+ cut 1)))))
-
-(define (opt-noreturn-term-label-cut?
-  [cut-labels : (& cut-labels (__tl_dyn-array i64))]
-  [cut-count : i64]
-  [label : i64]) : bool
-  (for [index (iterator.range 0 cut-count)]
-    (when (= (array-ref cut-labels index) label) (return true)))
-  false)
-
-;; Drop the phi inputs carried by edges out of cut blocks.
-(define (opt-noreturn-term-phi-block
-  [label : i64]
-  [instrs : (& instrs ir.CompilerIrInstrSeq)]
-  [cut-labels : (& cut-labels (__tl_dyn-array i64))]
-  [cut-count : i64]) : ir.CompilerIrBlock
-  (let
-    [count : i64 instrs.len]
-    [slots : (__tl_dyn-array ir.CompilerIrInstr)
-      (__tl_make-array ir.CompilerIrInstr count)]
-    (for [index (iterator.range 0 count)]
-      (set!
-        (array-ref slots index)
-        (match (ir.compiler-ir-instr-seq-ref instrs index)
-          [(Phi dst inputs ty)
-            (let
-              [kept : ir.CompilerIrPhiInputSeq inputs]
-              (for [ci (iterator.range 0 cut-count)]
-                (set!
-                  kept
-                  (opt-thread-phi-inputs-drop
-                    (& kept)
-                    (array-ref cut-labels ci))))
-              (Phi dst kept ty))]
-          [_ (ir.compiler-ir-instr-seq-ref instrs index)])))
-    (Block label (ir.CompilerIrInstrSeq slots count))))
-
-(define (opt-noreturn-term-phi-touches?
-  [block : (& block ir.CompilerIrBlock)]
-  [cut-labels : (& cut-labels (__tl_dyn-array i64))]
-  [cut-count : i64]) : bool
-  (match block
-    [(Block _ instrs)
-      (for [index (iterator.range 0 instrs.len)]
-        (match (ir.compiler-ir-instr-seq-borrow instrs index)
-          [(Phi _ inputs _)
-            (for [ii (iterator.range 0 inputs.len)]
-              (when
-                (opt-noreturn-term-label-cut?
-                  cut-labels
-                  cut-count
-                  (ir.compiler-ir-phi-input-seq-borrow inputs ii).label)
-                (return true)))]
-          [_ (return false)]))
-      false]))
-
-(define (opt-noreturn-term-blocks [blocks : ir.CompilerIrBlockList]) : OptBlockListPassResult
-  (let
-    [count : i64 (ir.compiler-ir-block-list-count (& blocks))]
-    [cuts : (__tl_dyn-array i64) (__tl_make-array i64 count)]
-    [cut-labels : (__tl_dyn-array i64) (__tl_make-array i64 count)]
-    [cut-count : i64 0]
-    (match (& blocks)
-      [(Array seq)
-        (for [bi (iterator.range 0 count)]
-          (match (ir.compiler-ir-block-seq-borrow seq bi)
-            [(Block label instrs)
-              (let
-                [cut : i64 (opt-noreturn-term-cut instrs)]
-                (set! (array-ref cuts bi) cut)
-                (when
-                  (>= cut 0)
-                  (set! (array-ref cut-labels cut-count) label)
-                  (+= cut-count 1)))]))])
-    (if (= cut-count 0)
-      (Result blocks false)
-      (match (& blocks)
-        [(Array seq)
-          (let
-            [out : (__tl_dyn-array ir.CompilerIrBlock)
-              (__tl_make-array ir.CompilerIrBlock count)]
-            (for [bi (iterator.range 0 count)]
-              (set!
-                (array-ref out bi)
-                (match (ir.compiler-ir-block-seq-borrow seq bi)
-                  [(Block label instrs)
-                    (cond
-                      [(>= (array-ref cuts bi) 0)
-                        (opt-noreturn-term-block
-                          label
-                          instrs
-                          (array-ref cuts bi))]
-                      [(opt-noreturn-term-phi-touches?
-                          (ir.compiler-ir-block-seq-borrow seq bi)
-                          (& cut-labels)
-                          cut-count)
-                        (opt-noreturn-term-phi-block
-                          label
-                          instrs
-                          (& cut-labels)
-                          cut-count)]
-                      [else (ir.compiler-ir-block-seq-ref seq bi)])])))
-            (Result
-              (ir.CompilerIrBlockList.Array (ir.CompilerIrBlockSeq out count))
-              true))]))))
-
 (define (optimize-function-round-with-summaries
   [pools : ast.AstNodePoolContext]
   [state : OptPassState]
@@ -94456,12 +94301,6 @@
             summaries
             (opt-pass-blocks s)))
         s)]
-    [s
-      (opt-stage
-        "noreturn_term"
-        (opt-pass-with-block-result
-          (opt-noreturn-term-blocks (opt-pass-blocks s))
-          s))]
     [s
       (opt-stage-effect
         "fold"

@@ -252,11 +252,11 @@
 (define (compiler-backend-instr-uses-simd?
   [instr : (& instr compiler_ir_types.CompilerIrInstr)]) : bool
   (match instr
-    [(or (LaneId _ _ _) (Splat _ _ _ _) (VectorBinOp _) (VectorPrefix _)
-         (VectorReduce _ _ _ _ _) (VectorCompare _) (MaskBinOp _ _ _ _ _)
-         (MaskNot _ _ _) (MaskReduce _ _ _ _) (VectorLoad _ _ _ _ _)
-         (VectorStore _) (PredicatedStore _) (PredicatedLoad _) (GatherLoad _)
-         (VectorShuffle _) (TailMask _ _ _ _))
+    [(or (LaneId _ _ _) (Splat _ _ _ _) (VectorBinOp _) (VectorUnOp _)
+         (VectorPrefix _) (VectorReduce _ _ _ _ _) (VectorCompare _)
+         (MaskBinOp _ _ _ _ _) (MaskNot _ _ _) (MaskReduce _ _ _ _)
+         (VectorLoad _ _ _ _ _) (VectorStore _) (PredicatedStore _)
+         (PredicatedLoad _) (GatherLoad _) (VectorShuffle _) (TailMask _ _ _ _))
       true]
     [(SpmdCall p)
       (match (& p.backend)
@@ -2429,6 +2429,18 @@
             elem-ty
             (compiler-backend-emission-instr-diagnostic ctx source-instr)
             ctx.backend-state))]
+      [(VectorUnOp (box (fields dst op src lanes ty)))
+        (be_simd.compiler-backend-emit-vector-unop
+          (be_operand.compiler-backend-vector-mode (& ty) lanes)
+          ctx.type-segment-bases
+          ctx.assignments
+          dst
+          op
+          src
+          lanes
+          ty
+          (compiler-backend-emission-instr-diagnostic ctx source-instr)
+          ctx.backend-state)]
       [(VectorPrefix payload-box)
         (let
           [dst (deref payload-box).dst]
@@ -20723,10 +20735,10 @@
     ;; A TailCall's callee and a Store's global are symbol ids; this pass reads
     ;; them as destinations.
     [(or (TailCall name _ _) (Store name _ _)) name]
-    [(or (StoreOwned _ _ _) (VectorBinOp _) (VectorPrefix _) (VectorCompare _)
-         (Select _) (VectorStore _) (PredicatedStore _) (PredicatedLoad _)
-         (GatherLoad _) (VectorShuffle _) (CallCAbiStoreResult _)
-         (CallIndirectCAbiStoreResult _) (SpmdCall _))
+    [(or (StoreOwned _ _ _) (VectorBinOp _) (VectorUnOp _) (VectorPrefix _)
+         (VectorCompare _) (Select _) (VectorStore _) (PredicatedStore _)
+         (PredicatedLoad _) (GatherLoad _) (VectorShuffle _)
+         (CallCAbiStoreResult _) (CallIndirectCAbiStoreResult _) (SpmdCall _))
       (- 0 2)]
     [_ (compiler_ir_types.compiler-ir-instr-dst instr)]))
 

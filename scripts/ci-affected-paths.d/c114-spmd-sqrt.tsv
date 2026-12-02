@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/spmd/c114_spmd_sqrt.tl	stage2-spmd-simd-comparison,stage2-sde-fallback-spmd-simd	@corpus	Packed foreach sqrt bit-identical to scalar sqrt over special values and tails.

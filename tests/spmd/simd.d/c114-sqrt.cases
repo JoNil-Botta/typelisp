@@ -1,0 +1,28 @@
+# A foreach sqrt of a varying value runs as packed sqrt lanes (#7009). The
+# corpus row compares it bit for bit with scalar sqrt in every backend.
+target -
+
+case c114-spmd-sqrt-sse2-shape
+source tests/spmd/c114_spmd_sqrt.tl
+mode sse2
+opt 2
+in fn _tl_c114_spmd_sqrt_sqrt32_map
+contains sqrtps
+in fn _tl_c114_spmd_sqrt_sqrt64_map
+contains sqrtpd
+in fn _tl_c114_spmd_sqrt_hypot32_map
+contains mulps
+contains sqrtps
+
+case c114-spmd-sqrt-avx2-shape
+source tests/spmd/c114_spmd_sqrt.tl
+mode avx2
+opt 2
+in fn _tl_c114_spmd_sqrt_sqrt32_map
+contains vsqrtps
+contains %ymm
+in fn _tl_c114_spmd_sqrt_sqrt64_map
+contains vsqrtpd
+in fn _tl_c114_spmd_sqrt_hypot32_map
+contains vmulps
+contains vsqrtps

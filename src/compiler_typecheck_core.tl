@@ -4544,6 +4544,22 @@
             [(ast.AstType.Never) true]
             [_ false]))])))
 
+;; Whether occurrence `id` is a private `__tl_array-take!`, whose
+;; `(Tuple bool T)` holds a live `T` only when its flag says so (SPEC 6.1).
+(define (tc-selected-occurrence-array-take!
+  [store : (&mut store typed.TypedStore)]
+  [lease : (& lease (typed.TypedBodyLease intern))]
+  [id : typed.TypedOccurrenceId]) : TcSelectedBoolResult
+  (match (typed.typed-occurrence-get! store lease id)
+    [(typed.TypedNodeResult.Err error) (TcSelectedBoolResult.Err error)]
+    [(typed.TypedNodeResult.Ok node)
+      (TcSelectedBoolResult.Ok
+        (match (& node.operation)
+          [(typed.TypedOperation.Primitive
+              (typed.TypedPrimitive.Builtin code _))
+            (= code (tc-selected-form-code-array-take))]
+          [_ false]))]))
+
 ;; Whether occurrence `id` diverges (its own type is Never), with the sink
 ;; handed back; a query knows nothing and says no.
 (defenum TcSelectedNeverCheck
@@ -9145,6 +9161,21 @@
         (tc-type-env-scoped-stack-slot-at (& carrier.sidecar.stack) slot)
         (return TcSelectedPatternResult.Unsupported))]
     [handle? : bool (tc-selected-handle-type? ctx (& entry.ty))]
+    ;; A binder that takes a part carrying a cleanup obligation out of a box,
+    ;; array or tuple owner takes the part's share of it, and owns it as a
+    ;; `let` binding does (SPEC 4.7.1).
+    [kind : typed.TypedBinderKind
+      (if (and
+        (match position
+          [(TcSelectedMaybePlace.Some place)
+            (tc-selected-parts-owner-place? store lease place)]
+          [(TcSelectedMaybePlace.No) false])
+        (tc-type-reaches-cleanup? ctx (ast.clone-ast-type (& entry.ty))))
+        (typed.TypedBinderKind.Owner
+          (tc-cleanup-owning-aggregate-type?
+            ctx
+            (ast.clone-ast-type (& entry.ty))))
+        typed.TypedBinderKind.Local)]
     (set! cursor.slot (+ slot 1))
     (match (tc-selected-binding-note-at!
       store
@@ -9153,7 +9184,7 @@
       carrier
       slot
       entry.ty
-      typed.TypedBinderKind.Local
+      kind
       source)
       [(TcSelectedBinderLookup.Ok found)
         (match found
@@ -10454,6 +10485,7 @@
                     TcSelectedSink.Query)]
                 [(TcSelectedSink.Capture store lease bindings)
                   (tc-selected-scrutinee-binder!
+                    ctx
                     ty
                     value
                     source
@@ -10477,6 +10509,7 @@
     [(TcSelectedBoolResult.Err _) ast.AstType.Unit]))
 
 (define (tc-selected-scrutinee-binder!
+  [ctx : TcContext]
   [ty : ast.AstType]
   [value : typed.TypedOccurrenceId]
   [source : ownership.OwnershipSource]
@@ -10519,7 +10552,14 @@
         store
         lease
         type-id
-        typed.TypedBinderKind.Local
+        ;; A box, array or tuple holding owners owns their obligations
+        ;; until its parts move out to the arm's binders (SPEC 4.7.1).
+        (if (and
+          (tc-type-reaches-cleanup? ctx (ast.clone-ast-type (& ty)))
+          (not
+            (tc-cleanup-owning-aggregate-type? ctx (ast.clone-ast-type (& ty)))))
+          (typed.TypedBinderKind.Owner false)
+          typed.TypedBinderKind.Local)
         (typed.TypedOriginId (typed.typed-handle-copy (& origin.handle)))
         -1)
         [(typed.TypedBinderResult.Ok id) id]
@@ -13342,6 +13382,7 @@
                   TcSelectedSink.Query)]
               [(TcSelectedSink.Capture store lease bindings)
                 (match (tc-selected-scrutinee-binder!
+                  ctx
                   (tc-global-shared-view operand-ty)
                   value
                   (ownership.ownership-source-copy (& source))
@@ -15420,14 +15461,11 @@
         [(ast.AstType.Tuple elems)
           (let
             [slots : ast.AstTypeList (ast.ast-type-list-box-shared-view elems)]
-            ;; A tuple is not a cleanup-owning aggregate: one holding a cleanup
-            ;; owner keeps the legacy route.
             (if (or
               (!=
                 (ast.ast-type-list-len (& slots))
                 (ast.ast-expr-list-len items))
-              (not (tc-selected-call-type-ok? ctx (tc-global-shared-view ty)))
-              (tc-type-reaches-cleanup? ctx (tc-global-shared-view ty)))
+              (not (tc-selected-call-type-ok? ctx (tc-global-shared-view ty))))
               (tc-selected-unrepresented (ResultTcType.Ok ty) sink)
               (match (tc-infer-selected-tuple-items
                 ctx
@@ -23090,6 +23128,41 @@
                 [_ true])]
             [(typed.TypedProjectionView.Err _) false])
           (tc-selected-owned-source-place? ctx store lease (& parent)))])))
+
+;; Whether place `id` lies in a box, array or tuple owner (SPEC 4.7.1): a
+;; binding with no cleanup function of its own, discharged part by part.
+(define (tc-selected-parts-owner-place?
+  [store : (&mut store typed.TypedStore)]
+  [lease : (& lease (typed.TypedBodyLease intern))]
+  [id : (& id typed.TypedPlaceId)]) : bool
+  (let
+    [kind : typed.TypedPlaceKind
+      (match (typed.typed-place-get!
+        store
+        lease
+        (typed.TypedPlaceId (typed.typed-handle-copy (& id.handle))))
+        [(typed.TypedPlaceView.Ok row)
+          (match (& row.kind)
+            [(typed.TypedPlaceKind.Root binder)
+              (typed.TypedPlaceKind.Root
+                (typed.TypedBinderId
+                  (typed.typed-handle-copy (& binder.handle))))]
+            [(typed.TypedPlaceKind.Projection parent projection)
+              (typed.TypedPlaceKind.Projection
+                (typed.TypedPlaceId (typed.typed-handle-copy (& parent.handle)))
+                (typed.TypedProjectionId
+                  (typed.typed-handle-copy (& projection.handle))))])]
+        [(typed.TypedPlaceView.Err _) (return false)])]
+    (match kind
+      [(typed.TypedPlaceKind.Root binder)
+        (match (typed.typed-binder-get! store lease binder)
+          [(typed.TypedBinderView.Ok row)
+            (match (& row.kind)
+              [(typed.TypedBinderKind.Owner declared?) (not declared?)]
+              [_ false])]
+          [(typed.TypedBinderView.Err _) false])]
+      [(typed.TypedPlaceKind.Projection parent _)
+        (tc-selected-parts-owner-place? store lease (& parent))])))
 
 ;; Whether the value occurrence `id` yields is one its taker owns, on every
 ;; path: a whole read of a binder that owns its value, a move out of owned
@@ -60928,6 +61001,19 @@
                       [(ResultTcUnit.Err message) message]
                       [(ResultTcUnit.Ok) "typecheck: while body must be unit"]))
                   next)]
+              ;; A discarded value no binding owns: its cleanup obligation
+              ;; would be lost (SPEC 4.7.1).
+              [(and
+                  (not last?)
+                  (tc-type-reaches-cleanup? ctx (ast.clone-ast-type (& ty))))
+                (TcSelectedResult.Err
+                  (tc-locate-error-at-expr
+                    (tc-context-expr-bases ctx)
+                    (tc-context-expr-get ctx id)
+                    (tc-kind-message
+                      (cdiag.CompilerTypecheckKind.ResourceOwnership)
+                      "typecheck: cleanup obligation of this discarded expression is not discharged; bind it with `let` and discharge it"))
+                  next)]
               ;; The children after a diverging one never run: the sequence
               ;; is its prefix through that child (they are still typed).
               [(and last? (>= cut 0))
@@ -73102,6 +73188,22 @@
                   [(TcSelectedBoolResult.Ok value) value]
                   [(TcSelectedBoolResult.Err error)
                     (return (tc-selected-failed error store lease bindings))])]
+              ;; A taken slot's flag, not the binding, says whether it holds
+              ;; an element to discharge.
+              [owner? : bool
+                (and
+                  (tc-type-reaches-cleanup?
+                    ctx
+                    (tc-global-shared-view binding-ty))
+                  (not
+                    (match (tc-selected-occurrence-array-take!
+                      store
+                      lease
+                      (typed.TypedOccurrenceId
+                        (typed.typed-handle-copy (& child.handle))))
+                      [(TcSelectedBoolResult.Ok value) value]
+                      [(TcSelectedBoolResult.Err error)
+                        (return (tc-selected-failed error store lease bindings))])))]
               ;; A diverging initializer is an exit: Never never receives a
               ;; storage place, so the binding is initialized on no path that
               ;; reaches its scope. No binder is noted; the initialization is
@@ -73159,18 +73261,28 @@
                       (&mut bindings)
                       env
                       (tc-global-shared-view binding-ty)
-                      ;; A `let` of a cleanup-owning aggregate owns a cleanup
-                      ;; obligation (SPEC 4.7.1).
+                      ;; A `let` of a value that reaches a cleanup-owning
+                      ;; aggregate owns a cleanup obligation (SPEC 4.7.1).
                       (cond
+                        ;; With no cleanup function of its own, a move-aware
+                        ;; binding still owns a value that carries cleanup:
+                        ;; a `for` drain's state cleans what it has not yet
+                        ;; yielded on every exit.
                         [move-aware?
-                          (if (= cleanup -1)
+                          (if (and
+                            (= cleanup -1)
+                            (not
+                              (tc-type-reaches-cleanup?
+                                ctx
+                                (ast.clone-ast-type (& binding-ty)))))
                             typed.TypedBinderKind.Local
                             (typed.TypedBinderKind.MoveAwareOwner cleanup))]
                         [with? (typed.TypedBinderKind.WithOwner cleanup)]
-                        [(tc-cleanup-owning-aggregate-type?
-                            ctx
-                            (tc-global-shared-view binding-ty))
-                          typed.TypedBinderKind.Owner]
+                        [owner?
+                          (typed.TypedBinderKind.Owner
+                            (tc-cleanup-owning-aggregate-type?
+                              ctx
+                              (tc-global-shared-view binding-ty)))]
                         [(tc-selected-affine-binding?
                             ctx
                             env
@@ -137145,6 +137257,14 @@
         (ast.ast-type-list-box-shared-view elems))]
     [_ false]))
 
+;; A field or payload of this resolved type carries a cleanup obligation the
+;; struct or enum must discharge. Raw `__tl_dyn-array` storage is not one: the
+;; container holding it tracks which slots are live and cleans them itself.
+(define (tc-field-reaches-cleanup? [ctx : TcContext] [ty : ast.AstType]) : bool
+  (match (& ty)
+    [(ast.AstType.DynArray _) false]
+    [_ (tc-type-reaches-cleanup? ctx ty)]))
+
 (define (tc-type-list-reaches-cleanup?
   [ctx : TcContext]
   [types : ast.AstTypeList]) : bool
@@ -137383,7 +137503,12 @@
               (tc-struct-field-cleanup-outside-message
                 struct-name
                 field-name-str))
-            (if field-cleanup-owning
+            ;; A struct without cleanup of its own cannot discharge a field
+            ;; that carries an obligation, directly or through a box, an
+            ;; array or a tuple.
+            (if (tc-field-reaches-cleanup?
+              ctx
+              (ast.clone-ast-type (& resolved-ty)))
               (Err
                 (tc-struct-field-cleanup-owning-without-owned-message
                   struct-name
@@ -137649,7 +137774,12 @@
                 (tc-enum-payload-cleanup-outside-message
                   (tc-global-shared-view enum-name)
                   (tc-global-shared-view variant-name)))
-              (if payload-cleanup-owning
+              ;; An enum without cleanup of its own cannot discharge a
+              ;; payload that carries an obligation, directly or through a
+              ;; box, an array or a tuple.
+              (if (tc-field-reaches-cleanup?
+                ctx
+                (ast.clone-ast-type (& resolved-ty)))
                 (Err
                   (tc-enum-payload-cleanup-owning-without-owned-message
                     (tc-global-shared-view enum-name)
@@ -142007,15 +142137,18 @@
                   where)]
               [else
                 (str_cat.str-cat
-                  "typecheck: cleanup obligation of `"
-                  name
+                  "typecheck: cleanup obligation of "
+                  ;; A temporary match scrutinee has no name of its own.
+                  (if (= (string.string-length name) 0)
+                    "this matched value"
+                    (str_cat.str-cat "`" name "`"))
                   (cond
                     [(= diagnostic.status 2)
-                      "` is lost where it is moved without being discharged"]
-                    [(= diagnostic.status 3) "` is only partly discharged "]
+                      " is lost where it is moved without being discharged"]
+                    [(= diagnostic.status 3) " is only partly discharged "]
                     [(or (= diagnostic.status 1) (>= diagnostic.status 5))
-                      "` is discharged on only some paths "]
-                    [else "` is not discharged "])
+                      " is discharged on only some paths "]
+                    [else " is not discharged "])
                   (if (= diagnostic.status 2)
                     ""
                     where))]))

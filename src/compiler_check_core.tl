@@ -11,6 +11,7 @@
 (import (vector.vector String) as svec)
 (cfg compile-profile (import stdlib.profile))
 (import compiler_load)
+(import compiler_lower as lower)
 (import compiler_dependency_tlci)
 (import compiler_source_overlay as source_overlay)
 (import compiler_parse_core as parser)
@@ -246,7 +247,7 @@
     (match (events.compiler-phase
       "typecheck"
       (& path)
-      (compiler_typecheck_api.typecheck-compiler-request
+      (compiler_typecheck_api.typecheck-compiler-request-checked
         (compiler_typecheck_api.TypecheckRequest
           (compiler_load.compiler-load-serial-test-session-state)
           (tc.tc-prefix-snapshot-serial-test-cache-state-shared-view)
@@ -260,11 +261,23 @@
           (ci.intern-compat-state-capture-active)
           (tc.tc-job-state-semantic-observer job-state)
           false)))
-      [(Ok summary)
+      [(Ok summary ctx _ checked-paths)
         (begin
           (cfg compile-profile (compiler-check-profile-finish "typecheck"))
-          (Ok summary (compiler-check-advisories-for-job job-state)))]
-      [(Err diag)
+          (if (lower.lower-checked-program-has-unsupported-callable-reference-parameter?
+            (& (compiler_load.compiler-load-serial-test-session-state))
+            (& path)
+            ctx
+            checked-paths)
+            (Err
+              (cdiag.compiler-diagnostic-list-box-single
+                (box
+                  (cdiag.compiler-diagnostic-with-fallback-path
+                    (lower.lower-function-reference-support-diagnostic)
+                    path)))
+              (compiler-check-advisories-for-job job-state))
+            (Ok summary (compiler-check-advisories-for-job job-state))))]
+      [(or (Partial diag _ _ _) (Err diag))
         (begin
           (cfg compile-profile (compiler-check-profile-finish "typecheck"))
           (Err

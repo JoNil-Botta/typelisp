@@ -2943,8 +2943,14 @@
 ;; Per var: dense index into the function's constant-Pack seq, or -1.
 (define compiler-backend-function-i64-array-const-pack-index : i64
   12)
-(define compiler-backend-function-i64-array-count : i64
+
+;; Per var: 1 when its only definition is `bit_and c, 31|63` and every read is
+;; the count of a shift whose own width masks the count the same way
+;; (compiler-backend-shift-count-mask-free), so the `and` emits as a move.
+(define compiler-backend-function-i64-array-shift-count-mask-free : i64
   13)
+(define compiler-backend-function-i64-array-count : i64
+  14)
 (define compiler-backend-function-live-set-group-vars : i64
   0)
 (define compiler-backend-function-live-set-addressable-group-vars : i64

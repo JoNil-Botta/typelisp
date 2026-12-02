@@ -9950,6 +9950,104 @@
           (compiler-backend-shift-count-bounds-instr-seq! (&mut bounds) instrs)]))
     bounds))
 
+;; x86 masks a 32-bit shift's `%cl` count by 31 and a 64-bit one's by 63, so a
+;; count defined as `bit_and c, 31` (`63`) and read ONLY by shifts of that width
+;; computes the same result from `c` itself: the `and` emits as a move. An 8- or
+;; 16-bit shift also masks by 31, not by its width minus one, so its `and` stays.
+;; The table keeps the count's bound (compiler-backend-shift-count-bounds), so
+;; the shift guard stays elided. Per var id over the emitted blocks: 1 when its
+;; single definition is that `bit_and` over a var (not one a load or gep just
+;; before defines, which the fusion cluster may leave without a home) and every
+;; use counted in `use-counts` is such a shift count; 0 otherwise.
+(define (compiler-backend-shift-count-mask-width
+  [ty : (& ty compiler_ast_types.AstType)]) : i64
+  (match ty
+    [(or (I64) (U64)) 64]
+    [(or (I32) (U32)) 32]
+    [_ 0]))
+
+(define (compiler-backend-shift-count-mask-free
+  [vars : i64]
+  [blocks : (& blocks compiler_ir_types.CompilerIrBlockList)]
+  [use-counts : (& use-counts (__tl_dyn-array i64))]) : (__tl_dyn-array i64)
+  (let
+    [n : i64
+      (if (< vars 0)
+        0
+        vars)]
+    [defs : (__tl_dyn-array i64) (__tl_make-array i64 n)]
+    [masks : (__tl_dyn-array i64) (__tl_make-array i64 n)]
+    [reads : (__tl_dyn-array i64) (__tl_make-array i64 n)]
+    [out : (__tl_dyn-array i64) (__tl_make-array i64 n)]
+    [seq : compiler_ir_types.CompilerIrBlockSeq
+      (compiler_liveness.compiler-live-ir-block-list-to-seq blocks)]
+    ;; Pass 0 records definitions, pass 1 the shift reads: block order need
+    ;; not put a definition first.
+    (for [pass (iterator.range 0 2)]
+      (for [b
+        (iterator.range 0 (compiler_ir_types.compiler-ir-block-seq-count seq))]
+        (match (compiler_ir_types.compiler-ir-block-seq-borrow seq b)
+          [(Block _ instrs)
+            (for [index
+              (iterator.range
+                0
+                (compiler_ir_types.compiler-ir-instr-seq-count instrs))]
+              (let
+                [instr
+                  (compiler_ir_types.compiler-ir-instr-seq-borrow instrs index)]
+                [dst : i64 (compiler_ir_types.compiler-ir-instr-dst instr)]
+                (if (= pass 0)
+                  (begin
+                    (when
+                      (and (>= dst 0) (< dst n))
+                      (set! (array-ref defs dst) (+ (array-ref defs dst) 1)))
+                    (match instr
+                      [(BinOp d (BitAnd) (Var src) (I64 m) _)
+                        (when
+                          (and
+                            (>= d 0)
+                            (< d n)
+                            (or (= m 31) (= m 63))
+                            ;; A load or gep right before may be pinned to fold
+                            ;; into the `and` (no home of its own); keep it.
+                            (not
+                              (and
+                                (> index 0)
+                                (match (compiler_ir_types.compiler-ir-instr-seq-borrow
+                                  instrs
+                                  (- index 1))
+                                  [(or (Load prev _ _) (Gep prev _ _ _))
+                                    (= prev src)]
+                                  [_ false]))))
+                          (set! (array-ref masks d) (+ m 1)))]
+                      [_ unit]))
+                  (match instr
+                    [(BinOp _ op _ (Var count) ty)
+                      (when
+                        (and
+                          (compiler-backend-binop-shift-op? op)
+                          (>= count 0)
+                          (< count n))
+                        ;; A width mismatch poisons the count for good.
+                        (if (=
+                          (array-ref masks count)
+                          (compiler-backend-shift-count-mask-width ty))
+                          (set!
+                            (array-ref reads count)
+                            (+ (array-ref reads count) 1))
+                          (set! (array-ref reads count) -1099511627776)))]
+                    [_ unit]))))])))
+    (for [v (iterator.range 0 n)]
+      (when
+        (and
+          (= (array-ref defs v) 1)
+          (> (array-ref masks v) 0)
+          (> (array-ref reads v) 0)
+          (< v (array-length use-counts))
+          (= (array-ref use-counts v) (array-ref reads v)))
+        (set! (array-ref out v) 1)))
+    out))
+
 ;; The bound (plus one) of `instr`'s shift count, or 0: only a scalar shift whose
 ;; count is a var the table bounds has one.
 (define (compiler-backend-instr-shift-count-bound

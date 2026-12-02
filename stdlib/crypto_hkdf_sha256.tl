@@ -438,48 +438,71 @@
               [(HmacSha256Err error) (return (hmac.HmacSha256SecretErr error))]
               [(HmacSha256Ok) (hmac.finalize-secret! (&mut active))])))])))
 
-;: Fill a fresh output under rolling-block cleanup. A failed range copy wipes
-;: the current block before returning; lexical cleanup always retires previous.
+;: Plan against the actual info, output length and full HKDF limits before
+;: allocating. Non-null key pointers must reference exactly 32 live bytes
+;: for the complete call. A null key is rejected even for a zero-length output.
 (unsafe
-  (define (expand-into!
+  (define (expand-from-pointer
     [key : (Ptr u8)]
     [info : (& info bytes)]
     [length : i64]
-    [plan : HkdfSha256Plan]
-    [limits : hmac.HmacSha256Limits]
-    [output : (&mut output secret.SecretBytes)]) : HkdfSha256Status
-    (with
-      ([previous (HkdfSha256NoBlock) close-block])
-      (let
-        [counter : i64 1]
-        [offset : i64 0]
-        (while (<= counter plan.blocks)
-          (match (unsafe
-            (next-block key (& previous) info counter limits))
-            [(HmacSha256SecretErr error)
-              (return (HkdfSha256Err (HkdfSha256HmacError error)))]
-            [(HmacSha256SecretOk current)
-              (let
-                [count : i64
-                  (if (< (- length offset) 32)
-                    (- length offset)
-                    32)]
-                (match (secret.fixed-copy-range!
-                  (& current)
-                  (secret.Secret32)
-                  0
-                  output
-                  offset
-                  count)
-                  [(SecretErr error)
-                    (secret.close-fixed current)
-                    (return (HkdfSha256Err (HkdfSha256SecretError error)))]
-                  [(SecretOk) unit])
-                (close-block previous)
-                (set! previous (HkdfSha256BlockValue current))
-                (set! offset (+ offset count)))])
-          (set! counter (+ counter 1)))
-        (HkdfSha256Ok)))))
+    [limits : HkdfSha256Limits]) : HkdfSha256ExpandResult
+    (let
+      [plan : HkdfSha256Plan
+        (match (expand-plan (buf.bytes-length info) length (& limits))
+          [(HkdfSha256PlanErr error) (return (HkdfSha256ExpandErr error))]
+          [(HkdfSha256PlanOk value) value])]
+      (when
+        (ptr-null? key)
+        (return (HkdfSha256ExpandErr (HkdfSha256InvalidPrk))))
+      (match (secret.bytes-new length)
+        [(SecretBytesErr error)
+          (HkdfSha256ExpandErr (HkdfSha256SecretError error))]
+        [(SecretBytesOk output)
+          (with
+            ([previous (HkdfSha256NoBlock) close-block])
+            (let
+              [counter : i64 1]
+              [offset : i64 0]
+              (while (<= counter plan.blocks)
+                (match (unsafe
+                  (next-block key (& previous) info counter limits.hmac-limits))
+                  [(HmacSha256SecretErr error)
+                    (secret.close-bytes output)
+                    (return (HkdfSha256ExpandErr (HkdfSha256HmacError error)))]
+                  [(HmacSha256SecretOk current)
+                    (let
+                      [count : i64
+                        (if (< (- length offset) 32)
+                          (- length offset)
+                          32)]
+                      (match (secret.fixed-copy-range!
+                        (& current)
+                        (secret.Secret32)
+                        0
+                        (&mut output)
+                        offset
+                        count)
+                        [(SecretErr error)
+                          (secret.close-fixed current)
+                          (secret.close-bytes output)
+                          (return
+                            (HkdfSha256ExpandErr (HkdfSha256SecretError error)))]
+                        [(SecretOk) unit])
+                      (close-block previous)
+                      (set! previous (HkdfSha256BlockValue current))
+                      (set! offset (+ offset count)))])
+                (set! counter (+ counter 1)))))
+          (let
+            [storage : (MutPtr HkdfSha256OkmStorage)
+              (unsafe
+                (ptr-cast
+                  (hkdf-runtime-alloc
+                    (comptime (size-of (type HkdfSha256OkmStorage))))
+                  : (MutPtr HkdfSha256OkmStorage)))]
+            (unsafe
+              (ptr-write! storage (HkdfSha256OkmStorage output)))
+            (HkdfSha256ExpandOk (HkdfSha256Okm storage)))]))))
 
 ;: Borrow a live Extract-produced PRK and public binary info. All limits, exact
 ;: work and PRK liveness are checked before even the live empty OKM allocation.
@@ -489,36 +512,10 @@
   [info : (& info bytes)]
   [length : i64]
   [limits : HkdfSha256Limits]) : HkdfSha256ExpandResult
-  (match (expand-plan (buf.bytes-length info) length (& limits))
-    [(HkdfSha256PlanErr error) (HkdfSha256ExpandErr error)]
-    [(HkdfSha256PlanOk plan)
-      (match (unsafe
-        (prk-read-pointer prk))
-        [(SecretReadErr _) (HkdfSha256ExpandErr (HkdfSha256InvalidPrk))]
-        [(SecretReadOk key)
-          (match (secret.bytes-new length)
-            [(SecretBytesErr error)
-              (HkdfSha256ExpandErr (HkdfSha256SecretError error))]
-            [(SecretBytesOk output)
-              (match (unsafe
-                (expand-into!
-                  key
-                  info
-                  length
-                  plan
-                  limits.hmac-limits
-                  (&mut output)))
-                [(HkdfSha256Err error)
-                  (secret.close-bytes output)
-                  (HkdfSha256ExpandErr error)]
-                [(HkdfSha256Ok)
-                  (let
-                    [storage : (MutPtr HkdfSha256OkmStorage)
-                      (unsafe
-                        (ptr-cast
-                          (hkdf-runtime-alloc
-                            (comptime (size-of (type HkdfSha256OkmStorage))))
-                          : (MutPtr HkdfSha256OkmStorage)))]
-                    (unsafe
-                      (ptr-write! storage (HkdfSha256OkmStorage output)))
-                    (HkdfSha256ExpandOk (HkdfSha256Okm storage)))])])])]))
+  (unsafe
+    (let
+      [key : (Ptr u8)
+        (match (prk-read-pointer prk)
+          [(SecretReadErr _) (ptr-null : (Ptr u8))]
+          [(SecretReadOk value) value])]
+      (expand-from-pointer key info length limits))))

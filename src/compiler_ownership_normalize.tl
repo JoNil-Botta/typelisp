@@ -6848,6 +6848,13 @@
                                 step.ordinal)))]
                         (cond
                           [(>= field 0)
+                            (try
+                              (normalize-narrow-view-loan!
+                                state
+                                store
+                                lease
+                                (& derefed)
+                                field))
                             (NormalizePlaceRoute
                               field
                               derefed.loan
@@ -6905,6 +6912,13 @@
                           false
                           false)))]
                   [else
+                    (try
+                      (normalize-narrow-view-loan!
+                        state
+                        store
+                        lease
+                        (& route)
+                        own))
                     (NormalizePlaceRoute
                       own
                       route.loan
@@ -7881,6 +7895,20 @@
 (define (normalize-view-loan? [state : (& state NormalizeState)] [loan : i64]) : bool
   (normalize-i64-member? (& state.view-loans) loan))
 
+;; The place `loan` borrows, or the opaque referent a direct loan of one of
+;; its fields borrows (`normalize-narrow-view-loan!`).
+(define (normalize-opaque-loan-place
+  [state : (& state NormalizeState)]
+  [loan : i64]) : i64
+  (let
+    [place : i64 (array-ref state.body.loans loan).place.index]
+    [root : i64 (normalize-place-root state place)]
+    (if (and
+      (< (own.ownership-loan-parent (& (array-ref state.body.loans loan))) 0)
+      (normalize-i64-member? (& state.opaque-places) root))
+      root
+      place)))
+
 ;; Whether the binder of the opaque referent `loan` holds a view, not a
 ;; reference bound by value (its class is the same; only the typed type tells
 ;; them apart).
@@ -7890,7 +7918,7 @@
   [lease : (& lease (typed.TypedBodyLease intern))]
   [loan : i64]) : NormalizeBool
   (let
-    [place : i64 (array-ref state.body.loans loan).place.index]
+    [place : i64 (normalize-opaque-loan-place state loan)]
     [index : i64 0]
     [binder : i64 -1]
     (while (< index (array-length state.opaque-places))
@@ -7924,7 +7952,7 @@
               view?
               (normalize-i64-member?
                 (& state.opaque-places)
-                (array-ref state.body.loans loan).place.index)))]
+                (normalize-opaque-loan-place state loan))))]
         [(or view? (try (normalize-opaque-view-binder? state store lease loan)))
           (normalize-move-out-mutable? state store lease parent)]
         [else (NormalizeBool.Ok false)]))))
@@ -8292,12 +8320,48 @@
     (normalize-view-binder! state store lease route.place)
     (NormalizeBool.Ok false)))
 
+;; Narrows the loan of `route`, a view binder's referent formed for this
+;; access (`normalize-opaque-referent!`, not yet issued), to its field
+;; `field`: a borrow or access of one field of what the binder views takes
+;; only that field, as Rust's reborrow `&mut (*p).n` does, so a live borrow of
+;; `p.n` conflicts with a read of `p.n` but not of a sibling field (#10446).
+(define (normalize-narrow-view-loan!
+  [state : (&mut state NormalizeState)]
+  [store : (&mut store typed.TypedStore)]
+  [lease : (& lease (typed.TypedBodyLease intern))]
+  [route : (& route NormalizePlaceRoute)]
+  [field : i64]) : NormalizeUnit
+  (let
+    [binder : NormalizePlaceRoute
+      (NormalizePlaceRoute route.binder -1 -1 false false)]
+    (if (and
+      (>= field 0)
+      (>= route.binder 0)
+      (normalize-deferred-loan? (& state) route.loan)
+      (= (array-ref state.body.loans route.loan).place.index route.place)
+      (try (normalize-view-binder-route? (& state) store lease (& binder))))
+      (let
+        [source : own.OwnershipSource
+          (try (normalize-loan-source-copy! state route.loan))]
+        (set!
+          (array-ref state.body.loans route.loan)
+          (own.OwnershipLoan
+            (normalize-place-id (& state) field)
+            (if (own.ownership-loan-exclusive?
+              (& (array-ref state.body.loans route.loan)))
+              own.OwnershipLoanKind.Exclusive
+              own.OwnershipLoanKind.Shared)
+            own.OwnershipLoanOrigin.Direct
+            source))
+        (NormalizeUnit.Ok unit))
+      (NormalizeUnit.Ok unit))))
+
 ;; The referent route of `formed`, the place a borrow just formed, when it is
 ;; a view binder's own place (`normalize-view-binder!`): the place it views,
 ;; reached as a dereference of the binder (`normalize-place!`) is, of the
-;; referent type its class names (a field of the binder reaches the same
-;; place), or else of the binder's own type (a payload typed as its value; a
-;; class holding references names `Unit`); else no route.
+;; referent type the class of its typed type names (a field of the binder
+;; reaches the same place), or else of the binder's own type (a payload typed
+;; as its value; a class holding references names `Unit`); else no route.
 (define (normalize-view-binder-referent!
   [state : (&mut state NormalizeState)]
   [store : (&mut store typed.TypedStore)]
@@ -8312,8 +8376,15 @@
       (not state.formed-indexed)
       (try (normalize-view-binder-route? (& state) store lease (& route))))
       (let
+        ;; Classes are per typed type (`normalize-place!`'s step container),
+        ;; not per normalized one.
         [named : i64
-          (try (normalize-class-referent-type! state store lease container))]
+          (try
+            (normalize-class-referent-type!
+              state
+              store
+              lease
+              (array-ref state.place-typed formed.place)))]
         [_form : unit (set! state.form-block formed.block)]
         [found : NormalizeRouteResult
           (normalize-view-referent!
@@ -16337,7 +16408,10 @@
       (or
         (< place 0)
         (>= (own.ownership-loan-parent (& (array-ref body.loans issued))) 0)
-        (not (normalize-i64-member? (& state.opaque-places) place))
+        (not
+          (normalize-i64-member?
+            (& state.opaque-places)
+            (normalize-opaque-loan-place state issued)))
         (normalize-i64-member? (& state.referent-access-loans) issued))
       (return failure.instruction))
     (while (< at (array-length instructions))

@@ -1,12 +1,13 @@
-# Safety corpus cases: a read of a field of a binder of a payload matched through `&mut` (or through a reference field of it) conflicts with a live mutable borrow of that field or of the whole binder, also in an `if` or a loop and with a two-field payload (Rust E0503, #10446). With the borrow dead, read through the borrow itself, disjoint, or shared, it stays accepted.
+# Safety corpus cases: a read of a field of a binder of a payload matched through `&mut` (or through a reference field of it) conflicts with a live mutable borrow of that field or of the whole binder, also in an `if` or a loop and with a two-field payload (Rust E0503, #10446). A shared borrow of the whole binder passed to a call while a mutable borrow of its field lives is rejected too. With the borrow dead, read through the borrow itself, or shared, it stays accepted; a read, write or mutable borrow of a sibling field (of any type) is disjoint.
 # Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
 
-view_binder_field_mut_borrow_read_in_if_reject|check-fail|tests/safety/view_binder_field_mut_borrow_read_in_if_reject.tl|tests/safety/view_binder_field_mut_borrow_read_in_if_reject.tl:29:18|error[E0207]: typecheck: cannot read mutably borrowed place `p`
-view_binder_field_mut_borrow_read_in_loop_reject|check-fail|tests/safety/view_binder_field_mut_borrow_read_in_loop_reject.tl|tests/safety/view_binder_field_mut_borrow_read_in_loop_reject.tl:31:26|error[E0207]: typecheck: cannot read mutably borrowed place `p`
-view_binder_field_mut_borrow_read_reject|check-fail|tests/safety/view_binder_field_mut_borrow_read_reject.tl|tests/safety/view_binder_field_mut_borrow_read_reject.tl:28:12|error[E0207]: typecheck: cannot read mutably borrowed place `p`
-view_binder_mut_borrow_field_read_then_write_reject|check-fail|tests/safety/view_binder_mut_borrow_field_read_then_write_reject.tl|tests/safety/view_binder_mut_borrow_field_read_then_write_reject.tl:29:12|error[E0207]: typecheck: cannot read mutably borrowed place `p`
+view_binder_field_mut_borrow_read_in_if_reject|check-fail|tests/safety/view_binder_field_mut_borrow_read_in_if_reject.tl|tests/safety/view_binder_field_mut_borrow_read_in_if_reject.tl:29:18|error[E0207]: typecheck: cannot read mutably borrowed place `p.n`
+view_binder_field_mut_borrow_read_in_loop_reject|check-fail|tests/safety/view_binder_field_mut_borrow_read_in_loop_reject.tl|tests/safety/view_binder_field_mut_borrow_read_in_loop_reject.tl:31:26|error[E0207]: typecheck: cannot read mutably borrowed place `p.n`
+view_binder_field_mut_borrow_read_reject|check-fail|tests/safety/view_binder_field_mut_borrow_read_reject.tl|tests/safety/view_binder_field_mut_borrow_read_reject.tl:28:12|error[E0207]: typecheck: cannot read mutably borrowed place `p.n`
+view_binder_mut_borrow_field_read_then_write_reject|check-fail|tests/safety/view_binder_mut_borrow_field_read_then_write_reject.tl|tests/safety/view_binder_mut_borrow_field_read_then_write_reject.tl:29:12|error[E0207]: typecheck: cannot read mutably borrowed place `p.n`
 view_binder_ptr_mut_borrow_read_reject|check-fail|tests/safety/view_binder_ptr_mut_borrow_read_reject.tl|tests/safety/view_binder_ptr_mut_borrow_read_reject.tl:29:12|error[E0207]: typecheck: cannot read mutably borrowed place `p`
-view_binder_two_field_mut_borrow_read_reject|check-fail|tests/safety/view_binder_two_field_mut_borrow_read_reject.tl|tests/safety/view_binder_two_field_mut_borrow_read_reject.tl:29:12|error[E0207]: typecheck: cannot read mutably borrowed place `p`
+view_binder_two_field_mut_borrow_read_reject|check-fail|tests/safety/view_binder_two_field_mut_borrow_read_reject.tl|tests/safety/view_binder_two_field_mut_borrow_read_reject.tl:29:12|error[E0207]: typecheck: cannot read mutably borrowed place `p.n`
+view_binder_field_mut_borrow_whole_call_borrow_reject|check-fail|tests/safety/view_binder_field_mut_borrow_whole_call_borrow_reject.tl|tests/safety/view_binder_field_mut_borrow_whole_call_borrow_reject.tl:32:22|error[E0207]: typecheck: cannot mutably borrow borrowed place `p`
 view_binder_field_mut_borrow_copy_out_ok|check-ok|tests/safety/view_binder_field_mut_borrow_copy_out_ok.tl|-|-
 view_binder_field_mut_borrow_read_dead_loan_ok|check-ok|tests/safety/view_binder_field_mut_borrow_read_dead_loan_ok.tl|-|-
 view_binder_field_mut_borrow_read_in_loop_dead_loan_ok|check-ok|tests/safety/view_binder_field_mut_borrow_read_in_loop_dead_loan_ok.tl|-|-
@@ -15,3 +16,9 @@ view_binder_ptr_mut_borrow_disjoint_field_read_ok|check-ok|tests/safety/view_bin
 view_binder_ptr_mut_borrow_read_dead_loan_ok|check-ok|tests/safety/view_binder_ptr_mut_borrow_read_dead_loan_ok.tl|-|-
 view_binder_shared_field_borrow_read_ok|check-ok|tests/safety/view_binder_shared_field_borrow_read_ok.tl|-|-
 view_binder_two_field_mut_borrow_read_dead_loan_ok|check-ok|tests/safety/view_binder_two_field_mut_borrow_read_dead_loan_ok.tl|-|-
+view_binder_field_mut_borrow_bool_sibling_read_ok|check-ok|tests/safety/view_binder_field_mut_borrow_bool_sibling_read_ok.tl|-|-
+view_binder_field_mut_borrow_sibling_read_ok|check-ok|tests/safety/view_binder_field_mut_borrow_sibling_read_ok.tl|-|-
+view_binder_field_mut_borrow_sibling_write_ok|check-ok|tests/safety/view_binder_field_mut_borrow_sibling_write_ok.tl|-|-
+view_binder_struct_field_mut_borrow_sibling_read_ok|check-ok|tests/safety/view_binder_struct_field_mut_borrow_sibling_read_ok.tl|-|-
+view_binder_two_field_mut_borrows_ok|check-ok|tests/safety/view_binder_two_field_mut_borrows_ok.tl|-|-
+view_binder_write_then_field_mut_borrow_sibling_read_ok|check-ok|tests/safety/view_binder_write_then_field_mut_borrow_sibling_read_ok.tl|-|-

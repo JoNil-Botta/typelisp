@@ -88,7 +88,8 @@
     [(AddressInUse) 28]
     [(AddressNotAvailable) 29]
     [(NetworkUnreachable) 30]
-    [(BrokenPipe) 31]))
+    [(BrokenPipe) 31]
+    [(MessageTooLarge) 32]))
 
 (define (assert-kind
   [status : net.NetStatus]

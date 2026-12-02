@@ -206,6 +206,7 @@ cat > "$TEST_ROOT/check-worker.frame"
 test -s "$TEST_ROOT/check-worker.frame"
 printf '%s\n' invalid > "$TEST_ROOT/dep/typelisp.pkg"
 printf '%s\n' invalid > "$TEST_ROOT/typelisp.pkg"
+printf '%s\n' external-lock > "$TEST_ROOT/typelisp.lock"
 touch "$TEST_ROOT/worker-mutated"
 exec "$TEST_COMPILER" "$@" < "$TEST_ROOT/check-worker.frame"
 end-file
@@ -328,6 +329,8 @@ step check-after-dependency-dispatch
 exec env PATH="{{dir}}/tools:$PATH" TEST_ROOT="{{dir}}" TEST_COMPILER="{{compiler}}" "{{compiler}}" run "{{work}}/dispatch-frozen-check.tl" --cfg compiler-build-identity --no-prebuilt-stdlib --stdlib-root "{{root}}/src" --stdlib-root "{{root}}/stdlib" -- "{{dir}}/typelisp.pkg" "{{dir}}/tools/worker" "{{root}}/stdlib"
 stderr empty
 test -f "{{dir}}/worker-mutated"
+in file {{dir}}/typelisp.lock
+contains external-lock
 in file {{dir}}/typelisp.pkg
 contains invalid
 in file {{dir}}/dep/typelisp.pkg

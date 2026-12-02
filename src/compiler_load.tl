@@ -1,4 +1,5 @@
 (import native_tool_config_core as native_tools)
+(import package_lock_core as package_edit)
 (import package_profile_core as pkg_profile)
 (import compiler_target_cfg_core as target_cfg)
 (import cli_option_core as cli_option)
@@ -3086,7 +3087,7 @@
       (compiler-load-active-session-state-shared-view)]
     (compiler-load-session-state-source-provider-active? state)))
 
-(define (compiler-load-session-try-read-source-text [path : (& path str)]) : io.ResultIoString
+(define (compiler-load-session-try-read-source-text [path : (& str)]) : io.ResultIoString
   (compiler-load-session-state-try-read-source-text
     (compiler-load-active-session-state-shared-view)
     path))
@@ -3100,12 +3101,17 @@
 (define (compiler-load-session-try-read-input-text
   [path : (& path str)]
   [source-input : bool]) : io.ResultIoString
+  (compiler-load-note-input-text
+    path
+    (if source-input
+      (compiler-load-try-read-file-text path)
+      (compiler-load-try-read-disk-text path))))
+
+(define (compiler-load-note-input-text
+  [path : (& str)]
+  [result : io.ResultIoString]) : io.ResultIoString
   (let
-    [text
-      (try
-        (if source-input
-          (compiler-load-try-read-file-text path)
-          (compiler-load-try-read-disk-text path)))]
+    [text (try result)]
     [state : CompilerLoadSessionState
       (compiler-load-active-session-state-shared-view)]
     [provider : CompilerLoadSourceProvider
@@ -16262,6 +16268,9 @@
   (Ok svec.Vec)
   (Err (Box cdiag.CompilerDiagnostic)))
 
+(define (compiler-pkg-unread-lock) : package_edit.ResultPackageLockSnapshot
+  (Err "package lock input was not admitted"))
+
 (defstruct CompilerPkgManifest
   (name String)
   (version String)
@@ -16272,7 +16281,8 @@
   (settings CompilerPkgSettings)
   (source-digest String)
   (source-text String)
-  (entry-boundary String))
+  (entry-boundary String)
+  (lock-input package_edit.ResultPackageLockSnapshot))
 
 (defenum CompilerCapturedManifest
   (Admitted CompilerPkgManifest)
@@ -16310,7 +16320,8 @@
       (clone-compiler-pkg-overrides (& source.settings.windows)))
     (string.copy (& source.source-digest))
     (string.copy (& source.source-text))
-    (string.copy (& source.entry-boundary))))
+    (string.copy (& source.entry-boundary))
+    (package_edit.package-edit-clone-lock (& source.lock-input))))
 
 (define (clone-compiler-package-manifest-input
   [input : (& CompilerPackageManifestInput)]) : CompilerPackageManifestInput
@@ -18148,7 +18159,8 @@
         (compiler-pkg-settings-empty)
         ""
         ""
-        "")]
+        ""
+        (compiler-pkg-unread-lock))]
     [seen : (Array bool 6) (make-array bool 6)]
     [scopes : (Array bool 4) (make-array bool 4)]
     (for [index (iterator.range 0 (length fields))]
@@ -18587,6 +18599,13 @@
   [source : (& str)]) : ResultCompilerPkgManifestDiagnostic
   (compiler-load-parse-manifest-source path source false))
 
+(define (compiler-load-validate-package-edit [path : String] [text : String])
+  (:cold) : package_edit.ResultPackageLockString
+  (match (compiler-load-parse-manifest-diagnostic-infer-kind path (& text))
+    [(Ok _) (Ok "")]
+    [(Err diag)
+      (Err (cdiag.compiler-diagnostic-render-source (deref diag) text))]))
+
 (define (compiler-load-parse-manifest-diagnostic-infer-kind
   [path : String]
   [source : (& str)]) : ResultCompilerPkgManifestDiagnostic
@@ -18703,20 +18722,40 @@
               (when (>= present 0) (return (= present 1))))))))
     (not (compiler-load-source-absent? path))))
 
-(define (compiler-load-manifest-source [path : (& str)]) : io.ResultIoString
+(define (compiler-load-manifest-source
+  [path : (& str)]
+  [coordinate : bool]
+  [lock-input : (&mut package_edit.ResultPackageLockSnapshot)]) : io.ResultIoString
   (let
     [provider : CompilerLoadSourceProvider
       (compiler-load-session-state-source-provider
         (& compiler-load-active-session-state))]
-    (if (and
-      provider.active
-      (>=
-        (source_overlay.compiler-source-overlay-find
-          (& provider.overlay)
-          (& (compiler-load-source-provider-canonical-path (& provider) path)))
-        0))
-      (compiler-load-session-try-read-source-text path)
-      (compiler-load-session-try-read-input-text path true))))
+    [overlay : bool
+      (and
+        provider.active
+        (>=
+          (source_overlay.compiler-source-overlay-find
+            (& provider.overlay)
+            (& (compiler-load-source-provider-canonical-path (& provider) path)))
+          0))]
+    [read-text : (-> (& str) io.ResultIoString)
+      (if overlay
+        compiler-load-session-try-read-source-text
+        compiler-load-try-read-file-text)]
+    [result : io.ResultIoString
+      (if (and
+        coordinate
+        (match (compiler-load-fetched-source
+          (& compiler-load-active-session-state.invocation-paths)
+          path)
+          [(OutsideCheckout) true]
+          [_ false]))
+        (package_edit.package-edit-manifest-text path read-text lock-input)
+        (read-text path))]
+    ;; The optimistic read can be discarded. Record only the admitted disk bytes.
+    (if overlay
+      result
+      (compiler-load-note-input-text path result))))
 
 (define (compiler-load-parse-acquired-manifest
   [path : (& str)]
@@ -18735,7 +18774,15 @@
 (define (compiler-load-capture-manifest-input
   [path : (& str)]
   [alias : (& str)]) : CompilerPackageManifestInput
+  (compiler-load-admit-manifest-input path alias true))
+
+(define (compiler-load-admit-manifest-input
+  [path : (& str)]
+  [alias : (& str)]
+  [coordinate : bool]) : CompilerPackageManifestInput
   (let
+    [lock-input : package_edit.ResultPackageLockSnapshot
+      (compiler-pkg-unread-lock)]
     [frozen : i64 (compiler-load-manifest-input-index path)]
     (when
       (>= frozen 0)
@@ -18744,10 +18791,12 @@
           (& (array-ref compiler-load-active-session-state.manifests frozen)))))
     (CompilerPackageManifestInput
       (compiler-load-canonical-path path)
-      (match (compiler-load-manifest-source path)
+      (match (compiler-load-manifest-source path coordinate (&mut lock-input))
         [(OkIoString source)
           (match (compiler-load-parse-acquired-manifest path (& source))
-            [(Ok manifest) (Admitted manifest)]
+            [(Ok manifest)
+              (set! manifest.lock-input lock-input)
+              (Admitted manifest)]
             [(Err diag)
               (let
                 [rendered : String
@@ -18807,8 +18856,12 @@
         (compiler-load-render-captured-manifest-diagnostic
           (& (array-ref compiler-load-active-session-state.manifests frozen))
           diag)))
-    (match (compiler-load-manifest-source (& path))
-      [(OkIoString text) (cdiag.compiler-diagnostic-render-source diag text)]
+    (match (compiler-load-manifest-source
+      (& path)
+      false
+      (&mut (compiler-pkg-unread-lock)))
+      [(OkIoString source)
+        (cdiag.compiler-diagnostic-render-source diag source)]
       [(ErrIoString _) (cdiag.compiler-diagnostic-render-tool-source (& diag))])))
 
 ;; Package errors can point to binary artifacts or a checkout directory.

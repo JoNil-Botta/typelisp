@@ -46,5 +46,5 @@
       (io.print-error
         "usage: ci-gate-runner spmd CELLS ROWS COMPILER SYSROOT WORKERS BATCH_SECONDS STEP_SECONDS AS LD ARCHIVE STACK SDE WATCHDOG COFF_PLANS AWK COFF_VALIDATOR\n")
       (io.print-error
-        "       ci-gate-runner safety ROWS RUN_DIR COUNT AS LD ARCHIVE STACK\n")
+        "       ci-gate-runner safety ROWS COUNT COFF_ARTIFACTS AS LD ARCHIVE STACK\n")
       2]))

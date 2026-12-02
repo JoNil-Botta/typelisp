@@ -138,6 +138,7 @@ predicate	stdlib/crypto_aes_core.tl	test	evidence
 predicate	stdlib/crypto_curve25519_field.tl	test	evidence
 predicate	stdlib/crypto_ghash_core.tl	test	evidence
 predicate	stdlib/crypto_p256.tl	test	evidence
+predicate	stdlib/crypto_p256_ecdh.tl	test	evidence
 predicate	stdlib/crypto_random.tl	test	evidence
 predicate	stdlib/crypto_random.tl	windows	target
 predicate	stdlib/crypto_rsa_core.tl	test	evidence
@@ -232,6 +233,7 @@ source	stdlib/crypto_ghash_core.tl
 source	stdlib/crypto_hkdf_sha256.tl
 source	stdlib/crypto_hmac_sha256.tl
 source	stdlib/crypto_p256.tl
+source	stdlib/crypto_p256_ecdh.tl
 source	stdlib/crypto_p256_ecdsa.tl
 source	stdlib/crypto_p256_secret.tl
 source	stdlib/crypto_random.tl

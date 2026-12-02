@@ -1,0 +1,9 @@
+# Safety corpus cases: assigning a binder of a payload matched through `&mut` conflicts with a live borrow of its field, also with a match or `if` on another field in between (#10400); with the borrow dead it stays accepted.
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+borrowed_payload_assign_binder_after_if_reject|check-fail|tests/safety/borrowed_payload_assign_binder_after_if_reject.tl|tests/safety/borrowed_payload_assign_binder_after_if_reject.tl:41:17|error[E0207]: typecheck: cannot assign to borrowed place `p`
+borrowed_payload_assign_binder_after_match_reject|check-fail|tests/safety/borrowed_payload_assign_binder_after_match_reject.tl|tests/safety/borrowed_payload_assign_binder_after_match_reject.tl:41:17|error[E0207]: typecheck: cannot assign to borrowed place `p`
+borrowed_payload_assign_binder_field_loan_reject|check-fail|tests/safety/borrowed_payload_assign_binder_field_loan_reject.tl|tests/safety/borrowed_payload_assign_binder_field_loan_reject.tl:38:17|error[E0207]: typecheck: cannot assign to borrowed place `p`
+borrowed_payload_assign_binder_after_if_ok|check-ok|tests/safety/borrowed_payload_assign_binder_after_if_ok.tl|-|-
+borrowed_payload_assign_binder_after_match_ok|check-ok|tests/safety/borrowed_payload_assign_binder_after_match_ok.tl|-|-
+borrowed_payload_assign_binder_dead_loan_ok|check-ok|tests/safety/borrowed_payload_assign_binder_dead_loan_ok.tl|-|-

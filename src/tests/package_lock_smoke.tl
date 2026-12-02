@@ -180,7 +180,7 @@
 
 (cfg
   test
-  (define (package-lock-transaction-test-snapshot [path : String]) : package_lock_core.PackageLockSnapshot
+  (define (package-lock-transaction-test-snapshot [path : String]) : package_lock_core.PackageEditSnapshot
     (match (package_lock_core.package-lock-transaction-read path)
       [(Err message) (package-lock-transaction-test-fail message)]
       [(Ok snapshot) snapshot])))
@@ -196,7 +196,7 @@
 (cfg
   test
   (define (package-lock-transaction-test-expect-commit
-    [snapshot : package_lock_core.PackageLockSnapshot]
+    [snapshot : package_lock_core.PackageEditSnapshot]
     [source : String]
     [kind : i64]) : unit
     (match (package_lock_core.package-lock-transaction-commit
@@ -219,7 +219,7 @@
 (cfg
   test
   (define (package-lock-transaction-test-expect-error
-    [snapshot : package_lock_core.PackageLockSnapshot]
+    [snapshot : package_lock_core.PackageEditSnapshot]
     [source : String]
     [needle : String]) : unit
     (match (package_lock_core.package-lock-transaction-commit
@@ -289,10 +289,7 @@
           [lock-name : String "typelisp.lock"]
           [path : String (fs.path-join (& root) (& lock-name))]
           [collision : String
-            (package_lock_core.package-lock-stage-path
-              (string.copy path)
-              (+ package_lock_core.package-lock-stage-sequence 1)
-              0)]
+            (package_lock_core.package-lock-stage-path (string.copy path) 1 0)]
           [collision-source : String "unrelated staging owner\n"]
           [source-a : String
             "(typelisp-lock\n  (version \"v1\")\n  (dependencies\n  ))\n"]
@@ -321,7 +318,7 @@
             (string.copy source-a)
             0)
           (let
-            [snapshot-a : package_lock_core.PackageLockSnapshot
+            [snapshot-a : package_lock_core.PackageEditSnapshot
               (package-lock-transaction-test-snapshot (string.copy path))]
             (match (io.try-write-file
               (& path)

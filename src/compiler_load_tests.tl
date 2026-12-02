@@ -4085,9 +4085,8 @@
       (match (load.compiler-load-resolve-stdlib-root-raw
         "cl_vec_root_payload.tl"
         (& roots))
-        [(CompilerLoadSomePath path)
-          (string.eq path "target/cl_vec_root_payload.tl")]
-        [(CompilerLoadNoPath) false]))))
+        [(RootFound path) (string.eq path "target/cl_vec_root_payload.tl")]
+        [_ false]))))
 
 (define (compiler-load-pkg-dep-list-ok?) : bool
   (let

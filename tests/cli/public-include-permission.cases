@@ -1,0 +1,160 @@
+do none
+opt -
+target linux-x86_64 windows-x86_64
+
+case include-path-missing
+each check compile
+file main.tl
+;; Keep the include away from the start of the source file.
+(include-str contents "data/message.txt")
+(define (main) : i64 0)
+end-file
+file data/other.txt
+searchable parent
+end-file
+run {{each}} "{{dir}}/main.tl" --target {{target}}
+exit 1
+stdout empty
+stderr contains error[E0302]: compiler-load: cannot read include-str data/message.txt
+stderr contains main.tl:2:1
+
+case include-path-searchable
+each check compile
+file main.tl
+;; Keep the include away from the start of the source file.
+(include-str contents "data/message.txt")
+(define (main) : i64 0)
+end-file
+file data/message.txt
+readable include
+end-file
+run {{each}} "{{dir}}/main.tl" --target {{target}}
+exit 0
+stderr empty
+
+case include-path-denied
+hosts linux
+each check compile
+file main.tl
+;; Keep the include away from the start of the source file.
+(include-str contents "data/message.txt")
+(define (main) : i64 0)
+end-file
+file data/message.txt
+readable include
+end-file
+file through-parent.tl
+;; A lexical path segment still has to be traversable on disk.
+(include-str contents "data/../message.txt")
+(define (main) : i64 0)
+end-file
+file message.txt
+readable without traversing data
+end-file
+file verify-denied-include.sh
+set -eu
+compiler=$1
+command=$2
+target=$3
+dir=$4
+parent="$dir/data"
+mode=$(stat -c '%a' "$parent")
+trap 'chmod "$mode" "$parent"' EXIT
+ulimit -c 0
+"$compiler" "$command" "$dir/main.tl" --target "$target" > "$dir/readable.out"
+"$compiler" "$command" "$dir/through-parent.tl" --target "$target" >> "$dir/readable.out"
+chmod a-x "$parent"
+# Privileged runners can traverse a directory despite its search bits.
+if ( : < "$parent/message.txt" ) 2>/dev/null; then
+    echo "Skipping denied include check because this process can traverse $parent"
+    exit 0
+fi
+expect_denied() {
+    source="$dir/$1"
+    status=0
+    "$compiler" "$command" "$source" --target "$target" > "$dir/denied.out" 2> "$dir/denied.err" || status=$?
+    if [ "$status" -ne 1 ] || [ -s "$dir/denied.out" ] ||
+       ! grep -Fq "error[E0302]: compiler-load: cannot read include-str $2" "$dir/denied.err" ||
+       ! grep -Fq "$source:2:1" "$dir/denied.err" ||
+       grep -Fq "tl: file-exists? failed" "$dir/denied.err"; then
+        echo "$command ($target): expected exit 1 and located E0302 for $source, got exit $status" >&2
+        cat "$dir/denied.out" "$dir/denied.err" >&2
+        exit 1
+    fi
+}
+expect_denied main.tl data/message.txt
+expect_denied through-parent.tl data/../message.txt
+end-file
+exec sh "{{dir}}/verify-denied-include.sh" "{{compiler}}" "{{each}}" "{{target}}" "{{dir}}"
+exit 0
+stderr empty
+
+case include-configured-root-denied
+hosts linux
+each check compile
+file main.tl
+;; Keep the include away from the start of the source file.
+(include-str contents "stdlib/private/note.txt")
+(define (main) : i64 0)
+end-file
+file embedded.tl
+;; An embedded source is also available for this suffix.
+(include-str contents "stdlib/compress/deflate.tl")
+(define (main) : i64 0)
+end-file
+file lib/compress/deflate.tl
+first root overrides embedded source
+end-file
+file lib/private/note.txt
+first root
+end-file
+file fallback/private/note.txt
+second root
+end-file
+file verify-denied-root.sh
+set -eu
+compiler=$1
+command=$2
+target=$3
+cd "$4"
+parent=lib/private
+mode=$(stat -c '%a' "$parent")
+embedded_mode=$(stat -c '%a' lib/compress)
+trap 'chmod "$mode" "$parent"; chmod "$embedded_mode" lib/compress' EXIT
+ulimit -c 0
+"$compiler" "$command" main.tl --target "$target" --stdlib-root lib > readable.out
+"$compiler" "$command" main.tl --target "$target" --stdlib-root missing --stdlib-root fallback >> readable.out
+"$compiler" "$command" embedded.tl --target "$target" --stdlib-root missing >> readable.out
+chmod a-x "$parent" lib/compress
+if ( : < "$parent/note.txt" ) 2>/dev/null; then
+    echo "Skipping denied root check because this process can traverse $parent"
+    exit 0
+fi
+expect_denied() {
+    source=$1
+    suffix=$2
+    shift 2
+    resolved=lib/$suffix
+    # Compile binds CLI roots to the invocation directory.
+    if [ "$command" = compile ]; then
+        resolved="$(pwd -P)/$resolved"
+    fi
+    status=0
+    "$compiler" "$command" "$source" --target "$target" --stdlib-root lib "$@" > denied.out 2> denied.err || status=$?
+    if [ "$status" -ne 1 ] || [ -s denied.out ] ||
+       ! grep -Fq "error[E0302]: compiler-load: cannot read include-str stdlib/$suffix" denied.err ||
+       ! grep -Fq "$source:2:1" denied.err ||
+       ! grep -Fq "(resolved $resolved)" denied.err ||
+       grep -Fq 'panic:' denied.err; then
+        echo "$command ($target): expected exit 1 and located E0302 for the first stdlib root, got exit $status" >&2
+        cat denied.out denied.err >&2
+        exit 1
+    fi
+}
+expect_denied main.tl private/note.txt
+expect_denied main.tl private/note.txt --stdlib-root fallback
+expect_denied embedded.tl compress/deflate.tl
+end-file
+exec sh "{{dir}}/verify-denied-root.sh" "{{compiler}}" "{{each}}" "{{target}}" "{{dir}}"
+exit 0
+stderr empty

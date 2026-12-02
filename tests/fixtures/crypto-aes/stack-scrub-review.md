@@ -134,7 +134,7 @@ writes a nonzero marker at every word of the required retired interval, then let
 the original reclaim run and checks for zero at those exact addresses. It uses
 caller-clobbered temporary registers and never seeds the active caller frame or
 return/save exclusions. Word writes descend in address order across stack pages.
-Public phase/hit counters prove that each of the eight intended boundaries ran
+Public phase/hit counters prove that each of the eight AES/GCM and seven P-256 boundaries ran
 exactly once. The original cryptographic/status assertions remain unchanged.
 Markers and pass/fail metadata are public; no real key or secret result is printed.
 
@@ -142,7 +142,7 @@ The SHA256-pinned mutant manifest removes each boundary call independently, then
 independently replaces it with a 64-byte zero window below the measured depth.
 The retained marker must produce exit 1, with no diagnostic output, rather than
 an unrelated crash. Each positive must return 42. Both native opt levels therefore
-run two positives and 32 negatives per host. Keeping an unused helper cannot pass;
+run two positives and 60 negatives per host. Keeping an unused helper cannot pass;
 removing a wrapper's authentication-failure reclaim cannot hide behind the success
 path. The compiler and exact generated input identities are recorded per run.
 The same required both-host gate also runs the seven focused AES/GCM inline

@@ -63,7 +63,8 @@
   (AddressInUse)
   (AddressNotAvailable)
   (NetworkUnreachable)
-  (BrokenPipe))
+  (BrokenPipe)
+  (MessageTooLarge))
 
 ;: Closed error-code domain. None means no raw code is available.
 (defenum HostCodeDomain
@@ -1111,6 +1112,20 @@
                     (Ok)
                     peer)])]))))))
 
+;: A datagram adapter can report the raw host code for an uncommitted
+;: transfer. Only a wait-capable caller turns that error into retry control.
+(define (datagram-retry-step [step : NetStep]) : NetStep
+  (match step
+    [(Failed e)
+      (match (checked-error e).domain
+        [(NoHostCode) step]
+        [_
+          (match e.kind
+            [(Interrupted) (Interrupt)]
+            [(WouldBlock) (Blocked)]
+            [_ step])])]
+    [_ step]))
+
 ;: Internal finite-progress data loop. All addresses are validated borrowed
 ;: ranges. UDP preflight and transfer have separate dispatch/call accounting.
 (unsafe
@@ -1227,7 +1242,9 @@
                           (unsafe
                             (attempt state req limits false left))]
                         (set! left reply.work-left)
-                        (match reply.step
+                        (match (if (and udp? wait?)
+                          (datagram-retry-step reply.step)
+                          reply.step)
                           [(Interrupt)
                             (if wait?
                               unit

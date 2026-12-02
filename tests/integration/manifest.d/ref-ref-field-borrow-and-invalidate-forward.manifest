@@ -1,0 +1,4 @@
+# Native integration case: an `:invalidate` arena parameter stored or forwarded under `build` (#9494).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+invalidate_param_store_forward|all|0,1,2|tests/integration/invalidate_param_store_forward.tl|42|-|-|-|-

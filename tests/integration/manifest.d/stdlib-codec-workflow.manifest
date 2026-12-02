@@ -1,0 +1,1 @@
+stdlib_codec_workflow|all|0,1,2|tests/integration/stdlib_codec_workflow.tl|42|-|-|stdlib_decode_adapters.tl stdlib_deflate_encode.tl|stage-stdlib

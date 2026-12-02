@@ -530,6 +530,20 @@
   (No)
   (Some i64 lower_i64_i64_map.Map))
 
+;; Active names belong to this IR function. The stack restores shadowed
+;; entries when their inner lexical scope exits.
+(defstruct LowerDebugBinding
+  (name i64)
+  (scope i64)
+  (id i64)
+  (var i64)
+  (previous i64))
+
+(defstruct LowerDebugBindingIndex
+  (names lower_i64_i64_map.Map)
+  (stack (__tl_dyn-array LowerDebugBinding))
+  (len i64))
+
 (defstruct CompilerLowerFunctionStateData
   (owner-address i64)
   (inline-helper-stack LowerIdSet)
@@ -555,7 +569,9 @@
   (address-precheck i64)
   ;; -1 unavailable or invalidated; 0 no loop exposure; 1 lexical census.
   (address-exposure-mode i64)
-  (address-exposure LowerAddressExposure))
+  (address-exposure LowerAddressExposure)
+  (debug-scope i64)
+  (debug-index LowerDebugBindingIndex))
 
 (defstruct CompilerLowerFunctionState
   (address i64))
@@ -744,7 +760,12 @@
     : pointer_proof.PointerProofRequest
     (unobserved pointer_proof.PointerProofRequest.Disabled)]
   [debug-info : bool seed.debug-info]
-  [debug-types : LowerDebugTypes (unobserved (lower-debug-types-empty))]
+  [debug-types
+    : LowerDebugTypes
+    (unobserved (lower-debug-types-empty seed.debug-info))]
+  [debug-bindings
+    : ir.CompilerDebugBindings
+    (unobserved (ir.compiler-debug-bindings-empty))]
   [module-ownership-enabled : bool false]
   [module-ownership
     : LowerModuleOwnership
@@ -8641,7 +8662,15 @@
           false
           (lower_i64_i64_map.with-capacity 0)
           (lower_i64_i64_map.with-capacity 0)
-          (__tl_make-array i64 0))))
+          (__tl_make-array i64 0))
+        -1
+        (LowerDebugBindingIndex
+          (lower_i64_i64_map.Map
+            (__tl_make-array lower_i64_i64_map.GeneratedHashmapSlot 0)
+            0
+            0)
+          (__tl_make-array LowerDebugBinding 0)
+          0)))
     (CompilerLowerFunctionState address)))
 
 (define (compiler-lower-function-state-new [owner : CompilerLowerState]) : CompilerLowerFunctionState
@@ -8817,6 +8846,13 @@
   (comptime (size-of (type LowerVariantArmResolution))))
 
 (define (compiler-lower-state-reset! [lower-state : CompilerLowerState]) : unit
+  (when
+    (compiler-lower-state-debug-info lower-state)
+    (let
+      [bindings : ir.CompilerDebugBindings
+        (compiler-lower-state-debug-bindings lower-state)]
+      (set! bindings.len 0)
+      (compiler-lower-state-set-debug-bindings! lower-state bindings)))
   (compiler-lower-state-set-spmd-source-present! lower-state true)
   (compiler-lower-state-set-spmd-rejected-spans!
     lower-state
@@ -22383,6 +22419,7 @@
   [type-cache : LowerTypeCache]
   [function-state : CompilerLowerFunctionState]
   [logical-name : i64]
+  [lexical-parent : i64]
   [params : ast.AstParamList]
   [ret : ast.AstType]
   [body : ast.AstExpr]
@@ -22446,6 +22483,13 @@
           (lower_i64_i64_map.with-capacity 8)
           source-start
           (+ source-start param-count))]
+      [debug-parent : i64
+        (lower-debug-enter-with-parent!
+          ctx
+          state
+          lexical-parent
+          (ir.CompilerDebugScopeKind.Lambda)
+          (& body))]
       (lower-spmd-enumerate-function! ctx state (lower-clone-ast-expr (& body)))
       (if (match (& ret-class)
         [(LowerCAbiAggregate.Unsupported _) true]
@@ -22541,6 +22585,8 @@
                                     (lower-global-shared-view params)
                                     source-start)
                                   sret-var)))]
+                          [_debug-exit : unit
+                            (lower-debug-exit! final-state debug-parent)]
                           [blocks : ir.CompilerIrBlockList
                             (lower-state-build-function-blocks final-state)]
                           (if (lower-result-slot-abi-violated?
@@ -22599,6 +22645,8 @@
             (lower-state-type-cache state)
             (compiler-lower-function-state-new (lower-state-owner state))
             lambda-name
+            (lower-debug-scope named-state)
+            (ir.CompilerDebugScopeKind.Lambda)
             false
             params
             ret-ty
@@ -22652,6 +22700,7 @@
                   (compiler-lower-function-state-new
                     (lower-state-owner named-state))
                   lambda-name
+                  (lower-debug-scope named-state)
                   params
                   ret-ty
                   body
@@ -28624,7 +28673,9 @@
                           index-name
                           index-var)]
                       [drains? : bool
-                        (lower-for-owned-drain-array? ctx (& source-ty))]
+                        (tc_core.tc-type-reaches-cleanup?
+                          ctx
+                          (ast.clone-ast-type (& source-ty)))]
                       ;; The drain names the state by private names unique to
                       ;; its variables: an exit from a nested loop over the
                       ;; same `for` expansion must not find the inner state.
@@ -28730,23 +28781,6 @@
         (ast.ast-type-cons
           (& (Var index-name))
           (& (ast.ast-type-cons (& (Unit)) (& (ast.ast-type-list-new)))))))))
-
-;; An owned fixed array whose elements need cleanup: cleanup-owning structs or
-;; enums, or fixed arrays of them.
-(define (lower-for-owned-drain-array?
-  [ctx : tc_core.TcContext]
-  [ty : (& ast.AstType)]) : bool
-  (match (tc_core.tc-type-strip-region
-    (tc_core.tc-resolve-type ctx (ast.clone-ast-type ty)))
-    [(Array elem-id _)
-      (let
-        [elem-ty : ast.AstType (tc_core.tc-context-type-get ctx elem-id)]
-        (or
-          (tc_core.tc-cleanup-owning-aggregate-type?
-            ctx
-            (ast.clone-ast-type (& elem-ty)))
-          (lower-for-owned-drain-array? ctx (& elem-ty))))]
-    [_ false]))
 
 ;; Clean the elements a `for` over an owned fixed array has not visited, the
 ;; ones from its hidden index on, in index order (SPEC: "Cleanup-owning
@@ -28866,7 +28900,7 @@
                                   (let
                                     [cleaned : LowerState
                                       (try
-                                        (lower-for-owned-drain-item
+                                        (lower-emit-value-cleanup
                                           ctx
                                           (lower-state-emit
                                             (lower-state-emit
@@ -28898,9 +28932,14 @@
           (lower-diagnostic
             "lower: owned-array drain requires a fixed-array source")))]))
 
-;; A cleanup-owning element runs its declared cleanup, resolved as a global
-;; so no user local can shadow it. A fixed-array element is drained whole.
-(define (lower-for-owned-drain-item
+;; Clean `item`, a value of type `item-ty` held by storage the compiler owns
+;; (SPEC 4.7.1): a cleanup-owning struct or enum runs its declared cleanup,
+;; resolved as a global so no user local can shadow it; a fixed array cleans
+;; its elements in index order, a tuple its slots in order and a box its
+;; contents. A type that carries no cleanup emits nothing. Only the hidden
+;; names are bound while lowering a projection, so no user local can shadow
+;; them.
+(define (lower-emit-value-cleanup
   [ctx : tc_core.TcContext]
   [state : LowerState]
   [type-env : tc_core.TcTypeEnv]
@@ -28908,42 +28947,167 @@
   [index-name : i64]
   [item : ir.CompilerIrValue]
   [item-ty : (& ast.AstType)]) : ResultLowerState
-  (if (tc_core.tc-cleanup-owning-aggregate-type?
-    ctx
-    (ast.clone-ast-type item-ty))
-    (match (lower-cleanup-symbol-for-type
-      ctx
-      state
-      (sym_i64_env.sym-i64-empty)
-      (ast.clone-ast-type item-ty))
-      [(Ok cleanup-symbol)
-        (match (lower-state-alloc-var state)
-          [(Alloc allocated var-id)
-            (Ok
-              (lower-state-emit
-                allocated
-                (Call var-id cleanup-symbol (One item) (Unit))))])]
-      [(Err message) (Err (box (lower-diagnostic message)))])
-    (match (lower-state-alloc-var state)
-      [(Alloc source-state source-var)
-        (match (lower-state-alloc-var source-state)
-          [(Alloc index-state index-var)
-            (lower-for-owned-drain-from
-              ctx
-              (lower-state-emit
+  (cond
+    [(not (tc_core.tc-type-reaches-cleanup? ctx (ast.clone-ast-type item-ty)))
+      (Ok state)]
+    [(tc_core.tc-cleanup-owning-aggregate-type?
+        ctx
+        (ast.clone-ast-type item-ty))
+      (match (lower-cleanup-symbol-for-type
+        ctx
+        state
+        (sym_i64_env.sym-i64-empty)
+        (ast.clone-ast-type item-ty))
+        [(Ok cleanup-symbol)
+          (match (lower-state-alloc-var state)
+            [(Alloc allocated var-id)
+              (Ok
                 (lower-state-emit
-                  index-state
-                  (Mov
+                  allocated
+                  (Call var-id cleanup-symbol (One item) (Unit))))])]
+        [(Err message) (Err (box (lower-diagnostic message)))])]
+    [else
+      (match (lower-state-alloc-var state)
+        [(Alloc source-state source-var)
+          (let
+            [held : LowerState
+              (lower-state-emit
+                source-state
+                (Mov
+                  source-var
+                  item
+                  (lower-one-word-register-storage-type ctx item-ty)))]
+            (match (tc_core.tc-type-strip-region
+              (tc_core.tc-resolve-type ctx (ast.clone-ast-type item-ty)))
+              [(Array _ _)
+                (match (lower-state-alloc-var held)
+                  [(Alloc index-state index-var)
+                    (lower-for-owned-drain-from
+                      ctx
+                      (lower-state-emit
+                        index-state
+                        (Mov index-var (I64 0) (I64)))
+                      type-env
+                      source-name
+                      index-name
+                      source-var
+                      index-var
+                      item-ty)])]
+              [(Tuple elem-tys)
+                (lower-emit-tuple-cleanup
+                  ctx
+                  held
+                  type-env
+                  source-name
+                  index-name
+                  source-var
+                  item-ty
+                  (& (deref elem-tys))
+                  0)]
+              [(Box elem-id)
+                (let
+                  [pools : ast.AstNodePoolContext
+                    (tc_core.tc-context-pools ctx)]
+                  (lower-emit-projection-cleanup
+                    ctx
+                    held
+                    type-env
+                    source-name
+                    index-name
                     source-var
-                    item
-                    (lower-one-word-register-storage-type ctx item-ty)))
-                (Mov index-var (I64 0) (I64)))
-              type-env
-              source-name
-              index-name
-              source-var
-              index-var
-              item-ty)])])))
+                    item-ty
+                    (ast.ast-expr-box-take-with-pools
+                      pools
+                      (ast.ast-node-pool-context-expr-push
+                        pools
+                        (Var source-name)))
+                    (& (tc_core.tc-context-type-get ctx elem-id))))]
+              [_
+                (Err
+                  (box
+                    (lower-diagnostic
+                      "lower: no cleanup for a value of this type")))]))])]))
+
+;; Clean slot `index` and the slots after it of the tuple held in `source-var`.
+(define (lower-emit-tuple-cleanup
+  [ctx : tc_core.TcContext]
+  [state : LowerState]
+  [type-env : tc_core.TcTypeEnv]
+  [source-name : i64]
+  [index-name : i64]
+  [source-var : i64]
+  [tuple-ty : (& ast.AstType)]
+  [elem-tys : (& ast.AstTypeList)]
+  [index : i64]) : ResultLowerState
+  (if (>= index (ast.ast-type-list-len elem-tys))
+    (Ok state)
+    (let
+      [pools : ast.AstNodePoolContext (tc_core.tc-context-pools ctx)]
+      [cleaned : LowerState
+        (try
+          (lower-emit-projection-cleanup
+            ctx
+            state
+            type-env
+            source-name
+            index-name
+            source-var
+            tuple-ty
+            (ast.ast-expr-tuple-ref-with-pools
+              pools
+              (ast.ast-node-pool-context-expr-push pools (Var source-name))
+              index)
+            (&
+              (tc_core.tc-context-type-get
+                ctx
+                (ast.ast-type-list-get
+                  elem-tys
+                  index
+                  (ast.ast-type-id-fallback))))))]
+      (lower-emit-tuple-cleanup
+        ctx
+        cleaned
+        type-env
+        source-name
+        index-name
+        source-var
+        tuple-ty
+        elem-tys
+        (+ index 1)))))
+
+;; Clean the part of type `part-ty` that `projection` reads out of the value
+;; of type `holder-ty` held in `source-var`, bound to `source-name`.
+(define (lower-emit-projection-cleanup
+  [ctx : tc_core.TcContext]
+  [state : LowerState]
+  [type-env : tc_core.TcTypeEnv]
+  [source-name : i64]
+  [index-name : i64]
+  [source-var : i64]
+  [holder-ty : (& ast.AstType)]
+  [projection : i64]
+  [part-ty : (& ast.AstType)]) : ResultLowerState
+  (if (not (tc_core.tc-type-reaches-cleanup? ctx (ast.clone-ast-type part-ty)))
+    (Ok state)
+    (match (try
+      (lower-expr
+        ctx
+        state
+        (sym_i64_env.sym-i64-bind-id
+          (sym_i64_env.sym-i64-empty)
+          source-name
+          source-var)
+        (tc_core.tc-bind-id type-env source-name (ast.clone-ast-type holder-ty))
+        (lower-context-expr-get ctx projection)))
+      [(Expr part-state part-value _)
+        (lower-emit-value-cleanup
+          ctx
+          part-state
+          type-env
+          source-name
+          index-name
+          part-value
+          part-ty)])))
 
 (define (lower-for-owned-step-generated
   [ctx : tc_core.TcContext]
@@ -29152,16 +29316,33 @@
         [(Let bindings body-box)
           (let
             [body : ast.AstExpr (lower-context-expr-get scope.ctx body-box)]
-            (match (lower-let-bindings
-              scope.ctx
-              state
-              scope.env
-              scope.type-env
-              bindings
-              body-box)
-              [(Ok binding-state body-env body-type-env)
-                (lower-expr scope.ctx binding-state body-env body-type-env body)]
-              [(Err message) (Err message)]))])]
+            [debug-parent : i64
+              (lower-debug-enter!
+                scope.ctx
+                state
+                (ir.CompilerDebugScopeKind.Let)
+                (& origin))]
+            [bound-result : ResultLowerExpr
+              (match (lower-let-bindings
+                scope.ctx
+                state
+                scope.env
+                scope.type-env
+                bindings
+                body-box)
+                [(Ok binding-state body-env body-type-env)
+                  (lower-expr
+                    scope.ctx
+                    binding-state
+                    body-env
+                    body-type-env
+                    body)]
+                [(Err message) (Err message)])]
+            (match (& bound-result)
+              [(ResultLowerExpr.Ok (LowerExpr.Expr final-state _ _))
+                (lower-debug-exit! final-state debug-parent)]
+              [_ unit])
+            bound-result)])]
     [(Begin exprs) (lower-begin scope.ctx state scope.env scope.type-env exprs)]
     [(Unsafe exprs)
       (lower-begin
@@ -29954,23 +30135,35 @@
         [(Let bindings body-box)
           (let
             [body : ast.AstExpr (lower-context-expr-get scope.ctx body-box)]
-            (match (lower-let-bindings
-              scope.ctx
-              state
-              scope.env
-              scope.type-env
-              bindings
-              body-box)
-              [(Ok binding-state body-env body-type-env)
-                (lower-expr-expected
-                  scope.ctx
-                  binding-state
-                  body-env
-                  body-type-env
-                  (& body)
-                  expr-ty
-                  body)]
-              [(Err message) (Err message)]))])]
+            [debug-parent : i64
+              (lower-debug-enter!
+                scope.ctx
+                state
+                (ir.CompilerDebugScopeKind.Let)
+                (& origin))]
+            [bound-result : ResultLowerExpr
+              (match (lower-let-bindings
+                scope.ctx
+                state
+                scope.env
+                scope.type-env
+                bindings
+                body-box)
+                [(Ok binding-state body-env body-type-env)
+                  (lower-expr-expected
+                    scope.ctx
+                    binding-state
+                    body-env
+                    body-type-env
+                    (& body)
+                    expr-ty
+                    body)]
+                [(Err message) (Err message)])]
+            (match (& bound-result)
+              [(ResultLowerExpr.Ok (LowerExpr.Expr final-state _ _))
+                (lower-debug-exit! final-state debug-parent)]
+              [_ unit])
+            bound-result)])]
     [(Begin exprs) (lower-begin-expected scope state exprs expr-ty)]
     [(Unsafe exprs)
       (lower-begin-expected
@@ -42181,24 +42374,37 @@
     [(ast.AstExpr.Let bindings-box)
       (match (__tl-box-place bindings-box)
         [(ast.AstLet.Let bindings body)
-          (match (lower-let-bindings
-            scope.ctx
-            state
-            scope.env
-            scope.type-env
-            bindings
-            body)
-            [(ResultLowerEnv.Ok bound body-env body-type-env)
-              ;; A by-value local keeps its own storage home. Do not replace
-              ;; this binding with its initializer's source-place metadata.
-              (lower-capture-store-place
+          (let
+            [debug-parent : i64
+              (lower-debug-enter!
                 scope.ctx
-                bound
-                body-env
-                body-type-env
-                (& (lower-context-expr-get scope.ctx body))
+                state
+                (ir.CompilerDebugScopeKind.Let)
                 origin)]
-            [(ResultLowerEnv.Err error) (ResultLowerStorePlace.Err error)])])]
+            [bound-result
+              (match (lower-let-bindings
+                scope.ctx
+                state
+                scope.env
+                scope.type-env
+                bindings
+                body)
+                [(ResultLowerEnv.Ok bound body-env body-type-env)
+                  ;; A by-value local keeps its own storage home. Do not replace
+                  ;; this binding with its initializer's source-place metadata.
+                  (lower-capture-store-place
+                    scope.ctx
+                    bound
+                    body-env
+                    body-type-env
+                    (& (lower-context-expr-get scope.ctx body))
+                    origin)]
+                [(ResultLowerEnv.Err error) (ResultLowerStorePlace.Err error)])]
+            (match (& bound-result)
+              [(ResultLowerStorePlace.Ok final-state _)
+                (lower-debug-exit! final-state debug-parent)]
+              [_ unit])
+            bound-result)])]
     [(ast.AstExpr.Var name)
       (if (tc_core.tc-dotted-local-field-name-id? scope.ctx scope.type-env name)
         (match (tc_core.tc-dotted-local-field-expr-id
@@ -44317,11 +44523,6 @@
                                   scope.ctx
                                   init
                                   message))))])]
-                    [_debug-type : unit
-                      (lower-debug-type-root!
-                        (lower-state-owner init-state)
-                        scope.ctx
-                        (lower-global-shared-view binding-ty))]
                     [binding-ir-ty : ast.AstType
                       (lower-one-word-register-storage-type
                         scope.ctx
@@ -44333,6 +44534,23 @@
                     (match (lower-state-alloc-var init-state)
                       [(LowerAlloc.Alloc allocated var-id)
                         (let
+                          [debug-id : i64
+                            (if (lower-debug-enabled? allocated)
+                              (begin
+                                (lower-debug-let-move!
+                                  scope.ctx
+                                  allocated
+                                  (& init)
+                                  (& init-value)
+                                  (& source-ty))
+                                (lower-debug-binding!
+                                  scope.ctx
+                                  allocated
+                                  name-id
+                                  (ast.clone-ast-type (& source-ty))
+                                  -1
+                                  (& init)))
+                              -1)]
                           [next-type-env : tc_core.TcTypeEnv
                             (tc_core.tc-bind-initialized-value-id
                               scope.ctx
@@ -44399,6 +44617,15 @@
                                   var-id
                                   init-value
                                   binding-ir-ty))]
+                            (when
+                              (>= debug-id 0)
+                              (lower-debug-location!
+                                argument-state
+                                name-id
+                                debug-id
+                                (if memory-class?
+                                  (ir.CompilerDebugLocation.Address var-id)
+                                  (ir.CompilerDebugLocation.Value var-id))))
                             (lower-let-bindings-at
                               (LowerExprScope
                                 scope.ctx
@@ -67544,24 +67771,27 @@
   [cont : LowerMatchCont]) : ResultLowerExpr
   (match (lower-match-arm-body ctx state env type-env body cont)
     [(ResultLowerMatchArm.Ok body-state next-cont)
-      (match next-cont
-        [(LowerMatchCont.Value merge-label expr-ty phi-inputs)
-          (lower-match-finish ctx body-state merge-label expr-ty phi-inputs)]
-        [(LowerMatchCont.Place merge-label expr-ty _ reachable?)
-          (ResultLowerExpr.Ok
-            (LowerExpr.Expr
-              (lower-state-finish-block body-state merge-label)
-              ir.CompilerIrValue.Unit
-              (if reachable?
-                expr-ty
-                (ast.AstType.Never))))]
-        [(LowerMatchCont.Tail _ _)
-          (ResultLowerExpr.Ok
-            (LowerExpr.Expr
-              body-state
-              ir.CompilerIrValue.Unit
-              (ast.AstType.Never)))])]
+      (lower-match-arm-complete ctx body-state next-cont)]
     [(ResultLowerMatchArm.Err message) (ResultLowerExpr.Err message)]))
+
+(define (lower-match-arm-complete
+  [ctx : tc_core.TcContext]
+  [body-state : LowerState]
+  [next-cont : LowerMatchCont]) : ResultLowerExpr
+  (match next-cont
+    [(LowerMatchCont.Value merge-label expr-ty phi-inputs)
+      (lower-match-finish ctx body-state merge-label expr-ty phi-inputs)]
+    [(LowerMatchCont.Place merge-label expr-ty _ reachable?)
+      (ResultLowerExpr.Ok
+        (LowerExpr.Expr
+          (lower-state-finish-block body-state merge-label)
+          ir.CompilerIrValue.Unit
+          (if reachable?
+            expr-ty
+            (ast.AstType.Never))))]
+    [(LowerMatchCont.Tail _ _)
+      (ResultLowerExpr.Ok
+        (LowerExpr.Expr body-state ir.CompilerIrValue.Unit (ast.AstType.Never)))]))
 
 (define (lower-match-tail-result [result : ResultLowerExpr]) : ResultLowerState
   (let
@@ -68192,36 +68422,82 @@
             (ast.ast-match-arm-list-new)
             cont
             false)
-          (match (match (lower-global-shared-view pat)
-            [(ast.AstPattern.Slice items-box has-rest)
-              (lower-bind-final-slice-arm
+          (let
+            [debug-parent : i64
+              (lower-debug-enter!
                 ctx
                 state
-                env
-                type-env
-                scrut-var
-                scrut-ty
-                (deref items-box)
-                has-rest
-                cont)]
-            [_
-              (lower-bind-match-catch-all-pattern
-                ctx
-                state
-                env
-                type-env
-                scrut-var
-                scrut-ty
-                pat)])
-            [(ResultLowerEnv.Ok body-start body-env body-type-env)
-              (lower-match-arm-final
-                ctx
-                body-start
-                body-env
-                body-type-env
-                body
-                cont)]
-            [(ResultLowerEnv.Err message) (ResultLowerExpr.Err message)])))]))
+                (ir.CompilerDebugScopeKind.MatchArm)
+                (& body))]
+            [debug-name : tc_core.TcMaybeNameId
+              (if (lower-debug-enabled? state)
+                (match (& pat)
+                  [(or (ast.AstPattern.Binding name)
+                       (ast.AstPattern.Var name _))
+                    (tc_core.TcMaybeNameId.Some name)]
+                  [_ (tc_core.TcMaybeNameId.No)])
+                (tc_core.TcMaybeNameId.No))]
+            [debug-ty : ast.AstType
+              (if (lower-debug-enabled? state)
+                (ast.clone-ast-type (& scrut-ty))
+                (ast.AstType.Unit))]
+            (match (match (lower-global-shared-view pat)
+              [(ast.AstPattern.Slice items-box has-rest)
+                (lower-bind-final-slice-arm
+                  ctx
+                  state
+                  env
+                  type-env
+                  scrut-var
+                  scrut-ty
+                  (deref items-box)
+                  has-rest
+                  cont)]
+              [_
+                (lower-bind-match-catch-all-pattern
+                  ctx
+                  state
+                  env
+                  type-env
+                  scrut-var
+                  scrut-ty
+                  pat)])
+              [(ResultLowerEnv.Ok body-start body-env body-type-env)
+                (match debug-name
+                  [(tc_core.TcMaybeNameId.Some name)
+                    (let
+                      [id : i64
+                        (lower-debug-binding!
+                          ctx
+                          body-start
+                          name
+                          (ast.clone-ast-type (& debug-ty))
+                          -1
+                          (& body))]
+                      [var-id : i64
+                        (sym_i64_env.sym-i64-lookup-id-or
+                          body-env
+                          name
+                          scrut-var)]
+                      (lower-debug-location!
+                        body-start
+                        name
+                        id
+                        (lower-debug-storage ctx body-start var-id (& debug-ty))))]
+                  [(tc_core.TcMaybeNameId.No) unit])
+                (match (lower-match-arm-body
+                  ctx
+                  body-start
+                  body-env
+                  body-type-env
+                  body
+                  cont)
+                  [(ResultLowerMatchArm.Ok body-end next)
+                    (lower-debug-exit! body-end debug-parent)
+                    (lower-match-arm-complete ctx body-end next)]
+                  [(ResultLowerMatchArm.Err message)
+                    (ResultLowerExpr.Err message)])]
+              [(ResultLowerEnv.Err message) (ResultLowerExpr.Err message)]))))]))
 
 ;; How an or-pattern arm tests its scrutinee: by the enum tag in `tag-var`
 ;; (with the payload binding mode and register-group layout of the enum match),
@@ -71648,17 +71924,35 @@
         [(Let bindings body-box)
           (let
             [body : ast.AstExpr (lower-context-expr-get ctx body-box)]
-            (match (lower-let-bindings ctx state env type-env bindings body-box)
-              [(Ok binding-state body-env body-type-env)
-                (lower-tail-expr
-                  ctx
-                  binding-state
-                  body-env
-                  body-type-env
-                  body
-                  ret-ty
-                  sret-var)]
-              [(Err message) (Err message)]))])]
+            [debug-parent : i64
+              (lower-debug-enter!
+                ctx
+                state
+                (ir.CompilerDebugScopeKind.Let)
+                (& expr))]
+            [bound-result : ResultLowerState
+              (match (lower-let-bindings
+                ctx
+                state
+                env
+                type-env
+                bindings
+                body-box)
+                [(Ok binding-state body-env body-type-env)
+                  (lower-tail-expr
+                    ctx
+                    binding-state
+                    body-env
+                    body-type-env
+                    body
+                    ret-ty
+                    sret-var)]
+                [(Err message) (Err message)])]
+            (match (& bound-result)
+              [(ResultLowerState.Ok final-state)
+                (lower-debug-exit! final-state debug-parent)]
+              [_ unit])
+            bound-result)])]
     [(Begin exprs)
       (lower-tail-begin ctx state env type-env exprs ret-ty sret-var)]
     [(Unsafe exprs)
@@ -71877,13 +72171,42 @@
       [(Param name ty _)
         (let
           [source-ty : ast.AstType
-            (tc_core.tc-type-without-regions (tc_core.tc-resolve-type ctx ty))]
+            (tc_core.tc-type-without-regions
+              (tc_core.tc-type-strip-invalidate
+                (tc_core.tc-resolve-type ctx ty)))]
           [physical-value : ir.CompilerIrValue (Var physical-index)]
           [classification : LowerCAbiAggregate
             (lower-internal-param-class
               ctx
               mode
               (ast.clone-ast-type (& source-ty)))]
+          [debug-id : i64
+            (if (lower-debug-enabled? state)
+              (let
+                [id : i64
+                  (lower-debug-binding!
+                    ctx
+                    state
+                    name
+                    (ast.clone-ast-type (& source-ty))
+                    index
+                    (& origin))]
+                (lower-debug-location!
+                  state
+                  name
+                  id
+                  (match (& classification)
+                    [(or (Memory _) (ByRef _))
+                      (ir.CompilerDebugLocation.Address physical-index)]
+                    [(No)
+                      (lower-debug-storage
+                        ctx
+                        state
+                        physical-index
+                        (& source-ty))]
+                    [_ (ir.CompilerDebugLocation.Value physical-index)]))
+                id)
+              -1)]
           [materialized
             (try
               (lower-internal-param-storage
@@ -71928,6 +72251,18 @@
                       (lower-state-storage-root-name-note! next-state root name))
                     unit)]
                 [_ unit])
+              (when
+                (>= debug-id 0)
+                (match (& source-value)
+                  [(Var source-var)
+                    (when
+                      (!= source-var physical-index)
+                      (lower-debug-location!
+                        next-state
+                        name
+                        debug-id
+                        (ir.CompilerDebugLocation.Address source-var)))]
+                  [_ unit]))
               (lower-bind-internal-params-at
                 ctx
                 mode
@@ -72445,6 +72780,131 @@
   [ty : ast.AstType]) : bool
   (lower-supported-reference-type? ctx ty))
 
+(define (lower-function-reference-support-diagnostic) : cdiag.CompilerDiagnostic
+  (lower-diagnostic (lower-reference-support-message)))
+
+;; Only direct mutable references to callable parameters need this check.
+;; Keep the normal check path to a signature scan, with no reachability state
+;; or IR allocation for programs without a candidate.
+(define (lower-param-list-has-unsupported-callable-reference?
+  [ctx : tc_core.TcContext]
+  [module-id : i64]
+  [params : (& ast.AstParamList)]) : bool
+  (for [index (iterator.range 0 (ast.ast-param-list-len params))]
+    (match (ast.ast-param-list-get params index (ast.ast-param-fallback))
+      [(Param _ ty _)
+        (match (& ty)
+          [(MutRef _ inner)
+            (match (tc_core.tc-context-type-get ctx inner)
+              [(Func _ _)
+                (let
+                  [module : String (ci.intern-syntax-name-text-or module-id "")]
+                  [decl-ctx : tc_core.TcContext
+                    (tc_core.tc-context-with-module-id ctx (& module) module-id)]
+                  (unless
+                    (lower-supported-function-param-type? decl-ctx ty)
+                    (return true)))]
+              [_ unit])]
+          [_ unit])]))
+  false)
+
+(define (lower-program-has-unsupported-callable-reference-parameter?
+  [ctx : tc_core.TcContext]
+  [program : (& ast.AstProgram)]) : bool
+  (match program
+    [(Program decls)
+      (let
+        [module-id : i64 cbi.compiler-builtin-id-fix-empty]
+        (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
+          (match (ast.ast-decl-unwrapped
+            (ast.ast-decl-list-ref-borrowed decls index))
+            [(Module next) (set! module-id next)]
+            [(DefFn _ _ params _ _ _)
+              (when
+                (and
+                  (!= module-id cbi.compiler-builtin-id-fix-stdlib_dot_comptime)
+                  (lower-param-list-has-unsupported-callable-reference?
+                    ctx
+                    module-id
+                    (& params)))
+                (return true))]
+            [_ unit]))
+        false)]))
+
+(define (lower-source-keep-all-decls?
+  [load-state : (& load.CompilerLoadSessionState)]) : bool
+  (>
+    (array-length
+      (load.compiler-load-session-state-tli-source-stdlib-needed load-state))
+    0))
+
+(define (lower-reachable-unsupported-callable-reference-parameter?
+  [entry-path : (& str)]
+  [ctx : tc_core.TcContext]
+  [pools : ast.AstNodePoolContext]
+  [program : ast.AstProgram]
+  [paths : ast.AstDeclPathList]) : bool
+  (let
+    [state : CompilerLowerState (compiler-lower-state-new)]
+    [_entry : unit
+      (lower-entry-main-selection-install!
+        state
+        (lower-entry-main-selection-for-program
+          state
+          entry-path
+          (& program)
+          (& paths)))]
+    [names : LowerNameEnv
+      (match (& program)
+        [(Program decls)
+          (lower-name-env-from-decls-with-state
+            state
+            decls
+            (& paths)
+            (string.copy entry-path)
+            Nil)])]
+    [pruned : LowerPrunedProgramWithPlan
+      (lower-prune-unreachable-functions-with-plan
+        state
+        pools
+        (string.copy entry-path)
+        program
+        paths
+        names)]
+    (compiler-lower-state-release-arenas! state)
+    (match (& pruned)
+      [(Program kept _ _)
+        (lower-program-has-unsupported-callable-reference-parameter? ctx kept)])))
+
+(define (lower-checked-program-has-unsupported-callable-reference-parameter?
+  [load-state : (& load.CompilerLoadSessionState)]
+  [entry-path : (& str)]
+  [ctx : tc_core.TcContext]
+  [paths : ast.AstDeclPathList]) : bool
+  (let
+    [program : ast.AstProgram (tc_core.tc-context-program ctx)]
+    [pools : ast.AstNodePoolContext (tc_core.tc-context-pools ctx)]
+    [saved : ast.AstPoolSelection (ast.ast-pool-selection-save)]
+    (unsafe
+      (ast.ast-node-pool-context-install! pools))
+    (let
+      [unsupported? : bool
+        (and
+          (lower-program-has-unsupported-callable-reference-parameter?
+            ctx
+            (& program))
+          (or
+            (lower-source-keep-all-decls? load-state)
+            (lower-reachable-unsupported-callable-reference-parameter?
+              entry-path
+              ctx
+              pools
+              program
+              paths)))]
+      (unsafe
+        (ast.ast-pool-selection-restore! saved))
+      unsupported?)))
+
 (define (lower-type-contains-inline-aggregate?
   [ctx : tc_core.TcContext]
   [ty : ast.AstType]) : bool
@@ -72509,6 +72969,8 @@
   [type-cache : LowerTypeCache]
   [function-state : CompilerLowerFunctionState]
   [logical-name : i64]
+  [lexical-parent : i64]
+  [debug-kind : ir.CompilerDebugScopeKind]
   [cold? : bool]
   [params : ast.AstParamList]
   [ret : ast.AstType]
@@ -72525,7 +72987,7 @@
     (lower-param-list-contains-unsupported-reference? ctx params)
     (not (lower-supported-reference-type? ctx (ast.clone-ast-type (& ret)))))
     (ResultLowerFunction.Err
-      (box (lower-diagnostic (lower-reference-support-message))))
+      (box (lower-function-reference-support-diagnostic)))
     (let
       [param-count : i64 (lower-param-count params)]
       [ret-ty : ast.AstType
@@ -72597,12 +73059,13 @@
           (& params)
           (& ret-ty)
           (& body))]
-      [_debug-types : unit
-        (lower-debug-function-roots!
-          (lower-state-owner state)
+      [debug-parent : i64
+        (lower-debug-enter-with-parent!
           ctx
-          params
-          (ast.clone-ast-type (& ret-ty)))]
+          state
+          lexical-parent
+          debug-kind
+          (& body))]
       (lower-spmd-enumerate-function! ctx state (lower-clone-ast-expr (& body)))
       (if (match (& ret-class)
         [(LowerCAbiAggregate.Unsupported _) true]
@@ -72651,6 +73114,10 @@
                 type-env
                 (lower-global-shared-view body))
                 [(ResultLowerEnv.Ok bound-state bound-env bound-type-env)
+                  (lower-debug-return-root!
+                    (lower-state-owner bound-state)
+                    ctx
+                    (& ret-ty))
                   (lower-exposure-census!
                     ctx
                     bound-state
@@ -72684,6 +73151,8 @@
                                 (lower-global-shared-view params)
                                 source-start)
                               sret-var))]
+                        [_debug-exit : unit
+                          (lower-debug-exit! final-state debug-parent)]
                         [blocks : ir.CompilerIrBlockList
                           (lower-state-build-function-blocks final-state)]
                         (if (lower-result-slot-abi-violated?
@@ -73659,6 +74128,8 @@
         type-cache
         function-state
         logical-name
+        -1
+        (ir.CompilerDebugScopeKind.Function)
         cold?
         params
         ret
@@ -76425,11 +76896,16 @@
   (verify bool)
   (graph ir.CompilerDebugTypeGraph))
 
-(define (lower-debug-types-empty) : LowerDebugTypes
+(define (lower-debug-types-empty [enabled? : bool]) : LowerDebugTypes
   (LowerDebugTypes
     (arena.tl_arena_current)
     (__tl_make-array String 0)
-    (lower_i64_i64_map.with-capacity 64)
+    (if enabled?
+      (lower_i64_i64_map.with-capacity 64)
+      (lower_i64_i64_map.Map
+        (__tl_make-array lower_i64_i64_map.GeneratedHashmapSlot 0)
+        0
+        0))
     ""
     false
     (ir.compiler-debug-type-graph-empty)))
@@ -76442,33 +76918,298 @@
     (set! types.verify verify)
     (compiler-lower-state-set-debug-types! state types)))
 
-;; Intern TY into the debug type graph; a no-op without debug info.
-(define (lower-debug-type-root!
+(define (lower-debug-type-root-id!
   [owner : CompilerLowerState]
   [ctx : tc_core.TcContext]
-  [ty : ast.AstType]) : unit
-  (when
-    (compiler-lower-state-debug-info owner)
-    (let
-      [types : LowerDebugTypes (compiler-lower-state-debug-types owner)]
+  [ty : ast.AstType]) : i64
+  (let
+    [types : LowerDebugTypes (compiler-lower-state-debug-types owner)]
+    [id : i64
       (in-arena
         (unsafe
           (arena.from-raw-handle types.arena))
-        (lower-debug-type-id! ctx (&mut types) ty))
-      (compiler-lower-state-set-debug-types! owner types))))
+        (lower-debug-type-id! ctx (&mut types) ty))]
+    (compiler-lower-state-set-debug-types! owner types)
+    id))
 
-;; Record a function's parameter and result types as debug type roots.
-(define (lower-debug-function-roots!
+;; The journal shares the debug type graph's owner. Only scalars and copied
+;; source spellings escape function scratch and the retiring frontend pools.
+(define (lower-debug-record!
+  [state : LowerState]
+  [record : ir.CompilerDebugRecord]) : i64
+  (let
+    [owner : CompilerLowerState (lower-state-owner state)]
+    [types : LowerDebugTypes (compiler-lower-state-debug-types owner)]
+    [bindings : ir.CompilerDebugBindings
+      (compiler-lower-state-debug-bindings owner)]
+    [id : i64
+      (in-arena
+        (unsafe
+          (arena.from-raw-handle types.arena))
+        (ir.compiler-debug-bindings-push!
+          (&mut bindings)
+          (ir.compiler-debug-record-copy (& record))))]
+    (compiler-lower-state-set-debug-bindings! owner bindings)
+    id))
+
+(define (lower-debug-enabled? [state : LowerState]) : bool
+  (__tl-project-field (__tl-box-place (lower-state-box state)) debug-info))
+
+(define (lower-debug-point [state : LowerState]) : ir.CompilerDebugPoint
+  (let
+    [data : (Box LowerStateData) (lower-state-box state)]
+    [builder : (& data ir.CompilerIrInstrBuilder)
+      (& (__tl-project-field (__tl-box-place data) current-instrs))]
+    (ir.CompilerDebugPoint (lower-state-current-label state) builder.len)))
+
+(define (lower-debug-scope [state : LowerState]) : i64
+  (unsafe
+    (deref
+      (compiler-lower-function-state-view (lower-state-function-state state))).debug-scope))
+
+(define (lower-debug-set-scope! [state : LowerState] [scope : i64]) : unit
+  (unsafe
+    (set!
+      (deref
+        (compiler-lower-function-state-ptr (lower-state-function-state state))).debug-scope
+      scope)))
+
+(define (lower-debug-source
+  [ctx : tc_core.TcContext]
+  [state : LowerState]
+  [expr : (& ast.AstExpr)]) : ir.CompilerMaybeSourceLocation
+  (match (lower-ast-expr-span (tc_core.tc-context-pools-ref ctx) expr)
+    [(Some span)
+      (Some
+        (ir.CompilerSourceLocation
+          (lower-state-current-source-path-id state)
+          span))]
+    [(No) (No)]))
+
+(define (lower-debug-enter-with-parent!
+  [ctx : tc_core.TcContext]
+  [state : LowerState]
+  [parent : i64]
+  [kind : ir.CompilerDebugScopeKind]
+  [expr : (& ast.AstExpr)]) : i64
+  (if (lower-debug-enabled? state)
+    (let
+      [scope : i64
+        (lower-debug-record!
+          state
+          (ir.CompilerDebugRecord.Enter
+            parent
+            kind
+            (lower-state-current-function-id state)
+            (lower-debug-point state)
+            (lower-debug-source ctx state expr)))]
+      (lower-debug-set-scope! state scope)
+      parent)
+    -1))
+
+(define (lower-debug-enter!
+  [ctx : tc_core.TcContext]
+  [state : LowerState]
+  [kind : ir.CompilerDebugScopeKind]
+  [expr : (& ast.AstExpr)]) : i64
+  (lower-debug-enter-with-parent! ctx state (lower-debug-scope state) kind expr))
+
+(define (lower-debug-index [state : LowerState]) : LowerDebugBindingIndex
+  (unsafe
+    (deref
+      (compiler-lower-function-state-view (lower-state-function-state state))).debug-index))
+
+(define (lower-debug-set-index!
+  [state : LowerState]
+  [index : LowerDebugBindingIndex]) : unit
+  (unsafe
+    (set!
+      (deref
+        (compiler-lower-function-state-ptr (lower-state-function-state state))).debug-index
+      index)))
+
+(define (lower-debug-index-pop-scope!
+  [index : (&mut index LowerDebugBindingIndex)]
+  [scope : i64]) : unit
+  (while (> index.len 0)
+    (let
+      [entry : LowerDebugBinding (array-ref index.stack (- index.len 1))]
+      (when (!= entry.scope scope) (return unit))
+      (if (< entry.previous 0)
+        (begin
+          (lower_i64_i64_map.remove-ref! (&mut index.names) entry.name)
+          unit)
+        (lower_i64_i64_map.insert-ref!
+          (&mut index.names)
+          entry.name
+          entry.previous))
+      (set! index.len (- index.len 1)))))
+
+(define (lower-debug-exit! [state : LowerState] [parent : i64]) : unit
+  (when
+    (lower-debug-enabled? state)
+    (let
+      [scope : i64 (lower-debug-scope state)]
+      [_record : i64
+        (lower-debug-record!
+          state
+          (ir.CompilerDebugRecord.Exit scope (lower-debug-point state)))]
+      [index : LowerDebugBindingIndex (lower-debug-index state)]
+      (lower-debug-index-pop-scope! (&mut index) scope)
+      (lower-debug-set-index! state index)
+      (lower-debug-set-scope! state parent))))
+
+(define (lower-debug-index-push!
+  [index : (&mut index LowerDebugBindingIndex)]
+  [scope : i64]
+  [name : i64]
+  [id : i64]) : unit
+  (let
+    [slot : i64 index.len]
+    [previous : i64 (lower_i64_i64_map.get-value-or (& index.names) name -1)]
+    (when
+      (>= slot (array-length index.stack))
+      (let
+        [grown : (__tl_dyn-array LowerDebugBinding)
+          (__tl_make-array LowerDebugBinding (+ 8 (* 2 slot)))]
+        (for [old (iterator.range 0 slot)]
+          (set! (array-ref grown old) (array-ref index.stack old)))
+        (set! index.stack grown)))
+    (set!
+      (array-ref index.stack slot)
+      (LowerDebugBinding name scope id -1 previous))
+    (set! index.len (+ slot 1))
+    (lower_i64_i64_map.insert-ref! (&mut index.names) name slot)))
+
+(define (lower-debug-binding!
+  [ctx : tc_core.TcContext]
+  [state : LowerState]
+  [name : i64]
+  [ty : ast.AstType]
+  [param : i64]
+  [source : (& ast.AstExpr)]) : i64
+  (let
+    [owner : CompilerLowerState (lower-state-owner state)]
+    [type-id : i64 (lower-debug-type-root-id! owner ctx ty)]
+    [scope : i64 (lower-debug-scope state)]
+    [id : i64
+      (lower-debug-record!
+        state
+        (ir.CompilerDebugRecord.Binding
+          scope
+          (tc_core.tc-env-key-name-text name)
+          type-id
+          param
+          (lower-debug-source ctx state source)))]
+    [index : LowerDebugBindingIndex (lower-debug-index state)]
+    (lower-debug-index-push! (&mut index) scope name id)
+    (lower-debug-set-index! state index)
+    id))
+
+(define (lower-debug-location!
+  [state : LowerState]
+  [name : i64]
+  [binding : i64]
+  [location : ir.CompilerDebugLocation]) : unit
+  (let
+    [var : i64
+      (match location
+        [(or (Value var) (Address var)) var]
+        [(Moved) -1])]
+    [index : LowerDebugBindingIndex (lower-debug-index state)]
+    [slot : i64 (lower_i64_i64_map.get-value-or (& index.names) name -1)]
+    (set! (array-ref index.stack slot).var var)
+    (lower-debug-set-index! state index)
+    (lower-debug-record!
+      state
+      (ir.CompilerDebugRecord.Location
+        binding
+        (lower-debug-point state)
+        location))
+    unit))
+
+(define (lower-debug-storage
+  [ctx : tc_core.TcContext]
+  [state : LowerState]
+  [var-id : i64]
+  [ty : (& ast.AstType)]) : ir.CompilerDebugLocation
+  (if (or
+    (> (lower-state-pattern-place state var-id) 0)
+    (lower-inline-aggregate-abi-copy-needed? ctx ty))
+    (ir.CompilerDebugLocation.Address var-id)
+    (ir.CompilerDebugLocation.Value var-id)))
+
+;; An untracked binding can shadow a recorded name. Require its actual IR
+;; variable too, and only consult the current function's active names.
+(define (lower-debug-move-source
+  [index : (& LowerDebugBindingIndex)]
+  [name : i64]
+  [var-id : i64]) : i64
+  (let
+    [slot : i64 (lower_i64_i64_map.get-value-or (& index.names) name -1)]
+    (if (>= slot 0)
+      (let
+        [entry : LowerDebugBinding (array-ref index.stack slot)]
+        (if (= entry.var var-id)
+          entry.id
+          -1))
+      -1)))
+
+;; Resolve the old binding before introducing the new one; a shadowing let
+;; may transfer ownership from the preceding binding of the same name.
+(define (lower-debug-let-move!
+  [ctx : tc_core.TcContext]
+  [state : LowerState]
+  [init : (& ast.AstExpr)]
+  [value : (& ir.CompilerIrValue)]
+  [ty : (& ast.AstType)]) : unit
+  (match value
+    [(ir.CompilerIrValue.Var var-id)
+      (match (ast.ast-expr-unspan-with-pools
+        (tc_core.tc-context-pools-ref ctx)
+        init)
+        [(Var name)
+          (when
+            (tc_core.tc-type-move-only? ctx (ast.clone-ast-type ty))
+            (let
+              [index : LowerDebugBindingIndex (lower-debug-index state)]
+              [binding : i64 (lower-debug-move-source (& index) name var-id)]
+              (when
+                (>= binding 0)
+                (lower-debug-location!
+                  state
+                  name
+                  binding
+                  (ir.CompilerDebugLocation.Moved)))))]
+        [_ unit])]
+    [_ unit]))
+
+(define (compiler-lower-debug-bindings-render
+  [owner : CompilerLowerState]
+  [program : (& ir.CompilerIrProgram)]
+  [lowered-coordinates? : bool]) : String
+  (if (compiler-lower-state-debug-info owner)
+    (let
+      [bindings : ir.CompilerDebugBindings
+        (compiler-lower-state-debug-bindings owner)]
+      [types : LowerDebugTypes (compiler-lower-state-debug-types owner)]
+      (ir.compiler-debug-bindings-render
+        (& bindings)
+        (& types.graph)
+        program
+        lowered-coordinates?))
+    ""))
+
+(define (lower-debug-return-root!
   [owner : CompilerLowerState]
   [ctx : tc_core.TcContext]
-  [params : (& ast.AstParamList)]
-  [ret : ast.AstType]) : unit
+  [ret : (& ast.AstType)]) : unit
   (when
     (compiler-lower-state-debug-info owner)
-    (for [index (iterator.range 0 (ast.ast-param-list-len params))]
-      (match (ast.ast-param-list-get params index (ast.ast-param-fallback))
-        [(ast.AstParam.Param _ ty _) (lower-debug-type-root! owner ctx ty)]))
-    (lower-debug-type-root! owner ctx ret)))
+    (let
+      [_type-id : i64
+        (lower-debug-type-root-id! owner ctx (ast.clone-ast-type ret))]
+      unit)))
 
 (define (compiler-lower-state-debug-type-graph [owner : CompilerLowerState]) : ir.CompilerDebugTypeGraph
   (let
@@ -77591,11 +78332,7 @@
               ;; optimize, and codegen are gated on reachability. This up-front
               ;; walk records the dense declaration selection consumed by the
               ;; final linear prune.
-              (match (if (>
-                (array-length
-                  (load.compiler-load-session-state-tli-source-stdlib-needed
-                    (& load-state)))
-                0)
+              (match (if (lower-source-keep-all-decls? (& load-state))
                 (Program
                   (lower-global-shared-view specialized)
                   (lower-global-shared-view specialized-paths)

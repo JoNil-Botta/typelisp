@@ -1641,6 +1641,234 @@
   [_context : DebugContext]) : FormatResult
   FormatOk)
 
+;: Look up a registered Debug implementation and check the complete writer ABI.
+(defmacro (debug-registered!
+  [T : type]
+  [expected : type]
+  [value : comptime.Expr]
+  [formatter : comptime.Expr]
+  [context : comptime.Expr]) : unit
+  (let
+    [owner : String
+      (comptime.string-append "stdlib.debug.generated." (type-key T))]
+    (if (comptime.module-value? owner "debug-root")
+      (let
+        [signature : comptime.Expr
+          (comptime.module-value-type owner "debug-root")]
+        [matches : bool false]
+        (if (string.eq (type-kind signature) "function")
+          (if (= (function-param-count signature) 3)
+            (let
+              [receiver : comptime.Expr (function-param-type signature 0)]
+              [sink : comptime.Expr (function-param-type signature 1)]
+              (if (string.eq (type-kind receiver) "ref")
+                (if (string.eq (type-kind sink) "mut-ref")
+                  (set!
+                    matches
+                    (if (string.eq
+                      (type-key (comptime.reference-element-type receiver))
+                      (type-key T))
+                      (if (string.eq
+                        (type-key (comptime.reference-element-type sink))
+                        (type-key
+                          (comptime.reference-element-type
+                            (function-param-type expected 1))))
+                        (if (string.eq
+                          (type-key (function-param-type signature 2))
+                          (type-key (function-param-type expected 2)))
+                          (string.eq
+                            (type-key (function-return-type signature))
+                            (type-key (function-return-type expected)))
+                          false)
+                        false)
+                      false))
+                  unit)
+                unit))
+            unit)
+          unit)
+        (if matches
+          (let
+            [root : comptime.Expr
+              (comptime.module-value-expr owner "debug-root")]
+            `(let
+              [result (,root (& ,value) ,formatter ,context)]
+              (stdlib.format.debug-note-result! ,formatter result)))
+          (comptime.comptime-error "format: wrong-shaped structural Debug root")))
+      (let
+        [kind : String (type-kind T)]
+        [nominal : bool
+          (match kind
+            ["struct" true]
+            ["enum" true]
+            [_ false])]
+        [name : String
+          (if nominal
+            (if (string.eq (type-nominal-module T) "")
+              (type-nominal-name T)
+              (comptime.string-append
+                (type-nominal-module T)
+                (comptime.string-append "." (type-nominal-name T))))
+            (type-key T))]
+        [reason : String
+          (if nominal
+            "format: Debug is not implemented for nominal type "
+            "format: Debug is not implemented for type ")]
+        ;; Keys are opaque and cannot be pasted into a type position. Build
+        ;; the import operand from reflection while keeping nominal types atomic.
+        [todo : comptime.ExprList
+          (comptime.expr-list-cons
+            (comptime.type-expr T)
+            (comptime.expr-list-empty))]
+        [spelling : String ""]
+        [recoverable : bool true]
+        (while (> (comptime.expr-list-length todo) 0)
+          (let
+            [part : comptime.Expr (comptime.expr-list-nth todo 0)]
+            [rest : comptime.ExprList (comptime.expr-list-empty)]
+            [i : i64 (- (comptime.expr-list-length todo) 1)]
+            (while (> i 0)
+              (set!
+                rest
+                (comptime.expr-list-cons (comptime.expr-list-nth todo i) rest))
+              (set! i (- i 1)))
+            (if (comptime.expr-string? part)
+              (set!
+                spelling
+                (comptime.string-append
+                  spelling
+                  (comptime.expr-string-value part)))
+              (let
+                [ty : comptime.Expr (comptime.expr-list-type-nth todo 0)]
+                [kind : String (type-kind ty)]
+                [constructor : String
+                  (match kind
+                    ["array" "Array"]
+                    ["dyn-array" "__tl_dyn-array"]
+                    ["slice" "Slice"]
+                    ["tuple" "Tuple"]
+                    ["ref" "&"]
+                    ["mut-ref" "&mut"]
+                    ["box" "Box"]
+                    ["function" "->"]
+                    [_ ""])]
+                (if (string.eq constructor "")
+                  (let
+                    [leaf : String
+                      (match kind
+                        ["string" "String"]
+                        ["struct" (type-nominal-name ty)]
+                        ["enum" (type-nominal-name ty)]
+                        [_ kind])]
+                    [owner : String
+                      (match kind
+                        ["struct" (type-nominal-module ty)]
+                        ["enum" (type-nominal-module ty)]
+                        [_ ""])]
+                    (if (match kind
+                      ["ptr" true]
+                      ["mut-ptr" true]
+                      ["region" true]
+                      ["invalidate" true]
+                      ["c-function" true]
+                      [_ false])
+                      (set! recoverable false)
+                      unit)
+                    (if (string.eq owner "")
+                      unit
+                      (set!
+                        spelling
+                        (comptime.string-append
+                          spelling
+                          (comptime.string-append owner "."))))
+                    (set! spelling (comptime.string-append spelling leaf)))
+                  (let
+                    [array-size : i64
+                      (if (string.eq kind "array")
+                        (array-length ty)
+                        0)]
+                    [suffix : String
+                      (if (string.eq kind "array")
+                        (comptime.string-append
+                          " "
+                          (comptime.string-append
+                            (comptime.int->string array-size)
+                            ")"))
+                        ")")]
+                    [count : i64
+                      (match kind
+                        ["tuple" (tuple-element-count ty)]
+                        ["function" (+ 1 (function-param-count ty))]
+                        [_ 1])]
+                    (set!
+                      spelling
+                      (comptime.string-append
+                        spelling
+                        (comptime.string-append "(" constructor)))
+                    (set!
+                      rest
+                      (comptime.expr-list-cons
+                        (comptime.expr-string suffix)
+                        rest))
+                    (set! i (- count 1))
+                    (while (>= i 0)
+                      (let
+                        [child : comptime.Expr
+                          (match kind
+                            ["tuple" (tuple-element-type ty i)]
+                            ["function"
+                              (if (= i (function-param-count ty))
+                                (function-return-type ty)
+                                (function-param-type ty i))]
+                            ["box" (box-element-type ty)]
+                            ["ref" (reference-element-type ty)]
+                            ["mut-ref" (reference-element-type ty)]
+                            [_ (array-element-type ty)])]
+                        (set!
+                          rest
+                          (comptime.expr-list-cons
+                            (comptime.type-expr child)
+                            rest))
+                        (set!
+                          rest
+                          (comptime.expr-list-cons
+                            (comptime.expr-string " ")
+                            rest))
+                        (set! i (- i 1))))))))
+            (set! todo rest)))
+        (if recoverable
+          unit
+          (set! spelling "<root-type>"))
+        (let
+          [suffix : String
+            (if recoverable
+              ") as type-debug)"
+              ") as type-debug), substituting the operand's declared type for <root-type>")]
+          (comptime.comptime-error
+            (comptime.string-append
+              reason
+              (comptime.string-append
+                name
+                (comptime.string-append
+                  "; missing structural Debug registration; add (import (stdlib.debug.derive "
+                  (comptime.string-append spelling suffix))))))))))
+
+;: Supply the canonical signature at a type-operand boundary.
+(defmacro (debug-registration-call!
+  [T : type]
+  [value : comptime.Expr]
+  [formatter : comptime.Expr]
+  [context : comptime.Expr]) : unit
+  `(stdlib.format.debug-registered!
+    ,T
+    (->
+      (& ,T)
+      (&mut stdlib.format.Formatter)
+      stdlib.format.DebugContext
+      stdlib.format.FormatResult)
+    ,value
+    ,formatter
+    ,context))
+
 ;: Invoke an owner hook without ever constructing a first-class function value.
 (defmacro (debug-owner-call!
   [T : type]
@@ -1675,43 +1903,45 @@
   [context : comptime.Expr]) : unit
   (match status-expr
     [(comptime.Expr.Int status)
-      (if (if (= status 1)
-        true
-        (= status 2))
-        `(let
-          [result (,hook (& ,value) ,formatter ,context)]
-          (stdlib.format.debug-note-result! ,formatter result))
-        (let
-          [canonical-module : String (type-nominal-module T)]
-          [nominal : String (type-nominal-name T)]
-          [owner : String
-            (if (string.eq canonical-module "")
-              "<entry module>"
-              canonical-module)]
-          [expected : String
-            (comptime.string-append
-              "; expected debug or debug-"
+      (if (= status 0)
+        `(stdlib.format.debug-registration-call! ,T ,value ,formatter ,context)
+        (if (if (= status 1)
+          true
+          (= status 2))
+          `(let
+            [result (,hook (& ,value) ,formatter ,context)]
+            (stdlib.format.debug-note-result! ,formatter result))
+          (let
+            [canonical-module : String (type-nominal-module T)]
+            [nominal : String (type-nominal-name T)]
+            [owner : String
+              (if (string.eq canonical-module "")
+                "<entry module>"
+                canonical-module)]
+            [expected : String
               (comptime.string-append
-                nominal
+                "; expected debug or debug-"
                 (comptime.string-append
-                  " : (-> (& "
+                  nominal
                   (comptime.string-append
-                    nominal
-                    ") (&mut stdlib.format.Formatter) stdlib.format.DebugContext stdlib.format.FormatResult)"))))]
-          [reason : String
-            (if (= status 0)
-              "format: Debug is not implemented for nominal type "
-              (if (= status 3)
-                "format: wrong-shaped Debug hook for nominal type "
-                "format: ambiguous Debug hooks for nominal type "))]
-          (comptime.comptime-error
-            (comptime.string-append
-              reason
+                    " : (-> (& "
+                    (comptime.string-append
+                      nominal
+                      ") (&mut stdlib.format.Formatter) stdlib.format.DebugContext stdlib.format.FormatResult)"))))]
+            [reason : String
+              (if (= status 0)
+                "format: Debug is not implemented for nominal type "
+                (if (= status 3)
+                  "format: wrong-shaped Debug hook for nominal type "
+                  "format: ambiguous Debug hooks for nominal type "))]
+            (comptime.comptime-error
               (comptime.string-append
-                nominal
+                reason
                 (comptime.string-append
-                  " in canonical module "
-                  (comptime.string-append owner expected)))))))]
+                  nominal
+                  (comptime.string-append
+                    " in canonical module "
+                    (comptime.string-append owner expected))))))))]
     [_ (comptime.comptime-error "format: invalid Debug hook classification")]))
 
 ;: Render an integer in the requested Debug mode and apply its layout.
@@ -1801,116 +2031,142 @@
           ,value
           ,formatter
           ,context)
-        (if reference?
-          (let
-            [element : comptime.Expr (comptime.reference-element-type T)]
-            (match (type-kind element)
-              ["str"
-                `(stdlib.format.debug-child-dispatch!
-                  ,formatter
-                  ,context
-                  stdlib.format.debug-render-str!
-                  ,value)]
-              ["bytes"
-                (let
-                  [render
-                    (if (string.eq kind "mut-ref")
-                      `stdlib.format.debug-render-mut-bytes!
-                      `stdlib.format.debug-render-bytes!)]
+        (if (if (string.eq kind "box")
+          (comptime.module-value?
+            (comptime.string-append "stdlib.debug.generated." (type-key T))
+            "debug-root")
+          false)
+          `(stdlib.format.debug-registration-call!
+            ,T
+            ,value
+            ,formatter
+            ,context)
+          (if reference?
+            (let
+              [element : comptime.Expr (comptime.reference-element-type T)]
+              (match (type-kind element)
+                ["str"
                   `(stdlib.format.debug-child-dispatch!
                     ,formatter
                     ,context
-                    ,render
-                    ,value))]
-              [_
-                `(stdlib.format.debug-child-resolved!
-                  ,(comptime.type-expr element)
-                  (deref ,value)
-                  ,formatter
-                  ,context)]))
-          (if (string.eq kind "box")
-            `(stdlib.format.debug-child-dispatch!
-              ,formatter
-              ,context
-              stdlib.format.debug-box-element!
-              ,(comptime.type-expr (box-element-type T))
-              ,value)
-            ;; A candidate tuple still has to satisfy the renderer's
-            ;; checked signature for its own anchor type at replay.
-            (if (if (string.eq kind "tuple")
-              (if (= (tuple-element-count T) 2)
-                (if (string.eq (type-kind (tuple-element-type T 0)) "function")
-                  (string.eq (type-kind (tuple-element-type T 1)) "tuple")
+                    stdlib.format.debug-render-str!
+                    ,value)]
+                ["bytes"
+                  (let
+                    [render
+                      (if (string.eq kind "mut-ref")
+                        `stdlib.format.debug-render-mut-bytes!
+                        `stdlib.format.debug-render-bytes!)]
+                    `(stdlib.format.debug-child-dispatch!
+                      ,formatter
+                      ,context
+                      ,render
+                      ,value))]
+                [_
+                  `(stdlib.format.debug-child-resolved!
+                    ,(comptime.type-expr element)
+                    (deref ,value)
+                    ,formatter
+                    ,context)]))
+            (if (string.eq kind "box")
+              `(stdlib.format.debug-child-dispatch!
+                ,formatter
+                ,context
+                stdlib.format.debug-box-element!
+                ,(comptime.type-expr (box-element-type T))
+                ,value)
+              ;; Replay validates that the renderer matches its own anchor tuple.
+              (if (if (string.eq kind "tuple")
+                (if (= (tuple-element-count T) 2)
+                  (if (string.eq
+                    (type-kind (tuple-element-type T 0))
+                    "function")
+                    (string.eq (type-kind (tuple-element-type T 1)) "tuple")
+                    false)
                   false)
                 false)
-              false)
-              `(stdlib.format.debug-arguments!
-                ,(comptime.type-expr T)
-                ,value
-                ,formatter)
-              (let
-                [common : comptime.Expr `(stdlib.format.debug-layout ,context)]
-                [rendered : comptime.Expr
-                  (if integer?
-                    (let
-                      [name : String
-                        (comptime.syntax-name-fresh "__tl_debug_integer")]
-                      [v : comptime.Expr (comptime.expr-var name)]
-                      [signed? : bool
+                `(stdlib.format.debug-arguments!
+                  ,(comptime.type-expr T)
+                  ,value
+                  ,formatter)
+                (if (match kind
+                  ["tuple" true]
+                  ["array" true]
+                  ["dyn-array" true]
+                  ["slice" true]
+                  [_ false])
+                  `(stdlib.format.debug-registration-call!
+                    ,T
+                    ,value
+                    ,formatter
+                    ,context)
+                  (let
+                    [common : comptime.Expr
+                      `(stdlib.format.debug-layout ,context)]
+                    [rendered : comptime.Expr
+                      (if integer?
+                        (let
+                          [name : String
+                            (comptime.syntax-name-fresh "__tl_debug_integer")]
+                          [v : comptime.Expr (comptime.expr-var name)]
+                          [signed? : bool
+                            (match kind
+                              ["i8" true]
+                              ["i16" true]
+                              ["i32" true]
+                              ["i64" true]
+                              [_ false])]
+                          [bits : comptime.Expr
+                            (match kind
+                              ["i8" `(cast (cast ,v : u8) : u64)]
+                              ["i16" `(cast (cast ,v : u16) : u64)]
+                              ["i32" `(cast (cast ,v : u32) : u64)]
+                              [_ `(cast ,v : u64)])]
+                          (comptime.expr-let-scope
+                            name
+                            value
+                            `(stdlib.format.debug-integer
+                              (cast ,v : i64)
+                              ,bits
+                              ,(comptime.expr-bool signed?)
+                              ,options)))
                         (match kind
-                          ["i8" true]
-                          ["i16" true]
-                          ["i32" true]
-                          ["i64" true]
-                          [_ false])]
-                      [bits : comptime.Expr
-                        (match kind
-                          ["i8" `(cast (cast ,v : u8) : u64)]
-                          ["i16" `(cast (cast ,v : u16) : u64)]
-                          ["i32" `(cast (cast ,v : u32) : u64)]
-                          [_ `(cast ,v : u64)])]
-                      (comptime.expr-let-scope
-                        name
-                        value
-                        `(stdlib.format.debug-integer
-                          (cast ,v : i64)
-                          ,bits
-                          ,(comptime.expr-bool signed?)
-                          ,options)))
-                    (match kind
-                      ["bool"
-                        `(stdlib.format.format-apply-options
-                          (if ,value
-                            "true"
-                            "false")
-                          false
-                          ,common)]
-                      ["unit"
-                        `(begin
-                          ,value
-                          (stdlib.format.format-apply-options
-                            "()"
-                            false
-                            ,common))]
-                      ["char" `(stdlib.format.format-debug-char-core ,value)]
-                      ["string"
-                        `(stdlib.format.format-debug-string-core (& ,value))]
-                      ["f32" `(stdlib.format.debug-float32 ,value ,common)]
-                      ["f64" `(stdlib.format.debug-float64 ,value ,common)]
-                      ["ptr"
-                        `(stdlib.format.debug-pointer
-                          (ptr->int ,value)
-                          ,context)]
-                      ["mut-ptr"
-                        `(stdlib.format.debug-pointer
-                          (ptr->int ,value)
-                          ,context)]
-                      [_
-                        (comptime.comptime-error
-                          (comptime.string-append
-                            "format: Debug is not implemented for type "
-                            (type-key T)))]))]
-                `(stdlib.format.formatter-write-string! ,formatter ,rendered)))))))))
+                          ["bool"
+                            `(stdlib.format.format-apply-options
+                              (if ,value
+                                "true"
+                                "false")
+                              false
+                              ,common)]
+                          ["unit"
+                            `(begin
+                              ,value
+                              (stdlib.format.format-apply-options
+                                "()"
+                                false
+                                ,common))]
+                          ["char"
+                            `(stdlib.format.format-debug-char-core ,value)]
+                          ["string"
+                            `(stdlib.format.format-debug-string-core (& ,value))]
+                          ["f32" `(stdlib.format.debug-float32 ,value ,common)]
+                          ["f64" `(stdlib.format.debug-float64 ,value ,common)]
+                          ["ptr"
+                            `(stdlib.format.debug-pointer
+                              (ptr->int ,value)
+                              ,context)]
+                          ["mut-ptr"
+                            `(stdlib.format.debug-pointer
+                              (ptr->int ,value)
+                              ,context)]
+                          [_
+                            (comptime.comptime-error
+                              (comptime.string-append
+                                "format: Debug is not implemented for type "
+                                (type-key T)))]))]
+                    `(stdlib.format.formatter-write-string!
+                      ,formatter
+                      ,rendered)))))))))))
 
 ;: Whether this Formatter can accept another write.
 (define (debug-formatter-ready? [formatter : (& Formatter)]) : bool
@@ -2243,6 +2499,21 @@
   [prefix-kind : comptime.Expr]
   [prefix : comptime.Expr]
   [value : comptime.Expr]) : unit
+  `(stdlib.format.debug-builder-render!
+    ,state-expr
+    ,prefix-kind
+    ,prefix
+    stdlib.format.debug-render-resolved!
+    ,(comptime.type-expr (comptime.expr-type value))
+    ,value))
+
+;: Apply the same punctuation and depth guard to a statically selected renderer.
+(defmacro (debug-builder-render!
+  [state-expr : comptime.Expr]
+  [prefix-kind : comptime.Expr]
+  [prefix : comptime.Expr]
+  [render : comptime.Expr]
+  [operands : comptime.Expr ...]) : unit
   (let
     [name : String (comptime.syntax-name-fresh "__tl_debug_builder")]
     [state : comptime.Expr (comptime.expr-var name)]
@@ -2269,7 +2540,11 @@
         `(stdlib.format.debug-builder-before! ,state)
         `(begin
           ,write-prefix
-          (stdlib.format.debug-child! ,formatter ,context ,value)
+          (stdlib.format.debug-child-dispatch!
+            ,formatter
+            ,context
+            ,render
+            ,@operands)
           (stdlib.format.debug-builder-after! ,state))))))
 
 ;: Write a named field prefix and the space before its value.
@@ -3397,6 +3672,9 @@
 
 ;: Classify and bind one direct format operand before continuing expansion.
 ;:
+;: Reborrow mutable operands for the capture lifetime. Their original
+;: reference kind remains visible to every selector; Debug takes its
+;: shared view only inside the child-depth guard.
 ;: Matching the direct operand preserves a call callee's compiler-owned syntax
 ;: identity. The private marker emitted by `named` is consumed here; every other
 ;: call is reconstructed as an ordinary positional value.
@@ -3569,8 +3847,16 @@
                                             ["string" 1]
                                             ["struct" 1]
                                             ["enum" 1]
+                                            ["box" 1]
+                                            ["array" 1]
+                                            ["dyn-array" 1]
+                                            ["tuple" 1]
                                             ["region" 1]
                                             [_ 0])]
+                                        [anchor : comptime.Expr
+                                          (if (string.eq value-kind "mut-ref")
+                                            `(&mut (deref ,argument-value))
+                                            argument-value)]
                                         [fresh-name : String
                                           (comptime.syntax-name-fresh
                                             (comptime.string-append
@@ -3603,7 +3889,7 @@
                                               (comptime.expr-list-cons
                                                 fresh-var
                                                 (comptime.expr-list-cons
-                                                  argument-value
+                                                  anchor
                                                   (comptime.expr-list-empty))))))))))]
                               [_
                                 (if (!= named-state 0)
@@ -3632,8 +3918,16 @@
                                               1))]
                                         ["struct" 1]
                                         ["enum" 1]
+                                        ["box" 1]
+                                        ["array" 1]
+                                        ["dyn-array" 1]
+                                        ["tuple" 1]
                                         ["region" 1]
                                         [_ 0])]
+                                    [anchor : comptime.Expr
+                                      (if (string.eq value-kind "mut-ref")
+                                        `(&mut (deref ,argument))
+                                        argument)]
                                     [fresh-name : String
                                       (comptime.syntax-name-fresh
                                         (comptime.string-append
@@ -3666,7 +3960,7 @@
                                           (comptime.expr-list-cons
                                             fresh-var
                                             (comptime.expr-list-cons
-                                              argument
+                                              anchor
                                               (comptime.expr-list-empty))))))))]))]
                         [_
                           (comptime.comptime-error
@@ -3690,8 +3984,7 @@
 ;: Bind supplied arguments, validate a completed plan, and emit it into the
 ;: sink named by `stream-formatter`: `__tl_format_string_sink` builds one flat
 ;: `str-cat`, `__tl_format_retained_sink` finishes a retained Arguments
-;: package, and any other expression is a formatter stack-cell address that
-;: receives immediate writer calls.
+;: package, and any other expression supplies the exclusive Formatter borrow.
 (defmacro (format-expand
   [plan : comptime.Expr]
   [argument-carrier : comptime.Expr]
@@ -5740,6 +6033,8 @@
                       [source : comptime.Expr
                         (tuple-element-type anchors-type index)]
                       [borrowed-anchor? : bool (>= kind 2)]
+                      [direct-mutable? : bool
+                        (string.eq (type-kind source) "mut-ref")]
                       ;; Preserve Debug's distinction between a checked
                       ;; reference operand and a borrow used for transport.
                       [transport? : bool
@@ -5764,39 +6059,51 @@
                             (comptime.int->string index)))]
                       [variable : comptime.Expr
                         (comptime.expr-var binding-name)]
+                      [operand : comptime.Expr variable]
                       [init : comptime.Expr
                         (if borrowed-anchor?
                           projection
                           (if transport?
                             `(& ,projection)
                             projection))]
-                      ;; A positional mutable byte view is held by the anchor
-                      ;; tuple. Replay can only reborrow it for reading.
-                      (if (< kind 2)
-                        (match (type-kind source)
-                          ["mut-ref"
-                            (match (type-kind
-                              (comptime.reference-element-type source))
-                              ["bytes" (set! init `(& ,projection))]
-                              [_ unit])]
-                          [_ unit])
+                      ;; Byte views support a checked shared reborrow. Leave
+                      ;; other mutable references in place in the tuple.
+                      (if direct-mutable?
+                        (if borrowed-anchor?
+                          unit
+                          (let
+                            [element : comptime.Expr
+                              (comptime.reference-element-type source)]
+                            [element-kind : String (type-kind element)]
+                            (if (string.eq element-kind "bytes")
+                              (begin
+                                (set! init `(& ,projection))
+                                (set! direct-mutable? false))
+                              unit)))
                         unit)
-                      (set!
-                        bindings
-                        (comptime.expr-list-cons
-                          (comptime.expr-begin-unit
-                            (comptime.expr-list-cons
-                              variable
+                      (if direct-mutable?
+                        (set!
+                          operand
+                          `(__tl_format_typed_argument ,source 0 ,projection))
+                        unit)
+                      (if direct-mutable?
+                        unit
+                        (set!
+                          bindings
+                          (comptime.expr-list-cons
+                            (comptime.expr-begin-unit
                               (comptime.expr-list-cons
-                                init
-                                (comptime.expr-list-empty))))
-                          bindings))
+                                variable
+                                (comptime.expr-list-cons
+                                  init
+                                  (comptime.expr-list-empty))))
+                            bindings)))
                       (if (if (= kind 0)
                         true
                         (= kind 2))
                         (set!
                           positional
-                          (comptime.expr-list-cons variable positional))
+                          (comptime.expr-list-cons operand positional))
                         (match (comptime.expr-list-nth name-items index)
                           [(comptime.Expr.Var name)
                             (set!
@@ -5804,9 +6111,7 @@
                               (comptime.expr-list-cons
                                 (comptime.expr-string name)
                                 names))
-                            (set!
-                              named
-                              (comptime.expr-list-cons variable named))]
+                            (set! named (comptime.expr-list-cons operand named))]
                           [_
                             (comptime.comptime-error
                               "format: internal retained argument name is malformed")])))]

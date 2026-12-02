@@ -46,11 +46,11 @@
   (:opaque)
   (snapshot config.ResolverConfig)
   (generation i64)
-  (answers cache.Cache))
+  (answers (__tl_dyn-array cache.Cache)))
 
-;: One resolver with exclusive mutation and a single arena-owned state slot.
+;: One resolver with exclusive mutation and a single arena-owned cache slot.
 (defstruct Resolver
-  (state (Box ResolverState) (:opaque)))
+  (state ResolverState (:opaque)))
 
 ;: Construction from a prepared snapshot or a bounded preparation failure.
 (defenum OpenResult
@@ -69,22 +69,20 @@
     [_ (ConfigMalformed error)]))
 
 ;: Open at an explicit nonnegative generation. The prepared snapshot is moved
-;: into a state slot in the active arena. The cache uses fixed inline storage.
+;: into the resolver and the cache is zeroed in its final arena storage.
 (define (open [prepared : config.ResolverConfigResult] [generation : i64]) : OpenResult
   (when (< generation 0) (return (OpenFailed (InvalidRequest))))
   (match prepared
     [(ResolverConfigErr error) (OpenFailed (config-failure error))]
     [(ResolverConfigOk snapshot)
-      (Opened
-        (Resolver (box (ResolverState snapshot generation (cache.empty)))))]))
+      (Opened (Resolver (ResolverState snapshot generation (cache.allocate))))]))
 
 ;: Read the currently published generation.
 (define (generation [resolver : (& Resolver)]) : i64
-  (deref resolver.state).generation)
+  resolver.state.generation)
 
-;: Publish a fully prepared snapshot and empty cache with one replacement.
-;: Reload reuses the owner's state slot. The detached previous state is dropped
-;: on return.
+;: All fallible checks precede mutation under the exclusive resolver borrow.
+;: Reset the published fields in place, including the cache clock.
 (define (reload!
   [resolver : (&mut Resolver)]
   [prepared : config.ResolverConfigResult]) : ReloadResult
@@ -92,16 +90,12 @@
     [(ResolverConfigErr error) (ReloadFailed (config-failure error))]
     [(ResolverConfigOk snapshot)
       (when
-        (= (deref resolver.state).generation 9223372036854775807)
+        (= resolver.state.generation 9223372036854775807)
         (return (ReloadFailed (LimitExceeded))))
-      (let
-        [next : ResolverState
-          (ResolverState
-            snapshot
-            (+ (deref resolver.state).generation 1)
-            (cache.empty))]
-        [_previous : ResolverState (replace! (deref resolver.state) next)]
-        (Reloaded))]))
+      (set! resolver.state.snapshot snapshot)
+      (cache.reset! (&mut (array-ref resolver.state.answers 0)))
+      (set! resolver.state.generation (+ resolver.state.generation 1))
+      (Reloaded)]))
 
 ;: The original question owns the first edge, and each target owns the next.
 ;: The exact ordered targets therefore encode both the edges and terminal.
@@ -325,7 +319,7 @@
       [(QuestionMiss) unit]
       [(HaveAnswer answer fresh?) (return (HaveAnswer answer fresh?))]
       [(QuestionFailed error) (return (QuestionFailed error))])
-    (match (cache.lookup! (&mut state.answers) (& question) now)
+    (match (cache.lookup! (&mut (array-ref state.answers 0)) (& question) now)
       [(CacheMiss) unit]
       [(LookupTimeError) (return (QuestionFailed (ClockUnavailable)))]
       [(NegativeHit kind)
@@ -451,12 +445,12 @@
                     (> count 0)
                     (has-positive?
                       (& (deref staging))
-                      (& state.answers)
+                      (& (array-ref state.answers 0))
                       (& name)
                       now)
                     (has-positive?
                       (& (deref staging))
-                      (& state.answers)
+                      (& (array-ref state.answers 0))
                       (& denied)
                       now))
                   (return (ResolveFailed (ServerFailure)))))
@@ -507,7 +501,7 @@
     (let
       [planned : PreparedPlan
         (with-scratch
-          (prepare (& (deref resolver.state).snapshot) input request.family))]
+          (prepare (& resolver.state.snapshot) input request.family))]
       (match (query.clock-check (&mut budget) request.deadline)
         [(Stopped error) (return (ResolveFailed (query-failure error)))]
         [(Ready _) unit])
@@ -518,7 +512,7 @@
             [staging : Staging (Staging (make-array Staged 12) 0)]
             [result : ResolveResult
               (resolve-plan!
-                (&mut (deref resolver.state))
+                (&mut resolver.state)
                 (& plan)
                 (&mut budget)
                 (&mut staging))]
@@ -529,5 +523,8 @@
             (match (query.clock-check (&mut budget) request.deadline)
               [(Stopped error) (ResolveFailed (query-failure error))]
               [(Ready now)
-                (commit! (& staging) (&mut (deref resolver.state).answers) now)
+                (commit!
+                  (& staging)
+                  (&mut (array-ref resolver.state.answers 0))
+                  now)
                 result]))]))))

@@ -62,8 +62,11 @@
 
 ;: Construct an empty cache in the caller's inline storage.
 (define (empty) : Cache
-  (Cache
-    (CacheStorage 0 0 0 (make-array CacheEntry 256) (make-array u8 255976))))
+  (array-ref (make-array Cache 1) 0))
+
+;: Allocate one zeroed cache directly in its final arena storage.
+(define (allocate) : (__tl_dyn-array Cache)
+  (__tl_make-array Cache 1))
 
 ;: Full retained size, covering padding and unused capacity.
 (define (retained-bytes) : i64
@@ -242,6 +245,12 @@
   (set! cache.storage.payload (make-array u8 255976))
   (set! cache.storage.count 0)
   (set! cache.storage.used 0))
+
+;: Begin a new snapshot generation with an empty cache and a fresh clock.
+(define (reset! [cache : (&mut Cache)]) : unit
+  (set! cache.storage.count 0)
+  (set! cache.storage.used 0)
+  (set! cache.storage.last-now 0))
 
 ;: The resolver cache handles the same two question types as the DNS encoder.
 (define (supported-question? [question : (& wire.DnsQuestion)]) : bool

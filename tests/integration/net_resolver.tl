@@ -1,3 +1,4 @@
+(import stdlib.thread)
 (import stdlib.byte_buf)
 (import stdlib.io)
 (import stdlib.iterator)
@@ -759,7 +760,25 @@
               "a DNS miss releases all exchange storage"))
           (finish))))))
 
+(define (open-and-reload-on-worker [generation : i64]) : i64
+  (let
+    [state (open "" "nameserver 192.0.2.53" generation)]
+    (match (resolver.reload! (&mut state) (prepared "" "nameserver 192.0.2.54"))
+      [(Reloaded) (resolver.generation (& state))]
+      [_ (io.panic "worker reload")])))
+
+(define (worker-stack) : unit
+  (match (unsafe
+    (thread.spawn open-and-reload-on-worker 41))
+    [(ThreadSpawnOk handle)
+      (match (unsafe
+        (thread.join handle))
+        [(ThreadJoinOk result) (expect (= result 42) "worker generation")]
+        [_ (io.panic "worker join")])]
+    [_ (io.panic "worker spawn")]))
+
 (define (main) : i64
+  (worker-stack)
   (local-cases)
   (stop-after-planning)
   (receipt-expiry)

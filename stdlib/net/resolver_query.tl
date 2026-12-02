@@ -767,8 +767,12 @@
       [(Udp) raw]
       [(Tcp) (frame-question (& raw))])))
 
-;: Allocate buffers and a fresh socket cell in exchange scratch. Bind, connect,
-;: I/O and close run in the calling arena for the injected callbacks.
+;: Callback-visible staging comes from this program-lifetime pool.
+(define socket-buffers : net.TransferPool
+  (net.transfer-pool))
+
+;: Allocate DNS packet storage and the private owner cell in exchange scratch.
+;: The adapter receives program-lived staging. All callbacks run in the calling arena.
 (define (exchange-with-adapter
   [budget : (&mut QueryBudget)]
   [attempt : Attempt]
@@ -807,7 +811,8 @@
               (match (net.bind-datagram!
                 (&mut socket)
                 (wildcard attempt.remote)
-                limits)
+                limits
+                socket-buffers)
                 [(Err error) (socket-failure error)]
                 [(Ok)
                   (let
@@ -828,7 +833,11 @@
               ([socket
                   (in-arena scratch (net.unopened-stream adapter))
                   net.cleanup-tcp-stream])
-              (match (net.open-stream! (&mut socket) attempt.remote limits)
+              (match (net.open-stream!
+                (&mut socket)
+                attempt.remote
+                limits
+                socket-buffers)
                 [(Err error) (socket-failure error)]
                 [(Ok)
                   (let

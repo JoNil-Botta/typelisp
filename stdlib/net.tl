@@ -10,6 +10,7 @@
 ;#     [(Address endpoint) (if (= (net.socket-addr-port endpoint) 0) 42 1)]
 ;#     [(AddressError _) 1]))
 ;# ```
+(import stdlib.arena)
 (import stdlib.byte_buf)
 (import stdlib.local_ipc)
 (import stdlib.net.ip)
@@ -283,7 +284,7 @@
 ;: Create, accept and duplicate make native handles non-inheritable before
 ;: publication, and close unpublished resources on every failure path.
 ;: Native sockets remain nonblocking; waits <= local_ipc.wait-slice-ms; stream
-;: writes suppress SIGPIPE. No callback retains buffers after returning.
+;: writes suppress SIGPIPE. A callback may keep its owned buffer and return a replacement.
 (defstruct NetAdapter
   (context i64)
   (now-ms (-> i64 i64))
@@ -307,6 +308,170 @@
     stream-transfer-max
     length))
 
+;: Only this module can issue a buffer for exchange-scoped socket state.
+(defstruct Transfer
+  (:opaque)
+  (buffer byte_buf.ByteBuf))
+
+;: A free slot contains one exclusive owner. Moving it out leaves an empty slot.
+(defstruct TransferStack
+  (:opaque)
+  (slots (__tl_dyn-array Transfer))
+  (count i64))
+
+;: The two free stacks and their allocation home are process-wide. The lock
+;: protects checkout, return, and initialization. No callback runs under it.
+(defstruct TransferBank
+  (:opaque)
+  (home arena.Arena)
+  (streams TransferStack)
+  (datagrams TransferStack)
+  (initialized? bool)
+  (lock i64))
+
+;: Ordinary socket construction does not allocate or initialize the pool.
+(define transfer-bank : TransferBank
+  (TransferBank
+    (arena.current)
+    (TransferStack (__tl_make-array Transfer 0) 0)
+    (TransferStack (__tl_make-array Transfer 0) 0)
+    false
+    0))
+
+;: Acquire the process-wide free-stack lock.
+(unsafe
+  (define (lock-transfers!) : unit
+    (while (!=
+      (unsafe
+        (atomic-cas! (ptr-addr-of transfer-bank.lock) 0 1))
+      0)
+      unit)))
+
+;: Release the process-wide free-stack lock.
+(unsafe
+  (define (unlock-transfers!) : unit
+    (unsafe
+      (atomic-store! (ptr-addr-of transfer-bank.lock) 0))))
+
+;: Seed one buffer per protocol. The shared arena lives as long as any adapter.
+(define (prepare-transfers!) : unit
+  (unsafe
+    (lock-transfers!))
+  (unless
+    transfer-bank.initialized?
+    (set! transfer-bank.home (arena.make-atomic))
+    (set!
+      transfer-bank.streams
+      (in-arena
+        transfer-bank.home
+        (TransferStack
+          (__tl_make-array
+            (Transfer
+              (byte_buf.from-array (__tl_make-array u8 stream-transfer-max))))
+          1)))
+    (set!
+      transfer-bank.datagrams
+      (in-arena
+        transfer-bank.home
+        (TransferStack
+          (__tl_make-array
+            (Transfer (byte_buf.from-array (__tl_make-array u8 datagram-max))))
+          1)))
+    (set! transfer-bank.initialized? true))
+  (unsafe
+    (unlock-transfers!)))
+
+;: The compile-profile lifetime ledger can snapshot this arena while exchanges are idle.
+(cfg
+  compile-profile
+  (define (transfer-pool-profile-root) : i64
+    (prepare-transfers!)
+    (in-arena transfer-bank.home (arena.tl_arena_current))))
+
+;: Take the last idle buffer or allocate at a new high-water mark.
+(define (take-transfer! [stack : (&mut TransferStack)] [capacity : i64]) : Transfer
+  (if (= stack.count 0)
+    (in-arena
+      transfer-bank.home
+      (Transfer (byte_buf.from-array (__tl_make-array u8 capacity))))
+    (begin
+      (set! stack.count (- stack.count 1))
+      (replace! (array-ref stack.slots stack.count) (Transfer (empty-payload))))))
+
+;: Move one permanent owner out of the appropriate stack.
+(define (checkout-transfer [kind : SocketKind]) : Transfer
+  (prepare-transfers!)
+  (unsafe
+    (lock-transfers!))
+  (let
+    [transfer
+      (if (= (kind-code kind) 3)
+        (take-transfer! (&mut transfer-bank.datagrams) datagram-max)
+        (take-transfer! (&mut transfer-bank.streams) stream-transfer-max))]
+    (unsafe
+      (unlock-transfers!))
+    transfer))
+
+;: Only this module can issue a checkout against the prepared program-lifetime pool.
+(defstruct TransferPool
+  (checkout (-> SocketKind Transfer) (:opaque)))
+
+;: Initialize the shared pool before the first exchange and issue its checkout operation.
+(define (transfer-pool) : TransferPool
+  (prepare-transfers!)
+  (TransferPool checkout-transfer))
+
+;: Return an exclusive owner. Grow the free-stack descriptors in the same home.
+(define (push-transfer! [stack : (&mut TransferStack)] [transfer : Transfer]) : unit
+  (if (< stack.count (array-length stack.slots))
+    (set! (array-ref stack.slots stack.count) transfer)
+    (in-arena transfer-bank.home (__tl_array-push! stack.slots transfer)))
+  (set! stack.count (+ stack.count 1)))
+
+;: A receipt identifies the original program-lived backing allocation.
+(defstruct TransferReceipt
+  (:opaque)
+  (base u64)
+  (capacity i64))
+
+;: Ordinary public sockets own their caller-allocated transfer buffer.
+(defenum BufferOrigin
+  (CallerBuffer)
+  (PoolBuffer TransferReceipt))
+
+;: Compare the underlying allocation. An address is never converted back to a pointer.
+(unsafe
+  (define (transfer-id [buffer : (& byte_buf.ByteBuf)]) : u64
+    (unsafe
+      (ptr->int (__tl_array-data buffer.slots)))))
+
+;: No safe constructor accepts an arbitrary ByteBuf for pooling. Only the exact
+;: allocation named by the receipt may return. A replacement belongs to the
+;: exchange. Its adapter may retain the original even after socket cleanup.
+(define (return-transfer!
+  [receipt : TransferReceipt]
+  [buffer : byte_buf.ByteBuf]) : unit
+  (when
+    (and
+      (=
+        receipt.base
+        (unsafe
+          (transfer-id (& buffer))))
+      (= receipt.capacity (array-length buffer.slots)))
+    (set! buffer.len receipt.capacity)
+    (let
+      [index : i64 0]
+      (while (< index receipt.capacity)
+        (set! (array-ref buffer.slots index) (cast 0 : u8))
+        (+= index 1)))
+    (unsafe
+      (lock-transfers!))
+    (if (= receipt.capacity datagram-max)
+      (push-transfer! (&mut transfer-bank.datagrams) (Transfer buffer))
+      (push-transfer! (&mut transfer-bank.streams) (Transfer buffer)))
+    (unsafe
+      (unlock-transfers!))))
+
 ;: Private owner storage; kind and adapter identity never come from a wrapper.
 (defstruct SocketState
   (:opaque)
@@ -314,6 +479,7 @@
   (kind SocketKind)
   (family i64)
   (adapter NetAdapter)
+  (transfer-origin BufferOrigin)
   (buffer byte_buf.ByteBuf))
 
 ;: Allocate state and its atomic generation together as one initialized element.
@@ -384,14 +550,21 @@
                 current.kind
                 current.family
                 current.adapter
+                (CallerBuffer)
                 current.buffer)))
           (let
             [reply : NetReply
               (unsafe
                 (dispatch-state state (request (Close) kind token)))]
             [step : NetStep reply.step]
-            (unsafe
-              (restore-buffer state reply.buffer))
+            (match current.transfer-origin
+              [(CallerBuffer)
+                (unsafe
+                  (restore-buffer state reply.buffer))]
+              [(PoolBuffer receipt)
+                (unsafe
+                  (restore-buffer state (empty-payload)))
+                (return-transfer! receipt reply.buffer)])
             (match step
               [(Complete) (Ok)]
               [(Interrupt) (Err (error (Interrupted)))]
@@ -471,7 +644,10 @@
               kind
               family
               adapter
-              (byte_buf.ByteBuf (__tl_make-array u8 capacity) capacity))
+              (CallerBuffer)
+              (if (< token 0)
+                (empty-payload)
+                (byte_buf.ByteBuf (__tl_make-array u8 capacity) capacity)))
             0))]
       (SocketOwner
         (unsafe
@@ -589,6 +765,7 @@
             current.kind
             current.family
             current.adapter
+            current.transfer-origin
             buffer))))))
 
 ;: Only duplication and accept may publish a resource after construction.
@@ -764,7 +941,7 @@
       (adapter.dispatch
         adapter.context
         (request (Close) kind token)
-        (byte_buf.new))
+        (empty-payload))
       unit)
     unit))
 
@@ -883,7 +1060,8 @@
   [owner : (&mut SocketOwner)]
   [kind : SocketKind]
   [address : SocketAddr]
-  [limits : NetLimits]) : NetStatus
+  [limits : NetLimits]
+  [pool : TransferPool]) : NetStatus
   (unless
     (and
       (= owner.generation 0)
@@ -901,31 +1079,43 @@
     (match (create-token current.adapter kind address limits)
       [(CreateError failure) (Err failure)]
       [(NewToken created)
-        (unsafe
-          (ptr-write!
-            owner.state
-            (SocketState
-              created.token
-              kind
-              (address-family address)
-              current.adapter
-              current.buffer)))
-        (unsafe
-          (finish-create! owner.state created limits))])))
+        (let
+          [issued (pool.checkout kind)]
+          [buffer issued.buffer]
+          [origin
+            (PoolBuffer
+              (TransferReceipt
+                (unsafe
+                  (transfer-id (& buffer)))
+                (array-length buffer.slots)))]
+          (unsafe
+            (ptr-write!
+              owner.state
+              (SocketState
+                created.token
+                kind
+                (address-family address)
+                current.adapter
+                origin
+                buffer)))
+          (unsafe
+            (finish-create! owner.state created limits)))])))
 
 ;: Connect a fresh unopened stream. Failure leaves it closed.
 (define (open-stream!
   [stream : (&mut TcpStream)]
   [address : SocketAddr]
-  [limits : NetLimits]) : NetStatus
-  (open-owner! (&mut stream.owner) (Stream) address limits))
+  [limits : NetLimits]
+  [pool : TransferPool]) : NetStatus
+  (open-owner! (&mut stream.owner) (Stream) address limits pool))
 
 ;: Bind a fresh unopened datagram. Failure leaves it closed.
 (define (bind-datagram!
   [socket : (&mut UdpSocket)]
   [address : SocketAddr]
-  [limits : NetLimits]) : NetStatus
-  (open-owner! (&mut socket.owner) (Datagram) address limits))
+  [limits : NetLimits]
+  [pool : TransferPool]) : NetStatus
+  (open-owner! (&mut socket.owner) (Datagram) address limits pool))
 
 ;: Connected TCP stream or construction error; no half-connected public value.
 (defenum TcpStreamResult

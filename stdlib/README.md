@@ -377,8 +377,8 @@ data independently of the Resolver.
 
 Prepare reloads with the configuration provider, then pass the prepared
 result to `resolver.reload!`. The Resolver increments the generation and
-publishes the new snapshot and empty cache together in its existing state
-slot. A preparation error or generation overflow preserves the previous
+publishes the new snapshot under the exclusive resolver borrow and empties
+the existing cache in place. A preparation error or generation overflow preserves the previous
 generation and cache.
 
 ```lisp
@@ -414,6 +414,13 @@ and a callback that draws a fresh unpredictable `u16` from caller-supplied
 entropy. The adapter implements connected UDP delivery and TCP streams. It
 binds UDP port zero to a randomized ephemeral port and delivers packets
 only for the connected remote and assigned local endpoint.
+
+Each exchange releases its private socket state and DNS packet storage on
+close. An adapter receives an owned staging buffer and may retain it and
+return a replacement. The resolver pools only the original allocation when
+the adapter gives it back, clearing it before another exchange uses it.
+One UDP and one TCP buffer are prepared on import. Overlapping checkouts
+and buffers kept by adapters can increase the process-lifetime allocation.
 
 The resolver tries the snapshot's servers in order for up to two rounds.
 EDNS downgrade and TCP fallback share the current server attempt's

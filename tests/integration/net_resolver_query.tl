@@ -595,6 +595,45 @@
         [_ (io.panic "unexpected adapter operation")])]
     (net.NetReply step buffer 1)))
 
+(define retain-on-connect? : bool
+  false)
+(define check-next-checkout? : bool
+  false)
+(define checked-replacement? : bool
+  false)
+(define kept : byte_buf.ByteBuf
+  (net.empty-payload))
+
+(define (retaining-dispatch
+  [ctx : i64]
+  [req : net.NetRequest]
+  [buffer : byte_buf.ByteBuf]) : net.NetReply
+  (when
+    (and (= req.operation (ConnectDatagram)) check-next-checkout?)
+    (expect (= (byte_buf.ref (& buffer) 0) 0) "clean buffer on next checkout")
+    (set! check-next-checkout? false))
+  (let
+    [reply (dispatch ctx req buffer)]
+    (when
+      (and (= req.operation (ConnectDatagram)) retain-on-connect?)
+      (set! retain-on-connect? false)
+      (set! kept (byte_buf.set! reply.buffer 0 (cast 73 : u8)))
+      (let
+        [replacement
+          (byte_buf.from-array (__tl_make-array u8 net.datagram-max))]
+        (return
+          (net.NetReply
+            reply.step
+            (byte_buf.set! replacement 0 (cast 19 : u8))
+            reply.calls))))
+    (when
+      (and (= req.operation (LocalAddress)) (not checked-replacement?))
+      (expect
+        (= (byte_buf.ref (& reply.buffer) 0) 19)
+        "adapter receives its replacement")
+      (set! checked-replacement? true))
+    reply))
+
 (define (resolve-with
   [text : (& str)]
   [qtype : u16]
@@ -968,8 +1007,70 @@
         [_ (io.panic "fixture snapshot")])]
     [_ (io.panic "fixture name")]))
 
+(cfg compile-profile (import compiler_allocation_profile as ledger))
+
+(cfg
+  compile-profile
+  (define pool-before : i64
+    0))
+
+(cfg
+  compile-profile
+  (define (pool-bump-bytes) : i64
+    (ledger.compiler-allocation-profile-arena-bump-bytes
+      (net.transfer-pool-profile-root))))
+
+(define (keep-across-exchanges) : unit
+  (match (names.parse "a.test.")
+    [(DnsNameOk name)
+      (match (config.parse-linux
+        (byte_buf.str-as-bytes "")
+        (byte_buf.str-as-bytes "nameserver 192.0.2.53"))
+        [(ResolverConfigOk snapshot)
+          (cfg compile-profile (set! pool-before (pool-bump-bytes)))
+          (set! retain-on-connect? true)
+          (for [pass (iterator.range 0 34)]
+            (reset! (Address))
+            (when (> pass 0) (set! check-next-checkout? true))
+            (check-positive
+              (query.resolve
+                (& name)
+                1
+                (& snapshot)
+                1000
+                (query.Capabilities
+                  (net.NetAdapter 0 now-ms retaining-dispatch)
+                  fresh-id
+                  canceled))
+              60
+              0
+              (Udp)
+              true)
+            (check-cleanup 1)
+            (cfg
+              compile-profile
+              (let
+                [used (pool-bump-bytes)]
+                (if (= pass 1)
+                  (expect
+                    (>= (- used pool-before) net.datagram-max)
+                    "replacement checkout has its own backing")
+                  (expect
+                    (= used pool-before)
+                    "steady checkouts reuse the permanent pool"))
+                (set! pool-before used)))
+            (expect
+              (and checked-replacement? (not check-next-checkout?))
+              "buffer was delivered")
+            (expect
+              (= (byte_buf.ref (& kept) 0) 73)
+              "adapter keeps original beyond close"))]
+        [_ (io.panic "fixture snapshot")])]
+    [_ (io.panic "fixture name")]))
+
 (define (main) : i64
   (cfg compile-profile (tcp-miss-allocations))
+  (keep-across-exchanges)
   (run-basic)
   (run-transport)
   (run-answers)

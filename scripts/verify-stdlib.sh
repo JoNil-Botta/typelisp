@@ -179,6 +179,7 @@ hash.tl
 hashmap.tl
 leb128.tl
 net/dns/wire.tl
+net/http_body_decode.tl
 net/http_body_encode.tl
 net/http_head_codec.tl
 net/http_trailer.tl
@@ -188,6 +189,7 @@ net/ip.tl
 net/dns_name.tl
 net/resolver_config.tl
 net/resolver_config_linux.tl
+net/resolver_policy.tl
 net/tls_transcript.tl
 net/tls_wire.tl
 net/url.tl
@@ -200,6 +202,8 @@ local_ipc_fake.tl
 local_ipc_linux.tl
 net.tl
 net_fake.tl
+net_linux.tl
+net_linux_sys.tl
 math.tl
 msvc.tl
 option.tl

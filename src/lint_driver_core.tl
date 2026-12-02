@@ -1885,7 +1885,7 @@
 (define (selfhost-lint-report-source-error
   [diag : (& cdiag.CompilerDiagnostic)]) : i64
   (if (events.machine?)
-    (cdiag.compiler-diagnostic-emit! diag "")
+    (compiler_driver_core.compiler-driver-emit-diagnostic! diag)
     (io.print-error (cdiag.compiler-diagnostic-render-tool-source diag)))
   (match (cdiag.compiler-diagnostic-code diag)
     [(CompilerDiagnosticSomeString code)
@@ -4029,7 +4029,7 @@
               1)))]
       [(Err diag)
         (if (events.machine?)
-          (cdiag.compiler-diagnostic-emit! (deref diag) "")
+          (compiler_driver_core.compiler-driver-emit-diagnostic! (deref diag))
           (io.print-error
             (cdiag.compiler-diagnostic-render-tool-source (deref diag))))
         1])))
@@ -4108,7 +4108,7 @@
               1)))]
       [(Err diag)
         (if (events.machine?)
-          (cdiag.compiler-diagnostic-emit! (deref diag) "")
+          (compiler_driver_core.compiler-driver-emit-diagnostic! (deref diag))
           (io.print-error
             (cdiag.compiler-diagnostic-render-tool-source (deref diag))))
         1])))

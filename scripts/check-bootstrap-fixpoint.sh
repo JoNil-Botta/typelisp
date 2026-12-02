@@ -299,6 +299,33 @@ build_bootstrap_embedded_stdlib() {
         "$1" "$BOOTSTRAP_EMBEDDED_IMAGE" "$HOST_OS"
 }
 
+# Keep the stage2 outputs together under the bootstrap workdir, independent
+# of the shared image paths later gates can overwrite. The compiler phase
+# publishes the receipt after proving the fixpoint.
+build_bootstrap_stage2_image() {
+    if [ "$BOOTSTRAP_TLCI_MUTATION" -eq 1 ]; then
+        build_bootstrap_embedded_stdlib "$STAGE2_BIN"
+        return
+    fi
+    _receipt_dir="$WORKDIR/stage2-embedded-stdlib"
+    mkdir -p "$_receipt_dir"
+    _producer_sha256=$(sha256sum -b < "$STAGE2_BIN")
+    build_bootstrap_embedded_stdlib "$STAGE2_BIN" > "$_receipt_dir/coverage.txt"
+    cat "$_receipt_dir/coverage.txt"
+    cp "$BOOTSTRAP_EMBEDDED_IMAGE" "$_receipt_dir/stdlib.tlci"
+    cp "$BOOTSTRAP_EMBEDDED_IMAGE.tlch" "$_receipt_dir/stdlib.tlci.tlch"
+    _source_hash=$(cat "$BOOTSTRAP_EMBEDDED_WORKDIR/source-hash.txt")
+    _builder_key=$(cat "$BOOTSTRAP_EMBEDDED_WORKDIR/builder-key.txt")
+    printf '%s|%s|%s|%s\n' "$HOST_OS" "${_producer_sha256%% *}" "$_source_hash" "$_builder_key" \
+        > "$_receipt_dir/receipt.tmp"
+}
+
+publish_bootstrap_stage2_image() {
+    [ "$BOOTSTRAP_TLCI_MUTATION" -eq 0 ] || return 0
+    _receipt_dir="$WORKDIR/stage2-embedded-stdlib"
+    mv -f "$_receipt_dir/receipt.tmp" "$_receipt_dir/receipt"
+}
+
 # A mutation compile runs from the mutation tree's root, so the loader's
 # cwd-relative stdlib fallback reads the mutated copy, never the checkout's.
 # Symbols of stdlib modules loaded from disk derive from their path relative to
@@ -758,7 +785,7 @@ bootstrap_compiler_phase() {
         bootstrap_step stage2 cli-smoke check_stage2_embedded_stdlib
     fi
 
-    bootstrap_step stage2 image build_bootstrap_embedded_stdlib "$STAGE2_BIN"
+    bootstrap_step stage2 image build_bootstrap_stage2_image
     bootstrap_mutation_step stage2 snapshot \
         bootstrap_tlci_mutation_snapshot stage2 "$STAGE2_BIN"
 
@@ -783,6 +810,7 @@ bootstrap_compiler_phase() {
         "$BOOTSTRAP_COMPILER_STAGE" "$BOOTSTRAP_COMPILER_BIN"
 
     write_stage1_path
+    publish_bootstrap_stage2_image
     write_bootstrap_compiler_path
 }
 

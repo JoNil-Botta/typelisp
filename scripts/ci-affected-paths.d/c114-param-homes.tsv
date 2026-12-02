@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/integration/stack_group_param_homes.tl	stage2-regalloc-backend-asm-shape-gates	@corpus	Two-word stack parameters homed in the caller argument area are pinned through assembly-shape cases and run as an integration test.

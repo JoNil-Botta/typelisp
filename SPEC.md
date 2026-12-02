@@ -4543,15 +4543,34 @@ Example:
   a promise that the chosen generation survives sudden power loss. A dependency
   library's own lockfile is never part of resolution: all normal remote pins are
   visible in and owned by the consuming executable root.
-- The remote package cache is a deterministic v1 root at
-  `target/typelisp/cache/packages/v1` below the package root. Entry paths are
-  derived from the normalized remote URL and an exact commit; `tag` and
-  `branch` pins are resolved to commits before key construction. An entry is
-  reusable only when its metadata matches the URL/commit key, its completion
-  marker is valid, and the cached root contains `typelisp.pkg`; complete
-  entries are reused without invoking `git`, including during locked replay.
-  Partial or corrupt entries are never reused and are refetched through a
-  staging directory. A fetched dependency retains that provenance after its
+- The remote package cache is a deterministic v2 root at
+  `target/typelisp/cache/packages/v2` below the package root. The entry name
+  under `git/` is the SHA-256 of the normalized remote URL, `#`, and the exact
+  commit. Named pins are resolved in a detached stage before key construction.
+  Admission verifies
+  the URL, commit, completion marker and SHA-256 of the canonical inventory-v1
+  bytes. The verified Git commit object binds the inventory's root tree to the
+  key. Reconstructed Git trees bind the inventory's exact names and modes to
+  that root. Regular file bytes and lengths must match their recorded Git blob
+  identities. Linux also checks the owner executable bit. Windows retains
+  executable mode intent in the verified Git tree.
+  The excluded root entries are `.git`,
+  `typelisp-cache-entry.txt`, `.typelisp-cache-complete`,
+  `.typelisp-cache-commit`, and `.typelisp-cache-inventory`.
+  Additional entries under the root `target/` directory are
+  derived output. A fetched manifest entry must use the exact path of a regular
+  or executable file in the verified inventory. Source and include files read
+  from a fetched checkout, including transitive imports, must also have exact
+  inventory paths and match the recorded Git blobs. This applies to tracked
+  sources under the root `target/` as well. No other directory has the derived
+  output exclusion. Complete entries can be checked without Git
+  or a network connection, including during locked replay. Older cache
+  layouts are ignored. Partial or corrupt entries are replaced only after a
+  new same-filesystem stage has been verified and marked complete. A per-key
+  process lock protects validation, quarantine and publication. Package
+  artifact freshness and emission share a guard beside each output directory. When a
+  replacement cannot be fetched, the dependency is rejected with its
+  corruption diagnostic. A fetched dependency retains its provenance after its
   remote declaration is rewritten to a cache path. Before reading its manifest
   and again before compilation or root-package consumption, the compiler treats
   the locked checkout as a physical authority boundary: the manifest, entry,
@@ -4560,11 +4579,9 @@ Example:
   filesystem object. Lexical escapes and unsafe nodes fail with a deterministic
   diagnostic naming the package, field, requested path, and allowed checkout
   root before an outside target is read. Local root and path dependencies retain
-  their existing relative, absolute, and symlink behavior. Repository
-  subdirectories and propagated native inputs are not yet part of fetched
-  dependency graphs; when they land, their relative path fields must use this
-  same boundary. Raw linker arguments remain opaque policy inputs rather than
-  being guessed to be filesystem paths.
+  their existing relative, absolute, and symlink behavior. Git pins address
+  repository roots. Propagated native search paths and file inputs use the
+  same checkout boundary. Raw linker arguments remain opaque policy inputs.
 - An executable's normal package graph is exactly one level deep: every edge is
   declared directly in its root manifest. Direct manifests are normalized and
   de-duplicated by manifest path before build execution. Independent dependency
@@ -4719,9 +4736,11 @@ Example:
     executable that depends on it links with the library's all-target inputs
     and its inputs for the executable's target, without repeating them in its
     own manifest. The library's relative search paths resolve against the
-    library's manifest directory. For a fetched library they must name an
-    existing directory inside its locked checkout, like every other
-    package-controlled path; absolute search paths are used as written.
+    library's manifest directory. For a fetched library they must name a
+    committed directory inside its locked checkout outside root `target/`
+    and cache bookkeeping. In a fetched manifest, each structured library name
+    begins with an ASCII letter, digit or underscore. Subsequent characters may
+    also include hyphens, periods and plus signs. Local packages can also declare absolute paths.
   - Libraries and search paths that several packages request link once, which
     never changes what the linker resolves. Raw arguments are kept per package,
     since one may be half of a positional pair such as `--whole-archive`. On

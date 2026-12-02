@@ -41,8 +41,10 @@ case cq
 sh cp -R "{{work}}/p" "{{work}}/prefs" "{{dir}}/" && cp "{{work}}/outside" "{{dir}}/outside"
 sh mkdir -p "{{dir}}/bin" "{{dir}}/empty-prefs"
 sh CCV_config=$(cc_native_path "{{dir}}/empty-prefs"); CCV_cfg=$(cc_native_path "{{dir}}/prefs"); CCV_gitlog=$(cc_native_path "{{dir}}/git.log")
-sh CCV_base="{{dir}}/p/target/typelisp/cache/packages/v1"; CCV_rev="{{base}}/git/https_x3a__x2f__x2f_github_x2e_com_x2f_a_x2f_b_x2e_git/rev"
+sh CCV_base="{{dir}}/p/target/typelisp/cache/packages/v2"; CCV_rev="{{base}}/git"
 sh CCV_a=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; CCV_c=cccccccccccccccccccccccccccccccccccccccc; CCV_d=dddddddddddddddddddddddddddddddddddddddd; CCV_e=eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee; CCV_f=ffffffffffffffffffffffffffffffffffffffff
+sh cq_slot() { printf 'https://github.com/a/b.git#%s' "$1" | sha256sum | cut -d ' ' -f1; }; CCV_aslot=$(cq_slot "{{a}}"); CCV_cslot=$(cq_slot "{{c}}"); CCV_dslot=$(cq_slot "{{d}}"); CCV_eslot=$(cq_slot "{{e}}"); CCV_fslot=$(cq_slot "{{f}}")
+sh CCV_private_slot=$(printf '%s' 'ssh://CACHE_SECRET@server/repo#123456789abcdef0123456789abcdef012345678' | sha256sum | cut -d ' ' -f1)
 step fixture
 run build "{{work}}/git-stub.tl" --target {{host-target}} --opt-level 0 -o "{{dir}}/bin/git{{exe}}"
 stderr empty
@@ -51,7 +53,7 @@ step location
 cwd p
 exec env XDG_CONFIG_HOME="{{config}}" APPDATA="{{config}}" PATH="{{dir}}/bin:$PATH" CACHE_QUERY_GIT_LOG="{{gitlog}}" "{{compiler}}" cache location --message-format json > "{{dir}}/location"
 stderr empty
-sh jq -es 'map(.kind) == ["cache-location","command-status"] and .[0].origin == "default" and (.[0].root | endswith("/p/target/typelisp/cache/packages/v1")) and (.[0].manifest_path | endswith("/p/typelisp.pkg"))' "{{dir}}/location" >/dev/null
+sh jq -es 'map(.kind) == ["cache-location","command-status"] and .[0].origin == "default" and (.[0].root | endswith("/p/target/typelisp/cache/packages/v2")) and (.[0].manifest_path | endswith("/p/typelisp.pkg"))' "{{dir}}/location" >/dev/null
 test ! -e "{{dir}}/p/target"
 
 step subdirectory-location
@@ -63,7 +65,7 @@ sh cmp "{{dir}}/location" "{{dir}}/sub-location"
 step configured-location
 exec env XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" "{{compiler}}" cache location --message-format json > "{{dir}}/configured"
 stderr empty
-sh jq -es '.[0].origin == "configured" and (.[0].root | test("/prefs/typelisp/cache/[0-9a-f]{64}/v1$"))' "{{dir}}/configured" >/dev/null
+sh jq -es '.[0].origin == "configured" and (.[0].root | test("/prefs/typelisp/cache/[0-9a-f]{64}/v2$"))' "{{dir}}/configured" >/dev/null
 cwd p
 exec env XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" "{{compiler}}" cache location --manifest-path ./typelisp.pkg --message-format json > "{{dir}}/configured-explicit"
 stderr empty
@@ -85,20 +87,21 @@ test ! -e "{{dir}}/p/target"
 test ! -e "{{dir}}/p/typelisp.lock"
 
 step seed-cache
+# Status observes publisher metadata even when no inventory or commit proof is present.
 sh sed "s/BIDI_FIXTURE/$(printf '\342\200\256')/" "{{work}}/lock" > "{{dir}}/p/typelisp.lock"
-sh mkdir -p "{{rev}}/{{a}}" "{{rev}}/{{c}}" "{{rev}}/{{d}}" "{{rev}}/{{e}}" "{{rev}}/{{f}}" "{{rev}}/{{a}}.corrupt.1" "{{base}}/_staging/git"
-sh CCV_private="{{base}}/git/ssh_x3a__x2f__x2f_CACHE_SECRET_x40_server_x2f_repo/rev/123456789abcdef0123456789abcdef012345678"; mkdir -p "{{private}}"
-sh printf 'typelisp-package-cache-v1\nurl=https://github.com/a/b.git\ncommit=%s\n' "{{a}}" > "{{rev}}/{{a}}/typelisp-cache-entry.txt"
-sh printf 'typelisp-package-cache-v1 complete\n' > "{{rev}}/{{a}}/.typelisp-cache-complete"
-sh cp "{{dir}}/p/typelisp.pkg" "{{rev}}/{{a}}/typelisp.pkg"
-sh cp "{{rev}}/{{a}}/typelisp-cache-entry.txt" "{{rev}}/{{c}}/typelisp-cache-entry.txt"
-sh printf 'typelisp-package-cache-v99\nurl=https://github.com/a/b.git\ncommit=%s\n' "{{d}}" > "{{rev}}/{{d}}/typelisp-cache-entry.txt"
-sh cp "{{rev}}/{{a}}/typelisp-cache-entry.txt" "{{rev}}/{{e}}/typelisp-cache-entry.txt"
-sh printf 'malformed metadata\n' > "{{rev}}/{{f}}/typelisp-cache-entry.txt"
-sh for d in "{{d}}" "{{e}}" "{{f}}"; do cp "{{rev}}/{{a}}/.typelisp-cache-complete" "{{rev}}/$d/"; done
-sh printf 'bytes' > "{{rev}}/{{a}}/payload"
-sh if [ "{{host-target}}" = linux-x86_64 ]; then printf 'newline-name' > "{{rev}}/{{a}}/$(printf 'line\nbreak')"; mkdir "{{rev}}/{{a}}/slash\\"; printf 'backslash-name' > "{{rev}}/{{a}}/slash\\/\\payload"; ln -s "{{dir}}/outside" "{{rev}}/{{a}}/linked"; ln -s "{{dir}}/absent" "{{rev}}/{{a}}/dangling"; fi
-sh CCV_total=$(find "{{rev}}/{{a}}" -type f -printf '%s\n' | awk '{ total += $1 } END { print total }')
+sh mkdir -p "{{rev}}/{{aslot}}" "{{rev}}/{{cslot}}" "{{rev}}/{{dslot}}" "{{rev}}/{{eslot}}" "{{rev}}/{{fslot}}" "{{rev}}/{{aslot}}.corrupt.1" "{{base}}/_staging/git"
+sh mkdir -p "{{rev}}/{{private_slot}}" && : > "{{rev}}/{{aslot}}.lock"
+sh printf 'typelisp-package-cache-v2\nurl=https://github.com/a/b.git\ncommit=%s\ninventory-sha256=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n' "{{a}}" > "{{rev}}/{{aslot}}/typelisp-cache-entry.txt"
+sh printf 'typelisp-package-cache-v2 complete\n' > "{{rev}}/{{aslot}}/.typelisp-cache-complete"
+sh cp "{{dir}}/p/typelisp.pkg" "{{rev}}/{{aslot}}/typelisp.pkg"
+sh cp "{{rev}}/{{aslot}}/typelisp-cache-entry.txt" "{{rev}}/{{cslot}}/typelisp-cache-entry.txt"
+sh printf 'typelisp-package-cache-v99\nurl=https://github.com/a/b.git\ncommit=%s\n' "{{d}}" > "{{rev}}/{{dslot}}/typelisp-cache-entry.txt"
+sh cp "{{rev}}/{{aslot}}/typelisp-cache-entry.txt" "{{rev}}/{{eslot}}/typelisp-cache-entry.txt"
+sh printf 'malformed metadata\n' > "{{rev}}/{{fslot}}/typelisp-cache-entry.txt"
+sh for d in "{{dslot}}" "{{eslot}}" "{{fslot}}"; do cp "{{rev}}/{{aslot}}/.typelisp-cache-complete" "{{rev}}/$d/"; done
+sh printf 'bytes' > "{{rev}}/{{aslot}}/payload"
+sh if [ "{{host-target}}" = linux-x86_64 ]; then printf 'newline-name' > "{{rev}}/{{aslot}}/$(printf 'line\nbreak')"; mkdir "{{rev}}/{{aslot}}/slash\\"; printf 'backslash-name' > "{{rev}}/{{aslot}}/slash\\/\\payload"; ln -s "{{dir}}/outside" "{{rev}}/{{aslot}}/linked"; ln -s "{{dir}}/absent" "{{rev}}/{{aslot}}/dangling"; fi
+sh CCV_total=$(find "{{rev}}/{{aslot}}" -type f -printf '%s\n' | awk '{ total += $1 } END { print total }')
 sh find "{{dir}}/p" "{{dir}}/outside" "{{dir}}/prefs" -printf '%p|%y|%s|%T@\n' | LC_ALL=C sort > "{{dir}}/before"
 
 step status
@@ -127,10 +130,10 @@ test ! -e "{{dir}}/git.log"
 step unreadable-cache-files
 # Stat still succeeds when file read permission is denied. Keep a valid row
 # after the failures to verify that observation continues.
-sh if [ "{{host-target}}" = linux-x86_64 ] && [ "$(id -u)" != 0 ]; then sed "s/{{a}}/{{e}}/" "{{rev}}/{{a}}/typelisp-cache-entry.txt" > "{{rev}}/{{e}}/typelisp-cache-entry.txt"; chmod 000 "{{rev}}/{{d}}/typelisp-cache-entry.txt" "{{rev}}/{{e}}/.typelisp-cache-complete"; fi
+sh if [ "{{host-target}}" = linux-x86_64 ] && [ "$(id -u)" != 0 ]; then sed "s/{{a}}/{{e}}/" "{{rev}}/{{aslot}}/typelisp-cache-entry.txt" > "{{rev}}/{{eslot}}/typelisp-cache-entry.txt"; chmod 000 "{{rev}}/{{dslot}}/typelisp-cache-entry.txt" "{{rev}}/{{eslot}}/.typelisp-cache-complete"; fi
 sh if [ "{{host-target}}" = linux-x86_64 ] && [ "$(id -u)" != 0 ]; then status=0; env XDG_CONFIG_HOME="{{config}}" APPDATA="{{config}}" PATH="{{dir}}/bin:$PATH" CACHE_QUERY_GIT_LOG="{{gitlog}}" "{{compiler}}" cache status --manifest-path "{{dir}}/p/typelisp.pkg" --message-format json > "{{dir}}/unavailable" 2> "{{dir}}/unavailable.err" || status=$?; test "$status" = 1 && test ! -s "{{dir}}/unavailable.err" && jq -es '([.[] | select(.kind == "cache-reference" and .state == "unavailable") | [.dependency,.detail,.integrity]] == [["c_schema","could not read metadata","unverified"],["d_wrong","could not read completion marker","unverified"]]) and any(.[]; .dependency == "m_malformed" and .state == "corrupt") and any(.[]; .dependency == "z_complete" and .state == "metadata-complete") and .[-1].kind == "command-status" and .[-1].exit_code == 1' "{{dir}}/unavailable" >/dev/null; fi
 sh if [ "{{host-target}}" = linux-x86_64 ] && [ "$(id -u)" != 0 ]; then status=0; env XDG_CONFIG_HOME="{{config}}" APPDATA="{{config}}" PATH="{{dir}}/bin:$PATH" CACHE_QUERY_GIT_LOG="{{gitlog}}" "{{compiler}}" cache status --manifest-path "{{dir}}/p/typelisp.pkg" > "{{dir}}/unavailable-human" 2> "{{dir}}/unavailable.err" || status=$?; test "$status" = 1 && test ! -s "{{dir}}/unavailable.err" && grep -F 'could not read metadata' "{{dir}}/unavailable-human" && grep -F 'could not read completion marker' "{{dir}}/unavailable-human" && grep -F 'metadata-complete [integrity unverified' "{{dir}}/unavailable-human"; fi
-sh if [ "{{host-target}}" = linux-x86_64 ] && [ "$(id -u)" != 0 ]; then chmod 600 "{{rev}}/{{d}}/typelisp-cache-entry.txt" "{{rev}}/{{e}}/.typelisp-cache-complete"; cp "{{rev}}/{{a}}/typelisp-cache-entry.txt" "{{rev}}/{{e}}/typelisp-cache-entry.txt"; fi
+sh if [ "{{host-target}}" = linux-x86_64 ] && [ "$(id -u)" != 0 ]; then chmod 600 "{{rev}}/{{dslot}}/typelisp-cache-entry.txt" "{{rev}}/{{eslot}}/.typelisp-cache-complete"; cp "{{rev}}/{{aslot}}/typelisp-cache-entry.txt" "{{rev}}/{{eslot}}/typelisp-cache-entry.txt"; fi
 test ! -e "{{dir}}/git.log"
 
 step inventory-failure
@@ -138,7 +141,7 @@ sh mkdir "{{rev}}/unexpected"
 exec env XDG_CONFIG_HOME="{{config}}" APPDATA="{{config}}" "{{compiler}}" cache status --message-format json > "{{dir}}/failure"
 exit 1
 stderr empty
-sh jq -es 'any(.[]; .kind == "cache-inventory-error" and .message == "invalid revision entry name") and any(.[]; .kind == "cache-orphan") and .[-1].exit_code == 1' "{{dir}}/failure" >/dev/null
+sh jq -es 'any(.[]; .kind == "cache-inventory-error" and .message == "invalid cache slot name") and any(.[]; .kind == "cache-orphan") and .[-1].exit_code == 1' "{{dir}}/failure" >/dev/null
 
 
 step invalid-lock
@@ -153,7 +156,7 @@ step no-lock-with-orphans
 sh rm "{{dir}}/p/typelisp.lock" && rmdir "{{rev}}/unexpected"
 exec env XDG_CONFIG_HOME="{{config}}" APPDATA="{{config}}" "{{compiler}}" cache status --message-format json > "{{dir}}/orphans"
 stderr empty
-sh jq -es '([.[] | select(.kind == "cache-orphan") | .commit] == ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","cccccccccccccccccccccccccccccccccccccccc","dddddddddddddddddddddddddddddddddddddddd","eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee","ffffffffffffffffffffffffffffffffffffffff","123456789abcdef0123456789abcdef012345678"]) and .[2].state == "missing" and .[-1].exit_code == 0' "{{dir}}/orphans" >/dev/null
+sh jq -es --arg a "{{aslot}}" --arg commit "{{a}}" --arg c "{{cslot}}" --arg d "{{dslot}}" --arg e "{{eslot}}" --arg f "{{fslot}}" --arg private "{{private_slot}}" '([.[] | select(.kind == "cache-orphan") | .slot_id] == ([$a,$c,$d,$e,$f,$private] | sort)) and ([.[] | select(.kind == "cache-orphan" and .slot_id == $a) | .commit] == [$commit]) and ([.[] | select(.kind == "cache-orphan" and .slot_id != $a) | .commit] | all(. == "")) and .[2].state == "missing" and .[-1].exit_code == 0' "{{dir}}/orphans" >/dev/null
 
 case cq-private-paths
 sh CCV_parent="git/SCP_FIXTURE_x40_h_x3a_r/rev/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/ssh_x3a__x2f__x2f_SSH_FIXTURE_x40_h_x2f_r"
@@ -306,10 +309,13 @@ cwd p
 exec env XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" "{{compiler}}" cache location --message-format json > "{{dir}}/location"
 stderr empty
 sh CCV_root=$(jq -rs '.[0].root' "{{dir}}/location")
-sh CCV_commit=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; CCV_entry="{{root}}/git/https_x3a__x2f__x2f_github_x2e_com_x2f_a_x2f_b_x2e_git/rev/{{commit}}"
-sh mkdir -p "{{entry}}" && cp -R "{{dir}}/dep/." "{{entry}}/"
-sh printf 'typelisp-package-cache-v1\nurl=https://github.com/a/b.git\ncommit=%s\n' "{{commit}}" > "{{entry}}/typelisp-cache-entry.txt"
-sh printf 'typelisp-package-cache-v1 complete\n' > "{{entry}}/.typelisp-cache-complete"
+sh git -C "{{dir}}/dep" init -q --object-format=sha1 && git -C "{{dir}}/dep" add . && git -C "{{dir}}/dep" -c user.email=fixture@example.invalid -c user.name=Fixture commit -q -m "query fixture"
+sh CCV_commit=$(git -C "{{dir}}/dep" rev-parse HEAD); sed -i "s/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/{{commit}}/g" "{{dir}}/p/typelisp.pkg" "{{dir}}/p/typelisp.lock"
+sh CCV_remote=$(cc_native_path "{{dir}}/dep"); printf '[url "%s"]\n insteadOf = https://github.com/a/b.git\n' "{{remote}}" > "{{dir}}/gitconfig"; CCV_gitconfig=$(cc_native_path "{{dir}}/gitconfig")
+step publish-in-configured-root
+exec env XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --locked --opt-level 0 --message-format json > "{{dir}}/publish"
+sh CCV_slot=$(printf 'https://github.com/a/b.git#%s' "{{commit}}" | sha256sum | cut -d ' ' -f1)
+test -f "{{root}}/git/{{slot}}/typelisp-cache-entry.txt"
 step locked-build
 exec env XDG_CONFIG_HOME="{{cfg}}" APPDATA="{{cfg}}" PATH="{{dir}}/bin:$PATH" CACHE_QUERY_GIT_LOG="{{gitlog}}" "{{compiler}}" build --locked --opt-level 0 --message-format json > "{{dir}}/build"
 stderr contains Built

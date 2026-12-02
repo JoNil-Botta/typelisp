@@ -2731,6 +2731,12 @@
     "static candidate ranking breaks ties canonically and enforces per-caller block and live-pressure budgets"))
 
 (test
+  inline-static-acyclic-loop-block-cap
+  (test.assert-true
+    (ot.compiler-optimize-inline-static-acyclic-loop-block-cap-ok?)
+    "a loop-free callee at a loop site takes the larger per-caller block cap; loop-bearing and depth-0 sites keep the ordinary one"))
+
+(test
   inline-static-selected-capacity
   (test.assert-true
     (ot.compiler-optimize-inline-static-selected-capacity-ok?)

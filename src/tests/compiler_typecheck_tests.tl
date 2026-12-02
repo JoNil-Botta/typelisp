@@ -11699,11 +11699,11 @@
   (:cleanup cleanup-file-handle)
   (fd i64 (:cleanup close-fd)))
 (define (take-handle [h : FileHandle]) : unit unit)
-(define (owner-array-ref-reinit-root [items : (Array FileHandle 1)]) : unit
+(define (owner-array-ref-reinit-root [items : (Array FileHandle 1)]) : (Array FileHandle 1)
   (begin
     (take-handle (array-ref items 0))
     (set! (array-ref items 0) (FileHandle 7))
-    (let [next : (Array FileHandle 1) items] unit)))")
+    (let [next : (Array FileHandle 1) items] next)))")
     (compiler-typecheck-error-ok?
       "(define (close-fd [fd : i64]) : unit unit)
 (defstruct FileHandle

@@ -1420,6 +1420,58 @@ run check "{{dir}}/unrelated-before-stays-lazy.tl" --stdlib-root "{{dir}}/root" 
 stderr empty
 stdout contains Type checking passed!
 
+case check-callable-reference-parameter
+file callable.tl
+(define (answer) : i64 42)
+
+(define (read-answer [_slot : (&mut slot (-> i64))] [value : (-> i64)]) : i64
+  (value))
+
+(define (main) : i64
+  (cfg reachable
+    (let [slot : (-> i64) answer]
+      (read-answer (&mut slot) answer))
+    0))
+end-file
+file scalar.tl
+(define (answer) : i64 42)
+
+(define (read-answer [slot : (&mut slot i64)] [value : (-> i64)]) : i64
+  (+ (deref slot) (value)))
+
+(define (main) : i64
+  (let [slot : i64 0]
+    (read-answer (&mut slot) answer)))
+end-file
+step check-reachable
+run check "{{dir}}/callable.tl" --target {{host-target}} --cfg reachable
+exit 1
+stdout empty
+stderr contains error: lower: reference-typed programs require borrow/reference lowering support
+stderr contains callable.tl:1:1
+step build-reachable
+run build "{{dir}}/callable.tl" --target {{host-target}} --cfg reachable -o "{{dir}}/callable{{exe}}"
+exit 1
+stdout empty
+stderr contains error: lower: reference-typed programs require borrow/reference lowering support
+stderr contains callable.tl:1:1
+step check-unreachable
+run check "{{dir}}/callable.tl" --target {{host-target}}
+stdout contains Type checking passed!
+stderr empty
+step build-unreachable
+run build "{{dir}}/callable.tl" --target {{host-target}} -o "{{dir}}/callable{{exe}}"
+stdout contains Built
+stderr empty
+step check-supported
+run check "{{dir}}/scalar.tl" --target {{host-target}}
+stdout contains Type checking passed!
+stderr empty
+step build-supported
+run build "{{dir}}/scalar.tl" --target {{host-target}} -o "{{dir}}/scalar{{exe}}"
+stdout contains Built
+stderr empty
+
 case compile-hello
 run compile examples/hello.tl -o "{{dir}}/hello.s"
 stderr empty

@@ -8,6 +8,7 @@
 (import cli_event_core as events)
 (import compiler_owned_view as owned_view)
 (import stdlib.byte_buf)
+(import stdlib.crypto_sha256 as sha256)
 (import package_lock_controls_core as lock_controls)
 (import stdlib.fs)
 (import stdlib.str_cat_runtime as str_cat)
@@ -86,8 +87,6 @@
   (Ok PackageLockCommitOutcome)
   (Err String))
 
-(define package-lock-stage-sequence : i64
-  0)
 (define package-lock-version : String
   "v1")
 
@@ -701,7 +700,17 @@
     "': "
     detail))
 
-(define (package-lock-transaction-read [path : String])
+(define (package-edit-clone-lock [input : (& ResultPackageLockSnapshot)]) : ResultPackageLockSnapshot
+  (match input
+    [(Err message) (Err (string.copy message))]
+    [(Ok file)
+      (Ok
+        (PackageLockSnapshot
+          (string.copy (& file.path))
+          (string.copy (& file.source))
+          file.existed))]))
+
+(define (package-edit-read-file [path : String])
   (:cold) : ResultPackageLockSnapshot
   (match (io.try-file-exists? (& path))
     [(ErrIoBool error)
@@ -729,18 +738,6 @@
     (if left.existed
       (string.eq left.source right.source)
       true)))
-
-(define (package-lock-snapshot-is-source?
-  [snapshot : (& snapshot PackageLockSnapshot)]
-  [source : String])
-  (:cold) : bool
-  (and snapshot.existed (string.eq snapshot.source source)))
-
-(define (package-lock-io-already-exists? [error : (& io.IoError)])
-  (:cold) : bool
-  (match error
-    [(IoSystemCode code _) (= code fs.fs-status-already-exists)]
-    [_ false]))
 
 (define (package-lock-io-retryable-replace? [error : (& io.IoError)])
   (:cold) : bool
@@ -787,17 +784,17 @@
           (match (time.sleep-ms 2000)
             [(ErrTimeUnit error) (Err (time.error-message error))]
             [(OkTimeUnit) (Ok "")])]
-        [(EnvSomeString path) (package-lock-transaction-wait-release path)]))
+        [(EnvSomeString path)
+          (match (io.try-write-file
+            (& (str_cat.str-cat-scoped path ".ready"))
+            (byte_buf.str-as-bytes "ready"))
+            [(ErrIoUnit error) (return (Err (io.error-message error)))]
+            [(OkIoUnit) unit])
+          (package-lock-transaction-wait-release path)]))
     (Ok "")))
 
-(define (package-lock-stage-next-sequence)
-  (:cold) : i64
-  (+= package-lock-stage-sequence 1)
-  package-lock-stage-sequence)
-
-;; The lock file a package root publishes. Replacement goes through a
-;; transient sibling `<lock>.stage.<pid>.<sequence>.<attempt>`; the infix and
-;; the stage-name predicate below are the only spellings of that sibling.
+;; Source discovery recognizes the historical unique stage spelling as well
+;; as the private package-edit directory.
 (define (package-lock-file-name)
   (:cold) : String
   "typelisp.lock")
@@ -906,74 +903,19 @@
                     (io.error-message error)))]
               [(OkIoUnit) (Ok path)])])])))
 
-(define (package-lock-stage-write-attempt
-  [controls : (& lock_controls.PackageLockTestControls)]
-  [destination : String]
-  [source : String]
-  [sequence : i64])
-  (:cold) : ResultPackageLockString
-  (for [attempt (iterator.range 0 100)]
-    (let
-      [path : String
-        (package-lock-stage-path (string.copy destination) sequence attempt)]
-      (match (io.file-open (& path) (OpenWriteCreateNew))
-        [(OkIoFile handle)
-          (return
-            (package-lock-stage-write-opened controls path (& source) handle))]
-        [(ErrIoFile error)
-          (unless
-            (package-lock-io-already-exists? (& error))
-            (return
-              (Err
-                (package-lock-transaction-error
-                  "stage-create"
-                  path
-                  (io.error-message error)))))])))
-  (Err
-    (package-lock-transaction-error
-      "stage-create"
-      destination
-      "could not allocate a unique sibling staging path")))
-
-(define (package-lock-stage-write
-  [controls : (& lock_controls.PackageLockTestControls)]
-  [destination : String]
-  [source : String])
-  (:cold) : ResultPackageLockString
-  (package-lock-stage-write-attempt
-    controls
-    destination
-    source
-    (package-lock-stage-next-sequence)))
-
-(define (package-lock-stage-validate [path : String] [expected : String])
-  (:cold) : ResultPackageLockString
-  (match (io.try-read-file (& path))
-    [(ErrIoBytes error)
-      (Err
-        (package-lock-transaction-error
-          "stage-validate"
-          path
-          (io.error-message error)))]
-    [(OkIoBytes contents)
-      (let
-        [actual : String (byte_buf.to-string contents)]
-        (if (not (string.eq actual expected))
-          (Err
-            (package-lock-transaction-error
-              "stage-validate"
-              path
-              "staged bytes differ from the complete canonical lock"))
-          (match (package-lock-parse (& actual))
-            [(Err message)
-              (Err
-                (package-lock-transaction-error "stage-validate" path message))]
-            [(Ok _) (Ok path)])))]))
-
 (define (package-lock-transaction-ensure-dir [path : String])
   (:cold) : ResultPackageLockString
   (match (fs.try-mkdir-if-missing (& path))
-    [(OkIoUnit) (Ok path)]
+    [(OkIoUnit)
+      (if (=
+        (fs.file-kind-status-no-follow (& path))
+        fs.fs-file-kind-directory-code)
+        (Ok path)
+        (Err
+          (package-lock-transaction-error
+            "coordination-directory"
+            path
+            "expected a directory")))]
     [(ErrIoUnit error)
       (Err
         (package-lock-transaction-error
@@ -985,63 +927,23 @@
   (:cold) : ResultPackageLockString
   (let
     [parent : String (fs.dirname destination)]
-    [target-name : String "target"]
-    [typelisp-name : String "typelisp"]
-    [locks-name : String "locks"]
-    [guard-name : String "package-lock.writer-lock"]
-    [target : String (fs.path-join (& parent) (& target-name))]
-    [typelisp : String (fs.path-join (& target) (& typelisp-name))]
-    [locks : String (fs.path-join (& typelisp) (& locks-name))]
-    [guard : String (fs.path-join (& locks) (& guard-name))]
+    [guard : String (package-edit-guard-name (& parent))]
+    [locks : String (fs.dirname (& guard))]
+    [typelisp : String (fs.dirname (& locks))]
+    [target : String (fs.dirname (& typelisp))]
     [_ (try (package-lock-transaction-ensure-dir target))]
-    (let
-      [_ (try (package-lock-transaction-ensure-dir typelisp))]
-      (let
-        [_ (try (package-lock-transaction-ensure-dir locks))]
-        (Ok guard)))))
-
-(define (package-lock-event!
-  [path : (& str)]
-  [alias : (& str)]
-  [outcome : (& str)]) : unit
-  (when
-    (events.enabled?)
-    (with-scratch
-      (let
-        [out : events.EventRecord (events.begin-record "package-lock")]
-        (events.string-field (&mut out) "path" path)
-        (events.nullable-string-field (&mut out) "dependency" alias)
-        (events.string-field (&mut out) "outcome" outcome)
-        (events.finish-record! out)))))
-
-(define (package-lock-transaction-finish
-  [lock : fs.FsFileLock]
-  [stage : String]
-  [remove-stage : bool]
-  [result : ResultPackageLockCommit])
-  (:cold) : ResultPackageLockCommit
-  (let
-    [cleanup : ResultPackageLockString
-      (if remove-stage
-        (package-lock-remove-stage (string.copy stage))
-        (Ok ""))]
-    [release : io.ResultIoUnit (fs.file-lock-release lock)]
-    [_ (try cleanup)]
-    (match release
-      [(ErrIoUnit error)
-        (Err
-          (package-lock-transaction-error
-            "coordination-unlock"
-            stage
-            (io.error-message error)))]
-      [(OkIoUnit) result])))
+    [_ (try (package-lock-transaction-ensure-dir typelisp))]
+    [_ (try (package-lock-transaction-ensure-dir locks))]
+    (Ok guard)))
 
 (define (package-lock-atomic-replace-attempt
   [controls : (& lock_controls.PackageLockTestControls)]
   [stage : (& str)]
   [destination : String]
-  [attempt : i64])
+  [attempt : i64]
+  [expected : (& PackageEditSnapshot)])
   (:cold) : ResultPackageLockString
+  (try (package-edit-verify-generation expected))
   (match (fs.try-atomic-replace stage (& destination))
     [(OkIoUnit) (Ok destination)]
     [(ErrIoUnit error)
@@ -1061,162 +963,819 @@
                 controls
                 stage
                 destination
-                (+ attempt 1))]))
+                (+ attempt 1)
+                expected)]))
         (Err (io.error-message error)))]))
 
-(define (package-lock-transaction-under-lock
+;; A journal has no path fields. The four images and the temporary replacement
+;; are reserved regular files inside the claimed package-root directory. Only its holder
+;; may create or remove them. The journal authenticates presence and contents
+;; of all four images. Until its publication every destination is untouched.
+(defstruct PackageEditSnapshot
+  (manifest PackageLockSnapshot)
+  (lock PackageLockSnapshot))
+
+(defenum ResultPackageEditSnapshot
+  (Ok PackageEditSnapshot)
+  (Err String))
+
+(define (package-edit-read-pair [manifest : String] [lock : String])
+  (:cold) : ResultPackageEditSnapshot
+  (let
+    [m (try (package-edit-read-file manifest))]
+    [l (try (package-edit-read-file lock))]
+    (Ok (PackageEditSnapshot m l))))
+
+(define (package-edit-member [guard : (& str)] [suffix : (& str)])
+  (:cold) : String
+  (str_cat.str-cat-scoped guard suffix))
+
+(define (package-edit-regular-or-absent [path : (& str)])
+  (:cold) : ResultPackageLockString
+  (match (fs.try-file-kind-no-follow path)
+    [(OkFsFileKind kind)
+      (if (fs.file-kind-regular? kind)
+        (Ok "")
+        (Err
+          (package-lock-transaction-error
+            "recovery"
+            (string.copy path)
+            "expected a regular file")))]
+    [(ErrFsFileKind error)
+      (match (& error)
+        [(IoNotFound _) (Ok "")]
+        [_ (Err (io.error-message error))])]))
+
+(define (package-edit-area-name)
+  (:cold) : String
+  ".typelisp-package-edit")
+
+(define (package-edit-area [root : (& str)])
+  (:cold) : String
+  (fs.path-join root (& (package-edit-area-name))))
+
+(define (package-edit-claim [guard : (& str)])
+  (:cold) : String
+  (package-edit-member guard ".claimed"))
+
+(define (package-edit-owner [area : (& str)]) : String
+  (fs.path-join area "owned.v1"))
+
+(define (package-edit-owned? [root : (& str)]) : io.ResultIoBool
+  (let
+    [area : String (package-edit-area root)]
+    (match (fs.try-file-kind-no-follow (& area))
+      [(OkFsFileKind kind)
+        (if (fs.file-kind-directory? kind)
+          (match (fs.try-file-kind-no-follow (& (package-edit-owner (& area))))
+            [(OkFsFileKind marker) (OkIoBool (fs.file-kind-directory? marker))]
+            [(ErrFsFileKind error)
+              (if (match (& error)
+                [(IoNotFound _) true]
+                [_ false])
+                (OkIoBool false)
+                (ErrIoBool error))])
+          (OkIoBool false))]
+      [(ErrFsFileKind error)
+        (if (match (& error)
+          [(IoNotFound _) true]
+          [_ false])
+          (OkIoBool false)
+          (ErrIoBool error))])))
+
+(define (package-edit-claimed? [guard : (& str)])
+  (:cold) : io.ResultIoBool
+  (match (fs.try-file-kind-no-follow (& (package-edit-claim guard)))
+    [(OkFsFileKind kind)
+      (if (fs.file-kind-directory? kind)
+        (OkIoBool true)
+        (ErrIoBool (IoInvalidPath (package-edit-claim guard))))]
+    [(ErrFsFileKind error)
+      (match (& error)
+        [(IoNotFound _) (OkIoBool false)]
+        [_ (ErrIoBool error)])]))
+
+(define (package-edit-mkdir [path : String])
+  (:cold) : ResultPackageLockString
+  (match (fs.try-mkdir (& path))
+    [(OkIoUnit) (Ok path)]
+    [(ErrIoUnit error) (Err (io.error-message error))]))
+
+(define (package-edit-rmdir [path : String])
+  (:cold) : ResultPackageLockString
+  (match (fs.try-remove-dir-if-exists (& path))
+    [(OkIoUnit) (Ok "")]
+    [(ErrIoUnit error) (Err (io.error-message error))]))
+
+;; Reserve the area before creating it. If another tool already owns this
+;; name, leave every entry alone. Interruption after mkdir(claim) and before
+;; mkdir(area) is a recoverable, empty transaction.
+(define (package-edit-begin
   [controls : (& lock_controls.PackageLockTestControls)]
-  [snapshot : PackageLockSnapshot]
-  [source : String]
+  [guard : (& str)]
+  [area : (& str)])
+  (:cold) : ResultPackageLockString
+  (match (fs.try-file-kind-no-follow area)
+    [(OkFsFileKind _)
+      (return
+        (Err
+          (package-lock-transaction-error
+            "stage-create"
+            (string.copy area)
+            "edit area already exists")))]
+    [(ErrFsFileKind error)
+      (unless
+        (match (& error)
+          [(IoNotFound _) true]
+          [_ false])
+        (return (Err (io.error-message error))))])
+  (try (package-edit-mkdir (package-edit-claim guard)))
+  (try (package-edit-checkpoint controls "after-claim" guard))
+  (match (package-edit-mkdir (string.copy area))
+    [(Ok path) (package-edit-mkdir (package-edit-owner (& path)))]
+    [(Err message)
+      (try (package-edit-rmdir (package-edit-claim guard)))
+      (Err message)]))
+
+(define (package-edit-write
+  [controls : (& lock_controls.PackageLockTestControls)]
+  [path : String]
+  [bytes : (& str)])
+  (:cold) : ResultPackageLockString
+  (match (io.file-open (& path) (OpenWriteCreateNew))
+    [(ErrIoFile error)
+      (Err
+        (package-lock-transaction-error
+          "stage-create"
+          path
+          (io.error-message error)))]
+    [(OkIoFile handle)
+      (let
+        [stage
+          (try (package-lock-stage-write-opened controls path bytes handle))]
+        [check (try (package-edit-read-file (string.copy (& stage))))]
+        (if (and check.existed (string.eq (& check.source) bytes))
+          (Ok stage)
+          (Err
+            (package-lock-transaction-error
+              "stage-validate"
+              stage
+              "staged bytes differ"))))]))
+
+(define (package-edit-checkpoint
+  [controls : (& lock_controls.PackageLockTestControls)]
+  [phase : String]
+  [path : (& str)])
+  (:cold) : ResultPackageLockString
+  (if (string.eq (& controls.fault) phase)
+    (Err
+      (package-lock-transaction-error
+        phase
+        (string.copy path)
+        "injected test failure"))
+    (package-lock-transaction-maybe-pause controls phase)))
+
+(define (package-edit-image [file : (& PackageLockSnapshot)])
+  (:cold) : String
+  (if file.existed
+    (str_cat.str-cat "+" (string.copy (& file.source)))
+    "-"))
+
+(define (package-edit-image-path [area : (& str)] [i : i64])
+  (:cold) : String
+  (fs.path-join area (& (str_cat.str-cat "image." (string.int->string i)))))
+
+(define (package-edit-digest [image : (& str)])
+  (:cold) : ResultPackageLockString
+  (match (sha256.digest (byte_buf.str-as-bytes image))
+    [(Sha256FinalizeOk digest) (Ok (sha256.to-hex (& digest)))]
+    [(Sha256FinalizeErr _) (Err "package edit image digest failed")]))
+
+(define (package-edit-journal-header)
+  (:cold) : String
+  "typelisp-package-edit-v1\n")
+
+(define (package-edit-journal [images : (& (Array String 4))])
+  (:cold) : ResultPackageLockString
+  (let
+    [record : String (package-edit-journal-header)]
+    (for [i (iterator.range 0 4)]
+      (let
+        [digest (try (package-edit-digest (& (array-ref images i))))]
+        (set! record (str_cat.str-cat record digest "\n"))))
+    (Ok record)))
+
+(define (package-edit-clean-scratch [area : (& str)])
+  (:cold) : ResultPackageLockString
+  (for [i (iterator.range 0 4)]
+    (try (package-lock-remove-stage (package-edit-image-path area i))))
+  (package-lock-remove-stage (fs.path-join area "replace")))
+
+(define (package-edit-replace
+  [controls : (& lock_controls.PackageLockTestControls)]
   [stage : String]
-  [lock : fs.FsFileLock])
-  (:cold) : ResultPackageLockCommit
-  (match (package-lock-transaction-read (string.copy snapshot.path))
+  [path : String]
+  [expected : (& PackageEditSnapshot)])
+  (:cold) : ResultPackageLockString
+  (match (package-lock-atomic-replace-attempt
+    controls
+    (& stage)
+    (string.copy (& path))
+    0
+    expected)
+    [(Ok dest) (Ok dest)]
     [(Err message)
-      (package-lock-transaction-finish lock stage true (Err message))]
-    [(Ok current)
+      (Err (package-lock-transaction-error "replace" path message))]))
+
+(define (package-edit-apply-image
+  [controls : (& lock_controls.PackageLockTestControls)]
+  [area : (& str)]
+  [path : String]
+  [image : (& str)]
+  [expected : (& PackageEditSnapshot)]
+  [phase : String])
+  (:cold) : ResultPackageLockString
+  (if (string.eq image "-")
+    (let
+      [_ (try (package-edit-checkpoint controls phase (& path)))]
+      [_ (try (package-edit-verify-generation expected))]
+      (package-lock-remove-stage path))
+    (let
+      [stage
+        (try
+          (package-edit-write
+            controls
+            (fs.path-join area "replace")
+            (string.substring-view image 1 (- (string.string-length image) 1))))]
+      (try (package-edit-checkpoint controls phase (& path)))
+      (package-edit-replace controls stage path expected))))
+
+(define (package-edit-conflict [path : (& str)])
+  (:cold) : String
+  (str_cat.str-cat-scoped
+    "package-lock transaction conflict for '"
+    path
+    "': manifest or lock changed since resolution; rerun against the current lock"))
+
+(define (package-edit-roll-forward
+  [controls : (& lock_controls.PackageLockTestControls)]
+  [area : (& str)]
+  [manifest : (& str)]
+  [lock-path : (& str)]
+  [images : (& (Array String 4))])
+  (:cold) : ResultPackageLockString
+  ;; Before either replacement, classify BOTH destinations. A crash after
+  ;; either rename is represented by that member already matching its winner.
+  (try (package-edit-regular-or-absent manifest))
+  (try (package-edit-regular-or-absent lock-path))
+  (for [step (iterator.range 0 3)]
+    (let
+      [current
+        (try
+          (package-edit-read-pair
+            (string.copy manifest)
+            (string.copy lock-path)))]
+      [m : String (package-edit-image (& current.manifest))]
+      [l : String (package-edit-image (& current.lock))]
+      [new-m : bool (string.eq (& m) (& (array-ref images 2)))]
+      [new-l : bool (string.eq (& l) (& (array-ref images 3)))]
+      (unless
+        (and
+          (or new-m (and (= step 0) (string.eq (& m) (& (array-ref images 0)))))
+          (or new-l (and (< step 2) (string.eq (& l) (& (array-ref images 1))))))
+        (return (Err (package-edit-conflict manifest))))
       (cond
-        [(package-lock-snapshot-is-source? (& current) (string.copy source))
-          (package-lock-event! (& snapshot.path) "" "reused")
-          (package-lock-transaction-finish
-            lock
-            stage
-            true
-            (Ok (Reused snapshot.path)))]
-        [(not (package-lock-snapshot-identity-eq? (& snapshot) (& current)))
-          (package-lock-transaction-finish
-            lock
-            stage
-            true
-            (Err
-              (str_cat.str-cat
-                "package-lock transaction conflict for '"
-                snapshot.path
-                "': lock changed since resolution; rerun against the current lock")))]
-        [(string.eq (& controls.fault) "before-replace")
-          (package-lock-transaction-finish
-            lock
-            stage
-            true
-            (Err
-              (package-lock-transaction-error
-                "before-replace"
-                snapshot.path
-                "injected test failure")))]
-        [else
-          (match (package-lock-atomic-replace-attempt
+        [(= step 0)
+          (unless
+            new-m
+            (begin
+              (try
+                (package-edit-apply-image
+                  controls
+                  area
+                  (string.copy manifest)
+                  (& (array-ref images 2))
+                  (& current)
+                  "before-manifest-replace"))
+              unit))
+          (try (package-edit-checkpoint controls "after-manifest" manifest))]
+        [(= step 1)
+          (unless
+            new-l
+            (begin
+              (try
+                (package-edit-apply-image
+                  controls
+                  area
+                  (string.copy lock-path)
+                  (& (array-ref images 3))
+                  (& current)
+                  "before-lock-replace"))
+              unit))
+          (try (package-edit-checkpoint controls "after-lock" lock-path))]
+        [else ""])))
+  (try (package-lock-remove-stage (fs.path-join area "journal")))
+  (try (package-edit-checkpoint controls "after-journal-removal" manifest))
+  (package-edit-clean-scratch area))
+
+(define (package-edit-recover-area [area : (& str)] [root : (& str)])
+  (:cold) : ResultPackageLockString
+  (let
+    [journal : String (fs.path-join area "journal")]
+    [_ (try (package-edit-regular-or-absent (& journal)))]
+    [marker-size : i64
+      (+ (string.string-length (package-edit-journal-header)) (* 4 65))]
+    (match (fs.try-file-metadata (& journal))
+      [(ErrFsMetadata error)
+        (match (& error)
+          [(IoNotFound _) (return (package-edit-clean-scratch area))]
+          [_ (return (Err (io.error-message error)))])]
+      [(OkFsMetadata meta)
+        (unless
+          (= meta.size marker-size)
+          (return (Err "package edit recovery: malformed journal size")))])
+    (let
+      [marker (try (package-edit-read-file journal))]
+      [images : (Array String 4) (array "" "" "" "")]
+      (for [i (iterator.range 0 4)]
+        (let
+          [path : String (package-edit-image-path area i)]
+          [_ (try (package-edit-regular-or-absent (& path)))]
+          [image (try (package-edit-read-file path))]
+          (unless
+            (and
+              image.existed
+              (or
+                (string.is-string-prefix-at (& image.source) "+" 0)
+                (and (or (= i 1) (= i 3)) (string.eq (& image.source) "-"))))
+            (return (Err "package edit recovery: invalid journal image")))
+          (set! (array-ref images i) image.source)))
+      (let
+        [expected (try (package-edit-journal (& images)))]
+        (unless
+          (string.eq (& marker.source) (& expected))
+          (return
+            (Err "package edit recovery: malformed journal or damaged image"))))
+      (try (package-lock-remove-stage (fs.path-join area "replace")))
+      (package-edit-roll-forward
+        (& (lock_controls.empty))
+        area
+        (& (fs.path-join root "typelisp.pkg"))
+        (& (fs.path-join root (& (package-lock-file-name))))
+        (& images)))))
+
+(define (package-edit-recover
+  [guard : (& str)]
+  [root : (& str)]
+  [finish-published : bool])
+  (:cold) : ResultPackageLockString
+  (match (package-edit-claimed? guard)
+    [(ErrIoBool error) (Err (io.error-message error))]
+    [(OkIoBool claimed)
+      (unless
+        claimed
+        (match (package-edit-owned? root)
+          [(ErrIoBool error) (return (Err (io.error-message error)))]
+          [(OkIoBool owned) (unless owned (return (Ok "")))]))
+      (let
+        [area : String (package-edit-area root)]
+        (match (fs.try-file-kind-no-follow (& area))
+          [(OkFsFileKind kind)
+            (unless
+              (fs.file-kind-directory? kind)
+              (return
+                (Err "package edit recovery: expected private stage directory")))
+            (unless
+              finish-published
+              (let
+                [journal : String (fs.path-join (& area) "journal")]
+                (try (package-edit-regular-or-absent (& journal)))
+                (match (io.try-file-exists? (& journal))
+                  [(ErrIoBool error) (return (Err (io.error-message error)))]
+                  [(OkIoBool exists) (when exists (return (Ok "")))])))
+            (try (package-edit-recover-area (& area) root))
+            (try (package-edit-rmdir (package-edit-owner (& area))))
+            (try (package-edit-rmdir area))]
+          [(ErrFsFileKind error)
+            (unless
+              (match (& error)
+                [(IoNotFound _) true]
+                [_ false])
+              (return (Err (io.error-message error))))
+            ""])
+        (package-edit-rmdir (package-edit-claim guard)))]))
+
+(defenum ResultPackageEditGuard
+  (Ok fs.FsFileLock)
+  (Err String))
+
+(define (package-edit-acquire [guard : (& str)])
+  (:cold) : ResultPackageEditGuard
+  (try (package-edit-regular-or-absent guard))
+  (match (fs.file-lock-acquire guard)
+    [(OkFsFileLock lock) (Ok lock)]
+    [(ErrFsFileLock error)
+      (Err
+        (package-lock-transaction-error
+          "coordination-lock"
+          (string.copy guard)
+          (io.error-message error)))]))
+
+(define (package-edit-release [lock : fs.FsFileLock])
+  (:cold) : ResultPackageLockString
+  (match (fs.file-lock-release lock)
+    [(OkIoUnit) (Ok "")]
+    [(ErrIoUnit error) (Err (io.error-message error))]))
+
+(define (package-edit-enrolled? [root : (& str)] [guard : (& str)]) : io.ResultIoBool
+  (if (try (io.try-file-exists? guard))
+    (OkIoBool true)
+    (package-edit-owned? root)))
+
+(define (package-edit-capture [manifest : String] [lock-path : String])
+  (:cold) : ResultPackageEditSnapshot
+  (let
+    [root : String (fs.dirname (& lock-path))]
+    [candidate : String (package-edit-guard-name (& root))]
+    (unless
+      (match (package-edit-enrolled? (& root) (& candidate))
+        [(OkIoBool present) present]
+        [(ErrIoBool error) (return (Err (io.error-message error)))])
+      (let
+        [first : ResultPackageEditSnapshot
+          (package-edit-read-pair
+            (string.copy (& manifest))
+            (string.copy (& lock-path)))]
+        (unless
+          (match (package-edit-enrolled? (& root) (& candidate))
+            [(OkIoBool present) present]
+            [(ErrIoBool error) (return (Err (io.error-message error)))])
+          (return first))))
+    (let
+      [guard (try (package-lock-transaction-lock-path (& lock-path)))]
+      [lock (try (package-edit-acquire (& guard)))]
+      [result : ResultPackageEditSnapshot
+        (match (package-edit-recover (& guard) (& root) true)
+          [(Err message) (Err message)]
+          [(Ok _) (package-edit-read-pair manifest lock-path)])]
+      [_ (try (package-edit-release lock))]
+      result)))
+
+(define (package-edit-check-idle [root : (& str)])
+  (:cold) : ResultPackageLockString
+  (match (package-edit-owned? root)
+    [(ErrIoBool error) (Err (io.error-message error))]
+    [(OkIoBool owned)
+      (if owned
+        (Err "package edit in progress")
+        (Ok ""))]))
+
+;; The owner spans all destination changes, including interrupted publication.
+;; A complete edit between probes is safe because lock replacement is atomic.
+(define (package-lock-observe [path : String])
+  (:cold) : ResultPackageLockSnapshot
+  (let
+    [root : String (fs.dirname (& path))]
+    [_ (try (package-edit-check-idle (& root)))]
+    [snapshot (package-edit-read-file path)]
+    [_ (try (package-edit-check-idle (& root)))]
+    snapshot))
+
+(define (package-lock-transaction-read [path : String])
+  (:cold) : ResultPackageEditSnapshot
+  (package-edit-capture
+    (fs.path-join (& (fs.dirname (& path))) "typelisp.pkg")
+    path))
+
+(define (package-edit-publish
+  [controls : (& lock_controls.PackageLockTestControls)]
+  [area : (& str)]
+  [old : (& PackageEditSnapshot)]
+  [desired : (& PackageEditSnapshot)])
+  (:cold) : ResultPackageLockString
+  (try (package-edit-regular-or-absent (& old.manifest.path)))
+  (try (package-edit-regular-or-absent (& old.lock.path)))
+  (let
+    [images : (Array String 4)
+      (array
+        (package-edit-image (& old.manifest))
+        (package-edit-image (& old.lock))
+        (package-edit-image (& desired.manifest))
+        (package-edit-image (& desired.lock)))]
+    [journal (try (package-edit-journal (& images)))]
+    (for [i (iterator.range 0 4)]
+      (try
+        (package-edit-write
+          controls
+          (package-edit-image-path area i)
+          (& (array-ref images i))))
+      (try
+        (package-edit-checkpoint
+          controls
+          (str_cat.str-cat "after-image-" (string.int->string i))
+          area)))
+    (let
+      [stage
+        (try
+          (package-edit-write
             controls
-            (& (string.copy stage))
-            (string.copy snapshot.path)
-            0)
-            [(Err message)
-              (package-lock-transaction-finish
-                lock
-                stage
-                true
-                (Err
-                  (package-lock-transaction-error
-                    "replace"
-                    snapshot.path
-                    message)))]
-            [(Ok _)
-              (package-lock-event! (& snapshot.path) "" "published")
-              (package-lock-transaction-finish
-                lock
-                stage
-                false
-                (Ok (Replaced snapshot.path)))])])]))
+            (fs.path-join area "replace")
+            (& journal)))]
+      (try (package-edit-checkpoint controls "before-journal" area))
+      (try
+        (package-edit-replace controls stage (fs.path-join area "journal") old)))
+    (try (package-edit-checkpoint controls "after-journal" area))
+    (package-edit-roll-forward
+      controls
+      area
+      (& old.manifest.path)
+      (& old.lock.path)
+      (& images))))
 
-(define (package-lock-transaction-acquire
+(define (package-edit-same?
+  [a : (& PackageEditSnapshot)]
+  [b : (& PackageEditSnapshot)])
+  (:cold) : bool
+  (and
+    (package-lock-snapshot-identity-eq? (& a.manifest) (& b.manifest))
+    (package-lock-snapshot-identity-eq? (& a.lock) (& b.lock))))
+
+(define (package-edit-verify-generation [expected : (& PackageEditSnapshot)])
+  (:cold) : ResultPackageLockString
+  (let
+    [now
+      (try
+        (package-edit-read-pair
+          (string.copy (& expected.manifest.path))
+          (string.copy (& expected.lock.path))))]
+    (if (package-edit-same? expected (& now))
+      (Ok "")
+      (Err (package-edit-conflict (& expected.lock.path))))))
+
+(defenum PackageEditLockValidator
+  (CanonicalLock)
+  (CallerLock (-> String String ResultPackageLockString)))
+
+(define (package-edit-validate-stage
+  [validator : (& PackageEditLockValidator)]
+  [file : PackageLockSnapshot])
+  (:cold) : ResultPackageLockString
+  (match validator
+    [(CanonicalLock) (package-lock-validate-source file.path file.source)]
+    [(CallerLock validate) (validate file.path file.source)]))
+
+(define (package-edit-under-lock
   [controls : (& lock_controls.PackageLockTestControls)]
-  [snapshot : PackageLockSnapshot]
-  [source : String]
-  [guard : String]
-  [stage : String])
+  [guard : (& str)]
+  [area : (& str)]
+  [old : (& PackageEditSnapshot)]
+  [desired : (& PackageEditSnapshot)]
+  [validate-lock : (& PackageEditLockValidator)])
   (:cold) : ResultPackageLockCommit
-  (match (package-lock-transaction-maybe-pause controls "before-lock")
-    [(Err message)
-      (package-lock-remove-stage stage)
-      (Err message)]
-    [(Ok _)
-      (match (fs.file-lock-acquire (& guard))
-        [(ErrFsFileLock error)
-          (package-lock-remove-stage stage)
-          (Err
-            (package-lock-transaction-error
-              "coordination-lock"
-              guard
-              (io.error-message error)))]
-        [(OkFsFileLock lock)
-          (package-lock-transaction-under-lock
-            controls
-            snapshot
-            source
-            stage
-            lock)])]))
+  (try (package-edit-recover guard (& (fs.dirname (& old.lock.path))) true))
+  (let
+    [current
+      (try
+        (package-edit-read-pair
+          (string.copy (& old.manifest.path))
+          (string.copy (& old.lock.path))))]
+    (when
+      (package-edit-same? (& current) desired)
+      (return
+        (if (package-edit-same? old desired)
+          (Ok (Unchanged (string.copy (& old.lock.path))))
+          (Ok (Reused (string.copy (& old.lock.path)))))))
+    (unless
+      (package-edit-same? old (& current))
+      (return (Err (package-edit-conflict (& old.lock.path)))))
+    (try (package-edit-checkpoint controls "before-stage" area))
+    (try (package-edit-begin controls guard area))
+    (try (package-edit-checkpoint controls "after-area" area))
+    (if (package-lock-snapshot-identity-eq?
+      (& old.manifest)
+      (& desired.manifest))
+      ;; Only one atomic rename is needed. Preserve the lock parser's staged
+      ;; reparse and the previous writer's error and retry behavior.
+      (if desired.lock.existed
+        (let
+          [stage
+            (try
+              (package-edit-write
+                controls
+                (fs.path-join area "replace")
+                (& desired.lock.source)))]
+          [staged (try (package-edit-read-file (string.copy (& stage))))]
+          [_ (try (package-edit-validate-stage validate-lock staged))]
+          [_ (try (package-edit-checkpoint controls "after-stage" area))]
+          [_ (try (package-edit-checkpoint controls "before-replace" area))]
+          (try
+            (package-edit-replace
+              controls
+              stage
+              (string.copy (& old.lock.path))
+              old)))
+        (let
+          [_ (try (package-edit-verify-generation old))]
+          (try (package-lock-remove-stage (string.copy (& old.lock.path))))))
+      (try (package-edit-publish controls area old desired)))
+    (Ok (Replaced (string.copy (& old.lock.path))))))
 
-(define (package-lock-transaction-stage-ready
-  [controls : (& lock_controls.PackageLockTestControls)]
-  [snapshot : PackageLockSnapshot]
-  [source : String]
-  [guard : String]
-  [stage : String])
-  (:cold) : ResultPackageLockCommit
-  (match (package-lock-stage-validate (string.copy stage) (string.copy source))
-    [(Err message)
-      (package-lock-remove-stage stage)
-      (Err message)]
-    [(Ok _)
-      (if (string.eq (& controls.fault) "after-stage")
-        (begin
-          (package-lock-remove-stage stage)
-          (Err
-            (package-lock-transaction-error
-              "after-stage"
-              snapshot.path
-              "injected test failure")))
-        (package-lock-transaction-acquire controls snapshot source guard stage))]))
+(define (package-lock-event!
+  [path : (& str)]
+  [alias : (& str)]
+  [outcome : (& str)]) : unit
+  (when
+    (events.enabled?)
+    (with-scratch
+      (let
+        [out : events.EventRecord (events.begin-record "package-lock")]
+        (events.string-field (&mut out) "path" path)
+        (events.nullable-string-field (&mut out) "dependency" alias)
+        (events.string-field (&mut out) "outcome" outcome)
+        (events.finish-record! out)))))
 
-(define (package-lock-transaction-with-guard
+(define (package-edit-commit-validated
   [controls : (& lock_controls.PackageLockTestControls)]
-  [snapshot : PackageLockSnapshot]
-  [source : String]
-  [guard : String])
+  [old : (& PackageEditSnapshot)]
+  [desired : (& PackageEditSnapshot)]
+  [validate-lock : (& PackageEditLockValidator)])
   (:cold) : ResultPackageLockCommit
   (let
-    [stage
-      (try
-        (package-lock-stage-write
-          controls
-          (string.copy snapshot.path)
-          (string.copy source)))]
-    (package-lock-transaction-stage-ready controls snapshot source guard stage)))
+    [guard (try (package-lock-transaction-lock-path (& old.lock.path)))]
+    [_ (try (package-lock-transaction-maybe-pause controls "before-lock"))]
+    [lock (try (package-edit-acquire (& guard)))]
+    [root : String (fs.dirname (& old.lock.path))]
+    [area : String (package-edit-area (& root))]
+    [result : ResultPackageLockCommit
+      (package-edit-under-lock
+        controls
+        (& guard)
+        (& area)
+        old
+        desired
+        validate-lock)]
+    ;; Report the lock writer's decision while it still owns the guard.
+    ;; Cleanup or release can subsequently fail after successful publication.
+    [_
+      (match validate-lock
+        [(CanonicalLock)
+          (match (& result)
+            [(Ok outcome)
+              (match outcome
+                [(Unchanged path) (package-lock-event! path "" "unchanged")]
+                [(Reused path) (package-lock-event! path "" "reused")]
+                [(Replaced path) (package-lock-event! path "" "published")])]
+            [(Err _) unit])]
+        [(CallerLock _) unit])]
+    [cleanup
+      : ResultPackageLockString
+      ;; A published journal belongs to recovery, including on error.
+      (package-edit-recover (& guard) (& root) false)]
+    [done : ResultPackageLockString
+      (package-edit-checkpoint controls "after-cleanup" (& area))]
+    [release : ResultPackageLockString (package-edit-release lock)]
+    [_ (try done)]
+    [_ (try cleanup)]
+    [_ (try release)]
+    result))
+
+(define (package-lock-validate-source [_path : String] [source : String])
+  (:cold) : ResultPackageLockString
+  (match (package-lock-parse (& source))
+    [(Err message) (Err message)]
+    [(Ok _) (Ok "")]))
 
 (define (package-lock-transaction-commit
   [controls : (& lock_controls.PackageLockTestControls)]
-  [snapshot : PackageLockSnapshot]
+  [snapshot : PackageEditSnapshot]
   [source : String])
   (:cold) : ResultPackageLockCommit
-  (match (package-lock-parse (& (string.copy source)))
+  (match (package-lock-validate-source
+    (string.copy (& snapshot.lock.path))
+    (string.copy (& source)))
     [(Err message)
-      (Err (package-lock-transaction-error "validate" snapshot.path message))]
+      (Err
+        (package-lock-transaction-error "validate" snapshot.lock.path message))]
     [(Ok _)
-      (if (package-lock-snapshot-is-source? (& snapshot) (string.copy source))
-        (begin
-          (package-lock-event! (& snapshot.path) "" "unchanged")
-          (Ok (Unchanged snapshot.path)))
-        (if (string.eq (& controls.fault) "before-stage")
-          (Err
-            (package-lock-transaction-error
-              "before-stage"
-              snapshot.path
-              "injected test failure"))
-          (let
-            [guard
-              (try
-                (package-lock-transaction-lock-path
-                  (& (string.copy snapshot.path))))]
-            (package-lock-transaction-with-guard controls snapshot source guard))))]))
+      (let
+        [desired : PackageEditSnapshot
+          (PackageEditSnapshot
+            (PackageLockSnapshot
+              (string.copy (& snapshot.manifest.path))
+              (string.copy (& snapshot.manifest.source))
+              snapshot.manifest.existed)
+            (PackageLockSnapshot
+              (string.copy (& snapshot.lock.path))
+              source
+              true))]
+        (package-edit-commit-validated
+          controls
+          (& snapshot)
+          (& desired)
+          (& (PackageEditLockValidator.CanonicalLock))))]))
+
+;; Mutation clients validate the manifest in its compiler context. The lock
+;; parser stays canonical. Only the fixed package documents may be journaled.
+(define (package-edit-commit
+  [controls : (& lock_controls.PackageLockTestControls)]
+  [old : (& PackageEditSnapshot)]
+  [manifest : String]
+  [lock-source : String]
+  [has-lock : bool]
+  [validate-manifest : (-> String String ResultPackageLockString)]
+  [validate-lock : (-> String String ResultPackageLockString)])
+  (:cold) : ResultPackageLockCommit
+  (let
+    [root : String (fs.dirname (& old.lock.path))]
+    (unless
+      (and
+        old.manifest.existed
+        (string.eq (fs.basename (& old.manifest.path)) "typelisp.pkg")
+        (string.eq (fs.dirname (& old.manifest.path)) (& root))
+        (string.eq (fs.basename (& old.lock.path)) (package-lock-file-name)))
+      (return
+        (Err "package edit requires the package manifest and its sibling lock")))
+    (try
+      (validate-manifest
+        (string.copy (& old.manifest.path))
+        (string.copy (& manifest))))
+    (when
+      has-lock
+      (begin
+        (try
+          (validate-lock
+            (string.copy (& old.lock.path))
+            (string.copy (& lock-source))))
+        unit))
+    (let
+      [desired : PackageEditSnapshot
+        (PackageEditSnapshot
+          (PackageLockSnapshot
+            (string.copy (& old.manifest.path))
+            manifest
+            true)
+          (PackageLockSnapshot
+            (string.copy (& old.lock.path))
+            lock-source
+            has-lock))]
+      (package-edit-commit-validated
+        controls
+        old
+        (& desired)
+        (& (CallerLock validate-lock))))))
+
+(define (package-edit-guard-name [root : (& str)])
+  (:cold) : String
+  (fs.path-join root "target/typelisp/locks/package-lock.writer-lock"))
+
+;; A pristine read-only package has no coordination artifacts. Check AFTER
+;; reading: the guard exists before a writer can change either document.
+;; The private owner marker survives removal of derived outputs. Discard that
+;; read and capture again under the writer's guard.
+(define (package-edit-admit-files
+  [path : (& str)]
+  [read-text : (-> (& str) io.ResultIoString)]
+  [lock-input : (&mut ResultPackageLockSnapshot)]) : io.ResultIoString
+  (let
+    [source (try (read-text path))]
+    (set!
+      (deref lock-input)
+      (package-edit-read-file
+        (fs.path-join (& (fs.dirname path)) (& (package-lock-file-name)))))
+    (OkIoString source)))
+
+(define (package-edit-manifest-text
+  [path : (& str)]
+  [read-text : (-> (& str) io.ResultIoString)]
+  [lock-input : (&mut ResultPackageLockSnapshot)])
+  (:cold) : io.ResultIoString
+  (let
+    [root : String (fs.dirname path)]
+    [candidate : String (package-edit-guard-name (& root))]
+    (unless
+      (try (package-edit-enrolled? (& root) (& candidate)))
+      (let
+        [first : io.ResultIoString
+          (package-edit-admit-files path read-text lock-input)]
+        (unless
+          (try (package-edit-enrolled? (& root) (& candidate)))
+          (return first))))
+    (let
+      [guard : String
+        (match (package-lock-transaction-lock-path path)
+          [(Err message) (return (ErrIoString (IoUnknown message)))]
+          [(Ok name) name])]
+      [lock : fs.FsFileLock
+        (match (package-edit-acquire (& guard))
+          [(Err message) (return (ErrIoString (IoUnknown message)))]
+          [(Ok held) held])]
+      [result : io.ResultIoString
+        (match (package-edit-recover (& guard) (& root) true)
+          [(Err message) (ErrIoString (IoUnknown message))]
+          [(Ok _) (package-edit-admit-files path read-text lock-input)])]
+      (match (package-edit-release lock)
+        [(Err message) (ErrIoString (IoUnknown message))]
+        [(Ok _) result]))))
 
 (define (package-lock-entry-matches?
   [entry : PackageLockEntry]

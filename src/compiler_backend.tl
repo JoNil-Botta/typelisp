@@ -14442,6 +14442,18 @@
         index
         out))))
 
+;; A `bit_and` count mask the shifts reading it apply themselves
+;; (be_scalar.compiler-backend-shift-count-mask-free).
+(define (compiler-backend-shift-count-mask-free?
+  [function-state : be_state.CompilerBackendFunctionState]
+  [dst : i64]) : bool
+  (let
+    [table : (__tl_dyn-array i64)
+      (be_state.compiler-backend-function-state-i64-array
+        function-state
+        be_state.compiler-backend-function-i64-array-shift-count-mask-free)]
+    (and (>= dst 0) (< dst (array-length table)) (= (array-ref table dst) 1))))
+
 (define (compiler-backend-emit-instrs-step
   [ctx : be_state.CompilerBackendEmissionContext]
   [fallthrough : be_state.CompilerBackendMaybeLabel]
@@ -14562,18 +14574,32 @@
             rest
             out)]
         [(BinOp dst op lhs rhs ty)
-          (compiler-backend-emit-binop-step
-            ctx
-            fallthrough
-            instr
-            dst
-            op
-            lhs
-            rhs
-            ty
-            instrs
-            rest
-            out)]
+          (if (compiler-backend-shift-count-mask-free? ctx.function-state dst)
+            (compiler-backend-emit-mov-step
+              ctx
+              fallthrough
+              (Mov
+                dst
+                (compiler_ir_types.compiler-ir-clone-value (& lhs))
+                (compiler_ast_types.clone-ast-type (& ty)))
+              dst
+              lhs
+              ty
+              instrs
+              rest
+              out)
+            (compiler-backend-emit-binop-step
+              ctx
+              fallthrough
+              instr
+              dst
+              op
+              lhs
+              rhs
+              ty
+              instrs
+              rest
+              out))]
         [(UnOp dst (Not) src (Bool))
           (if (or
             (be_simd.compiler-backend-var-single-use? ctx.use-counts dst)
@@ -26070,6 +26096,15 @@
                   emit-params
                   (be_state.compiler-backend-global-shared-view
                     emit-blocks-list)))]
+            [_shift-count-mask-free : unit
+              (be_state.compiler-backend-function-state-set-i64-array!
+                (be_state.compiler-backend-state-function-state
+                  program-index.backend-state)
+                be_state.compiler-backend-function-i64-array-shift-count-mask-free
+                (be_scalar.compiler-backend-shift-count-mask-free
+                  emit-vars
+                  (& emit-blocks-list)
+                  (& use-counts)))]
             [_identity-tail-forwarder : unit
               (be_state.compiler-backend-function-state-set-bool!
                 (be_state.compiler-backend-state-function-state

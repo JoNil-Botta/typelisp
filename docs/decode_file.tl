@@ -100,25 +100,31 @@
     [(io.OkIoUnit) true]
     [(io.ErrIoUnit _) false]))
 
+(define (with-staging-file
+  [source : (& source str)]
+  [staging-path : (& staging-path str)]
+  [transform-file : (-> io.FileHandle io.FileHandle bool)]) : i64
+  (match (io.file-open (& source) io.OpenRead)
+    [(io.ErrIoFile _) 2]
+    [(io.OkIoFile src)
+      (match (io.file-open (& staging-path) io.OpenWriteCreateNew)
+        [(io.ErrIoFile _)
+          (closed? src)
+          2]
+        [(io.OkIoFile dst)
+          (let
+            [valid (transform-file src dst)]
+            [src-closed (closed? src)]
+            [dst-closed (closed? dst)]
+            (if (and valid src-closed dst-closed)
+              0
+              (if (= (fs.remove-file-status (& staging-path)) 0)
+                3
+                4)))])]))
+
 (define (main) : i64
   (unless (= (io.arg-count) 3) (return 2))
   (let
     [source (io.arg 1)]
     [staging-path (io.arg 2)]
-    (match (io.file-open (& source) io.OpenRead)
-      [(io.ErrIoFile _) 2]
-      [(io.OkIoFile src)
-        (match (io.file-open (& staging-path) io.OpenWriteCreateNew)
-          [(io.ErrIoFile _)
-            (closed? src)
-            2]
-          [(io.OkIoFile dst)
-            (let
-              [valid (decode-file src dst)]
-              [src-closed (closed? src)]
-              [dst-closed (closed? dst)]
-              (if (and valid src-closed dst-closed)
-                0
-                (if (= (fs.remove-file-status (& staging-path)) 0)
-                  3
-                  4)))])])))
+    (with-staging-file (& source) (& staging-path) decode-file)))

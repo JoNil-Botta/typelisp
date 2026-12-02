@@ -212,11 +212,15 @@
               (Selected (box (SelectedLayout selected-graph p)))
               (Omitted))))))))
 
-(define (resolve-image
+(defenum ResultGraph
+  (Ok graph.Graph)
+  (Err String))
+
+(define (resolve-graph
   [object : (& str)]
   [libraries : (& process.ProcessStringList)]
   [s : (&mut imp.State)]
-  [inspect : (&mut resolve.Inspection)]) : ResultImage
+  [inspect : (&mut resolve.Inspection)]) : ResultGraph
   (let
     [g (graph.new)]
     [libs (resolve.new)]
@@ -251,7 +255,14 @@
                 "COFF archive exceeds input limit"))))
         (try (resolve.open! (&mut libs) (& path)))))
     (try (resolve.select! (&mut g) (&mut libs) s inspect))
-    (image! g s inspect.enabled)))
+    (Ok g)))
+
+(define (resolve-image
+  [object : (& str)]
+  [libraries : (& process.ProcessStringList)]
+  [s : (&mut imp.State)]
+  [inspect : (&mut resolve.Inspection)]) : ResultImage
+  (image! (try (resolve-graph object libraries s inspect)) s inspect.enabled))
 
 (defenum ResultLink
   (Linked VerifiedImage)

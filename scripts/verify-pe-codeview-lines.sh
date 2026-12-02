@@ -146,6 +146,40 @@ check_image_map() {
     ' "$dump"
 }
 
+# Look up two independently selected physical owners using the PE alone.
+# llvm-symbolizer must discover the adjacent PDB via its RSDS record.
+check_pair() (
+    name=$1
+    projection=$2
+    "$ORACLE" --check-pair pair/image.exe "pair/$name"
+    llvm-readobj --coff-debug-directory pair/image.exe > pair/debug-entry
+    llvm-pdbutil dump -summary "pair/$name" > pair/summary
+    guid=$(awk '$1 == "GUID:" {print $2}' pair/summary)
+    test -n "$guid"
+    grep -F "PDBGUID: $guid" pair/debug-entry >/dev/null
+    grep -F "PDBFileName: $name" pair/debug-entry >/dev/null
+    grep -F 'PDBAge: 1' pair/debug-entry >/dev/null
+    check_pdb "pair/$name" "$projection"
+    set -- $(section pair/image.exe '.text')
+    awk -F '\t' -v seg="$1" -v text="$(($5))" '
+        $1 == "file" {path[$2] = $3}
+        $1 == "contribution" && $11 == seg {base[$2] = $12; name[$2] = $14}
+        $1 == "line" && (path[$3] == "fixture/probe.tl" || path[$3] == "dep/src/lib.tl") && !seen[path[$3]]++ {
+            printf "0x%x %s %s:%d:%d\n", text + base[$2] + $5, name[$2], path[$3], $7, $11
+        }
+    ' "$projection" > pair/lookups
+    test "$(wc -l < pair/lookups)" -eq 2
+    while read -r address symbol location; do
+        (cd pair && llvm-symbolizer --relative-address --obj=image.exe "$address") > pair/location
+        grep -Fx "$symbol" pair/location >/dev/null
+        grep -Fx "$location" pair/location >/dev/null
+    done < pair/lookups
+)
+
+command -v llvm-symbolizer >/dev/null 2>&1 || {
+    echo 'Win64 PE/PDB address verification requires llvm-symbolizer.' >&2
+    exit 127
+}
 command -v llvm-pdbutil >/dev/null 2>&1 || {
     echo 'Win64 PDB verification requires llvm-pdbutil.' >&2
     exit 127
@@ -157,6 +191,9 @@ check_pdb "$RUN/cv.pdb" "$RUN/cv.tsv"
 cmp "$RUN/comdat.exe" "$RUN/empty-pdb.exe"
 test ! -s "$RUN/empty-pdb.tsv"
 check_pdb "$RUN/empty.pdb" "$RUN/empty-pdb.tsv"
+"$ORACLE" --rsds "$RUN/root.obj" "$RUN/empty-pair" empty.pdb "$RUN/comdat.lib" > "$RUN/empty-pair.tsv"
+test ! -s "$RUN/empty-pair.tsv"
+"$ORACLE" --check-pair "$RUN/empty-pair/image.exe" "$RUN/empty-pair/empty.pdb"
 cmp "$RUN/comdat.exe" "$RUN/cv.exe"
 {
     llvm_rows "$RUN/cv-root.obj" primary choose
@@ -248,6 +285,13 @@ SRC
             check_pdb "probe-$opt.pdb" "probe-$opt.tsv"
             "$ORACLE" "probe-$opt.obj" "plain-$opt.exe" "$lib"
             cmp "probe-$opt.exe" "plain-$opt.exe"
+            (
+                mkdir "rsds-$opt"
+                cd "rsds-$opt"
+                "$ORACLE" --rsds "../probe-$opt.obj" pair "probe-$opt.pdb" "../$lib" > projection
+                check_pair "probe-$opt.pdb" projection
+                cmp projection "../probe-$opt.tsv"
+            )
             check_image_map "probe-$opt.exe" "probe-$opt.tsv"
             {
                 llvm_rows "probe-$opt.obj" primary
@@ -263,7 +307,60 @@ for opt in 0 2; do
     cmp "$RUN/cv-a/probe-$opt.tsv" "$RUN/cv-b/probe-$opt.tsv"
     cmp "$RUN/cv-a/probe-$opt.exe" "$RUN/cv-b/probe-$opt.exe"
     cmp "$RUN/cv-a/probe-$opt.pdb" "$RUN/cv-b/probe-$opt.pdb"
+    for file in image.exe "probe-$opt.pdb"; do
+        cmp "$RUN/cv-a/rsds-$opt/pair/$file" "$RUN/cv-b/rsds-$opt/pair/$file"
+    done
 done
+
+# Corrupt serialized bytes selected using LLVM's independently decoded offsets.
+(
+    cd "$RUN/cv-a"
+    pair=rsds-0/pair
+    mkdir damaged
+    cp "$pair/probe-0.pdb" damaged/
+    record=$(awk '$1 == "PointerToRawData:" {print $2}' "$pair/debug-entry")
+    record=$((record))
+    flip() {
+        old=$(od -An -tu1 -j "$2" -N1 "$1")
+        printf '%b' "$(printf '\\%03o' "$((old ^ 1))")" | dd of="$1" bs=1 seek="$2" conv=notrunc 2>/dev/null
+    }
+    reject_pair() {
+        if "$ORACLE" --check-pair damaged/image.exe damaged/probe-0.pdb > damaged/out 2> damaged/error; then
+            echo "Damaged pair accepted at $1" >&2
+            exit 1
+        fi
+        grep -E 'invalid PE CodeView|PDB headers or age|content identity mismatch|section headers differ' damaged/error >/dev/null
+    }
+    pe=$(od -An -tu4 -j60 -N4 "$pair/image.exe")
+    slot=$((pe + 24 + 112 + 6*8))
+    # Slot RVA/size, entry type/size/RVA/file pointer, RSDS magic/GUID/age/name/NUL.
+    for at in "$slot" "$((slot+4))" "$((record-16))" "$((record-12))" "$((record-8))" "$((record-4))" \
+        "$record" "$((record+4))" "$((record+20))" "$((record+24))" "$((record+35))"; do
+        cp "$pair/image.exe" damaged/image.exe
+        flip damaged/image.exe "$at"
+        reject_pair "$at"
+    done
+    # A matching pointer into file padding or beyond the image cannot own
+    # either wire record, even when the slot itself still fits in the header.
+    cp "$pair/image.exe" damaged/image.exe
+    printf '\377\377\377\377' | dd of=damaged/image.exe bs=1 seek="$slot" conv=notrunc 2>/dev/null
+    reject_pair "out-of-range directory RVA"
+    cp "$pair/image.exe" damaged/image.exe
+    llvm-pdbutil dump -streams -stream-blocks "$pair/probe-0.pdb" > damaged/streams
+    for field in 1:4 1:8 1:12 3:8 6:0 10:4; do
+        page=$(awk -v idx="${field%:*}" '$1=="Stream" {hit=($2==idx)} hit && $1=="Blocks:" {gsub(/[^0-9]/,"",$2);print $2;exit}' damaged/streams)
+        cp "$pair/probe-0.pdb" damaged/probe-0.pdb
+        at=$((4096*page + ${field#*:}))
+        flip damaged/probe-0.pdb "$at"
+        reject_pair "$field"
+    done
+    # Attempt to publish a different, valid pair over this generation.
+    if "$ORACLE" --rsds probe-2.obj "$pair" probe-0.pdb dep/target/release/pe_cv_dep.lib > damaged/out 2> damaged/error; then exit 1; fi
+    test -s damaged/error
+    cmp "$pair/image.exe" "$RUN/cv-b/rsds-0/pair/image.exe"
+    cmp "$pair/probe-0.pdb" "$RUN/cv-b/rsds-0/pair/probe-0.pdb"
+    test -z "$(find rsds-0 -maxdepth 1 -name 'pe-oracle*' -print)"
+)
 
 # Corrupt individual fields of the known synthetic stream. All writes are
 # within the fixture; the diagnostics must identify the exact rejected field.
@@ -272,6 +369,14 @@ cv_section=$1
 cv_raw=$(($2))
 cv_reloc=$(($3))
 line=$((cv_raw + 68))
+# Two well-formed PDBs with identical PE layout, basename and age. Change
+# just the prevailing owner's first source line, then cross the pair.
+cp "$RUN/cv-root.obj" "$RUN/cv-other-line.obj"
+printf '\027' | dd of="$RUN/cv-other-line.obj" bs=1 seek="$((line+28))" conv=notrunc 2>/dev/null
+"$ORACLE" --rsds "$RUN/cv-root.obj" "$RUN/cv-pair" cv.pdb "$RUN/cv-comdat.lib" > "$RUN/paired.tsv"
+"$ORACLE" --rsds "$RUN/cv-other-line.obj" "$RUN/other-pair" cv.pdb "$RUN/cv-comdat.lib" > "$RUN/other.tsv"
+if "$ORACLE" --check-pair "$RUN/cv-pair/image.exe" "$RUN/other-pair/cv.pdb" 2> "$RUN/crossed.log"; then exit 1; fi
+grep -Fx 'PE/PDB content identity mismatch' "$RUN/crossed.log"
 reject() {
     cp "$RUN/cv-root.obj" "$RUN/cv-damaged.obj"
     printf '%b' "$2" | dd of="$RUN/cv-damaged.obj" bs=1 seek="$1" conv=notrunc 2>/dev/null
@@ -290,6 +395,11 @@ if "$ORACLE" --pdb "$RUN/cv-damaged.obj" "$RUN/bad-pdb.exe" "$RUN/bad.pdb" "$RUN
     echo 'Malformed CodeView reached the PDB writer.' >&2
     exit 1
 fi
+if "$ORACLE" --rsds "$RUN/cv-damaged.obj" "$RUN/cv-a/rsds-0/pair" probe-0.pdb "$RUN/cv-comdat.lib" \
+    > "$RUN/bad-pair.tsv" 2> "$RUN/bad-pair.log"; then exit 1; fi
+cmp "$RUN/cv-damaged.log" "$RUN/bad-pair.log"
+cmp "$RUN/cv-a/rsds-0/pair/image.exe" "$RUN/cv-b/rsds-0/pair/image.exe"
+cmp "$RUN/cv-a/rsds-0/pair/probe-0.pdb" "$RUN/cv-b/rsds-0/pair/probe-0.pdb"
 cmp "$RUN/cv-damaged.log" "$RUN/bad-pdb.log"
 test ! -e "$RUN/bad.pdb"
 test ! -e "$RUN/bad-pdb.exe"
@@ -343,3 +453,5 @@ reject_member "$member_debug" '\000' 'expected C13 signature'
 reject_member "$((member_line + 34))" '\001' 'invalid C13 column range'
 echo 'Static PE CodeView lines match LLVM, the selected image map, and remapped builds.'
 echo 'Private PE PDB streams, publics, and C13 lines match LLVM and remapped builds.'
+
+echo 'RSDS identity, placement, PE-only address lookup, mutation rejection and preserved pairs passed.'

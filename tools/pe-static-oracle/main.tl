@@ -8,6 +8,8 @@
 (import linker_pe_codeview as cv)
 (import linker_pe_pdb as pdb)
 (import msf_checks)
+(import linker_pe_rsds as rsds)
+(import pair_files)
 (import linker_static_graph as graph)
 (import compiler_archive as archives)
 (import linker_archive_core as ar)
@@ -274,7 +276,11 @@
             row.column-start
             row.column-end))))))
 
-(define (codeview-lines [make-pdb : bool]) : graph.Status
+(defenum DebugDirectory
+  (NoDirectory)
+  (CodeView rsds.Request))
+
+(define (codeview-lines [make-pdb : bool] [pair : bool]) : graph.Status
   (let
     [first-lib : i64
       (if make-pdb
@@ -288,14 +294,19 @@
       (< (io.arg-count) first-lib)
       (return
         (Err
-          "usage: --codeview-lines OBJECT IMAGE [ARCHIVE ...] or --pdb OBJECT IMAGE PDB [ARCHIVE ...]")))
+          "usage: --codeview-lines OBJECT IMAGE [ARCHIVE ...] or --pdb OBJECT IMAGE PDB [ARCHIVE ...] or --rsds OBJECT NEW_DIRECTORY PDB_BASENAME [ARCHIVE ...]")))
     (while (>= i first-lib)
       (set! libs (process.args-cons (string.copy (io.arg i)) libs))
       (-= i 1))
     (let
-      [image
+      [g
         (try
-          (linker.resolve-image (io.arg 2) (& libs) (&mut state) (&mut inspect)))]
+          (linker.resolve-graph (io.arg 2) (& libs) (&mut state) (&mut inspect)))]
+      [request : DebugDirectory
+        (if pair
+          (CodeView (try (rsds.reserve! (&mut g) (io.arg 4))))
+          NoDirectory)]
+      [image (try (linker.image! g (& state) true))]
       (match (& image.selection)
         [(Selected selected)
           (let
@@ -316,6 +327,24 @@
                       (& (deref selected).graph)
                       (& (deref selected).plan)))]
                 [owner (buf.from-array raw)]
+                (match (& request)
+                  [(NoDirectory) unit]
+                  [(CodeView record)
+                    (try
+                      (rsds.bind!
+                        (&mut image.bytes.slots)
+                        (& (deref selected).graph)
+                        (& (deref selected).plan)
+                        record
+                        (& owner.slots)))
+                    (try
+                      (pair_files.publish
+                        (io.arg 3)
+                        (& record.basename)
+                        (& image.bytes)
+                        (& owner)))
+                    (dump-lines (& out) (& (deref selected).graph))
+                    (return (Ok))])
                 (match (io.try-write-file (io.arg 4) (buf.as-bytes (& owner)))
                   [(ErrIoUnit e) (return (Err (io.error-message e)))]
                   [(OkIoUnit) unit])))
@@ -328,8 +357,13 @@
   (match (cond
     [(string.eq (io.arg 1) "--mutations") (mutations (io.arg 2))]
     [(string.eq (io.arg 1) "--archive-padding") (archive-padding (io.arg 2))]
-    [(string.eq (io.arg 1) "--codeview-lines") (codeview-lines false)]
-    [(string.eq (io.arg 1) "--pdb") (codeview-lines true)]
+    [(string.eq (io.arg 1) "--codeview-lines") (codeview-lines false false)]
+    [(string.eq (io.arg 1) "--rsds") (codeview-lines true true)]
+    [(string.eq (io.arg 1) "--check-pair")
+      (if (= (io.arg-count) 4)
+        (pair_files.check (io.arg 2) (io.arg 3))
+        (graph.Status.Err "expected image and PDB paths"))]
+    [(string.eq (io.arg 1) "--pdb") (codeview-lines true false)]
     [(string.eq (io.arg 1) "--msf-checks") (msf_checks.run)]
     [else
       (let

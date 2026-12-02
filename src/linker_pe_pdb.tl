@@ -632,6 +632,9 @@
     (set! (array-ref streams publics-index) (public-hash (&mut items)))
     (Ok)))
 
+(define identity-domain
+  "TypeLisp PE oracle line PDB v1")
+
 (define (hash-bytes! [hash : (&mut sha.Sha256State)] [data : (& bytes)]) : graph.Status
   (match (sha.update! hash data)
     [(Sha256UpdateOk) (Ok)]
@@ -716,10 +719,7 @@
         [word (bytes.byte-buf-builder-with-capacity 4)]
         ;; Private identity domain. Length-frame all streams after the fixed
         ;; old-directory slot and Info, which carries the digest bytes.
-        (try
-          (hash-bytes!
-            (&mut hash)
-            (buf.str-as-bytes "TypeLisp PE oracle line PDB v1")))
+        (try (hash-bytes! (&mut hash) (buf.str-as-bytes (& identity-domain))))
         (le.push-u32! (&mut word) 0)
         (for [i (iterator.range 2 (array-length streams))]
           (let

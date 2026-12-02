@@ -1,0 +1,156 @@
+#!/bin/sh
+# Exercise the published lint command and compare both hosts with one artifact.
+set -eu
+ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+cd "$ROOT"
+. "$ROOT/scripts/lib-gate.sh"
+gate_compiler
+gate_compiler_absolute
+gate_require_compiler
+work=target/lint-baseline-cli
+mkdir -p "$work"
+case_dir=$(mktemp -d "$work/case.XXXXXX")
+trap 'rm -rf "$case_dir"' EXIT
+left="$case_dir/root A"
+right="$case_dir/root B"
+mkdir -p "$left/src" "$right/src"
+base="$case_dir/debt.jsonl"
+log="$case_dir/log"
+
+lint() {
+    "$COMPILER" lint "$dir/src/input.tl" --baseline-root "$dir" --baseline-package fixture --format flat "$@" >"$log" 2>&1
+}
+has() { grep -F "$1" "$log" >/dev/null || { cat "$log" >&2; exit 1; }; }
+expect_status() {
+    expected=$1
+    shift
+    actual=0
+    lint "$@" || actual=$?
+    test "$actual" -eq "$expected"
+}
+
+dir=$left
+echo '(define (main [unused : i64]) : i64 0)' > "$dir/src/input.tl"
+lint --generate-baseline "$base"
+cmp tests/fixtures/lint-baseline/golden.jsonl "$base"
+lint --generate-baseline "$base"
+cmp tests/fixtures/lint-baseline/golden.jsonl "$base"
+lint --baseline "$base" --baseline-ratchet stale
+has 'matched-debt=1 stale=0'
+has 'unused variable: unused'
+
+dir=$right
+printf '; café\r\n\r\n(define\r\n (main [unused : i64]) : i64 0)\r\n' > "$dir/src/input.tl"
+lint --baseline "$base" --baseline-ratchet stale
+has 'new=0 matched-debt=1 stale=0'
+
+echo '(define (renamed [unused : i64]) : i64 0)' > "$dir/src/input.tl"
+lint --baseline "$base"
+has 'new=1 matched-debt=0 stale=1'
+echo '(define (main) : i64 0)' > "$dir/src/input.tl"
+expect_status 1 --baseline "$base" --baseline-ratchet stale
+has 'new=0 matched-debt=0 stale=1'
+expect_status 2 --baseline "$case_dir/missing"
+
+cat > "$dir/src/input.tl" <<'TL'
+(defstruct Marked (:must-use) (value i64))
+(defstruct Container (payload Marked))
+(defmacro (identity [x : Expr]) : Expr x)
+(cfg selected (define (selected [unused : i64]) : i64 0))
+(define (main [box : Container]) : i64
+  (identity box.payload)
+  box.payload
+  (Marked 1)
+  (Marked 1)
+  (let [x : Marked (Marked 1)]
+    x
+    (let [x : Marked (Marked 2)] x 0)))
+TL
+lint --cfg selected --generate-baseline "$base"
+grep -F '"provenance":"macro-argument"' "$base" >/dev/null
+grep -F '"occurrence":1' "$base" >/dev/null
+test "$(grep -c '"kind":"binding-v1".*12/1:x' "$base")" -eq 2
+if grep -F '"kind":"binding-v1"' "$base" | grep -q '"occurrence":1'; then exit 1; fi
+grep -F 'Container' "$base" | grep -F '"kind":"binding-v1"' >/dev/null
+cp "$base" "$case_dir/expected"
+sed -e '1i\
+(defstruct Earlier (field i64))
+' -e 's/(let \[x : Marked (Marked 1)\]/(let [_earlier : i64 0] [x : Marked (Marked 1)]/' "$dir/src/input.tl" > "$dir/src/moved"
+mv "$dir/src/moved" "$dir/src/input.tl"
+lint --cfg selected --generate-baseline "$base"
+cmp "$case_dir/expected" "$base"
+lint --baseline "$base" --baseline-ratchet report
+has 'stale=1 '
+lint --cfg selected --generate-baseline "$base" --baseline-generated src/input.tl
+grep -F '"provenance":"checked-generated"' "$base" >/dev/null
+
+# An imported member includes the module, package-relative declaration path
+# and nominal owner. Both physical checkouts must encode the same bytes.
+for dir in "$left" "$right"; do
+    cat > "$dir/src/owner.tl" <<'TL'
+(module owner)
+(defstruct Marked (:must-use) (value i64))
+(defstruct Container (payload Marked))
+TL
+    cat > "$dir/src/input.tl" <<'TL'
+(import owner)
+(define (read [box : owner.Container]) : i64 box.payload 0)
+(define (main) : i64 0)
+TL
+    lint --generate-baseline "$dir/import.jsonl"
+    grep -F 'src/owner.tl' "$dir/import.jsonl" | grep -F 'Container' >/dev/null
+done
+cmp "$left/import.jsonl" "$right/import.jsonl"
+rm "$right/src/owner.tl"
+
+# One more indistinguishable occurrence is new. Fixing both leaves two stale.
+echo '(defstruct Marked (:must-use) (value i64))' > "$dir/src/input.tl"
+echo '(define (main) : i64 (Marked 1) 0)' >> "$dir/src/input.tl"
+lint --generate-baseline "$base"
+sed 's/(Marked 1) 0/(Marked 1) (Marked 1) 0/' "$dir/src/input.tl" > "$dir/src/moved"
+mv "$dir/src/moved" "$dir/src/input.tl"
+lint --baseline "$base"
+has 'new=1 matched-debt=1 stale=0'
+lint --generate-baseline "$base"
+echo '(define (main) : i64 0)' > "$dir/src/input.tl"
+lint --baseline "$base"
+has 'new=0 matched-debt=0 stale=2'
+
+# A failed semantic check cannot publish a partial artifact.
+cp "$base" "$case_dir/before"
+echo '(define (main) : i64 missing-binding)' > "$dir/src/input.tl"
+expect_status 1 --generate-baseline "$base"
+cmp "$case_dir/before" "$base"
+
+# Bounded anchors that exceed the token limit cannot consume debt.
+{
+    echo '(defstruct Marked (:must-use) (value i64))'
+    printf '(define (main) : i64 (Marked (begin '
+    i=0
+    while test "$i" -lt 260; do printf '1 '; i=$((i + 1)); done
+    echo ')) 0)'
+} > "$dir/src/input.tl"
+lint --baseline "$base"
+has 'ambiguous-or-unbaselineable '
+cp "$base" "$case_dir/before"
+expect_status 1 --generate-baseline "$base"
+cmp "$case_dir/before" "$base"
+# Equal semantic keys for different resolved binders are ambiguous. Equal
+# keys for repeated uses of the same binder remain ordinary occurrences.
+cat > "$dir/src/input.tl" <<'TL'
+(defstruct Marked (:must-use) (value i64))
+(define (main) : i64
+  (let [x : Marked (Marked 1)] x 0)
+  (let [x : Marked (Marked 1)] x 0))
+TL
+lint --baseline "$base"
+has 'ambiguous-or-unbaselineable=2'
+expect_status 1 --generate-baseline "$base"
+
+echo '(package (name "fixture") (version "0.1.0") (kind "bin"))' > "$dir/typelisp.pkg"
+echo '(define (main) : i64 0)' > "$dir/src/input.tl"
+mv "$dir/src/input.tl" "$dir/src/main.tl"
+"$COMPILER" lint --manifest-path "$dir/typelisp.pkg" --generate-baseline "$case_dir/package.jsonl" > "$log"
+"$COMPILER" lint --manifest-path "$dir/typelisp.pkg" --baseline "$case_dir/package.jsonl" --baseline-ratchet stale > "$log"
+has 'new=0 matched-debt=0 stale=0'
+echo 'Lint baseline public CLI passed.'

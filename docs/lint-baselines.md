@@ -1,0 +1,49 @@
+# Lint baselines
+
+Generate a baseline from the same package, source set, target, cfgs and lint switches that CI checks. The command still prints each enabled finding.
+
+```sh
+typelisp lint --manifest-path typelisp.pkg --generate-baseline lint-debt.jsonl
+typelisp lint --manifest-path typelisp.pkg --baseline lint-debt.jsonl --baseline-ratchet stale
+```
+
+For individual files, the default root is the current directory and the default package identity is `sources`. Package mode uses the manifest directory and package name. To share an artifact between checkouts, pass the same package identity and select the corresponding local root on each host.
+
+```sh
+typelisp lint src/a.tl src/b.tl --baseline-root . --baseline-package my-app --baseline lint-debt.jsonl
+```
+
+| Option | Meaning |
+| --- | --- |
+| `--generate-baseline FILE` | Generate a complete artifact. An existing file must decode as a valid baseline for this package. Publication stages the bytes beside the destination and checks that the original baseline is still current. |
+| `--baseline FILE` | Read and validate the baseline, print current diagnostics, then report matches, new findings, stale entries and ambiguous findings. |
+| `--baseline-ratchet report\|stale` | In check mode, report stale entries (default) or also fail for them. |
+| `--baseline-root DIR` | Remap source paths under this directory to canonical package-relative paths. Each input must appear once under the root. |
+| `--baseline-package NAME` | Set the portable artifact identity explicitly. |
+| `--baseline-generated PATH` | Mark this checked-in package-relative source as generated. Repeat for more files. |
+
+`--check` keeps its existing all-findings exit behavior. Choose one of `--check`, `--baseline` and `--generate-baseline`. Baseline modes take explicit command inputs. The pure matcher accepts findings at their already-resolved policy levels.
+
+## Results and exit status
+
+An allowed finding is outside the baseline set. A warning remains visible and permits success. A new deny fails, a matched deny is grandfathered, and a forbid always fails. Each old row can account for one current finding. An ambiguous or unbaselineable finding consumes no row and follows new-finding policy. Generation fails if any enabled finding is unbaselineable or forbidden. A failed generation leaves the previous artifact available.
+
+Exit **0** means generation succeeded or the check passed its ratchet. Exit **1** means lint analysis, finding policy or the stale ratchet failed. Exit **2** reports a baseline usage, validation, limit, read or publication failure.
+
+## Format version 1
+
+The artifact is UTF-8 JSON Lines with LF line endings and a final newline. The header has the fields `version` and `package`. Each subsequent object has these fields in order.
+
+| Field | Contents |
+| --- | --- |
+| `path` | Normalized package-relative source path with slash separators. |
+| `owner` | Versioned declaration kind and written name, or a file owner. Semantic findings also qualify the enclosing function. |
+| `rule` | Stable lint registry identifier. |
+| `kind` | `binding-v1` for a resolved declaration or binding, or `tokens-v1` for a bounded source form. |
+| `anchor` | Length-framed identity components. Token anchors carry token kind and exact spelling, skipping comments and whitespace. Binding anchors use the declaration form and lexical context. Member anchors include the owning nominal. Macro argument anchors carry call-site context. |
+| `provenance` | `editable-source`, `macro-argument` or `checked-generated`. Synthetic or unreliable semantic origins without exact physical provenance cannot match. |
+| `occurrence` | Zero-based ordinal within an identical group. Adding one indistinguishable occurrence produces one new finding. |
+
+Rows sort by the unsigned UTF-8 bytes of path, owner, rule ID, anchor kind, anchor and provenance, followed by numeric occurrence. Coordinates, checker handles, and diagnostic wording can change independently of the artifact. Moving a form within its owner can preserve its key. Renaming its owner changes it.
+
+The decoder requires canonical bytes, known rule IDs, dense ordinals and in-root paths. Duplicate rows, alternate escaping, malformed UTF-8, unknown fields, unsupported versions and mismatched package names are errors. Version 1 limits an artifact to 16 MiB and 65,536 rows. Fields are bounded to 8,192 bytes and a physical anchor to 256 tokens. An oversized source anchor is reported as unbaselineable.

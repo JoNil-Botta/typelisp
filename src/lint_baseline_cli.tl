@@ -1,0 +1,596 @@
+(import stdlib.arena)
+(import stdlib.fs)
+(import stdlib.hash)
+(import stdlib.io)
+(import stdlib.byte_buf)
+(import stdlib.string)
+(import stdlib.text_buf)
+(import stdlib.str_cat_runtime as cat)
+(import stdlib.iterator)
+(import stdlib.vector)
+(import (vector.vector String) as strings)
+(import stdlib.hashmap)
+(import (hashmap.hashmap String String) as hints)
+(import (hashmap.hashmap i64 i64) as ids)
+(import compiler_ast_types as ast)
+(import compiler_load as load)
+(import compiler_semantic_lint_facts as facts)
+(import lint_core)
+(import cli_option_core as cli)
+(import lint_policy_core as policy)
+(import lint_baseline_core as baseline)
+(import lint_baseline_identity as identity)
+
+(defstruct Options
+  (path String)
+  (generate bool)
+  (root String)
+  (package String)
+  (ratchet String)
+  (generated strings.Vec))
+
+(define (options) : Options
+  (Options "" false "" "" "" (strings.new)))
+
+(define (option! [config : (&mut Options)] [args : (&mut cli.CliArgs)]) : bool
+  (cond
+    [(or
+      (string.eq (& args.name) "--baseline")
+      (string.eq (& args.name) "--generate-baseline"))
+      (unless
+        (string.eq (& config.path) "")
+        (cli.cli-args-fail! args "lint: specify one baseline mode"))
+      (set! config.generate (string.eq (& args.name) "--generate-baseline"))
+      (set! config.path (cli.cli-args-value args))]
+    [(string.eq (& args.name) "--baseline-root")
+      (set! config.root (cli.cli-args-value args))]
+    [(string.eq (& args.name) "--baseline-package")
+      (set! config.package (cli.cli-args-value args))]
+    [(string.eq (& args.name) "--baseline-ratchet")
+      (set! config.ratchet (cli.cli-args-value args))
+      (unless
+        (or
+          (string.eq (& config.ratchet) "stale")
+          (string.eq (& config.ratchet) "report"))
+        (cli.cli-args-fail!
+          args
+          "lint: --baseline-ratchet expects report or stale"))]
+    [(string.eq (& args.name) "--baseline-generated")
+      (let
+        [path (cli.cli-args-value args)]
+        (unless
+          (baseline.valid-path? (& path))
+          (cli.cli-args-fail!
+            args
+            "lint: --baseline-generated expects a canonical package-relative path"))
+        (strings.push-ref! (&mut config.generated) path))]
+    [else (return false)])
+  true)
+
+(defenum Snapshot
+  (Missing)
+  (Bytes String)
+  (Error))
+
+(define (snapshot [path : (& str)]) : Snapshot
+  (match (io.file-open path OpenRead)
+    [(ErrIoFile error)
+      (match error
+        [(IoNotFound _) Missing]
+        [_ Error])]
+    [(OkIoFile handle)
+      (let
+        [out (text_buf.empty)]
+        [size : i64 0]
+        [ok true]
+        [done false]
+        (while (and ok (not done))
+          (match (io.file-read-chunk handle 32768)
+            [(ErrIoRead _) (set! ok false)]
+            [(OkIoRead chunk)
+              (+= size (byte_buf.len (& chunk.bytes)))
+              (set! done chunk.eof)
+              (if (> size baseline.max-bytes)
+                (set! ok false)
+                (set!
+                  out
+                  (text_buf.append out (byte_buf.to-string chunk.bytes))))]))
+        (match (io.file-close handle)
+          [(ErrIoUnit _) (set! ok false)]
+          [_ unit])
+        (if ok
+          (Bytes (text_buf.render out))
+          Error))]))
+
+(defstruct Run
+  (config Options)
+  (initial Snapshot)
+  (old strings.Vec)
+  (current baseline.Census)
+  (resolution policy.LintPolicyResolution)
+  (owner i64)
+  (seen hints.Map)
+  (paths strings.Vec)
+  (path-error bool))
+
+(defenum Prepared
+  (Ok Run)
+  (Err String))
+
+(define (prepare [config : Options] [resolution : policy.LintPolicyResolution]) : Prepared
+  (let
+    [old (strings.new)]
+    [initial (snapshot (& config.path))]
+    (unless
+      (baseline.valid-package? (& config.package))
+      (return (Err "invalid package identity")))
+    (match (& initial)
+      [(Error) (return (Err "baseline read failed or byte limit exceeded"))]
+      [(Missing) (unless config.generate (return (Err "missing baseline")))]
+      [(Bytes data)
+        (match (baseline.decode data (& config.package))
+          [(Invalid reason) (return (Err reason))]
+          [(Valid rows) (unless config.generate (set! old rows))])])
+    (Ok
+      (Run
+        config
+        initial
+        old
+        (baseline.new)
+        resolution
+        (arena.raw-handle (arena.current))
+        (hints.new)
+        (strings.new)
+        false))))
+
+(defstruct File
+  (source identity.Indexed)
+  (semantic hints.Map)
+  (sites hints.Map)
+  (witnesses hints.Map)
+  (generated bool)
+  (root String))
+
+(define (source-stamp [text : (& str)]) : String
+  (cat.str-cat
+    (string.int->string (string-length text))
+    "/"
+    (string.int->string (hash.string-key text))))
+
+(define (file [address : i64] [path : (& str)] [source : (& str)]) : File
+  (when
+    (= address 0)
+    (return
+      (File
+        identity.Indexed.Invalid
+        (hints.new)
+        (hints.new)
+        (hints.new)
+        false
+        "")))
+  (let
+    [run
+      (unsafe
+        (int->ptr (cast address : u64) : (MutPtr Run)))]
+    [state
+      (unsafe
+        (ptr-read (ptr-cast run : (Ptr Run))))]
+    [relative (identity.relative-path (& state.config.root) path)]
+    [generated false]
+    (unsafe
+      (for [i (iterator.range 0 state.config.generated.len)]
+        (when
+          (string.eq
+            (& relative)
+            (& (array-ref state.config.generated.slots i)))
+          (set! generated true)))
+      (in-arena
+        (arena.from-raw-handle state.owner)
+        (when
+          (or
+            (string.eq (& relative) "")
+            (match (hints.get-borrowed (& state.seen) (& relative))
+              [(LookupFound _) true]
+              [_ false]))
+          (set! state.path-error true))
+        (strings.push-ref! (&mut state.paths) (string.copy (& relative)))
+        (hints.insert-ref!
+          (&mut state.seen)
+          (string.copy (& relative))
+          (source-stamp source))))
+    (unsafe
+      (set! (deref run).path-error state.path-error)
+      (set! (deref run).seen state.seen)
+      (set! (deref run).paths state.paths))
+    (File
+      (identity.index-source relative source)
+      (hints.new)
+      (hints.new)
+      (hints.new)
+      generated
+      (string.copy (& state.config.root)))))
+
+(define (site [span : (& ast.AstSourceSpan)] [rule : (& str)]) : String
+  (cat.str-cat
+    (string.copy rule)
+    "/"
+    (string.int->string (cast span.start-line : i64))
+    "/"
+    (string.int->string (cast span.start-col : i64))))
+
+(define (same-resolution?
+  [a : (& facts.CompilerSemanticFactIdentity)]
+  [b : (& facts.CompilerSemanticFactIdentity)]) : bool
+  (and
+    (= a.handle b.handle)
+    (= a.local b.local)
+    (= a.function b.function)
+    (= a.scope b.scope)
+    (string.eq (& a.name) (& b.name))
+    (string.eq (& a.path) (& b.path))))
+
+;; Transparent wrappers share a report expression with the checked operand.
+;; Its row supplies the resolution while the outer row owns diagnostic
+;; provenance. All indices in this join retire with the snapshot.
+(define (resolutions
+  [snapshot : (& facts.CompilerSemanticFacts)]
+  [path : (& str)]
+  [active : bool]) : ids.Map
+  (let
+    [map (ids.new)]
+    (when
+      active
+      (for [i
+        (iterator.range
+          0
+          (facts.compiler-semantic-facts-expression-count snapshot))]
+        (match (facts.compiler-semantic-facts-expression-at snapshot i)
+          [(Found row)
+            (when
+              (and
+                (string.eq (& row.path) path)
+                (match (& row.reliability)
+                  [(Reliable) true]
+                  [_ false])
+                (match (& row.resolved-value.kind)
+                  [(None) false]
+                  [_ true]))
+              (let
+                [prior
+                  (ids.lookup-value-or
+                    (ids.get (& map) row.report-expression)
+                    -1)]
+                (cond
+                  [(= prior -1)
+                    (ids.insert-ref! (&mut map) row.report-expression i)]
+                  [(>= prior 0)
+                    (match (facts.compiler-semantic-facts-expression-at
+                      snapshot
+                      prior)
+                      [(Found other)
+                        (unless
+                          (same-resolution?
+                            (& other.resolved-value)
+                            (& row.resolved-value))
+                          (ids.insert-ref! (&mut map) row.report-expression -2))]
+                      [_ unit])]
+                  [else unit])))]
+          [_ unit])))
+    map))
+
+(define (witness! [map : (&mut hints.Map)] [key : (& str)] [id : String]) : unit
+  (unless
+    (string.eq key "")
+    (match (hints.get-borrowed map key)
+      [(LookupFound prior)
+        (unless
+          (string.eq (& prior) (& id))
+          (hints.insert-ref! map (string.copy key) ""))]
+      [_ (hints.insert-ref! map (string.copy key) id)])))
+
+(define (resolved-key!
+  [map : (&mut hints.Map)]
+  [source : (& identity.Source)]
+  [rule : (& str)]
+  [fact : (& facts.CompilerSemanticExpressionFact)]
+  [owner : (& str)]
+  [root : (& str)]
+  [value : (& facts.CompilerSemanticFactIdentity)]) : String
+  (let
+    [key (identity.semantic-key source rule fact owner root value)]
+    (when
+      (match (& value.kind)
+        [(or (Local) (Parameter)) true]
+        [_ false])
+      (witness!
+        map
+        (& key)
+        (cat.str-cat
+          (string.int->string value.function)
+          "/"
+          (string.int->string value.local))))
+    key))
+
+(define (semantic!
+  [file : (&mut File)]
+  [snapshot : (& facts.CompilerSemanticFacts)]
+  [fact : (& facts.CompilerSemanticExpressionFact)]
+  [resolutions : (& ids.Map)]) : unit
+  (match (& file.source)
+    [(Ok source)
+      (let
+        [rule (lint_core.lint-rule-unused-must-use-value-id)]
+        [slot (site fact.span (& rule))]
+        [key
+          (match (hints.get-borrowed (& file.semantic) (& slot))
+            [(LookupFound _) ""]
+            [_
+              (match (facts.compiler-semantic-facts-function-at
+                snapshot
+                fact.function)
+                [(Found function)
+                  (let
+                    [index
+                      (ids.lookup-value-or
+                        (ids.get resolutions fact.report-expression)
+                        -1)]
+                    (if (= index -2)
+                      ""
+                      (match (facts.compiler-semantic-facts-expression-at
+                        snapshot
+                        index)
+                        [(Found operand)
+                          (resolved-key!
+                            (&mut file.witnesses)
+                            source
+                            (& rule)
+                            fact
+                            (& function.identity.name)
+                            (& file.root)
+                            (& operand.resolved-value))]
+                        [_
+                          (resolved-key!
+                            (&mut file.witnesses)
+                            source
+                            (& rule)
+                            fact
+                            (& function.identity.name)
+                            (& file.root)
+                            (& fact.resolved-value))])))]
+                [_ ""])])]
+        (hints.insert-ref! (&mut file.semantic) slot key))]
+    [_ unit]))
+
+(define (finding-site [finding : (& lint_core.LintFinding)]) : String
+  (cat.str-cat
+    (site finding.span (& finding.rule-id))
+    "/"
+    (string.copy (& finding.subject))))
+
+(define (note-site! [file : (&mut File)] [finding : (& lint_core.LintFinding)]) : unit
+  (let
+    [slot (finding-site finding)]
+    [candidate
+      (match (hints.get-borrowed (& file.sites) (& slot))
+        [(LookupFound _) ""]
+        [_
+          (if (string.eq
+            (& finding.rule-id)
+            (lint_core.lint-rule-unused-must-use-value-id))
+            (match (hints.get-borrowed
+              (& file.semantic)
+              (& (site finding.span (& finding.rule-id))))
+              [(LookupFound value) value]
+              [_ ""])
+            (match (& file.source)
+              [(Ok source)
+                (identity.source-key
+                  source
+                  (& finding.rule-id)
+                  (ast.clone-ast-source-span (& finding.span))
+                  (if file.generated
+                    "checked-generated"
+                    "editable-source")
+                  (& finding.subject))]
+              [_ ""]))])]
+    (when
+      (string.eq (& finding.rule-id) "unused-variable")
+      (witness! (&mut file.witnesses) (& candidate) (string.copy (& slot))))
+    (hints.insert-ref! (&mut file.sites) slot candidate)))
+
+(define (collect!
+  [address : i64]
+  [file : (& File)]
+  [finding : lint_core.LintFinding]) : unit
+  (let
+    [run
+      (unsafe
+        (int->ptr (cast address : u64) : (MutPtr Run)))]
+    [state
+      (unsafe
+        (ptr-read (ptr-cast run : (Ptr Run))))]
+    [resolved (policy.lint-policy-resolve-finding (& state.resolution) finding)]
+    [slot (finding-site (& resolved.finding))]
+    [candidate
+      (match (hints.get-borrowed (& file.sites) (& slot))
+        [(LookupFound value) value]
+        [_ ""])]
+    [key
+      (match (hints.get-borrowed (& file.witnesses) (& candidate))
+        [(LookupFound witness)
+          (if (string.eq (& witness) "")
+            ""
+            candidate)]
+        [_ candidate])]
+    (when
+      (and
+        (string.eq (& key) "")
+        (policy.lint-policy-level-enabled? resolved.decision.level))
+      (cli.cli-tool-write-report
+        (cat.str-cat "ambiguous-or-unbaselineable " slot "\n")))
+    (unsafe
+      (in-arena
+        (arena.from-raw-handle state.owner)
+        (baseline.record!
+          (&mut state.current)
+          (string.copy (& key))
+          resolved.decision.level
+          (+
+            (* (cast resolved.finding.span.start-line : i64) 2147483648)
+            (cast resolved.finding.span.start-col : i64))))
+      (set! (deref run).current state.current))))
+
+(define (error-status [reason : (& str)]) : i64
+  (io.print-error (cat.str-cat "lint baseline: " (string.copy reason) "\n"))
+  2)
+
+(define (unchanged? [initial : (& Snapshot)] [path : (& str)]) : bool
+  (match (snapshot path)
+    [(Missing)
+      (match initial
+        [(Missing) true]
+        [_ false])]
+    [(Bytes current)
+      (match initial
+        [(Bytes old) (string.eq old (& current))]
+        [_ false])]
+    [(Error) false]))
+
+(define (sources-current? [run : (& Run)]) : bool
+  (for [i (iterator.range 0 run.paths.len)]
+    (let
+      [ok
+        (with-scratch
+          (let
+            [relative (string.copy (& (array-ref run.paths.slots i)))]
+            [path (fs.path-join (& run.config.root) (& relative))]
+            (match (hints.get-borrowed (& run.seen) (& relative))
+              [(LookupFound stamp)
+                (let
+                  [size (fs.file-size (& path))]
+                  (and
+                    (>= size 0)
+                    (stamp-size-matches? (& stamp) size)
+                    (match (io.try-read-file (& path))
+                      [(OkIoBytes data)
+                        (string.eq
+                          (& stamp)
+                          (source-stamp (& (byte_buf.to-string data))))]
+                      [_ false])))]
+              [_ false])))]
+      (unless ok (return false))))
+  true)
+
+(define (stamp-size-matches? [stamp : (& str)] [size : i64]) : bool
+  (let
+    [end (string.index-of-byte stamp 0 (cast '/' : u8))]
+    (and
+      (> end 0)
+      (string.eq (string.substring stamp 0 end) (string.int->string size)))))
+
+(define (publish [run : (& Run)] [artifact : String]) : bool
+  (let
+    [dir (load.compiler-load-dirname (& run.config.path))]
+    (match (fs.try-create-temp-dir-in
+      (if (string.eq (& dir) "")
+        "."
+        dir)
+      ".lint-baseline")
+      [(ErrIoString _) false]
+      [(OkIoString stage)
+        (let
+          [path (fs.path-join (& stage) "baseline")]
+          [buf (byte_buf.from-string artifact)]
+          [ok
+            (and
+              (= (io.write-file-status (& path) (byte_buf.as-bytes (& buf))) 0)
+              (unchanged? (& run.initial) (& run.config.path))
+              (= (fs.rename-status (& path) (& run.config.path)) 0))]
+          (fs.try-remove-file-if-exists (& path))
+          (fs.try-remove-dir (& stage))
+          ok)])))
+
+(define (finish [run : (&mut Run)] [status : i64]) : i64
+  (unless (= status 0) (return status))
+  (when
+    run.path-error
+    (return (error-status "duplicate or out-of-root source path")))
+  (unless
+    (sources-current? run)
+    (return (error-status "lint source changed during analysis")))
+  (match (baseline.evaluate
+    (&mut run.current)
+    (& run.old)
+    (& run.config.package)
+    run.config.generate
+    (string.eq (& run.config.ratchet) "stale"))
+    [(Err message) (error-status (& message))]
+    [(Ok result)
+      (for [i (iterator.range 0 result.reports.len)]
+        (cli.cli-tool-write-report
+          (string.copy (& (array-ref result.reports.slots i)))))
+      (cli.cli-tool-write-report
+        (cat.str-cat
+          "lint baseline: new="
+          (string.int->string result.fresh)
+          " matched-debt="
+          (string.int->string result.matched)
+          " stale="
+          (string.int->string result.stale)
+          " ambiguous-or-unbaselineable="
+          (string.int->string result.ambiguous)
+          "\n"))
+      (cond
+        [result.failed 1]
+        [(and run.config.generate (not (publish run result.artifact)))
+          (error-status "baseline publication failed or input changed")]
+        [else 0])]))
+
+(define (file-storage [address : i64] [path : (& str)] [source : (& str)]) : (__tl_dyn-array
+    File)
+  (if (= address 0)
+    (__tl_make-array File 0)
+    (__tl_make-array (file address path source))))
+
+(define (generated? [address : i64]) : bool
+  (and
+    (!= address 0)
+    (unsafe
+      (deref (int->ptr (cast address : u64) : (Ptr File))).generated)))
+
+;; The synchronous semantic callback borrows the active file until it returns.
+;; Only framed identity bytes allocated in the file arena survive the callback.
+(define (record-semantic!
+  [address : i64]
+  [snapshot : (& facts.CompilerSemanticFacts)]
+  [fact : (& facts.CompilerSemanticExpressionFact)]
+  [resolutions : (& ids.Map)]) : unit
+  (let
+    [ptr
+      (unsafe
+        (int->ptr (cast address : u64) : (MutPtr File)))]
+    [state
+      (unsafe
+        (ptr-read (ptr-cast ptr : (Ptr File))))]
+    (semantic! (&mut state) snapshot fact resolutions)
+    (unsafe
+      (set! (deref ptr).semantic state.semantic)
+      (set! (deref ptr).witnesses state.witnesses))))
+
+(define (collect-findings!
+  [address : i64]
+  [file : (&mut File)]
+  [items : (& lint_core.LintFindings)]) : unit
+  (when
+    (> items.len baseline.max-rows)
+    (let
+      [run
+        (unsafe
+          (int->ptr (cast address : u64) : (MutPtr Run)))]
+      (unsafe
+        (set! (deref run).current.overflow true)))
+    (return unit))
+  (for [i (iterator.range 0 items.len)]
+    (note-site! file (& (array-ref items.slots i))))
+  (for [i (iterator.range 0 items.len)]
+    (collect! address file (lint_core.lint-findings-ref items i))))

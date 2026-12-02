@@ -32,6 +32,7 @@
 (import compiler_parse_core as parser)
 (import cli_option_core as cli_option)
 (import lint_core)
+(import lint_baseline_cli as baseline)
 (import lint_policy_core as lint_policy)
 (import package_source_core)
 (import stdlib.string)
@@ -67,21 +68,23 @@
     bool))
 
 (defenum ResultSelfhostLintConfig
-  (Ok SelfhostLintConfig)
+  (Ok SelfhostLintConfig baseline.Options)
   (Err String))
 
 (defstruct SelfhostLintInvocation
   (target target_cfg.CompilerTargetCfg)
   (cfgs lint_svec.Vec)
   (debug bool)
-  (flat-output bool))
+  (flat-output bool)
+  (baseline i64))
 
 (define (selfhost-lint-default-invocation [flat-output : bool]) : SelfhostLintInvocation
   (SelfhostLintInvocation
     (target_cfg.compiler-target-cfg-host)
     (lint_svec.new)
     false
-    flat-output))
+    flat-output
+    0))
 
 ;: Translate the staged lint switches into the shared typed policy without
 ;: changing the legacy `--check` enforcement or renderer behavior.
@@ -108,7 +111,7 @@
 (define (lint-cli-options)
   (:cold) : String
   (str_cat.str-cat
-    "--check --deprecated-string-concat --redundant-function-name
+    "--generate-baseline <file> --baseline <file> --baseline-root <dir> --baseline-package <name> --baseline-generated <source> --baseline-ratchet <report|stale> --check --deprecated-string-concat --redundant-function-name
      --redundant-begin
      --prefer-dotted-field --name-case --format <rich|flat> --cfg <name>
      --target <target> --debug|-g|--backtrace --backend-mode <mode> --opt-level <0|1|2|s> -Os --stdlib-root <dir> --extra-tli <file> --manifest-path <file>"
@@ -119,6 +122,7 @@
     [options : cli_option.CliCompileOptions (cli_option.cli-compile-options)]
     [args : cli_option.CliArgs
       (cli_option.cli-args "selfhost-lint" (lint-cli-options) start count)]
+    [baseline-options (baseline.options)]
     [input-paths : lint_svec.Vec (lint_svec.new)]
     [manifest-path : String ""]
     [has-manifest : bool false]
@@ -139,6 +143,7 @@
             (&mut args)
             "selfhost-lint")
           (set! options.paths.extra-tli-select-cfg true)]
+        [(baseline.option! (&mut baseline-options) (&mut args)) unit]
         [(string.eq args.name "--check") (set! enforcing true)]
         [(string.eq args.name "--deprecated-string-concat")
           (set! deprecated-string-concat true)]
@@ -180,6 +185,20 @@
       (cli_option.cli-option-validate-target-cfg! (&mut args) (& options) false))
     (cond
       [args.failed (Err args.error)]
+      [(and
+          (string.eq (& baseline-options.path) "")
+          (or
+            (not (string.eq (& baseline-options.package) ""))
+            (not (string.eq (& baseline-options.root) ""))
+            (> baseline-options.generated.len 0)
+            (not (string.eq (& baseline-options.ratchet) ""))))
+        (Err "lint: baseline options require --baseline or --generate-baseline")]
+      [(and (not (string.eq (& baseline-options.path) "")) enforcing)
+        (Err "lint: --check enforces all findings; choose one enforcement mode")]
+      [(and
+          baseline-options.generate
+          (not (string.eq (& baseline-options.ratchet) "")))
+        (Err "lint: --baseline-ratchet requires --baseline")]
       [(lint_svec.is-empty? (& input-paths))
         (Ok
           (Package
@@ -192,7 +211,8 @@
             redundant-begin
             prefer-dotted-field
             name-case
-            flat-output))]
+            flat-output)
+          baseline-options)]
       [options.has-profile
         (Err (string.copy (& cli_option.cli-package-profile-mode-error)))]
       [has-manifest
@@ -208,7 +228,8 @@
             redundant-begin
             prefer-dotted-field
             name-case
-            flat-output))])))
+            flat-output)
+          baseline-options)])))
 
 ;; Convert a finding to the common diagnostic model. The diagnostic code is
 ;; deliberately the lint suppression key printed by `lint-allow`.
@@ -1334,10 +1355,10 @@
   (Found SelfhostLintMustUseFinding))
 
 (define (selfhost-lint-must-use-finding
-  [fact : semantic.CompilerSemanticExpressionFact]) : SelfhostLintMaybeMustUseFinding
+  [fact : (& semantic.CompilerSemanticExpressionFact)]) : SelfhostLintMaybeMustUseFinding
   (if (and
     (= fact.expression fact.report-expression)
-    (semantic.compiler-semantic-fact-editable? (& fact))
+    (semantic.compiler-semantic-fact-editable? fact)
     (match (& fact.value-use)
       [(Discarded) true]
       [_ false])
@@ -1350,16 +1371,25 @@
         (str_cat.str-cat
           "unused must-use value of type "
           (string.copy (& fact.must-use-type)))
-        fact.must-use-type
-        fact.path
-        fact.span
-        fact.provenance
-        fact.must-use))
+        (string.copy (& fact.must-use-type))
+        (string.copy (& fact.path))
+        (ast.AstSourceSpan
+          fact.span.start-line
+          fact.span.start-col
+          fact.span.end-line
+          fact.span.end-col)
+        (semantic.clone-compiler-semantic-fact-provenance (& fact.provenance))
+        (match (& fact.must-use)
+          [(Unmarked) Unmarked]
+          [(Marked) Marked]
+          [(Result) Result]
+          [(Propagate) Propagate])))
     Missing))
 
 (define (selfhost-lint-must-use-to-finding
   [finding : SelfhostLintMustUseFinding]) : lint_core.LintFinding
   (lint_core.LintFinding
+    ""
     finding.message
     finding.rule-id
     0
@@ -1376,7 +1406,8 @@
 (defstruct SelfhostLintMustUseBatch
   (owner arena.Arena)
   (path String)
-  (findings lint_core.LintFindings))
+  (findings lint_core.LintFindings)
+  (baseline-file i64))
 
 (define (selfhost-lint-collect-must-use!
   [address : i64]
@@ -1391,6 +1422,8 @@
     [owner : arena.Arena
       (unsafe
         (arena.from-raw-handle (arena.raw-handle state.owner)))]
+    [resolutions
+      (baseline.resolutions facts (& state.path) (!= state.baseline-file 0))]
     [findings : lint_core.LintFindings state.findings]
     (in-arena
       owner
@@ -1400,10 +1433,17 @@
           (semantic.compiler-semantic-facts-expression-count facts))]
         (match (semantic.compiler-semantic-facts-expression-at facts index)
           [(semantic.CompilerSemanticFactLookup.Found fact)
-            (match (selfhost-lint-must-use-finding fact)
+            (match (selfhost-lint-must-use-finding (& fact))
               [(Found finding)
                 (when
                   (string.eq (& finding.path) (& state.path))
+                  (when
+                    (!= state.baseline-file 0)
+                    (baseline.record-semantic!
+                      state.baseline-file
+                      facts
+                      (& fact)
+                      (& resolutions)))
                   (set!
                     findings
                     (lint_core.lint-findings-add
@@ -1480,6 +1520,25 @@
   [cfgs : sym_i64_env.SymI64Env]
   [track-unsafe? : bool]
   [track-must-use? : bool]) : lint_core.LintFindings
+  (selfhost-lint-typed-findings-for-baseline
+    path
+    source
+    stdlib-roots
+    context
+    cfgs
+    track-unsafe?
+    track-must-use?
+    0))
+
+(define (selfhost-lint-typed-findings-for-baseline
+  [path : String]
+  [source : String]
+  [stdlib-roots : lint_svec.Vec]
+  [context : (& SelfhostLintCheckContext)]
+  [cfgs : sym_i64_env.SymI64Env]
+  [track-unsafe? : bool]
+  [track-must-use? : bool]
+  [baseline-file : i64]) : lint_core.LintFindings
   (let
     [job-state : tc.TcJobState (tc.tc-job-state-new)]
     [unused-unsafe : tc.TcUnusedUnsafeState
@@ -1497,7 +1556,8 @@
           (SelfhostLintMustUseBatch
             (arena.current)
             (string.copy (& path))
-            (lint_core.lint-findings-empty)))]
+            (lint_core.lint-findings-empty)
+            baseline-file))]
       (when lint-pool-active? (ast.ast-node-pool-compat-context-clear!))
       (let
         [checked : compiler_check_core.ResultCompilerCheck
@@ -1531,8 +1591,8 @@
                     job-state
                     (unsafe
                       (arena.from-raw-handle (arena.raw-handle owner)))
-                    false
-                    true
+                    (baseline.generated? baseline-file)
+                    (= baseline-file 0)
                     (unsafe
                       (cast (ptr->int (__tl_array-data batch)) : i64))
                     selfhost-lint-collect-must-use!))]
@@ -1554,7 +1614,8 @@
               (SelfhostLintMustUseBatch
                 (arena.current)
                 ""
-                (lint_core.lint-findings-empty))).findings)]
+                (lint_core.lint-findings-empty)
+                0)).findings)]
         [findings : lint_core.LintFindings
           (match checked
             [(Ok _ _)
@@ -1577,7 +1638,9 @@
                   (selfhost-lint-extra-tli-error (& (deref diag)))]
                 (set!
                   selfhost-lint-typed-error
-                  (if (and (string.eq (& tli-error) "") track-unsafe?)
+                  (if (and
+                    (string.eq (& tli-error) "")
+                    (or track-unsafe? (!= baseline-file 0)))
                     (let
                       [first
                         (cdiag.compiler-diagnostic-list-first (deref diag))]
@@ -1674,6 +1737,33 @@
   [redundant-begin : bool]
   [prefer-dotted-field : bool]
   [name-case : bool]) : lint_core.LintFindings
+  (selfhost-lint-program-and-typed-findings-for-baseline
+    path
+    source
+    program
+    stdlib-roots
+    context
+    cfgs
+    deprecated-string-concat
+    redundant-function-name
+    redundant-begin
+    prefer-dotted-field
+    name-case
+    0))
+
+(define (selfhost-lint-program-and-typed-findings-for-baseline
+  [path : String]
+  [source : String]
+  [program : ast.AstProgram]
+  [stdlib-roots : lint_svec.Vec]
+  [context : (& SelfhostLintCheckContext)]
+  [cfgs : sym_i64_env.SymI64Env]
+  [deprecated-string-concat : bool]
+  [redundant-function-name : bool]
+  [redundant-begin : bool]
+  [prefer-dotted-field : bool]
+  [name-case : bool]
+  [baseline-file : i64]) : lint_core.LintFindings
   (set! selfhost-lint-typed-error "")
   (selfhost-lint-unsafe-surface-prepare!
     (owned_view.compiler-owned-shared-view path)
@@ -1728,14 +1818,15 @@
           (cbi.compiler-builtin-initialize-for-parse!)
           (compiler_load.compiler-load-session-restore-stdlib-roots!
             (& verified-stdlib-roots))
-          (selfhost-lint-typed-findings
+          (selfhost-lint-typed-findings-for-baseline
             path
             source
             stdlib-roots
             context
             (cfg_core.compiler-cfg-snapshot-to-env (& cfg-snapshot))
             (> unknown-count 0)
-            must-use?))
+            must-use?
+            baseline-file))
         (lint_core.lint-findings-empty))]
     [base : lint_core.LintFindings
       (if (> unknown-count 0)
@@ -3759,7 +3850,7 @@
 
 (define (selfhost-lint-package-dead-finding-active?
   [source : (& source str)]
-  [decl : SelfhostLintDeadDecl]) : bool
+  [decl : (& SelfhostLintDeadDecl)]) : bool
   (if (not decl.reportable)
     false
     (if decl.root
@@ -3767,7 +3858,13 @@
       (not
         (selfhost-lint-suppressed?
           source
-          (lint_core.lint-dead-code-finding decl.name decl.span))))))
+          (lint_core.lint-dead-code-finding
+            (string.copy (& decl.name))
+            (ast.AstSourceSpan
+              decl.span.start-line
+              decl.span.start-col
+              decl.span.end-line
+              decl.span.end-col)))))))
 
 (define (selfhost-lint-package-dead-print-for-source-from
   [path : String]
@@ -3781,9 +3878,7 @@
       [next-printed : i64
         (if (and
           (string.eq decl.path path)
-          (selfhost-lint-package-dead-finding-active?
-            (& source.text)
-            (owned_view.compiler-owned-shared-view decl)))
+          (selfhost-lint-package-dead-finding-active? (& source.text) (& decl)))
           (begin
             (selfhost-lint-report-finding
               (owned_view.compiler-owned-shared-view path)
@@ -3991,8 +4086,18 @@
       (ast.ast-node-pool-compat-context-current))
       [(Ok program)
         (let
+          [files
+            (baseline.file-storage
+              invocation.baseline
+              (& input-path)
+              (& source))]
+          [file
+            (if (= invocation.baseline 0)
+              0
+              (unsafe
+                (cast (ptr->int (__tl_array-data files)) : i64)))]
           [findings : lint_core.LintFindings
-            (selfhost-lint-program-and-typed-findings
+            (selfhost-lint-program-and-typed-findings-for-baseline
               (owned_view.compiler-owned-shared-view input-path)
               (owned_view.compiler-owned-shared-view source)
               program
@@ -4003,7 +4108,14 @@
               redundant-function-name
               redundant-begin
               prefer-dotted-field
-              name-case)]
+              name-case
+              file)]
+          (when
+            (!= file 0)
+            (baseline.collect-findings!
+              invocation.baseline
+              (&mut (array-ref files 0))
+              (& findings)))
           (if (string.eq selfhost-lint-typed-error "")
             (begin
               (selfhost-lint-print-findings
@@ -4066,8 +4178,18 @@
       (ast.ast-node-pool-compat-context-current))
       [(Ok program)
         (let
+          [files
+            (baseline.file-storage
+              invocation.baseline
+              (& input-path)
+              (& source))]
+          [file
+            (if (= invocation.baseline 0)
+              0
+              (unsafe
+                (cast (ptr->int (__tl_array-data files)) : i64)))]
           [findings : lint_core.LintFindings
-            (selfhost-lint-program-and-typed-findings
+            (selfhost-lint-program-and-typed-findings-for-baseline
               (owned_view.compiler-owned-shared-view input-path)
               (owned_view.compiler-owned-shared-view source)
               program
@@ -4078,7 +4200,34 @@
               redundant-function-name
               redundant-begin
               prefer-dotted-field
-              name-case)]
+              name-case
+              file)]
+          (when
+            (!= file 0)
+            (let
+              [dead (lint_core.lint-findings-empty)]
+              (for [i (iterator.range 0 dead-decls.len)]
+                (let
+                  [decl (selfhost-lint-dead-decls-ref dead-decls i)]
+                  (when
+                    (and
+                      (string.eq (& decl.path) (& input-path))
+                      (selfhost-lint-package-dead-finding-active?
+                        (& source)
+                        decl))
+                    (set!
+                      dead
+                      (lint_core.lint-findings-add
+                        (lint_core.lint-dead-code-finding decl.name decl.span)
+                        dead)))))
+              (baseline.collect-findings!
+                invocation.baseline
+                (&mut (array-ref files 0))
+                (& dead)))
+            (baseline.collect-findings!
+              invocation.baseline
+              (&mut (array-ref files 0))
+              (& findings)))
           (if (string.eq selfhost-lint-typed-error "")
             (let
               [ordinary-count : i64
@@ -4275,7 +4424,8 @@
   [redundant-begin : bool]
   [prefer-dotted-field : bool]
   [name-case : bool]
-  [flat-output : bool]) : i64
+  [flat-output : bool]
+  [baseline-options : baseline.Options]) : i64
   (match (package_source_core.package-source-discover-diagnostic-for
     "lint"
     manifest-path
@@ -4299,7 +4449,8 @@
           redundant-begin
           prefer-dotted-field
           name-case
-          flat-output))]))
+          flat-output
+          baseline-options))]))
 
 (define (selfhost-lint-package-sources
   [source-set : package_source_core.PackageSourceSet]
@@ -4310,7 +4461,8 @@
   [redundant-begin : bool]
   [prefer-dotted-field : bool]
   [name-case : bool]
-  [flat-output : bool]) : i64
+  [flat-output : bool]
+  [baseline-options : baseline.Options]) : i64
   (let
     [resolved : compiler_load.ResolvedCompilerConfig
       (compiler_load.compiler-pkg-resolve-root-config
@@ -4318,12 +4470,43 @@
         (& source-set.manifest-dir)
         (& cli-options))]
     [options : compiler_load.ResolvedCompilerValues resolved.values]
+    [_root
+      (when
+        (string.eq (& baseline-options.root) "")
+        (set! baseline-options.root (string.copy (& source-set.manifest-dir))))]
+    [_package
+      (when
+        (string.eq (& baseline-options.package) "")
+        (set!
+          baseline-options.package
+          (string.copy (& source-set.manifest.name))))]
+    [storage (__tl_make-array baseline.Run 1)]
+    [address : i64 0]
+    [_prepare
+      (unless
+        (string.eq (& baseline-options.path) "")
+        (match (baseline.prepare
+          baseline-options
+          (selfhost-lint-compatibility-policy
+            deprecated-string-concat
+            redundant-function-name
+            redundant-begin
+            prefer-dotted-field
+            name-case))
+          [(Err reason) (return (baseline.error-status (& reason)))]
+          [(Ok run)
+            (set! (array-ref storage 0) run)
+            (set!
+              address
+              (unsafe
+                (cast (ptr->int (__tl_array-data storage)) : i64)))]))]
     [invocation : SelfhostLintInvocation
       (SelfhostLintInvocation
         (target_cfg.clone-compiler-target-cfg (& options.target))
         (lint_svec.clone-vec (& options.cfgs))
         options.debug
-        flat-output)]
+        flat-output
+        address)]
     (unless
       (build_run_core.source-tool-validate-package-target-cfg
         (& source-set.manifest-path)
@@ -4376,26 +4559,30 @@
                 [(Ok decls) decls]
                 [(Err diag)
                   (return (selfhost-lint-report-source-error (& (deref diag))))])]
-            (selfhost-lint-package-files
-              sources
-              package-roots
-              (& context)
-              enforcing
-              deprecated-string-concat
-              redundant-function-name
-              redundant-begin
-              prefer-dotted-field
-              name-case
-              dead-decls
-              (> (lint_svec.len (& sources)) 1)
-              0
-              (& invocation)))]
+            [status
+              (selfhost-lint-package-files
+                sources
+                package-roots
+                (& context)
+                enforcing
+                deprecated-string-concat
+                redundant-function-name
+                redundant-begin
+                prefer-dotted-field
+                name-case
+                dead-decls
+                (> (lint_svec.len (& sources)) 1)
+                0
+                (& invocation))]
+            (if (= address 0)
+              status
+              (baseline.finish (&mut (array-ref storage 0)) status)))]
         [(Err diag) (selfhost-lint-report-source-error (& (deref diag)))]))))
 
 ;; Run the `lint` command over arguments starting at `start`.
 (define (selfhost-lint-run-from [start : i64] [count : i64]) : i64
   (match (selfhost-lint-config-from start count)
-    [(Ok config)
+    [(Ok config baseline-options)
       (match config
         [(File
             input-paths
@@ -4411,26 +4598,60 @@
             [resolved : compiler_load.ResolvedCompilerConfig
               (compiler_load.compiler-resolve-source-config (& options))]
             [values : compiler_load.ResolvedCompilerValues resolved.values]
+            [_root
+              (when
+                (string.eq (& baseline-options.root) "")
+                (set! baseline-options.root "."))]
+            [_package
+              (when
+                (string.eq (& baseline-options.package) "")
+                (set! baseline-options.package "sources"))]
+            [storage (__tl_make-array baseline.Run 1)]
+            [address : i64 0]
+            [_prepare
+              (unless
+                (string.eq (& baseline-options.path) "")
+                (match (baseline.prepare
+                  baseline-options
+                  (selfhost-lint-compatibility-policy
+                    deprecated-string-concat
+                    redundant-function-name
+                    redundant-begin
+                    prefer-dotted-field
+                    name-case))
+                  [(Err reason) (return (baseline.error-status (& reason)))]
+                  [(Ok run)
+                    (set! (array-ref storage 0) run)
+                    (set!
+                      address
+                      (unsafe
+                        (cast (ptr->int (__tl_array-data storage)) : i64)))]))]
             [invocation : SelfhostLintInvocation
               (SelfhostLintInvocation
                 values.target
                 values.cfgs
                 values.debug
-                flat-output)]
+                flat-output
+                address)]
             (compiler_load.compiler-command-session-finish
               (compiler_load.compiler-command-session-enter (& options.paths))
-              (selfhost-lint-files
-                input-paths
-                resolved.stdlib-bindings
-                enforcing
-                deprecated-string-concat
-                redundant-function-name
-                redundant-begin
-                prefer-dotted-field
-                name-case
-                (> (lint_svec.len (& input-paths)) 1)
-                0
-                (& invocation))))]
+              (let
+                [status
+                  (selfhost-lint-files
+                    input-paths
+                    resolved.stdlib-bindings
+                    enforcing
+                    deprecated-string-concat
+                    redundant-function-name
+                    redundant-begin
+                    prefer-dotted-field
+                    name-case
+                    (> (lint_svec.len (& input-paths)) 1)
+                    0
+                    (& invocation))]
+                (if (= address 0)
+                  status
+                  (baseline.finish (&mut (array-ref storage 0)) status)))))]
         [(Package
             manifest-path
             has-manifest
@@ -4452,7 +4673,8 @@
             redundant-begin
             prefer-dotted-field
             name-case
-            flat-output)])]
+            flat-output
+            baseline-options)])]
     [(Err message)
       (cdiag.compiler-diagnostic-report-tool-error
         (ToolUsage)

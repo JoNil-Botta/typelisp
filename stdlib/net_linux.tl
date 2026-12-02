@@ -1,10 +1,10 @@
-;# Linux x86-64 UDP capability for stdlib.net. Keep the adapter and sockets
+;# Linux x86-64 TCP and UDP capability for stdlib.net. Keep the adapter and sockets
 ;# in the arena in which the adapter was allocated. Duplicates share kernel
 ;# connection, queue and option state, and have independent close obligations.
 ;#
-;# Pass (net_linux.adapter) to net.udp-bind with one concrete endpoint.
+;# Pass (net_linux.adapter) to a TCP or UDP constructor with one concrete endpoint.
 ;# Binding port zero selects an ephemeral port, available via net.udp-local-address!.
-;# A data attempt queries the live peer and then makes one transfer syscall.
+;# A UDP data attempt queries the live peer and then makes one transfer syscall.
 (import stdlib.net)
 (import stdlib.net_linux_sys as sys)
 (import stdlib.byte_buf)
@@ -14,7 +14,7 @@
 (define (now-ms [_context : i64]) : i64
   (time.ms-or (time.monotonic-ms) -1))
 
-;: Each slot holds its generation/lifecycle, fd, family and generation-tagged lease.
+;: Each slot holds its generation/lifecycle, fd, family generation-tagged lease and socket kind.
 ;: Relative to generation * 8, lifecycle is free (0), reserved (1), live (2)
 ;: or revoked (4). Only publication and close change it. The lease starts at
 ;: base + 2. A claim adds 1 by CAS, and the sole revoker adds 2 unconditionally.
@@ -24,14 +24,15 @@
     [backend : sys.Host]
     [table : (MutPtr i64)]
     [fd : i64]
-    [family : i64]) : net.NetStep
+    [family : i64]
+    [kind : net.SocketKind]) : net.NetStep
     (let
       [i : i64 0]
       (while (< i 256)
         (let
           [slot
             (unsafe
-              (ptr-offset table (* i 4)))]
+              (ptr-offset table (* i 5)))]
           [old
             (unsafe
               (atomic-load slot))]
@@ -50,6 +51,8 @@
             (unsafe
               (atomic-store! (ptr-offset slot 3) (+ old 10)))
             (unsafe
+              (atomic-store! (ptr-offset slot 4) (net.kind-code kind)))
+            (unsafe
               (atomic-store! slot (+ old 10)))
             (return (net.Created (+ (* (+ (/ old 8) 1) 256) i)))))
         (+= i 1))
@@ -64,7 +67,102 @@
   [buffer : byte_buf.ByteBuf]) : net.NetReply
   (net.NetReply (Failed (net.error (UnsupportedCapability))) buffer 0))
 
-;: Before publication, set IPV6_V6ONLY for IPv6 and bind. Mandatory cleanup is outside the work budget.
+;: Each phase consumes exactly one host call under the original limits.
+(defenum SetupPhase
+  (V6Only)
+  (SetAddress)
+  (StartListening)
+  (WaitConnect)
+  (CheckConnect))
+
+;: The construction owns the fd until setup succeeds. An outstanding connect
+;: is never reissued. A write/error wake permits a consuming SO_ERROR query.
+(unsafe
+  (define (configure
+    [backend : sys.Host]
+    [fd : i64]
+    [family : i64]
+    [req : net.NetRequest]
+    [calls : (&mut i64)]) : net.NetStep
+    (let
+      [clock (net.NetAdapter 0 backend.clock unsupported)]
+      [phase : SetupPhase
+        (if (= family 6)
+          (V6Only)
+          (SetAddress))]
+      [stream? (= (net.kind-code req.kind) 1)]
+      (set! req.option (TakeError))
+      (while true
+        (match (net.stop-reason
+          clock
+          req.limits
+          (- req.limits.work (deref calls)))
+          [(Err failure) (return (net.Failed failure))]
+          [_ unit])
+        (let
+          [ms : i64 0]
+          (match phase
+            [(WaitConnect)
+              (match (net.wait-slice clock req.limits)
+                [(SliceError failure) (return (net.Failed failure))]
+                [(SliceMs value) (set! ms value)])]
+            [_ unit])
+          (set! (deref calls) (+ (deref calls) 1))
+          (match phase
+            [(V6Only)
+              (let
+                [step
+                  (unsafe
+                    (sys.set-int backend fd sys.ipproto-ipv6 sys.ipv6-v6only 1))]
+                (match step
+                  [(Complete) (set! phase (SetAddress))]
+                  [_ (return step)]))]
+            [(SetAddress)
+              (let
+                [raw
+                  (unsafe
+                    (sys.address-result backend fd req.address (not stream?)))]
+                (cond
+                  [(and stream? (sys.connect-pending-result? raw))
+                    (set! phase (WaitConnect))]
+                  [(< raw 0) (return (sys.failed-result raw))]
+                  [(and (= raw 0) (= (net.kind-code req.kind) 2))
+                    (set! phase (StartListening))]
+                  [else (return (sys.result-step raw))]))]
+            [(StartListening)
+              (return
+                (unsafe
+                  (sys.listen backend fd)))]
+            [(WaitConnect)
+              (let
+                [step
+                  (unsafe
+                    (sys.wait-one backend fd ms false))]
+                (match step
+                  [(Complete) (set! phase (CheckConnect))]
+                  [(or (Interrupt) (Blocked)) unit]
+                  [_ (return step)]))]
+            [(CheckConnect)
+              (let
+                [step
+                  (unsafe
+                    (sys.option backend fd family req false))]
+                (match step
+                  [(PendingError failure)
+                    (cond
+                      [(match failure.kind
+                          [(AlreadyConnected) true]
+                          [_ false])
+                        (return (net.Complete))]
+                      [(sys.pending-connect? failure.code)
+                        (set! phase (WaitConnect))]
+                      [else (return (net.Failed failure))])]
+                  [(Interrupt) unit]
+                  [(Blocked) (set! phase (WaitConnect))]
+                  [_ (return step)]))])))
+      (sys.corrupt))))
+
+;: Roll back every unpublished descriptor once, outside the operation budget.
 (unsafe
   (define (create
     [backend : sys.Host]
@@ -72,7 +170,6 @@
     [req : net.NetRequest]
     [buffer : byte_buf.ByteBuf]) : net.NetReply
     (let
-      [clock (net.NetAdapter 0 backend.clock unsupported)]
       [family (net.address-family req.address)]
       [calls : i64 1]
       (match (net.validate-address req.address)
@@ -81,50 +178,25 @@
       (let
         [fd
           (unsafe
-            (sys.open-datagram backend family))]
+            (sys.open-socket backend family req.kind))]
         (when
           (or (< fd 0) (> fd 2147483647))
           (return (net.NetReply (sys.descriptor-error fd) buffer calls)))
         (let
-          [step : net.NetStep (Complete)]
-          (when
-            (= family 6)
-            (set!
-              step
-              (match (net.stop-reason
-                clock
-                req.limits
-                (- req.limits.work calls))
-                [(Err failure) (net.Failed failure)]
-                [(Ok)
-                  (+= calls 1)
-                  (unsafe
-                    (sys.set-int backend fd 41 26 1))])))
-          (match step
-            [(Complete)
-              (set!
-                step
-                (match (net.stop-reason
-                  clock
-                  req.limits
-                  (- req.limits.work calls))
-                  [(Err failure) (net.Failed failure)]
-                  [(Ok)
-                    (+= calls 1)
-                    (unsafe
-                      (sys.address-call backend fd req.address true))]))]
-            [_ unit])
-          (match step
+          [reply
+            (unsafe
+              (configure backend fd family req (&mut calls)))]
+          (match reply
             [(Complete)
               (net.NetReply
                 (unsafe
-                  (publish backend table fd family))
+                  (publish backend table fd family req.kind))
                 buffer
                 calls)]
             [_
               (unsafe
                 (sys.close-fd backend fd))
-              (net.NetReply step buffer calls)]))))))
+              (net.NetReply reply buffer calls)]))))))
 
 ;: Dispatch an already validated request while the generation holds the descriptor.
 (unsafe
@@ -146,7 +218,28 @@
             [(or (= other fd) (> other 2147483647)) (sys.corrupt)]
             [else
               (unsafe
-                (publish backend table other family))]))]
+                (publish backend table other family req.kind))]))]
+      [(Accept)
+        (let
+          [reply
+            (unsafe
+              (sys.accept-child backend fd family))]
+          (match reply
+            [(Accepted child peer)
+              (let
+                [reply
+                  (unsafe
+                    (publish backend table child family (net.Stream)))]
+                (match reply
+                  [(Created token) (Accepted token peer)]
+                  [_ reply]))]
+            [_ reply]))]
+      [(or (Read) (Write) (Peek))
+        (unsafe
+          (sys.stream-transfer backend fd req.operation buffer))]
+      [(ShutdownOp)
+        (unsafe
+          (sys.shutdown backend fd req.shutdown))]
       [(LocalAddress)
         (unsafe
           (sys.query backend fd family false))]
@@ -170,7 +263,7 @@
             [_ peer-step]))]
       [(ConnectDatagram)
         (unsafe
-          (sys.address-call backend fd req.address false))]
+          (sys.result-step (sys.address-result backend fd req.address false)))]
       [(or (Send) (SendTo) (Receive) (ReceiveFrom) (PeekFrom) (PeekDatagram))
         (unsafe
           (sys.transfer backend fd family req buffer))]
@@ -278,8 +371,24 @@
   [family : i64]
   [length : i64]) : net.NetStatus
   (when
-    (and (net.one-data-call? req.operation) (> length 65507))
+    (and
+      (net.one-data-call? req.operation)
+      (>
+        length
+        (if (= (net.kind-code req.kind) 3)
+          net.datagram-max
+          net.stream-transfer-max)))
     (return (net.Err (net.error (InvalidRange)))))
+  (unless
+    (match req.operation
+      [(or (Read) (Peek) (Write) (ShutdownOp)) (= (net.kind-code req.kind) 1)]
+      [(Accept) (= (net.kind-code req.kind) 2)]
+      [(PeerAddress) (!= (net.kind-code req.kind) 2)]
+      [(or (SendTo) (ConnectDatagram) (Preflight) (Send) (Receive) (ReceiveFrom)
+           (PeekFrom) (PeekDatagram))
+        (= (net.kind-code req.kind) 3)]
+      [_ true])
+    (return (net.Err (net.error (UnsupportedCapability)))))
   (match req.operation
     [(or (SendTo) (ConnectDatagram))
       (if (= family (net.address-family req.address))
@@ -293,11 +402,10 @@
       (if (and (> req.value 0) (<= req.value 100))
         (Ok)
         (Err (net.error (InvalidRange))))]
-    [(GetOption)
-      (net.option-valid (Datagram) family req.option req.value false)]
-    [(SetOption) (net.option-valid (Datagram) family req.option req.value true)]
-    [(or (Duplicate) (LocalAddress) (PeerAddress) (Send) (Receive) (ReceiveFrom)
-         (PeekFrom) (PeekDatagram))
+    [(GetOption) (net.option-valid req.kind family req.option req.value false)]
+    [(SetOption) (net.option-valid req.kind family req.option req.value true)]
+    [(or (Accept) (Read) (Peek) (Write) (ShutdownOp) (Duplicate) (LocalAddress)
+         (PeerAddress) (Send) (Receive) (ReceiveFrom) (PeekFrom) (PeekDatagram))
       (Ok)]
     [_ (Err (net.error (UnsupportedCapability)))]))
 
@@ -309,9 +417,7 @@
     [ctx : i64]
     [req : net.NetRequest]
     [buffer : byte_buf.ByteBuf]) : net.NetReply
-    (when
-      (or (!= ctx 0) (!= (net.kind-code req.kind) 3))
-      (return (unsupported ctx req buffer)))
+    (when (!= ctx 0) (return (unsupported ctx req buffer)))
     (unless
       (match req.operation
         [(Close) true]
@@ -350,10 +456,21 @@
     (let
       [slot
         (unsafe
-          (ptr-offset table (* (% req.token 256) 4)))]
+          (ptr-offset table (* (% req.token 256) 5)))]
       [base (* (/ req.token 256) 8)]
       [live (+ base 2)]
       [busy (+ base 3)]
+      (unless
+        (and
+          (=
+            (unsafe
+              (atomic-load slot))
+            live)
+          (=
+            (unsafe
+              (atomic-load (ptr-offset slot 4)))
+            (net.kind-code req.kind)))
+        (return (net.NetReply (Failed (net.error (Closed))) buffer 0)))
       (match req.operation
         [(Close)
           (return
@@ -418,18 +535,18 @@
             1
             0))))))
 
-;: Construct a Linux UDP capability with capacity for 256 simultaneous owners.
+;: Construct a Linux socket capability with capacity for 256 simultaneous owners.
 (unsafe
   (define (adapter-with-host [backend : sys.Host]) : net.NetAdapter
     (let
       [host-words (/ (+ (comptime (size-of (type sys.Host))) 7) 8)]
-      [storage : (__tl_dyn-array i64) (__tl_make-array i64 (+ 1024 host-words))]
+      [storage : (__tl_dyn-array i64) (__tl_make-array i64 (+ 1280 host-words))]
       [table
         (unsafe
           (__tl_array-data storage))]
       (unsafe
         (ptr-write!
-          (ptr-cast (ptr-offset table 1024) : (MutPtr sys.Host))
+          (ptr-cast (ptr-offset table 1280) : (MutPtr sys.Host))
           backend))
       (net.NetAdapter
         0
@@ -437,13 +554,13 @@
         (lambda ([ctx : i64] [req : net.NetRequest] [buffer : byte_buf.ByteBuf]) : net.NetReply
           (unsafe
             (dispatch
-              (ptr-read (ptr-cast (ptr-offset table 1024) : (Ptr sys.Host)))
+              (ptr-read (ptr-cast (ptr-offset table 1280) : (Ptr sys.Host)))
               table
               ctx
               req
               buffer)))))))
 
-;: Linux x86-64 UDP factory. Each adapter supports 256 simultaneous descriptor owners.
+;: Linux x86-64 TCP and UDP factory. Each adapter supports 256 simultaneous descriptor owners.
 (define (adapter) : net.NetAdapter
   (unsafe
     (adapter-with-host (sys.Host (sys.Kernel) now-ms))))

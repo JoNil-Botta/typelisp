@@ -136,7 +136,7 @@ so this section only maps the modules by area. Import a module with
   `generated/idna_unicode12_data` ([offline generation and profile contract](../tools/idna-unicode12-data/README.md)).
 - Networking and security: `net` (host-free socket ownership and finite-progress
   I/O contracts, [surface mapping and adapter contract](../docs/net.md)),
-  `net_fake` (injected conformance support), `net/dns/wire`,
+  `net_linux` (Linux x86-64 TCP and UDP), `net_fake` (injected conformance support), `net/dns/wire`,
   `net/http_types`, `net/http_head_codec`,
   `net/http_trailer`, `net/http_trailer_policy`, `net/ip`, `net/tls_wire`,
   `net/dns_name`, `net/resolver_config`, `net/resolver_config_linux`,
@@ -288,6 +288,13 @@ Temporary keys, HMAC state, rolling blocks and partial output are wiped at their
 cleanup boundaries. Wiped arena allocations remain retained until arena reset.
 HKDF does not slow password guessing and supplies no TLS label/schedule policy.
 
+
+On Linux x86-64, pass `(net_linux.adapter)` to `net.tcp-listener-bind`,
+`net.tcp-stream-connect`, or `net.udp-bind`. For example, binding
+`(net.V4 (net.SocketAddrV4 (ip.ipv4 127 0 0 1) 0))` lets the kernel choose a
+loopback port. Get the assigned endpoint with `net.tcp-listener-local-address!`
+and pass it to the client. Keep each socket in a `with` scope and pass a
+`NetLimits` value to connection, accept, and wait-capable I/O operations.
 
 ## Backend Runtime Helper Ownership
 

@@ -192,6 +192,7 @@ net/ip.tl
 net/dns_name.tl
 net/resolver_config.tl
 net/resolver_config_linux.tl
+net/resolver_cache.tl
 net/resolver_policy.tl
 net/resolver_query.tl
 net/tls_transcript.tl

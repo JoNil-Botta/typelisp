@@ -140,7 +140,7 @@ so this section only maps the modules by area. Import a module with
   `net/http_types`, `net/http_head_codec`,
   `net/http_trailer`, `net/http_trailer_policy`, `net/ip`, `net/tls_wire`,
   `net/dns_name`, `net/resolver_config`, `net/resolver_config_linux`,
-  `net/resolver_policy`, `net/resolver_query`,
+  `net/resolver_policy`, `net/resolver_query`, `net/resolver_cache`,
   `net/tls_transcript`,
   `net/url`, `net_windows_udp` (Windows x64 UDP capability),
   `net_windows_socket` (sockaddr and readiness), `net_windows_winsock`, `ssh_known_hosts_parse`, `ssh_wire_core`,
@@ -351,6 +351,61 @@ The in-memory example in
 [`tests/integration/net_resolver_query.tl`](../tests/integration/net_resolver_query.tl)
 constructs a snapshot, injects a connected transport and runs the public
 API with deterministic reference packets.
+
+`net/resolver_cache` stores validated IN/A and IN/AAAA outcomes in one
+caller-owned `Cache`. Use the DNS codec's canonical wire name and question
+values for keys. For a planned candidate, `wire.parse-name (names.text ...)`
+converts its checked policy name to the wire representation. A positive hit
+returns detached, sorted, unique addresses and the ordered CNAME targets.
+The original question supplies the first edge's owner. Its name is also the
+terminal when the chain is empty. Positives use the original question as their
+key. Negatives use the actual terminal name. NODATA is QTYPE-specific, and
+NXDOMAIN covers both address QTYPEs at that exact name.
+
+The caller supplies the minimum validated address/CNAME TTL for a positive,
+and either validated SOA TTL and MINIMUM or `NoSoa` for a negative. The cache
+caps positive TTLs at 86400 seconds and negative TTLs at 3600 seconds. A zero
+TTL, a negative without valid SOA, or an over-limit value returns `Uncached`.
+A cacheable response replaces conflicting exact keys and opposing negatives
+or positives for the same terminal address set. Stage these updates in the
+resolver until the whole resolution is consistent.
+
+Supply nonnegative monotonic milliseconds to every lookup and insertion.
+Hits expire at equality, expiry saturates at the largest `i64`, and a clock
+regression returns `LookupTimeError` or `InsertTimeError` before mutation.
+`clear!` empties the cache and preserves the last accepted timestamp.
+Recency follows successful operation order even when timestamps are equal.
+
+Each cache retains exactly 262144 inline bytes, including 24 bytes of
+counters, 256 24-byte entry slots and 255976 reserved payload bytes. It
+performs no allocation, including during compaction, eviction and clear.
+Positive payloads pack the original name, up to eight length-prefixed CNAME
+targets, and up to 64 addresses of the requested type. Negatives store only the
+terminal name. A full table or slab evicts the least recently used entry
+after purging expired entries.
+
+```lisp
+(import stdlib.net.dns.wire)
+(import stdlib.net.ip)
+(import stdlib.net.resolver_cache as cache)
+
+(define (main) : i64
+  (match (wire.parse-name "www.example.")
+    [(DnsNameErr _) 1]
+    [(DnsNameOk name)
+      (let
+        [state : cache.Cache (cache.empty)]
+        [question : wire.DnsQuestion (wire.DnsQuestion name 1 1)]
+        [targets : (Array wire.DnsName 0) (make-array wire.DnsName 0)]
+        [addresses : (Array ip.IpAddr 1) (array (V4 (ip.ipv4 192 0 2 7)))]
+        (match (cache.insert-positive! (&mut state) (& question) 1000
+                 (& targets) (& addresses) 30)
+          [(Cached)
+            (match (cache.lookup! (&mut state) (& question) 1200)
+              [(PositiveHit answer) (if (= answer.addresses.len 1) 0 1)]
+              [_ 1])]
+          [_ 1]))]))
+```
 
 `crypto_hkdf_sha256` implements RFC 5869 Extract/Expand over HMAC-SHA-256.
 Callers supply all six HKDF budgets and explicit HMAC key/message limits.

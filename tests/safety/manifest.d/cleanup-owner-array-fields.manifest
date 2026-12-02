@@ -1,5 +1,5 @@
 # Safety corpus cases: a cleanup struct or enum cannot hold an array of owners in a field or payload without cleanup metadata (#10387).
 # Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
 
-cleanup_struct_owner_array_field_reject|check-fail|tests/safety/cleanup_struct_owner_array_field_reject.tl|tests/safety/cleanup_struct_owner_array_field_reject.tl:18:1|error[E0211]: typecheck: struct Holder field items stores cleanup-owning type (Array Token 2) without :owned
-cleanup_enum_owner_array_payload_reject|check-fail|tests/safety/cleanup_enum_owner_array_payload_reject.tl|tests/safety/cleanup_enum_owner_array_payload_reject.tl:18:1|error[E0211]: typecheck: enum Holder variant Items stores cleanup-owning type (Array Token 2) without :owned
+cleanup_struct_owner_array_field_reject|check-fail|tests/safety/cleanup_struct_owner_array_field_reject.tl|tests/safety/cleanup_struct_owner_array_field_reject.tl:18:1|error[E0211]: typecheck: struct Holder field items holds cleanup owners through (Array Token 2) but has no cleanup marker; give it (:cleanup fn)
+cleanup_enum_owner_array_payload_reject|check-fail|tests/safety/cleanup_enum_owner_array_payload_reject.tl|tests/safety/cleanup_enum_owner_array_payload_reject.tl:18:1|error[E0211]: typecheck: enum Holder variant Items holds cleanup owners through (Array Token 2) but has no cleanup marker; give it (:cleanup fn)

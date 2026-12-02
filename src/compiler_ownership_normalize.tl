@@ -3305,6 +3305,21 @@
       (set! cursor (+ cursor 1)))
     (NormalizeUnit.Ok unit)))
 
+;; Moving owned box contents `place` out consumes the box. The move takes the
+;; references the contents hold, as `normalize-transfer!` does, so it writes
+;; the referents behind them first (#10433).
+(define (normalize-consume-box!
+  [state : (&mut state NormalizeState)]
+  [block : i64]
+  [place : i64]
+  [source : (& source own.OwnershipSource)]) : NormalizeUnit
+  (try (normalize-access-referents! state block place true source))
+  (normalize-emit!
+    state
+    block
+    (own.OwnershipOperation.Consume (normalize-place-id (& state) place))
+    source))
+
 ;; A Copy value is copied. A move-only value is transferred and leaves its
 ;; source empty, so a later read of the source is rejected.
 (define (normalize-transfer!
@@ -7139,11 +7154,10 @@
                 state.move-context
                 false))))
         (try
-          (normalize-emit!
+          (normalize-consume-box!
             state
             formed.block
-            (own.OwnershipOperation.Consume
-              (normalize-place-id (& state) formed.place))
+            formed.place
             (& node.source)))
         ;; The moved part takes the box's loans with it (a `&mut` or a
         ;; reference holder taken out of a box holding references).
@@ -10468,13 +10482,7 @@
                       (normalize-place-id (& state) position))
                     source))]
               [(normalize-boxed-first? (& state) first index position)
-                (try
-                  (normalize-emit!
-                    state
-                    block
-                    (own.OwnershipOperation.Consume
-                      (normalize-place-id (& state) position))
-                    source))]
+                (try (normalize-consume-box! state block position source))]
               [else unit])
             (try
               (normalize-emit!
@@ -16439,10 +16447,14 @@
 
 ;; The move whose referent write (`normalize-access-referents!`) the
 ;; instruction at `at` is, or -1: only such writes and loan uses stand between
-;; it and the move, which has its source.
+;; it and the move, which has its source. A move out of box contents is the
+;; box's `Consume`, of a box `place` (the failing access's) stands behind; a
+;; `Consume` of an operand after its access is no such move.
 (define (normalize-referent-write-move
+  [state : (& state NormalizeState)]
   [instructions : (& instructions (__tl_dyn-array own.OwnershipInstruction))]
-  [at : i64]) : i64
+  [at : i64]
+  [place : i64]) : i64
   (let
     [source : (& instructions own.OwnershipSource)
       (& (array-ref instructions at).source)]
@@ -16468,9 +16480,41 @@
       (= (array-ref instructions next).source.expansion source.expansion)
       (match (& (array-ref instructions next).operation)
         [(own.OwnershipOperation.Move _ _) true]
+        [(own.OwnershipOperation.Consume consumed)
+          (normalize-behind? state place consumed.index)]
         [_ false]))
       next
       -1)))
+
+;; Whether synthetic referent `place` (or a part of it) stands behind a
+;; reference held in `holder` or a part of it, directly or through further
+;; referents (`normalize-note-deref!`).
+(define (normalize-behind?
+  [state : (& state NormalizeState)]
+  [place : i64]
+  [holder : i64]) : bool
+  (let
+    [cursor : i64 place]
+    [steps : i64 0]
+    (while (and (>= cursor 0) (< steps state.place-count))
+      (let
+        [through : i64
+          (array-ref state.place-deref (normalize-place-root state cursor))]
+        (when
+          (and
+            (>= through 0)
+            (own.ownership-descendant? (& state.body) through holder))
+          (return true))
+        (set! cursor through)
+        (set! steps (+ steps 1))))
+    false))
+
+;; The place a `Move` or `Consume` takes the value of, or -1.
+(define (normalize-moved-place [op : (& op own.OwnershipOperation)]) : i64
+  (match op
+    [(own.OwnershipOperation.Move source _) source.index]
+    [(own.OwnershipOperation.Consume place) place.index]
+    [_ -1]))
 
 ;; The diagnostic, and the source of the access it names (the failure is
 ;; reported there).
@@ -16550,7 +16594,11 @@
       ;; A move's write of a referent behind the moved place reports as that
       ;; move, of the place it moves.
       [move : i64
-        (normalize-referent-write-move instructions failure.instruction)]
+        (normalize-referent-write-move
+          state
+          instructions
+          failure.instruction
+          failure.place)]
       [move? : bool (>= move 0)]
       [_moved : unit
         (when
@@ -16561,7 +16609,7 @@
               state
               (normalize-place-root
                 state
-                (own.ownership-transfer-source
+                (normalize-moved-place
                   (& (array-ref instructions move).operation))))))]
       ;; The conflicting access, which an opaque-referent loan's issue only
       ;; precedes (`normalize-failure-access`).

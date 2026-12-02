@@ -55,4 +55,74 @@ if compare_report "$work/overclaim.md" > "$work/diff"; then
     echo 'accepted altered release disposition' >&2
     exit 1
 fi
-echo 'Trusted-boundary report is current. Disposition coverage and release evidence are incomplete.'
+# Exercise the two independently optional producer artifacts with benign data.
+# All paths below the fixture root are local to this run.
+fixture=$work/fixture
+mkdir -p "$fixture/src" "$fixture/tools/public-language-surface" "$fixture/tools/stdlib-safety-audit"
+cp src/compiler_embedded_stdlib_tlci.tl "$fixture/src/"
+printf '%s\n' '{{inventories}}' '{{callbacks}}' > "$fixture/template"
+generate_fixture() (
+    cd "$fixture"
+    "$ROOT/$exe" template report.md
+)
+generate_fixture
+grep -Fq 'Missing input: `tools/public-language-surface/policy.tsv`' "$fixture/report.md"
+grep -Fq 'Missing input: `tools/stdlib-safety-audit/ledger.tsv`' "$fixture/report.md"
+
+policy=$fixture/tools/public-language-surface/policy.tsv
+ledger=$fixture/tools/stdlib-safety-audit/ledger.tsv
+cat > "$fixture/owner.tl" <<'SOURCE'
+(define (owner) : i64 1)
+(test example-positive (= (owner) 1))
+(test example-negative (not (= (owner) 2)))
+SOURCE
+# Deliberately reorder policy columns. The spelling is case-sensitive and includes punctuation.
+cat > "$policy" <<'POLICY'
+class	id	sites	unsafe_call	private_fallback	safety	ordinary_source	spec	diagnostic	risk	obligation	issue	decision	category	availability	owner
+public	surface:Example?	test	-	-	conditional	conditional	owner.tl	-	test	check the fixture	-	-	expression	parse	owner.tl
+POLICY
+cat > "$ledger" <<'LEDGER'
+schema	stdlib-proof-ledger-v1
+scope	checked-import-closure	owner.tl
+configuration	linux-0	linux	none	linux-0
+profile	linux-0
+decl	function:example/owner	function	owner.tl	1	1	ordinary	-	-	-
+operation	function:example/owner	surface:Example?
+proofs	partial
+evidence	function:example/owner	memory-validity	inline|owner.tl|example-positive|linux-0	inline|owner.tl|example-negative|linux-0
+proof	function:example/owner	safe-wrapper	submitted	pre	post	-	-
+LEDGER
+generate_fixture
+expected() { grep -Fq "$1" "$fixture/report.md" || { echo "missing report text: $1" >&2; exit 1; }; }
+expected 'policy.tsv): 1.'
+expected 'Every owner in this import closure has an explicit disposition.'
+expected 'Blocked: 0. Submitted: 1.'
+expected 'operations without a matching surface ID: 0.'
+sed 's/submitted	pre	post	-	-/blocked	pre	post	-	fixture#2/' "$ledger" > "$work/blocked"
+cp "$work/blocked" "$ledger"
+generate_fixture
+expected 'Every owner in this import closure has an explicit disposition.'
+expected 'Blocked: 1. Submitted: 0.'
+expected 'fixture#2'
+# A change of case leaves the operation unbound.
+sed 's/surface:Example?/surface:example?/' "$work/blocked" > "$ledger"
+generate_fixture
+expected 'operations without a matching surface ID: 1. `surface:example?`'
+reject_fixture() {
+    if generate_fixture > "$work/log" 2>&1; then
+        echo "accepted producer mutation: $1" >&2
+        exit 1
+    fi
+    grep -F "$1" "$work/log" >/dev/null || { cat "$work/log" >&2; exit 1; }
+}
+sed 's/|example-positive|linux-0/|example-positive|absent-profile/' "$work/blocked" > "$ledger"
+reject_fixture 'unbound witness'
+sed 's/|owner.tl|/|absent-source.tl|/' "$work/blocked" > "$ledger"
+reject_fixture 'unbound witness'
+sed 's/linux-0	linux	none/linux-0		none/' "$work/blocked" > "$ledger"
+reject_fixture 'missing target applicability'
+cp "$work/blocked" "$ledger"
+tail -n 1 "$policy" > "$work/duplicate"
+cat "$work/duplicate" >> "$policy"
+reject_fixture 'surface:Example?: duplicate identity'
+echo 'Trusted-boundary report consistency and drift tests passed.'

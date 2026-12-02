@@ -4,6 +4,8 @@
 (import stdlib.io)
 (import stdlib.string)
 (import stdlib.text_buf)
+(import source_text_core as source_text)
+(import inventories)
 (import doc_extract)
 (import tlci_core as tlci)
 
@@ -54,18 +56,28 @@
     [needle : String (string.concat prefix name)]
     [pos : i64 0]
     (while (< pos (string.string-length source))
-      (set! pos (find-text source (& needle) pos))
-      (when (< pos 0) (break))
       (let
-        [end : i64 (+ pos (string.string-length (& needle)))]
-        (when
-          (and
-            (< end (string.string-length source))
-            (or
-              (= (string.char-at source end) ')')
-              (string.is-char-whitespace (string.char-at source end))))
-          (return pos)))
-      (+= pos 1))
+        [n (string.string-length source)]
+        [c (string.char-at source pos)]
+        (cond
+          [(= c ';')
+            (set! pos (source_text.source-text-skip-line source pos n))]
+          [(= c '"')
+            (set! pos (source_text.source-text-skip-string source pos n))]
+          [(= c '\'')
+            (set! pos (source_text.source-text-skip-char-literal source pos n))]
+          [(and (= c '(') (string.is-string-prefix-at source (& needle) pos))
+            (let
+              [end (+ pos (string.string-length (& needle)))]
+              (when
+                (and
+                  (< end n)
+                  (or
+                    (= (string.char-at source end) ')')
+                    (string.is-char-whitespace (string.char-at source end))))
+                (return pos)))
+            (+= pos 1)]
+          [else (+= pos 1)])))
     (fail (string.concat4-borrowed path ": missing declaration " prefix name))))
 
 (define (callbacks) : String
@@ -84,30 +96,27 @@
       (let
         [end : i64 (string.index-of-byte (& rows) pos 10)]
         [row : String (string.slice (& rows) pos (- end pos))]
-        [line : String (string.concat (& row) "\n")]
         (unless
           (string.is-string-prefix-at (& row) (& prefix) 0)
           (fail
             (string.concat
               "tlci-host-callback-table: invalid implementation "
               (& row))))
-        (when
-          (>= (find-text (& rows) (& line) (+ end 1)) 0)
-          (fail (string.concat "tlci-host-callback-table: duplicate " (& row))))
         (definition-offset (& source) "(define (" (& row) (& host))
         (let
           [start : i64 (string.string-length (& prefix))]
-          (text_buf.append!
-            out
-            (string.concat5
-              "| `"
-              (string.slice
-                (& row)
-                start
-                (- (string.string-length (& row)) start))
-              "` | `"
-              row
-              "` |\n")))
+          [name
+            (string.slice
+              (& row)
+              start
+              (- (string.string-length (& row)) start))]
+          (unless
+            (= count (tlci.tlci-host-callback-row-index (& name)))
+            (fail
+              (string.concat
+                "tlci-host-callback-table: duplicate or mismatched "
+                (& row))))
+          (text_buf.append! out (string.concat5 "| `" name "` | `" row "` |\n")))
         (set! pos (+ end 1))
         (+= count 1)))
     (when
@@ -129,6 +138,7 @@
 
 (define (expand-reference [tag : (& str)]) : String
   (when (string.eq tag "callbacks") (return (callbacks)))
+  (when (string.eq tag "inventories") (return (inventories.render)))
   (let
     [first : i64 (string.index-of-byte tag 0 124)]
     [second : i64 (string.index-of-byte tag (+ first 1) 124)]
@@ -203,6 +213,7 @@
     [out : text_buf.TextBuf (text_buf.empty)]
     [pos : i64 0]
     [tables : i64 0]
+    [inventory-sections : i64 0]
     (while (< pos (string.string-length template))
       (let
         [start : i64 (find-text template "{{" pos)]
@@ -218,9 +229,13 @@
           (let
             [tag : String
               (string.slice template (+ start 2) (- end (+ start 2)))]
+            (when (string.eq (& tag) "inventories") (+= inventory-sections 1))
             (when (string.eq (& tag) "callbacks") (+= tables 1))
             (text_buf.append! out (expand-reference (& tag))))
           (set! pos (+ end 2)))))
+    (unless
+      (= inventory-sections 1)
+      (fail "expected exactly one producer inventory section"))
     (unless
       (= tables 1)
       (fail "expected exactly one tlci-host-callback-table in audit"))

@@ -229,6 +229,18 @@
             native.LinuxRootedInvalidComponent))
         validation))))
 
+;: Exclusively claim a staging directory for an external process to populate.
+;: Use publish-directory! or remove-owned-tree! to finish the claim.
+(define (create-population-directory
+  [parent : (& Directory)]
+  [name : (& str)]
+  [cancel : (-> bool)]) : Directory
+  (cfg
+    windows
+    (Directory
+      (native.create-population-directory (& parent.owner) name 255 cancel))
+    (create-directory parent name cancel)))
+
 ;: Exclusively create one UTF-8 regular file relative to the retained parent.
 ;: Allocates owner state and a bounded native name buffer in the active arena.
 (define (create-file
@@ -299,16 +311,16 @@
   [cancel : (-> bool)]) : Mutation
   (cfg
     windows
-    (windows-mutation
-      (native.rename-directory!
-        (&mut dir.owner)
-        (& destination.owner)
-        target
-        255
-        native.NoReplace
-        native.Visible
-        cancel)
-      Closed)
+    (let
+      [result : (Tuple native.Publication native.Outcome)
+        (native.publish-owned-directory!
+          (& dir.owner)
+          (& destination.owner)
+          target
+          cancel)]
+      (windows-mutation
+        (tuple-ref result 0)
+        (windows-outcome (tuple-ref result 1))))
     (let
       [current : native.FsLinuxRootedFinishResult
         (native.linux-rooted-directory-at (& _parent.owner) _name (& dir.owner))]
@@ -363,7 +375,7 @@
   [dir : (&mut Directory)]) : Status
   (cfg
     windows
-    (windows-status (native.remove-owned-tree! (&mut dir.owner) 64))
+    (windows-status (native.remove-owned-tree! (& dir.owner) 64))
     (let
       [result : native.FsLinuxRootedFinishResult
         (native.linux-rooted-remove-owned-tree

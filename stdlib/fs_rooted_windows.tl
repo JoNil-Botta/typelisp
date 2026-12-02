@@ -285,11 +285,23 @@
 
 ;: FILE_TRAVERSE and FILE_READ_ATTRIBUTES for the retained root.
 (define root-access : u32
-  (cast 0xa1 : u32))
+  (cast 0xa0 : u32))
 
 ;: Retained child directories additionally need SYNCHRONIZE for synchronous NT I/O.
 (define directory-access : u32
   (bit-or root-access fs.fs-windows-synchronize))
+
+;: DELETE for a source handle used by rename or disposition.
+(define directory-mutation-access : u32
+  (bit-or directory-access (cast 0x10000 : u32)))
+
+;: FILE_LIST_DIRECTORY is needed only for a handle used to walk a tree.
+(define directory-tree-access : u32
+  (bit-or directory-mutation-access (cast 1 : u32)))
+
+;: Let the producer and exact-object mutation open share the retained claim.
+(define child-share : u32
+  (cast 7 : u32))
 
 (cfg
   windows
@@ -380,6 +392,7 @@
       [budget : i64]
       [directory : bool]
       [create : bool]
+      [access : u32]
       [cancel : (-> bool)]) : (MutPtr HandleState)
       (unsafe
         (let
@@ -395,14 +408,8 @@
                     handle
                     (__tl_array-data name)
                     (cast (* 2 (array-length name)) : u16)
-                    (if create
-                      (bit-or
-                        (cast 0x10000 : u32)
-                        (if directory
-                          directory-access
-                          (bit-or fs.fs-windows-synchronize (cast 0x82 : u32))))
-                      (bit-or fs.fs-windows-synchronize (cast 0x81 : u32)))
-                    (cast 7 : u32)
+                    access
+                    child-share
                     (if create
                       fs.fs-windows-file-create
                       fs.fs-windows-file-open)
@@ -486,7 +493,27 @@
     [cancel : (-> bool)]) : Directory
     (Directory
       (unsafe
-        (acquire-child parent name budget true true cancel)))))
+        (acquire-child
+          parent
+          name
+          budget
+          true
+          true
+          directory-mutation-access
+          cancel)))))
+
+;: Exclusively claim a directory that an external producer may use as its cwd.
+;: Windows cwd opens share read and write. Acquire DELETE after the producer exits.
+(cfg
+  windows
+  (define (create-population-directory
+    [parent : (& Directory)]
+    [name : (& str)]
+    [budget : i64]
+    [cancel : (-> bool)]) : Directory
+    (Directory
+      (unsafe
+        (acquire-child parent name budget true true directory-access cancel)))))
 
 ;: Create one ordinary file exclusively relative to the borrowed directory.
 (cfg
@@ -498,7 +525,14 @@
     [cancel : (-> bool)]) : File
     (File
       (unsafe
-        (acquire-child parent name budget false true cancel)))))
+        (acquire-child
+          parent
+          name
+          budget
+          false
+          true
+          (bit-or fs.fs-windows-synchronize (cast 0x10082 : u32))
+          cancel)))))
 
 (cfg
   windows
@@ -632,7 +666,14 @@
     [cancel : (-> bool)]) : Reader
     (Reader
       (unsafe
-        (acquire-child parent name budget false false cancel)))))
+        (acquire-child
+          parent
+          name
+          budget
+          false
+          false
+          (bit-or fs.fs-windows-synchronize (cast 0x81 : u32))
+          cancel)))))
 
 ;: Return acquisition and close results for a retained reader.
 (define (reader-status [reader : (& Reader)]) : Status
@@ -1016,6 +1057,71 @@
     (unsafe
       (dispose-child! dir.state cancel))))
 
+;: Acquire mutation rights on the retained exclusive claim. An empty NT name
+;: reopens the object identified by the root handle without resolving a path.
+(cfg
+  windows
+  (unsafe
+    (define (open-owned-mutation [dir : (& Directory)] [access : u32]) : Directory
+      (unsafe
+        (let
+          [handle : i64 (deref dir.state).handle]
+          (when (= handle -1) (return (Directory (new-state -1 Closed))))
+          (unless
+            (deref dir.state).owned-child
+            (return (Directory (new-state -1 Unsupported))))
+          (let
+            [result : fs.FsWindowsNtCreateResult
+              (fs.windows-nt-create-file-relative
+                handle
+                (int->ptr (cast 0 : u64) : (MutPtr u16))
+                (cast 0 : u16)
+                access
+                child-share
+                fs.fs-windows-file-open
+                (bit-or
+                  fs.fs-windows-file-synchronous-io-nonalert
+                  fs.fs-windows-file-directory-file))]
+            (match result
+              [(OkWindowsNtCreate child)
+                (let
+                  [state : (MutPtr HandleState) (new-state child Ok)]
+                  (set! (deref state).owned-child true)
+                  (Directory state))]
+              [_ (Directory (new-state -1 (relative-open-error result)))])))))))
+
+;: Publish the retained exclusive claim after the external producer exits.
+(cfg
+  windows
+  (define (publish-owned-directory!
+    [dir : (& Directory)]
+    [destination : (& Directory)]
+    [target : (& str)]
+    [cancel : (-> bool)]) : (Tuple Publication Outcome)
+    (when (cancel) (return (tuple (Publication Cancelled NotAttempted) Closed)))
+    (with
+      ([entry
+          (unsafe
+            (open-owned-mutation dir directory-mutation-access))
+          drop-directory])
+      (let
+        [status : Status (directory-status (& entry))]
+        (unless
+          (ok-outcome? status.operation)
+          (return
+            (tuple (Publication status.operation NotAttempted) status.close)))
+        (let
+          [published : Publication
+            (rename-directory!
+              (&mut entry)
+              destination
+              target
+              255
+              NoReplace
+              Visible
+              cancel)]
+          (tuple published (close-directory! (&mut entry))))))))
+
 ;: Open one existing entry for an explicit name mutation. Holding DELETE
 ;: without sharing it pins the name while this handle is being used. The
 ;: relative opener opens the final reparse entry itself.
@@ -1025,7 +1131,8 @@
     (define (open-mutation-entry
       [parent : (& Directory)]
       [name : (MutPtr u16)]
-      [length : u16]) : Directory
+      [length : u16]
+      [access : u32]) : Directory
       (unsafe
         (let
           [handle : i64 (deref parent.state).handle]
@@ -1036,7 +1143,7 @@
                 handle
                 name
                 length
-                (bit-or (cast 0x10000 : u32) directory-access)
+                access
                 (cast 3 : u32)
                 fs.fs-windows-file-open
                 fs.fs-windows-file-synchronous-io-nonalert)]
@@ -1066,7 +1173,8 @@
                 (open-mutation-entry
                   parent
                   (__tl_array-data units)
-                  (cast (* 2 (array-length units)) : u16)))
+                  (cast (* 2 (array-length units)) : u16)
+                  directory-mutation-access))
               drop-directory])
           (let
             [status : Status (directory-status (& entry))]
@@ -1118,7 +1226,7 @@
       (with
         ([entry
             (unsafe
-              (open-mutation-entry parent name length))
+              (open-mutation-entry parent name length directory-tree-access))
             drop-directory])
         (let
           [opened : Status (directory-status (& entry))]
@@ -1270,16 +1378,28 @@
 ;: Delete a bounded tree through the stage handle and relative child handles.
 (cfg
   windows
-  (define (remove-owned-tree! [dir : (&mut Directory)] [depth : i64]) : Status
-    (let
-      [budget : i64 262144]
-      [cleared : Status
-        (unsafe
-          (clear-owned-directory dir depth (&mut budget)))]
-      (if (status-success? cleared)
-        (unsafe
-          (remove-open-entry! dir))
-        cleared))))
+  (define (remove-owned-tree! [dir : (& Directory)] [depth : i64]) : Status
+    (with
+      ([entry
+          (unsafe
+            (open-owned-mutation dir directory-tree-access))
+          drop-directory])
+      (let
+        [opened : Status (directory-status (& entry))]
+        (unless (ok-outcome? opened.operation) (return opened))
+        (let
+          [budget : i64 262144]
+          [cleared : Status
+            (unsafe
+              (clear-owned-directory (& entry) depth (&mut budget)))]
+          (if (status-success? cleared)
+            (unsafe
+              (remove-open-entry! (&mut entry)))
+            (let
+              [closed : Outcome (close-directory! (&mut entry))]
+              (if (ok-outcome? closed)
+                cleared
+                (Status cleared.operation closed)))))))))
 
 (cfg test (import stdlib.test))
 
@@ -1355,7 +1475,19 @@
   (test.assert-i64-eq
     (cast directory-access : i64)
     0x1000a0
-    "synchronous directory with traverse"))
+    "synchronous directory with traverse")
+  (test.assert-i64-eq
+    (cast directory-mutation-access : i64)
+    0x1100a0
+    "directory mutation adds DELETE")
+  (test.assert-i64-eq
+    (cast directory-tree-access : i64)
+    0x1100a1
+    "tree walk adds FILE_LIST_DIRECTORY")
+  (test.assert-i64-eq
+    (cast child-share : i64)
+    7
+    "child claim shares read, write and delete"))
 
 (test
   windows-native-create-status

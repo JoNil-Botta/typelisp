@@ -174,7 +174,10 @@
     ;; Defer cancellation between exclusive creation and handle acquisition.
     ;; Linux mkdirat can succeed before a handle is available.
     [dir : rooted.Directory
-      (rooted.create-directory parent (& name) rooted.never-cancelled)]
+      (rooted.create-population-directory
+        parent
+        (& name)
+        rooted.never-cancelled)]
     [status : rooted.Status (rooted.directory-status (& dir))]
     (match status.operation
       [(Ok)

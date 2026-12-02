@@ -61,31 +61,32 @@
           (return (Err "eh_frame: duplicate FDE relocation")))
         (set! (array-ref seen id) true)
         (+= found 1)
-        ;; A losing COMDAT can retain its physical section symbol for DWARF.
-        ;; Validate its extent before dropping the FDE for the discarded code.
+        ;; Every FDE refers to its physical input definition, including
+        ;; named symbols in discarded COMDAT sections.
         (when
-          (>= sym.section 0)
-          (let
-            [owner : (& g graph.LinkSection)
-              (& (array-ref g.sections.slots sym.section))]
-            [range : i64 (array-ref image.fdes id).range]
-            (unless
-              (and
-                (or
-                  (= owner.class input.code)
-                  (= owner.class input.discarded-code))
-                (>= r.addend (- 0 sym.value))
-                (<= r.addend (- (- owner.size sym.value) range)))
-              (return (Err "eh_frame: FDE range outside code owner")))
-            (when
-              owner.live
-              (set!
-                (array-ref selected.rows selected.len)
-                (eh.CompilerEhFrameSelection
-                  index
-                  id
-                  (+ owner.offset (+ sym.value r.addend))))
-              (+= selected.len 1))))
+          (< sym.section 0)
+          (return (Err "eh_frame: missing physical code owner")))
+        (let
+          [owner : (& g graph.LinkSection)
+            (& (array-ref g.sections.slots sym.section))]
+          [range : i64 (array-ref image.fdes id).range]
+          (unless
+            (and
+              (or
+                (= owner.class input.code)
+                (= owner.class input.discarded-code))
+              (>= r.addend (- 0 sym.value))
+              (<= r.addend (- (- owner.size sym.value) range)))
+            (return (Err "eh_frame: FDE range outside code owner")))
+          (when
+            owner.live
+            (set!
+              (array-ref selected.rows selected.len)
+              (eh.CompilerEhFrameSelection
+                index
+                id
+                (+ owner.offset (+ sym.value r.addend))))
+            (+= selected.len 1)))
         (set! edge r.next)))
     (unless (= found count) (return (Err "eh_frame: missing FDE relocation")))
     (Ok)))

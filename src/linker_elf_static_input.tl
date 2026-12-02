@@ -460,21 +460,46 @@
             (let
               [sym : (& o elf.ElfSymbol)
                 (& (array-ref obj.symbols (symbol-index obj (& r.symbol))))]
-              (unless
-                (and
-                  (= r.number 2)
-                  (match sym.section
-                    [(DefinedSection id)
-                      (=
-                        (storage
-                          (& (array-ref obj.sections id.index))
-                          (&
-                            (array-ref g.sections.slots (+ base id.index)).name)
-                          strip-debug)
-                        code)]
-                    [_ false]))
-                (return
-                  (Err "eh_frame: expected PC32 relocation to defined code")))))
+              (match sym.section
+                [(DefinedSection id)
+                  (let
+                    [owner : i64 (+ base id.index)]
+                    [section : (& g graph.LinkSection)
+                      (& (array-ref g.sections.slots owner))]
+                    (unless
+                      (and
+                        (= r.number 2)
+                        (or
+                          (= section.class code)
+                          (= section.class discarded-code)))
+                      (return
+                        (Err
+                          "eh_frame: expected PC32 relocation to defined code")))
+                    ;; Keep ordinary name resolution unchanged. Only the FDE
+                    ;; uses this private symbol for a discarded named definition.
+                    (when
+                      (< (array-ref g.symbols.slots symbol).section 0)
+                      (unless
+                        (<= sym.value (cast section.size : u64))
+                        (return (Err "eh_frame: FDE range outside code owner")))
+                      (set! symbol g.symbols.len)
+                      (try
+                        (graph.add-symbol!
+                          g
+                          (graph.LinkSymbol
+                            ""
+                            owner
+                            (cast sym.value : i64)
+                            false
+                            false
+                            false
+                            false
+                            0
+                            0
+                            0)))))]
+                [_
+                  (return
+                    (Err "eh_frame: expected PC32 relocation to defined code"))])))
           (let
             [sym : (& g graph.LinkSymbol)
               (& (array-ref g.symbols.slots symbol))]

@@ -313,6 +313,31 @@ for name in _tl_start live_leaf; do
     grep -Fq "pc=$pc.." "$RUN/combined.frames"
 done
 
+# A named FDE target belongs to its physical COMDAT, even when it loses.
+sed 's/^\.text$/.section .text.leaf,"axG",@progbits,live_leaf,comdat; nop/' "$record" > "$RUN/leaf.s"
+as -mx86-used-note=no "$RUN/leaf.s" -o "$RUN/leaf.o"
+sed -e 's/live_leaf: ret/live_leaf: nop; nop; ret/' -e 's/^\.long 1$/.long 3/' "$RUN/leaf.s" > "$RUN/leaf-wide.s"
+as -mx86-used-note=no "$RUN/leaf-wide.s" -o "$RUN/leaf-wide.o"
+sed 's/^\.long 1$/.long 2/' "$RUN/leaf.s" > "$RUN/leaf-bad.s"
+as -mx86-used-note=no "$RUN/leaf-bad.s" -o "$RUN/leaf-bad.o"
+printf '.text\n.globl _tl_start\n_tl_start: jmp live_leaf\n' > "$RUN/leaf-entry.s"
+as -mx86-used-note=no "$RUN/leaf-entry.s" -o "$RUN/leaf-entry.o"
+for mode in normal profiled stripped; do
+    set --
+    case "$mode" in profiled) set -- --phase-profile ;; stripped) set -- -S ;; esac
+    denied "$RUN/static-elf" "$@" "$RUN/leaf-entry.o" "$RUN/leaf.o" "$RUN/leaf-wide.o" -o "$RUN/leaf-ok-$mode"
+    readelf -wf "$RUN/leaf-ok-$mode" > "$RUN/leaf.frames"
+    test "$(grep -c ' FDE ' "$RUN/leaf.frames")" = 1
+    for first in leaf leaf-bad; do
+        case "$first" in leaf) second=leaf-bad ;; leaf-bad) second=leaf ;; esac
+        capture "$RUN/leaf-error" denied "$RUN/static-elf" "$@" "$RUN/leaf-entry.o" \
+            "$RUN/$first.o" "$RUN/$second.o" -o "$RUN/bt.previous"
+        test "$(cat "$RUN/leaf-error.status")" = 1
+        grep -Fq 'FDE range outside code owner' "$RUN/leaf-error.err"
+        cmp "$RUN/bt.previous" "$RUN/bt.internal"
+    done
+done
+
 bad_frame() {
     sed "$1" "$record" > "$RUN/bad-frame.s"
     as -mx86-used-note=no "$RUN/bad-frame.s" -o "$RUN/bad-frame.o"

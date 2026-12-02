@@ -15,6 +15,37 @@ gdb --version | sed -n '1p'
 WORK="$ROOT/target/exp/dwarf-params/gate"
 FIXTURES="$ROOT/tests/fixtures/dwarf-parameters"
 mkdir -p "$WORK/sections"
+
+# A package entry's logical owner is empty. Its line table must still use
+# the remapped source path, as must declarations from the imported module.
+PACKAGE="$WORK/package"
+REMAPPED_PACKAGE=/typelisp/dwarf-package
+mkdir -p "$PACKAGE/src"
+printf '%s\n' '(package (name "dwarfpaths") (version "0.1.0") (kind bin))' > "$PACKAGE/typelisp.pkg"
+printf '%s\n' '(import helper)' '(import stdlib.math)' \
+    '(define (main) : i64 (- (math.i64-abs (helper.value)) 37))' > "$PACKAGE/src/main.tl"
+printf '%s\n' '(define (value) : i64 -37)' > "$PACKAGE/src/helper.tl"
+TYPELISP_REMAP_PATH_PREFIX="$PACKAGE=$REMAPPED_PACKAGE" \
+    "$COMPILER" build --manifest-path "$PACKAGE/typelisp.pkg" --no-prebuilt-stdlib --debug --opt-level 0
+readelf --debug-dump=rawline "$PACKAGE/target/dev/dwarfpaths.o" > "$WORK/package.rawline"
+readelf --debug-dump=decodedline "$PACKAGE/target/dev/dwarfpaths.o" > "$WORK/package.decodedline"
+grep -F "$REMAPPED_PACKAGE/src/main.tl" "$WORK/package.rawline" ||
+    fail "package object has no remapped application file"
+grep -F "$REMAPPED_PACKAGE/src/helper.tl" "$WORK/package.rawline" ||
+    fail "package object has no remapped import file"
+grep -E 'main\.tl[[:space:]]+3[[:space:]]+0x' "$WORK/package.decodedline" ||
+    fail "package object has no line row for main"
+gdb -nx -q -batch -ex 'info line main' "$PACKAGE/target/dev/dwarfpaths" > "$WORK/package.gdb"
+grep -F "Line 3 of \"$REMAPPED_PACKAGE/src/main.tl\" starts at address" "$WORK/package.gdb" ||
+    fail "GDB did not locate the package entry"
+
+"$COMPILER" build --manifest-path "$PACKAGE/typelisp.pkg" --no-prebuilt-stdlib --release
+"$PACKAGE/target/release/dwarfpaths"
+readelf -SW "$PACKAGE/target/release/dwarfpaths.o" > "$WORK/package.release-sections"
+if grep -q '\.debug_' "$WORK/package.release-sections"; then
+    fail "release package contains debug sections"
+fi
+
 TYPELISP_REMAP_PATH_PREFIX="$FIXTURES=/typelisp/dwarf-parameters" \
     "$COMPILER" build "$FIXTURES/main.tl" --debug --opt-level 0 -o "$WORK/debug"
 for level in 1 2 s; do

@@ -7,3 +7,6 @@ with_cleanup_lifetime_caller_param_name_ok|run-exit|tests/safety/with_cleanup_li
 with_cleanup_lifetime_two_distinct_ok|run-exit|tests/safety/with_cleanup_lifetime_two_distinct_ok.tl|42|-
 with_cleanup_lifetime_wrong_struct_reject|check-fail|tests/safety/with_cleanup_lifetime_wrong_struct_reject.tl|-|with cleanup function type mismatch: expected (BorrowedOwner payload), found (OtherOwner owner)
 with_cleanup_lifetime_repeated_unify_reject|check-fail|tests/safety/with_cleanup_lifetime_repeated_unify_reject.tl|-|with cleanup function type mismatch: expected (Pair first second), found (Pair
+with_cleanup_lifetime_imported_ok|run-exit|tests/safety/with_cleanup_lifetime_imported_ok.tl|42|-
+with_cleanup_lifetime_field_distinct_ok|run-exit|tests/safety/with_cleanup_lifetime_field_distinct_ok.tl|42|-
+with_cleanup_lifetime_field_mismatch_reject|check-fail|tests/safety/with_cleanup_lifetime_field_mismatch_reject.tl|-|struct BorrowedOwner field view cleanup function read-on-close type mismatch

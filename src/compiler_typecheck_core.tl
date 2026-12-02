@@ -75013,16 +75013,16 @@
             (ResourceOwnership)
             "typecheck: with cleanup function type mismatch"))])))
 
-;; The cleanup's formal resource type FORMAL instantiated against the
-;; resource type ACTUAL the `with` binds, as a call instantiates its callee's
-;; signature lifetimes (#8116): a declared cleanup's lifetimes other than
-;; `program` are its own, whatever a binding at the `with` is spelled; a
-;; locally bound callable owns only those no scope fixes. The others compare
+;; A cleanup's formal resource type FORMAL instantiated against the resource
+;; type ACTUAL it cleans up, as a call instantiates its callee's signature
+;; lifetimes (#8116): a declared cleanup's lifetimes other than `program` are
+;; its own, whatever a binding or lifetime at the use is spelled; a locally
+;; bound callable (VALUE?) owns only those no scope fixes. The others compare
 ;; as they are.
-(define (tc-resource-cleanup-param-for
+(define (tc-cleanup-param-for
   [ctx : TcContext]
   [env : TcTypeEnv]
-  [cleanup-box : i64]
+  [value? : bool]
   [formal : (& formal ast.AstType)]
   [actual : (& actual ast.AstType)]) : ast.AstType
   (let
@@ -75031,7 +75031,7 @@
         (tc-type-collect-reference-lifetimes (ast.clone-ast-type formal)))]
     [lifetimes : ast.AstLifetimeList
       (tc-name-id-list-to-lifetime-list
-        (if (= (tc-selected-cleanup-callee-id ctx env cleanup-box) -2)
+        (if value?
           (tc-call-value-owned-lifetimes env collected)
           collected))]
     (if (ast.ast-lifetime-list-empty? (& lifetimes))
@@ -75127,10 +75127,10 @@
           (tc-type-without-regions (tc-global-shared-view init-ty))]
         (try
           (tc-expect
-            (tc-resource-cleanup-param-for
+            (tc-cleanup-param-for
               ctx
               env
-              cleanup-box
+              (= (tc-selected-cleanup-callee-id ctx env cleanup-box) -2)
               (& cleanup-param)
               (& resource-ty))
             resource-ty
@@ -137520,11 +137520,29 @@
     [cleanup-ty (try (tc-lookup-visible-id ctx env lookup-name))]
     [cleanup-display : String
       (ci.intern-syntax-name-text-or cleanup-name-id "<structural-name>")]
+    [resource-ty : ast.AstType (tc-type-without-regions field-ty)]
+    ;; The hook's signature lifetimes are chosen from the field (#8116).
+    [instantiated-ty : ast.AstType
+      (match (& cleanup-ty)
+        [(Func params ret)
+          (if (= (ast.ast-type-list-len params) 1)
+            (tc-fn1
+              (tc-cleanup-param-for
+                ctx
+                env
+                false
+                (&
+                  (ast.ty-node-get
+                    (ast.ast-type-list-get params 0 (ast.ast-type-id-fallback))))
+                (& resource-ty))
+              (ast.ty-node-get ret))
+            (ast.clone-ast-type (& cleanup-ty)))]
+        [_ (ast.clone-ast-type (& cleanup-ty))])]
     [_
       (try
         (tc-expect
-          cleanup-ty
-          (tc-fn1 (tc-type-without-regions field-ty) (Unit))
+          instantiated-ty
+          (tc-fn1 resource-ty (Unit))
           (tc-struct-field-cleanup-fn-mismatch-message
             (tc-global-shared-view struct-name)
             (tc-global-shared-view field-name)

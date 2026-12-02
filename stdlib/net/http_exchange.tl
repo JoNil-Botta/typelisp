@@ -183,6 +183,7 @@
   (HttpExchangeInvalidLimits)
   (HttpExchangeInvalidRequest http.HttpHeadError)
   (HttpExchangeInvalidUpload encode.HttpRequestBodyError)
+  (HttpExchangeDedicatedAuthorization)
   (HttpExchangeUnsupportedExpect)
   (HttpExchangeUnsupportedUpgrade)
   (HttpExchangeUnsupportedConnect))
@@ -393,38 +394,57 @@
         (return false)))
     true))
 
-;: Validate request setup and adopt the connection only when setup succeeds.
-(define (prepare-exchange
-  [connection : HttpExchangeConnection]
+;: Validated public wire head and the policy needed to receive its response.
+(defstruct HttpPreparedExchange
+  (wire byte_buf.ByteBuf (:opaque))
+  (upload HttpExchangeUploadState (:opaque))
+  (limits HttpExchangeLimits (:opaque))
+  (method http.HttpResponseRequestMethod (:opaque))
+  (trailers policy.HttpTrailerPolicy (:opaque))
+  (close-requested bool (:opaque)))
+
+;: Return a checked public request or its preflight rejection before a
+;: connection is supplied.
+(defenum HttpExchangePreparation
+  (HttpPrepared HttpPreparedExchange)
+  (HttpPreparationRejected HttpExchangeRejection))
+
+;: Borrow the serialized public request head for the lifetime of the prepared
+;: exchange.
+(define (prepared-wire [request : (& r HttpPreparedExchange)]) : (& r bytes)
+  (byte_buf.as-bytes (& request.wire)))
+
+;: Validate and serialize before acquiring a transport.
+(define (prepare-request
   [method : http.HttpMethod]
   [target : http.HttpRequestTarget]
   [headers : http.HttpHeaders]
   [limits : HttpExchangeLimits]
   [trailer-policy : policy.HttpTrailerPolicy]
-  [mode : HttpExchangeRequestMode]) : HttpExchangeStart
+  [mode : HttpExchangeRequestMode]) : HttpExchangePreparation
   (when
     (or
       (not (exchange-limits-valid? (& limits)))
       (not (policy.trailer-policy-valid? (& trailer-policy))))
-    (return (HttpExchangeRejected (HttpExchangeInvalidLimits) connection)))
+    (return (HttpPreparationRejected (HttpExchangeInvalidLimits))))
   (when
     (method-is? (& method) "CONNECT")
-    (return (HttpExchangeRejected (HttpExchangeUnsupportedConnect) connection)))
+    (return (HttpPreparationRejected (HttpExchangeUnsupportedConnect))))
   (when
     (or
       (< headers.len 0)
       (> headers.len (array-length headers.slots))
       (> headers.len limits.head.max-fields))
     (return
-      (HttpExchangeRejected
+      (HttpPreparationRejected
         (HttpExchangeInvalidRequest
-          (http.local-error (http.HttpTooManyFields) 0))
-        connection)))
+          (http.local-error (http.HttpTooManyFields) 0)))))
   (let
     [request-method : http.HttpResponseRequestMethod
       (if (method-is? (& method) "HEAD")
         (http.HttpResponseToHead)
         (http.HttpResponseToOther))]
+    [authorization : String "authorization"]
     [expect-name : String "expect"]
     [upgrade-name : String "upgrade"]
     [expect? : bool
@@ -449,6 +469,13 @@
       (match (& mode)
         [(ExchangeBodyless) (http.HttpRequestBodyNone)]
         [(ExchangeUpload intent _) intent])]
+    (when
+      (>=
+        (http.headers-find
+          (& headers)
+          (byte_buf.str-as-bytes (& authorization)))
+        0)
+      (return (HttpPreparationRejected (HttpExchangeDedicatedAuthorization))))
     (match (head.serialize-request-head
       method
       target
@@ -456,13 +483,12 @@
       intent
       limits.head)
       [(HttpRequestSerializeErr error)
-        (HttpExchangeRejected (HttpExchangeInvalidRequest error) connection)]
+        (HttpPreparationRejected (HttpExchangeInvalidRequest error))]
       [(HttpRequestSerializeOk request)
         (cond
-          [expect?
-            (HttpExchangeRejected (HttpExchangeUnsupportedExpect) connection)]
+          [expect? (HttpPreparationRejected (HttpExchangeUnsupportedExpect))]
           [(or upgrade? upgrade-option?)
-            (HttpExchangeRejected (HttpExchangeUnsupportedUpgrade) connection)]
+            (HttpPreparationRejected (HttpExchangeUnsupportedUpgrade))]
           [else
             (let
               [upload : HttpExchangeUploadState
@@ -472,17 +498,14 @@
                     (when
                       (> upload-limits.max-frame-bytes 65536)
                       (return
-                        (HttpExchangeRejected
-                          (HttpExchangeInvalidLimits)
-                          connection)))
+                        (HttpPreparationRejected (HttpExchangeInvalidLimits))))
                     (match (encode.request-body-encoder-new
                       request.body-plan
                       upload-limits)
                       [(HttpRequestBodyNewErr error)
                         (return
-                          (HttpExchangeRejected
-                            (HttpExchangeInvalidUpload error)
-                            connection))]
+                          (HttpPreparationRejected
+                            (HttpExchangeInvalidUpload error)))]
                       [(HttpRequestBodyNewOk encoder)
                         (ExchangeUploading
                           (HttpExchangeUpload
@@ -492,23 +515,73 @@
                             0
                             0
                             0))])])]
-              (HttpExchangeStarted
-                (HttpExchangePending
-                  (HttpExchangeHeadCursor
-                    connection
-                    (HttpExchangeSending request.bytes)
-                    upload
-                    true
-                    (HttpExchangeReceive
-                      (byte_buf.from-array (__tl_make-array u8 limits.io-bytes))
-                      0
-                      0)
-                    limits
-                    request-method
-                    trailer-policy
-                    close-requested
-                    0
-                    (HttpExchangeCounts 0 0 0 0 0 0)))))])])))
+              (HttpPrepared
+                (HttpPreparedExchange
+                  request.bytes
+                  upload
+                  limits
+                  request-method
+                  trailer-policy
+                  close-requested)))])])))
+
+;: Transfer an idle connection to the prepared request and initialize its send
+;: cursor and response buffer.
+(define (begin-prepared
+  [connection : HttpExchangeConnection]
+  [request : HttpPreparedExchange]) : HttpExchangePending
+  (HttpExchangePending
+    (HttpExchangeHeadCursor
+      connection
+      (HttpExchangeSending request.wire)
+      request.upload
+      true
+      (HttpExchangeReceive
+        (byte_buf.from-array (__tl_make-array u8 request.limits.io-bytes))
+        0
+        0)
+      request.limits
+      request.method
+      request.trailers
+      request.close-requested
+      0
+      (HttpExchangeCounts 0 0 0 0 0 0))))
+
+;: Transport implementation boundary. The caller must attest that all
+;: accepted bytes of this exact prepared request and its checked sensitive
+;: field have already been sent on this connection.
+(unsafe
+  (define (receive-after-send [pending : HttpExchangePending] [accepted : i64]) : HttpExchangeHeadStep
+    (set! pending.cursor.counts.request-head-accepted accepted)
+    (start-receiving pending.cursor)))
+
+;: Validate a bodyless request before opening its transport.
+(define (prepare-bodyless
+  [method : http.HttpMethod]
+  [target : http.HttpRequestTarget]
+  [headers : http.HttpHeaders]
+  [limits : HttpExchangeLimits]
+  [trailer-policy : policy.HttpTrailerPolicy]) : HttpExchangePreparation
+  (prepare-request
+    method
+    target
+    headers
+    limits
+    trailer-policy
+    (ExchangeBodyless)))
+
+;: Adopt the connection only when request preparation succeeds.
+(define (prepare-exchange
+  [connection : HttpExchangeConnection]
+  [method : http.HttpMethod]
+  [target : http.HttpRequestTarget]
+  [headers : http.HttpHeaders]
+  [limits : HttpExchangeLimits]
+  [trailer-policy : policy.HttpTrailerPolicy]
+  [mode : HttpExchangeRequestMode]) : HttpExchangeStart
+  (match (prepare-request method target headers limits trailer-policy mode)
+    [(HttpPrepared prepared)
+      (HttpExchangeStarted (begin-prepared connection prepared))]
+    [(HttpPreparationRejected reason) (HttpExchangeRejected reason connection)]))
 
 ;: Prepare one bodyless request. Setup rejection returns the idle connection.
 (define (exchange-start

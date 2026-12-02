@@ -183,11 +183,13 @@ hashmap.tl
 leb128.tl
 net/dns/wire.tl
 net/http_auth.tl
+net/http_auth_wire.tl
 net/http_body_decode.tl
 net/http_body_encode.tl
 net/http_collect.tl
 net/http_exchange.tl
 net/http_head_codec.tl
+net/http_origin_auth.tl
 net/http_redirect.tl
 net/http_trailer.tl
 net/http_trailer_policy.tl

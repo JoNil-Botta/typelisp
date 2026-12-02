@@ -1475,7 +1475,7 @@
           [attempts : i64 0]
           (while (=
             (unsafe
-              (process_runtime.linux-observe-child pid))
+              (process_runtime.linux-observe-child pid 0))
             0)
             (test.assert-true (< attempts 400) "child did not exit")
             (match (time.sleep-ms 10)
@@ -1484,7 +1484,7 @@
             (+= attempts 1))
           (test.assert-i64-eq
             (unsafe
-              (process_runtime.linux-observe-child pid))
+              (process_runtime.linux-observe-child pid 0))
             1
             "exited leader remains waitable")
           (assert-output-ok

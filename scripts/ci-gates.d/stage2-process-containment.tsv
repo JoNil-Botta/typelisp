@@ -1,0 +1,2 @@
+id	priority	hosts	label	needs	compiler	memory	locks	command	linux_lane	windows_lane	input_classes	input_reason
+stage2-process-containment	76	all	stage2 native process containment	bootstrap-compiler	stage2	512	-	scripts/verify-process-containment.sh	linux-2	windows-1	compiler,stdlib,corpus	Exercises native process groups, Jobs, descendant capture and partial launch cleanup.

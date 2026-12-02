@@ -24,6 +24,7 @@ sha256sum "$COMPILER" "$0" scripts/check-crypto-stack-scrub.sh \
     stdlib/crypto_aes_core.tl stdlib/crypto_aes128_gcm.tl \
     stdlib/crypto_ghash_core.tl stdlib/crypto_secret.tl \
     stdlib/crypto_stack_scrub.tl stdlib/crypto_p256_secret.tl stdlib/crypto_p256.tl \
+    stdlib/crypto_p256_ecdh.tl stdlib/crypto_random.tl \
     tests/fixtures/crypto-aes/stack-residue.tl \
     tests/fixtures/crypto-aes/stack-residue-mutants.tsv > "$work/inputs.sha256"
 set --
@@ -34,7 +35,10 @@ sha256sum "$@" >> "$work/inputs.sha256"
 
 run_probe() {
     probe_output="$work/opt$1-$2"
-    scripts/check-crypto-stack-scrub.sh "$work/opt$1.s" "$probe_output" "$NL_BOOTSTRAP_TARGET" "$1" "$3"
+    build=production
+    case "$3" in 16|17|-16|-17) build=injected ;; esac
+    if [ "$2" = positive-injected ]; then build=injected; fi
+    scripts/check-crypto-stack-scrub.sh "$work/opt$1-$build.s" "$probe_output" "$NL_BOOTSTRAP_TARGET" "$1" "$3" "$build"
     assemble_and_link "$COMPILER" crypto-stack-residue "$probe_output/probe.s" "$probe_output/probe.$NL_OBJ_EXT" "$probe_output/probe$NL_BIN_EXT"
     status=0
     "$probe_output/probe$NL_BIN_EXT" > "$probe_output/stdout" 2> "$probe_output/stderr" || status=$?
@@ -148,17 +152,21 @@ for opt in 1 2; do
         --stdlib-root "$ROOT/stdlib" --opt-level "$opt"
     # Stack-residue probes inspect and rewrite emitted stdlib crypto bodies at
     # opt 1 and 2 rather than linking against libstdlib.a.
-    "$COMPILER" compile tests/fixtures/crypto-aes/stack-residue.tl \
-        --stdlib-root "$ROOT/stdlib" --no-prebuilt-stdlib \
-        --target "$NL_BOOTSTRAP_TARGET" \
-        --opt-level "$opt" -o "$work/opt$opt.s"
-    verify_rep_rejections "$work/opt$opt.s" "$opt"
+    for build in production injected; do
+        set --
+        if [ "$build" = injected ]; then set -- --cfg test; fi
+        "$COMPILER" compile tests/fixtures/crypto-aes/stack-residue.tl \
+            --stdlib-root "$ROOT/stdlib" --no-prebuilt-stdlib \
+            --target "$NL_BOOTSTRAP_TARGET" "$@" \
+            --opt-level "$opt" -o "$work/opt$opt-$build.s"
+    done
+    verify_rep_rejections "$work/opt$opt-production.s" "$opt"
     # Keep fixture compilation serial. Independent assembly audits,
     # assembly, links and executions share the four probe slots.
     set --
     while IFS="$tab" read -r name phase expected; do
         case "$name" in ''|\#*) continue ;; esac
-        case "$phase" in 0|[1-9]|1[0-5]|-[1-9]|-1[0-5]) ;; *) finish_probes "$@"; echo 'invalid residue mutant phase' >&2; exit 1 ;; esac
+        case "$phase" in 0|[1-9]|1[0-7]|-[1-9]|-1[0-7]) ;; *) finish_probes "$@"; echo 'invalid residue mutant phase' >&2; exit 1 ;; esac
         case "$name" in *[!a-z0-9-]*) finish_probes "$@"; echo 'invalid residue mutant name' >&2; exit 1 ;; esac
         output="$work/opt$opt-$name"
         run_probe "$opt" "$name" "$phase" "$expected" > "$output.out" 2> "$output.err" &
@@ -170,4 +178,4 @@ for opt in 1 2; do
     done < tests/fixtures/crypto-aes/stack-residue-mutants.tsv
     finish_probes "$@"
 done
-echo "crypto stack residue coverage: both native optimization levels and 60 pinned negative probes passed ($work)"
+echo "crypto stack residue coverage: both native optimization levels and 68 pinned negative probes passed ($work)"

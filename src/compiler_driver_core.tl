@@ -3194,7 +3194,10 @@
               dwarf-formals?
               (be_state.compiler-backend-state-set-debug-formals!
                 backend-state
-                (compiler_lower.compiler-lower-state-debug-formals lower-state)))]
+                (compiler_lower.compiler-lower-state-debug-formals lower-state)
+                (be_state.CompilerBackendDebugTypes.Graph
+                  (compiler_lower.compiler-lower-state-debug-type-graph
+                    lower-state))))]
           [result : ResultCompilerDriverEmit
             (match route
               [(Assembly)
@@ -3241,7 +3244,8 @@
             dwarf-formals?
             (be_state.compiler-backend-state-set-debug-formals!
               backend-state
-              compiler_ir_types.CompilerDebugFormals.None))
+              compiler_ir_types.CompilerDebugFormals.None
+              (be_state.CompilerBackendDebugTypes.None)))
           (when
             (>= phase-start -1)
             (events.compiler-phase-finish! phase-start "backend" (& input-path)))
@@ -6504,6 +6508,24 @@
   [diag : compiler_diagnostic.CompilerDiagnostic]) : unit
   (events.report-error (compiler-driver-emit-or-render-source-diagnostic diag)))
 
+(define (compiler-driver-emit-diagnostic-list-entry!
+  [sources : (&mut compiler_diagnostic.CompilerDiagnosticSources)]
+  [diag : (& compiler_diagnostic.CompilerDiagnostic)]
+  [reported : i64]) : unit
+  (if (compiler_diagnostic.compiler-diagnostic-budget-summary? diag)
+    (let
+      [out : events.EventRecord (events.begin-record "diagnostic-summary")]
+      (events.string-field (&mut out) "code" "E0900")
+      (events.string-field (&mut out) "phase" "parse")
+      (events.int-field (&mut out) "reported_errors" reported)
+      ;; The parser emits this trailer only after spending the entire budget.
+      (events.int-field (&mut out) "budget" reported)
+      (events.field (&mut out) "truncated")
+      (events.append (&mut out) "true")
+      (events.int-field (&mut out) "suppressed_declarations" 0)
+      (events.finish-record! out))
+    (compiler-driver-emit-diagnostic-from! sources diag "")))
+
 (define (compiler-driver-emit-diagnostics!
   [diagnostics : (& compiler_diagnostic.CompilerDiagnosticList)]) : unit
   (when
@@ -6516,10 +6538,10 @@
           (iterator.range
             0
             (compiler_diagnostic.compiler-diagnostic-list-count diagnostics))]
-          (compiler-driver-emit-diagnostic-from!
+          (compiler-driver-emit-diagnostic-list-entry!
             (&mut sources)
             (compiler_diagnostic.compiler-diagnostic-list-ref diagnostics index)
-            ""))))))
+            index))))))
 
 (define (compiler-driver-emit-advisories-from!
   [sources : (&mut compiler_diagnostic.CompilerDiagnosticSources)]

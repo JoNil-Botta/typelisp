@@ -163,6 +163,40 @@
   (ProcessWaitFailed String)
   (ProcessUnsupported String))
 
+;: Action taken when either stream grows beyond its configured byte limit.
+(defenum ProcessCaptureExceedAction
+  (FailAndTerminate))
+
+;: Independent stdout and stderr retained byte limits, validated at creation.
+(defstruct ProcessCaptureLimits
+  (stdout-bytes i64 (:opaque))
+  (stderr-bytes i64 (:opaque))
+  (on-exceed ProcessCaptureExceedAction (:opaque)))
+
+;: Validated byte limits or the configuration error that rejected them.
+(defenum ResultProcessCaptureLimits
+  (OkProcessCaptureLimits ProcessCaptureLimits)
+  (ErrProcessCaptureLimits ProcessError))
+
+;: Validate both requested byte limits. Zero retains nothing and any output
+;: on that stream exceeds its limit. The retained ceiling is per stream.
+(define (capture-limits
+  [stdout-bytes : i64]
+  [stderr-bytes : i64]
+  [on-exceed : ProcessCaptureExceedAction]) : ResultProcessCaptureLimits
+  (cond
+    [(not (process_runtime.capture-cap-valid? stdout-bytes))
+      (ErrProcessCaptureLimits
+        (ProcessInvalidCommand
+          "process: stdout byte limit must be between 0 and 2147483647"))]
+    [(not (process_runtime.capture-cap-valid? stderr-bytes))
+      (ErrProcessCaptureLimits
+        (ProcessInvalidCommand
+          "process: stderr byte limit must be between 0 and 2147483647"))]
+    [else
+      (OkProcessCaptureLimits
+        (ProcessCaptureLimits stdout-bytes stderr-bytes on-exceed))]))
+
 (clone.gen-clone ProcessStringList)
 
 (clone.gen-clone ProcessEnvList)
@@ -193,6 +227,40 @@
   (ProcessWaitReady ProcessOutput)
   (ProcessWaitTimeout ProcessChild (:owned))
   (ProcessWaitErr ProcessError))
+
+;: Bounded binary capture and the exit status of the contained leader. Each
+;: stream includes its retained prefix, exact observed byte length, and flag
+;: for a final length above its configured limit.
+(defstruct ProcessCapturedOutput
+  (status i64)
+  (stdout process_runtime.ProcessCapturePrefix)
+  (stderr process_runtime.ProcessCapturePrefix))
+
+;: Failed native process operation, live size sample, or final prefix read.
+;: A Windows writer exclusion or lock failure identifies the affected stream
+;: and consumes the settled child without returning any capture bytes.
+(defenum ProcessCaptureFailure
+  (ProcessCaptureProcessFailed ProcessError)
+  (ProcessCaptureObservationFailed process_runtime.ProcessCaptureStream i64)
+  (ProcessCaptureReadbackFailed
+    process_runtime.ProcessCaptureStream
+    process_runtime.ProcessCaptureError))
+
+;: Independent live stream lengths sampled without moving either writer's
+;: file cursor. The two streams can advance between samples.
+(defenum ProcessCaptureSizeResult
+  (ProcessCaptureSizesReady process_runtime.ProcessCaptureSizes)
+  (ProcessCaptureSizesErr ProcessCaptureFailure))
+
+;: The timeout variant owns the same live child and its configured limits.
+;: OutputLimit carries final prefixes even when a live observation prompted
+;: termination before the leader's natural exit.
+(defenum ProcessCaptureWaitResult
+  (:cleanup cleanup-process-capture-wait-result)
+  (ProcessCaptureReady ProcessCapturedOutput)
+  (ProcessCaptureOutputLimit ProcessCapturedOutput)
+  (ProcessCaptureTimeout ProcessChild (:owned))
+  (ProcessCaptureWaitErr ProcessCaptureFailure))
 
 ;: Return a destructured step from an argv list. The tail is copied into a
 ;: right-sized array so the stepped-over sequence keeps its own storage.
@@ -1242,9 +1310,32 @@
         (unsafe
           (process_runtime.tl_process_start (runtime-command command)))))))
 
-;: Wait for a child started by `start`, collect its captured output, and
-;: consume its issued authority when the child is reaped or is no longer
-;: waitable. On Linux a recoverable wait error leaves the child usable.
+;: Start a command in an owned Linux process group or Windows Job.
+;: Linux drains adopted descendants through ECHILD. Windows tears down the
+;: Job and locks both captures against writes before readback. An expired
+;: timed wait returns the live child capability.
+;: Explicit termination and dropping also terminate the direct child.
+;: This is lifecycle containment. Linux processes that change their process
+;: group or session can escape. This mode requires Linux 5.9 or newer or a
+;: Windows 10 / Server 2016 or newer host permitting assignment at creation.
+;: Windows retains read handles that exclude capture writers during readback.
+;: A Linux drain timeout preserves the supervisor, its saved direct status,
+;: and the child capability for a later wait. Drop waits for the drain.
+(define (start-contained [command : ProcessCommand]) : ResultProcessChild
+  (let
+    [validation : ProcessMaybeString (command-validation-error command)]
+    [info : ProcessMaybeStringInfo (maybe-string-info validation)]
+    (if (maybe-string-info-present? info)
+      (child-error-public
+        (error-from-runtime-kind 0 (maybe-string-info-value info)))
+      (child-from-runtime
+        (unsafe
+          (process_runtime.start-contained-command (runtime-command command)))))))
+
+;: Wait for a child started by `start` or `start-contained`, collect its
+;: captured output, and consume its authority when the child is reaped or
+;: is no longer waitable. A recoverable contained wait error leaves the child
+;: usable. Linux direct-child waits also preserve the owner on pre-reap errors.
 (define (wait [child : (&mut child ProcessChild)]) : ResultProcessOutput
   (output-from-runtime
     (unsafe
@@ -1270,8 +1361,9 @@
           [(OkProcessOutput output) (ProcessWaitReady output)]
           [(ErrProcessOutput error) (ProcessWaitErr error)])])))
 
-;: Forcefully terminate the owned direct child and collect the same output as
-;: wait. Linux reports 137 after SIGKILL and Windows reports 1 after termination.
+;: Forcefully terminate the owned child and collect the same output as wait.
+;: A contained child also terminates and drains its group or Job before readback.
+;: Linux reports 137 after SIGKILL and Windows reports 1 after termination.
 ;: A child that already exited keeps its natural status. A recoverable native
 ;: error leaves the child usable. Capture errors and loss of wait authority
 ;: consume it.
@@ -1280,6 +1372,109 @@
     (unsafe
       (process_runtime.process-runtime-terminate-and-wait
         (&mut child.authority)))))
+
+;: Preserve typed capture failures when translating the process error variant.
+(define (capture-failure-from-runtime
+  [failure : process_runtime.ProcessRuntimeCaptureFailure]) : ProcessCaptureFailure
+  (match failure
+    [(process_runtime.ProcessRuntimeCaptureObservationFailed stream code)
+      (ProcessCaptureObservationFailed stream code)]
+    [(process_runtime.ProcessRuntimeCaptureReadbackFailed stream error)
+      (ProcessCaptureReadbackFailed stream error)]
+    [(process_runtime.ProcessRuntimeCaptureProcessFailed error)
+      (ProcessCaptureProcessFailed
+        (match error
+          [(process_runtime.ProcessRuntimeInvalidCommand message)
+            (ProcessInvalidCommand message)]
+          [(process_runtime.ProcessRuntimeSpawnFailed message)
+            (ProcessSpawnFailed message)]
+          [(process_runtime.ProcessRuntimeWaitFailed message)
+            (ProcessWaitFailed message)]
+          [(process_runtime.ProcessRuntimeUnsupported message)
+            (ProcessUnsupported message)]))]))
+
+;: Borrow a child started with capture limits and sample both live lengths
+;: without consuming its authority or reading its output.
+(define (capture-sizes [child : (&mut ProcessChild)]) : ProcessCaptureSizeResult
+  (match (unsafe
+    (process_runtime.process-runtime-capture-sizes (&mut child.authority)))
+    [(process_runtime.ProcessRuntimeCaptureSizesReady sizes)
+      (ProcessCaptureSizesReady sizes)]
+    [(process_runtime.ProcessRuntimeCaptureSizesErr error)
+      (ProcessCaptureSizesErr (capture-failure-from-runtime error))]))
+
+;: Start an owned process tree with independently limited byte captures.
+;: The start applies a previously validated policy. Drive capture enforcement
+;: with `wait-for-capture`, and use `terminate-and-wait-capture` to cancel.
+(define (start-bounded
+  [command : ProcessCommand]
+  [limits : (& ProcessCaptureLimits)]) : ResultProcessChild
+  (match (start-contained command)
+    [(OkProcessChild child)
+      (if (unsafe
+        (process_runtime.bind-child-capture-limits
+          (&mut child.authority)
+          limits.stdout-bytes
+          limits.stderr-bytes))
+        (OkProcessChild child)
+        (child-error-public
+          (ProcessSpawnFailed "process: could not attach capture limits")))]
+    [(ErrProcessChild error) (child-error-public error)]))
+
+;: Move both owned byte prefixes into the public output record.
+(define (captured-output-from-runtime
+  [output : process_runtime.ProcessRuntimeCapturedOutput]) : ProcessCapturedOutput
+  (ProcessCapturedOutput output.status output.stdout output.stderr))
+
+;: Translate the native result and transfer the original authority on timeout.
+(define (capture-wait-from-runtime
+  [child : (&mut ProcessChild)]
+  [result : process_runtime.ProcessRuntimeCaptureWaitResult]) : ProcessCaptureWaitResult
+  (match result
+    [(process_runtime.ProcessRuntimeCaptureReady output)
+      (ProcessCaptureReady (captured-output-from-runtime output))]
+    [(process_runtime.ProcessRuntimeCaptureOutputLimit output)
+      (ProcessCaptureOutputLimit (captured-output-from-runtime output))]
+    [(process_runtime.ProcessRuntimeCaptureTimeout)
+      (ProcessCaptureTimeout (ProcessChild (replace! child.authority (box 0))))]
+    [(process_runtime.ProcessRuntimeCaptureWaitErr error)
+      (ProcessCaptureWaitErr (capture-failure-from-runtime error))]))
+
+;: Observe each stream at checkpoints up to 10 ms apart in requested native
+;: wait time. Scheduling and syscall delays can extend the interval. Native
+;: seekable storage may overshoot the caps, including before the first wait
+;: and after a timeout. Keep driving the returned live child to enforce them.
+;: Zero polls once. Timeout moves the authority, and a recoverable failure
+;: leaves it in the original child. A retry still enforces any observed limit.
+;: The timeout bounds observation. Cleanup and readback require quiescence
+;: and can finish after that observation budget expires. A Linux drain deadline
+;: leaves the original child available for retry with its saved leader status.
+(define (wait-for-capture [child : (&mut ProcessChild)] [timeout-ms : i64]) : ProcessCaptureWaitResult
+  (if (< timeout-ms 0)
+    (ProcessCaptureWaitErr
+      (ProcessCaptureProcessFailed
+        (ProcessInvalidCommand "process: wait duration must be nonnegative")))
+    (let
+      [result : process_runtime.ProcessRuntimeCaptureWaitResult
+        (unsafe
+          (process_runtime.process-runtime-wait-capture
+            (&mut child.authority)
+            timeout-ms
+            false))]
+      (capture-wait-from-runtime child result))))
+
+;: Terminate the owned tree and return exact byte lengths and bounded
+;: prefixes after all its writers have stopped. An already exited leader
+;: keeps its natural status. This operation has no timeout outcome.
+(define (terminate-and-wait-capture [child : (&mut ProcessChild)]) : ProcessCaptureWaitResult
+  (let
+    [result : process_runtime.ProcessRuntimeCaptureWaitResult
+      (unsafe
+        (process_runtime.process-runtime-wait-capture
+          (&mut child.authority)
+          0
+          true))]
+    (capture-wait-from-runtime child result)))
 
 ;: Inline test failure helper.
 (define (test-fail) : unit

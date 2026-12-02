@@ -40,7 +40,7 @@
             1
             0x4000100
             0)
-          (capture.linux-raw-memfd (capture.array-u8-addr (& c-name))))]
+          (capture.linux-raw-memfd (capture.array-u8-addr (& c-name)) 0))]
       (require (>= file 0) "create capture")
       file)))
 
@@ -121,12 +121,32 @@
     [stderr : i64 (create-capture "stderr.capture" 0xc0000000)]
     (expect-prefix stdout 0 0 0)
     (write-binary stdout (cast 65 : u8))
+    (unsafe
+      ;; Move the shared cursor away from EOF, then write through it after
+      ;; observing the size. A seek-to-end implementation would append instead.
+      (require (= (capture.capture-seek stdout 0) 0) "rewind for size check")
+      (require (= (capture.capture-size stdout) 3) "live capture size")
+      (write-binary stdout (cast 65 : u8))
+      (require (= (capture.capture-size stdout) 3) "size leaves cursor intact")
+      (require (< (capture.capture-size -1) 0) "invalid capture size"))
     (write-binary stderr (cast 66 : u8))
     (expect-prefix stdout 0 3 0)
     (let
       [exact : capture.ProcessCapturePrefix (expect-prefix stdout 3 3 3)]
       [clipped : capture.ProcessCapturePrefix (expect-prefix stderr 2 3 2)]
       (make-sparse stdout)
+      (unsafe
+        (match (capture.capture-sizes stdout stderr)
+          [(CaptureSizesOk sizes)
+            (require
+              (= sizes.stdout-bytes sparse-size)
+              "full-width stdout size")
+            (require (= sizes.stderr-bytes 3) "independent stderr size")]
+          [_ (io.panic "expected both capture sizes")])
+        (match (capture.capture-sizes stdout -1)
+          [(CaptureSizeFailed (CaptureStderr) code)
+            (require (< code 0) "native stderr size failure")]
+          [_ (io.panic "expected stderr size failure")]))
       (let
         [sparse : capture.ProcessCapturePrefix
           (expect-prefix stdout 1048577 sparse-size 1048577)]
@@ -136,6 +156,29 @@
         (require
           (= (byte_buf.ref (& sparse.bytes) 1048576) 0)
           "sparse second chunk"))
+      (match (unsafe
+        (capture.read-capture-prefixes stdout stderr 1 3))
+        [(CapturePrefixesOk prefixes)
+          (require
+            (and
+              (= prefixes.stdout.observed sparse-size)
+              (= prefixes.stdout.retained 1)
+              prefixes.stdout.exceeded
+              (= (byte_buf.ref (& prefixes.stdout.bytes) 0) 65))
+            "bounded stdout prefix")
+          (require
+            (and
+              (= prefixes.stderr.observed 3)
+              (= prefixes.stderr.retained 3)
+              (not prefixes.stderr.exceeded)
+              (= (byte_buf.ref (& prefixes.stderr.bytes) 0) 66))
+            "exact stderr prefix")]
+        [_ (io.panic "expected both capture prefixes")])
+      (match (unsafe
+        (capture.read-capture-prefixes stdout -1 1 3))
+        [(CaptureStreamReadFailed (CaptureStderr) (CaptureSeekFailed code))
+          (require (< code 0) "native stderr seek failure")]
+        [_ (io.panic "expected typed stderr readback failure")])
       (close-capture stdout)
       (close-capture stderr)
       (require

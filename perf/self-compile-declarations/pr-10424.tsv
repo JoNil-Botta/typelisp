@@ -1,0 +1,1 @@
+self_compile/compile_cli_opt1	-21000	copy_call folds derived unit-step IVs and cvp_range proves loop-bounded shift counts, so the optimized compiler runs fewer instructions compiling itself; local measurement about -2.1% Ir (CI stopped at the inline-test gate before measuring); no work skipped

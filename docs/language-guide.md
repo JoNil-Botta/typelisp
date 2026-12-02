@@ -283,8 +283,11 @@ The schedule supports the SHA-256 no-PSK full-handshake client. Call
 `ThroughServerHello` snapshot from `stdlib.net.tls_transcript`. Check the
 peer's received `verify_data` with `schedule.verify-server-finished` at
 `BeforeServerFinished`. After `OkVerify true`, advance with the
-`ThroughServerFinished` snapshot to obtain application traffic owners and
-the pending client handshake owner. Pass that pending owner and the
+`ThroughServerFinished` snapshot to obtain an application owner and the
+pending client handshake owner. Consume the application owner with
+`schedule.into-application-parts` and match `(TlsApplicationParts client
+server exporter)` to take the client traffic, server traffic, and exporter
+master secret in that order. Pass that pending owner and the
 `BeforeClientFinished` snapshot to `schedule.client-finished` to produce the
 client's `verify_data`. Keep snapshot pointers within their live transcript
 arena and make the schedule calls that accept them inside `unsafe`.

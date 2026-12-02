@@ -30,8 +30,8 @@
       (schedule.close-handshake state)
       10]
     [(ApplicationReady pending application)
-      (match application
-        [(TlsApplication client server exporter)
+      (match (schedule.into-application-parts application)
+        [(TlsApplicationParts client server exporter)
           (schedule.close-application-traffic server)
           (match (schedule.update-traffic client)
             [(TrafficUpdated next) (schedule.close-application-traffic next)]

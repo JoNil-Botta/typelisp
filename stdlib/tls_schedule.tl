@@ -45,6 +45,13 @@
 ;: Owns the client and server application traffic and the exporter master secret.
 (defstruct TlsApplication
   (:cleanup close-application)
+  (client TlsApplicationTraffic (:owned) (:opaque))
+  (server TlsApplicationTraffic (:owned) (:opaque))
+  (exporter hkdf.HkdfSha256Okm (:owned) (:opaque)))
+
+;: Released application secrets in client, server, exporter order.
+(defstruct TlsApplicationParts
+  (:cleanup close-application-parts)
   (client TlsApplicationTraffic (:owned))
   (server TlsApplicationTraffic (:owned))
   (exporter hkdf.HkdfSha256Okm (:owned)))
@@ -456,6 +463,12 @@
 ;: Move a handshake owner into the transition using the ThroughServerFinished snapshot.
 (defmacro (advance-application [state : Expr] [snapshot : Expr]) : TlsApplicationTransition
   `(advance-application-input (TlsApplicationInput ,state) ,snapshot))
+
+;: Consume the application owner and transfer its three cleanup obligations.
+(define (into-application-parts [state : TlsApplication]) : TlsApplicationParts
+  (match state
+    [(TlsApplication client server exporter)
+      (TlsApplicationParts client server exporter)]))
 
 ;: Derive an AES-128 key and IV from an exact SHA-256 traffic secret.
 (define (traffic-keys [traffic : (& traffic hkdf.HkdfSha256Okm)]) : TlsKeysResult
@@ -969,8 +982,8 @@
   (define (check-application
     [state : TlsApplication]
     [vectors : (& vectors TraceVectors)]) : unit
-    (match state
-      [(TlsApplication client server exporter)
+    (match (into-application-parts state)
+      [(TlsApplicationParts client server exporter)
         (assert-secret
           (unsafe
             (read-secret (& client.secret) 32))

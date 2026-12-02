@@ -7,6 +7,7 @@ GATE_FAIL_PREFIX='format-conformance: '
 . scripts/lib-gate.sh
 
 MANIFEST=tests/format_conformance/manifest.tsv
+FIXTURE_MARKER=tests/format_conformance/.typelisp-test-fixture
 MATRIX=tests/FORMAT_CONFORMANCE.md
 CASES=tests/cli/format-conformance.cases
 RUNTIME=tests/format_conformance/runtime
@@ -272,7 +273,7 @@ verify_inventory() (
     for path in tests tests/format_conformance tests/diagnostics tests/cli "$RUNTIME" "$DIAGNOSTICS" "$PROPERTY"; do
         [ -d "$path" ] && [ ! -L "$path" ] || fail "missing or unsafe directory: $path"
     done
-    for path in "$MANIFEST" "$MATRIX" "$CASES"; do
+    for path in "$MANIFEST" "$MATRIX" "$CASES" "$FIXTURE_MARKER"; do
         [ -f "$path" ] && [ ! -L "$path" ] || fail "missing or unsafe file: $path"
     done
 
@@ -282,7 +283,7 @@ verify_inventory() (
         [ -f "$path" ] && [ ! -L "$path" ] || fail "missing or unsafe fixture: $path"
     done < "$WORK/declared"
     validate_seeds "$PROPERTY_SEEDS" 2 || fail "invalid property seed list"
-    printf '%s\n' "$MANIFEST" "$RUNTIME" "$PROPERTY" >> "$WORK/declared" || exit 1
+    printf '%s\n' "$MANIFEST" "$FIXTURE_MARKER" "$RUNTIME" "$PROPERTY" >> "$WORK/declared" || exit 1
     find tests/format_conformance "$DIAGNOSTICS" -mindepth 1 -print > "$WORK/on-disk" || exit 1
     LC_ALL=C sort "$WORK/declared" > "$WORK/declared.sorted" || exit 1
     LC_ALL=C sort "$WORK/on-disk" > "$WORK/on-disk.sorted" || exit 1
@@ -310,6 +311,7 @@ self_test() {
     cp "$MATRIX" "$mutant/$MATRIX"
     cp "$MANIFEST" "$mutant/$MANIFEST"
     cp "$CASES" "$mutant/$CASES"
+    cp "$FIXTURE_MARKER" "$mutant/$FIXTURE_MARKER"
     cp -R "$RUNTIME" "$mutant/tests/format_conformance/"
     cp -R "$PROPERTY" "$mutant/tests/format_conformance/"
     cp "$DIAGNOSTICS"/* "$mutant/$DIAGNOSTICS/"

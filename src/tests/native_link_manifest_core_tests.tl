@@ -6,6 +6,7 @@
 (import stdlib.clone)
 (import stdlib.iterator)
 (import stdlib.string)
+(import stdlib.str_cat)
 (import stdlib.test)
 (import stdlib.byte_buf_core as buf)
 
@@ -332,6 +333,128 @@
         "profile input must name the selected file and position"))))
 
 (test
+  native-link-profile-inputs-consume-ordered-occurrences
+  (let
+    [limits (core.default-limits)]
+    ;; Select A,B; B,A; A,A; A,A with schedule A,B,A; B alone; no inputs.
+    (for [scenario (iterator.range 0 6)]
+      (let
+        [input (support.sealed-sample)]
+        [count : i64
+          (if (< scenario 4)
+            2
+            (- 5 scenario))]
+        [control-count : i64 (array-length input.manifest.events)]
+        [events (builder.event-builder (+ control-count count))]
+        (when
+          (= scenario 3)
+          (set!
+            input.profile.inputs
+            (__tl_make-array
+              (clone.deep (array-ref input.profile.inputs 0))
+              (clone.deep (array-ref input.profile.inputs 1))
+              (clone.deep (array-ref input.profile.inputs 0)))))
+        (for [i (iterator.range 0 count)]
+          (let
+            [file : i64
+              (cond
+                [(= scenario 0) i]
+                [(= scenario 1) (- 1 i)]
+                [(= scenario 4) 1]
+                [else 0])]
+            (builder.append!
+              (&mut events)
+              (clone.deep (array-ref input.profile.inputs file).provenance)
+              (n.ProfileFileInput
+                (clone.deep (array-ref input.profile.inputs file).position)
+                (clone.deep (array-ref input.profile.files file).path)))))
+        (for [i (iterator.range 0 control-count)]
+          (builder.append!
+            (&mut events)
+            (clone.deep (array-ref input.manifest.events i).provenance)
+            (clone.deep (array-ref input.manifest.events i).payload)))
+        (match (builder.finish
+          events
+          (& input.profile)
+          (n.StaticExecutable)
+          "test.app"
+          (clone.deep input.manifest.roots)
+          (n.HermeticInputs)
+          (& limits))
+          [(builder.BuildRejected why) (test.assert-true false why)]
+          [(builder.BuiltManifest manifest)
+            (set! input.manifest manifest)
+            (let
+              [validation (core.validate (& input) (& limits))]
+              (if (or (= scenario 1) (= scenario 2))
+                (test.assert-true
+                  (and
+                    (not validation.ok)
+                    validation.complete
+                    (= validation.count 1)
+                    (=
+                      (array-ref validation.diagnostics 0).reason
+                      (core.ProfileMismatch))
+                    (= (array-ref validation.diagnostics 0).event-ordinal 1))
+                  "out-of-order and exhausted occurrences reject at the second event")
+                (test.assert-true
+                  validation.ok
+                  "ordered, repeated, and optional selections are admitted")))])))))
+
+(test
+  native-link-validation-bounds-real-scan-work
+  (let
+    [input (support.sample false)]
+    [limits (core.default-limits)]
+    [count : i64 4096]
+    [control-count : i64 (array-length input.manifest.events)]
+    [events (builder.event-builder (+ control-count count))]
+    (for [i (iterator.range 0 control-count)]
+      (builder.append!
+        (&mut events)
+        (clone.deep (array-ref input.manifest.events i).provenance)
+        (clone.deep (array-ref input.manifest.events i).payload)))
+    (for [i (iterator.range 0 count)]
+      (builder.append!
+        (&mut events)
+        (n.CommandLineOrigin (cast i : u64))
+        (n.ForcedUndefined "x")))
+    (match (builder.finish
+      events
+      (& input.profile)
+      (n.FreestandingStaticExecutable)
+      "test.app"
+      (__tl_make-array n.LogicalRoot 0)
+      (n.HermeticInputs)
+      (& limits))
+      [(builder.BuildRejected why) (test.assert-true false why)]
+      [(builder.BuiltManifest manifest)
+        (set! input.manifest manifest)
+        (test.assert-true
+          (core.validate (& input) (& limits)).ok
+          "4096 short events with no repeated lookups fit the default work budget")])
+    (set! input.manifest.roots (__tl_make-array n.LogicalRoot count))
+    (for [i (iterator.range 0 count)]
+      (set!
+        (array-ref input.manifest.roots i)
+        (n.LogicalRoot
+          (str_cat.str-cat
+            "long-common-prefix-for-expensive-root-identity-comparisons-"
+            (string.int->string (+ i 10000)))
+          (n.UnspecifiedContent))))
+    (let
+      [validation (core.validate (& input) (& limits))]
+      (test.assert-true
+        (and
+          (not validation.complete)
+          (= validation.count 1)
+          (= (array-ref validation.diagnostics 0).reason (core.ResourceLimit))
+          (string.eq
+            (& (array-ref validation.diagnostics 0).field)
+            "validation.work"))
+        "the repeated root comparisons exhaust the semantic scan budget"))))
+
+(test
   native-link-nested-scope-order
   (let
     [limits : core.NativeLinkLimits (core.default-limits)]
@@ -614,19 +737,27 @@
         (array-ref indices 1)
         1
         "end file retains its own declaration identity")
-      (test.assert-true
-        (core.selected-profile-input?
+      (test.assert-i64-eq
+        (core.next-profile-input
+          (&mut validation)
           (& input.profile)
           (& indices)
+          0
           (& position)
-          (& (array-ref input.profile.files 0).path))
+          (& (array-ref input.profile.files 0).path)
+          0)
+        1
         "same path is selected at end through its declared alias")
-      (test.assert-false
-        (core.selected-profile-input?
+      (test.assert-i64-eq
+        (core.next-profile-input
+          (&mut validation)
           (& input.profile)
           (& indices)
+          0
           (& missing)
-          (& (array-ref input.profile.files 0).path))
+          (& (array-ref input.profile.files 0).path)
+          0)
+        -1
         "a missing insertion position cannot match"))))
 
 (test

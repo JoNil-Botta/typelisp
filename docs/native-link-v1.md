@@ -61,8 +61,9 @@ CET, `/GS` or another hardening property; consumers need a dedicated versioned
 feature contract rather than inferring proof from runtime availability.
 
 The profile file schedule is ordered. A profile input event must match its
-selected file, content identity and position. A CRT startup identifies a file
-in that schedule; `ProfileStartup` requires startup inputs. Executables require
+selected file, content identity and position and consumes that occurrence.
+Selections may skip schedule entries, and repeated events require separate
+matching occurrences. A CRT startup identifies a file in that schedule; `ProfileStartup` requires startup inputs. Executables require
 an explicit entry policy. A freestanding executable requires the dedicated
 `typelisp.compiler-startup.v1` contract; another selected runtime helper cannot
 be relabeled as compiler startup. Non-freestanding
@@ -166,7 +167,8 @@ bytes per opaque argv element. Invalid limits reject. Full binary preflight
 precedes input-sized retained allocation, using subtraction for ranges and
 checked counts; construction repeats the same scan over immutable input. The first pass reserves
 the second pass's charged work before any input-sized construction.
-Validation reserves work for identity cross-checks before quadratic scans.
+Validation charges semantic scans as they run, including repeated table
+lookups and their string comparisons.
 The profile input/file join is built once after preflight and reused for all
 events, bounding profile references without a repeated three-way search.
 Diagnostics follow header/profile/event order. Profile-digest and reserved-built-in

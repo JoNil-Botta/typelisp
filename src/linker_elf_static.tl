@@ -103,14 +103,15 @@
           "typelisp.closed-elf.section-gc"
           (cast 0 : u64)))
       limits)
-    (match (builder.finish
+    (match (builder.finish-with-profile-binding
       events
       profile
       output
       "typelisp.closed-executable"
       roots
       (native.HermeticInputs)
-      limits)
+      limits
+      (builder.BindReservedProfile))
       [(BuiltManifest value) (Ok value)]
       [(BuildRejected why) (Err why)])))
 

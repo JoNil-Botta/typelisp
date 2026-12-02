@@ -5,6 +5,7 @@
 (import native_link_manifest_codec as codec)
 (import native_link_manifest_core as core)
 (import native_link_manifest_budget as budget)
+(import native_link_manifest_profiles as profiles)
 (import stdlib.clone)
 (import stdlib.iterator)
 (import stdlib.string)
@@ -213,6 +214,46 @@
             (clone.deep (array-ref profile.hardening (array-ref order i))))))
       unit)))
 
+(define (take-events [builder : NativeEventBuilder]) : (__tl_dyn-array
+    n.NativeLinkEvent)
+  (let
+    [count : i64 builder.count]
+    [slots : (__tl_dyn-array n.NativeLinkEvent) builder.slots]
+    (when (= count (array-length slots)) (return slots))
+    (let
+      [events : (__tl_dyn-array n.NativeLinkEvent)
+        (__tl_make-array n.NativeLinkEvent count)]
+      (for [i (iterator.range 0 count)]
+        (set!
+          (array-ref events i)
+          (replace!
+            (array-ref slots i)
+            (n.NativeLinkEvent
+              (cast 0 : u64)
+              ""
+              (n.CommandLineOrigin (cast 0 : u64))
+              (n.ForcedUndefined "")))))
+      events)))
+
+(defenum ProfileBinding
+  (HashProfile)
+  (BindReservedProfile))
+
+;; A closed plan can bind a reserved identity before validation. Admission
+;; hashes the supplied record and checks that identity before any link I/O.
+(define (profile-binding
+  [profile : (& p n.NativeToolchainProfile)]
+  [binding : ProfileBinding]
+  [limits : (& l core.NativeLinkLimits)]) : codec.NativeDigestResult
+  (match binding
+    [(BindReservedProfile)
+      (match (profiles.reserved-profile-identity (& profile.id))
+        [(profiles.ReservedProfile identity)
+          (return (codec.NativeDigest identity))]
+        [_ unit])]
+    [_ unit])
+  (codec.profile-identity profile (& limits.wire)))
+
 ;: Finish binds the exact canonical profile digest. Semantic admission remains
 ;: explicit through core.validate, so unsupported requests retain diagnostics.
 (define (finish
@@ -223,6 +264,25 @@
   [roots : (__tl_dyn-array n.LogicalRoot)]
   [reproducibility : n.ReproducibilityPolicy]
   [limits : (& l core.NativeLinkLimits)]) : NativeBuildResult
+  (finish-with-profile-binding
+    builder
+    profile
+    output
+    artifact
+    roots
+    reproducibility
+    limits
+    (HashProfile)))
+
+(define (finish-with-profile-binding
+  [builder : NativeEventBuilder]
+  [profile : (& p n.NativeToolchainProfile)]
+  [output : n.NativeOutputKind]
+  [artifact : String]
+  [roots : (__tl_dyn-array n.LogicalRoot)]
+  [reproducibility : n.ReproducibilityPolicy]
+  [limits : (& l core.NativeLinkLimits)]
+  [binding : ProfileBinding]) : NativeBuildResult
   (when
     (not (core.valid-limits? limits))
     (return (BuildRejected "invalid builder limits")))
@@ -249,26 +309,21 @@
       (return
         (BuildRejected
           "live builder data exceeds the typed work/retained budget"))))
-  (match (codec.profile-identity profile (& limits.wire))
+  (match (profile-binding profile binding limits)
     [(codec.NativeDigest identity)
-      (let
-        [events : (__tl_dyn-array n.NativeLinkEvent)
-          (__tl_make-array n.NativeLinkEvent builder.count)]
-        (for [i (iterator.range 0 builder.count)]
-          (set! (array-ref events i) (clone.deep (array-ref builder.slots i))))
-        (BuiltManifest
-          (n.NativeLinkManifest
-            (cast 1 : u32)
-            (cast 0 : u32)
-            (clone.deep profile.target)
-            (clone.deep profile.target-triple)
-            (clone.deep profile.abi)
-            output
-            artifact
-            (n.ProfileIdentity (clone.deep profile.id) profile.version identity)
-            reproducibility
-            roots
-            events)))]
+      (BuiltManifest
+        (n.NativeLinkManifest
+          (cast 1 : u32)
+          (cast 0 : u32)
+          (clone.deep profile.target)
+          (clone.deep profile.target-triple)
+          (clone.deep profile.abi)
+          output
+          artifact
+          (n.ProfileIdentity (clone.deep profile.id) profile.version identity)
+          reproducibility
+          roots
+          (take-events builder)))]
     [_ (BuildRejected "profile canonical encoding exceeds explicit limits")]))
 
 ;: Artifact/export requirements use the same event stream and keep their

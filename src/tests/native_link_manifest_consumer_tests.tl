@@ -69,6 +69,34 @@
             "the existing ELF content build ID is explicit"))])))
 
 (test
+  native-link-closed-plan-rejects-mutated-reserved-profile
+  (let
+    [profile (profiles.freestanding-profile (n.LinuxX86_64))]
+    [limits (manifest.default-limits)]
+    (set! profile.debug.build-id (n.NoBuildId))
+    (match (elf.closed-plan
+      (& profile)
+      false
+      (elf.compiler-link-origins)
+      (& limits))
+      [(Err reason) (test.assert-true false reason)]
+      [(Ok plan)
+        (let
+          [semantic (n.NativeLinkSemanticInput plan profile)]
+          [checked (manifest.validate (& semantic) (& limits))]
+          (test.assert-true
+            (and
+              (not checked.ok)
+              (= checked.count 2)
+              (string.eq
+                (& (array-ref checked.diagnostics 0).field)
+                "manifest.profile.content")
+              (string.eq
+                (& (array-ref checked.diagnostics 1).field)
+                "profile.builtin"))
+            "admission verifies the supplied profile against both reserved bindings"))])))
+
+(test
   native-link-pe-providers-are-live-demand-only
   (let
     [state (pe.new)]

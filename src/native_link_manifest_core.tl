@@ -63,7 +63,8 @@
   (diagnostics (__tl_dyn-array NativeLinkDiagnostic))
   (count i64)
   (truncated bool)
-  (complete bool))
+  (complete bool)
+  (work-left i64))
 
 (define (diagnose!
   [v : (&mut v NativeLinkValidation)]
@@ -71,6 +72,7 @@
   [field : String]
   [event : i64]
   [detail : String]) : unit
+  (when (< v.work-left 0) (return unit))
   (set! v.ok false)
   (when
     (match reason
@@ -108,7 +110,10 @@
             1))
         0
         false
-        true)]
+        true
+        (if valid
+          l.wire.max-work
+          0))]
     (when
       (not valid)
       (diagnose!
@@ -118,6 +123,36 @@
         -1
         "nonnegative bounded limits required"))
     v))
+
+;; Typed preflight pays for linear traversal. Charge repeated scans as they
+;; run, including byte comparisons and repeated validation of referenced paths.
+(define (charge-work!
+  [v : (&mut v NativeLinkValidation)]
+  [cost : i64]
+  [event : i64]) : bool
+  (when (< v.work-left 0) (return false))
+  (when
+    (> cost v.work-left)
+    (diagnose!
+      v
+      (ResourceLimit)
+      "validation.work"
+      event
+      "semantic scan budget exceeded")
+    (set! v.work-left -1)
+    (return false))
+  (set! v.work-left (- v.work-left cost))
+  true)
+
+(defmacro (scan-step [validation : Expr] [cost : Expr] [event : Expr]) : unit
+  `(when (not (charge-work! ,validation ,cost ,event)) (break)))
+
+(define (comparison-work [left : (& l str)] [right : (& r str)]) : i64
+  (let
+    [length : i64 (string.string-length left)]
+    (if (= length (string.string-length right))
+      (+ 1 length)
+      1)))
 
 (define (name? [text : (& s str)]) : bool
   (let
@@ -202,10 +237,16 @@
       [(n.UcrtRuntime) (string.eq name "typelisp.ucrt-runtime.v1")])))
 
 (define (profile-helper?
+  [v : (&mut v NativeLinkValidation)]
   [p : (& p n.NativeToolchainProfile)]
-  [name : (& s str)]) : bool
+  [name : (& s str)]
+  [event : i64]) : bool
   (when (not (known-runtime? name p)) (return false))
   (for [i (iterator.range 0 (array-length (& p.runtime-identities)))]
+    (scan-step
+      v
+      (comparison-work name (& (array-ref p.runtime-identities i)))
+      event)
     (when (string.eq name (& (array-ref p.runtime-identities i))) (return true)))
   false)
 
@@ -361,12 +402,16 @@
     [(n.StackProtector) 8]))
 
 (define (root-declared?
+  [v : (&mut v NativeLinkValidation)]
   [m : (& m n.NativeLinkManifest)]
   [p : (& p n.NativeToolchainProfile)]
-  [id : (& s str)]) : bool
+  [id : (& s str)]
+  [event : i64]) : bool
   (for [i (iterator.range 0 (array-length (& m.roots)))]
+    (scan-step v (comparison-work (& (array-ref m.roots i).id) id) event)
     (when (string.eq (& (array-ref m.roots i).id) id) (return true)))
   (for [i (iterator.range 0 (array-length (& p.roots)))]
+    (scan-step v (comparison-work (& (array-ref p.roots i).id) id) event)
     (when (string.eq (& (array-ref p.roots i).id) id) (return true)))
   false)
 
@@ -377,6 +422,14 @@
   [path : (& x n.NativePathRef)]
   [field : String]
   [event : i64]) : unit
+  (unless
+    (charge-work!
+      v
+      (+
+        (string.string-length (& path.root-id))
+        (string.string-length (& path.relative)))
+      event)
+    (return unit))
   (check-id! v (& path.root-id) (clone.deep field) event)
   (when
     (not (relative? (& path.relative)))
@@ -387,7 +440,7 @@
       event
       "normalized nonescaping relative bytes required"))
   (when
-    (not (root-declared? m p (& path.root-id)))
+    (not (root-declared? v m p (& path.root-id) event))
     (diagnose!
       v
       (UnknownRoot)
@@ -643,11 +696,14 @@
       "v1 runtime contracts do not attest required hardening; a dedicated admitted feature contract is required")))
 
 (define (capability-supported?
+  [v : (&mut v NativeLinkValidation)]
   [p : (& p n.NativeToolchainProfile)]
-  [kind : n.CapabilityKind]) : bool
+  [kind : n.CapabilityKind]
+  [event : i64]) : bool
   (let
     [wanted : i64 (capability-index (& kind))]
     (for [i (iterator.range 0 (array-length (& p.capabilities)))]
+      (scan-step v 1 event)
       (when
         (= (capability-index (& (array-ref p.capabilities i).kind)) wanted)
         (return
@@ -662,7 +718,7 @@
   [kind : n.CapabilityKind]
   [event : i64]) : unit
   (when
-    (not (capability-supported? p kind))
+    (not (capability-supported? v p kind event))
     (diagnose!
       v
       (UnsupportedCapability)
@@ -699,7 +755,7 @@
           event
           "compiler startup requires its dedicated v1 runtime contract"))
       (when
-        (not (profile-helper? p (& name)))
+        (not (profile-helper? v p (& name) event))
         (diagnose!
           v
           (MissingHelper)
@@ -721,13 +777,18 @@
       (let
         [found : bool false]
         (for [i (iterator.range 0 (array-length (& p.inputs)))]
+          (scan-step
+            v
+            (comparison-work (& name) (& (array-ref p.inputs i).file-id))
+            event)
           (when
             (and
               (string.eq (& name) (& (array-ref p.inputs i).file-id))
               (match (array-ref p.inputs i).position
                 [(n.StartupInput) true]
                 [_ false]))
-            (set! found true)))
+            (set! found true)
+            (break)))
         (when
           (not found)
           (diagnose!
@@ -740,11 +801,13 @@
       (let
         [found : bool false]
         (for [i (iterator.range 0 (array-length (& p.inputs)))]
+          (scan-step v 1 event)
           (when
             (match (array-ref p.inputs i).position
               [(n.StartupInput) true]
               [_ false])
-            (set! found true)))
+            (set! found true)
+            (break)))
         (when
           (not found)
           (diagnose!
@@ -886,6 +949,7 @@
     (let
       [seen : i64 0]
       (for [i (iterator.range 0 (array-length (& p.outputs)))]
+        (when (< v.work-left 0) (return indices))
         (let
           [output : n.NativeOutputKind (clone.deep (array-ref p.outputs i))]
           [bit : i64 (shl 1 (output-index (& output)))]
@@ -922,7 +986,7 @@
               -1
               "output kind is incompatible with target"))
           (when
-            (not (capability-supported? p (output-capability (& output))))
+            (not (capability-supported? v p (output-capability (& output)) -1))
             (diagnose!
               v
               (UnsupportedCapability)
@@ -938,6 +1002,7 @@
           -1
           "output is not in selected profile")))
     (for [i (iterator.range 0 (array-length (& p.roots)))]
+      (when (< v.work-left 0) (return indices))
       (check-id! v (& (array-ref p.roots i).id) "profile.roots.id" -1)
       (expected-content!
         v
@@ -945,27 +1010,46 @@
         "profile.roots.identity"
         -1)
       (for [j (iterator.range 0 i)]
+        (scan-step
+          v
+          (comparison-work
+            (& (array-ref p.roots i).id)
+            (& (array-ref p.roots j).id))
+          -1)
         (when
           (string.eq (& (array-ref p.roots i).id) (& (array-ref p.roots j).id))
           (diagnose! v (DuplicateKey) "profile.roots" -1 "duplicate root id"))))
     (for [i (iterator.range 0 (array-length (& p.files)))]
+      (when (< v.work-left 0) (return indices))
       (check-id! v (& (array-ref p.files i).id) "profile.files.id" -1)
       (path! v m p (& (array-ref p.files i).path) "profile.files.path" -1)
       (for [j (iterator.range 0 i)]
+        (scan-step
+          v
+          (comparison-work
+            (& (array-ref p.files i).id)
+            (& (array-ref p.files j).id))
+          -1)
         (when
           (string.eq (& (array-ref p.files i).id) (& (array-ref p.files j).id))
           (diagnose! v (DuplicateKey) "profile.files" -1 "duplicate file id"))))
     (for [i (iterator.range 0 (array-length (& p.inputs)))]
+      (when (< v.work-left 0) (return indices))
       (set! (array-ref indices i) -1)
       (provenance! v m p (& (array-ref p.inputs i).provenance) -1)
       (for [j (iterator.range 0 (array-length (& p.files)))]
+        (scan-step
+          v
+          (comparison-work
+            (& (array-ref p.inputs i).file-id)
+            (& (array-ref p.files j).id))
+          -1)
         (when
-          (and
-            (< (array-ref indices i) 0)
-            (string.eq
-              (& (array-ref p.inputs i).file-id)
-              (& (array-ref p.files j).id)))
-          (set! (array-ref indices i) j)))
+          (string.eq
+            (& (array-ref p.inputs i).file-id)
+            (& (array-ref p.files j).id))
+          (set! (array-ref indices i) j)
+          (break)))
       (let
         [file : i64 (array-ref indices i)]
         (if (< file 0)
@@ -983,6 +1067,7 @@
             "profile.inputs.file"
             -1))))
     (for [i (iterator.range 0 (array-length (& p.runtime-identities)))]
+      (when (< v.work-left 0) (return indices))
       (check-id!
         v
         (& (array-ref p.runtime-identities i))
@@ -997,6 +1082,12 @@
           -1
           "unknown v1 runtime contract identity"))
       (for [j (iterator.range 0 i)]
+        (scan-step
+          v
+          (comparison-work
+            (& (array-ref p.runtime-identities i))
+            (& (array-ref p.runtime-identities j)))
+          -1)
         (when
           (string.eq
             (& (array-ref p.runtime-identities i))
@@ -1024,7 +1115,7 @@
           [(n.MsvcRuntime) "typelisp.msvc-runtime.v1"]
           [(n.UcrtRuntime) "typelisp.ucrt-runtime.v1"])]
       (when
-        (not (profile-helper? p (& required)))
+        (not (profile-helper? v p (& required) -1))
         (diagnose!
           v
           (MissingHelper)
@@ -1038,10 +1129,12 @@
           [_ false])
         (not
           (profile-helper?
+            v
             p
             (if (= (target-index (& p.target)) 0)
               "typelisp.linux-syscalls.v1"
-              "typelisp.windows-system-imports.v1"))))
+              "typelisp.windows-system-imports.v1")
+            -1)))
       (diagnose!
         v
         (MissingHelper)
@@ -1072,6 +1165,7 @@
             "interpreter is an ELF profile fact"))]
       [_ unit])
     (for [i (iterator.range 0 (array-length (& p.imports)))]
+      (when (< v.work-left 0) (return indices))
       (check-name!
         v
         (& (array-ref p.imports i).symbol)
@@ -1094,6 +1188,12 @@
           -1
           "system DLL imports require Windows"))
       (for [j (iterator.range 0 i)]
+        (scan-step
+          v
+          (comparison-work
+            (& (array-ref p.imports i).symbol)
+            (& (array-ref p.imports j).symbol))
+          -1)
         (when
           (string.eq
             (& (array-ref p.imports i).symbol)
@@ -1107,6 +1207,7 @@
     (let
       [seen : i64 0]
       (for [i (iterator.range 0 (array-length (& p.capabilities)))]
+        (when (< v.work-left 0) (return indices))
         (let
           [row : n.CapabilityRow (clone.deep (array-ref p.capabilities i))]
           [bit : i64 (shl 1 (capability-index (& row.kind)))]
@@ -1145,7 +1246,7 @@
                 [_ false])
               (> (string.string-length (& row.helper-id)) 0))
             (when
-              (not (profile-helper? p (& row.helper-id)))
+              (not (profile-helper? v p (& row.helper-id) -1))
               (diagnose!
                 v
                 (MissingHelper)
@@ -1178,6 +1279,7 @@
     (let
       [seen : i64 0]
       (for [i (iterator.range 0 (array-length (& p.hardening)))]
+        (when (< v.work-left 0) (return indices))
         (let
           [row : n.HardeningRow (clone.deep (array-ref p.hardening i))]
           [bit : i64 (shl 1 (hardening-index (& row.feature)))]
@@ -1198,7 +1300,7 @@
                   [(n.Required) true]
                   [_ false])
                 (> (string.string-length (& row.helper-id)) 0))
-              (not (profile-helper? p (& row.helper-id))))
+              (not (profile-helper? v p (& row.helper-id) -1)))
             (diagnose!
               v
               (MissingHelper)
@@ -1264,6 +1366,7 @@
             -1
             "freestanding has no interpreter"))
         (for [i (iterator.range 0 (array-length (& p.outputs)))]
+          (when (< v.work-left 0) (return indices))
           (when
             (not
               (match (array-ref p.outputs i)
@@ -1297,17 +1400,29 @@
                 -1
                 "Windows freestanding requires the exact named provider map"))
             (for [i (iterator.range 0 (array-length (& p.imports)))]
+              (when (< v.work-left 0) (return indices))
               (let
                 [row : (& p n.SystemImport) (& (array-ref p.imports i))]
                 [found : bool false]
                 (for [j (iterator.range 0 (array-length expected))]
+                  (scan-step
+                    v
+                    (+
+                      (comparison-work
+                        (& row.symbol)
+                        (& (array-ref expected j).symbol))
+                      (comparison-work
+                        (& row.dll)
+                        (& (array-ref expected j).dll)))
+                    -1)
                   (when
                     (and
                       (string.eq
                         (& row.symbol)
                         (& (array-ref expected j).symbol))
                       (string.eq (& row.dll) (& (array-ref expected j).dll)))
-                    (set! found true)))
+                    (set! found true)
+                    (break)))
                 (unless
                   found
                   (diagnose!
@@ -1328,6 +1443,7 @@
             -1
             "non-freestanding runtime requires sealed files and nonzero version floor"))
         (for [i (iterator.range 0 (array-length (& p.files)))]
+          (when (< v.work-left 0) (return indices))
           (when
             (not
               (match (array-ref p.files i).path.content
@@ -1566,7 +1682,7 @@
       (when
         (and
           (> (string.string-length (& row.helper-id)) 0)
-          (not (profile-helper? p (& row.helper-id))))
+          (not (profile-helper? v p (& row.helper-id) event)))
         (diagnose!
           v
           (MissingHelper)
@@ -1576,6 +1692,7 @@
       (let
         [found : bool false]
         (for [i (iterator.range 0 (array-length (& p.hardening)))]
+          (scan-step v 1 event)
           (when
             (=
               (hardening-index (& row.feature))
@@ -1632,6 +1749,7 @@
           depth)
         (begin
           (for [i (iterator.range 0 depth)]
+            (scan-step v 1 event)
             (when
               (= (array-ref stack i).id id)
               (diagnose!
@@ -1683,6 +1801,14 @@
         [(n.RuntimeInput) true]
         [_ false])]))
 
+(define (same-identity?
+  [a : (& a n.ContentIdentity)]
+  [b : (& b n.ContentIdentity)]) : bool
+  (when (!= a.algorithm-version b.algorithm-version) (return false))
+  (for [i (iterator.range 0 32)]
+    (when (!= (array-ref a.sha256 i) (array-ref b.sha256 i)) (return false)))
+  true)
+
 (define (same-content?
   [a : (& a n.ExpectedContent)]
   [b : (& b n.ExpectedContent)]) : bool
@@ -1693,15 +1819,7 @@
         [_ false])]
     [(n.ExactContent left)
       (match b
-        [(n.ExactContent right)
-          (when
-            (!= left.algorithm-version right.algorithm-version)
-            (return false))
-          (for [i (iterator.range 0 32)]
-            (when
-              (!= (array-ref left.sha256 i) (array-ref right.sha256 i))
-              (return false)))
-          true]
+        [(n.ExactContent right) (same-identity? (& left) (& right))]
         [_ false])]))
 
 (define (same-path? [a : (& a n.NativePathRef)] [b : (& b n.NativePathRef)]) : bool
@@ -1711,21 +1829,33 @@
     (= a.kind b.kind)
     (same-content? (& a.content) (& b.content))))
 
-(define (selected-profile-input?
+(define (next-profile-input
+  [v : (&mut v NativeLinkValidation)]
   [p : (& p n.NativeToolchainProfile)]
   [indices : (& j (__tl_dyn-array i64))]
+  [start : i64]
   [position : (& i n.InputPosition)]
-  [path : (& f n.NativePathRef)]) : bool
-  (for [i (iterator.range 0 (array-length (& p.inputs)))]
+  [path : (& f n.NativePathRef)]
+  [event : i64]) : i64
+  (for [i (iterator.range start (array-length indices))]
+    (scan-step v 1 event)
     (let
       [file : i64 (array-ref indices i)]
       (when
         (and
           (>= file 0)
-          (same-position? position (& (array-ref p.inputs i).position))
-          (same-path? path (& (array-ref p.files file).path)))
-        (return true))))
-  false)
+          (same-position? position (& (array-ref p.inputs i).position)))
+        (let
+          [candidate : (& p n.NativePathRef) (& (array-ref p.files file).path)]
+          (scan-step
+            v
+            (+
+              33
+              (comparison-work (& path.root-id) (& candidate.root-id))
+              (comparison-work (& path.relative) (& candidate.relative)))
+            event)
+          (when (same-path? path candidate) (return i))))))
+  -1)
 
 (define (event!
   [v : (&mut v NativeLinkValidation)]
@@ -1734,7 +1864,8 @@
   [payload : (& e n.NativeEventPayload)]
   [ordinal : i64]
   [limits : (& l NativeLinkLimits)]
-  [profile-indices : (& j (__tl_dyn-array i64))]) : unit
+  [profile-indices : (& j (__tl_dyn-array i64))]
+  [profile-cursor : (&mut c i64)]) : unit
   (match payload
     [(n.FileInput path) (input-file! v m p (& path) "event.input" ordinal)]
     [(n.LibraryLookup name)
@@ -1750,7 +1881,7 @@
     [(n.SearchRoot root)
       (check-id! v (& root) "event.search-root" ordinal)
       (when
-        (not (root-declared? m p (& root)))
+        (not (root-declared? v m p (& root) ordinal))
         (diagnose!
           v
           (UnknownRoot)
@@ -1789,21 +1920,38 @@
       (require-capability! v p (n.DefaultLibraries) ordinal)]
     [(n.ProfileFileInput position path)
       (input-file! v m p (& path) "event.profile-input" ordinal)
-      (when
-        (not (selected-profile-input? p profile-indices (& position) (& path)))
-        (diagnose!
-          v
-          (ProfileMismatch)
-          "event.profile-input"
-          ordinal
-          "file and position are not in the selected profile schedule"))]
+      (let
+        [selected : i64
+          (next-profile-input
+            v
+            p
+            profile-indices
+            (deref profile-cursor)
+            (& position)
+            (& path)
+            ordinal)]
+        (if (>= selected 0)
+          (set! (deref profile-cursor) (+ selected 1))
+          (diagnose!
+            v
+            (ProfileMismatch)
+            "event.profile-input"
+            ordinal
+            "file and position have no remaining occurrence in the selected profile schedule")))]
     [(n.RuntimeRoot identity)
       (let
         [found : bool false]
         (for [i (iterator.range 0 (array-length (& p.runtime-identities)))]
+          (scan-step
+            v
+            (comparison-work
+              (& identity)
+              (& (array-ref p.runtime-identities i)))
+            ordinal)
           (when
             (string.eq (& identity) (& (array-ref p.runtime-identities i)))
-            (set! found true)))
+            (set! found true)
+            (break)))
         (when
           (not found)
           (diagnose!
@@ -1907,11 +2055,20 @@
       (let
         [found : bool false]
         (for [i (iterator.range 0 (array-length (& p.imports)))]
+          (scan-step
+            v
+            (+
+              (comparison-work
+                (& request.symbol)
+                (& (array-ref p.imports i).symbol))
+              (comparison-work (& request.dll) (& (array-ref p.imports i).dll)))
+            ordinal)
           (when
             (and
               (string.eq (& request.symbol) (& (array-ref p.imports i).symbol))
               (string.eq (& request.dll) (& (array-ref p.imports i).dll)))
-            (set! found true)))
+            (set! found true)
+            (break)))
         (when
           (not found)
           (diagnose!
@@ -1959,58 +2116,25 @@
   [limits : (& l NativeLinkLimits)]) : unit
   (match (codec.profile-identity p (& limits.wire))
     [(codec.NativeDigest identity)
-      (let
-        [same : bool
-          (= identity.algorithm-version m.profile.content.algorithm-version)]
-        (for [i (iterator.range 0 32)]
-          (when
-            (!=
-              (array-ref identity.sha256 i)
-              (array-ref m.profile.content.sha256 i))
-            (set! same false)))
-        (when
-          (not same)
-          (diagnose!
-            v
-            (ProfileMismatch)
-            "manifest.profile.content"
-            -1
-            "selected profile digest differs from resolved canonical profile")))
-      (when
-        (or
-          (string.eq (& p.id) "typelisp-freestanding-linux-x86_64-v1")
-          (string.eq (& p.id) "typelisp-freestanding-windows-x86_64-v1"))
-        (let
-          [expected : n.NativeToolchainProfile
-            (profiles.freestanding-profile
-              (if (string.eq (& p.id) "typelisp-freestanding-linux-x86_64-v1")
-                (n.LinuxX86_64)
-                (n.WindowsX86_64)))]
-          (match (codec.profile-identity (& expected) (& limits.wire))
-            [(codec.NativeDigest builtin)
-              (let
-                [same : bool true]
-                (for [i (iterator.range 0 32)]
-                  (when
-                    (!=
-                      (array-ref identity.sha256 i)
-                      (array-ref builtin.sha256 i))
-                    (set! same false)))
-                (when
-                  (not same)
-                  (diagnose!
-                    v
-                    (ProfileMismatch)
-                    "profile.builtin"
-                    -1
-                    "reserved builtin identity requires the exact v1 profile record")))]
-            [_
-              (diagnose!
-                v
-                (ResourceLimit)
-                "profile.builtin"
-                -1
-                "builtin profile encoding exceeds explicit limits")])))]
+      (unless
+        (same-identity? (& identity) (& m.profile.content))
+        (diagnose!
+          v
+          (ProfileMismatch)
+          "manifest.profile.content"
+          -1
+          "selected profile digest differs from resolved canonical profile"))
+      (match (profiles.reserved-profile-identity (& p.id))
+        [(profiles.ReservedProfile builtin)
+          (unless
+            (same-identity? (& identity) (& builtin))
+            (diagnose!
+              v
+              (ProfileMismatch)
+              "profile.builtin"
+              -1
+              "reserved builtin identity requires the exact v1 profile record"))]
+        [_ unit])]
     [_
       (diagnose!
         v
@@ -2037,20 +2161,7 @@
           -1
           "typed input exceeds preflight work or retained budget")
         (return v))
-      ;; Quadratic name/identity cross-checks are bounded before traversal;
-      ;; byte comparisons additionally account for the full stored text size.
-      (let
-        [remaining : i64 (- limits.wire.max-work preflight.work)]
-        [width : i64 (+ preflight.nodes preflight.strings)]
-        (when
-          (and (> width 0) (> preflight.nodes (/ remaining width)))
-          (diagnose!
-            (&mut v)
-            (ResourceLimit)
-            "validation.work"
-            -1
-            "identity cross-check budget exceeded")
-          (return v))))
+      (set! v.work-left (- limits.wire.max-work preflight.work)))
     (when
       (> (array-length (& input.manifest.events)) limits.max-events)
       (diagnose!
@@ -2109,6 +2220,7 @@
           -1
           "selected profile identity/target differs from resolved profile"))
       (for [i (iterator.range 0 (array-length (& m.roots)))]
+        (when (< v.work-left 0) (return v))
         (check-id! (&mut v) (& (array-ref m.roots i).id) "manifest.roots.id" -1)
         (expected-content!
           (&mut v)
@@ -2116,6 +2228,12 @@
           "manifest.roots.identity"
           -1)
         (for [j (iterator.range 0 i)]
+          (scan-step
+            (&mut v)
+            (comparison-work
+              (& (array-ref m.roots i).id)
+              (& (array-ref m.roots j).id))
+            -1)
           (when
             (string.eq
               (& (array-ref m.roots i).id)
@@ -2127,6 +2245,12 @@
               -1
               "duplicate root id")))
         (for [j (iterator.range 0 (array-length (& p.roots)))]
+          (scan-step
+            (&mut v)
+            (comparison-work
+              (& (array-ref m.roots i).id)
+              (& (array-ref p.roots j).id))
+            -1)
           (when
             (string.eq
               (& (array-ref m.roots i).id)
@@ -2137,12 +2261,15 @@
               "manifest.roots"
               -1
               "root id duplicates profile root"))))
+      (when (< v.work-left 0) (return v))
       (let
         [profile-indices : (__tl_dyn-array i64) (profile! (&mut v) m p)]
         [stack : (__tl_dyn-array Scope)
           (__tl_make-array Scope limits.max-nesting)]
         [depth : i64 0]
         [controls : i64 0]
+        [profile-cursor : i64 0]
+        (when (< v.work-left 0) (return v))
         (profile-identity! (&mut v) m p limits)
         (when (not v.complete) (return v))
         (for [i (iterator.range 0 (array-length (& m.events)))]
@@ -2214,7 +2341,9 @@
             (& (array-ref m.events i).payload)
             i
             limits
-            (& profile-indices)))
+            (& profile-indices)
+            (&mut profile-cursor))
+          (when (< v.work-left 0) (return v)))
         (when
           (!= depth 0)
           (diagnose!

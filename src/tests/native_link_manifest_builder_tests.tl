@@ -15,6 +15,58 @@
   (n.NativePathRef "workspace" relative kind (n.UnspecifiedContent)))
 
 (test
+  native-link-builder-transfers-live-events
+  (let
+    [input (support.sample false)]
+    [limits (core.default-limits)]
+    (for [capacity (iterator.range 0 3)]
+      (let
+        [events (builder.event-builder capacity)]
+        [count : i64
+          (if (> capacity 0)
+            1
+            0)]
+        (when
+          (> count 0)
+          (builder.append!
+            (&mut events)
+            (n.ArtifactOrigin "test.app" (string.copy "export") (cast 7 : u64))
+            (n.ForcedUndefined (string.copy "symbol"))))
+        (match (builder.finish
+          events
+          (& input.profile)
+          (n.Relocatable)
+          "test.app"
+          (__tl_make-array n.LogicalRoot 0)
+          (n.HermeticInputs)
+          (& limits))
+          [(builder.BuildRejected why) (test.assert-true false why)]
+          [(builder.BuiltManifest output)
+            (test.assert-i64-eq
+              (array-length output.events)
+              count
+              "empty, full and partial builders retain exactly their live slots")
+            (when
+              (> count 0)
+              (let
+                [event (& (array-ref output.events 0))]
+                (test.assert-true
+                  (and
+                    (= event.ordinal (cast 0 : u64))
+                    (string.eq (& event.id) "e0")
+                    (match event.provenance
+                      [(n.ArtifactOrigin artifact export index)
+                        (and
+                          (string.eq (& artifact) "test.app")
+                          (string.eq (& export) "export")
+                          (= index (cast 7 : u64)))]
+                      [_ false])
+                    (match event.payload
+                      [(n.ForcedUndefined name) (string.eq (& name) "symbol")]
+                      [_ false]))
+                  "transferred events retain identity, provenance and owned payloads")))])))))
+
+(test
   native-link-builder-canonical-hardening-controls
   (for [target (iterator.range 0 2)]
     (let

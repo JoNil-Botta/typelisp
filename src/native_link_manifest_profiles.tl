@@ -4,6 +4,95 @@
 (import native_link_manifest_types as n)
 (import native_link_manifest_windows_imports as windows_imports)
 (import compiler_runtime_bindings as runtime)
+(import stdlib.string)
+
+(define linux-profile-id : String
+  "typelisp-freestanding-linux-x86_64-v1")
+(define windows-profile-id : String
+  "typelisp-freestanding-windows-x86_64-v1")
+
+;; SHA-256 of the independent kind-2 wire goldens for the reserved v1 records.
+(define linux-profile-sha256 : (Array u8 32)
+  (array
+    120
+    210
+    138
+    150
+    140
+    213
+    229
+    9
+    98
+    111
+    228
+    133
+    133
+    231
+    156
+    203
+    83
+    0
+    84
+    45
+    51
+    88
+    33
+    248
+    248
+    133
+    187
+    149
+    6
+    253
+    224
+    163))
+(define windows-profile-sha256 : (Array u8 32)
+  (array
+    49
+    188
+    56
+    248
+    251
+    138
+    70
+    221
+    122
+    9
+    32
+    159
+    170
+    82
+    8
+    167
+    27
+    150
+    11
+    33
+    171
+    199
+    107
+    69
+    40
+    113
+    204
+    175
+    73
+    229
+    53
+    213))
+
+(defenum ReservedProfileIdentity
+  (ReservedProfile n.ContentIdentity)
+  (CustomProfile))
+
+(define (reserved-profile-identity [id : (& str)]) : ReservedProfileIdentity
+  (cond
+    [(string.eq id (& linux-profile-id))
+      (ReservedProfile (n.ContentIdentity (cast 1 : u32) linux-profile-sha256))]
+    [(string.eq id (& windows-profile-id))
+      (ReservedProfile
+        (n.ContentIdentity (cast 1 : u32) windows-profile-sha256))]
+    [else (CustomProfile)]))
 
 (define (freestanding-profile [target : n.NativeTarget]) : n.NativeToolchainProfile
   (let
@@ -339,8 +428,8 @@
       (cast 1 : u32)
       (cast 0 : u32)
       (if windows
-        "typelisp-freestanding-windows-x86_64-v1"
-        "typelisp-freestanding-linux-x86_64-v1")
+        (string.copy (& windows-profile-id))
+        (string.copy (& linux-profile-id)))
       (cast 1 : u32)
       target
       (if windows

@@ -48,6 +48,7 @@
   (OtherOrigin)
   (OtherMethod)
   (Unbound)
+  (UnboundSuccess)
   (Trailer)
   (BadCount)
   (Terminal)
@@ -142,6 +143,7 @@
   (cond
     [(= context 0)
       (match scenario
+        [(UnboundSuccess) "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"]
         [(Proxy)
           "HTTP/1.1 407 Proxy\r\nProxy-Authenticate: Mystery\r\nContent-Length: 0\r\n\r\n"]
         [(Malformed)
@@ -479,13 +481,17 @@
     [(AuthenticatedResponse n body)
       (test.assert-true
         (match scenario
-          [(or (Success) (Capped) (Params) (Trailer)) true]
+          [(or (Success) (Capped) (Params) (Trailer) (UnboundSuccess)) true]
           [_ false])
         "unexpected success")
       (test.assert-i64-eq n attempts "success attempts")
       (let
         [response (exchange.exchange-response-head (& body))]
         (test.assert-i64-eq response.status.code 200 "final head"))
+      (when
+        (= scenario (UnboundSuccess))
+        (exchange.exchange-abandon-body body)
+        (return unit))
       (if (= scenario (Capped))
         (let
           [before read-at]
@@ -566,7 +572,10 @@
         (policy.HttpTrailerAtMostOnce))
         [(HttpTrailerPolicyAddOk result) result]
         [_ (io.panic "fixture policy")])]
-    (if (= scenario (Unbound))
+    (if (or
+      (= scenario (Unbound))
+      (= scenario (UnboundSuccess))
+      (= scenario (Proxy)))
       (exchange.prepare-bodyless
         method
         (http.HttpRequestTarget
@@ -740,6 +749,7 @@
   (exercise (OtherOrigin) 0 0 0 (wire.TargetMismatch))
   (exercise (OtherMethod) 0 0 0 (wire.TargetMismatch))
   (exercise (Unbound) 0 0 0 (wire.TargetMismatch))
+  (exercise (UnboundSuccess) 0 0 0 (wire.InvalidLimits))
   (exercise (Trailer) 1 1 1 (wire.InvalidLimits))
   (exercise (BadCount) 1 1 1 (wire.TransportFailure))
   (exercise (Terminal) 1 1 1 (wire.TransportFailure))

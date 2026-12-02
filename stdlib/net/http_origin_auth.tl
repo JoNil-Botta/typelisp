@@ -216,15 +216,15 @@
       (let
         [head (exchange.exchange-response-head (& body))]
         head.status.code)]
-    (unless
-      (exchange.response-matches? (& body) plan)
-      (exchange.exchange-abandon-body body)
-      (return (AuthStopped state.attempt (wire.TargetMismatch))))
     (when
       (= status 407)
       (exchange.exchange-abandon-body body)
       (return (AuthStopped state.attempt (wire.ProxyUnsupported))))
     (when (!= status 401) (return (AuthenticatedResponse state.attempt body)))
+    (unless
+      (exchange.response-matches? (& body) plan)
+      (exchange.exchange-abandon-body body)
+      (return (AuthStopped state.attempt (wire.TargetMismatch))))
     (let
       [index state.recorded]
       [trailers (exchange.response-trailer-policy (& body))]

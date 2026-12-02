@@ -1,4 +1,4 @@
-;# Bounded RFC 8308 snapshots. Consume the wire decoder's temporary entry spans.
+;# Bounded RFC 8308 snapshots. Read typed wire cursors over the original packet.
 (import stdlib.byte_buf as buf)
 (import stdlib.iterator)
 (import stdlib.ssh_wire_core as wire)
@@ -25,63 +25,33 @@
     (* 2 lim.max-packet-length)
     -1))
 
-;: Restore the max heap after promoting a child. Sorting reuses the consumed wire array.
-(define (sift!
-  [body : (&mut kex.Extensions)]
+;: Return the sorted insertion point, or -1 for an exact match.
+(define (insertion-point
   [raw : (& bytes)]
-  [root : i64]
-  [end : i64]) : unit
-  (while (< (+ (* 2 root) 1) end)
-    (let
-      [child (+ (* 2 root) 1)]
-      (when
-        (and
-          (< (+ child 1) end)
-          (<
-            (proposal.compare-names
-              raw
-              (& (array-ref body.entries child).name)
-              (& (array-ref body.entries (+ child 1)).name))
-            0))
-        (+= child 1))
-      (when
-        (>=
-          (proposal.compare-names
-            raw
-            (& (array-ref body.entries root).name)
-            (& (array-ref body.entries child).name))
-          0)
-        (return unit))
-      (let
-        [saved (array-ref body.entries root)]
-        (set! (array-ref body.entries root) (array-ref body.entries child))
-        (set! (array-ref body.entries child) saved))
-      (set! root child))))
-
-;: Sort extension names for exact duplicate detection in O(n log n) comparisons and O(1) scratch.
-(define (sort-names! [body : (&mut kex.Extensions)] [raw : (& bytes)]) : unit
+  [batch : (& (Array wire.SshSpan 256))]
+  [used : i64]
+  [name : (& wire.SshSpan)]) : i64
   (let
-    [end (array-length body.entries)]
-    [i (/ end 2)]
-    (while (> i 0)
-      (-= i 1)
-      (sift! body raw i end))
-    (while (> end 1)
-      (-= end 1)
+    [lo : i64 0]
+    [hi used]
+    (while (< lo hi)
       (let
-        [saved (array-ref body.entries 0)]
-        (set! (array-ref body.entries 0) (array-ref body.entries end))
-        (set! (array-ref body.entries end) saved))
-      (sift! body raw 0 end))))
+        [mid (+ lo (/ (- hi lo) 2))]
+        [diff (proposal.compare-names raw name (& (array-ref batch mid)))]
+        (cond
+          [(= diff 0) (return -1)]
+          [(< diff 0) (set! hi mid)]
+          [else (set! lo (+ mid 1))])))
+    lo))
 
 ;: A complete replacement or a malformed extension list.
 (defenum Read
   (SnapshotReady Snapshot)
   (InvalidExtensions))
 
-;: Consume an already-decoded EXT_INFO. Sorting changes the order of its temporary
-;: descriptors only. Unknown values stay in the packet, and the sole retained
-;: allocation occurs after every name and the recognized value have passed validation.
+;: Keep a fixed-size sorted batch of names and replay the remaining cursor to
+;: check cross-batch duplicates. Additional batches reuse the same storage.
+;: Values stay in the original packet until all entries have been validated.
 (define (snapshot
   [body : kex.Extensions]
   [raw : (& bytes)]
@@ -89,7 +59,8 @@
   [lim : (& wire.SshWireLimits)]) : Read
   (let
     [size (buf.bytes-length raw)]
-    [count (array-length body.entries)]
+    [count body.count]
+    [batch (make-array wire.SshSpan 256)]
     [value (wire.SshSpan 0 0)]
     [present false]
     (unless
@@ -100,24 +71,42 @@
         (>= generation 1)
         (<= generation 2))
       (return (InvalidExtensions)))
-    (sort-names! (&mut body) raw)
-    (for [i (iterator.range 0 count)]
-      (let
-        [entry (array-ref body.entries i)]
-        (when
-          (and
-            (> i 0)
-            (=
-              (proposal.compare-names
-                raw
-                (& entry.name)
-                (& (array-ref body.entries (- i 1)).name))
-              0))
-          (return (InvalidExtensions)))
-        (when
-          (wire.span-equals? raw (& entry.name) "server-sig-algs")
-          (set! present true)
-          (set! value entry.value))))
+    (let
+      [done false]
+      (while (not done)
+        (let
+          [used : i64 0]
+          (while (and (not done) (< used (array-length batch)))
+            (match (kex.next-extension! (&mut body) raw lim)
+              [(Invalid _) (return (InvalidExtensions))]
+              [(End) (set! done true)]
+              [(Entry entry)
+                (let
+                  [at (insertion-point raw (& batch) used (& entry.name))]
+                  [i used]
+                  (when (< at 0) (return (InvalidExtensions)))
+                  (while (> i at)
+                    (set! (array-ref batch i) (array-ref batch (- i 1)))
+                    (-= i 1))
+                  (set! (array-ref batch at) entry.name)
+                  (+= used 1))
+                (when
+                  (wire.span-equals? raw (& entry.name) "server-sig-algs")
+                  (set! present true)
+                  (set! value entry.value))]))
+          (unless
+            done
+            (let
+              [tail body]
+              [more true]
+              (while more
+                (match (kex.next-extension! (&mut tail) raw lim)
+                  [(End) (set! more false)]
+                  [(Invalid _) (return (InvalidExtensions))]
+                  [(Entry entry)
+                    (when
+                      (< (insertion-point raw (& batch) used (& entry.name)) 0)
+                      (return (InvalidExtensions)))])))))))
     (let
       [d (wire.decoder-sub (& value))]
       [n
@@ -156,14 +145,15 @@
 ;: Encode the OpenSSH client extension for the unique slot after the first sent NEWKEYS.
 (define (announcement [lim : (& wire.SshWireLimits)]) : codec.Encoded
   (let
-    [source (buf.from-string "ext-info-in-auth@openssh.com0")]
-    [n (- (buf.len (& source)) 1)]
-    [entries (__tl_make-array kex.Extension 1)]
+    [name "ext-info-in-auth@openssh.com"]
+    [version "0"]
+    [pairs
+      (wire.push-string
+        (wire.push-string (buf.new) (buf.str-as-bytes (& name)))
+        (buf.str-as-bytes (& version)))]
     [ctx (codec.initial-context)]
-    (set!
-      (array-ref entries 0)
-      (kex.Extension (wire.SshSpan 0 n) (wire.SshSpan n 1)))
     (set! ctx.ext-info true)
     (let
-      [m (codec.ExtInfo (kex.Extensions entries))]
-      (codec.encode (& m) (buf.as-bytes (& source)) (& ctx) lim))))
+      [m
+        (codec.ExtInfo (kex.Extensions 1 (wire.SshSpan 0 (buf.len (& pairs)))))]
+      (codec.encode (& m) (buf.as-bytes (& pairs)) (& ctx) lim))))

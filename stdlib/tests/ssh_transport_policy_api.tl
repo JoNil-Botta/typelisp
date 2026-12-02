@@ -685,11 +685,68 @@
       (is-rejected? (send-hex (&mut s) "15"))
       "duplicate sent NEWKEYS")))
 
+; Construct more distinct entries than fit in the duplicate-check scratch.
+; Rotation and reverse order exercise insertion at both ends of each batch.
+(define (many-extensions [duplicate : bool]) : buf.ByteBuf
+  (let
+    [n : i64 2049]
+    [b (wire.push-uint32 (fx.hex "07") n)]
+    [binary (fx.hex "ff0080")]
+    [name (fx.hex "616161")]
+    (for [i (iterator.range 0 n)]
+      (let
+        [id
+          (if (and duplicate (= (+ i 1) n))
+            0
+            i)]
+        [key (% (* id 997) 4096)]
+        (for [j (iterator.range 0 3)]
+          (set!
+            (array-ref name.slots j)
+            (cast (+ 97 (bit-and 15 (shr key (* j 4)))) : u8)))
+        (set!
+          b
+          (wire.push-string
+            (wire.push-string b (buf.as-bytes (& name)))
+            (buf.as-bytes (& binary))))))
+    b))
+
+(define (check-streaming-extensions) : unit
+  (for [mode (iterator.range 0 3)]
+    (let
+      [s (client)]
+      [b (many-extensions (= mode 1))]
+      (establish! (&mut s) true)
+      ;; Cut only the final unknown value. No earlier pair may publish a generation.
+      (when (= mode 2) (-= b.len 1))
+      (match (recv (&mut s) (buf.as-bytes (& b)) 1 false)
+        [(SnapshotChanged g)
+          (test.assert-true
+            (and (= mode 0) (= g 1))
+            "large valid streamed EXT_INFO")]
+        [(Rejected)
+          (test.assert-true
+            (!= mode 0)
+            "late invalid or duplicate across batches")]
+        [_ (io.panic "large EXT_INFO result")])
+      (let
+        [snap (policy.extensions (& s))]
+        (test.assert-i64-eq
+          snap.generation
+          (if (= mode 0)
+            1
+            0)
+          "publish only complete generations")
+        (test.assert-true
+          (and (not snap.present) (= (buf.len (& snap.raw)) 0))
+          "unknown values never retained")))))
+
 (define (main) : i64
   (check-proposal)
   (check-intersections)
   (check-permutations)
   (check-full-payload)
+  (check-streaming-extensions)
   (check-guess)
   (check-strict)
   (check-directional-boundaries)

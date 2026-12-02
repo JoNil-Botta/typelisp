@@ -166,6 +166,11 @@
         [row (table.lookup (& owners) (& owner))]
         (when (< row 0) (reject "evidence without proof owner" (& owner)))
         (unless (risk? (& risk)) (reject "unknown risk" (& risk)))
+        (when
+          (and
+            (not (string.eq (col (& f) 2) "-"))
+            (string.eq (col (& f) 2) (col (& f) 3)))
+          (reject "opposing claims require distinct witnesses" (& owner)))
         (add!
           (&mut risks)
           (& (cat.str-cat (string.copy (& owner)) "\t" risk))

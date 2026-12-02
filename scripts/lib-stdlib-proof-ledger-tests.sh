@@ -141,11 +141,39 @@ check_pair "$gate_destroy" "${gate_case}"'check_operation pool-install 134 "tl: 
 expect_failure 'opposing claims' check_pair "$gate_destroy" "$gate_destroy"
 expect_failure 'expected gate assertion' check_evidence "${gate_case}#!/usr/bin/env sh"
 expect_failure 'expected gate assertion' check_evidence "${gate_case}set -eu"
+printf 'function:outer\tmemory-validity\tsame\tsame\n' > "$w/reused.evidence"
+expect_failure 'opposing claims' run_proof "$w/test.rows" "$w/reused.evidence" "$tool/open-gaps.txt"
+(
+    w="$ROOT/$w"
+    mkdir -p "$w/decoy/scripts"
+    cd "$w/decoy"
+    printf '%s\n' '#!/bin/sh' 'cat <<END' 'assert_contains out decoy' 'END' > scripts/decoy.sh
+    expect_failure 'inert gate assertion' check_evidence 'gate|scripts/decoy.sh|assert_contains out decoy'
+)
 printf 'call\tfunction:outer\tfunction:absent\n' >> "$w/fixture.events"
 expect_failure 'missing checked declaration' "$w/graph$suffix" "$w/fixture.events"
 
 # A benign mocked policy row tests the real authority join, not a local safety list.
 printf 'id\tsites\tunsafe_call\tprivate_fallback\tclass\tsafety\tordinary_source\tspec\tdiagnostic\trisk\tobligation\tissue\tdecision\tcategory\tavailability\towner\n' > "$w/policy-header"
+printf 'surface:+\tfixture\t-\t-\tfixture\tsafe\treachable\t-\t-\t-\t-\t-\tfixture\ttest\tlinux\tfixture.tl\n' > "$w/policy-row"
+cat "$w/policy-header" "$w/policy-row" > "$w/mock-policy"
+"$w/policy$suffix" "$w/union" "$w/mock-policy" > "$w/join-before"
+sed "s/	safe	/	conditional	/" "$w/mock-policy" > "$w/reclassified"
+"$w/policy$suffix" "$w/union" "$w/reclassified" > "$w/join-after"
+if cmp -s "$w/join-before" "$w/join-after"; then die 'policy reclassification lost'; fi
+for kind in operation reaches-operation; do
+    witness=$(awk -F '\t' -v kind="$kind" '$1==kind && $3=="surface:+" { print; exit }' "$w/union")
+    [ -n "$witness" ] || die "missing $kind arithmetic witness"
+    expect_row "$w/join-before" "$witness	safe"
+    expect_row "$w/join-after" "$witness	conditional"
+done
+# The mock keeps ordinary_source reachable even with no safety assessment.
+sed 's/	safe	/	unassessed	/' "$w/mock-policy" > "$w/unassessed-policy"
+printf 'operation\tfunction:scalar\tsurface:+\noperation\tfunction:scalar\tsurface:neg\n' > "$w/scalar-graph"
+"$w/policy$suffix" "$w/scalar-graph" "$w/unassessed-policy" > "$w/scalar-join"
+expect_row "$w/scalar-join" "operation	function:scalar	surface:+	unassessed"
+expect_row "$w/scalar-join" "missing-policy	operation	function:scalar	surface:neg"
+
 # Use checked direct and caller observations. Compare the complete result,
 # including the disposition when an authority row disappears.
 fixture_graph "$surface_fixture" linux

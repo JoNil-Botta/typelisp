@@ -149,6 +149,7 @@ crypto_hkdf_sha256.tl
 crypto_hmac_sha256.tl
 crypto_p256.tl
 crypto_p256_ecdsa.tl
+crypto_p256_secret.tl
 crypto_rsa_core.tl
 crypto_rsa_verify.tl
 crypto_random.tl
@@ -178,11 +179,13 @@ hash.tl
 hashmap.tl
 leb128.tl
 net/dns/wire.tl
+net/http_auth.tl
 net/http_body_decode.tl
 net/http_body_encode.tl
 net/http_collect.tl
 net/http_exchange.tl
 net/http_head_codec.tl
+net/http_redirect.tl
 net/http_trailer.tl
 net/http_trailer_policy.tl
 net/http_types.tl

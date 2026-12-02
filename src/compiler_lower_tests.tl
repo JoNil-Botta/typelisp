@@ -17725,7 +17725,7 @@
   compiler-lower-debug-type-graph-mismatch-fails
   (test.assert-true
     (let
-      [types : lower.LowerDebugTypes (lower.lower-debug-types-empty)]
+      [types : lower.LowerDebugTypes (lower.lower-debug-types-empty true)]
       [name : String "Point"]
       (lower.lower-debug-check! (&mut types) (& name) "size" 16 16)
       (let

@@ -1,6 +1,8 @@
 (import stdlib.crypto_aes_core as aes)
 (import stdlib.crypto_aes128_gcm as gcm)
 (import stdlib.crypto_secret as secret)
+(import stdlib.crypto_p256 as p)
+(import stdlib.crypto_p256_secret as curve)
 (import stdlib.byte_buf as buf)
 (import stdlib.test)
 
@@ -88,7 +90,57 @@
             [_ (test.assert-true false "seal residue probe")]))]
       [_ (test.assert-true false "key residue probe")])))
 
+;; Each typed call must visit exactly one scrub, including early exits and
+;; failures after the full secret schedule. Inject zero after validation to
+;; reach the otherwise unreachable infinity cases.
+(define (p256) : unit
+  (let
+    [zero (secret.fixed-zero (secret.Secret32))]
+    [one (secret.fixed-zero (secret.Secret32))]
+    [storage one.handle.storage]
+    [g (p.point-generator)]
+    [encoded (p.public-point-to-bytes (p.P256PublicPoint g.x g.y))]
+    [empty (buf.new)]
+    (set! probe-phase 9)
+    (match (curve.construct (secret.SecretTransferInput zero))
+      [(ScalarErr (InvalidScalar)) unit]
+      [_ (test.assert-true false "zero scalar")])
+    (unsafe
+      (ptr-write! (ptr-offset (secret.storage-data storage) 31) (cast 1 : u8)))
+    (set! probe-phase 10)
+    (match (curve.private-scalar one)
+      [(ScalarErr _) (test.assert-true false "scalar one")]
+      [(ScalarOk owned)
+        (with
+          ([key owned curve.close-scalar]
+            [sink (secret.fixed-zero (secret.Secret32)) secret.close-fixed])
+          (set! probe-phase 11)
+          (match (curve.generator-share (& key))
+            [(ShareOk _) unit]
+            [_ (test.assert-true false "generator share")])
+          (set! probe-phase 12)
+          (match (curve.peer-x! (& key) (buf.as-bytes (& encoded)) (&mut sink))
+            [(DeriveOk) unit]
+            [_ (test.assert-true false "peer x")])
+          (set! probe-phase 13)
+          (match (curve.peer-x! (& key) (buf.as-bytes (& empty)) (&mut sink))
+            [(DeriveErr (InvalidPoint _)) unit]
+            [_ (test.assert-true false "empty peer")])
+          (unsafe
+            (ptr-write!
+              (ptr-offset (secret.storage-data storage) 31)
+              (cast 0 : u8)))
+          (set! probe-phase 14)
+          (match (curve.generator-share (& key))
+            [(ShareErr (UnexpectedInfinity)) unit]
+            [_ (test.assert-true false "faulted generator")])
+          (set! probe-phase 15)
+          (match (curve.peer-x! (& key) (buf.as-bytes (& encoded)) (&mut sink))
+            [(DeriveErr (UnexpectedInfinity)) unit]
+            [_ (test.assert-true false "faulted peer")]))])))
+
 (define (main) : i64
+  (p256)
   (blocks)
   (records)
   ;; The assembly harness reads this cell (and nothing in the program does), so

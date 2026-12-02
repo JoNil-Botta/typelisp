@@ -65,7 +65,9 @@ require a schema version increment.
   commit), `commit`, observed `state`, nullable `detail`, and nullable
   `size_bytes`. An orphan's `commit` is empty when its metadata cannot identify
   the slot.
-  `integrity` is `unverified` throughout. A reference also carries the
+  `cache verify` sets both `state` and `integrity` to `verified` for a
+  reference whose locked source inventory passed verification. Other records
+  carry `unverified` integrity. A reference also carries the
   `dependency` alias, `remote`, `remote_id` (SHA-256 of the declared URL),
   `pin_kind` and `pin_value`. Credential-bearing remote names and pin values
   are redacted. The slot ID identifies the physical slot.

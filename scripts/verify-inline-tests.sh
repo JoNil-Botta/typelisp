@@ -63,15 +63,11 @@ export TYPELISP_STDLIB_TEST_VALUE=env-value-854
 export TYPELISP_STDLIB_TEST_PATH="one${PATH_SEP}two${PATH_SEP}three"
 
 # The discovered sources run as LPT-scheduled chunks in a bounded pool
-# (scripts/lib-bounded-pool.sh): TYPELISP_INLINE_TEST_WORKERS `typelisp test
-# --batch` processes at once (1-3, default 3), each under an enforced memory cap
-# and timeout (a user cgroup on Linux, a Job Object on Windows). A batch shares
-# nothing between its sources, because the driver resets for each one, so a
-# chunk costs only its own process start. Heaviest sources (weighted by
-# transitive import closure and file length) are placed into small chunks at
-# the front of the queue and fast sources into full chunks at the tail, so all
-# workers drain together without a late straggler. Every chunk's stdout is
-# verified against its list and the combined paths against the discovered set.
+# (scripts/lib-bounded-pool.sh). Compatible sources share a combined harness
+# and execute in fresh children. Each compiler worker has an enforced memory
+# cap and timeout (a user cgroup on Linux, a Job Object on Windows). Every
+# chunk's stdout is verified against its list and the combined paths against
+# the discovered set.
 INLINE_TEST_WORKERS=${TYPELISP_INLINE_TEST_WORKERS:-3}
 case "$INLINE_TEST_WORKERS" in
     1 | 2 | 3) ;;
@@ -83,8 +79,7 @@ esac
 INLINE_TEST_CHUNK_FILES=12
 INLINE_TEST_CHUNK_TARGET_COUNT=32
 INLINE_TEST_COMBINED_HEAVY_CHUNKS=3
-INLINE_TEST_COMBINED_LIGHT_CHUNKS=2
-INLINE_TEST_COMBINED_STDLIB_CHUNKS=2
+INLINE_TEST_COMBINED_LIGHT_CHUNKS=1
 INLINE_TEST_COMBINED_HUB_MIN_LINES=40000
 INLINE_TEST_COMBINED_HUB_TARGET_WEIGHT=60000
 # Linux cgroup MemoryMax bounds resident pages (RSS; measured heavy peak
@@ -137,7 +132,6 @@ inline_test_plan_chunks() {
         -v target_chunks="$INLINE_TEST_CHUNK_TARGET_COUNT" \
         -v heavy_chunks="$INLINE_TEST_COMBINED_HEAVY_CHUNKS" \
         -v light_chunks="$INLINE_TEST_COMBINED_LIGHT_CHUNKS" \
-        -v std_chunks="$INLINE_TEST_COMBINED_STDLIB_CHUNKS" \
         -v hub_min_lines="$INLINE_TEST_COMBINED_HUB_MIN_LINES" \
         -v hub_target_w="$INLINE_TEST_COMBINED_HUB_TARGET_WEIGHT" \
         -v dir="$_plan_dir" \
@@ -524,7 +518,9 @@ inline_test_plan_chunks() {
             }
             plan_contiguous_combined(light_files, nlight, light_chunks, light_cap, 1, 0)
             plan_contiguous_combined(inline_light_files, ninline_light, 1, light_cap, 1, 0)
-            plan_contiguous_combined(std_files, nstd, std_chunks, light_cap, 0, 1)
+            # Source-stdlib tests share their own runtime and always use a
+            # no-prebuilt harness. Keep that cohort together under the light cap.
+            plan_contiguous_combined(std_files, nstd, 1, light_cap, 0, 1)
 
             # Emit combined chunks in descending estimated weight order (LPT) so
             # the heaviest chunks start first regardless of group discovery order.
@@ -867,7 +863,6 @@ inline_test_self_test_chunks() {
         cd "$_comb_dir" || exit 1
         printf '%s\n' src/a.tl src/b.tl src/c.tl stdlib/s1.tl stdlib/s2.tl > discovered.txt
         INLINE_TEST_COMBINED_LIGHT_CHUNKS=1
-        INLINE_TEST_COMBINED_STDLIB_CHUNKS=1
         inline_test_plan_chunks discovered.txt "$_comb_dir" "$_comb_dir/queue"
     )
     if [ ! -f "$_comb_dir/chunk-001.combined" ] ||

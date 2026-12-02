@@ -1,0 +1,231 @@
+# AVX2 upper-state hygiene (gate stage2-regalloc-backend-asm-shape-gates). A
+# function that may write a 256-bit register clears the upper halves with
+# `vzeroupper` before every returning call and before every `ret`, so legacy-SSE
+# code it returns or calls into (the scalar float backend, C code) carries no
+# false dependency on them. The one exception is a private SPMD helper whose
+# varying result travels in %ymm0: its `ret` keeps it. AVX2 private SPMD calls
+# pass varying arguments through the frame, so every AVX2 call boundary is
+# clean and no function needs a `vzeroupper` at entry. Functions that write no
+# 256-bit register, and every SSE2 or scalar build, have none. See
+# compiler-backend-set-vzeroupper-duty! in src/compiler_backend.tl.
+
+args --stdlib-root {{root}}/stdlib
+
+file vz.tl
+(extern (observe [x : f64]) : f64)
+
+;; Out of line: a private SPMD helper with a varying f64 result in %ymm0.
+(define (heavy [x : f64]) : f64
+  (+ (+ (+ (+ (+ (+ (+ x 1.0) 2.0) 3.0) 4.0) 5.0) 6.0) 7.0))
+
+;; Writes 256-bit registers, calls the helper, then calls C and returns.
+(define (scale [xs : (&mut xs (__tl_dyn-array f64))] [n : i64]) : f64
+  (foreach
+    ([i : i64 0 n])
+    (set! (array-ref xs i) (heavy (array-ref xs i))))
+  (+ (observe (array-ref xs 0)) 1.0))
+
+;; Scalar float code only.
+(define (sum [xs : (& xs (__tl_dyn-array f64))] [n : i64]) : f64
+  (let
+    [i : i64 0]
+    [acc : f64 0.0]
+    (while (< i n)
+      (set! acc (+ acc (observe (array-ref xs i))))
+      (set! i (+ i 1)))
+    acc))
+
+(define (main) : i64
+  (let
+    [xs : (__tl_dyn-array f64) (__tl_make-array f64 13)]
+    (if (> (+ (scale (&mut xs) 13) (sum (& xs) 13)) 0.0)
+      42
+      1)))
+end-file
+
+# Scalar f32 code whose register pressure makes the backend park XMM registers
+# around single instructions. It writes no 256-bit value, so in AVX2 the park
+# moves only the low 128 bits and the function owes no `vzeroupper`.
+file park.tl
+(defstruct Tri
+  (v0x f32)
+  (v0y f32)
+  (v0z f32)
+  (e1x f32)
+  (e1y f32)
+  (e1z f32)
+  (e2x f32)
+  (e2y f32)
+  (e2z f32)
+  (nx f32)
+  (ny f32)
+  (nz f32))
+
+(defstruct TriMeta
+  (min-x f32)
+  (min-y f32)
+  (min-z f32)
+  (max-x f32)
+  (max-y f32)
+  (max-z f32)
+  (cx f32)
+  (cy f32)
+  (cz f32))
+
+(define (f32-min [a : f32] [b : f32]) : f32
+  (if (< a b)
+    a
+    b))
+
+(define (f32-max [a : f32] [b : f32]) : f32
+  (if (> a b)
+    a
+    b))
+
+(define (set-tri
+  [tris : (&mut tris (__tl_dyn-array Tri))]
+  [metas : (&mut metas (__tl_dyn-array TriMeta))]
+  [idx : i64]
+  [x0 : f32]
+  [y0 : f32]
+  [z0 : f32]
+  [x1 : f32]
+  [y1 : f32]
+  [z1 : f32]
+  [x2 : f32]
+  [y2 : f32]
+  [z2 : f32]) : unit
+  (let
+    [e1x : f32 (- x1 x0)]
+    [e1y : f32 (- y1 y0)]
+    [e1z : f32 (- z1 z0)]
+    [e2x : f32 (- x2 x0)]
+    [e2y : f32 (- y2 y0)]
+    [e2z : f32 (- z2 z0)]
+    [nx : f32 (- (* e1y e2z) (* e1z e2y))]
+    [ny : f32 (- (* e1z e2x) (* e1x e2z))]
+    [nz : f32 (- (* e1x e2y) (* e1y e2x))]
+    [min-x : f32 (f32-min x0 (f32-min x1 x2))]
+    [min-y : f32 (f32-min y0 (f32-min y1 y2))]
+    [min-z : f32 (f32-min z0 (f32-min z1 z2))]
+    [max-x : f32 (f32-max x0 (f32-max x1 x2))]
+    [max-y : f32 (f32-max y0 (f32-max y1 y2))]
+    [max-z : f32 (f32-max z0 (f32-max z1 z2))]
+    [half : f32 (cast 0.5 : f32)]
+    (set! (array-ref tris idx) (Tri x0 y0 z0 e1x e1y e1z e2x e2y e2z nx ny nz))
+    (set!
+      (array-ref metas idx)
+      (TriMeta
+        min-x
+        min-y
+        min-z
+        max-x
+        max-y
+        max-z
+        (* (+ min-x max-x) half)
+        (* (+ min-y max-y) half)
+        (* (+ min-z max-z) half)))))
+
+(define (main) : i64
+  (let
+    [tris : (__tl_dyn-array Tri) (__tl_make-array Tri 2)]
+    [metas : (__tl_dyn-array TriMeta) (__tl_make-array TriMeta 2)]
+    (set-tri
+      (&mut tris)
+      (&mut metas)
+      1
+      (cast 1.0 : f32)
+      (cast 2.0 : f32)
+      (cast 3.0 : f32)
+      (cast 4.0 : f32)
+      (cast 5.0 : f32)
+      (cast 6.0 : f32)
+      (cast 7.0 : f32)
+      (cast 8.0 : f32)
+      (cast 9.0 : f32))
+    (let
+      [m : TriMeta (array-ref metas 1)]
+      (if (> m.max-z (cast 8.0 : f32))
+        42
+        1))))
+end-file
+
+# Four sites: the helper call of the full-gang loop and of the tail, the C
+# call and the return. None at entry.
+case vzeroupper-avx2-before-ret-and-calls
+source {{work}}/vz.tl
+target linux-x86_64 windows-x86_64
+opt 2
+mode avx2
+in fn _tl_vz_scale
+count = 2 ^[[:space:]]+call _tl___tl_spmd_ret_varying___tl_lambda_vz_scale_[01]$
+count = 1 ^[[:space:]]+call observe$
+count = 1 ^[[:space:]]+ret$
+count = 4 ^[[:space:]]+vzeroupper$
+after ^_tl_vz_scale:$
+next-line ^[[:space:]]+push
+after ^[[:space:]]+vzeroupper$
+next-line ^[[:space:]]+call _tl___tl_spmd_ret_varying___tl_lambda_vz_scale_0$
+
+# The helper's varying result is live in %ymm0 at its `ret`.
+case vzeroupper-avx2-varying-return-keeps-ymm0
+source {{work}}/vz.tl
+target linux-x86_64 windows-x86_64
+opt 2
+mode avx2
+in fn _tl___tl_spmd_ret_varying___tl_lambda_vz_scale_0
+match ^[[:space:]]+vmovdqu %ymm[0-9]+, %ymm0$
+count = 1 ^[[:space:]]+ret$
+count = 0 ^[[:space:]]+vzeroupper$
+
+# `sum` and `main` write no 256-bit register, so their calls and returns need
+# no `vzeroupper`.
+case vzeroupper-avx2-scalar-functions-none
+source {{work}}/vz.tl
+target linux-x86_64 windows-x86_64
+opt 2
+mode avx2
+in fn _tl_vz_sum
+count = 0 %ymm
+count >= 1 ^[[:space:]]+call observe$
+count = 0 ^[[:space:]]+vzeroupper$
+in fn main
+count = 0 %ymm
+count = 0 ^[[:space:]]+vzeroupper$
+
+case vzeroupper-sse2-and-scalar-none
+source {{work}}/vz.tl
+target linux-x86_64 windows-x86_64
+opt 2
+mode scalar sse2
+in asm
+count = 0 ^[[:space:]]+vzeroupper$
+
+# The scalar function parks XMM registers with 128-bit moves.
+case vzeroupper-avx2-scalar-park-stays-128-bit
+source {{work}}/park.tl
+target linux-x86_64 windows-x86_64
+opt 2
+mode avx2
+in fn _tl_park_set_tri
+count >= 1 ^[[:space:]]+vmovdqu %xmm[0-9]+, -?[0-9]+\(%r[sb]p\)$
+count = 0 %ymm
+count = 0 ^[[:space:]]+vzeroupper$
+
+# No function of the program names a %ymm register without a `vzeroupper`,
+# except the helper that returns its varying result in %ymm0.
+case vzeroupper-avx2-every-ymm-writer-clears
+source {{work}}/vz.tl
+target linux-x86_64
+opt 2
+mode avx2
+in asm
+metric ymm-without-vzeroupper = 0
+
+case vzeroupper-avx2-every-ymm-writer-clears-park
+source {{work}}/park.tl
+target linux-x86_64
+opt 2
+mode avx2
+in asm
+metric ymm-without-vzeroupper = 0

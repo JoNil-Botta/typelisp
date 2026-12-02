@@ -1,0 +1,1 @@
+windows_bcrypt_loader|windows|0,1,2|tests/integration/windows_bcrypt_loader.tl|42|-|-|stdlib/crypto_random.tl stdlib/byte_buf.tl stdlib/string.tl|stage-stdlib

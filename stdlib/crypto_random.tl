@@ -173,11 +173,38 @@
           (CryptoRandomHostFailure (CryptoRandomLinuxSystemError status))]
         [else (CryptoRandomHostFilled status)]))))
 
-;: Windows kernel32 dynamic-library loader.
 (cfg
   windows
   (unsafe
-    (extern (windows-load-library [name : (Ptr u8)]) : i64 (:symbol "LoadLibraryA"))))
+    (extern (windows-get-system-directory
+      [path : (MutPtr u16)]
+      [capacity : u32]) : u32 (:symbol "GetSystemDirectoryW"))))
+
+(cfg
+  windows
+  (unsafe
+    (extern (windows-load-system-library
+      [path : (Ptr u16)]
+      [file : i64]
+      [flags : u32]) : i64 (:symbol "LoadLibraryExW"))))
+
+(cfg
+  windows
+  (unsafe
+    (extern (windows-get-module-path
+      [module : i64]
+      [path : (MutPtr u16)]
+      [capacity : u32]) : u32 (:symbol "GetModuleFileNameW"))))
+
+(cfg
+  windows
+  (unsafe
+    (extern (windows-compare-paths
+      [left : (Ptr u16)]
+      [left-length : i32]
+      [right : (Ptr u16)]
+      [right-length : i32]
+      [ignore-case : i32]) : i32 (:symbol "CompareStringOrdinal"))))
 
 ;: Resolve the typed BCryptGenRandom entry once while its DLL is retained.
 ;: A nullable C pointer preserves lookup failure and the unsafe call effect.
@@ -200,19 +227,19 @@
 ;: Return a stack-owned NUL-terminated `bcrypt.dll` spelling.
 (cfg
   windows
-  (define (windows-bcrypt-library-name) : (Array u8 11)
+  (define (windows-bcrypt-library-name) : (Array u16 11)
     (array
-      (cast 'b' : u8)
-      (cast 'c' : u8)
-      (cast 'r' : u8)
-      (cast 'y' : u8)
-      (cast 'p' : u8)
-      (cast 't' : u8)
-      (cast '.' : u8)
-      (cast 'd' : u8)
-      (cast 'l' : u8)
-      (cast 'l' : u8)
-      (cast '\0' : u8))))
+      (cast 'b' : u16)
+      (cast 'c' : u16)
+      (cast 'r' : u16)
+      (cast 'y' : u16)
+      (cast 'p' : u16)
+      (cast 't' : u16)
+      (cast '.' : u16)
+      (cast 'd' : u16)
+      (cast 'l' : u16)
+      (cast 'l' : u16)
+      (cast '\0' : u16))))
 
 ;: Return a stack-owned NUL-terminated `BCryptGenRandom` spelling.
 (cfg
@@ -242,65 +269,182 @@
   (define (windows-request-limit) : i64
     4294967295))
 
-;: Windows `BCryptGenRandom` adapter with one live DLL reference per call.
-;: A larger view receives at most one request and reports that partial progress.
+;: Check a complete returned path against the absolute path used for loading.
+;: ERROR_INSUFFICIENT_BUFFER denotes incomplete data, ERROR_INVALID_DLL a mismatch.
+(cfg
+  windows
+  (unsafe
+    (define (windows-check-bcrypt-path
+      [expected : (Ptr u16)]
+      [expected-length : i64]
+      [actual : (Ptr u16)]
+      [actual-length : i64]) : ResultFillRandom
+      (unsafe
+        (cond
+          [(or (<= actual-length 0) (>= actual-length 1024))
+            (ErrFillRandom
+              (CryptoRandomWindowsLibraryUnavailable (cast 122 : u32)))]
+          [(!= (ptr-read (ptr-offset actual actual-length)) (cast 0 : u16))
+            (ErrFillRandom
+              (CryptoRandomWindowsLibraryUnavailable (cast 122 : u32)))]
+          [(!= expected-length actual-length)
+            (ErrFillRandom
+              (CryptoRandomWindowsLibraryUnavailable (cast 1154 : u32)))]
+          [else
+            (let
+              [comparison : i32
+                (windows-compare-paths
+                  expected
+                  (cast expected-length : i32)
+                  actual
+                  (cast actual-length : i32)
+                  (cast 1 : i32))]
+              (cond
+                [(= comparison (cast 2 : i32)) (OkFillRandom)]
+                [(= comparison (cast 0 : i32))
+                  (ErrFillRandom
+                    (CryptoRandomWindowsLibraryUnavailable
+                      (windows-get-last-error)))]
+                [else
+                  (ErrFillRandom
+                    (CryptoRandomWindowsLibraryUnavailable (cast 1154 : u32)))]))])))))
+
+;: Use the typed export only after the referenced module passes the path check.
+(cfg
+  windows
+  (unsafe
+    (define (windows-bcrypt-fill
+      [module : i64]
+      [expected : (Ptr u16)]
+      [expected-length : i64]
+      [chunk : (&mut chunk bytes)]) : CryptoRandomHostStep
+      (unsafe
+        (let
+          [actual : (Array u16 1024) (make-array u16 1024)]
+          [length : i64
+            (cast
+              (windows-get-module-path
+                module
+                (__tl_array-data actual)
+                (cast 1024 : u32))
+              : i64)]
+          (when
+            (= length 0)
+            (return
+              (CryptoRandomHostFailure
+                (CryptoRandomWindowsLibraryUnavailable (windows-get-last-error)))))
+          (match (windows-check-bcrypt-path
+            expected
+            expected-length
+            (ptr-cast (__tl_array-data actual) : (Ptr u16))
+            length)
+            [(OkFillRandom) unit]
+            [(ErrFillRandom error) (return (CryptoRandomHostFailure error))])
+          (let
+            [name : (Array u8 16) (windows-bcrypt-symbol-name)]
+            [entry : (CFunc unsafe-nullable (-> i64 (MutPtr u8) u32 u32 i32))
+              (windows-get-proc-address-function
+                module
+                (ptr-cast (__tl_array-data name) : (Ptr u8)))]
+            (when
+              (ptr-null? entry)
+              (return
+                (CryptoRandomHostFailure
+                  (CryptoRandomWindowsSymbolUnavailable
+                    (windows-get-last-error)))))
+            (let
+              [generate : (CFunc
+                unsafe-non-null
+                (-> i64 (MutPtr u8) u32 u32 i32))
+                (c-fn-check entry)]
+              [size : i64 (byte_buf.bytes-mut-length chunk)]
+              [requested : i64
+                (if (> size (windows-request-limit))
+                  (windows-request-limit)
+                  size)]
+              [status : i32
+                (generate
+                  0
+                  (byte_buf.bytes-mut-data chunk)
+                  (cast requested : u32)
+                  (cast 2 : u32))]
+              (if (= status (cast 0 : i32))
+                (CryptoRandomHostFilled requested)
+                (CryptoRandomHostFailure (CryptoRandomWindowsStatus status))))))))))
+
+;: Construct the absolute UTF-16 path and acquire one System32-only module reference.
 (cfg
   windows
   (define (windows-random-step [chunk : (&mut chunk bytes)]) : CryptoRandomHostStep
-    (let
-      [length : i64 (byte_buf.bytes-mut-length chunk)]
-      [limit : i64 (windows-request-limit)]
-      [requested : i64
-        (if (> length limit)
-          limit
-          length)]
-      [library-name : (Array u8 11) (windows-bcrypt-library-name)]
-      [module : i64
-        (unsafe
-          (windows-load-library
-            (ptr-cast (__tl_array-data library-name) : (Ptr u8))))]
-      [result : CryptoRandomHostStep
-        (if (= module 0)
-          (CryptoRandomHostFailure
-            (CryptoRandomWindowsLibraryUnavailable (windows-get-last-error)))
+    (unsafe
+      (let
+        [path : (Array u16 1024) (make-array u16 1024)]
+        [length : i64
+          (cast
+            (windows-get-system-directory
+              (__tl_array-data path)
+              (cast 1024 : u32))
+            : i64)]
+        (when
+          (= length 0)
+          (return
+            (CryptoRandomHostFailure
+              (CryptoRandomWindowsLibraryUnavailable (windows-get-last-error)))))
+        (when
+          (>= length 1024)
+          (return
+            (CryptoRandomHostFailure
+              (CryptoRandomWindowsLibraryUnavailable (cast 122 : u32)))))
+        (when
+          (!= (array-ref path length) (cast 0 : u16))
+          (return
+            (CryptoRandomHostFailure
+              (CryptoRandomWindowsLibraryUnavailable (cast 122 : u32)))))
+        (let
+          [last : u16 (array-ref path (- length 1))]
+          [start : i64
+            (if (or (= last (cast '\\' : u16)) (= last (cast '/' : u16)))
+              length
+              (+ length 1))]
+          [end : i64 (+ start 10)]
+          (when
+            (>= end 1024)
+            (return
+              (CryptoRandomHostFailure
+                (CryptoRandomWindowsLibraryUnavailable (cast 122 : u32)))))
+          (when
+            (> start length)
+            (set! (array-ref path length) (cast '\\' : u16)))
           (let
-            [symbol-name : (Array u8 16) (windows-bcrypt-symbol-name)]
-            [entry : (CFunc unsafe-nullable (-> i64 (MutPtr u8) u32 u32 i32))
-              (unsafe
-                (windows-get-proc-address-function
-                  module
-                  (ptr-cast (__tl_array-data symbol-name) : (Ptr u8))))]
-            (if (ptr-null? entry)
-              (let
-                [error : u32 (windows-get-last-error)]
-                [_released : i32
-                  (unsafe
-                    (windows-free-library module))]
+            [name : (Array u16 11) (windows-bcrypt-library-name)]
+            [index : i64 0]
+            (while (< index 11)
+              (set! (array-ref path (+ start index)) (array-ref name index))
+              (set! index (+ index 1))))
+          (let
+            [expected : (Ptr u16) (ptr-cast (__tl_array-data path) : (Ptr u16))]
+            ;; LOAD_LIBRARY_SEARCH_SYSTEM32
+            [module : i64
+              (windows-load-system-library expected 0 (cast 2048 : u32))]
+            (when
+              (= module 0)
+              (return
                 (CryptoRandomHostFailure
-                  (CryptoRandomWindowsSymbolUnavailable error)))
-              (let
-                [bcrypt-gen-random : (CFunc
-                  unsafe-non-null
-                  (-> i64 (MutPtr u8) u32 u32 i32))
-                  (c-fn-check entry)]
-                [status : i32
-                  (unsafe
-                    (bcrypt-gen-random
-                      0
-                      (byte_buf.bytes-mut-data chunk)
-                      (cast requested : u32)
-                      (cast 2 : u32)))]
-                [released : i32
-                  (unsafe
-                    (windows-free-library module))]
-                (cond
-                  [(!= status (cast 0 : i32))
-                    (CryptoRandomHostFailure (CryptoRandomWindowsStatus status))]
-                  [(= released (cast 0 : i32))
-                    (CryptoRandomHostFailure
-                      (CryptoRandomWindowsUnloadError (windows-get-last-error)))]
-                  [else (CryptoRandomHostFilled requested)])))))]
-      result)))
+                  (CryptoRandomWindowsLibraryUnavailable
+                    (windows-get-last-error)))))
+            (let
+              [result : CryptoRandomHostStep
+                (windows-bcrypt-fill module expected end chunk)]
+              [released : i32 (windows-free-library module)]
+              (if (= released (cast 0 : i32))
+                (let
+                  [error : u32 (windows-get-last-error)]
+                  (match result
+                    [(CryptoRandomHostFilled _)
+                      (CryptoRandomHostFailure
+                        (CryptoRandomWindowsUnloadError error))]
+                    [_ result]))
+                result))))))))
 
 ;: Fill every byte in `out` from the platform cryptographic random source.
 ;:

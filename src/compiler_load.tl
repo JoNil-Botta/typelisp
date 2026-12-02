@@ -1647,6 +1647,22 @@
               (int->ptr (cast addr : u64) : (Ptr CompilerLoadTliCatalogBox)))]
           (tli_hydrate.tli-multi-stdlib-hydrated? (& holder.multi)))))))
 
+(define (compiler-load-session-state-hydrated-stdlib-sha256
+  [state : (& CompilerLoadSessionState)]) : String
+  (unless (compiler-load-session-state-tli-stdlib-hydrated? state) (return ""))
+  (unsafe
+    (let
+      [holder : CompilerLoadTliCatalogBox
+        (ptr-read
+          (int->ptr
+            (cast (array-ref state.tli-catalog-ptr 0) : u64)
+            : (Ptr CompilerLoadTliCatalogBox)))]
+      (tli_codec.tli-directory-snapshot-sha256
+        (&
+          (array-ref
+            holder.multi.bundles.slots
+            holder.multi.stdlib-bundle-index).directory)))))
+
 (define (compiler-load-session-state-tli-startup-symbols
   [state : (& CompilerLoadSessionState)]) : (__tl_dyn-array String)
   (let

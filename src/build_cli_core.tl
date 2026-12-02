@@ -5070,26 +5070,20 @@
 (define (build-package-stdlib-transcript
   [state : (& load.CompilerLoadSessionState)]) : String
   (let
-    [prebuilt? : bool
-      (load.compiler-load-session-state-tli-stdlib-hydrated? state)]
     [digest : String
-      (if prebuilt?
-        (let
-          [archive : String
-            (load.compiler-load-session-state-tli-archive-path state)]
-          [dir : String (fs.dirname (& archive))]
-          [bundle : String (tli_cli.tli-sysroot-bundle-path (& dir))]
-          (match (build-package-file-sha256-hex (& bundle))
-            [(Ok hex) hex]
-            [(Err _) "missing"]))
-        "none")]
+      (load.compiler-load-session-state-hydrated-stdlib-sha256 state)]
+    [prebuilt? : bool (not (string.eq digest ""))]
     (str_cat.str-cat
       (build-package-transcript-field
         "stdlib-mode"
         (if prebuilt?
           "prebuilt"
           "source"))
-      (build-package-transcript-field "stdlib-tli-sha256" digest))))
+      (build-package-transcript-field
+        "stdlib-tli-sha256"
+        (if prebuilt?
+          digest
+          "none")))))
 
 (define (build-package-v3-extra-inputs
   [paths : (& cli_option.CompilerInvocationPaths)]

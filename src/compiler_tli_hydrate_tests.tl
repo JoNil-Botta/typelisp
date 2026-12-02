@@ -1,6 +1,8 @@
 (import cli_option_core as cli_option)
 (import compiler_tli_hydrate as hydrate)
 (import compiler_tli_codec as codec)
+(cfg test (import build_cli_core as build))
+(cfg test (import stdlib.crypto_sha256 as sha256))
 (import compiler_tli_types as tli)
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
@@ -1244,7 +1246,27 @@
                 (string.copy (& (array-ref inits 0)))
                 "_tl___tl_mod_init_stdlib_format_writer_core"
                 "attached writer registry startup symbol"))])))
-    (load.compiler-load-session-state-tli-release! (& state))))
+    ;; The fixture has no backing stdlib.tli pathname. The transcript must
+    ;; identify exactly the bytes attached above, even on a second lookup.
+    (let
+      [expected
+        (str_cat.str-cat
+          "stdlib-mode 8:prebuilt\nstdlib-tli-sha256 64:"
+          (sha256.to-hex
+            (&
+              (sha256.Sha256Digest
+                (codec.tli-module-digest (& wire) 0 (array-length wire)))))
+          "\n")]
+      (for [_ (iterator.range 0 2)]
+        (test.assert-owned-string-eq
+          (build.build-package-stdlib-transcript (& state))
+          (string.copy (& expected))
+          "package identity uses the hydrated catalog snapshot")))
+    (load.compiler-load-session-state-tli-release! (& state))
+    (test.assert-owned-string-eq
+      (build.build-package-stdlib-transcript (& state))
+      "stdlib-mode 6:source\nstdlib-tli-sha256 4:none\n"
+      "released stdlib snapshot no longer contributes to package identity")))
 
 ;; Find where `text` starts in the encoded string pool (count, then u32 length
 ;; and bytes per entry).

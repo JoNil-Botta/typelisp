@@ -144,4 +144,4 @@ stdout contains shadowed lint.rule.nested-let = "deny" [profile dev]
 stdout contains minimum already satisfied
 step verbose-json
 exec "{{compiler}}" config show --lint --target windows-x86_64 --redundant-begin --verbose --format json > "{{dir}}/verbose.json"
-sh jq -e 'any(.shadowed[]; .key == "lint.rule.nested-let" and .value == "deny" and .origin == "profile dev" and .start_line == 5) and any(.shadowed[]; .key == "lint.rule.redundant-begin" and .origin == "cli" and (.reason | contains("minimum already satisfied"))) and all(.shadowed[]; .origin != "target windows-x86_64")' "{{dir}}/verbose.json" > /dev/null
+sh jq -e 'any(.shadowed[]; .key == "lint.rule.nested-let" and .value == "deny" and .origin == "profile dev" and .start_line == 5) and any(.shadowed[]; .key == "lint.rule.redundant-begin" and .origin == "legacy-cli" and (.reason | contains("minimum already satisfied"))) and all(.shadowed[]; .origin != "target windows-x86_64")' "{{dir}}/verbose.json" > /dev/null

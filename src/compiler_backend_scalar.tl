@@ -3079,6 +3079,75 @@
     "\\"
     "/"))
 
+(define (compiler-backend-dwarf-unit?
+  [target : be_state.CompilerBackendTarget]
+  [index : (& be_state.CompilerBackendSourceSpanIndex)]) : bool
+  (and
+    (be_state.compiler-backend-target-elf? target)
+    (be_state.compiler-backend-state-debug-info?
+      (be_state.CompilerBackendState index.backend-state.address))
+    (not
+      (be_state.compiler-backend-state-library-object?
+        (be_state.CompilerBackendState index.backend-state.address)))
+    (be_state.compiler-backend-state-unoptimized?
+      (be_state.CompilerBackendState index.backend-state.address))
+    (match index.debug-files
+      [(Files _ _ count) (> count 0)]
+      [(No) false])))
+
+(define (compiler-backend-dwarf-unit-directive
+  [target : be_state.CompilerBackendTarget]
+  [index : (& be_state.CompilerBackendSourceSpanIndex)]
+  [spans : (& compiler_ir_types.CompilerSourceSpans)]) : String
+  (if (compiler-backend-dwarf-unit? target index)
+    (let
+      [main-file
+        (match (compiler_ir_types.compiler-source-spans-lookup-location
+          spans
+          (compiler_ir_types.compiler-ir-symbol-typed-id
+            cbi.compiler-builtin-id-fix-main))
+          [(Some (compiler_ir_types.CompilerSourceLocation path-id _))
+            (be_state.compiler-backend-debug-file-number index path-id)]
+          [(No) 0])]
+      (str_cat.str-cat
+        ;; GNU as can still consume compile output for its line tables. The
+        ;; in-process assembler recognizes these directives before macros.
+        "    .macro .tl_dwarf_unit file\n    .endm\n"
+        "    .macro .tl_dwarf_function file, name\n    .endm\n"
+        "    .macro .tl_dwarf_parameter kind, offset, name\n    .endm\n"
+        "    .macro .tl_dwarf_home\n    .endm\n"
+        "    .tl_dwarf_unit "
+        (string.int->string
+          (if (> main-file 0)
+            main-file
+            1))
+        "\n"))
+    ""))
+
+(defstruct CompilerBackendDebugPosition
+  (file i64)
+  (line i64)
+  (column i64))
+
+(define (compiler-backend-dwarf-function-directive
+  [target : be_state.CompilerBackendTarget]
+  [program-index : be_state.CompilerBackendProgramIndex]
+  [index : (& be_state.CompilerBackendSourceSpanIndex)]
+  [position : (& CompilerBackendDebugPosition)]
+  [name : i64]) : String
+  (if (and
+    (> position.file 0)
+    (> position.line 0)
+    (compiler-backend-dwarf-unit? target index))
+    (str_cat.str-cat
+      "    .tl_dwarf_function "
+      (string.int->string position.file)
+      ", \""
+      (be_facts.compiler-backend-escape-string
+        (be_state.compiler-backend-symbol-text-index program-index name))
+      "\"\n")
+    ""))
+
 (define (compiler-backend-debug-file-directives
   [target : be_state.CompilerBackendTarget]
   [index : be_state.CompilerBackendSourceSpanIndex]) : String
@@ -3192,68 +3261,79 @@
         "    .text\n")
       (compiler-backend-debug-file-directives target span-index))))
 
+(define (compiler-backend-debug-position
+  [span-index : (& be_state.CompilerBackendSourceSpanIndex)]
+  [location : compiler_ir_types.CompilerMaybeSourceLocation]) : CompilerBackendDebugPosition
+  (match location
+    [(No) (CompilerBackendDebugPosition 0 0 0)]
+    [(Some (compiler_ir_types.CompilerSourceLocation path-id span))
+      (CompilerBackendDebugPosition
+        (be_state.compiler-backend-debug-file-number span-index path-id)
+        (compiler_ast_types.ast-source-span-start-line span)
+        (compiler_ast_types.ast-source-span-start-col span))]))
+
 (define (compiler-backend-debug-location-directive
   [target : be_state.CompilerBackendTarget]
   [program-index : be_state.CompilerBackendProgramIndex]
-  [span-index : be_state.CompilerBackendSourceSpanIndex]
   [function : i64]
-  [location : compiler_ir_types.CompilerMaybeSourceLocation]) : String
+  [position : (& CompilerBackendDebugPosition)]) : String
+  (if (or (<= position.file 0) (<= position.line 0))
+    ""
+    (if (be_state.compiler-backend-target-coff? target)
+      (match (be_operand.compiler-backend-index-function-slot
+        program-index
+        function)
+        [(LookupFound function-id)
+          (str_cat.str-cat
+            "    .cv_loc "
+            (string.int->string function-id)
+            " "
+            (string.int->string position.file)
+            " "
+            (string.int->string position.line)
+            " "
+            (string.int->string position.column)
+            "\n")]
+        [(LookupMissing) ""])
+      (str_cat.str-cat
+        "    .loc "
+        (string.int->string position.file)
+        " "
+        (string.int->string position.line)
+        " "
+        (string.int->string position.column)
+        "\n"))))
+
+(define (compiler-backend-debug-function-position
+  [program-index : be_state.CompilerBackendProgramIndex]
+  [span-index : (& be_state.CompilerBackendSourceSpanIndex)]
+  [spans : (& compiler_ir_types.CompilerSourceSpans)]
+  [function : i64]) : CompilerBackendDebugPosition
   (if (not
     (be_state.compiler-backend-state-debug-info? program-index.backend-state))
-    ""
-    (match location
-      [(No) ""]
-      [(Some (compiler_ir_types.CompilerSourceLocation path-id span))
-        (let
-          [file-number : i64
-            (be_state.compiler-backend-debug-file-number span-index path-id)]
-          [line : i64 (compiler_ast_types.ast-source-span-start-line span)]
-          [column : i64 (compiler_ast_types.ast-source-span-start-col span)]
-          (if (or (<= file-number 0) (<= line 0))
-            ""
-            (if (be_state.compiler-backend-target-coff? target)
-              (match (be_operand.compiler-backend-index-function-slot
-                program-index
-                function)
-                [(LookupFound function-id)
-                  (str_cat.str-cat
-                    "    .cv_loc "
-                    (string.int->string function-id)
-                    " "
-                    (string.int->string file-number)
-                    " "
-                    (string.int->string line)
-                    " "
-                    (string.int->string column)
-                    "\n")]
-                [(LookupMissing) ""])
-              (str_cat.str-cat
-                "    .loc "
-                (string.int->string file-number)
-                " "
-                (string.int->string line)
-                " "
-                (string.int->string column)
-                "\n"))))]
-      [_ ""])))
+    (CompilerBackendDebugPosition 0 0 0)
+    (compiler-backend-debug-position
+      span-index
+      (compiler_ir_types.compiler-source-spans-lookup-location
+        spans
+        (compiler_ir_types.compiler-ir-symbol-typed-id function)))))
 
 (define (compiler-backend-debug-function-location
   [target : be_state.CompilerBackendTarget]
   [program-index : be_state.CompilerBackendProgramIndex]
-  [span-index : be_state.CompilerBackendSourceSpanIndex]
-  [spans : compiler_ir_types.CompilerSourceSpans]
+  [span-index : (& be_state.CompilerBackendSourceSpanIndex)]
+  [spans : (& compiler_ir_types.CompilerSourceSpans)]
   [function : i64]) : String
-  (if (not
-    (be_state.compiler-backend-state-debug-info? program-index.backend-state))
-    ""
-    (compiler-backend-debug-location-directive
-      target
-      program-index
-      span-index
-      function
-      (compiler_ir_types.compiler-source-spans-lookup-location
-        (& spans)
-        (compiler_ir_types.compiler-ir-symbol-typed-id function)))))
+  (compiler-backend-debug-location-directive
+    target
+    program-index
+    function
+    (&
+      (compiler-backend-debug-function-position
+        program-index
+        span-index
+        spans
+        function))))
 
 (define (compiler-backend-debug-instr-location
   [ctx : be_state.CompilerBackendEmissionContext]
@@ -3268,15 +3348,15 @@
         (compiler-backend-debug-location-directive
           ctx.target-policy.target
           ctx.program-index
-          ctx.span-index
           ctx.source-function
-          (Some location))]
+          (&
+            (compiler-backend-debug-position (& ctx.span-index) (Some location))))]
       [(No)
         (compiler-backend-debug-function-location
           ctx.target-policy.target
           ctx.program-index
-          ctx.span-index
-          ctx.spans
+          (& ctx.span-index)
+          (& ctx.spans)
           ctx.source-function)])))
 
 (define (compiler-backend-debug-trailer

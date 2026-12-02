@@ -307,6 +307,7 @@
           [(or
             (string.eq (& word) ".loc")
             (string.eq (& word) ".file")
+            (string.is-string-prefix-at (& word) ".tl_dwarf_" 0)
             (and
               (>= (string.string-length (& word)) 5)
               (string.is-string-prefix-at (& word) ".cfi_" 0)))
@@ -375,7 +376,15 @@
                   (if (= at 0)
                     (& line)
                     (& tail))
-                  encoder-scratch)))])
+                  encoder-scratch))
+              (when
+                reader.debug.in-function
+                (dbg.instruction-boundary!
+                  (&mut reader.debug)
+                  (& reader.image)
+                  (and
+                    (= (- word-end at) 5)
+                    (string.is-string-prefix-at (& line) "leave" at)))))])
         (break)))
     (Ok unit)))
 

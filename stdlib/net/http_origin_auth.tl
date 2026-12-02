@@ -216,6 +216,10 @@
       (let
         [head (exchange.exchange-response-head (& body))]
         head.status.code)]
+    (unless
+      (exchange.response-matches? (& body) plan)
+      (exchange.exchange-abandon-body body)
+      (return (AuthStopped state.attempt (wire.TargetMismatch))))
     (when
       (= status 407)
       (exchange.exchange-abandon-body body)
@@ -223,6 +227,7 @@
     (when (!= status 401) (return (AuthenticatedResponse state.attempt body)))
     (let
       [index state.recorded]
+      [trailers (exchange.response-trailer-policy (& body))]
       [parsed
         (with
           ([response body exchange.exchange-abandon-body])
@@ -242,7 +247,7 @@
       (when
         (<= state.fuel 0)
         (return (AuthStopped state.attempt (wire.BudgetExhausted))))
-      (match (wire.approved-head plan limits.exchange)
+      (match (wire.approved-head plan limits.exchange trailers)
         [(HeaderLimit) (AuthStopped state.attempt (wire.ValueTooLarge))]
         [(UnapprovedTarget) (AuthStopped state.attempt (wire.TargetMismatch))]
         [(ReplayRequired) (AuthStopped state.attempt (wire.BodyReplayRequired))]

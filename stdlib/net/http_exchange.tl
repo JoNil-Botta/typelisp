@@ -35,6 +35,9 @@
 ;# the error retains those exact bytes for explicit inspection.
 (import stdlib.byte_buf)
 (import stdlib.iterator)
+(import stdlib.net.http_redirect as redirect)
+(import stdlib.net.url)
+(import stdlib.string)
 (import stdlib.math)
 (import stdlib.net.http_types as http)
 (import stdlib.net.http_head_codec as head)
@@ -167,6 +170,7 @@
   (HttpExchangeTrailerError trailer.HttpResponseTrailerError)
   (HttpExchangeTooManyInformational)
   (HttpExchangeSwitchingProtocols)
+  (HttpExchangeUnexpectedUploadInput)
   (HttpExchangeInvalidCodecProgress)
   (HttpExchangeBodyCapExceeded)
   (HttpExchangeUnexpectedSuffix HttpExchangeReceive))
@@ -180,6 +184,7 @@
 
 ;: Explain why request setup returned the idle connection to the caller.
 (defenum HttpExchangeRejection
+  (HttpExchangeInvalidAuthority)
   (HttpExchangeInvalidLimits)
   (HttpExchangeInvalidRequest http.HttpHeadError)
   (HttpExchangeInvalidUpload encode.HttpRequestBodyError)
@@ -223,6 +228,7 @@
 ;: Own the connection, receive storage, and framing state until a final head arrives.
 (defstruct HttpExchangeHeadCursor
   (:cleanup close-head-cursor)
+  (identity String (:opaque))
   (connection HttpExchangeConnection (:opaque) (:owned))
   (state HttpExchangeHeadState (:opaque))
   (upload HttpExchangeUploadState (:opaque))
@@ -243,6 +249,8 @@
 ;: Own the checked final head, buffered input and decoder until completion or failure.
 (defstruct HttpExchangeBodyCursor
   (:cleanup close-body-cursor)
+  (identity String (:opaque))
+  (trailer-policy policy.HttpTrailerPolicy (:opaque))
   (connection HttpExchangeConnection (:opaque) (:owned))
   (head http.HttpResponseHead (:opaque))
   (decoder body.HttpBodyDecoder (:opaque))
@@ -396,6 +404,7 @@
 
 ;: Validated public wire head and the policy needed to receive its response.
 (defstruct HttpPreparedExchange
+  (identity String (:opaque))
   (wire byte_buf.ByteBuf (:opaque))
   (upload HttpExchangeUploadState (:opaque))
   (limits HttpExchangeLimits (:opaque))
@@ -517,6 +526,7 @@
                             0))])])]
               (HttpPrepared
                 (HttpPreparedExchange
+                  ""
                   request.bytes
                   upload
                   limits
@@ -531,6 +541,7 @@
   [request : HttpPreparedExchange]) : HttpExchangePending
   (HttpExchangePending
     (HttpExchangeHeadCursor
+      request.identity
       connection
       (HttpExchangeSending request.wire)
       request.upload
@@ -568,6 +579,56 @@
     limits
     trailer-policy
     (ExchangeBodyless)))
+
+;: Serialize the target from its URL and bind the method and canonical origin
+;: to that wire request. Only URL-prepared responses can authorize a retry.
+(define (prepare-url-bodyless
+  [method : http.HttpMethod]
+  [destination : (& url.HttpUrl)]
+  [headers : http.HttpHeaders]
+  [limits : HttpExchangeLimits]
+  [trailers : policy.HttpTrailerPolicy]) : HttpExchangePreparation
+  (let
+    [name : String "host"]
+    [identity (redirect.redirect-identity (& method) destination)]
+    (unless
+      (and (> headers.len 0) (<= headers.len (array-length headers.slots)))
+      (return (HttpPreparationRejected (HttpExchangeInvalidAuthority))))
+    (let
+      [index (http.headers-find (& headers) (byte_buf.str-as-bytes (& name)))]
+      (when
+        (< index 0)
+        (return (HttpPreparationRejected (HttpExchangeInvalidAuthority))))
+      (let
+        [field (http.headers-ref (& headers) index)]
+        (unless
+          (string.eq
+            (byte_buf.bytes-to-string (http.header-value-bytes (& field.value)))
+            (redirect.redirect-host-value destination))
+          (return (HttpPreparationRejected (HttpExchangeInvalidAuthority))))))
+    (match (prepare-bodyless
+      method
+      (http.HttpRequestTarget
+        (byte_buf.from-string (url.http-url-request-target destination)))
+      headers
+      limits
+      trailers)
+      [(HttpPrepared prepared)
+        (set! prepared.identity identity)
+        (HttpPrepared prepared)]
+      [(HttpPreparationRejected reason) (HttpPreparationRejected reason)])))
+
+;: Check the identity recorded by URL-based preparation against a retry plan.
+(define (response-matches?
+  [response : (& HttpExchangeBody)]
+  [plan : (& redirect.HttpRedirectExchange)]) : bool
+  (string.eq
+    response.cursor.identity
+    (redirect.redirect-identity (& plan.request.method) (& plan.request.url))))
+
+;: Copy the response trailer policy for the next exchange in this request.
+(define (response-trailer-policy [response : (& HttpExchangeBody)]) : policy.HttpTrailerPolicy
+  (policy.clone-http-trailer-policy (& response.cursor.trailer-policy)))
 
 ;: Adopt the connection only when request preparation succeeds.
 (define (prepare-exchange
@@ -690,14 +751,14 @@
   [transport : body.HttpBodyTransport]
   [plan : http.HttpResponseBodyPlan]
   [trailer-names : (& http.HttpHeaderNameSet)]
-  [trailer-policy : policy.HttpTrailerPolicy]) : HttpExchangeDecoderResult
+  [trailer-policy : (& policy.HttpTrailerPolicy)]) : HttpExchangeDecoderResult
   (let
     [result : body.HttpBodyDecoderNewResult
       (match plan
         [(HttpResponsePlanChunked)
           (match (trailer.response-trailer-parser-new
             limits.trailer
-            trailer-policy
+            (policy.clone-http-trailer-policy trailer-policy)
             (http.clone-http-header-name-set trailer-names))
             [(HttpResponseTrailerParserNewErr error)
               (return (ExchangeDecoderErr (HttpExchangeTrailerError error)))]
@@ -760,7 +821,7 @@
         pending.connection.adapter.transport
         response.body-plan
         (& response.trailer-names)
-        pending.trailer-policy)
+        (& pending.trailer-policy))
         [(ExchangeDecoderErr error)
           (exchange-close pending.connection)
           (HttpExchangeHeadFailed
@@ -784,6 +845,8 @@
             (HttpExchangeResponse
               (HttpExchangeBody
                 (HttpExchangeBodyCursor
+                  pending.identity
+                  pending.trailer-policy
                   pending.connection
                   response
                   decoder
@@ -1124,6 +1187,20 @@
   [pending : HttpExchangePending]
   [control : HttpExchangeControl]
   [input : (HttpExchangeUploadInput input)]) : HttpExchangeHeadStep
+  (when
+    (and
+      (upload-has-input? input)
+      (or
+        (exchange-upload-finish-accepted? (& pending))
+        (match (& pending.cursor.upload)
+          [(ExchangeNoUpload) true]
+          [_ false])))
+    (return
+      (fail-head
+        pending.cursor
+        (HttpExchangeRequestBody)
+        (HttpExchangeUnexpectedUploadInput)
+        false)))
   (drive-head pending.cursor control input))
 
 ;: Close the connection and return the body failure with its wire progress.

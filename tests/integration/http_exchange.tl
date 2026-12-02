@@ -1375,7 +1375,66 @@
               "failed finish emitted nothing")]
           [_ (io.panic "expected invalid finish failure")]))]))
 
+(define (reject-extra-input
+  [pending : exchange.HttpExchangePending]
+  [push : bool]) : unit
+  (let
+    [reads script-read-calls]
+    [writes script-write-calls]
+    [data : String "x"]
+    [trailers (http.headers-empty)]
+    (match (exchange.exchange-upload-step
+      pending
+      (exchange.HttpExchangeContinue)
+      (if push
+        (exchange.HttpExchangeUploadPush (byte_buf.str-as-bytes (& data)))
+        (exchange.HttpExchangeUploadFinish (& trailers))))
+      [(HttpExchangeHeadFailed error)
+        (test.assert-true
+          (match error.cause
+            [(HttpExchangeUnexpectedUploadInput) true]
+            [_ false])
+          "extra input rejected")]
+      [_ (io.panic "extra input accepted")])
+    (test.assert-i64-eq reads script-read-calls "no read")
+    (test.assert-i64-eq writes script-write-calls "no write")
+    (test.assert-i64-eq script-close-calls 1 "closed once")))
+
+(define (finish-empty-upload [pending : exchange.HttpExchangePending]) : exchange.HttpExchangePending
+  (when
+    (exchange.exchange-upload-finish-accepted? (& pending))
+    (return pending))
+  (let
+    [trailers (http.headers-empty)]
+    (match (exchange.exchange-upload-step
+      pending
+      (exchange.HttpExchangeContinue)
+      (exchange.HttpExchangeUploadFinish (& trailers)))
+      [(HttpExchangeHeadPending _ next) (finish-empty-upload next)]
+      [_ (io.panic "expected accepted finish")])))
+
+(define (extra-input-fixture [push : bool]) : unit
+  (reset-script "" 0)
+  (reject-extra-input
+    (started
+      (start
+        (exchange.exchange-open (script-adapter (body.HttpBodyPlainTransport)))
+        "GET"
+        (request-headers)
+        (exchange.default-exchange-limits)))
+    push)
+  (reset-script "" 0)
+  (set! script-final-after-bytes 256)
+  (reject-extra-input
+    (finish-empty-upload
+      (await-upload-input
+        (started
+          (start-upload (request-headers) (http.HttpRequestBodyFixed 0) 32))))
+    push))
+
 (define (upload-terminal-fixtures) : unit
+  (extra-input-fixture false)
+  (extra-input-fixture true)
   (reset-script "" 0)
   (match (start-upload
     (http.headers-append (request-headers) (header "Expect" "100-continue"))

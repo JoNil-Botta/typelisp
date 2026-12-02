@@ -40,6 +40,15 @@
   (CancelAfterProvider)
   (CancelWrite)
   (TimeoutRead)
+  (AdapterCancelRead)
+  (AdapterTimeoutRead)
+  (AdapterCancelWrite)
+  (AdapterTimeoutWrite)
+  (OtherRequest)
+  (OtherOrigin)
+  (OtherMethod)
+  (Unbound)
+  (Trailer)
   (BadCount)
   (Terminal)
   (NoFuel)
@@ -140,6 +149,8 @@
         [_ (challenge "secret-space")])]
     [else
       (match scenario
+        [(Trailer)
+          "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTrailer: X-Check\r\n\r\n0\r\nX-Check: ok\r\n\r\n"]
         [(or (Success) (Capped))
           "HTTP/1.1 103 Early\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"]
         [(RedirectBudget)
@@ -159,6 +170,14 @@
           "HTTP/1.1 103 Early\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"])]))
 
 (define (read-wire [context : i64] [output : (&mut bytes)]) : exchange.HttpExchangeIo
+  (when
+    (> context 0)
+    (match scenario
+      [(AdapterCancelRead)
+        (return (exchange.HttpExchangeTerminal (body.HttpBodyCancelled)))]
+      [(AdapterTimeoutRead)
+        (return (exchange.HttpExchangeTerminal (body.HttpBodyTimeout)))]
+      [_ unit]))
   (let
     [text (reply context)]
     [data : (& text bytes) (byte_buf.str-as-bytes (& text))]
@@ -249,6 +268,10 @@
         "exact frame bytes"))
     (+= writes 1)
     (match scenario
+      [(AdapterCancelWrite)
+        (return (exchange.HttpExchangeTerminal (body.HttpBodyCancelled)))]
+      [(AdapterTimeoutWrite)
+        (return (exchange.HttpExchangeTerminal (body.HttpBodyTimeout)))]
       [(BadCount) (return (exchange.HttpExchangeProgress (+ count 1)))]
       [(Terminal)
         (return (exchange.HttpExchangeTerminal (body.HttpBodyIoFailure)))]
@@ -426,8 +449,11 @@
           "all request bytes accepted")
         (test.assert-i64-eq
           counts.response-head-consumed
-          (- (string-length (reply opens)) offset)
+          (- (string-length (reply opens)) complete.wire-consumed)
           "interim and final head counts")
+        (when
+          (= scenario (Trailer))
+          (test.assert-i64-eq complete.trailers.len 1 "approved retry trailer"))
         (match disposition
           [(HttpExchangeReusable connection)
             (exchange.exchange-close connection)]
@@ -453,7 +479,7 @@
     [(AuthenticatedResponse n body)
       (test.assert-true
         (match scenario
-          [(or (Success) (Capped) (Params)) true]
+          [(or (Success) (Capped) (Params) (Trailer)) true]
           [_ false])
         "unexpected success")
       (test.assert-i64-eq n attempts "success attempts")
@@ -512,25 +538,60 @@
         (& (origin_auth.AuthCallbacks provide open control)))]
     [_ (io.panic "original fixture exchange failed")]))
 
+(define (fixture-request [approved : (& redirect.HttpRedirectExchange)]) : exchange.HttpExchangePreparation
+  (let
+    [destination
+      (match scenario
+        [(OtherRequest) (checked-url "https://unit.test/private?q=other")]
+        [(OtherOrigin) (checked-url "http://unit.test/private?q=peer-query")]
+        [_ (checked-url (url.http-url-to-string (& approved.request.url)))])]
+    [headers
+      (http.headers-append
+        (http.headers-empty)
+        (redirect.redirect-generated-field
+          "Host"
+          (redirect.redirect-host-value (& destination))))]
+    [method
+      (match scenario
+        [(OtherMethod) (http.HttpMethod (byte_buf.from-string "HEAD"))]
+        [_
+          (http.HttpMethod
+            (byte_buf.from-bytes
+              (http.method-bytes (& approved.request.method))))])]
+    [rules
+      (match (policy.trailer-policy-add
+        (policy.trailer-policy-empty)
+        (http.HttpHeaderName (byte_buf.from-string "x-check"))
+        (http.HttpHeaderPublic)
+        (policy.HttpTrailerAtMostOnce))
+        [(HttpTrailerPolicyAddOk result) result]
+        [_ (io.panic "fixture policy")])]
+    (if (= scenario (Unbound))
+      (exchange.prepare-bodyless
+        method
+        (http.HttpRequestTarget
+          (byte_buf.from-string (url.http-url-request-target (& destination))))
+        headers
+        (exchange.default-exchange-limits)
+        rules)
+      (exchange.prepare-url-bodyless
+        method
+        (& destination)
+        headers
+        (exchange.default-exchange-limits)
+        rules))))
+
 (define (public-exchange
   [context : i64]
   [approved : (& redirect.HttpRedirectExchange)]) : exchange.HttpExchangeHeadStep
   (set! read-at 0)
-  (match (exchange.exchange-start
-    (exchange.exchange-open (adapter context))
-    (http.HttpMethod (byte_buf.from-string "GET"))
-    (http.HttpRequestTarget
-      (byte_buf.from-string
-        (url.http-url-request-target (& approved.request.url))))
-    (http.headers-append
-      (http.headers-empty)
-      (redirect.redirect-generated-field
-        "Host"
-        (redirect.redirect-host-value (& approved.request.url))))
-    (exchange.default-exchange-limits)
-    (policy.trailer-policy-empty))
-    [(HttpExchangeStarted pending)
-      (exchange.exchange-head-step pending (exchange.HttpExchangeContinue))]
+  (match (fixture-request approved)
+    [(HttpPrepared request)
+      (exchange.exchange-head-step
+        (exchange.begin-prepared
+          (exchange.exchange-open (adapter context))
+          request)
+        (exchange.HttpExchangeContinue))]
     [_ (io.panic "initial start rejected")]))
 
 (define (check-follow
@@ -671,6 +732,15 @@
   (exercise (CancelAfterProvider) 1 1 0 (wire.Cancelled))
   (exercise (CancelWrite) 1 1 1 (wire.Cancelled))
   (exercise (TimeoutRead) 1 1 1 (wire.Expired))
+  (exercise (AdapterCancelRead) 1 1 1 (wire.Cancelled))
+  (exercise (AdapterTimeoutRead) 1 1 1 (wire.Expired))
+  (exercise (AdapterCancelWrite) 1 1 1 (wire.Cancelled))
+  (exercise (AdapterTimeoutWrite) 1 1 1 (wire.Expired))
+  (exercise (OtherRequest) 0 0 0 (wire.TargetMismatch))
+  (exercise (OtherOrigin) 0 0 0 (wire.TargetMismatch))
+  (exercise (OtherMethod) 0 0 0 (wire.TargetMismatch))
+  (exercise (Unbound) 0 0 0 (wire.TargetMismatch))
+  (exercise (Trailer) 1 1 1 (wire.InvalidLimits))
   (exercise (BadCount) 1 1 1 (wire.TransportFailure))
   (exercise (Terminal) 1 1 1 (wire.TransportFailure))
   (exercise (NoFuel) 1 1 1 (wire.BudgetExhausted))

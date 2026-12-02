@@ -19,10 +19,10 @@
 ;: differs from an advertised empty realm. Realm bytes are case sensitive.
 (defstruct OriginCredential
   (:cleanup close-credential)
-  (origin url.HttpOrigin)
-  (challenge i64)
-  (has-realm bool)
-  (realm byte_buf.ByteBuf)
+  (origin String (:opaque))
+  (challenge i64 (:opaque))
+  (has-realm bool (:opaque))
+  (realm byte_buf.ByteBuf (:opaque))
   (value secret.SecretBytes (:opaque) (:owned)))
 
 ;: Move the supplied secret field value into a credential for the provider's
@@ -33,7 +33,12 @@
   [has-realm : bool]
   [realm : byte_buf.ByteBuf]
   [value : secret.SecretBytes]) : OriginCredential
-  (OriginCredential origin challenge has-realm realm value))
+  (OriginCredential
+    (url.http-origin-key (& origin))
+    challenge
+    has-realm
+    (byte_buf.from-bytes (byte_buf.as-bytes (& realm)))
+    value))
 
 ;: Compare the lengths and bytes of two public metadata fields, preserving
 ;: case.
@@ -193,7 +198,8 @@
 ;: checked fields, including Host, rather than trusting cached serialized bytes.
 (define (approved-head
   [plan : (& plan redirect.HttpRedirectExchange)]
-  [limits : exchange.HttpExchangeLimits]) : ApprovedResult
+  [limits : exchange.HttpExchangeLimits]
+  [trailers : policy.HttpTrailerPolicy]) : ApprovedResult
   (unless
     (match plan.request.body-plan
       [(HttpRequestPlanNone) true]
@@ -206,8 +212,6 @@
   (let
     [origin (url.http-url-origin (& plan.request.url))]
     [target-text (url.http-url-request-target (& plan.request.url))]
-    [host-text (redirect.redirect-host-value (& plan.request.url))]
-    [host-name : String "host"]
     [headers : (& plan http.HttpHeaders)
       (redirect.redirect-request-headers (& plan.request))]
     (unless
@@ -220,25 +224,13 @@
         (<= headers.len (array-length headers.slots)))
       (return (UnapprovedTarget)))
     (when (>= headers.len limits.head.max-fields) (return (HeaderLimit)))
-    (let
-      [host-index
-        (http.headers-find headers (byte_buf.str-as-bytes (& host-name)))]
-      (when (< host-index 0) (return (UnapprovedTarget)))
-      (let
-        [host : (& plan http.HttpHeaderField)
-          (http.headers-ref headers host-index)]
-        (unless
-          (same-bytes?
-            (http.header-value-bytes (& host.value))
-            (byte_buf.str-as-bytes (& host-text)))
-          (return (UnapprovedTarget)))))
-    (match (exchange.prepare-bodyless
+    (match (exchange.prepare-url-bodyless
       (http.HttpMethod
         (byte_buf.from-bytes (http.method-bytes (& plan.request.method))))
-      (http.HttpRequestTarget (byte_buf.from-string target-text))
+      (& plan.request.url)
       (http.clone-http-headers headers)
       limits
-      (policy.trailer-policy-empty))
+      trailers)
       [(HttpPrepared prepared)
         (Approved
           (ApprovedHead
@@ -278,7 +270,7 @@
     ([choice input close-credential])
     (unless
       (and
-        (url.http-origin-eq? (& request.origin) (& choice.origin))
+        (string.eq (url.http-origin-key (& request.origin)) choice.origin)
         (>= choice.challenge 0)
         (< choice.challenge (auth.challenge-count list)))
       (return (CredentialScope)))
@@ -431,6 +423,13 @@
   (BudgetExhausted)
   (TransportFailure))
 
+;: Preserve adapter interruptions across both stages of an authenticated send.
+(define (transport-failure [signal : body.HttpBodyTerminalSignal]) : AuthFailure
+  (match signal
+    [(HttpBodyCancelled) (Cancelled)]
+    [(HttpBodyTimeout) (Expired)]
+    [_ (TransportFailure)]))
+
 ;: Transfer the final response head and body from one fresh exchange, or its
 ;: redacted failure.
 (defenum Round
@@ -508,7 +507,8 @@
                   (set! interest (exchange.HttpExchangeAdvance))]
                 [(HttpExchangeWouldBlock)
                   (set! interest (exchange.HttpExchangeWritable))]
-                [_ (return (fail-send transport (TransportFailure)))]))))))
+                [(HttpExchangeTerminal signal)
+                  (return (fail-send transport (transport-failure signal)))]))))))
     (receive-response
       (unsafe
         (exchange.receive-after-send
@@ -555,4 +555,8 @@
     [(HttpExchangeInformational _ next)
       (exchange.exchange-abandon-head next)
       (RoundFailed (TransportFailure))]
-    [(HttpExchangeHeadFailed _) (RoundFailed (TransportFailure))]))
+    [(HttpExchangeHeadFailed error)
+      (RoundFailed
+        (match error.cause
+          [(HttpExchangeTransport signal) (transport-failure signal)]
+          [_ (TransportFailure)]))]))

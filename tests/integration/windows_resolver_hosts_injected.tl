@@ -220,7 +220,7 @@
       "explicit bypass"))
   (let
     [expected : (Array i64 22)
-      (array 0 5 206 0 0 13 13 5 5 50 13 0 0 5 5 13 5 13 223 0 6 232)]
+      (array 0 5 206 0 0 13 13 5 5 50 13 223 0 5 5 13 5 13 223 0 6 232)]
     [i : i64 0]
     (while (< i 22)
       (test.assert-i64-eq (job i) (array-ref expected i) "hosts scenario")
@@ -242,6 +242,9 @@
           1
           0)
         "complete hosts before IP Helper")
+      (when
+        (= i 11)
+        (test.assert-i64-eq reads 0 "oversized size hint rejected before read"))
       (set! i (+ i 1))))
   (test.assert-i64-eq (job 0) 0 "second job")
   42)

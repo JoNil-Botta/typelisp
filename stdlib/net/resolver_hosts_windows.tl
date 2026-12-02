@@ -109,8 +109,12 @@
       (return
         (ConfigInvalid
           (config.ConfigError (ConfigWindowsHosts) 0 0 (ConfigUnavailable) 13))))
-    ;; The file can shrink between the size query and the first read.
-    ;; Only an observed byte beyond the cap proves excessive content.
+    (when
+      (> size 1048576)
+      (return
+        (ConfigInvalid
+          (config.error-at (ConfigWindowsHosts) 0 1048576 (ConfigFileTooLarge)))))
+    ;; Probe for growth after an admitted size hint.
     (let
       [probe : byte_buf.ByteBuf (byte_buf.with-capacity 1)]
       [used : i64 0]

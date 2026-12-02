@@ -15,7 +15,7 @@ This report describes the obligations a conforming TypeLisp implementation owes 
 | Source language and standard library | See the source-operation and wrapper inventories below for the available dispositions, source reachability and missing inputs. |
 | Arena invalidation (#6450, #6670, #6671) | Final arena dispositions require checked owner, borrow, mark/reset and escape evidence. |
 | [Optimizer and IR contracts (#7274)](https://github.com/JoNil-Botta/typelisp/issues/7274) | Partial. The address-taken, effect and fault classifiers below are available. Complete per-transform assumptions, invalidation, witnesses and target coverage still need a disposition. |
-| Release evidence | Unassessed. This report does not collect exact-revision proof results or Linux and Windows gate receipts. |
+| Release evidence | Unassessed. Release review still needs exact-revision proof results and Linux and Windows gate receipts. |
 
 ## Safe-code contract
 
@@ -37,7 +37,7 @@ An unsafe declaration may be called directly inside an explicit unsafe expressio
 
 The surface policy supplies IDs of the form `surface:<exact compiler spelling>`. Its safety field classifies the operation, while ordinary-source reachability describes which code can name it. The compiler's unsafe-call predicate, parsed unsafe declarations and typechecker checks provide different kinds of evidence for the policy. See [#7069](https://github.com/JoNil-Botta/typelisp/issues/7069).
 
-The ledger producer resolves calls and declaration identities for its checked roots. The family audits (#7464–#7470) own the proof obligations for those declarations. Unreviewed and submitted rows both leave substantive work outstanding. Closing a decomposition tracker such as #7275 leaves each family’s findings and witnesses to be checked. See [#7463](https://github.com/JoNil-Botta/typelisp/issues/7463).
+The ledger producer resolves calls and declaration identities for its checked roots. The family audits (#7464–#7470) own the proof obligations for those declarations. The producer verifier resolves inline tests under their named configurations and checks fixture and gate selectors against the checked source. The report links those records when available. Unreviewed and submitted rows both leave substantive work outstanding. Closing a decomposition tracker such as #7275 leaves each family’s findings and witnesses to be checked. See [#7463](https://github.com/JoNil-Botta/typelisp/issues/7463).
 
 ### Source operations
 
@@ -413,6 +413,6 @@ A valid reference can still designate a resource whose protocol has ended. Resou
 
 ## Reviewing a change
 
-Run `scripts/verify-trusted-boundary.sh` to compare a clean regeneration and exercise benign drift checks. The build uses checked local sources and the self-hosted compiler. Review changed callback identities with their host implementations and changed classifier clauses with their compiler witnesses. The SPEC claim rows are checked classifications. Changes to the meaning of surrounding prose require human review.
+Run `scripts/verify-trusted-boundary.sh` to compare a clean regeneration and exercise benign drift checks. Set `TYPELISP_BIN` to an installed self-hosted compiler to run offline. With no override, the repository resolver fetches the published seed. The report reads its evidence from the checkout. Review changed callback identities with their host implementations and changed classifier clauses with their compiler witnesses. The SPEC claim rows are checked classifications. Changes to the meaning of surrounding prose require human review.
 
 For stabilization, use the exact source revision and targets under review. Reconcile all producer rows and open findings, run the underlying witnesses and required Linux and Windows gates, then record the evidence for that revision. Publication uses the [matching bootstrap revision](../.github/workflows/docs-pages.yml).

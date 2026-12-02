@@ -124,7 +124,7 @@ the singleton `Begin` rule alongside the `While` body-list contract.
 | Checked expressions and ownership | [typechecker](../src/compiler_typecheck_core.tl), [public entry points](../src/compiler_typecheck_api.tl) | Use context-owned facts; invalidate them when their semantic inputs or owners change. |
 | Lowering storage exposure | [lowering](../src/compiler_lower.tl) | Census the expanded function before emitting its body; seed the existing address map by lexical binding, including addresses later in source order. Each lambda owns its census. Reuse the required loop traversal for the exact quick summary, with the standalone fallback on incomplete analysis. Missing or invalidated facts remain conservative. |
 | Tail-call argument storage | [lowering](../src/compiler_lower.tl) | Inspect effective arguments against formal types and prove storage survives frame release; preserve the [lowering invariants](compiler-invariants.md). |
-| Native Git checkout collisions | [index](../src/git_checkout_collision_core.tl) and [fixture](../src/git_checkout_collision_tests.tl) | Pass admitted components with their portable key lengths and use the returned directory IDs to descend. Freeze the builder after the complete walk succeeds. |
+| Native Git checkout collisions | [index](../src/git_checkout_collision_core.tl) and [fixture](../src/git_checkout_collision_tests.tl) | Pass admitted components with their portable key lengths and use the returned parent handles to descend. Freeze the builder after the complete walk succeeds. |
 | Git checkout inventory v1 | [codec](../src/git_checkout_inventory_core.tl) and [shared goldens](../src/git_checkout_inventory_tests.tl) | Use the single Git-tree preorder encoding for both host Git and native checkout. Keep materialization authority and planner metadata in the native plan. |
 | Shared IR and operands | [IR model](../src/compiler_ir_types.tl) | Extend `compiler-ir-instr-visit-uses`, `compiler-ir-instr-map` and related operand helpers instead of copying full-variant walkers. |
 | SSA rename state | [optimizer](../src/compiler_optimize.tl) | Index block/phi lookup, restore per-variable definitions along the dominator path, and capture only requested predecessor-edge values under the [SSA contract](compiler-invariants.md#ssa-renaming). |
@@ -170,11 +170,18 @@ defines this first enforced boundary and its exact configuration scope.
 
 ### Native Git checkout collision index
 
-Start an owned builder with `git-collision-new`, a caller-assigned scope and
-limits. Use a fresh scope for each builder whose parent IDs might coexist.
-`git-collision-root` returns the sentinel at node 0. Successful directory
-insertions return stable parent IDs within that scope. A file insertion
-returns `FileAdded`.
+Start an owned builder with `git-collision-new` and its limits.
+`git-collision-root` and successful directory insertions issue opaque
+`GitCollisionParent` handles for that builder. Callers can copy and store
+them, and they stay valid as the builder's storage grows. A file insertion
+returns the payload-free `FileAdded`.
+
+The linked collision module reserves a distinct builder ID with atomic
+compare-exchange, including when threads create builders concurrently.
+The counter lives outside the builder arenas and never reuses IDs, so a
+handle from a frozen builder or a rewound arena yields `InvalidParent` on
+another builder even if the same slot is live there. Creation returns
+`Overflow` if the counter is exhausted.
 
 `git-collision-insert!` takes original component bytes and the explicit
 length of the comparison key. The key can be empty or contain any byte. Two

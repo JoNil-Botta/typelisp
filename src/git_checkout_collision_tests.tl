@@ -1,4 +1,5 @@
 (import git_checkout_collision_core as collision)
+(import stdlib.arena)
 (import stdlib.byte_buf_core as buffer)
 (import stdlib.io)
 (import stdlib.iterator)
@@ -8,8 +9,8 @@
 (define (require [ok : bool] [message : (& str)]) : unit
   (unless ok (io.panic (string.copy message))))
 
-(define (new-builder [scope : i64] [limits : collision.GitCollisionLimits]) : collision.GitCollisionBuilder
-  (match (collision.git-collision-new scope limits)
+(define (new-builder [limits : collision.GitCollisionLimits]) : collision.GitCollisionBuilder
+  (match (collision.git-collision-new limits)
     [(Ok builder) builder]
     [(Err _) (io.panic "collision test builder creation failed")]))
 
@@ -73,7 +74,7 @@
 
 (define (check-binary-framing) : unit
   (let
-    [builder : collision.GitCollisionBuilder (new-builder 71 (test-limits))]
+    [builder : collision.GitCollisionBuilder (new-builder (test-limits))]
     [root : collision.GitCollisionParent
       (collision.git-collision-root (& builder))]
     [bytes : buffer.ByteBufBuilder (buffer.byte-buf-builder-new)]
@@ -163,7 +164,7 @@
 (define (check-permutations) : unit
   (for [seed (iterator.range 0 16)]
     (let
-      [builder : collision.GitCollisionBuilder (new-builder seed (test-limits))]
+      [builder : collision.GitCollisionBuilder (new-builder (test-limits))]
       [root : collision.GitCollisionParent
         (collision.git-collision-root (& builder))]
       [reverse : bool (= (% seed 2) 1)]
@@ -235,92 +236,6 @@
                 (context-is? (& error.second) "\\x41\\x6c\\x69\\x61\\x73")))
             "canonical kind context"))))))
 
-(define (check-parents-and-depth) : unit
-  (let
-    [builder : collision.GitCollisionBuilder (new-builder 1 (test-limits))]
-    [root : collision.GitCollisionParent
-      (collision.git-collision-root (& builder))]
-    (add-file (&mut builder) root "file" "file")
-    (let
-      [error : collision.GitCollisionError
-        (expect-error
-          (insert
-            (&mut builder)
-            (collision.GitCollisionParent 1 1)
-            "child"
-            ""
-            (File)))]
-      (require
-        (match (& error.class)
-          [(ParentIsFile) true]
-          [_ false])
-        "file as parent")
-      (require
-        (context-is? (& error.first) "\\x63\\x68\\x69\\x6c\\x64")
-        "child context")
-      (require
-        (context-is? (& error.second) "\\x66\\x69\\x6c\\x65")
-        "file context"))
-    (let
-      [child : collision.GitCollisionParent
-        (add-dir (&mut builder) root "one" "")]
-      [parent : collision.GitCollisionParent child]
-      (for [i (iterator.range 0 127)]
-        (set! parent (add-dir (&mut builder) parent "nested" ""))
-        (require (= parent.node (+ i 3)) "stable growing directory IDs"))
-      (add-file (&mut builder) child "sibling" "sibling")
-      (let
-        [error : collision.GitCollisionError
-          (expect-error
-            (insert
-              (&mut builder)
-              (collision.GitCollisionParent 1 -1)
-              "negative"
-              ""
-              (File)))]
-        (require
-          (match (& error.class)
-            [(InvalidParent) true]
-            [_ false])
-          "negative parent"))
-      (let
-        [error : collision.GitCollisionError
-          (expect-error
-            (insert
-              (&mut builder)
-              (collision.GitCollisionParent 1 131)
-              "future"
-              ""
-              (File)))]
-        (require
-          (match (& error.class)
-            [(InvalidParent) true]
-            [_ false])
-          "future parent"))
-      (let
-        [frozen : collision.GitCollisionIndex
-          (collision.git-collision-freeze builder)]
-        [next : collision.GitCollisionBuilder (new-builder 2 (test-limits))]
-        [next-root : collision.GitCollisionParent
-          (collision.git-collision-root (& next))]
-        [new-dir : collision.GitCollisionParent
-          (add-dir (&mut next) next-root "two" "")]
-        [new-peer : collision.GitCollisionParent
-          (add-dir (&mut next) next-root "three" "three")]
-        [error : collision.GitCollisionError
-          (expect-error (insert (&mut next) child "stale" "" (File)))]
-        (require
-          (= (collision.git-collision-frozen-usage (& frozen)).nodes 131)
-          "frozen node count")
-        (require
-          (and (= new-dir.node 1) (= new-peer.node child.node))
-          "stale ID numeric slot was reused")
-        (require
-          (match (& error.class)
-            [(InvalidParent) true]
-            [_ false])
-          "stale parent scope")))))
-
 (define (same-usage?
   [left : (& collision.GitCollisionLimits)]
   [right : (& collision.GitCollisionLimits)]) : bool
@@ -332,16 +247,102 @@
     (= left.allocation-bytes right.allocation-bytes)
     (= left.work right.work)))
 
+(define (reject-foreign-parent!
+  [builder : (&mut collision.GitCollisionBuilder)]
+  [parent : collision.GitCollisionParent]) : unit
+  (let
+    [before : collision.GitCollisionLimits
+      (collision.git-collision-usage builder)]
+    [error : collision.GitCollisionError
+      (expect-error (insert builder parent "child" "child" (File)))]
+    (require
+      (match (& error.class)
+        [(InvalidParent) true]
+        [_ false])
+      "foreign parent accepted")
+    (require
+      (same-usage? (& before) (& (collision.git-collision-usage builder)))
+      "foreign parent changed usage")))
+
+(define (check-parents-and-depth) : unit
+  (let
+    [builder : collision.GitCollisionBuilder (new-builder (test-limits))]
+    [root : collision.GitCollisionParent
+      (collision.git-collision-root (& builder))]
+    [child : collision.GitCollisionParent
+      (add-dir (&mut builder) root "one" "")]
+    [other : collision.GitCollisionBuilder (new-builder (test-limits))]
+    [other-root : collision.GitCollisionParent
+      (collision.git-collision-root (& other))]
+    [other-child : collision.GitCollisionParent
+      (add-dir (&mut other) other-root "two" "")]
+    [file-builder : collision.GitCollisionBuilder (new-builder (test-limits))]
+    [file-root : collision.GitCollisionParent
+      (collision.git-collision-root (& file-builder))]
+    [parent : collision.GitCollisionParent child]
+    ;; Each first child occupies slot 1. This includes the file, which
+    ;; returns FileAdded with no usable parent handle.
+    (add-file (&mut file-builder) file-root "file" "file")
+    (reject-foreign-parent! (&mut file-builder) child)
+    (reject-foreign-parent! (&mut other) root)
+    (reject-foreign-parent! (&mut other) child)
+    (reject-foreign-parent! (&mut builder) other-child)
+    (add-file (&mut other) other-child "child" "child")
+    (for [i (iterator.range 0 127)]
+      (set! parent (add-dir (&mut builder) parent "nested" "")))
+    ;; Reuse both an early handle and the last handle after repeated growth.
+    (add-file (&mut builder) parent "leaf" "leaf")
+    (add-file (&mut builder) child "child" "child")
+    (let
+      [frozen : collision.GitCollisionIndex
+        (collision.git-collision-freeze builder)]
+      [next : collision.GitCollisionBuilder (new-builder (test-limits))]
+      [next-root : collision.GitCollisionParent
+        (collision.git-collision-root (& next))]
+      [next-child : collision.GitCollisionParent
+        (add-dir (&mut next) next-root "three" "")]
+      (require
+        (= (collision.git-collision-frozen-usage (& frozen)).nodes 131)
+        "frozen node count")
+      (reject-foreign-parent! (&mut next) root)
+      (reject-foreign-parent! (&mut next) child)
+      (add-file (&mut next) next-child "child" "child"))))
+
+(define (first-directory-parent) : collision.GitCollisionParent
+  (let
+    [builder : collision.GitCollisionBuilder (new-builder (test-limits))]
+    [root : collision.GitCollisionParent
+      (collision.git-collision-root (& builder))]
+    (add-dir (&mut builder) root "before-rewind" "")))
+
+(define (check-replacement-parent [stale : collision.GitCollisionParent]) : unit
+  (let
+    [builder : collision.GitCollisionBuilder (new-builder (test-limits))]
+    [root : collision.GitCollisionParent
+      (collision.git-collision-root (& builder))]
+    [child : collision.GitCollisionParent
+      (add-dir (&mut builder) root "after-rewind" "")]
+    (reject-foreign-parent! (&mut builder) stale)
+    (add-file (&mut builder) child "child" "child")))
+
+(define (check-rewound-parent) : unit
+  (let
+    [scratch (arena.make)]
+    [stale : collision.GitCollisionParent
+      (with-escape scratch (first-directory-parent))]
+    (in-arena scratch (check-replacement-parent stale))
+    (arena.destroy-safe! scratch)))
+
 (define (check-budgets) : unit
   (let
-    [example : collision.GitCollisionBuilder (new-builder 20 (test-limits))]
+    [example : collision.GitCollisionBuilder (new-builder (test-limits))]
     [example-root : collision.GitCollisionParent
       (collision.git-collision-root (& example))]
     (add-file (&mut example) example-root "x" "a")
     (let
       [boundary : collision.GitCollisionLimits
         (collision.git-collision-usage (& example))]
-      [equal : collision.GitCollisionBuilder (new-builder 21 boundary)]
+      [equal : collision.GitCollisionBuilder (new-builder boundary)]
       [equal-root : collision.GitCollisionParent
         (collision.git-collision-root (& equal))]
       (add-file (&mut equal) equal-root "x" "a")
@@ -365,7 +366,7 @@
             [else (-= short.work 1)])
           (let
             [builder : collision.GitCollisionBuilder
-              (new-builder 22 (test-limits))]
+              (new-builder (test-limits))]
             [root : collision.GitCollisionParent
               (collision.git-collision-root (& builder))]
             [before : collision.GitCollisionLimits
@@ -441,7 +442,7 @@
 
 (define (check-prefix-ladder) : unit
   (let
-    [builder : collision.GitCollisionBuilder (new-builder 30 (test-limits))]
+    [builder : collision.GitCollisionBuilder (new-builder (test-limits))]
     [root : collision.GitCollisionParent
       (collision.git-collision-root (& builder))]
     [source : buffer.ByteBufBuilder (buffer.byte-buf-builder-with-capacity 128)]
@@ -495,7 +496,7 @@
 
 (define (check-wide [count : i64]) : collision.GitCollisionLimits
   (let
-    [builder : collision.GitCollisionBuilder (new-builder 40 (test-limits))]
+    [builder : collision.GitCollisionBuilder (new-builder (test-limits))]
     [root : collision.GitCollisionParent
       (collision.git-collision-root (& builder))]
     (for [i (iterator.range 0 count)]
@@ -535,6 +536,7 @@
   (check-binary-framing)
   (check-permutations)
   (check-parents-and-depth)
+  (check-rewound-parent)
   (check-budgets)
   (check-prefix-ladder)
   (require (= (check-wide 100000).edges 100000) "wide sibling count")

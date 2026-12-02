@@ -8,8 +8,8 @@
   (File))
 
 (defstruct GitCollisionParent
-  (scope i64)
-  (node i64))
+  (builder-id i64 (:opaque))
+  (node i64 (:opaque)))
 
 (defstruct GitCollisionLimits
   (nodes i64)
@@ -62,7 +62,7 @@
   (links (Array GitCollisionLink 2)))
 
 (defstruct GitCollisionBuilder
-  (scope i64 (:opaque))
+  (id i64 (:opaque))
   (limits GitCollisionLimits (:opaque))
   (used GitCollisionLimits (:opaque))
   (nodes (__tl_dyn-array GitCollisionNode) (:opaque))
@@ -94,6 +94,15 @@
   (comptime (size-of (type GitCollisionNode))))
 (define git-collision-hex : String
   "0123456789abcdef")
+
+;; One counter for this linked module, independent of all builder arenas.
+;; Only atomic accesses to the counter are allowed.
+(defstruct GitCollisionIds
+  (:opaque)
+  (last i64))
+
+(define git-collision-ids : GitCollisionIds
+  (GitCollisionIds 0))
 
 (define (git-collision-error [class : GitCollisionClass]) : GitCollisionError
   (let
@@ -148,7 +157,7 @@
     [(> used.work limit.work) (Exceeds (WorkBudget))]
     [else (Fits)]))
 
-(define (git-collision-new [scope : i64] [limits : GitCollisionLimits]) : GitCollisionStart
+(define (git-collision-new [limits : GitCollisionLimits]) : GitCollisionStart
   (let
     [used : GitCollisionLimits
       (GitCollisionLimits 1 0 0 0 (+ git-collision-record-bytes 8) 0)]
@@ -156,19 +165,41 @@
       [(Exceeds class) (Err (git-collision-error class))]
       [(Fits)
         (let
-          [nodes : (__tl_dyn-array GitCollisionNode)
-            (__tl_make-array GitCollisionNode 1)]
-          (set! (array-ref nodes 0).directory true)
-          (Ok
-            (GitCollisionBuilder
-              scope
-              limits
-              used
-              nodes
-              (buffer.byte-buf-builder-with-capacity 1))))])))
+          [counter : (MutPtr i64)
+            (unsafe
+              (ptr-addr-of git-collision-ids.last))]
+          [last : i64
+            (unsafe
+              (atomic-load counter))]
+          ;; The successful CAS reserves the ID across threads. Never
+          ;; recycle it, even after freeze or rewind of the builder's arena.
+          [id : i64 0]
+          (while (= id 0)
+            (when
+              (= last git-collision-max)
+              (return (Err (git-collision-error (Overflow)))))
+            (let
+              [next : i64 (+ last 1)]
+              [observed : i64
+                (unsafe
+                  (atomic-cas! counter last next))]
+              (if (= observed last)
+                (set! id next)
+                (set! last observed))))
+          (let
+            [nodes : (__tl_dyn-array GitCollisionNode)
+              (__tl_make-array GitCollisionNode 1)]
+            (set! (array-ref nodes 0).directory true)
+            (Ok
+              (GitCollisionBuilder
+                id
+                limits
+                used
+                nodes
+                (buffer.byte-buf-builder-with-capacity 1)))))])))
 
 (define (git-collision-root [builder : (& GitCollisionBuilder)]) : GitCollisionParent
-  (GitCollisionParent builder.scope 0))
+  (GitCollisionParent builder.id 0))
 
 (define (git-collision-usage [builder : (& GitCollisionBuilder)]) : GitCollisionLimits
   (GitCollisionLimits
@@ -426,7 +457,7 @@
   [kind : GitCollisionKind]) : GitCollisionInsert
   (when
     (or
-      (!= parent.scope builder.scope)
+      (!= parent.builder-id builder.id)
       (< parent.node 0)
       (>= parent.node builder.used.nodes))
     (return (Err (git-collision-error (InvalidParent)))))
@@ -571,5 +602,5 @@
             portable.bit)
           (set! builder.used used)
           (if directory
-            (DirectoryAdded (GitCollisionParent builder.scope id))
+            (DirectoryAdded (GitCollisionParent builder.id id))
             (FileAdded)))))))

@@ -21,19 +21,34 @@ values. Imported functions use their qualified names, such as
 line table and function entries share the same source-file index. The first
 source stop uses the recorded body span.
 
-GDB can inspect integer, Boolean and character formals with a proven scalar
-stack home while the frame holds that value. This covers arguments delivered
-in registers and then saved to the frame, as well as arguments delivered on
-the stack. An instruction breakpoint at the machine entry can precede
-parameter initialization. Use a function or source breakpoint to stop after
-the prologue. A parameter with an unproven home, an unsupported type, or a
-value materialized into separate storage can appear unavailable. Compiler
-ABI parameters carry the DWARF artificial flag.
+GDB can inspect integer, Boolean, character and floating-point parameters
+with a proven stack home. This covers arguments delivered in registers and
+then saved to the frame, as well as arguments delivered on the stack. Use a
+function or source breakpoint to stop after the prologue. A breakpoint at the
+machine entry can precede parameter initialization. Compiler ABI parameters
+carry the DWARF artificial flag.
 
-Local variables, lexical scopes and aggregate layouts are future work
-tracked in [#8238](https://github.com/JoNil-Botta/typelisp/issues/8238).
-Optimized debug builds retain line stepping and unwind data. Scalar
-parameter locations are available at opt-level 0.
+Named struct parameters use the compiler's canonical field layouts. At a
+function breakpoint, use `print argument.field` for a by-value struct and
+`print reference->field` for a struct reference or raw pointer. This covers
+one-word structs, two-word structs with contiguous or split stack homes, and
+by-value structs whose incoming pointer still addresses the source binding's
+storage. Pointer fields can refer back to the same struct type. Referent
+access in GDB uses the recorded memory address.
+
+A parameter with an unproven home appears unavailable. This includes
+move-only parameters, such as `(Box Pair)`, and indirect by-value
+parameters copied to separate writable storage. The
+location ranges end while the frame is being torn down. Struct members
+can describe supported primitives, nested named structs, and pointer-like
+types. Other member types are shown as unspecified types. Enum, tuple,
+array, view, handle and function layouts, along with additional parameter
+locations, remain open under
+[#8239](https://github.com/JoNil-Botta/typelisp/issues/8239).
+Local variables and lexical scopes are tracked in
+[#8238](https://github.com/JoNil-Botta/typelisp/issues/8238).
+Optimized debug builds retain line stepping and unwind data. Parameter
+locations are available at opt-level 0.
 
 For reproducible source identities, build with
 `TYPELISP_REMAP_PATH_PREFIX=/home/me/project=/source` and use

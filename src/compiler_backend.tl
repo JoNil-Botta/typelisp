@@ -247,11 +247,11 @@
 (define (compiler-backend-instr-uses-simd?
   [instr : (& instr compiler_ir_types.CompilerIrInstr)]) : bool
   (match instr
-    [(or (LaneId _ _ _) (Splat _ _ _ _) (VectorBinOp _) (VectorPrefix _)
-         (VectorReduce _ _ _ _ _) (VectorCompare _) (MaskBinOp _ _ _ _ _)
-         (MaskNot _ _ _) (MaskReduce _ _ _ _) (VectorLoad _ _ _ _ _)
-         (VectorStore _) (PredicatedStore _) (PredicatedLoad _) (GatherLoad _)
-         (VectorShuffle _) (TailMask _ _ _ _))
+    [(or (LaneId _ _ _) (Splat _ _ _ _) (VectorBinOp _) (VectorUnOp _)
+         (VectorPrefix _) (VectorReduce _ _ _ _ _) (VectorCompare _)
+         (MaskBinOp _ _ _ _ _) (MaskNot _ _ _) (MaskReduce _ _ _ _)
+         (VectorLoad _ _ _ _ _) (VectorStore _) (PredicatedStore _)
+         (PredicatedLoad _) (GatherLoad _) (VectorShuffle _) (TailMask _ _ _ _))
       true]
     [(SpmdCall p)
       (match (& p.backend)
@@ -2494,6 +2494,18 @@
             elem-ty
             (compiler-backend-emission-instr-diagnostic ctx source-instr)
             ctx.backend-state))]
+      [(VectorUnOp (box (fields dst op src lanes ty)))
+        (be_simd.compiler-backend-emit-vector-unop
+          (be_operand.compiler-backend-vector-mode (& ty) lanes)
+          ctx.type-segment-bases
+          ctx.assignments
+          dst
+          op
+          src
+          lanes
+          ty
+          (compiler-backend-emission-instr-diagnostic ctx source-instr)
+          ctx.backend-state)]
       [(VectorPrefix payload-box)
         (let
           [dst (deref payload-box).dst]
@@ -20859,10 +20871,10 @@
     ;; A TailCall's callee and a Store's global are symbol ids; this pass reads
     ;; them as destinations.
     [(or (TailCall name _ _) (Store name _ _)) name]
-    [(or (StoreOwned _ _ _) (VectorBinOp _) (VectorPrefix _) (VectorCompare _)
-         (Select _) (VectorStore _) (PredicatedStore _) (PredicatedLoad _)
-         (GatherLoad _) (VectorShuffle _) (CallCAbiStoreResult _)
-         (CallIndirectCAbiStoreResult _) (SpmdCall _))
+    [(or (StoreOwned _ _ _) (VectorBinOp _) (VectorUnOp _) (VectorPrefix _)
+         (VectorCompare _) (Select _) (VectorStore _) (PredicatedStore _)
+         (PredicatedLoad _) (GatherLoad _) (VectorShuffle _)
+         (CallCAbiStoreResult _) (CallIndirectCAbiStoreResult _) (SpmdCall _))
       (- 0 2)]
     [_ (compiler_ir_types.compiler-ir-instr-dst instr)]))
 
@@ -24775,6 +24787,86 @@
                   (and (>= var 0) (< var (array-length uncertain)))
                   (set! (array-ref uncertain var) true))))]))]))
 
+(defstruct CompilerBackendDwarfParameterHome
+  (first i64)
+  (second i64)
+  (indirect i64))
+
+;; The graph describes the source value. The emitted parameter's slot plan
+;; separately proves where that value's transport words have been saved.
+(define (compiler-backend-dwarf-parameter-home
+  [graph : (& graph compiler_ir_types.CompilerDebugTypeGraph)]
+  [type-id : i64]
+  [var : i64]
+  [vars : i64]
+  [assignments : compiler_regalloc.CompilerRegAssignmentTable]
+  [backend-state : be_state.CompilerBackendState]) : CompilerBackendDwarfParameterHome
+  (let
+    [node : (& graph compiler_ir_types.CompilerDebugTypeNode)
+      (& (array-ref graph.nodes type-id))]
+    [struct? (= node.kind compiler_ir_types.compiler-debug-type-struct)]
+    [scalar?
+      (and
+        (= node.kind compiler_ir_types.compiler-debug-type-scalar)
+        (> (be_scalar.compiler-backend-dwarf-scalar-encoding (& node.name)) 0))]
+    [pointer?
+      (and
+        (= node.kind compiler_ir_types.compiler-debug-type-pointer)
+        (let
+          [target (& (array-ref graph.nodes node.target))]
+          (=
+            (if (= target.kind compiler_ir_types.compiler-debug-type-forward)
+              (__tl-project-field (array-ref graph.nodes target.target) kind)
+              target.kind)
+            compiler_ir_types.compiler-debug-type-struct)))]
+    [indirect : i64
+      (if (and struct? (= node.register-words 0))
+        1
+        0)]
+    (unless
+      (or scalar? pointer? (and struct? (> node.size 0)))
+      (return (CompilerBackendDwarfParameterHome 0 0 0)))
+    (let
+      [group? (be_facts.compiler-backend-group-var? backend-state var)]
+      (when
+        (if (and struct? (= node.register-words 2))
+          (not group?)
+          group?)
+        (return (CompilerBackendDwarfParameterHome 0 0 0)))
+      (match (be_operand.compiler-backend-emit-assignment-lookup
+        backend-state
+        assignments
+        var)
+        [(Some (SpillPair first second))
+          (if group?
+            (CompilerBackendDwarfParameterHome first second 0)
+            (CompilerBackendDwarfParameterHome 0 0 0))]
+        [(Some (Spill offset))
+          (if group?
+            (CompilerBackendDwarfParameterHome offset (- offset 8) 0)
+            (CompilerBackendDwarfParameterHome offset 0 indirect))]
+        [(No)
+          (if group?
+            (CompilerBackendDwarfParameterHome
+              (be_scalar.compiler-backend-group-unassigned-word-offset
+                var
+                0
+                vars
+                assignments
+                backend-state)
+              (be_scalar.compiler-backend-group-unassigned-word-offset
+                var
+                1
+                vars
+                assignments
+                backend-state)
+              0)
+            (CompilerBackendDwarfParameterHome
+              (compiler_regalloc.compiler-reg-stack-slot-offset var)
+              0
+              indirect))]
+        [_ (CompilerBackendDwarfParameterHome 0 0 0)]))))
+
 (define (compiler-backend-dwarf-parameter-directives
   [params : (& compiler_ir_types.CompilerIrParamSeq)]
   [blocks : (& blocks compiler_ir_types.CompilerIrBlockList)]
@@ -24785,8 +24877,9 @@
   (let
     [out (text_buf.empty)]
     [extent : i64 0]
-    [kinds
+    [types
       (be_state.compiler-backend-state-debug-formals backend-state function)]
+    [graph (be_state.compiler-backend-state-debug-types backend-state)]
     (for [i (iterator.range 0 params.len)]
       (match (compiler_ir_types.compiler-ir-param-seq-borrow params i)
         [(Param _ _ var)
@@ -24800,38 +24893,41 @@
         (match (compiler_ir_types.compiler-ir-param-seq-borrow params i)
           [(Param name _ var)
             (let
-              [kind : i64
+              [type-id
                 (cond
-                  [(< i (array-length kinds)) (cast (array-ref kinds i) : i64)]
+                  [(< i (array-length types)) (array-ref types i)]
                   [(string.is-string-prefix-at name "$" 0) -1]
-                  [else 0])]
-              [offset
-                (if (and
-                  (> kind 0)
-                  (>= var 0)
-                  (< var extent)
-                  (not (array-ref uncertain var)))
-                  (match (be_operand.compiler-backend-emit-assignment-lookup
-                    backend-state
-                    assignments
-                    var)
-                    [(Some (Spill offset)) offset]
-                    [(No)
-                      (compiler_regalloc.compiler-reg-stack-slot-offset var)]
-                    [_ 0])
-                  0)]
+                  [else -2])]
+              [home : CompilerBackendDwarfParameterHome
+                (match (& graph)
+                  [(Graph graph)
+                    (if (and
+                      (>= type-id 0)
+                      (>= var 0)
+                      (< var extent)
+                      (not (array-ref uncertain var)))
+                      (compiler-backend-dwarf-parameter-home
+                        graph
+                        type-id
+                        var
+                        vars
+                        assignments
+                        backend-state)
+                      (CompilerBackendDwarfParameterHome 0 0 0))]
+                  [(None) (CompilerBackendDwarfParameterHome 0 0 0)])]
               (set!
                 out
                 (text_buf.append
                   out
                   (str_cat.str-cat
                     "    .tl_dwarf_parameter "
-                    (string.int->string
-                      (if (and (> kind 0) (= offset 0))
-                        0
-                        kind))
+                    (string.int->string type-id)
                     ", "
-                    (string.int->string offset)
+                    (string.int->string home.first)
+                    ", "
+                    (string.int->string home.second)
+                    ", "
+                    (string.int->string home.indirect)
                     ", \""
                     (be_facts.compiler-backend-escape-string (string.copy name))
                     "\"\n"))))]))

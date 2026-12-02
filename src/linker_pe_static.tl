@@ -3,6 +3,7 @@
 (import linker_static_graph as graph)
 (import linker_pe_input as input)
 (import linker_pe_resolve as resolve)
+(import linker_ar_dialect_reader as ar)
 (import linker_pe_imports as imp)
 (import linker_pe_layout as layout)
 (import linker_pe_verify as verify)
@@ -213,7 +214,14 @@
         [path (process.args-ref libraries i)]
         (when
           (> (fs.file-size-status (& path)) (- input.max-bytes libs.bytes))
-          (return (Err "COFF archive exceeds input limit")))
+          (return
+            (Err
+              (ar.diagnostic
+                (& path)
+                -1
+                -1
+                0
+                "COFF archive exceeds input limit"))))
         (try (resolve.open! (&mut libs) (& path)))))
     (try (resolve.select! (&mut g) (&mut libs) s))
     (image! (&mut g) s)))

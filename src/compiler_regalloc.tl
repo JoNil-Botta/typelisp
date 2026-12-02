@@ -7428,6 +7428,8 @@
       (let
         [dst (deref payload-box).dst]
         (live.compiler-live-set-insert set dst))]
+    [(VectorUnOp payload-box)
+      (live.compiler-live-set-insert set (deref payload-box).dst)]
     [(VectorPrefix payload-box)
       (let
         [dst (deref payload-box).dst]
@@ -28644,10 +28646,10 @@
                                 p)]
                             [(or (LaneId _ _ _) (Splat _ _ _ _)
                                  (VectorLoad _ _ _ _ _) (VectorBinOp _)
-                                 (VectorPrefix _) (PredicatedLoad _)
-                                 (GatherLoad _) (VectorShuffle _)
-                                 (VectorCompare _) (MaskBinOp _ _ _ _ _)
-                                 (MaskNot _ _ _))
+                                 (VectorUnOp _) (VectorPrefix _)
+                                 (PredicatedLoad _) (GatherLoad _)
+                                 (VectorShuffle _) (VectorCompare _)
+                                 (MaskBinOp _ _ _ _ _) (MaskNot _ _ _))
                               (set! has-vm? true)]
                             [(Select payload-box)
                               (when
@@ -30292,6 +30294,12 @@
         [lanes (deref payload-box).lanes]
         [elem-ty (& (deref payload-box).ty)]
         (compiler-reg-vector-stack-words-set! words dst lanes (& elem-ty)))]
+    [(VectorUnOp payload-box)
+      (compiler-reg-vector-stack-words-set!
+        words
+        (deref payload-box).dst
+        (deref payload-box).lanes
+        (& (deref payload-box).ty))]
     [(VectorPrefix payload-box)
       (let
         [dst (deref payload-box).dst]

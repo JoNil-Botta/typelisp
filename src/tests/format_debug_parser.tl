@@ -1,5 +1,5 @@
 ;# Exercise the stock-limit Debug derive for the real parser graph.
-;; Run with --no-prebuilt-stdlib --stdlib-root stdlib --stdlib-root src.
+;; Run the installed compiler with --no-prebuilt-stdlib --stdlib-root src.
 (import compiler_ast_types as ast)
 (import compiler_parse_core as parse)
 (import stdlib.debug)

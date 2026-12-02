@@ -664,6 +664,28 @@
   (set! builder.suffix-len (+ builder.suffix-len 1))
   (ConfigValid))
 
+(cfg test (import stdlib.test))
+
+(test
+  builder-rejects-forged-suffix
+  (match (parse-hosts (byte_buf.str-as-bytes ""))
+    [(HostsSnapshotErr _) (test.assert-true false "empty hosts")]
+    [(HostsSnapshotOk hosts)
+      (let
+        [builder : ConfigBuilder (empty-config hosts)]
+        (for [bad
+          (array
+            (dns_name.DnsName "bad..suffix" true 2)
+            (dns_name.DnsName "VALID" false 1)
+            (dns_name.DnsName "ok.test" false 1))]
+          (match (add-suffix! (&mut builder) bad (ConfigResolv) 3 12)
+            [(ConfigInvalid _) unit]
+            [(ConfigValid) (test.assert-true false "forged suffix accepted")]))
+        (test.assert-i64-eq
+          builder.suffix-len
+          0
+          "failed insertion preserves builder"))]))
+
 ;: Construct from explicit values/hosts bytes, without any ambient state.
 ;: Snapshot inputs are copied/normalized and do not alias mutable caller buffers.
 (define (from-explicit
@@ -913,25 +935,3 @@
 ;: Total ignored directives, including diagnostics omitted after the cap.
 (define (ignored-directive-count [snapshot : (& snapshot ResolverConfig)]) : i64
   snapshot.ignored-directives)
-
-(cfg test (import stdlib.test))
-
-(test
-  builder-rejects-forged-suffix
-  (match (parse-hosts (byte_buf.str-as-bytes ""))
-    [(HostsSnapshotErr _) (test.assert-true false "empty hosts")]
-    [(HostsSnapshotOk hosts)
-      (let
-        [builder : ConfigBuilder (empty-config hosts)]
-        (for [bad
-          (array
-            (dns_name.DnsName "bad..suffix" true 2)
-            (dns_name.DnsName "VALID" false 1)
-            (dns_name.DnsName "ok.test" false 1))]
-          (match (add-suffix! (&mut builder) bad (ConfigResolv) 3 12)
-            [(ConfigInvalid _) unit]
-            [(ConfigValid) (test.assert-true false "forged suffix accepted")]))
-        (test.assert-i64-eq
-          builder.suffix-len
-          0
-          "failed insertion preserves builder"))]))

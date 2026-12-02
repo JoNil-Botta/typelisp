@@ -9,6 +9,7 @@
 (import stdlib.net.resolver_policy as policy)
 (import stdlib.net.resolver_query as query)
 (import stdlib.string)
+(import stdlib.profile)
 
 (defenum Reply
   (Addresses)
@@ -213,6 +214,13 @@
           (array-ref turn.name.octets index))
         "exact search candidate order"))))
 
+(define (fill-packet! [buffer : (&mut byte_buf.ByteBuf)] [turn : (& Turn)]) : i64
+  (let
+    [out : byte_buf.ByteBuf (packet turn)]
+    (for [index (iterator.range 0 out.len)]
+      (set! (array-ref buffer.slots index) (byte_buf.ref (& out) index)))
+    out.len))
+
 (define (dispatch
   [_context : i64]
   [request : net.NetRequest]
@@ -260,14 +268,10 @@
             [(LostCapability) (Failed (net.error (UnsupportedCapability)))]
             [(Late) (Failed (net.error (TimedOut)))]
             [_
-              (let
-                [out : byte_buf.ByteBuf
-                  (packet (& (array-ref turns (- sent 1))))]
-                (for [index (iterator.range 0 out.len)]
-                  (set!
-                    (array-ref buffer.slots index)
-                    (byte_buf.ref (& out) index)))
-                (Data out.len false))])]
+              (Data
+                (with-scratch
+                  (fill-packet! (&mut buffer) (& (array-ref turns (- sent 1)))))
+                false)])]
         [_ (io.panic "unexpected adapter operation")])]
     (net.NetReply step buffer 1)))
 
@@ -441,6 +445,15 @@
     (finish)
     (expect-error
       (run (&mut state) "zero.test" (OnlyV4) 0 true)
+      (LimitExceeded))
+    (turn "slow.test." 1 (AliasFirst))
+    (turn "terminal.test." 1 (Addresses))
+    (set! first-close-tick 2610)
+    (set! close-tick 3010)
+    (expect-addresses (run (&mut state) "slow.test" (OnlyV4) 2 true) 1 false)
+    (finish)
+    (expect-error
+      (run (&mut state) "slow.test" (OnlyV4) 0 true)
       (LimitExceeded))
     (set! tick 10)))
 
@@ -695,10 +708,61 @@
     (finish)
     (set! tick 10)))
 
+(define (bare-socket-bytes) : i64
+  (let
+    [before : i64 (profile.alloc-live)]
+    (match (net.udp-bind
+      (net.NetAdapter 0 now dispatch)
+      (V4 (net.SocketAddrV4 (ip.ipv4 0 0 0 0) 0))
+      (net.NetLimits (Deadline expiry) canceled 1024))
+      [(UdpOk socket)
+        (expect
+          (net.status-ok? (net.udp-close! (&mut socket)))
+          "control socket close")]
+      [_ (io.panic "control socket bind")])
+    (- (profile.alloc-live) before)))
+
+(define (check-miss-allocations) : unit
+  (let
+    [state : resolver.Resolver (open "" "nameserver 192.0.2.1" 0)]
+    (turn "alloc.test" 1 (Addresses))
+    (let
+      [control : i64 (bare-socket-bytes)]
+      ;; The control exercises construction and close without sending a question.
+      (set! size 0)
+      (set! opened 0)
+      (set! closed 0)
+      (for [pass (iterator.range 0 32)]
+        (let
+          [positive? : bool (= (% pass 2) 0)]
+          (turn
+            "alloc.test"
+            1
+            (if positive?
+              (Addresses)
+              (LostCapability)))
+          (set! rr-ttl 0)
+          (let
+            [before : i64 (profile.alloc-live)]
+            (if positive?
+              (expect-addresses
+                (run (&mut state) "alloc.test" (OnlyV4) 1 true)
+                1
+                false)
+              (expect-error
+                (run (&mut state) "alloc.test" (OnlyV4) 1 true)
+                (TransportUnavailable
+                  (SocketError (net.error (UnsupportedCapability))))))
+            (expect
+              (<= (- (profile.alloc-live) before) control)
+              "a DNS miss retains at most one socket construction"))
+          (finish))))))
+
 (define (main) : i64
   (local-cases)
   (stop-after-planning)
   (receipt-expiry)
+  (cfg compile-profile (check-miss-allocations))
   (cache-and-reload)
   (generation-overflow)
   (search-and-rollback)

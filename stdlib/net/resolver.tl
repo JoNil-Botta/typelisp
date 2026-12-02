@@ -369,10 +369,12 @@
   (len i64)
   (family policy.FamilyPolicy))
 
+;: A detached local decision or the wire questions still to issue.
 (defenum PreparedPlan
   (Finished ResolveResult)
   (Questions WirePlan))
 
+;: Run policy and copy its bounded DNS candidates into inline wire names.
 (define (prepare
   [snapshot : (& config.ResolverConfig)]
   [input : (& str)]

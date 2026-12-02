@@ -18,6 +18,7 @@
 ;#   (query.resolve name 1 snapshot deadline
 ;#     (query.Capabilities adapter entropy canceled)))
 ;# ```
+(import stdlib.arena)
 (import stdlib.byte_buf)
 (import stdlib.iterator)
 (import stdlib.net)
@@ -89,6 +90,7 @@
   (provenance Provenance))
 
 ;: The original wire question, exact terminal identity and ordered CNAME edges.
+;: cname-expiry is the earliest absolute cache deadline in monotonic milliseconds.
 ;: cname-ttl is -1 for an empty chain, otherwise the minimum CNAME TTL in seconds.
 (defstruct AnswerIdentity
   (question wire.DnsQuestion)
@@ -98,7 +100,7 @@
   (cname-ttl i64)
   (cname-expiry i64))
 
-;: Sorted unique terminal addresses and the minimum contributing TTL in seconds.
+;: Sorted terminal addresses, minimum wire TTL in seconds and cache expiry in milliseconds.
 (defstruct PositiveAnswer
   (identity AnswerIdentity)
   (addresses policy.Addresses)
@@ -112,7 +114,7 @@
   (NoSoa)
   (SoaTtl i64 i64 i64))
 
-;: A conclusive negative and any covering terminal SOA metadata.
+;: A terminal denial, its SOA metadata and its absolute cache expiry in milliseconds.
 (defstruct NegativeAnswer
   (identity AnswerIdentity)
   (ttl NegativeTtl)
@@ -556,8 +558,21 @@
         [(Err error) (socket-failure error)]
         [(Ok) result])]))
 
+;: Construct a receive window in the active buffer arena.
+(define (receive-buffer [size : i64]) : byte_buf.ByteBuf
+  (byte_buf.from-array (__tl_make-array u8 size)))
+
+;: Prefix the encoded TCP question with its wire length.
+(define (frame-question [request : (& byte_buf.ByteBuf)]) : byte_buf.ByteBuf
+  (let
+    [size (byte_buf.len request)]
+    (byte_buf.append-bytes
+      (wire.push-u16 (byte_buf.with-capacity (+ 2 size)) size)
+      (byte_buf.as-bytes request))))
+
 ;: Connect, record the endpoint tuple, send and inspect bounded connected datagrams.
 (define (udp-io
+  [buffer : (&mut byte_buf.ByteBuf)]
   [socket : (&mut net.UdpSocket)]
   [budget : (&mut QueryBudget)]
   [attempt : Attempt]
@@ -598,12 +613,7 @@
         [(Err error) (return (socket-failure error))]
         [(Ok) unit])
       (let
-        [capacity : i64
-          (if edns?
-            1232
-            512)]
-        [buffer : byte_buf.ByteBuf
-          (byte_buf.from-array (__tl_make-array u8 capacity))]
+        [capacity : i64 (byte_buf.len buffer)]
         [source : Provenance
           (Provenance
             attempt.server-index
@@ -617,7 +627,7 @@
             [reply : net.NetIoResult
               (net.udp-receive!
                 socket
-                (byte_buf.as-mut-bytes (&mut buffer))
+                (byte_buf.as-mut-bytes buffer)
                 0
                 capacity
                 limits)]
@@ -631,7 +641,7 @@
               [result : Exchange
                 (inspect-reply
                   (byte_buf.bytes-slice-view
-                    (byte_buf.as-bytes (& buffer))
+                    (byte_buf.as-bytes buffer)
                     0
                     reply.count)
                   id
@@ -647,22 +657,17 @@
 
 ;: Write one framed question and read exactly one framed reply.
 (define (tcp-io
+  [buffer : (&mut byte_buf.ByteBuf)]
   [socket : (&mut net.TcpStream)]
   [budget : (&mut QueryBudget)]
   [attempt : Attempt]
   [question : (& wire.DnsQuestion)]
   [identity : AnswerIdentity]
   [id : u16]
-  [request : (& byte_buf.ByteBuf)]
+  [frame : (&mut byte_buf.ByteBuf)]
   [edns? : bool]) : Exchange
   (let
     [limits : net.NetLimits (exchange-limits (& (deref budget)) attempt 131072)]
-    [request-length : i64 (byte_buf.len request)]
-    [frame : byte_buf.ByteBuf
-      (wire.push-u16
-        (byte_buf.with-capacity (+ 2 request-length))
-        request-length)]
-    (set! frame (byte_buf.append-bytes frame (byte_buf.as-bytes request)))
     (match (clock-check budget attempt.deadline)
       [(Stopped error) (return (Exhausted error))]
       [(Ready _) unit])
@@ -674,27 +679,24 @@
       (unless (concrete? local) (return (failed (Network))))
       (match (net.tcp-stream-write-all!
         socket
-        (byte_buf.as-bytes (& frame))
+        (byte_buf.as-bytes frame)
         0
-        (+ 2 request-length)
+        (byte_buf.len frame)
         limits).status
         [(Err error) (return (socket-failure error))]
         [(Ok) unit])
       (match (net.tcp-stream-read-exact!
         socket
-        (byte_buf.as-mut-bytes (&mut frame))
+        (byte_buf.as-mut-bytes frame)
         0
         2
         limits).status
         [(Err error) (return (socket-failure error))]
         [(Ok) unit])
       (let
-        [length : i64
-          (cast (wire.u16-at (byte_buf.as-bytes (& frame)) 0) : i64)]
+        [length : i64 (cast (wire.u16-at (byte_buf.as-bytes frame) 0) : i64)]
         (when (= length 0) (return (failed (MalformedResponse))))
         (let
-          [buffer : byte_buf.ByteBuf
-            (byte_buf.from-array (__tl_make-array u8 length))]
           [source : Provenance
             (Provenance
               attempt.server-index
@@ -705,7 +707,7 @@
               edns?)]
           (match (net.tcp-stream-read-exact!
             socket
-            (byte_buf.as-mut-bytes (&mut buffer))
+            (byte_buf.as-mut-bytes buffer)
             0
             length
             limits).status
@@ -717,7 +719,10 @@
               (let
                 [result : Exchange
                   (inspect-reply
-                    (byte_buf.as-bytes (& buffer))
+                    (byte_buf.bytes-slice-view
+                      (byte_buf.as-bytes buffer)
+                      0
+                      length)
                     id
                     question
                     identity
@@ -752,6 +757,18 @@
         adapter
         entropy)]))
 
+;: Construct the wire request, including the length prefix for TCP.
+(define (encode-request
+  [question : (& wire.DnsQuestion)]
+  [id : u16]
+  [edns? : bool]
+  [transport : Transport]) : byte_buf.ByteBuf
+  (let
+    [raw (wire.encode-question (& question.name) question.qtype id true edns?)]
+    (match transport
+      [(Udp) raw]
+      [(Tcp) (frame-question (& raw))])))
+
 ;: Encode the question and drive the selected connected transport.
 (define (exchange-with-adapter
   [budget : (&mut QueryBudget)]
@@ -768,8 +785,45 @@
         [(EntropyUnavailable) (return (failed (EntropyFailure)))])]
     [question : wire.DnsQuestion
       (wire.DnsQuestion identity.terminal identity.question.qtype 1)]
-    [request : byte_buf.ByteBuf
-      (wire.encode-question (& question.name) question.qtype id true edns?)]
+    [scratch (arena.make)]
+    [request
+      (in-arena scratch (encode-request (& question) id edns? transport))]
+    [capacity : i64
+      (match transport
+        [(Udp)
+          (if edns?
+            1232
+            512)]
+        [(Tcp) 65535])]
+    [buffer (in-arena scratch (receive-buffer capacity))]
+    [result : Exchange
+      (connected-io
+        budget
+        attempt
+        (& question)
+        identity
+        id
+        edns?
+        transport
+        adapter
+        (&mut request)
+        (&mut buffer))]
+    (arena.destroy-safe! scratch)
+    result))
+
+;: Socket ownership and all injected callbacks stay in the caller's arena.
+(define (connected-io
+  [budget : (&mut QueryBudget)]
+  [attempt : Attempt]
+  [question : (& wire.DnsQuestion)]
+  [identity : AnswerIdentity]
+  [id : u16]
+  [edns? : bool]
+  [transport : Transport]
+  [adapter : net.NetAdapter]
+  [request : (&mut byte_buf.ByteBuf)]
+  [buffer : (&mut byte_buf.ByteBuf)]) : Exchange
+  (let
     [limits : net.NetLimits (exchange-limits (& (deref budget)) attempt 1024)]
     (match transport
       [(Udp)
@@ -779,13 +833,14 @@
             (let
               [result : Exchange
                 (udp-io
+                  buffer
                   (&mut socket)
                   budget
                   attempt
-                  (& question)
+                  question
                   identity
                   id
-                  (& request)
+                  request
                   edns?)]
               (with-close result (net.udp-close! (&mut socket))))])]
       [(Tcp)
@@ -795,13 +850,14 @@
             (let
               [result : Exchange
                 (tcp-io
+                  buffer
                   (&mut socket)
                   budget
                   attempt
-                  (& question)
+                  question
                   identity
                   id
-                  (& request)
+                  request
                   edns?)]
               (with-close result (net.tcp-stream-close! (&mut socket))))])])))
 

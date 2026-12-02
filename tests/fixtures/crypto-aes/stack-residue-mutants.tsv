@@ -16,3 +16,17 @@ shrink-gcm-key	-5	1
 shrink-gcm-seal	-6	1
 shrink-gcm-open	-7	1
 shrink-gcm-auth-failure	-8	1
+remove-p256-invalid-scalar	9	1
+remove-p256-construct	10	1
+remove-p256-generator	11	1
+remove-p256-peer	12	1
+remove-p256-invalid-peer	13	1
+remove-p256-faulted-generator	14	1
+remove-p256-faulted-peer	15	1
+shrink-p256-invalid-scalar	-9	1
+shrink-p256-construct	-10	1
+shrink-p256-generator	-11	1
+shrink-p256-peer	-12	1
+shrink-p256-invalid-peer	-13	1
+shrink-p256-faulted-generator	-14	1
+shrink-p256-faulted-peer	-15	1

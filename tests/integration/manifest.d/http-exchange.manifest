@@ -1,0 +1,2 @@
+# Public bodyless HTTP/1.1 exchange over deterministic finite-progress I/O.
+http_exchange|all|0,1,2|tests/integration/http_exchange.tl|42|-|-|-|stage-stdlib

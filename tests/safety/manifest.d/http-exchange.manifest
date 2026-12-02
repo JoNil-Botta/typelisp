@@ -1,0 +1,2 @@
+# An outstanding exchange owns the connection, rejecting pipelining at compile time.
+http_exchange_connection_reuse_reject|check-fail|tests/safety/http_exchange_connection_reuse_reject.tl|-|error[E0208]: typecheck: use of moved value `connection`

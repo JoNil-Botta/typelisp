@@ -2999,10 +2999,11 @@
 
 ;; Emit one scalar tag accessor per primary spelling and straight-line
 ;; bindings in registration order. Alias rows reuse an existing accessor.
+;; Nested `begin` trees keep expansion O(N) without quadratic `expr-list-cons`.
 (defmacro (define-parse-dispatch [function : Expr] [rows : Expr ...]) : Decls
   (let
-    [decls : ExprList (comptime.expr-list-empty)]
-    [bindings : ExprList (comptime.expr-list-empty)]
+    [decls : Expr `(begin)]
+    [bindings : Expr `out]
     [index : i64 (comptime.expr-list-length rows)]
     (while (> index 0)
       (set! index (- index 1))
@@ -3016,21 +3017,20 @@
                 [value : Expr (comptime.expr-list-nth fields 1)]
                 (set!
                   decls
-                  (comptime.expr-list-cons
-                    `(define (,tag) : i64
+                  `(begin
+                    (define (,tag) : i64
                       ,value)
-                    decls))))
+                    ,decls))))
             (set!
               bindings
-              (comptime.expr-list-cons
-                `(set! out (compiler-parse-dispatch-bind out ,spelling (,tag)))
-                bindings)))]
+              `(begin
+                (set! out (compiler-parse-dispatch-bind out ,spelling (,tag)))
+                ,bindings)))]
         [_ (comptime-error "expected (tag spelling [value])")]))
     `(begin
-      ,@decls
+      ,decls
       (define (,function [out : sym_i64_env.SymI64Env]) : sym_i64_env.SymI64Env
-        ,@bindings
-        out))))
+        ,bindings))))
 
 (define-parse-dispatch
   compiler-parse-dispatch-binops

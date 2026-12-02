@@ -111,7 +111,7 @@
       roots
       (native.HermeticInputs)
       limits
-      (builder.BindReservedProfile))
+      (profiles.reserved-profile-identity (& profile.id)))
       [(BuiltManifest value) (Ok value)]
       [(BuildRejected why) (Err why)])))
 

@@ -235,25 +235,6 @@
               (n.ForcedUndefined "")))))
       events)))
 
-(defenum ProfileBinding
-  (HashProfile)
-  (BindReservedProfile))
-
-;; A closed plan can bind a reserved identity before validation. Admission
-;; hashes the supplied record and checks that identity before any link I/O.
-(define (profile-binding
-  [profile : (& p n.NativeToolchainProfile)]
-  [binding : ProfileBinding]
-  [limits : (& l core.NativeLinkLimits)]) : codec.NativeDigestResult
-  (match binding
-    [(BindReservedProfile)
-      (match (profiles.reserved-profile-identity (& profile.id))
-        [(profiles.ReservedProfile identity)
-          (return (codec.NativeDigest identity))]
-        [_ unit])]
-    [_ unit])
-  (codec.profile-identity profile (& limits.wire)))
-
 ;: Finish binds the exact canonical profile digest. Semantic admission remains
 ;: explicit through core.validate, so unsupported requests retain diagnostics.
 (define (finish
@@ -272,8 +253,10 @@
     roots
     reproducibility
     limits
-    (HashProfile)))
+    (profiles.CustomProfile)))
 
+;; A closed plan can bind a reserved identity before validation. Admission
+;; hashes the supplied record and checks that identity before any link I/O.
 (define (finish-with-profile-binding
   [builder : NativeEventBuilder]
   [profile : (& p n.NativeToolchainProfile)]
@@ -282,7 +265,7 @@
   [roots : (__tl_dyn-array n.LogicalRoot)]
   [reproducibility : n.ReproducibilityPolicy]
   [limits : (& l core.NativeLinkLimits)]
-  [binding : ProfileBinding]) : NativeBuildResult
+  [binding : profiles.ReservedProfileIdentity]) : NativeBuildResult
   (when
     (not (core.valid-limits? limits))
     (return (BuildRejected "invalid builder limits")))
@@ -309,22 +292,30 @@
       (return
         (BuildRejected
           "live builder data exceeds the typed work/retained budget"))))
-  (match (profile-binding profile binding limits)
-    [(codec.NativeDigest identity)
-      (BuiltManifest
-        (n.NativeLinkManifest
-          (cast 1 : u32)
-          (cast 0 : u32)
-          (clone.deep profile.target)
-          (clone.deep profile.target-triple)
-          (clone.deep profile.abi)
-          output
-          artifact
-          (n.ProfileIdentity (clone.deep profile.id) profile.version identity)
-          reproducibility
-          roots
-          (take-events builder)))]
-    [_ (BuildRejected "profile canonical encoding exceeds explicit limits")]))
+  (let
+    [identity : n.ContentIdentity
+      (match binding
+        [(profiles.ReservedProfile identity) identity]
+        [(profiles.CustomProfile)
+          (match (codec.profile-identity profile (& limits.wire))
+            [(codec.NativeDigest identity) identity]
+            [_
+              (return
+                (BuildRejected
+                  "profile canonical encoding exceeds explicit limits"))])])]
+    (BuiltManifest
+      (n.NativeLinkManifest
+        (cast 1 : u32)
+        (cast 0 : u32)
+        (clone.deep profile.target)
+        (clone.deep profile.target-triple)
+        (clone.deep profile.abi)
+        output
+        artifact
+        (n.ProfileIdentity (clone.deep profile.id) profile.version identity)
+        reproducibility
+        roots
+        (take-events builder)))))
 
 ;: Artifact/export requirements use the same event stream and keep their
 ;: semantic identity even when a source or CLI event has identical payload.

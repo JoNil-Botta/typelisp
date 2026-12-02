@@ -1,13 +1,15 @@
 ;; A parameter or local that shadows a sqrt helper's name is an ordinary call
 ;; inside `foreach`, never a packed sqrt (#7009). Each map must equal calling
 ;; the bound function; `main` returns the bit mask of the maps that differ.
+;; import-shadow-map shadows stdlib `f32-sqrt` with a let-local of that name.
+;; lint-allow: unused-import -- puts stdlib `f32-sqrt` in scope to be shadowed.
 (import stdlib.math)
 
 (define kk : f32
   16.0)
 
 ;; A helper whose body is a sqrt intrinsic of a variable, but not its parameter.
-(define (pseudo [x : f32]) : f32
+(define (pseudo [_x : f32]) : f32
   (__tl_float_sqrt kk))
 
 ;; A real sqrt helper, shadowed below by a parameter and by a local.

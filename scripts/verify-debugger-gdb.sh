@@ -111,14 +111,62 @@ grep -E '^[0-9]+[[:space:]]+\(set! mutable ' "$WORK/guards.txt"
 [ "$(grep -cFx 'copied = 71' "$WORK/guards.txt")" -eq 2 ] || fail "GDB lost the copied scalar at the output store"
 grep -F 'exited normally' "$WORK/guards.txt" >/dev/null
 
+"$COMPILER" compile "$FIXTURES/structs.tl" --debug --verify-ir --opt-level 0 -o "$WORK/structs.s"
+"$COMPILER" build "$FIXTURES/structs.tl" --debug --opt-level 0 -o "$WORK/structs"
+llvm-dwarfdump --verify "$WORK/structs" > "$WORK/structs.verify" 2>&1 || {
+    cat "$WORK/structs.verify"
+    fail "struct parameter DWARF verification failed"
+}
+readelf --debug-dump=info "$WORK/structs" > "$WORK/structs.info"
+readelf --debug-dump=loc "$WORK/structs" > "$WORK/structs.locations"
+grep -F 'DW_TAG_structure_type' "$WORK/structs.info" >/dev/null
+grep -F 'DW_TAG_pointer_type' "$WORK/structs.info" >/dev/null
+grep -E 'DW_AT_data_member_location: (4|0x4)$' "$WORK/structs.info" >/dev/null
+grep -E 'DW_AT_data_member_location: (16|0x10)$' "$WORK/structs.info" >/dev/null
+grep -F 'DW_OP_piece' "$WORK/structs.locations" >/dev/null
+grep -F 'DW_OP_deref' "$WORK/structs.locations" >/dev/null
+awk '
+    /Abbrev Number:/ { unavailable = 0 }
+    /DW_AT_name .*: unavailable$/ { unavailable = 1; names++ }
+    unavailable && /DW_AT_location/ { located++ }
+    END { exit !(names == 1 && located == 0) }
+' "$WORK/structs.info" || fail "written aggregate advertised its incoming storage"
+gdb -nx -q -batch \
+    -ex "break 'structs.tl::probe'" \
+    -ex "break 'structs.tl::stack-probe'" \
+    -ex "break 'structs.tl::written'" \
+    -ex run \
+    -ex 'printf "ONE=%d,%d\n", small.lo, small.hi' \
+    -ex 'printf "PAIR=%lld,%lld\n", pair.left, pair.right' \
+    -ex 'printf "INDIRECT=%lld,%lld,%lld\n", large.head, large.middle, large.tail' \
+    -ex 'printf "REFERENCE=%lld,%lld\n", node->value, node->next->value' \
+    -ex continue \
+    -ex 'printf "STACK_PAIR=%lld,%lld\n", stacked.left, stacked.right' \
+    -ex continue -ex 'info args' \
+    -ex continue \
+    --args "$WORK/structs" > "$WORK/structs.gdb" 2>&1 || {
+    cat "$WORK/structs.gdb"
+    fail "GDB could not inspect struct parameter fields"
+}
+grep -Fx 'ONE=-17,42005' "$WORK/structs.gdb"
+grep -Fx 'PAIR=101,202' "$WORK/structs.gdb"
+grep -Fx 'INDIRECT=304,405,506' "$WORK/structs.gdb"
+grep -Fx 'REFERENCE=909,707' "$WORK/structs.gdb"
+grep -Fx 'STACK_PAIR=1101,2202' "$WORK/structs.gdb"
+grep -Fx 'unavailable = <optimized out>' "$WORK/structs.gdb"
+grep -Fx 'marker = 604' "$WORK/structs.gdb"
+grep -F 'exited normally' "$WORK/structs.gdb" >/dev/null
+
 "$COMPILER" build tools/dwarf-inventory/main.tl --stdlib-root src --stdlib-root stdlib -o "$WORK/dwarf-inventory"
-: > "$WORK/sections/sections.tsv"
-index=0
-for section in .debug_info .debug_abbrev .debug_line .debug_rnglists .debug_loclists; do
-    index=$((index + 1))
-    objcopy --dump-section "$section=$WORK/sections/$section.bin" "$WORK/debug" "$WORK/extracted"
-    printf '%s\t%s\t%s\tno\t%s.bin\n' "$index" "$section" "$(wc -c < "$WORK/sections/$section.bin")" "$section" \
-        >> "$WORK/sections/sections.tsv"
+for fixture in debug structs; do
+    : > "$WORK/sections/sections.tsv"
+    index=0
+    for section in .debug_info .debug_abbrev .debug_line .debug_rnglists .debug_loclists; do
+        index=$((index + 1))
+        objcopy --dump-section "$section=$WORK/sections/$section.bin" "$WORK/$fixture" "$WORK/extracted"
+        printf '%s\t%s\t%s\tno\t%s.bin\n' "$index" "$section" "$(wc -c < "$WORK/sections/$section.bin")" "$section" \
+            >> "$WORK/sections/sections.tsv"
+    done
+    "$WORK/dwarf-inventory" "$WORK/sections" | tee "$WORK/$fixture.scanner.txt"
+    grep -q '^units=1 ' "$WORK/$fixture.scanner.txt" || fail "TypeLisp DWARF scanner did not find one unit for $fixture"
 done
-"$WORK/dwarf-inventory" "$WORK/sections" | tee "$WORK/scanner.txt"
-grep -q '^units=1 ' "$WORK/scanner.txt" || fail "TypeLisp DWARF scanner did not find one unit"

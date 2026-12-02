@@ -3095,12 +3095,97 @@
       [(Files _ _ count) (> count 0)]
       [(No) false])))
 
+(define (compiler-backend-dwarf-scalar-encoding [name : (& str)]) : i64
+  (cond
+    [(or
+        (string.eq name "i8")
+        (string.eq name "i16")
+        (string.eq name "i32")
+        (string.eq name "i64"))
+      5]
+    [(or
+        (string.eq name "u8")
+        (string.eq name "u16")
+        (string.eq name "u32")
+        (string.eq name "u64"))
+      7]
+    [(or (string.eq name "f32") (string.eq name "f64")) 4]
+    [(string.eq name "bool") 2]
+    [(string.eq name "char") 8]
+    [else 0]))
+
+(define (compiler-backend-dwarf-type-directives
+  [graph : (& graph compiler_ir_types.CompilerDebugTypeGraph)]) : String
+  (let
+    [out (text_buf.empty)]
+    (for [i (iterator.range 0 graph.node-count)]
+      (let
+        [node : (& graph compiler_ir_types.CompilerDebugTypeNode)
+          (& (array-ref graph.nodes i))]
+        [encoding
+          (if (= node.kind compiler_ir_types.compiler-debug-type-scalar)
+            (compiler-backend-dwarf-scalar-encoding (& node.name))
+            0)]
+        [tag : i64
+          (cond
+            [(> encoding 0) 0x24]
+            [(= node.kind compiler_ir_types.compiler-debug-type-struct) 0x13]
+            [(= node.kind compiler_ir_types.compiler-debug-type-pointer) 0x0f]
+            [(= node.kind compiler_ir_types.compiler-debug-type-forward) 0]
+            [else 0x3b])]
+        (set!
+          out
+          (text_buf.append
+            out
+            (str_cat.str-cat
+              "    .tl_dwarf_type "
+              (string.int->string tag)
+              ", "
+              (string.int->string node.size)
+              ", "
+              (string.int->string
+                (if (> encoding 0)
+                  encoding
+                  node.target))
+              ", \""
+              (be_facts.compiler-backend-escape-string
+                (string.copy (& node.name)))
+              "\"\n")))
+        (when
+          (= tag 0x13)
+          (for [m
+            (iterator.range
+              node.first-member
+              (+ node.first-member node.member-count))]
+            (let
+              [member : (& graph compiler_ir_types.CompilerDebugTypeMember)
+                (& (array-ref graph.members m))]
+              (set!
+                out
+                (text_buf.append
+                  out
+                  (str_cat.str-cat
+                    "    .tl_dwarf_member "
+                    (string.int->string member.type)
+                    ", "
+                    (string.int->string member.offset)
+                    ", \""
+                    (be_facts.compiler-backend-escape-string
+                      (string.copy (& member.name)))
+                    "\"\n"))))))))
+    (text_buf.render out)))
+
 (define (compiler-backend-dwarf-unit-directive
   [target : be_state.CompilerBackendTarget]
   [index : (& be_state.CompilerBackendSourceSpanIndex)]
   [spans : (& compiler_ir_types.CompilerSourceSpans)]) : String
   (if (compiler-backend-dwarf-unit? target index)
     (let
+      [types
+        (match (be_state.compiler-backend-state-debug-types
+          (be_state.CompilerBackendState index.backend-state.address))
+          [(Graph graph) (compiler-backend-dwarf-type-directives (& graph))]
+          [(None) ""])]
       [main-file
         (match (compiler_ir_types.compiler-source-spans-lookup-location
           spans
@@ -3114,14 +3199,17 @@
         ;; in-process assembler recognizes these directives before macros.
         "    .macro .tl_dwarf_unit file\n    .endm\n"
         "    .macro .tl_dwarf_function file, name\n    .endm\n"
-        "    .macro .tl_dwarf_parameter kind, offset, name\n    .endm\n"
+        "    .macro .tl_dwarf_parameter type, offset, second, indirect, name\n    .endm\n"
+        "    .macro .tl_dwarf_type tag, size, operand, name\n    .endm\n"
+        "    .macro .tl_dwarf_member type, offset, name\n    .endm\n"
         "    .macro .tl_dwarf_home\n    .endm\n"
         "    .tl_dwarf_unit "
         (string.int->string
           (if (> main-file 0)
             main-file
             1))
-        "\n"))
+        "\n"
+        types))
     ""))
 
 (defstruct CompilerBackendDebugPosition
@@ -5392,6 +5480,35 @@
         instr-diag
         "backend: CompilerIrInstr.Word src must be a register-group var")]))
 
+(define (compiler-backend-group-unassigned-word-offset
+  [var : i64]
+  [index : i64]
+  [vars : i64]
+  [assignments : compiler_regalloc.CompilerRegAssignmentTable]
+  [backend-state : be_state.CompilerBackendState]) : i64
+  (if (= index 0)
+    (if (be_operand.compiler-backend-addressable-group-var? backend-state var)
+      (be_operand.compiler-backend-group-word0-slot
+        var
+        vars
+        assignments
+        backend-state)
+      (compiler-backend-group-legacy-word0-slot var))
+    (if (=
+      (let
+        [live-set
+          (be_state.compiler-backend-function-state-live-set
+            (be_state.compiler-backend-state-function-state backend-state)
+            be_state.compiler-backend-function-live-set-addressable-group-vars)]
+        (compiler_liveness.compiler-live-set-word-count live-set))
+      0)
+      (compiler-backend-group-legacy-word1-slot
+        var
+        vars
+        assignments
+        backend-state)
+      (compiler-backend-group-word1-slot var vars assignments backend-state))))
+
 ;; The assembly operand (register name or memory slot) holding word `index`
 ;; of a register-group var, regardless of how the allocator homed it. Used by the
 ;; call/return/param ABI to move group words to/from the ABI registers.
@@ -5456,36 +5573,12 @@
           (if (be_facts.compiler-backend-group-var? backend-state var)
             (be_operand.compiler-backend-frame-offset-with-backend-state
               backend-state
-              (if (= index 0)
-                (if (be_operand.compiler-backend-addressable-group-var?
-                  backend-state
-                  var)
-                  (be_operand.compiler-backend-group-word0-slot
-                    var
-                    vars
-                    assignments
-                    backend-state)
-                  (compiler-backend-group-legacy-word0-slot var))
-                (if (=
-                  (let
-                    [function-state-live-set
-                      (be_state.compiler-backend-function-state-live-set
-                        (be_state.compiler-backend-state-function-state
-                          backend-state)
-                        be_state.compiler-backend-function-live-set-addressable-group-vars)]
-                    (compiler_liveness.compiler-live-set-word-count
-                      function-state-live-set))
-                  0)
-                  (compiler-backend-group-legacy-word1-slot
-                    var
-                    vars
-                    assignments
-                    backend-state)
-                  (compiler-backend-group-word1-slot
-                    var
-                    vars
-                    assignments
-                    backend-state))))
+              (compiler-backend-group-unassigned-word-offset
+                var
+                index
+                vars
+                assignments
+                backend-state))
             (be_operand.compiler-backend-slot-with-backend-state
               backend-state
               (+ var index))))])))

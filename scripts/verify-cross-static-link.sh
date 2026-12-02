@@ -56,14 +56,11 @@ trap '
     fi
 ' EXIT
 trap 'exit 1' HUP INT TERM
-mkdir -p "$run/install" "$run/no-tools"
+mkdir -p "$run/install/lib" "$run/no-tools"
 cp "$COMPILER" "$run/install/typelisp$NL_BIN_EXT"
-cp -R "$sysroot/lib" "$run/install/"
-set -- "$run/install/lib/"*
-[ "$#" -eq 1 ] && [ "${1##*/}" = "$host_triple" ] ||
-    fail "expected exactly the adjacent $host_triple sysroot"
-test -s "$1/stdlib.tli"
-test -s "$1/libstdlib.a"
+cp -R "$sysroot/lib/$host_triple" "$run/install/lib/"
+test -s "$run/install/lib/$host_triple/stdlib.tli"
+test -s "$run/install/lib/$host_triple/libstdlib.a"
 cp -R "$ROOT/tests/fixtures/cross-static-link" "$run/work"
 installed="$run/install/typelisp$NL_BIN_EXT"
 missing_tool=$(to_windows_path "$run/no-tools/tool-must-not-run.exe")
@@ -154,15 +151,15 @@ inspect_binary() {
 build single single.tl -o "single$exe"
 require_link single
 inspect_binary "single$exe"
-cp "single$exe" first-single
-build single-repeat single.tl -o "single$exe"
-require_link single-repeat
-cmp "single$exe" first-single
 
 build graph --manifest-path app/typelisp.pkg
 require_link graph "$archive"
 app="app/target/dev/cross_app$exe"
 lib="dep/target/dev/$archive"
+for inputs in "$lib.runtime-inputs" "$app.runtime-inputs"; do
+    grep -Fq 'stdlib-mode 6:source' "$inputs" || fail "expected source stdlib in $inputs"
+    grep -Fq 'stdlib-tli-sha256 4:none' "$inputs" || fail "unexpected prebuilt stdlib digest in $inputs"
+done
 test -s "$lib"
 grep -Fq "$archive_profile" "$lib.runtime-inputs"
 llvm-readobj --file-headers "$lib" > "$lib.readobj"

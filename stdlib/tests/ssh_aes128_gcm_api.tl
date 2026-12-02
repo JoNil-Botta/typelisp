@@ -9,6 +9,7 @@
 (import stdlib.crypto_secret as secret)
 (import stdlib.byte_buf as buf)
 (import stdlib.iterator)
+(import stdlib.string)
 (import stdlib.io)
 (import stdlib.test)
 (cfg test (import stdlib.crypto_aes128_gcm as gcm))
@@ -290,6 +291,86 @@
           [(Opened _ _ _) unit]
           [_ (io.panic "split packet authentication")])
         (ssh.close-open r)))))
+
+(define (check-install-status [usage : (& ssh.SshUsage)] [rekey? : bool]) : unit
+  (test.assert-true
+    (match usage.status
+      [(Ready) (not rekey?)]
+      [(RekeyRequired) rekey?]
+      [_ false])
+    "installed direction reflects nonce headroom"))
+
+(define (check-seal-install
+  [result : ssh.SshSealStateResult]
+  [valid? : bool]
+  [rekey? : bool]) : unit
+  (match result
+    [(InvalidSealState) (test.assert-true (not valid?) "seal reserve rejected")]
+    [(SealStateOk state)
+      (test.assert-true valid? "seal requires the full reserve")
+      (check-install-status (ssh.seal-usage (& state)) rekey?)
+      (ssh.close-seal state)]))
+
+(define (check-open-install
+  [result : ssh.SshOpenStateResult]
+  [valid? : bool]
+  [rekey? : bool]) : unit
+  (match result
+    [(InvalidOpenState) (test.assert-true (not valid?) "open reserve rejected")]
+    [(OpenStateOk state)
+      (test.assert-true valid? "open requires the full reserve")
+      (check-install-status (ssh.open-usage (& state)) rekey?)
+      (ssh.close-open state)]))
+
+(define (install-boundary
+  [iv : String]
+  [reserve : i64]
+  [valid? : bool]
+  [rekey? : bool]) : unit
+  (let
+    [zero : u32 (cast 0 : u32)]
+    [p : ssh.SshPolicy (policy)]
+    (set! p.reserve.packets reserve)
+    (check-seal-install
+      (ssh.new-seal
+        (ssh.ClientSeal
+          (ssh.ClientToServer (material (key-hex true) (string.copy (& iv)))))
+        zero
+        p
+        (& (limits)))
+      valid?
+      rekey?)
+    (check-seal-install
+      (ssh.rekey-seal
+        (ssh.SealHandoff
+          (sender (key-hex false) (iv-hex false) zero)
+          (ssh.ClientSeal
+            (ssh.ClientToServer (material (key-hex true) (string.copy (& iv))))))
+        zero
+        p
+        (& (limits)))
+      valid?
+      rekey?)
+    (check-open-install
+      (ssh.new-open
+        (ssh.ServerOpen
+          (ssh.ClientToServer (material (key-hex true) (string.copy (& iv)))))
+        zero
+        p
+        (& (limits)))
+      valid?
+      rekey?)
+    (check-open-install
+      (ssh.rekey-open
+        (ssh.OpenHandoff
+          (receiver (key-hex false) (iv-hex false) zero)
+          (ssh.ServerOpen
+            (ssh.ClientToServer (material (key-hex true) (string.copy (& iv))))))
+        zero
+        p
+        (& (limits)))
+      valid?
+      rekey?)))
 
 (define (boundaries) : unit
   (let
@@ -591,6 +672,11 @@
   (arithmetic)
   (invalid-inputs)
   (server-direction)
+  (install-boundary "01020304ffffffffffffffff" 1 true true)
+  (install-boundary "01020304ffffffffffffffff" 2 false false)
+  (install-boundary "01020304fffffffffffffffe" 2 true true)
+  (install-boundary "01020304fffffffffffffffd" 2 true false)
+  (install-boundary "010203040000000000000000" 2 true false)
   (boundaries)
   (mutations)
   (splits)

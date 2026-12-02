@@ -431,6 +431,14 @@ stdlib/tests/crypto_aes_raw_reject.tl|fail|cannot hold by value the opaque type 
 stdlib/tests/crypto_aes_rounds_reject.tl|fail|encrypt-checked! requires unsafe context
 stdlib/tests/crypto_aes_composed_reject.tl|fail|encrypt-composed-128! requires unsafe context
 stdlib/tests/crypto_secret_inline.tl|pass|-
+stdlib/tests/ssh_aes128_gcm_equality.tl|pass|-
+stdlib/tests/ssh_aes128_gcm/wrong_role.tl|fail|type mismatch
+stdlib/tests/ssh_aes128_gcm/clone.tl|fail|gen-clone: unsupported cleanup-owning type
+stdlib/tests/ssh_aes128_gcm/moved.tl|fail|use of moved value
+stdlib/tests/ssh_aes128_gcm/iv.tl|fail|opaque
+stdlib/tests/ssh_aes128_gcm/structural_eq_seal.tl|fail|needs its canonical owner hook eq-ssh-seal-state
+stdlib/tests/ssh_aes128_gcm/structural_eq_open.tl|fail|needs its canonical owner hook eq-ssh-open-state
+stdlib/tests/ssh_aes128_gcm/borrow.tl|fail|cannot move borrowed place
 stdlib/tests/crypto_secret_unsafe_accessor_reject.tl|fail|crypto_secret/fixed-read-pointer requires unsafe context
 stdlib/tests/crypto_secret_storage_read_reject.tl|fail|cannot hold by value the opaque type stdlib.crypto_secret/SecretStorage
 stdlib/tests/crypto_secret_clone_reject.tl|fail|gen-clone: unsupported cleanup-owning type struct_22_stdlibZ2ecrypto_secret11_SecretFixed at clone.deep

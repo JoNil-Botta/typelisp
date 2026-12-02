@@ -117,6 +117,11 @@
   (usage SshUsage (:opaque))
   (client? bool (:opaque)))
 
+;; Neither direction exports a structural equality hook. Built-in = and !=
+;; accept matching by-value types, including opaque-field cleanup owners.
+;; For these memory-class states they compare operand addresses (which can
+;; include temporaries), without reading key or IV bytes for comparison.
+;; Aggregate-level opacity would also prevent callers from owning the state.
 ;: Move-only outbound owner. A mutable borrow serializes packet invocations.
 (defstruct SshSealState
   (:cleanup close-seal)
@@ -148,10 +153,9 @@
   (OpenStateOk SshOpenState (:owned))
   (InvalidOpenState))
 
-;: A fresh invocation is available at the current counter. Signal rekey
-;: when all remaining invocations may be needed for the reserved exchange.
+;: Invocations available strictly after the current one. This fits even at counter zero.
 (unsafe
-  (define (nonce-headroom? [iv : (Ptr u8)] [reserve : i64]) : bool
+  (define (invocations-after-current [iv : (Ptr u8)]) : u64
     (let
       [counter : u64 (cast 0 : u64)]
       (for [i (iterator.range 4 12)]
@@ -163,7 +167,7 @@
               (unsafe
                 (ptr-read (ptr-offset iv i)))
               : u64))))
-      (>= (bit-not counter) (cast reserve : u64)))))
+      (bit-not counter))))
 
 ;: Validate and install fresh KDF material. Clean both inputs on failure.
 (define (new-direction
@@ -183,24 +187,35 @@
         (InvalidDirection)]
       [(SecretReadOk iv)
         (let
-          [status : SshStatus
-            (if (unsafe
-              (nonce-headroom? iv p.reserve.packets))
-              (Ready)
-              (RekeyRequired))]
-          (match (gcm.new material.key)
-            [(GcmKeyOk context)
-              (DirectionOk
-                (SshDirection
-                  context
-                  material.iv
-                  p
-                  limits.max-packet-length
-                  (SshUsage (SshVolume 0 0 0) 0 sequence status)
-                  client?))]
-            [(GcmKeyErr _)
-              (secret.close-bytes material.iv)
-              (InvalidDirection)]))])
+          [after : u64
+            (unsafe
+              (invocations-after-current iv))]
+          [reserve : u64 (cast p.reserve.packets : u64)]
+          ; Policy validation guarantees reserve >= 1. Count the current IV
+          ; by subtracting one from the requirement, never by adding to after.
+          (if (< after (- reserve (cast 1 : u64)))
+            (begin
+              (close-material material)
+              (InvalidDirection))
+            (match (gcm.new material.key)
+              [(GcmKeyOk context)
+                (DirectionOk
+                  (SshDirection
+                    context
+                    material.iv
+                    p
+                    limits.max-packet-length
+                    (SshUsage
+                      (SshVolume 0 0 0)
+                      0
+                      sequence
+                      (if (< after reserve)
+                        (RekeyRequired)
+                        (Ready)))
+                    client?))]
+              [(GcmKeyErr _)
+                (secret.close-bytes material.iv)
+                (InvalidDirection)])))])
     (begin
       (close-material material)
       (InvalidDirection))))
@@ -300,11 +315,10 @@
             [(or (< i 4) (not (room? (& used) (& d.policy.hard) 16)))
               (Exhausted)]
             [(or
-                (not
+                (<
                   (unsafe
-                    (nonce-headroom?
-                      (ptr-cast iv : (Ptr u8))
-                      d.policy.reserve.packets)))
+                    (invocations-after-current (ptr-cast iv : (Ptr u8))))
+                  (cast d.policy.reserve.packets : u64))
                 (soft-reached? (& used) (& d.policy.soft)))
               (RekeyRequired)]
             [else (Ready)])]

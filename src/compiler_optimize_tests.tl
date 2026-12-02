@@ -62416,6 +62416,105 @@ done:
     [(BinOp d (Add) (Var 4) (I64 1) _) (= d dst)]
     [_ false]))
 
+;; --- copy_call: a second induction variable folded onto the counter ----------
+;;
+;; `dst[p] = src[i]; p++; i++`: the destination is indexed by its own phi `%12`
+;; (seed `start`, step `%13 = %12 + 1`, back value the copy `%14`), and the exit
+;; block reads `p`'s last value through `%14`. Knobs: `step` (only 1 folds),
+;; `redefine?` gives `%12` a second definition in the body, `step-first?` puts
+;; `p`'s step before the counter's, where its folded form could not read `inext`.
+(define (opt-cc-iv-test-function
+  [step : i64]
+  [redefine? : bool]
+  [step-first? : bool]) : ir.CompilerIrFunction
+  (let
+    [counter-step : String "  %8 = add %4, 1 : i64\n"]
+    [p-step : String
+      (str_cat.str-cat "  %13 = add %12, " (string.int->string step) " : i64\n")]
+    (irt.func
+      (str_cat.str-cat
+        "function @cc_iv(src=%0:u64, bound=%1:i64, dst=%2:u64, start=%11:i64) -> i64 vars 20 {\n"
+        "entry:\n"
+        "  jump while_body.41__bce_guard\n"
+        "while_body.41__bce_guard:\n"
+        "  %3 = lt 0, %1 : i64\n"
+        "  branch %3, while_body.41__bce_fast, cc.exit\n"
+        "while_body.41__bce_fast:\n"
+        "  %4 = phi [0, while_body.41__bce_guard], [%8, while_body.41__bce_fast] : i64\n"
+        "  %12 = phi [%11, while_body.41__bce_guard], [%14, while_body.41__bce_fast] : i64\n"
+        "  %5 = gep %0, %4 : u8\n"
+        "  %6 = load %5 : u8\n"
+        "  %7 = gep %2, %12 : u8\n"
+        "  store_ptr %7, %6 : u8\n"
+        (if step-first?
+          (str_cat.str-cat p-step counter-step)
+          (str_cat.str-cat counter-step p-step))
+        (if redefine?
+          "  %12 = mov %8 : i64\n"
+          "")
+        "  %14 = mov %13 : i64\n"
+        "  %9 = lt %8, %1 : i64\n"
+        "  branch %9, while_body.41__bce_fast, cc.exit\n"
+        "cc.exit:\n"
+        "  %15 = phi [%11, while_body.41__bce_guard], [%14, while_body.41__bce_fast] : i64\n"
+        "  return %15\n"
+        "}\n"))))
+
+(define (opt-cc-iv-test-has?
+  [out : (& out ir.CompilerIrFunction)]
+  [want : (-> (& ir.CompilerIrInstr) bool)]) : bool
+  (let
+    [blocks (opt.opt-function-blocks out)]
+    (any? [index (iterator.range 0 (opt-gc-test-block-instr-count blocks 2))]
+      (want (& (opt-gc-test-instr-at blocks 2 index))))))
+
+(define (opt-cc-iv-test-copy-call? [instr : (& ir.CompilerIrInstr)]) : bool
+  (match instr
+    [(Call _ name _ _) (cbi.compiler-builtin-backend-tl-mem-copy-fwd-id? name)]
+    [_ false]))
+
+;; `%12 = add %11, %4`: p rebuilt from the seed and the counter.
+(define (opt-cc-iv-test-p-rebuilt? [instr : (& ir.CompilerIrInstr)]) : bool
+  (match instr
+    [(BinOp 12 (Add) (Var 11) (Var 4) _) true]
+    [_ false]))
+
+;; `%13 = add %11, %8`: p's exit value from the seed and `inext` (the bound).
+(define (opt-cc-iv-test-exit-rebuilt? [instr : (& ir.CompilerIrInstr)]) : bool
+  (match instr
+    [(BinOp 13 (Add) (Var 11) (Var 8) _) true]
+    [_ false]))
+
+(define (opt-cc-iv-test-phi? [instr : (& ir.CompilerIrInstr)]) : bool
+  (match instr
+    [(Phi 12 _ _) true]
+    [_ false]))
+
+(define (opt-cc-iv-test-refused? [out : (& out ir.CompilerIrFunction)]) : bool
+  (and
+    (not (opt-cc-iv-test-has? out opt-cc-iv-test-copy-call?))
+    (opt-cc-iv-test-has? out opt-cc-iv-test-phi?)))
+
+(define (compiler-optimize-copy-call-derived-iv-self-test) : i64
+  (let
+    [folded : ir.CompilerIrFunction
+      (opt-copy-call-function (opt-cc-iv-test-function 1 false false))]
+    [step2 : ir.CompilerIrFunction
+      (opt-copy-call-function (opt-cc-iv-test-function 2 false false))]
+    [redefined : ir.CompilerIrFunction
+      (opt-copy-call-function (opt-cc-iv-test-function 1 true false))]
+    [step-first : ir.CompilerIrFunction
+      (opt-copy-call-function (opt-cc-iv-test-function 1 false true))]
+    (cond
+      [(not (opt-cc-iv-test-has? (& folded) opt-cc-iv-test-copy-call?)) 1]
+      [(opt-cc-iv-test-has? (& folded) opt-cc-iv-test-phi?) 2]
+      [(not (opt-cc-iv-test-has? (& folded) opt-cc-iv-test-p-rebuilt?)) 3]
+      [(not (opt-cc-iv-test-has? (& folded) opt-cc-iv-test-exit-rebuilt?)) 4]
+      [(not (opt-cc-iv-test-refused? (& step2))) 10]
+      [(not (opt-cc-iv-test-refused? (& redefined))) 20]
+      [(not (opt-cc-iv-test-refused? (& step-first))) 30]
+      [else 42])))
+
 (define (compiler-optimize-copy-call-self-test) : i64
   (let
     [c1 : ir.CompilerIrFunction
@@ -70615,6 +70714,13 @@ return 0" true)
     (compiler-optimize-copy-call-self-test)
     42
     "an element copy in a __bce_fast clone becomes one tl_mem_copy_fwd (bytes) or tl_mem_copy8_fwd (i64 slots) call, with an invariant+counter destination index admitted and idempotently, and a bump-first loop (geps on the counter's next) left a loop; checked, unsupported-width, wrong-predecessor, non-unit-step, invariant-index, two-store, mismatched-width, below-floor and constant-value loops do not"))
+
+(test
+  copy-call-derived-iv
+  (test.assert-i64-eq
+    (compiler-optimize-copy-call-derived-iv-self-test)
+    42
+    "a byte copy whose destination has its own induction variable, stepping with the zero-seeded counter, folds it to seed + counter and becomes one tl_mem_copy_fwd with the exit value seed + bound; a step of 2, a redefined phi and a step ahead of the counter's do not"))
 
 (test
   string-literal-length-fold
@@ -84770,6 +84876,10 @@ done:
     42
     "compiler-optimize-copy-call-self-test")
   (test.assert-i64-eq
+    (compiler-optimize-copy-call-derived-iv-self-test)
+    42
+    "compiler-optimize-copy-call-derived-iv-self-test")
+  (test.assert-i64-eq
     (compiler-optimize-string-literal-length-self-test)
     42
     "compiler-optimize-string-literal-length-self-test")
@@ -87125,6 +87235,67 @@ inl.entry.0.cont:
                 (ast.ast-node-pool-reader-type-segment-bases)
                 (& (array-ref fns.slots 0)))
               "")])])))
+
+;; A u64 loop phi `%2` stepping by 7, whose back edge passes a `%6 >= <limit>`
+;; exit one block above the unconditional latch. The data-dependent exit keeps
+;; the loop from being fully unrolled. `guard` is the step block's tail.
+(define (opt-cvp-shift-loop-ir [guard : String]) : String
+  (opt-cvp-range-test-render
+    (str_cat.str-cat
+      "function @shift_loop(x=%0:u64, m=%1:u64) -> u64 vars 12 {
+       entry:
+         jump head
+       head:
+         %2 = phi [0, entry], [%6, cont] : u64
+         %3 = phi [0, entry], [%5, cont] : u64
+         %4 = shl %0, %2 : u64
+         %5 = bit_or %3, %4 : u64
+         %8 = bit_and %5, %1 : u64
+         %9 = eq %8, 0 : u64
+         branch %9, done, step
+       step:
+         %6 = add %2, 7 : u64
+"
+      guard
+      "       cont:
+         jump head
+       done:
+         return %5
+       stop:
+         return 0
+       }")))
+
+(test
+  cvp-range-loop-guard-bounds-shift-count
+  ;; The guard bounds the phi to [0, 63] from the latch's predecessor chain, so
+  ;; the shift count is masked into the form the backend reads as proven.
+  (test.assert-true
+    (string.contains
+      (&
+        (opt-cvp-shift-loop-ir
+          "         %7 = ge %6, 64 : u64
+         branch %7, stop, cont
+"))
+      "bit_and %2, 63 : u64")
+    "a loop guard below 64 proves the u64 shift count in range")
+  ;; A guard at 65 lets the count reach 64: no proof.
+  (test.assert-true
+    (not
+      (string.contains
+        (&
+          (opt-cvp-shift-loop-ir
+            "         %7 = ge %6, 65 : u64
+         branch %7, stop, cont
+"))
+        ", 63 : u64"))
+    "a guard admitting 64 leaves the shift count unproven")
+  ;; No guard at all: no proof.
+  (test.assert-true
+    (not
+      (string.contains
+        (& (opt-cvp-shift-loop-ir "         jump cont\n"))
+        ", 63 : u64"))
+    "an unguarded count stays unproven"))
 
 (test
   cvp-range-wrapping-safe-and-rewrites

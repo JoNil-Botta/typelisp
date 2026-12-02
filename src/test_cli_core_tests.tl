@@ -1620,12 +1620,12 @@
       (compiler_load.compiler-load-normalize-path
         "repo/tests/integration/hello.tl")]
     (and
-      (tltest.tltest-package-manifest-managed-integration-source-with?
-        integration-source
+      (tltest.tltest-package-reserved-fixture-source?
+        (string.copy (& integration-source))
         (owned_view.compiler-owned-shared-view tests-prefix)
         true)
       (not
-        (tltest.tltest-package-manifest-managed-integration-source-with?
+        (tltest.tltest-package-reserved-fixture-source?
           integration-source
           (owned_view.compiler-owned-shared-view tests-prefix)
           false))

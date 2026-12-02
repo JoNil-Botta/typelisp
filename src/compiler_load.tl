@@ -182,6 +182,16 @@
   (CompilerLoadNoPath)
   (CompilerLoadSomePath String))
 
+(defenum CompilerLoadRootPath
+  (RootAbsent)
+  (RootFound String)
+  (RootProbeFailed String))
+
+;; The error carries the original spelling needed for a source diagnostic.
+(defenum ResultCompilerLoadFilePath
+  (Ok String)
+  (Err String))
+
 (defenum CompilerLoadMaybeString
   (CompilerLoadNoString)
   (CompilerLoadSomeString String))
@@ -4910,7 +4920,7 @@
 
 (define (compiler-load-resolve-stdlib-root-raw
   [suffix : (& str)]
-  [roots : (& svec.Vec)]) : CompilerLoadMaybePath
+  [roots : (& svec.Vec)]) : CompilerLoadRootPath
   (when
     (compiler-load-safe-relative? suffix)
     (for [i (iterator.range 0 (svec.len roots))]
@@ -4920,20 +4930,27 @@
           (compiler-load-join-root-path
             (string.copy (& root))
             (string.copy suffix))]
-        (when
-          (io.file-exists? (string.copy (& candidate)))
-          (return
-            (CompilerLoadSomePath
-              (compiler-load-root-source-path
-                (& root)
-                suffix
-                candidate
-                (& compiler-load-active-session-state.invocation-paths))))))))
-  (CompilerLoadNoPath))
+        [probe : io.ResultIoBool (io.try-file-exists? (& candidate))]
+        (match probe
+          [(OkIoBool false) unit]
+          [_
+            (let
+              [source-path : String
+                (compiler-load-root-source-path
+                  (& root)
+                  suffix
+                  candidate
+                  (& compiler-load-active-session-state.invocation-paths))]
+              ;; A failed probe reserves this candidate just like a hit.
+              (return
+                (match probe
+                  [(ErrIoBool _) (RootProbeFailed source-path)]
+                  [_ (RootFound source-path)])))]))))
+  (RootAbsent))
 
 (define (compiler-load-resolve-stdlib-root
   [suffix : (& str)]
-  [roots : (& svec.Vec)]) : CompilerLoadMaybePath
+  [roots : (& svec.Vec)]) : CompilerLoadRootPath
   (compiler-load-session-state-note-configured-stdlib-roots!
     (& compiler-load-active-session-state)
     roots)
@@ -4981,36 +4998,53 @@
     [(Ok resolved) resolved]
     [_ import-path]))
 
+(define (compiler-load-resolve-ordinary-file-path
+  [importer-path : (& str)]
+  [import-path : String]
+  [stdlib-roots : (& svec.Vec)]) : ResultCompilerLoadFilePath
+  (let
+    [primary : String
+      (compiler-load-join-import-path
+        (& (string.copy importer-path))
+        (string.copy import-path))]
+    [primary-exists? : bool
+      (match (io.try-file-exists? (& primary))
+        [(OkIoBool exists) exists]
+        [(ErrIoBool _) (return (Err primary))])]
+    [resolved : String
+      (if (or primary-exists? (not (compiler-load-stdlib-import? import-path)))
+        primary
+        (let
+          [suffix : String
+            (compiler-load-stdlib-suffix (string.copy import-path))]
+          (match (compiler-load-resolve-stdlib-root
+            (& (string.copy suffix))
+            stdlib-roots)
+            [(RootFound root-path) root-path]
+            [(RootProbeFailed root-path) (return (Err root-path))]
+            [(RootAbsent)
+              (match (io.try-file-exists? (& import-path))
+                [(OkIoBool exists)
+                  (if exists
+                    import-path
+                    (match (compiler-load-embedded-stdlib-path suffix)
+                      [(CompilerLoadSomePath embedded-path) embedded-path]
+                      [(CompilerLoadNoPath) primary]))]
+                [(ErrIoBool _) (return (Err import-path))])])))]
+    (Ok (compiler-load-normalize-path resolved))))
+
 (define (compiler-load-resolve-import-result-with-roots
   [importer-path : (& str)]
   [import-path : String]
   [stdlib-roots : (& svec.Vec)]) : ResultPkgResolve
   (if (compiler-load-pkg-import? (string.copy import-path))
     (compiler-load-resolve-pkg-import-from-disk importer-path import-path)
-    (let
-      [primary : String
-        (compiler-load-join-import-path
-          (& (string.copy importer-path))
-          (string.copy import-path))]
-      [resolved : String
-        (if (io.file-exists? (string.copy primary))
-          primary
-          (if (compiler-load-stdlib-import? import-path)
-            (let
-              [suffix : String
-                (compiler-load-stdlib-suffix (string.copy import-path))]
-              (match (compiler-load-resolve-stdlib-root
-                (& (string.copy suffix))
-                stdlib-roots)
-                [(CompilerLoadSomePath root-path) root-path]
-                [(CompilerLoadNoPath)
-                  (if (io.file-exists? (string.copy import-path))
-                    import-path
-                    (match (compiler-load-embedded-stdlib-path suffix)
-                      [(CompilerLoadSomePath embedded-path) embedded-path]
-                      [(CompilerLoadNoPath) primary]))]))
-            primary))]
-      (Ok (compiler-load-normalize-path resolved)))))
+    (match (compiler-load-resolve-ordinary-file-path
+      importer-path
+      (string.copy import-path)
+      stdlib-roots)
+      [(Ok resolved) (Ok resolved)]
+      [(Err resolved) (Ok resolved)])))
 
 (define (compiler-load-session-state-dotted-path-cache-clear-ready!
   [state : (&mut state CompilerLoadSessionState)]
@@ -5228,35 +5262,49 @@
 
 (define (compiler-load-resolve-stdlib-module-path
   [module-path : String]
-  [stdlib-roots : (& svec.Vec)]) : String
+  [stdlib-roots : (& svec.Vec)]) : ResultPkgResolve
   (compiler-load-session-state-note-configured-stdlib-roots!
     (& compiler-load-active-session-state)
     stdlib-roots)
   (let
     [suffix : String (compiler-load-stdlib-suffix (string.copy module-path))]
-    (if (io.file-exists? (string.copy module-path))
+    [local-exists? : bool
+      (match (io.try-file-exists? (& module-path))
+        [(OkIoBool exists) exists]
+        [(ErrIoBool _)
+          (return
+            (ManifestError
+              (compiler-load-source-read-diagnostic (& module-path))))])]
+    (if local-exists?
       (begin
         (compiler-load-note-embedded-equivalent-if-matching!
           suffix
           (& (string.copy module-path)))
-        (string.copy module-path))
+        (Ok module-path))
       (match (compiler-load-resolve-stdlib-root
         (& (string.copy suffix))
         stdlib-roots)
-        [(CompilerLoadSomePath root-path)
+        [(RootFound root-path)
           (compiler-load-note-embedded-equivalent-if-matching!
             suffix
             (& (string.copy root-path)))
-          root-path]
-        [(CompilerLoadNoPath)
+          (Ok root-path)]
+        [(RootProbeFailed root-path)
+          (ManifestError (compiler-load-source-read-diagnostic (& root-path)))]
+        [(RootAbsent)
           (match (compiler-load-embedded-stdlib-path suffix)
-            [(CompilerLoadSomePath embedded-path) embedded-path]
-            [(CompilerLoadNoPath) module-path])]))))
+            [(CompilerLoadSomePath embedded-path) (Ok embedded-path)]
+            [(CompilerLoadNoPath) (Ok module-path)])]))))
 
 (define (compiler-load-resolve-root-module-path
   [module-path : (& str)]
-  [stdlib-roots : (& svec.Vec)]) : CompilerLoadMaybePath
-  (compiler-load-resolve-stdlib-root-raw module-path stdlib-roots))
+  [stdlib-roots : (& svec.Vec)]
+  [fallback : String]) : ResultPkgResolve
+  (match (compiler-load-resolve-stdlib-root-raw module-path stdlib-roots)
+    [(RootFound root-path) (Ok root-path)]
+    [(RootProbeFailed root-path)
+      (ManifestError (compiler-load-source-read-diagnostic (& root-path)))]
+    [(RootAbsent) (Ok fallback)]))
 
 (define (compiler-load-nested-import-root? [root : (& root str)]) : bool
   (or
@@ -5269,7 +5317,7 @@
   [module-path : String]
   [stdlib-roots : (& svec.Vec)]) : ResultPkgResolve
   (if (compiler-load-stdlib-import? module-path)
-    (Ok (compiler-load-resolve-stdlib-module-path module-path stdlib-roots))
+    (compiler-load-resolve-stdlib-module-path module-path stdlib-roots)
     (let
       [root-primary : String
         (compiler-load-normalize-path
@@ -5291,16 +5339,14 @@
               (compiler-load-nested-import-root? importer-dir)
               (io.file-exists? (string.copy importer-primary)))
               (Ok importer-primary)
-              (match (compiler-load-resolve-root-module-path
+              (compiler-load-resolve-root-module-path
                 (& module-path)
-                stdlib-roots)
-                [(CompilerLoadSomePath root-path) (Ok root-path)]
-                [(CompilerLoadNoPath) (Ok root-primary)]))))
-        (match (compiler-load-resolve-root-module-path
+                stdlib-roots
+                root-primary))))
+        (compiler-load-resolve-root-module-path
           (& module-path)
-          stdlib-roots)
-          [(CompilerLoadSomePath root-path) (Ok root-path)]
-          [(CompilerLoadNoPath) (Ok root-primary)])))))
+          stdlib-roots
+          root-primary)))))
 
 (define (compiler-load-resolve-module-import-with-roots
   [importer-path : (& str)]
@@ -5394,7 +5440,7 @@
         (& (string.copy module-name))
         expected-module)]
     (if (compiler-load-stdlib-import? (string.copy module-path))
-      (Ok (compiler-load-resolve-stdlib-module-path module-path stdlib-roots))
+      (compiler-load-resolve-stdlib-module-path module-path stdlib-roots)
       (let
         [rest : String
           (compiler-load-dotted-module-rest
@@ -5420,11 +5466,10 @@
             (Ok primary)
             (if (io.file-exists? (string.copy fallback))
               (Ok fallback)
-              (match (compiler-load-resolve-root-module-path
+              (compiler-load-resolve-root-module-path
                 (& module-path)
-                stdlib-roots)
-                [(CompilerLoadSomePath root-path) (Ok root-path)]
-                [(CompilerLoadNoPath) (Ok fallback)])))
+                stdlib-roots
+                fallback)))
           (match (compiler-load-pkg-dep-lookup deps (string.copy first))
             [(CompilerLoadNoPath)
               (cond
@@ -5434,11 +5479,10 @@
                   (Ok primary)]
                 [(io.file-exists? (string.copy fallback)) (Ok fallback)]
                 [else
-                  (match (compiler-load-resolve-root-module-path
+                  (compiler-load-resolve-root-module-path
                     (& (string.copy module-path))
-                    stdlib-roots)
-                    [(CompilerLoadSomePath root-path) (Ok root-path)]
-                    [(CompilerLoadNoPath) (Ok fallback)])])]
+                    stdlib-roots
+                    fallback)])]
             [(CompilerLoadSomePath dep-path)
               (if (compiler-load-github-dependency-path?
                 (& (string.copy dep-path)))
@@ -6227,6 +6271,27 @@
       (ast.ast-node-pool-context-install! pools))
     result))
 
+(define (compiler-load-resolve-ordinary-include
+  [kind : CompilerLoadIncludeKind]
+  [site : (& ast.AstDeclList)]
+  [importer-path : (& str)]
+  [include-path : (& str)]
+  [stdlib-roots : (& svec.Vec)]) : ResultPkgResolve
+  (match (compiler-load-resolve-ordinary-file-path
+    importer-path
+    (string.copy include-path)
+    stdlib-roots)
+    [(Ok resolved) (Ok resolved)]
+    [(Err resolved)
+      (ManifestError
+        (box
+          (compiler-load-include-read-error
+            kind
+            site
+            (string.copy importer-path)
+            (string.copy include-path)
+            resolved)))]))
+
 (define (compiler-load-expand-include-with-pools
   [kind : CompilerLoadIncludeKind]
   [site : (& ast.AstDeclList)]
@@ -6286,10 +6351,16 @@
               name
               pools
               index))))))
-  (match (compiler-load-resolve-import-result-with-roots
-    (& (string.copy importer-path))
-    (string.copy include-path)
-    stdlib-roots)
+  (match (if (compiler-load-pkg-import? include-path)
+    (compiler-load-resolve-pkg-import-from-disk
+      (& importer-path)
+      (string.copy include-path))
+    (compiler-load-resolve-ordinary-include
+      kind
+      site
+      (& importer-path)
+      (& include-path)
+      stdlib-roots))
     [(Ok resolved)
       (compiler-load-include-from-resolved-with-pools
         kind
@@ -6623,8 +6694,8 @@
       (match (compiler-load-resolve-stdlib-root
         (& (compiler-load-stdlib-suffix (& normalized)))
         (& roots))
-        [(CompilerLoadSomePath _) false]
-        [(CompilerLoadNoPath) true]))
+        [(RootAbsent) true]
+        [_ false]))
       ;; Copy first: callers share one `roots` across sources, and pushing
       ;; would publish this source's root (and its arena) to the next one.
       (compiler-load-string-vec-push-copy
@@ -6659,7 +6730,7 @@
     (match (compiler-load-resolve-stdlib-root
       (& (string.copy suffix))
       stdlib-roots)
-      [(CompilerLoadSomePath source-path)
+      [(RootFound source-path)
         (compiler-load-note-embedded-equivalent-if-matching!
           suffix
           (& (string.copy source-path)))
@@ -6677,7 +6748,9 @@
             seen
             stdlib-roots
             cfgs))]
-      [(CompilerLoadNoPath)
+      [(RootProbeFailed source-path)
+        (Err (compiler-load-source-read-diagnostic (& source-path)))]
+      [(RootAbsent)
         (match (compiler-load-embedded-stdlib-source suffix)
           [(CompilerEmbeddedStdlibSomeSource source)
             (compiler-load-note-embedded-module! (& (string.copy path)))
@@ -6741,7 +6814,7 @@
     (match (compiler-load-resolve-stdlib-root
       (& (string.copy suffix))
       stdlib-roots)
-      [(CompilerLoadSomePath source-path)
+      [(RootFound source-path)
         (compiler-load-session-state-note-embedded-equivalent-if-matching!
           (owned_view.compiler-owned-shared-view load-state)
           suffix
@@ -6765,7 +6838,9 @@
               stdlib-roots
               cfgs
               pools)))]
-      [(CompilerLoadNoPath)
+      [(RootProbeFailed source-path)
+        (Err (compiler-load-source-read-diagnostic (& source-path)))]
+      [(RootAbsent)
         (match (compiler-load-embedded-stdlib-source suffix)
           [(CompilerEmbeddedStdlibSomeSource source)
             (compiler-load-session-state-note-stdlib-origin!
@@ -13794,10 +13869,9 @@
             [module-path : String
               (compiler-load-dotted-module-path-uncached module-name)]
             (match (if (= (string.string-length importer-path) 0)
-              (ResultPkgResolve.Ok
-                (compiler-load-resolve-stdlib-module-path
-                  module-path
-                  stdlib-roots))
+              (compiler-load-resolve-stdlib-module-path
+                module-path
+                stdlib-roots)
               (compiler-load-resolve-import-result-with-roots
                 importer-path
                 module-path
@@ -15807,7 +15881,7 @@
     (match (compiler-load-resolve-stdlib-root
       (& (string.copy suffix))
       stdlib-roots)
-      [(CompilerLoadSomePath source-path)
+      [(RootFound source-path)
         (compiler-load-note-embedded-equivalent-if-matching!
           suffix
           (& (string.copy source-path)))
@@ -15827,7 +15901,9 @@
             (& (string.copy manifest-dir))
             deps
             cfgs))]
-      [(CompilerLoadNoPath)
+      [(RootProbeFailed source-path)
+        (Err (compiler-load-source-read-diagnostic (& source-path)))]
+      [(RootAbsent)
         (match (compiler-load-embedded-stdlib-source suffix)
           [(CompilerEmbeddedStdlibSomeSource source)
             (compiler-load-note-embedded-module! (& (string.copy path)))

@@ -1,0 +1,117 @@
+# Shift counts proven in range (gate stage2-regalloc-backend-asm-shape-gates).
+# A shift aborts on a count outside [0, width). cvp_range masks a count its
+# range facts place in range -- here the loop-phi `shift`, bounded by the
+# `shift >= 64` guard one block above the latch -- with `bit_and c, width-1`,
+# and the backend then drops the shift guard (compiler-backend-shift-count-
+# bounds). x86 masks a 32-bit shift's count by 31 and a 64-bit one's by 63, so
+# a `bit_and c, 31|63` read only by such shifts emits as a move
+# (compiler-backend-shift-count-mask-free); an 8-bit shift also masks by 31,
+# so its `bit_and c, 7` stays.
+
+args --stdlib-root {{root}}/stdlib
+
+file shift_count_mask.tl
+;; A varint-style decode: the loop guard `shift >= 64` bounds the shift count,
+;; so the range facts prove it in [0, 64) and the shift needs no guard.
+(define (decode [bytes : (& (Slice u8))]) : u64
+  (let
+    [res : u64 0]
+    [shift : u64 0]
+    [pos : i64 0]
+    (while (< pos (array-length bytes))
+      (let
+        [b : u8 (array-ref bytes pos)]
+        (set! pos (+ pos 1))
+        (set! res (bit-or res (shl (cast (bit-and b 127) : u64) shift)))
+        (when (= (bit-and b 128) 0) (return res))
+        (set! shift (+ shift 7))
+        (when (>= shift 64) (return 0))))
+    res))
+
+;; A count masked by the shift's own width: x86 applies that mask itself.
+(define (wide-shift [x : u64] [n : u64]) : u64
+  (shl x (bit-and n 63)))
+
+(define (narrow32-shift [x : u32] [n : u32]) : u32
+  (shr x (bit-and n 31)))
+
+;; An 8-bit shift's hardware mask is 31, not 7: its `and` stays.
+(define (byte-shift [x : u8] [n : u8]) : u8
+  (shl x (bit-and n 7)))
+end-file
+
+file shift_count_mask_run.tl
+;; A varint-style decode: the loop guard `shift >= 64` bounds the shift count,
+;; so the range facts prove it in [0, 64) and the shift needs no guard.
+(define (decode [bytes : (& (Slice u8))]) : u64
+  (let
+    [res : u64 0]
+    [shift : u64 0]
+    [pos : i64 0]
+    (while (< pos (array-length bytes))
+      (let
+        [b : u8 (array-ref bytes pos)]
+        (set! pos (+ pos 1))
+        (set! res (bit-or res (shl (cast (bit-and b 127) : u64) shift)))
+        (when (= (bit-and b 128) 0) (return res))
+        (set! shift (+ shift 7))
+        (when (>= shift 64) (return 0))))
+    res))
+
+;; A count masked by the shift's own width: x86 applies that mask itself.
+(define (wide-shift [x : u64] [n : u64]) : u64
+  (shl x (bit-and n 63)))
+
+(define (narrow32-shift [x : u32] [n : u32]) : u32
+  (shr x (bit-and n 31)))
+
+;; An 8-bit shift's hardware mask is 31, not 7: its `and` stays.
+(define (byte-shift [x : u8] [n : u8]) : u8
+  (shl x (bit-and n 7)))
+
+(define (main) : i64
+  (let
+    [buf : (Array u8 3) (make-array u8 3)]
+    (set! (array-ref buf 0) 150)
+    (set! (array-ref buf 1) 129)
+    (set! (array-ref buf 2) 1)
+    (if (and
+      (= (decode (& buf)) 16534)
+      (= (wide-shift 1 70) 64)
+      (= (narrow32-shift 4096 37) 128)
+      (= (byte-shift 1 10) 4))
+      42
+      1)))
+end-file
+
+case shift-count-loop-guard-proves-range
+source {{work}}/shift_count_mask.tl
+args --no-entry
+target linux-x86_64 windows-x86_64
+opt 2
+in fn _tl_shift_count_mask_decode
+count = 0 shift_large
+count >= 1 ^[[:space:]]+shlq %cl,
+
+case shift-count-width-mask-elided
+source {{work}}/shift_count_mask.tl
+args --no-entry
+target linux-x86_64 windows-x86_64
+opt 2
+in fn _tl_shift_count_mask_wide_shift
+count = 0 ^[[:space:]]+and[a-z]* [$]63,
+count = 0 shift_large
+count = 1 ^[[:space:]]+shlq %cl,
+in fn _tl_shift_count_mask_narrow32_shift
+count = 0 ^[[:space:]]+and[a-z]* [$]31,
+count = 0 shift_large
+count = 1 ^[[:space:]]+shrl %cl,
+in fn _tl_shift_count_mask_byte_shift
+count = 1 ^[[:space:]]+and[a-z]* [$]7,
+
+case shift-count-mask-run
+source {{work}}/shift_count_mask_run.tl
+target linux-x86_64
+opt 0 1 2 s
+do build-run
+exit 42

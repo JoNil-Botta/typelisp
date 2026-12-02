@@ -43,7 +43,8 @@
   (kind i64))
 
 (defenum OptRangeResult
-  (Result ir.CompilerIrBlockList bool))
+  ;; The rewritten blocks and the frame size after any vars the rewrite added.
+  (Result ir.CompilerIrBlockList i64))
 
 (defstruct OptRangeTrailEntry
   (var i64)
@@ -103,7 +104,9 @@
   (dom-child-ids (__tl_dyn-array i64))
   (out-blocks (__tl_dyn-array ir.CompilerIrBlock))
   (out-changed (__tl_dyn-array bool))
-  (any-changed bool))
+  (any-changed bool)
+  ;; The next free var id: action 14 adds one var per rewritten shift.
+  (next-var i64))
 
 (define (opt-range-i64-arr [n : i64]) : (__tl_dyn-array i64)
   (__tl_make-array i64 n))
@@ -1995,6 +1998,40 @@
           pid
           bid)))))
 
+;; A loop phi's back-edge input, read on the latch -> header edge, also obeys
+;; every branch on the latch's unique-predecessor chain inside the loop: the
+;; latch is reached only through those edges. `while (...) { s += 7; if (s >= 64)
+;; panic; }` leaves its bound one block above the latch, which jumps back
+;; unconditionally. The chain stops at the header (its back edges are excluded
+;; as dominated predecessors) or at the first merge.
+(define (opt-range-refine-back-chain!
+  [st : (&mut OptRangeState)]
+  [block-dense : (& (__tl_dyn-array ir.CompilerIrBlock))]
+  [block-labels : (& (__tl_dyn-array i64))]
+  [reachable : (& (__tl_dyn-array bool))]
+  [tin : (& (__tl_dyn-array i64))]
+  [tout : (& (__tl_dyn-array i64))]
+  [pred-off : (& (__tl_dyn-array i64))]
+  [pred-edges : (& (__tl_dyn-array i64))]
+  [nonneg-globals : (& opt_i64_i64_map.Map)]
+  [header-id : i64]
+  [latch : i64]) : unit
+  (when
+    (!= latch header-id)
+    (opt-range-apply-entry-chain!
+      st
+      block-dense
+      block-labels
+      reachable
+      tin
+      tout
+      pred-off
+      pred-edges
+      nonneg-globals
+      header-id
+      latch
+      6)))
+
 ;; --- BoundsCheck discharge & recording ---------------------------------------
 ;; Decompose `v` as `(base-var, +k)` with `k >= 0` when `v = add base, k`
 ;; (or `v = base + 0`). Returns base-var in `out-base[0]`, offset in `out-off[0]`.
@@ -2291,6 +2328,8 @@
   [reachable : (& (__tl_dyn-array bool))]
   [tin : (& (__tl_dyn-array i64))]
   [tout : (& (__tl_dyn-array i64))]
+  [pred-off : (& (__tl_dyn-array i64))]
+  [pred-edges : (& (__tl_dyn-array i64))]
   [nonneg-globals : (& opt_i64_i64_map.Map)]
   [header-id : i64]
   [inputs : (& inputs ir.CompilerIrPhiInputSeq)]
@@ -2320,6 +2359,21 @@
               (let
                 [tmark : i64 st.trail-len]
                 [rmark : i64 st.rel-len]
+                [_chain : unit
+                  (when
+                    is-back?
+                    (opt-range-refine-back-chain!
+                      st
+                      block-dense
+                      block-labels
+                      reachable
+                      tin
+                      tout
+                      pred-off
+                      pred-edges
+                      nonneg-globals
+                      header-id
+                      pid))]
                 [_ref : unit
                   (opt-range-refine-edge!
                     st
@@ -2493,6 +2547,8 @@
                               reachable
                               tin
                               tout
+                              pred-off
+                              pred-edges
                               nonneg-globals
                               bid
                               (& inputs)
@@ -2541,6 +2597,8 @@
   [reachable : (& (__tl_dyn-array bool))]
   [tin : (& (__tl_dyn-array i64))]
   [tout : (& (__tl_dyn-array i64))]
+  [pred-off : (& (__tl_dyn-array i64))]
+  [pred-edges : (& (__tl_dyn-array i64))]
   [nonneg-globals : (& opt_i64_i64_map.Map)]
   [hid : i64]
   [inputs : (& inputs ir.CompilerIrPhiInputSeq)]
@@ -2575,6 +2633,18 @@
         [wide : OptRangeVal (opt-range-interval min-lo opt-range-i64-max)]
         (opt-range-var-set! st back-var (& wide))
         (when (!= rvar back-var) (opt-range-var-set! st rvar (& wide)))
+        (opt-range-refine-back-chain!
+          st
+          block-dense
+          block-labels
+          reachable
+          tin
+          tout
+          pred-off
+          pred-edges
+          nonneg-globals
+          hid
+          back-pid)
         (opt-range-refine-edge!
           st
           block-dense
@@ -2634,8 +2704,13 @@
         (match (& (array-ref block-dense db))
           [(Block _ instrs)
             (match (ir.compiler-ir-instr-seq-borrow instrs dp)
+              ;; A u64 counter qualifies too: every bound derived from the
+              ;; step is a non-negative i64, the same bits in either reading.
               [(BinOp _ (Add) lhs rhs ty)
-                (if (not (opt-range-type-is-i64? (& ty)))
+                (if (not
+                  (or
+                    (opt-range-type-is-i64? (& ty))
+                    (opt-range-type-is-u64? (& ty))))
                   0
                   (cond
                     [(and
@@ -2713,6 +2788,8 @@
               reachable
               tin
               tout
+              pred-off
+              pred-edges
               nonneg-globals
               hid
               (& inputs)
@@ -2832,6 +2909,8 @@
                           reachable
                           tin
                           tout
+                          pred-off
+                          pred-edges
                           nonneg-globals
                           hid
                           (& inputs)
@@ -2907,6 +2986,8 @@
                                   reachable
                                   tin
                                   tout
+                                  pred-off
+                                  pred-edges
                                   nonneg-globals
                                   hid
                                   (& inputs)
@@ -3153,6 +3234,8 @@
           ;;  11 = retype signed Div/Mod/SafeDiv/SafeMod -> U64
           ;;  12 = Div/Mod -> SafeDiv/SafeMod (opt-range-divmod-safe?)
           ;;  13 = both 11 and 12
+          ;;  14 = shift count proven in [0, width) -> mask it (see
+          ;;       opt-range-shift-count-maskable?)
           [actions : (__tl_dyn-array i64) (opt-range-i64-arr n)]
           [changed? : bool false]
           (for [pos (iterator.range 0 n)]
@@ -3170,6 +3253,8 @@
                         reachable
                         tin
                         tout
+                        pred-off
+                        pred-edges
                         nonneg-globals
                         bid
                         (& inputs)
@@ -3212,6 +3297,15 @@
                       (ir.compiler-ir-instr-seq-borrow instrs pos))]
                   (opt-range-var-set! st dst (& r))
                   (cond
+                    [(opt-range-shift-count-maskable?
+                      st
+                      block-dense
+                      nonneg-globals
+                      (& op)
+                      (& rhs)
+                      (& ty))
+                      (set! (array-ref actions pos) 14)
+                      (set! changed? true)]
                     [(ir.compiler-ir-binop-compare? (& op))
                       (when
                         (and
@@ -3376,13 +3470,19 @@
                 (for [pos (iterator.range 0 n)]
                   (let
                     [act : i64 (array-ref actions pos)]
-                    (when
-                      (!= act 1)
-                      (ir.compiler-ir-instr-builder-push!
-                        (&mut builder)
-                        (if (= act 0)
-                          (ir.compiler-ir-instr-seq-ref (& instrs) pos)
-                          (opt-range-rewrite-instr act (& instrs) pos))))))
+                    (cond
+                      [(= act 1) unit]
+                      [(= act 14)
+                        (opt-range-push-masked-shift!
+                          st
+                          (&mut builder)
+                          (ir.compiler-ir-instr-seq-ref (& instrs) pos))]
+                      [else
+                        (ir.compiler-ir-instr-builder-push!
+                          (&mut builder)
+                          (if (= act 0)
+                            (ir.compiler-ir-instr-seq-ref (& instrs) pos)
+                            (opt-range-rewrite-instr act (& instrs) pos)))])))
                 (set!
                   (array-ref st.out-blocks bid)
                   (ir.CompilerIrBlock.Block
@@ -3390,6 +3490,88 @@
                     (ir.compiler-ir-instr-builder-to-seq builder)))
                 (set! (array-ref st.out-changed bid) true)
                 (set! st.any-changed true)))))])))
+
+;; A checked shift (it aborts on a count outside [0, width)) whose count var the
+;; range facts place inside [0, width) can never abort. The backend proves that
+;; only for a count defined by `bit_and c, <literal>`, so the rewrite masks the
+;; count with `width - 1`: the same value, since the count is already in range,
+;; and a form the backend's guard elision reads. A count already defined by a
+;; literal `bit_and` is left alone, which also keeps the rewrite from repeating.
+(define (opt-range-shift-count-maskable?
+  [st : (& OptRangeState)]
+  [block-dense : (& (__tl_dyn-array ir.CompilerIrBlock))]
+  [nonneg-globals : (& opt_i64_i64_map.Map)]
+  [op : (& ir.CompilerIrBinOp)]
+  [rhs : (& ir.CompilerIrValue)]
+  [ty : (& ast.AstType)]) : bool
+  (let
+    [width : i64 (opt-range-type-int-width ty)]
+    (match rhs
+      [(Var v)
+        (and
+          (ir.compiler-ir-binop-shift? op)
+          (> width 1)
+          (>
+            (opt-range-type-int-width
+              (& (ir.compiler-ir-binop-shift-count-type op)))
+            0)
+          (not (opt-range-value-addr-taken? st rhs))
+          (not (opt-range-count-literal-masked? st block-dense v))
+          (let
+            [r : OptRangeVal (opt-range-value-get st nonneg-globals rhs)]
+            (and (= r.kind opt-range-kind-known) (>= r.lo 0) (< r.hi width))))]
+      [_ false])))
+
+(define (opt-range-count-literal-masked?
+  [st : (& OptRangeState)]
+  [block-dense : (& (__tl_dyn-array ir.CompilerIrBlock))]
+  [v : i64]) : bool
+  (and
+    (>= v 0)
+    (< v st.frame)
+    (= (array-ref st.def-count v) 1)
+    (= (array-ref st.def-kind v) 2)
+    (match (& (array-ref block-dense (array-ref st.def-block v)))
+      [(Block _ instrs)
+        (match (ir.compiler-ir-instr-seq-borrow instrs (array-ref st.def-pos v))
+          [(BinOp _ (BitAnd) lhs rhs _)
+            (or
+              (match (& lhs)
+                [(I64 _) true]
+                [_ false])
+              (match (& rhs)
+                [(I64 _) true]
+                [_ false]))]
+          [_ false])])))
+
+(define (opt-range-push-masked-shift!
+  [st : (&mut OptRangeState)]
+  [builder : (&mut ir.CompilerIrInstrBuilder)]
+  [instr : ir.CompilerIrInstr]) : unit
+  (match (& instr)
+    [(BinOp dst op lhs rhs ty)
+      (let
+        [masked : i64 st.next-var]
+        [count-ty : ast.AstType (ir.compiler-ir-binop-shift-count-type (& op))]
+        [width : i64 (opt-range-type-int-width ty)]
+        (set! st.next-var (+ masked 1))
+        (ir.compiler-ir-instr-builder-push!
+          builder
+          (BinOp
+            masked
+            (BitAnd)
+            (ir.compiler-ir-clone-value rhs)
+            (I64 (- width 1))
+            count-ty))
+        (ir.compiler-ir-instr-builder-push!
+          builder
+          (BinOp
+            dst
+            op
+            (ir.compiler-ir-clone-value lhs)
+            (Var masked)
+            (ast.clone-ast-type ty))))]
+    [_ (ir.compiler-ir-instr-builder-push! builder instr)]))
 
 (define (opt-range-rewrite-instr
   [act : i64]
@@ -3737,9 +3919,9 @@
     (<= block-count 0)
     (< entry-id 0)
     (>= entry-id block-count))
-    (Result blocks false)
+    (Result blocks frame)
     (if (not (array-ref reachable entry-id))
-      (Result blocks false)
+      (Result blocks frame)
       (let
         [outer : arena.Arena
           (unsafe
@@ -3748,6 +3930,7 @@
         [out-blocks : (__tl_dyn-array ir.CompilerIrBlock)
           (__tl_make-array ir.CompilerIrBlock block-count)]
         [out-changed : (__tl_dyn-array bool) (opt-range-bool-arr block-count)]
+        [out-frame : i64 frame]
         [any-changed : bool
           (in-arena
             (unsafe
@@ -3792,7 +3975,8 @@
                   (opt-range-i64-arr 1)
                   out-blocks
                   out-changed
-                  false)]
+                  false
+                  frame)]
               (opt-range-prescan! (&mut st) params block-dense reachable)
               (opt-range-build-dom-children!
                 (&mut st)
@@ -3815,10 +3999,11 @@
                 entry-id)
               (set! out-blocks st.out-blocks)
               (set! out-changed st.out-changed)
+              (set! out-frame st.next-var)
               st.any-changed))]
         (arena.destroy-safe! scratch)
         (if (not any-changed)
-          (Result blocks false)
+          (Result blocks frame)
           (match (& blocks)
             [(Array bseq)
               (let
@@ -3847,4 +4032,6 @@
                             (ir.compiler-ir-block-builder-push!
                               (&mut builder)
                               blk)))])))
-                (Result (ir.compiler-ir-block-builder-to-list builder) true))]))))))
+                (Result
+                  (ir.compiler-ir-block-builder-to-list builder)
+                  out-frame))]))))))

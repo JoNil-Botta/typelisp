@@ -21,7 +21,7 @@ Linux and Windows.
 | --- | --- | --- |
 | `samplegate` | Subtracts the batch mean from signed sensor readings and clamps values below the mean to zero. | Local C pointer-plus-length provider, package `build` and `run --`, SSE2 full gangs and masked tails |
 | `csvstat` | Summarizes the columns of a CSV file from a path or stdin. It reports malformed input as `PATH:LINE:COL: error: ...`. | check, fmt, lint, inline tests, doctests, docs site, build, file, stdin and CRLF input, `run --`, bad-input diagnostics and exit codes, no-op rebuild, clean, byte-identical rebuild from clean, edit and rebuild, type-error recovery, paths with spaces |
-| `dimmer` | Converts a sequence of lighting cue digits to 8-bit PWM duty cycles. The app computes the limit at comptime and stores the converted values in a generated vector. The local `levels` static library supplies the scalar conversion. | check, fmt, lint, inline test, package doctest and docs site, build and run from outside the package with a spaced manifest path, empty and boundary input, input diagnostics, no-op build, dependency edit and repair |
+| `dimmer` | Converts a sequence of lighting cue digits to 8-bit PWM duty cycles. The app computes the limit at comptime and stores the converted values in a generated vector. The local `levels` static library supplies the scalar conversion. | check, fmt, lint, inline test, package doctest and docs site, build and run from outside the package with a spaced manifest path, empty and boundary input, input diagnostics, no-op build, missing dependency recovery, dependency edit and repair |
 
 ## Running
 
@@ -128,6 +128,46 @@ Hosted PR verification uses the branch-built compiler.
     TYPELISP_BIN="$compiler" APP_CORPUS_OUT=target/release-smoke/corpus scripts/verify-app-corpus.sh
 )
 ```
+
+### csvstat editor and diagnostics
+
+- `csvstat-editor-quickfix` opens a copy of the app with a misspelled
+  `column-line` call. The case checks the E0201 publication and calls
+  `explain E0201`. Its transcript adapter uses the public-tool corpus framer,
+  verifies the returned edit targets the open file and version, and applies
+  the returned range and text. The saved source must match the original
+  bytes. A fresh LSP session must publish empty diagnostics and pass
+  `tl/check`. CLI `check`, a cold `build`, and the repaired executable's
+  stdin run then verify that the saved edit produces the expected summary.
+- `csvstat-macro-diagnostic` covers #8477 with a bad operand in an existing
+  `cond` arm. It checks the quoted user source, primary operand location and
+  macro invocation location, then checks the restored app.
+- `csvstat-backtrace` introduces a zero divisor in `csv.parse-int`. Public
+  `run --backtrace` must exit 135, print the app fault and a symbolized
+  `csv.tl` frame, and produce empty stdout. The same command with the
+  restored source and input must print the exact expected summary.
+- `csvstat-test-doc` covers #7034 by comparing separately computed columns
+  with equal contents, different names and different totals using
+  `eq-column`. The package test count includes this inline test.
+
+The feature owners are listed per scenario in `scenarios.tsv`. To replay the
+csvstat cases with the bootstrapped compiler:
+
+```sh
+TYPELISP_BIN=target/bootstrap-fixpoint/stage3 sh scripts/verify-codegen-cases.sh \
+    --only 'csvstat-*' tests/apps/csvstat.cases
+```
+
+Use `stage3.exe` on Windows. Two gaps remain in the editor and diagnostic
+workflows:
+
+- The quick-fix case reopens the saved source in a fresh LSP session. In the
+  original session, `textDocument/didChange` with the repaired source can
+  report E0201 for generated `push-ref!` bindings. [#10388](https://github.com/JoNil-Botta/typelisp/issues/10388)
+- The macro diagnostic case checks an operand in a `cond` arm body. An
+  integer `cond` predicate fails with E0206, but its primary location is in
+  `stdlib/core_macros.tl`. The expansion frame points to the user's `cond`
+  invocation. [#10389](https://github.com/JoNil-Botta/typelisp/issues/10389)
 
 ## Extending the corpus
 

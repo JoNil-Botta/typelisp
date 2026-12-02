@@ -449,15 +449,25 @@
     (when (< offset length) (return (Rejected (KeyError (InputLimit) offset))))
     (Appended)))
 
-;: Start with zero slots. The first admitted leaf grows the buffer.
-(define (build-key [text : (& str)] [limits : Limits]) : KeyResult
+;: Collect the admitted prefix and its stopping reason. Only an admitted leaf
+;: needs an entry slot.
+(define (collect-entries [text : (& str)] [limits : Limits]) : (Tuple
+    entries.Vec
+    AppendResult)
   (let
     [items : entries.Vec (entries.Vec (entries.allocate-slots 0) 0)]
     [admission : AppendResult (admit-input! (&mut items) text limits)]
+    (tuple items admission)))
+
+;: Normalize the admitted prefix and resolve its output budget.
+(define (build-key [text : (& str)] [limits : Limits]) : KeyResult
+  (let
+    [prefix (collect-entries text limits)]
+    [items : entries.Vec (tuple-ref prefix 0)]
     (finish-key!
       (entries.view-mut (&mut items))
       limits.max-output-bytes
-      admission)))
+      (tuple-ref prefix 1))))
 
 ;: Build an owned comparison key from borrowed UTF-8. Retain the original
 ;: bytes separately for materialization. Negative limits return SizeOverflow.

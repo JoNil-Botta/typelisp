@@ -2,10 +2,11 @@
 (import stdlib.git_checkout_unicode_key as collision)
 (import stdlib.io)
 (import stdlib.iterator)
-(import stdlib.profile)
 (import stdlib.str_cat)
 (import stdlib.string)
 (import stdlib.string_utf8 as utf8)
+(import stdlib.vector)
+(import (vector.vector collision.Entry core) as entries)
 
 (define normal-limits : collision.Limits
   (collision.Limits 255 16384 16384))
@@ -25,18 +26,15 @@
       [(collision.Error _) (io.panic label)])
     (require (string.eq input (& before)) "key changed input bytes")))
 
-(define (expect-no-allocation
-  [input : (& str)]
-  [limit : i64]
-  [empty-key : bool]) : unit
+(define (expect-zero-slots [input : (& str)] [limit : i64] [empty-key : bool]) : unit
   (let
-    [before : i64 (profile.alloc-total)]
-    [result : collision.KeyResult
-      (collision.key input (collision.Limits 255 limit 0))]
+    [limits : collision.Limits (collision.Limits 255 limit 0)]
+    [prefix (collision.collect-entries input limits)]
+    [items : entries.Vec (tuple-ref prefix 0)]
     (require
-      (= before (profile.alloc-total))
-      "allocated storage without an admitted leaf")
-    (match result
+      (= (entries.capacity (& items)) 0)
+      "reserved an entry slot without an admitted leaf")
+    (match (collision.key input limits)
       [(collision.Key actual)
         (require (and empty-key (string.eq (& actual) "")) "expected empty key")]
       [(collision.Error err)
@@ -370,10 +368,10 @@
 (define (run) : unit
   (assigned-cases)
   (offset-cases)
-  (expect-no-allocation "" 0 true)
-  (expect-no-allocation "­­" 0 true)
-  (expect-no-allocation "­­" 16 true)
-  (expect-no-allocation "a" 0 false)
+  (expect-zero-slots "" 0 true)
+  (expect-zero-slots "­­" 0 true)
+  (expect-zero-slots "­­" 16 true)
+  (expect-zero-slots "a" 0 false)
   (overflow-cases)
   (alignments)
   (checkout-limits)

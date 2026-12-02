@@ -2350,8 +2350,8 @@
   (Err (Box cdiag.CompilerDiagnostic)))
 
 ;; Recovery is explicit: Parsed may carry a partial program together with one
-;; or more syntax diagnostics, while Fatal means lexing failed before a token
-;; stream existed. Callers must not treat Parsed as successful unless the
+;; or more syntax diagnostics, while Fatal means lexing failed or the root
+;; exhausted its diagnostic budget. Callers must not treat Parsed as successful unless the
 ;; diagnostic list is empty.
 (defenum ResultAstProgramRecovery
   (Parsed ast.AstProgram (Box cdiag.CompilerDiagnosticList))
@@ -12904,11 +12904,15 @@
   [pools : ast.AstNodePoolContext]
   [toks : (& (__tl_dyn-array token.SpannedToken))]
   [cur : (__tl_dyn-array i64)]
+  [limit : i64]
   [semantic-origins : (MutPtr ParseSemanticOriginVec)]
   [out : (&mut out ParseAstDeclVec)]
-  [diagnostics : (&mut diagnostics cdiag.CompilerDiagnosticList)]) : unit
-  (if (= (reader.peek-spanned-tag toks (& cur)) (token.tag-end))
-    unit
+  [diagnostics : (&mut diagnostics cdiag.CompilerDiagnosticList)]) : bool
+  (when
+    (= (reader.peek-spanned-tag toks (& cur)) (token.tag-end))
+    (return false))
+  (if (= diagnostics.len limit)
+    true
     (let
       [mark : i64 (reader.sp-node-pool-len)]
       [origin-mark : CompilerParseOriginCheckpoint
@@ -12943,6 +12947,7 @@
                   pools
                   toks
                   cur
+                  limit
                   semantic-origins
                   out
                   diagnostics)]
@@ -12960,6 +12965,7 @@
                   pools
                   toks
                   cur
+                  limit
                   semantic-origins
                   out
                   diagnostics)]
@@ -12977,6 +12983,7 @@
                   pools
                   toks
                   cur
+                  limit
                   semantic-origins
                   out
                   diagnostics)]
@@ -13004,6 +13011,7 @@
                     pools
                     toks
                     cur
+                    limit
                     semantic-origins
                     out
                     diagnostics))]))]
@@ -13025,6 +13033,7 @@
               pools
               toks
               cur
+              limit
               semantic-origins
               out
               diagnostics))]))))
@@ -13033,7 +13042,8 @@
   [path : String]
   [toks : (& (__tl_dyn-array token.SpannedToken))]
   [cfgs : sym_i64_env.SymI64Env]
-  [pools : ast.AstNodePoolContext])
+  [pools : ast.AstNodePoolContext]
+  [limit : i64])
   (:cold) : ResultAstProgramRecovery
   (let
     [cur : (__tl_dyn-array i64) (__tl_make-array i64 1)]
@@ -13069,16 +13079,26 @@
     (let
       [diagnostics : cdiag.CompilerDiagnosticList
         (cdiag.compiler-diagnostic-list-empty)]
-      (parse-ast-program-forms-recovery-into-vec
-        path
-        dispatch
-        pools
-        toks
-        cur
-        (unsafe
-          (ptr-addr-of out.semantic-origins))
-        (&mut out)
-        (&mut diagnostics))
+      [truncated : bool
+        (parse-ast-program-forms-recovery-into-vec
+          path
+          dispatch
+          pools
+          toks
+          cur
+          limit
+          (unsafe
+            (ptr-addr-of out.semantic-origins))
+          (&mut out)
+          (&mut diagnostics))]
+      (when
+        (= diagnostics.len limit)
+        (when
+          truncated
+          (cdiag.compiler-diagnostic-list-push!
+            (&mut diagnostics)
+            (cdiag.compiler-diagnostic-parse-budget-summary limit)))
+        (return (Fatal (box diagnostics))))
       (Parsed
         (ast.ast-program (parse-ast-decl-vec-to-list (& out)))
         (box diagnostics)))))
@@ -13087,7 +13107,8 @@
   [path : String]
   [src : (& str)]
   [cfgs : sym_i64_env.SymI64Env]
-  [pools : ast.AstNodePoolContext]) : ResultAstProgramRecovery
+  [pools : ast.AstNodePoolContext]
+  [limit : i64]) : ResultAstProgramRecovery
   (compiler-parse-source-builtins-prepare!)
   (match (compiler-parse-spanned-result-with-cfg src cfgs)
     [(Ok toks)
@@ -13095,7 +13116,8 @@
         path
         (& toks)
         cfgs
-        pools)]
+        pools
+        limit)]
     [(Err err)
       (Fatal
         (box
@@ -13103,10 +13125,11 @@
             (parse-ast-canonical-diagnostic
               (& (cdiag.compiler-diagnostic-from-source-error path err))))))]))
 
-(define (parse-ast-source-recovery-diagnostic-with-cfg
+(define (parse-ast-source-recovery-diagnostic
   [path : String]
   [src : (& str)]
-  [cfgs : sym_i64_env.SymI64Env])
+  [cfgs : sym_i64_env.SymI64Env]
+  [limit : i64])
   (:cold) : ResultAstProgramRecovery
   (let
     [pools : ast.AstNodePoolContext (ast.ast-node-pool-context-capture-active)]
@@ -13115,10 +13138,22 @@
         path
         src
         cfgs
-        pools)]
+        pools
+        limit)]
     (unsafe
       (ast.ast-node-pool-context-install! pools))
     result))
+
+;; Semantic queries use complete recovery until they have their own budget.
+(define parse-recovery-unlimited : i64
+  -1)
+
+(define (parse-ast-source-recovery-diagnostic-with-cfg
+  [path : String]
+  [src : (& str)]
+  [cfgs : sym_i64_env.SymI64Env])
+  (:cold) : ResultAstProgramRecovery
+  (parse-ast-source-recovery-diagnostic path src cfgs parse-recovery-unlimited))
 
 (define (parse-ast-program-forms-diagnostic-into-vec
   [path : String]

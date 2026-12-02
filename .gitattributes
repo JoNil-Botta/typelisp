@@ -62,7 +62,3 @@ tests/fixtures/format-rust-reference/*.rs text eol=lf
 tests/fixtures/format-rust-reference/*.tsv text eol=lf
 tests/fixtures/format-rust-reference/provenance.txt text eol=lf
 tests/fixtures/format-rust-reference/*.expected binary
-
-# The audit verifies the generated Markdown byte for byte on both hosts.
-tools/trusted-boundary/report.md.in text eol=lf
-docs/security-boundary.md text eol=lf

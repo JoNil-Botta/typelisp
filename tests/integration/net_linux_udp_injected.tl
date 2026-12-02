@@ -216,17 +216,11 @@
                 (cast expected.detail : u32)))
             (unsafe
               (ptr-write! p msg)))]
-        [(= nr 271)
+        [(= nr 7)
           (let
             [p
               (unsafe
                 (int->ptr (cast a : u64) : (MutPtr ipc.LinuxPollFd)))]
-            [ts
-              (unsafe
-                (int->ptr (cast c : u64) : (MutPtr sys.Timespec)))]
-            [timeout
-              (unsafe
-                (ptr-read ts))]
             [pollfd
               (unsafe
                 (ptr-read p))]
@@ -234,18 +228,16 @@
               (and
                 (= b 1)
                 (= d 0)
-                (= e 8)
+                (= e 0)
                 (= f 0)
-                (= timeout.sec 0)
-                (= timeout.nsec (* wait-ms 1000000))
+                (= c wait-ms)
+                (= pollfd.fd 17)
                 (= pollfd.revents 0)
                 (= pollfd.events 1))
               "bounded clean poll")
             (set! pollfd.revents (cast expected.detail : i16))
             (unsafe
               (ptr-write! p pollfd))
-            (unsafe
-              (ptr-write! ts (sys.Timespec 9 9)))
             (+= tick 10))]
         [(= nr 55)
           (let
@@ -455,11 +447,11 @@
       (set! peek 0)
       (expect 52 -107 0)
       (expect 47 -11 0)
-      (expect 271 1 1)
+      (expect 7 1 1)
       (expect 52 -107 0)
       (expect 47 -11 0)
-      (expect 271 -4 255)
-      (expect 271 1 8)
+      (expect 7 -4 255)
+      (expect 7 1 8)
       (expect 52 -107 0)
       (expect 47 -111 0)
       (test.assert-true
@@ -476,7 +468,7 @@
       (set! wait-ms 10)
       (expect 52 -107 0)
       (expect 47 -11 0)
-      (expect 271 0 0)
+      (expect 7 0 0)
       (test.assert-true
         (match (net.udp-receive-from!
           (&mut socket)
@@ -648,7 +640,7 @@
   [req : net.NetRequest]
   [result : i64]
   [flags : i64]) : unit
-  (expect 271 result flags)
+  (expect 7 result flags)
   (test.assert-true
     (match (call api req).step
       [(Failed failure)
@@ -693,14 +685,14 @@
       (set! req.value 100)
       (set! req.limits (net.NetLimits (net.Deadline 17) canceled 10))
       (set! wait-ms 17)
-      (expect 271 0 0)
+      (expect 7 0 0)
       (test.assert-true
         (match (call api req).step
           [(Blocked) true]
           [_ false])
         "direct wait honors smaller absolute deadline")
       (set! wait-ms 7)
-      (expect 271 0 0)
+      (expect 7 0 0)
       (test.assert-true
         (match (call api req).step
           [(Blocked) true]
@@ -709,7 +701,7 @@
       (set! req.limits (net.default-limits))
       (set! wait-ms 73)
       (set! req.value wait-ms)
-      (expect 271 1 16)
+      (expect 7 1 16)
       (test.assert-true
         (match (call api req).step
           [(Complete) true]
@@ -720,7 +712,7 @@
       (bad-poll api req 1 0)
       (bad-poll api req -4096 0)
       (bad-poll api req 0 1)
-      (expect 271 1 32)
+      (expect 7 1 32)
       (test.assert-true
         (match (call api req).step
           [(Failed failure) (= failure.code 9)]
@@ -759,10 +751,6 @@
       (= (comptime (offset-of (type sys.UserMsg) control-len)) 40)
       (= (comptime (offset-of (type sys.UserMsg) flags)) 48)
       (= (comptime (offset-of (type sys.UserMsg) tail)) 52)
-      (= (comptime (size-of (type sys.Timespec))) 16)
-      (= (comptime (align-of (type sys.Timespec))) 8)
-      (= (comptime (offset-of (type sys.Timespec) sec)) 0)
-      (= (comptime (offset-of (type sys.Timespec) nsec)) 8)
       (= (comptime (size-of (type ipc.LinuxPollFd))) 8)
       (= (comptime (align-of (type ipc.LinuxPollFd))) 4)
       (= (comptime (offset-of (type ipc.LinuxPollFd) fd)) 0)

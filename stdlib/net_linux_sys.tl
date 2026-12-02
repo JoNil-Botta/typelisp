@@ -16,12 +16,6 @@
   (v6 (Array u8 16))
   (scope u32))
 
-;: Raw ppoll timeout. Linux may overwrite this scratch even on interruption.
-(defstruct Timespec
-  (:repr c)
-  (sec i64)
-  (nsec i64))
-
 ;: Linux UAPI SOCK_NONBLOCK | SOCK_CLOEXEC, used at descriptor creation.
 (define socket-flags : i64
   (bit-or 2048 524288))
@@ -49,10 +43,6 @@
 ;: Peek at queued data without consuming it.
 (define msg-peek : i64
   2)
-
-;: Native Linux kernel sigset_t width accepted by raw ppoll.
-(define kernel-sigset-size : i64
-  8)
 
 ;: Native x86-64 iovec describing one live range in the socket transfer buffer.
 (defstruct IoVec
@@ -191,7 +181,7 @@
 ;: fixed by the Linux x86-64 ABI and cannot be changed by an importer.
 (defenum SocketCall
   (Close)
-  (Ppoll)
+  (Poll)
   (Socket)
   (Connect)
   (SendTo)
@@ -211,7 +201,7 @@
 (define (syscall-number [op : SocketCall]) : i64
   (match op
     [(Close) 3]
-    [(Ppoll) 271]
+    [(Poll) 7]
     [(Socket) 41]
     [(Connect) 42]
     [(SendTo) 44]
@@ -417,7 +407,7 @@
                         (OptionValue n)
                         (corrupt))])]))))])))
 
-;: A single finite ppoll. net.wait-ready recomputes the original absolute
+;: A single finite poll. net.wait-ready recomputes the original absolute
 ;: deadline and cancellation slice after timeouts, EINTR and EAGAIN.
 (unsafe
   (define (wait-one [backend : Host] [fd : i64] [ms : i64] [read? : bool]) : net.NetStep
@@ -428,18 +418,17 @@
           (if read?
             linux.pollin
             linux.pollout)]
-        [timeout (Timespec 0 (* ms 1000000))]
         [p (linux.LinuxPollFd (cast fd : i32) (cast interest : i16) 0)]
         [result
           (unsafe
             (host
               backend
-              (Ppoll)
+              (Poll)
               (cast (ptr->int (ptr-addr-of p)) : i64)
               1
-              (cast (ptr->int (ptr-addr-of timeout)) : i64)
+              ms
               0
-              kernel-sigset-size
+              0
               0))]
         [flags (cast p.revents : i64)]
         (cond

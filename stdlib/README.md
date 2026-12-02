@@ -384,6 +384,8 @@ On Linux x86-64, pass `(net_linux.adapter)` to `net.tcp-listener-bind`,
 loopback port. Get the assigned endpoint with `net.tcp-listener-local-address!`
 and pass it to the client. Keep each socket in a `with` scope and pass a
 `NetLimits` value to connection, accept, and wait-capable I/O operations.
+TCP and UDP share a single-descriptor Linux poll call. Each wait is capped at
+100 ms, and retries recompute the time remaining until the original deadline.
 
 ## Backend Runtime Helper Ownership
 

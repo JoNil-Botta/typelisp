@@ -79,7 +79,7 @@
       (+= used 1)
       (test.assert-i64-eq nr call.nr "syscall order")
       (unless
-        (= nr 271)
+        (= nr 7)
         (test.assert-i64-eq a call.fd "exact descriptor or socket family"))
       (cond
         [(= nr 41)
@@ -99,37 +99,28 @@
                 (= (array-ref sa.v4-or-flow 3) 1))
               "sockaddr_in"))]
         [(= nr 50) (test.assert-i64-eq b 128 "listen backlog")]
-        [(= nr 271)
+        [(= nr 7)
           (let
             [p
               (unsafe
                 (int->ptr (cast a : u64) : (MutPtr ipc.LinuxPollFd)))]
-            [ts
-              (unsafe
-                (int->ptr (cast c : u64) : (MutPtr sys.Timespec)))]
             [pollfd
               (unsafe
                 (ptr-read p))]
-            [timeout
-              (unsafe
-                (ptr-read ts))]
             (test.assert-true
               (and
                 (= b 1)
                 (= d 0)
-                (= e 8)
+                (= e 0)
                 (= f 0)
                 (= pollfd.fd (cast call.fd : i32))
                 (= pollfd.events (cast interest : i16))
                 (= pollfd.revents 0)
-                (= timeout.sec 0)
-                (= timeout.nsec (* (- 10 tick) 1000000)))
-              "ppoll fresh bounded scratch")
+                (= c (- 10 tick)))
+              "poll uses remaining milliseconds and a clean descriptor")
             (set! pollfd.revents (cast call.detail : i16))
             (unsafe
               (ptr-write! p pollfd))
-            (unsafe
-              (ptr-write! ts (sys.Timespec 0 0)))
             (+= tick 1))]
         [(= nr 55)
           (let
@@ -248,7 +239,7 @@
       (let
         [code (array-ref errors i)]
         (start -115)
-        (expect 271 17 1 8)
+        (expect 7 17 1 8)
         (expect 55 17 0 code)
         (test.assert-i64-eq
           (connect-error api 4).code
@@ -261,7 +252,7 @@
     [i : i64 0]
     (while (< i 3)
       (start -115)
-      (expect 271 17 1 4)
+      (expect 7 17 1 4)
       (expect 55 17 0 (array-ref values i))
       (test.assert-true
         (match (connect-error api 8).kind
@@ -274,7 +265,7 @@
   (test.assert-i64-eq (connect-error api 8).code 106 "uncommitted EISCONN")
   (reset)
   (start -115)
-  (expect 271 17 1 4)
+  (expect 7 17 1 4)
   (set! cancel-at 3)
   (test.assert-true
     (match (connect-error api 3).kind
@@ -283,7 +274,7 @@
     "late cancellation")
   (reset)
   (start -115)
-  (expect 271 17 1 4)
+  (expect 7 17 1 4)
   (set! tick 9)
   (test.assert-true
     (match (connect-error api 3).kind
@@ -292,7 +283,7 @@
     "late readiness")
   (reset)
   (start -115)
-  (expect 271 17 0 0)
+  (expect 7 17 0 0)
   (test.assert-true
     (match (connect-error api 3).kind
       [(WorkExhausted) true]
@@ -300,11 +291,11 @@
     "bounded spurious wake")
   (reset)
   (start -114)
-  (expect 271 17 -4 0)
-  (expect 271 17 -11 0)
-  (expect 271 17 1 16)
+  (expect 7 17 -4 0)
+  (expect 7 17 -11 0)
+  (expect 7 17 1 16)
   (expect 55 17 0 114)
-  (expect 271 17 1 4)
+  (expect 7 17 1 4)
   (expect 55 17 0 0)
   (match (net.tcp-stream-connect api (addr) (limits 8))
     [(StreamOk s)
@@ -313,7 +304,7 @@
     [_ (io.panic "committed connect")])
   (reset)
   (start -4)
-  (expect 271 17 1 4)
+  (expect 7 17 1 4)
   (expect 55 17 0 0)
   (match (net.tcp-stream-connect api (addr) (limits 4))
     [(StreamOk s)
@@ -377,7 +368,7 @@
       "no accept fallback")
     (reset)
     (expect 288 17 -100 0)
-    (expect 271 17 1 1)
+    (expect 7 17 1 1)
     (expect 288 17 -71 0)
     (test.assert-true
       (match (accept-error (net.tcp-listener-accept! (&mut l) (limits 3))).kind
@@ -394,7 +385,7 @@
       "accept cancellation")
     (reset)
     (expect 288 17 -11 0)
-    (expect 271 17 1 1)
+    (expect 7 17 1 1)
     (set! tick 9)
     (test.assert-true
       (match (accept-error (net.tcp-listener-accept! (&mut l) (limits 2))).kind
@@ -412,9 +403,9 @@
     (reset)
     (expect 288 17 -4 0)
     (expect 288 17 -71 0)
-    (expect 271 17 1 1)
+    (expect 7 17 1 1)
     (expect 288 17 -11 0)
-    (expect 271 17 1 1)
+    (expect 7 17 1 1)
     (expect 288 17 19 16)
     (match (net.tcp-listener-accept! (&mut l) (limits 6))
       [(AcceptOk s peer)

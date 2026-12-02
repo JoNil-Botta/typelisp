@@ -1,4 +1,3 @@
-(import stdlib.debug)
 (import stdlib.format)
 
 (defstruct Item

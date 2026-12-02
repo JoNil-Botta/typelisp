@@ -1890,7 +1890,7 @@
               (comptime.string-append
                 name
                 (comptime.string-append
-                  "; missing structural Debug registration; add (import (stdlib.debug.derive "
+                  "; missing structural Debug registration; bring (import stdlib.debug) into scope, then add (import (stdlib.debug.derive "
                   (comptime.string-append spelling suffix))))))))))
 
 ;: Supply the canonical signature at a type-operand boundary.

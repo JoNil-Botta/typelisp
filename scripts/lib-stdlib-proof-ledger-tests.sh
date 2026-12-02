@@ -39,6 +39,7 @@ awk '
     /call .*::/ { target=$0; sub(/^.*call .*::/, "", target); sub(/\(.*/, "", target); print name, target }
 ' "$w/surface.ir" > "$w/lowered-calls"
 expect_row "$w/lowered-calls" 'local-read generated.audit_helpers/char-at'
+expect_row "$w/lowered-calls" 'stdlib.string/string=? stdlib.string/eq'
 for mapping in measure:string-length first:char-at read-byte:string-ref same:eq; do
     expect_row "$w/lowered-calls" "${mapping%:*} stdlib.string/${mapping#*:}"
     expect_row "$w/fixture.graph" "call	function:${mapping%:*}	function:stdlib.string/${mapping#*:}"

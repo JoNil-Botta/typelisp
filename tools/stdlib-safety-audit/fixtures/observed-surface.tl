@@ -34,7 +34,7 @@
 (define (main) : i64
   (let
     [s "ab"]
-    (if (same (& s))
+    (if (and (same (& s)) (words.string=? (& s) (& s)))
       (+
         (measure (& s))
         (cast (first (& s)) : i64)

@@ -2867,8 +2867,20 @@
 ;; frame needs no returning call either, and frame > 0 pays the alignment pad).
 (define compiler-backend-function-bool-has-returning-call : i64
   17)
-(define compiler-backend-function-bool-count : i64
+
+;; AVX2 upper-state duty (set before `compiler-backend-emit-blocks` runs). A
+;; function that may write a 256-bit register leaves the upper halves dirty, and
+;; legacy-SSE code run in that state (the scalar float backend, C code) carries
+;; a false dependency on them. Such a function therefore clears them with
+;; `vzeroupper` before each returning call and tail transfer (calls bit), and
+;; before each `ret` unless %ymm0 carries its varying result (ret bit). Every
+;; call boundary is then clean, so no function needs a `vzeroupper` at entry.
+(define compiler-backend-function-bool-vzeroupper-calls : i64
   18)
+(define compiler-backend-function-bool-vzeroupper-ret : i64
+  19)
+(define compiler-backend-function-bool-count : i64
+  20)
 (define compiler-backend-function-string-shrinkwrap-bare-label : i64
   0)
 (define compiler-backend-function-string-abort-site-path-asm : i64

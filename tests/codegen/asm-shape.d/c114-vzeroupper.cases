@@ -1,0 +1,95 @@
+# AVX2 upper-state hygiene (gate stage2-regalloc-backend-asm-shape-gates). A
+# function that may write a 256-bit register clears the upper halves with
+# `vzeroupper` before every returning call and before every `ret`, so legacy-SSE
+# code it returns or calls into (the scalar float backend, C code) carries no
+# false dependency on them. The one exception is a private SPMD helper whose
+# varying result travels in %ymm0: its `ret` keeps it. AVX2 private SPMD calls
+# pass varying arguments through the frame, so every AVX2 call boundary is
+# clean and no function needs a `vzeroupper` at entry. Functions that write no
+# 256-bit register, and every SSE2 or scalar build, have none. See
+# compiler-backend-set-vzeroupper-duty! in src/compiler_backend.tl.
+
+args --stdlib-root {{root}}/stdlib
+
+file vz.tl
+(extern (observe [x : f64]) : f64)
+
+;; Out of line: a private SPMD helper with a varying f64 result in %ymm0.
+(define (heavy [x : f64]) : f64
+  (+ (+ (+ (+ (+ (+ (+ x 1.0) 2.0) 3.0) 4.0) 5.0) 6.0) 7.0))
+
+;; Writes 256-bit registers, calls the helper, then calls C and returns.
+(define (scale [xs : (&mut xs (__tl_dyn-array f64))] [n : i64]) : f64
+  (foreach
+    ([i : i64 0 n])
+    (set! (array-ref xs i) (heavy (array-ref xs i))))
+  (+ (observe (array-ref xs 0)) 1.0))
+
+;; Scalar float code only.
+(define (sum [xs : (& xs (__tl_dyn-array f64))] [n : i64]) : f64
+  (let
+    [i : i64 0]
+    [acc : f64 0.0]
+    (while (< i n)
+      (set! acc (+ acc (observe (array-ref xs i))))
+      (set! i (+ i 1)))
+    acc))
+
+(define (main) : i64
+  (let
+    [xs : (__tl_dyn-array f64) (__tl_make-array f64 13)]
+    (if (> (+ (scale (&mut xs) 13) (sum (& xs) 13)) 0.0)
+      42
+      1)))
+end-file
+
+# Four sites: the helper call of the full-gang loop and of the tail, the C
+# call and the return. None at entry.
+case vzeroupper-avx2-before-ret-and-calls
+source {{work}}/vz.tl
+target linux-x86_64 windows-x86_64
+opt 2
+mode avx2
+in fn _tl_vz_scale
+count = 2 ^[[:space:]]+call _tl___tl_spmd_ret_varying___tl_lambda_vz_scale_[01]$
+count = 1 ^[[:space:]]+call observe$
+count = 1 ^[[:space:]]+ret$
+count = 4 ^[[:space:]]+vzeroupper$
+after ^_tl_vz_scale:$
+next-line ^[[:space:]]+push
+after ^[[:space:]]+vzeroupper$
+next-line ^[[:space:]]+call _tl___tl_spmd_ret_varying___tl_lambda_vz_scale_0$
+
+# The helper's varying result is live in %ymm0 at its `ret`.
+case vzeroupper-avx2-varying-return-keeps-ymm0
+source {{work}}/vz.tl
+target linux-x86_64 windows-x86_64
+opt 2
+mode avx2
+in fn _tl___tl_spmd_ret_varying___tl_lambda_vz_scale_0
+match ^[[:space:]]+vmovdqu %ymm[0-9]+, %ymm0$
+count = 1 ^[[:space:]]+ret$
+count = 0 ^[[:space:]]+vzeroupper$
+
+# `sum` and `main` write no 256-bit register, so their calls and returns need
+# no `vzeroupper`.
+case vzeroupper-avx2-scalar-functions-none
+source {{work}}/vz.tl
+target linux-x86_64 windows-x86_64
+opt 2
+mode avx2
+in fn _tl_vz_sum
+count = 0 %ymm
+count >= 1 ^[[:space:]]+call observe$
+count = 0 ^[[:space:]]+vzeroupper$
+in fn main
+count = 0 %ymm
+count = 0 ^[[:space:]]+vzeroupper$
+
+case vzeroupper-sse2-and-scalar-none
+source {{work}}/vz.tl
+target linux-x86_64 windows-x86_64
+opt 2
+mode scalar sse2
+in asm
+count = 0 ^[[:space:]]+vzeroupper$

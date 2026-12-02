@@ -6984,7 +6984,6 @@ high:
 (define (compiler-backend-win64-seh-splice
   [body : String]
   [base : i64]
-  [mode-prologue : String]
   [assignments : regalloc.CompilerRegAssignmentTable]
   [vars : i64]
   [frame : i64]
@@ -6992,7 +6991,6 @@ high:
   (match (be_scalar.compiler-backend-windows-framed-save-splice
     body
     base
-    mode-prologue
     assignments
     vars
     frame
@@ -7057,7 +7055,6 @@ high:
             backend-state)
           "    movq %rcx, %rax\n    call _tl_seh_probe\n")
         0
-        ""
         full
         3
         full-frame
@@ -7066,25 +7063,14 @@ high:
       (compiler-backend-win64-seh-splice
         "    movq %r13, 40(%rsp)\n    movq %rbx, 16(%rsp)\n    ret\n"
         0
-        ""
-        sparse
-        3
-        80
-        backend-state)]
-    [mode-described : String
-      (compiler-backend-win64-seh-splice
-        "    vzeroupper\n    movq %r13, 40(%rsp)\n    movq %rbx, 16(%rsp)\n    ret\n"
-        0
-        "    vzeroupper\n"
         sparse
         3
         80
         backend-state)]
     [xmm-only-described : String
       (compiler-backend-win64-seh-splice
-        "    vzeroupper\n    ret\n"
+        "    ret\n"
         0
-        "    vzeroupper\n"
         xmm-only
         3
         96
@@ -7095,7 +7081,6 @@ high:
       (compiler-backend-win64-seh-splice
         (str_cat.str-cat wrap-prefix "    movq %r12, 16(%rsp)\n    ret\n")
         (string.string-length wrap-prefix)
-        ""
         r12-only
         3
         48
@@ -7113,7 +7098,6 @@ high:
       (compiler-backend-win64-seh-splice
         "    movq %r12, -32(%rbp)\n    ret\n"
         0
-        ""
         mixed
         3
         mixed-frame
@@ -7134,7 +7118,6 @@ high:
           600
           backend-state)
         0
-        ""
         full
         600
         large-frame
@@ -7143,7 +7126,6 @@ high:
       (compiler-backend-win64-seh-splice
         "    movq %r12, 599968(%rsp)\n"
         0
-        ""
         r12-only
         3
         600000
@@ -7164,12 +7146,7 @@ high:
         (string.eq
           sparse-described
           "    movq %r13, 40(%rsp)\n    .seh_savereg %r13, 40\n    movq %rbx, 16(%rsp)\n    .seh_savereg %rbx, 16\n    .seh_endprologue\n    ret\n")
-        (string.eq
-          mode-described
-          "    vzeroupper\n    movq %r13, 40(%rsp)\n    .seh_savereg %r13, 40\n    movq %rbx, 16(%rsp)\n    .seh_savereg %rbx, 16\n    .seh_endprologue\n    ret\n")
-        (string.eq
-          xmm-only-described
-          "    .seh_endprologue\n    vzeroupper\n    ret\n")
+        (string.eq xmm-only-described "    .seh_endprologue\n    ret\n")
         (string.eq
           wrapped
           (str_cat.str-cat
@@ -7200,7 +7177,6 @@ high:
           (compiler-backend-win64-seh-splice
             "    movq %rbx, 16(%rsp)\n    movq %r13, 40(%rsp)\n"
             0
-            ""
             sparse
             3
             80
@@ -7210,7 +7186,6 @@ high:
           (compiler-backend-win64-seh-splice
             "    movq %r12, -40(%rbp)\n"
             0
-            ""
             r12-only
             3
             80
@@ -7220,7 +7195,6 @@ high:
           (compiler-backend-win64-seh-splice
             "    movq %r12, -32(%rbp)\n"
             0
-            ""
             r12-only
             3
             16
@@ -7230,7 +7204,6 @@ high:
           (compiler-backend-win64-seh-splice
             "    movq %r12, 16(%rsp)\n"
             -1
-            ""
             r12-only
             3
             48
@@ -7240,14 +7213,13 @@ high:
           (compiler-backend-win64-seh-splice
             "    ret\n"
             0
-            ""
             xmm-only
             3
             104
             backend-state)
           "error")
         (<=
-          (be_scalar.compiler-backend-windows-framed-prologue-bound 10 true 8)
+          (be_scalar.compiler-backend-windows-framed-prologue-bound 10 8)
           be_scalar.compiler-backend-windows-prologue-limit)
         ;; The description holds wherever %rsp is at its post-allocation value.
         (be_scalar.compiler-backend-windows-framed-rsp-exact?
@@ -35751,7 +35723,9 @@ entry:
           (asm-has? asm "    cpuid\n")
           (asm-has? asm "    xgetbv\n")
           (asm-has? asm "    call *(%r10)\n")
-          (asm-has? asm "    vzeroupper\n")
+          ;; The AVX2 variant writes no 256-bit register, so it owes no
+          ;; `vzeroupper` (compiler-backend-function-bool-vzeroupper-calls).
+          (not (asm-has? asm "    vzeroupper\n"))
           (asm-has? asm "main:\n"))
         (asm-has?
           asm

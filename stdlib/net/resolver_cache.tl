@@ -178,14 +178,63 @@
       (+= cursor 1))
     (set! (array-ref storage.entries storage.count) (CacheEntry 0 0 0 0 0 0 0))))
 
-;: Remove every entry that expires at or before the accepted timestamp.
+;: Compact once in physical order, then filter the LRU table in place.
+;: Each packed key has at least one byte. Temporarily use its first byte to
+;: find the LRU slot from the physical cursor, saving the original byte by slot.
+(define (compact-expired! [storage : (&mut CacheStorage)] [now : i64]) : unit
+  (let
+    [first-bytes : (Array u8 256) (make-array u8 256)]
+    [slot : i64 0]
+    [read : i64 0]
+    [write : i64 0]
+    (while (< slot storage.count)
+      (let
+        [offset : i64 (array-ref storage.entries slot).offset]
+        (set! (array-ref first-bytes slot) (array-ref storage.payload offset))
+        (set! (array-ref storage.payload offset) (cast slot : u8)))
+      (+= slot 1))
+    (while (< read storage.used)
+      (let
+        [index : i64 (cast (array-ref storage.payload read) : i64)]
+        [entry : CacheEntry (array-ref storage.entries index)]
+        [size : i64 (entry-bytes entry)]
+        (when
+          (> entry.expiry now)
+          (set! (array-ref storage.payload write) (array-ref first-bytes index))
+          (when
+            (< write read)
+            (let
+              [i : i64 1]
+              (while (< i size)
+                (set!
+                  (array-ref storage.payload (+ write i))
+                  (array-ref storage.payload (+ read i)))
+                (+= i 1))))
+          (set! (array-ref storage.entries index).offset write)
+          (+= write size))
+        (+= read size)))
+    (set! storage.used write)
+    (set! slot 0)
+    (set! write 0)
+    (while (< slot storage.count)
+      (let
+        [entry : CacheEntry (array-ref storage.entries slot)]
+        (when
+          (> entry.expiry now)
+          (set! (array-ref storage.entries write) entry)
+          (+= write 1)))
+      (+= slot 1))
+    (set! storage.count write)))
+
+;: The ordinary hit path only scans metadata.
 (define (purge-expired! [storage : (&mut CacheStorage)] [now : i64]) : unit
   (let
     [index : i64 0]
     (while (< index storage.count)
-      (if (<= (array-ref storage.entries index).expiry now)
-        (remove-entry! storage index)
-        (+= index 1)))))
+      (when
+        (<= (array-ref storage.entries index).expiry now)
+        (return (compact-expired! storage now)))
+      (+= index 1))))
 
 ;: Clear in bounded work, retaining the clock high-water mark.
 (define (clear! [cache : (&mut cache Cache)]) : unit

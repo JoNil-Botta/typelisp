@@ -677,6 +677,103 @@
       0
       "no expired payload bytes")))
 
+(define (mixed-expiry) : unit
+  (let
+    [state : cache.Cache (cache.empty)]
+    [base : wire.DnsName (name "aaa.test")]
+    [targets : (Array wire.DnsName 1) (array (name "target.test"))]
+    [index : i64 0]
+    [used : i64 0]
+    (while (< index 256)
+      (let
+        [q : wire.DnsQuestion (indexed base index 1)]
+        (if (= (% index 2) 0)
+          (check-insert
+            (cache.insert-negative!
+              (&mut state)
+              (& q)
+              0
+              (& q.name)
+              (NameError)
+              (soa 1))
+            (Cached)
+            "expires")
+          (let
+            [addresses : (Array ip.IpAddr 1)
+              (array (V4 (ip.ipv4 192 0 2 (cast index : u8))))]
+            (check-insert
+              (cache.insert-positive!
+                (&mut state)
+                (& q)
+                0
+                (& targets)
+                (& addresses)
+                30)
+              (Cached)
+              "survives")
+            (+= used (+ q.name.len (+ 5 (array-ref targets 0).len))))))
+      (+= index 1))
+    ;; Promote slot 1. Slot 3 must now be the oldest survivor.
+    (let
+      [q : wire.DnsQuestion (indexed base 1 1)]
+      (positive (cache.lookup! (&mut state) (& q) 0)))
+    (let
+      [q : wire.DnsQuestion (indexed base 0 1)]
+      [before : i64 (profile.alloc-total)]
+      (check-miss
+        (cache.lookup! (&mut state) (& q) 1000)
+        "bulk purge at equality")
+      (test.assert-i64-eq
+        (profile.alloc-total)
+        before
+        "bulk expiry has no heap scratch"))
+    (test.assert-i64-eq
+      (cache.payload-bytes (& state))
+      used
+      "packed survivors with chains")
+    (test.assert-i64-eq
+      (cache.key-count (& state))
+      128
+      "alternating holes removed")
+    (while (< index 385)
+      (let
+        [q : wire.DnsQuestion (indexed base index 1)]
+        (check-insert
+          (cache.insert-negative!
+            (&mut state)
+            (& q)
+            1000
+            (& q.name)
+            (NoAddressData)
+            (soa 30))
+          (Cached)
+          "fill and evict one"))
+      (+= index 1))
+    (set! index 0)
+    (while (< index 256)
+      (let
+        [q : wire.DnsQuestion (indexed base index 1)]
+        (if (or (= (% index 2) 0) (= index 3))
+          (check-miss
+            (cache.lookup! (&mut state) (& q) 1000)
+            "expired or oldest live key")
+          (let
+            [answer : cache.PositiveAnswer
+              (positive (cache.lookup! (&mut state) (& q) 1000))]
+            (test.assert-true
+              (wire.name-eq?
+                (& (array-ref answer.targets 0))
+                (& (array-ref targets 0)))
+              "preserved target")
+            (match (policy.address-ref (& answer.addresses) 0)
+              [(V4 addr)
+                (test.assert-i64-eq
+                  (cast (array-ref addr.octets 3) : i64)
+                  index
+                  "preserved address")]
+              [_ (io.panic "lost IPv4 address")]))))
+      (+= index 1))))
+
 (define (check-profile-enabled) : unit
   (let
     [before : i64 (profile.alloc-total)]
@@ -696,4 +793,5 @@
   (check-time)
   (check-key-budget)
   (check-byte-budget)
+  (mixed-expiry)
   42)

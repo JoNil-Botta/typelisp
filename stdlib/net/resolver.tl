@@ -300,21 +300,15 @@
                     answer.expiry))])]
           unit)))))
 
-;: Convert validated SOA fields into the cache's expiry input.
+;: A terminal denial uses the SOA expiry captured on receipt.
 (define (negative-answer
   [kind : AnswerKind]
-  [answer : (& query.NegativeAnswer)]
-  [now : i64]) : Answer
-  (let
-    [soa : cache.NegativeSoa
-      (match answer.ttl
-        [(NoSoa) (NoSoa)]
-        [(SoaTtl ttl minimum _) (ValidatedSoa ttl minimum)])]
-    (Answer
-      kind
-      (chain-of (& answer.identity))
-      (policy.empty-addresses)
-      (cache.negative-expiry now soa))))
+  [answer : (& query.NegativeAnswer)]) : Answer
+  (Answer
+    kind
+    (chain-of (& answer.identity))
+    (policy.empty-addresses)
+    answer.expiry))
 
 ;: Use exact staged and retained keys first. Check no-server only on a DNS miss.
 (define (ask!
@@ -363,17 +357,46 @@
             (HasAddresses)
             (chain-of (& answer.identity))
             answer.addresses
-            (cache.positive-expiry budget.last-now answer.ttl))
+            answer.expiry)
           true)]
-      [(NoData answer)
-        (HaveAnswer (negative-answer (Exists) (& answer) budget.last-now) true)]
+      [(NoData answer) (HaveAnswer (negative-answer (Exists) (& answer)) true)]
       [(NxDomain answer)
-        (HaveAnswer (negative-answer (Absent) (& answer) budget.last-now) true)])))
+        (HaveAnswer (negative-answer (Absent) (& answer)) true)])))
+
+;: Detach candidate names before the policy planner's temporary strings expire.
+(defstruct WirePlan
+  (names (Array wire.DnsName 6))
+  (len i64)
+  (family policy.FamilyPolicy))
+
+(defenum PreparedPlan
+  (Finished ResolveResult)
+  (Questions WirePlan))
+
+(define (prepare
+  [snapshot : (& config.ResolverConfig)]
+  [input : (& str)]
+  [family : policy.FamilyPolicy]) : PreparedPlan
+  (match (policy.plan snapshot input family)
+    [(Local addresses) (Finished (Resolved addresses))]
+    [(NotFound) (Finished (ResolveFailed (NotFound)))]
+    [(NoData) (Finished (ResolveFailed (NoData)))]
+    [(InvalidName error) (Finished (ResolveFailed (InvalidName error)))]
+    [(PlanAddressLimit) (Finished (ResolveFailed (LimitExceeded)))]
+    [(Queries plan)
+      (let
+        [out : WirePlan (WirePlan (make-array wire.DnsName 6) plan.len family)]
+        (for [index (iterator.range 0 plan.len)]
+          (match (wire.parse-name
+            (names.text (& (array-ref plan.candidates index).name)))
+            [(DnsNameOk parsed) (set! (array-ref out.names index) parsed)]
+            [_ (return (Finished (ResolveFailed (InvalidRequest))))]))
+        (Questions out))]))
 
 ;: Attempt the planned search under one budget and one provisional log.
 (define (resolve-plan!
   [state : (&mut ResolverState)]
-  [plan : (& plan policy.QueryPlan)]
+  [plan : (& WirePlan)]
   [budget : (&mut query.QueryBudget)]
   [staging : (&mut Staging)]) : ResolveResult
   (let
@@ -388,12 +411,7 @@
     [exists? : bool false]
     (for [index (iterator.range 0 plan.len)]
       (let
-        [candidate : (& plan policy.Candidate)
-          (policy.candidate-ref plan index)]
-        [name : wire.DnsName
-          (match (wire.parse-name (names.text (& candidate.name)))
-            [(DnsNameOk parsed) parsed]
-            [_ (return (ResolveFailed (InvalidRequest)))])]
+        [name : wire.DnsName (array-ref plan.names index)]
         [prior : Chain (Chain (make-array wire.DnsName 8) 0)]
         [addresses : (Array ip.IpAddr 128) (make-array ip.IpAddr 128)]
         [count : i64 0]
@@ -484,30 +502,30 @@
     (match (query.clock-check (&mut budget) request.deadline)
       [(Stopped error) (return (ResolveFailed (query-failure error)))]
       [(Ready _) unit])
-    (match (policy.plan
-      (& (deref resolver.state).snapshot)
-      input
-      request.family)
-      [(Local addresses) (Resolved addresses)]
-      [(NotFound) (ResolveFailed (NotFound))]
-      [(NoData) (ResolveFailed (NoData))]
-      [(InvalidName error) (ResolveFailed (InvalidName error))]
-      [(PlanAddressLimit) (ResolveFailed (LimitExceeded))]
-      [(Queries plan)
-        (let
-          [staging : Staging (Staging (make-array Staged 12) 0)]
-          [result : ResolveResult
-            (resolve-plan!
-              (&mut (deref resolver.state))
-              (& plan)
-              (&mut budget)
-              (&mut staging))]
-          (match (& result)
-            [(Resolved _) unit]
-            [(ResolveFailed (or (NoData) (NotFound))) unit]
-            [_ (return result)])
-          (match (query.clock-check (&mut budget) request.deadline)
-            [(Stopped error) (ResolveFailed (query-failure error))]
-            [(Ready now)
-              (commit! (& staging) (&mut (deref resolver.state).answers) now)
-              result]))])))
+    (let
+      [planned : PreparedPlan
+        (with-scratch
+          (prepare (& (deref resolver.state).snapshot) input request.family))]
+      (match (query.clock-check (&mut budget) request.deadline)
+        [(Stopped error) (return (ResolveFailed (query-failure error)))]
+        [(Ready _) unit])
+      (match planned
+        [(Finished result) result]
+        [(Questions plan)
+          (let
+            [staging : Staging (Staging (make-array Staged 12) 0)]
+            [result : ResolveResult
+              (resolve-plan!
+                (&mut (deref resolver.state))
+                (& plan)
+                (&mut budget)
+                (&mut staging))]
+            (match (& result)
+              [(Resolved _) unit]
+              [(ResolveFailed (or (NoData) (NotFound))) unit]
+              [_ (return result)])
+            (match (query.clock-check (&mut budget) request.deadline)
+              [(Stopped error) (ResolveFailed (query-failure error))]
+              [(Ready now)
+                (commit! (& staging) (&mut (deref resolver.state).answers) now)
+                result]))]))))

@@ -612,6 +612,28 @@
   (set! builder.server-len (+ builder.server-len 1))
   (ConfigValid))
 
+;: Check caller-constructed names against the parser's canonical representation.
+(define (validate-suffix
+  [name : (& dns_name.DnsName)]
+  [source : ConfigSource]
+  [line : i64]
+  [offset : i64]) : ConfigStatus
+  (match (dns_name.parse (dns_name.text name))
+    [(DnsNameErr error)
+      (ConfigInvalid
+        (error-at
+          source
+          line
+          (+ offset error.offset)
+          (ConfigInvalidName error.kind)))]
+    [(DnsNameOk parsed)
+      (if (and
+        (not (dns_name.rooted? (& parsed)))
+        (= (dns_name.label-count name) (dns_name.label-count (& parsed)))
+        (string.eq (dns_name.text name) (dns_name.text (& parsed))))
+        (ConfigValid)
+        (ConfigInvalid (error-at source line offset (ConfigMalformedDirective))))]))
+
 ;: Checked ordered suffix insertion. Duplicate suffixes retain declared order.
 (define (add-suffix!
   [builder : (&mut builder ConfigBuilder)]
@@ -623,6 +645,9 @@
     (= builder.suffix-len 6)
     (return
       (ConfigInvalid (error-at source line offset (ConfigTooManySuffixes)))))
+  (match (with-scratch (validate-suffix (& name) source line offset))
+    [(ConfigInvalid error) (return (ConfigInvalid error))]
+    [(ConfigValid) unit])
   (let
     [wire : i64 (dns_name.wire-length (& name))]
     [index : i64 0]
@@ -888,3 +913,25 @@
 ;: Total ignored directives, including diagnostics omitted after the cap.
 (define (ignored-directive-count [snapshot : (& snapshot ResolverConfig)]) : i64
   snapshot.ignored-directives)
+
+(cfg test (import stdlib.test))
+
+(test
+  builder-rejects-forged-suffix
+  (match (parse-hosts (byte_buf.str-as-bytes ""))
+    [(HostsSnapshotErr _) (test.assert-true false "empty hosts")]
+    [(HostsSnapshotOk hosts)
+      (let
+        [builder : ConfigBuilder (empty-config hosts)]
+        (for [bad
+          (array
+            (dns_name.DnsName "bad..suffix" true 2)
+            (dns_name.DnsName "VALID" false 1)
+            (dns_name.DnsName "ok.test" false 1))]
+          (match (add-suffix! (&mut builder) bad (ConfigResolv) 3 12)
+            [(ConfigInvalid _) unit]
+            [(ConfigValid) (test.assert-true false "forged suffix accepted")]))
+        (test.assert-i64-eq
+          builder.suffix-len
+          0
+          "failed insertion preserves builder"))]))

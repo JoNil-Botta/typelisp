@@ -66,14 +66,29 @@
 (define (expect [ok? : bool] [message : (& str)]) : unit
   (unless ok? (io.panic message)))
 
+(define local-probes : i64
+  0)
+(define stop-local? : bool
+  false)
+(define clock-step : i64
+  0)
+(define rr-ttl : i64
+  1)
+(define first-close-tick : i64
+  0)
+
 (define (now [_context : i64]) : i64
-  tick)
+  (let
+    [sample : i64 tick]
+    (+= tick clock-step)
+    sample))
 
 (define (canceled) : bool
+  (when stop-local? (+= local-probes 1))
   (when
     (and cancel-before-commit? (= closed size) (> closed 0))
     (+= post-close-checks 1))
-  (or canceled? (= post-close-checks 2)))
+  (or canceled? (= local-probes 2) (= post-close-checks 2)))
 
 (define (entropy) : query.QueryId
   (if entropy-ok?
@@ -95,6 +110,11 @@
   (set! sent 0)
   (set! opened 0)
   (set! closed 0)
+  (set! rr-ttl 1)
+  (set! first-close-tick 0)
+  (set! stop-local? false)
+  (set! local-probes 0)
+  (set! clock-step 0)
   (set! after-close 0)
   (set! close-tick 0)
   (set! canceled? false)
@@ -124,7 +144,9 @@
       1)))
 
 (define (rr-prefix [buffer : byte_buf.ByteBuf] [kind : i64] [size : i64]) : byte_buf.ByteBuf
-  (wire.push-u16 (put-u32 (wire.push-u16 (wire.push-u16 buffer kind) 1) 1) size))
+  (wire.push-u16
+    (put-u32 (wire.push-u16 (wire.push-u16 buffer kind) 1) rr-ttl)
+    size))
 
 (define (answer-rr [buffer : byte_buf.ByteBuf] [qtype : u16]) : byte_buf.ByteBuf
   (if (= qtype 1)
@@ -211,6 +233,9 @@
             "close owner once")
           (set! active 0)
           (+= closed 1)
+          (when
+            (and (= closed 1) (> first-close-tick 0))
+            (set! tick first-close-tick))
           (when (= closed after-close) (set! canceled? true))
           (when (and (= closed size) (> close-tick 0)) (set! tick close-tick))
           (Complete)]
@@ -374,6 +399,51 @@
     (expect-error (run (&mut state) "localhost" (OnlyV4) 0 false) (Timeout))
     (finish)))
 
+(define (stop-after-planning) : unit
+  (let
+    [state : resolver.Resolver (open "192.0.2.7 box.test" "" 0)]
+    (for [name (array "localhost" "a.invalid" "192.0.2.1" "box.test")]
+      (set! stop-local? true)
+      (expect-error (run (&mut state) (& name) (OnlyV6) 0 false) (Canceled))
+      (finish)
+      (set! tick 10)
+      (set! expiry 11)
+      (set! clock-step 1)
+      (expect-error (run (&mut state) (& name) (OnlyV6) 0 false) (Timeout))
+      (finish))
+    (set! tick 10)))
+
+(define (receipt-expiry) : unit
+  (let
+    [state : resolver.Resolver (open "" "nameserver 192.0.2.1" 0)]
+    (turn "alias.test." 1 (AliasFirst))
+    (turn "terminal.test." 1 (Addresses))
+    (set! first-close-tick 610)
+    (expect-addresses (run (&mut state) "alias.test" (OnlyV4) 2 true) 1 false)
+    (finish)
+    (set! tick 1009)
+    (expect-addresses (run (&mut state) "alias.test" (OnlyV4) 0 false) 1 false)
+    (set! tick 1010)
+    (expect-error
+      (run (&mut state) "alias.test" (OnlyV4) 0 true)
+      (LimitExceeded))
+    (turn "missing.test." 1 (NameAbsent))
+    (set! close-tick 1500)
+    (expect-error (run (&mut state) "missing.test" (OnlyV4) 1 true) (NotFound))
+    (finish)
+    (set! tick 2010)
+    (expect-error
+      (run (&mut state) "missing.test" (OnlyV6) 0 true)
+      (LimitExceeded))
+    (turn "zero.test." 1 (Addresses))
+    (set! rr-ttl 0)
+    (expect-addresses (run (&mut state) "zero.test" (OnlyV4) 1 true) 1 false)
+    (finish)
+    (expect-error
+      (run (&mut state) "zero.test" (OnlyV4) 0 true)
+      (LimitExceeded))
+    (set! tick 10)))
+
 (define (cache-and-reload) : unit
   (let
     [state : resolver.Resolver (open "" "nameserver 192.0.2.1\n" 7)]
@@ -386,6 +456,12 @@
     (expect-error
       (run (&mut independent) "dual.test." (OnlyV6) 0 true)
       (LimitExceeded))
+    (match (resolver.reload! (&mut state) (prepared "" "search bad..suffix"))
+      [(ReloadFailed (ConfigMalformed error))
+        (expect
+          (and (= error.offset 11) (= error.line 1))
+          "invalid suffix source location")]
+      [_ (io.panic "invalid suffix published")])
     (match (resolver.reload! (&mut state) (prepared "" "nameserver invalid\n"))
       [(ReloadFailed (ConfigMalformed _)) unit]
       [_ (io.panic "expected atomic malformed reload failure")])
@@ -621,6 +697,8 @@
 
 (define (main) : i64
   (local-cases)
+  (stop-after-planning)
+  (receipt-expiry)
   (cache-and-reload)
   (generation-overflow)
   (search-and-rollback)

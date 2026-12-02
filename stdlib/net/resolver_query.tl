@@ -3,7 +3,9 @@
 ;# ```typelisp
 ;# (import stdlib.net)
 ;# (import stdlib.net.dns_name as names)
-;# (import stdlib.net.resolver_config as config)
+;# (import stdlib.net.resolver_cache as cache)
+(import stdlib.net.resolver_config as config)
+
 ;# (import stdlib.net.resolver_query as query)
 ;#
 ;# (define (lookup-a
@@ -22,6 +24,7 @@
 (import stdlib.net.dns.wire)
 (import stdlib.net.dns_name as names)
 (import stdlib.net.ip)
+(import stdlib.net.resolver_cache as cache)
 (import stdlib.net.resolver_config as config)
 (import stdlib.net.resolver_policy as policy)
 
@@ -92,13 +95,15 @@
   (terminal wire.DnsName)
   (edges (Array CnameEdge 8))
   (edge-count i64)
-  (cname-ttl i64))
+  (cname-ttl i64)
+  (cname-expiry i64))
 
 ;: Sorted unique terminal addresses and the minimum contributing TTL in seconds.
 (defstruct PositiveAnswer
   (identity AnswerIdentity)
   (addresses policy.Addresses)
   (ttl i64)
+  (expiry i64)
   (provenance Provenance))
 
 ;: For a covering authority SOA, keep its two cache inputs and the effective
@@ -111,6 +116,7 @@
 (defstruct NegativeAnswer
   (identity AnswerIdentity)
   (ttl NegativeTtl)
+  (expiry i64)
   (provenance Provenance))
 
 ;: Only identity.terminal is denied by NxDomain; NoData additionally keys on
@@ -375,7 +381,8 @@
   [message : (& msg wire.DnsMessage)]
   [identity : AnswerIdentity]
   [source : Provenance]
-  [authority-ns? : bool]) : Exchange
+  [authority-ns? : bool]
+  [received : i64]) : Exchange
   (let
     [rcode : i64 (bit-and (cast message.envelope.header.flags : i64) 15)]
     [opt? : bool false]
@@ -452,7 +459,12 @@
               (return (failed (MalformedResponse))))
             (unless
               (append-edge! (&mut identity) target cname-ttl source)
-              (return (failed (LimitExceeded))))]
+              (return (failed (LimitExceeded))))
+            (set!
+              identity.cname-expiry
+              (smaller
+                identity.cname-expiry
+                (cache.positive-expiry received cname-ttl)))]
           [(> addresses.len 0)
             (when (!= rcode 0) (return (failed (MalformedResponse))))
             (match (policy.select-addresses
@@ -463,15 +475,29 @@
               [(Selected selected)
                 (return
                   (Answered
-                    (Positive (PositiveAnswer identity selected ttl source))))]
+                    (Positive
+                      (PositiveAnswer
+                        identity
+                        selected
+                        ttl
+                        (smaller
+                          identity.cname-expiry
+                          (cache.positive-expiry received ttl))
+                        source))))]
               [(AddressLimit) (return (failed (LimitExceeded)))])]
           [else
             (let
               [ttl : NegativeTtl (negative-ttl message (& identity.terminal))]
+              [expiry : i64
+                (match ttl
+                  [(NoSoa) received]
+                  [(SoaTtl rr minimum _)
+                    (cache.negative-expiry received (ValidatedSoa rr minimum))])]
               (when
                 (= rcode 3)
                 (return
-                  (Answered (NxDomain (NegativeAnswer identity ttl source)))))
+                  (Answered
+                    (NxDomain (NegativeAnswer identity ttl expiry source)))))
               (match ttl
                 [(NoSoa)
                   (when authority-ns? (return (failed (ServerFailure))))
@@ -479,7 +505,8 @@
                     (> identity.edge-count original-count)
                     (return (Follow identity)))]
                 [_ unit])
-              (return (Answered (NoData (NegativeAnswer identity ttl source)))))])))
+              (return
+                (Answered (NoData (NegativeAnswer identity ttl expiry source)))))])))
     (failed (LimitExceeded))))
 
 ;: Decode a received envelope and interpret only validated response sections.
@@ -489,7 +516,8 @@
   [question : (& wire.DnsQuestion)]
   [identity : AnswerIdentity]
   [source : Provenance]
-  [clipped? : bool]) : Exchange
+  [clipped? : bool]
+  [received : i64]) : Exchange
   (match (wire.decode-matched-response bytes id question)
     [(DnsUnrelated) (Unrelated)]
     [(DnsMatched response authority-ns?)
@@ -501,7 +529,7 @@
         [(DnsComplete message)
           (if clipped?
             (failed (MalformedResponse))
-            (classify-answer (& message) identity source authority-ns?))]
+            (classify-answer (& message) identity source authority-ns? received))]
         [(DnsResponseErr error)
           (match error.kind
             [(DnsLimitExceeded) (failed (LimitExceeded))]
@@ -514,8 +542,10 @@
   [question : (& wire.DnsQuestion)]
   [identity : AnswerIdentity]
   [source : Provenance]
-  [clipped? : bool]) : Exchange
-  (with-scratch (inspect-in-arena bytes id question identity source clipped?)))
+  [clipped? : bool]
+  [received : i64]) : Exchange
+  (with-scratch
+    (inspect-in-arena bytes id question identity source clipped? received)))
 
 ;: Preserve an exchange error over a subsequent cleanup error.
 (define (with-close [result : Exchange] [closed : net.NetStatus]) : Exchange
@@ -568,8 +598,12 @@
         [(Err error) (return (socket-failure error))]
         [(Ok) unit])
       (let
+        [capacity : i64
+          (if edns?
+            1232
+            512)]
         [buffer : byte_buf.ByteBuf
-          (byte_buf.from-array (__tl_make-array u8 net.datagram-max))]
+          (byte_buf.from-array (__tl_make-array u8 capacity))]
         [source : Provenance
           (Provenance
             attempt.server-index
@@ -585,7 +619,7 @@
                 socket
                 (byte_buf.as-mut-bytes (&mut buffer))
                 0
-                net.datagram-max
+                capacity
                 limits)]
             (match reply.status
               [(Err error) (return (socket-failure error))]
@@ -604,7 +638,8 @@
                   question
                   identity
                   source
-                  reply.truncated?)]
+                  reply.truncated?
+                  budget.last-now)]
               (match (& result)
                 [(Unrelated) unit]
                 [_ (return result)]))))
@@ -687,7 +722,8 @@
                     question
                     identity
                     source
-                    false)]
+                    false
+                    budget.last-now)]
                 (match (& result)
                   [(Unrelated) (failed (MalformedResponse))]
                   [_ result]))]))))))
@@ -872,7 +908,13 @@
     (return (QueryFailed (failure (InvalidInput)))))
   (let
     [identity : AnswerIdentity
-      (AnswerIdentity question question.name (make-array CnameEdge 8) 0 -1)]
+      (AnswerIdentity
+        question
+        question.name
+        (make-array CnameEdge 8)
+        0
+        -1
+        9223372036854775807)]
     (while true
       (match (ask snapshot budget identity)
         [(Answered outcome) (return outcome)]

@@ -26,6 +26,7 @@
   (Downgrade)
   (EdnsFormerr)
   (EdnsNotimp)
+  (Clipped)
   (CnameInline)
   (CnameFollow)
   (CnameNegative)
@@ -165,9 +166,9 @@
         (= (array-ref captured (+ offset 5)) 1)
         (= (array-ref captured (- end 1)) 1))
       "RD and one IN question")
-    (if (and
-      (or (= scenario (Downgrade)) (= scenario (EdnsNotimp)))
-      (= opens 2))
+    (if (or
+      (and (= scenario (Clipped)) (= opens 3))
+      (and (or (= scenario (Downgrade)) (= scenario (EdnsNotimp))) (= opens 2)))
       (expect (not edns?) "second UDP omits EDNS")
       (expect edns? "first UDP and matching TCP use EDNS"))
     (expect
@@ -276,6 +277,23 @@
         0
         0
         0)]
+    [(= scenario (Clipped))
+      (if (= opens 2)
+        (header 0 0x8181 0 0 0)
+        (let
+          [capacity : i64
+            (if (= opens 1)
+              1232
+              512)]
+          [out : byte_buf.ByteBuf (byte_buf.push (header 0 0x8180 0 0 1) 0)]
+          (let
+            [padding (- capacity (+ out.len 10))]
+            (set! out (rr-prefix out 65280 0 padding)))
+          (while (< out.len capacity)
+            (set! out (byte_buf.push out 0)))
+          (match (wire.decode-response (byte_buf.as-bytes (& out)))
+            [(DnsComplete _) (byte_buf.push out 0)]
+            [_ (io.panic "invalid boundary prefix")])))]
     [(= scenario (EdnsFormerr))
       (let
         [buffer : byte_buf.ByteBuf (header 0 0x8181 0 0 1)]
@@ -494,11 +512,19 @@
             [else
               (let
                 [reply : byte_buf.ByteBuf (reply-packet 0)]
-                (for [index (iterator.range 0 reply.len)]
+                [count : i64 (query.smaller buffer.len reply.len)]
+                (expect
+                  (=
+                    buffer.len
+                    (if (= (array-ref captured 11) 0)
+                      512
+                      1232))
+                  "advertised UDP receive window")
+                (for [index (iterator.range 0 count)]
                   (set!
                     (array-ref buffer.slots index)
                     (byte_buf.ref (& reply) index)))
-                (Data reply.len false))])]
+                (Data count (> reply.len count)))])]
         [(Write)
           (+= stream-writes 1)
           (let
@@ -649,6 +675,9 @@
       (check-positive (resolve-one 1000) 60 0 (Udp) false)
       (expect (and (= sends 2) (= entropy-calls 2)) "fresh no-EDNS sub-attempt")
       (check-cleanup 2))
+    (reset! (Clipped))
+    (expect-failure (resolve-one 1000) (MalformedResponse))
+    (check-cleanup 3)
     (reset! (EdnsFormerr))
     (expect-failure (resolve-one 1000) (MalformedResponse))
     (expect (= sends 2) "OPT-bearing FORMERR cannot downgrade")

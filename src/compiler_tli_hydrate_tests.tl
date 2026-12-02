@@ -733,7 +733,10 @@
 (define (tli-test-selected [selected : sysroot.TliSysroot] [expected : (& str)]) : unit
   (match selected
     [(Found path)
-      (test.assert-string-eq (& path) expected "selected sysroot directory")]
+      (test.assert-string-eq
+        (& (fs.path-normalize (& path)))
+        (& (fs.path-normalize expected))
+        "selected sysroot directory")]
     [_ (io.panic "expected a selected sysroot")]))
 
 (define (tli-test-mkdir [path : (& str)]) : unit

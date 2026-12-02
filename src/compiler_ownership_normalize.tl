@@ -768,6 +768,17 @@
   (items (__tl_dyn-array bool))
   (len i64))
 
+;; `count` cells of `value`.
+(define (normalize-filled-i64s [count : i64] [value : i64]) : (__tl_dyn-array
+    i64)
+  (let
+    [cells : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+    [index : i64 0]
+    (while (< index count)
+      (set! (array-ref cells index) value)
+      (set! index (+ index 1)))
+    cells))
+
 ;; Fresh empty arrays (one call each keeps the body state's long constructor
 ;; small).
 (define (normalize-no-i64s) : (__tl_dyn-array i64)
@@ -13919,7 +13930,10 @@
   ;; return's) signature lifetimes are the universal regions; any other root
   ;; whose type spells one has regions of its own, related to them only by
   ;; the transfers that reach them, as a Rust temporary gets a fresh region.
-  (parameter? (__tl_dyn-array bool)))
+  (parameter? (__tl_dyn-array bool))
+  ;; Per place: the node of its own outer region (`normalize-outer-node`), or
+  ;; -1.
+  (outer (__tl_dyn-array i64)))
 
 (define (normalize-node-add!
   [nodes : (&mut nodes NormalizeNodes)]
@@ -13983,7 +13997,8 @@
         0
         0
         -1
-        (__tl_make-array bool state.place-count))]
+        (__tl_make-array bool state.place-count)
+        (normalize-filled-i64s state.place-count -1))]
     [index : i64 0]
     (while (< index state.binder-count)
       (when
@@ -14031,7 +14046,14 @@
                         (array-ref nodes.parameter? index)
                         (normalize-i64-member? shapes.universal name))
                       (normalize-node-add! (&mut nodes) index name)))
-                  (set! at (+ at 1))))))))
+                  (set! at (+ at 1)))
+                (when
+                  (normalize-outer-node? state shapes index shape)
+                  (set! (array-ref nodes.outer index) nodes.keys.len)
+                  (normalize-node-add!
+                    (&mut nodes)
+                    index
+                    normalize-outer-node-name)))))))
       (set!
         (array-ref nodes.place-count index)
         (- nodes.keys.len (array-ref nodes.place-first index)))
@@ -14059,6 +14081,76 @@
           (- nodes.keys.len (array-ref nodes.call-first index))))
       (set! index (+ index 1)))
     nodes))
+
+;; The outer region of a reference the body forms itself (#10447). Typing names
+;; a borrow's region after the reference or view it goes through:
+;; `(&mut (deref q))` of `q : (&mut r (Pay r))` is typed `(&mut r (Pay r))`,
+;; and so is a binder or temporary holding it. A root's regions are one node
+;; per name, so the borrow's own loan, issued into its outer region, would sit
+;; in the node of the invariant `Pay r` too, related both ways with `q`'s
+;; `r`: every later use of `q` would keep it live. In Rust the borrow's region
+;; is a fresh `'a` bounded by `'r` (`&'a mut Pay<'r>`), as every local's type
+;; regions are inference variables. Such a root (`normalize-outer-node?`)
+;; gets one more node for its outer position, of a name no type spells: its
+;; loans are issued there (`normalize-outer-nodes`); it is related at that
+;; position only (`normalize-relate-heads!`, a reborrow's and borrow's outer
+;; position), every relation of all its root's nodes includes it
+;; (`normalize-key-nodes-into!`), and the regions under it outlive it
+;; (`normalize-shape-outlives!`). Its loans reach `r` where it flows into a
+;; position named `r` again (a return at `r`, a parameter `(&mut s (Pay s))`,
+;; a store into an `r` field), as `'a` = `'r` does. The arena lender lane
+;; keeps one node per name.
+(define normalize-outer-node-name : i64
+  -3)
+
+;; Whether root `place` of shape `shape` gets an outer node: a reference
+;; (not a view) whose outer name is a named region other than `program` and
+;; recurs in its type, outside the lender lane, and not a parameter or a
+;; lambda's capture, whose regions the signature or the enclosing body fixes.
+(define (normalize-outer-node?
+  [state : (& state NormalizeState)]
+  [shapes : (& shapes NormalizeShapes)]
+  [place : i64]
+  [shape : i64]) : bool
+  (let
+    [slot : i64 (normalize-binder-of state place)]
+    [index : i64 0]
+    [recurs? : bool false]
+    (when
+      (or
+        shapes.lender?
+        (< shape 0)
+        (not (array-ref shapes.references.items shape))
+        (< (array-ref shapes.lens.items shape) 2)
+        (and
+          (> slot 0)
+          (or
+            (array-ref state.binders (- slot 1)).parameter?
+            (= (array-ref state.binders (- slot 1)).owner 8))))
+      (return false))
+    (let
+      [first : i64 (normalize-shape-first shapes shape)]
+      (when (or (< first 0) (normalize-program-lifetime? first)) (return false))
+      (while (< index (normalize-shape-name-count shapes shape true))
+        (when
+          (= (normalize-shape-name-at shapes shape true index) first)
+          (set! recurs? true))
+        (set! index (+ index 1)))
+      recurs?)))
+
+;; The outer node of `place` (`normalize-outer-node?`) when it is that root
+;; itself, not a part or a referent reached through it, or -1.
+(define (normalize-outer-node
+  [state : (& state NormalizeState)]
+  [nodes : (& nodes NormalizeNodes)]
+  [place : i64]) : i64
+  (if (and
+    (>= place 0)
+    (< place (array-length nodes.outer))
+    (< (own.ownership-parent (& (array-ref state.body.places place))) 0)
+    (< (array-ref state.region-roots place) 0))
+    (array-ref nodes.outer place)
+    -1))
 
 ;; Add call `call`'s nodes for the names of shape `shape` it lacks.
 (define (normalize-call-nodes-add!
@@ -14304,13 +14396,15 @@
 ;; own parameter types, so its checked body can neither keep an argument of
 ;; that lifetime in a capture nor hand a capture out under it. When the
 ;; operand is a borrow of the closure, its own outer region (the borrow's
-;; loan) is left out.
+;; loan) is left out: its outer node `head` (`normalize-outer-node`) and the
+;; node of its outer name.
 (define (normalize-relate-callee!
   [edges : (&mut edges NormalizeRegionEdges)]
   [nodes : (& nodes NormalizeNodes)]
   [shapes : (& shapes NormalizeShapes)]
   [root : i64]
   [shape : i64]
+  [head : i64]
   [key : i64]) : unit
   (let
     [callee : (__tl_dyn-array i64) (normalize-no-i64s)]
@@ -14331,7 +14425,7 @@
     (normalize-key-nodes-into! nodes shapes key -1 (&mut call))
     (while (and (< i (array-length callee)) (not edges.exhausted))
       (unless
-        (= (array-ref callee i) outer)
+        (or (= (array-ref callee i) outer) (= (array-ref callee i) head))
         (let
           [j : i64 0]
           (while (< j (array-length call))
@@ -14586,6 +14680,160 @@
             (normalize-zip-expand! shapes edges (&mut b))]
           [else (normalize-zip-expand! shapes edges (&mut a))])))
     zip))
+
+;; The name at position `at` (0 or 1) of shape `shape`, or -2 when it is not
+;; laid out flat past the first.
+(define (normalize-shape-name-at-position
+  [shapes : (& shapes NormalizeShapes)]
+  [shape : i64]
+  [at : i64]) : i64
+  (cond
+    [(or (< shape 0) (<= (array-ref shapes.lens.items shape) at)) -2]
+    [(= at 0) (normalize-shape-first shapes shape)]
+    [(normalize-shape-flat? shapes shape)
+      (array-ref
+        shapes.flat-names.items
+        (+ (array-ref shapes.flat-first.items shape) at))]
+    [else -2]))
+
+;; Into `out`: the node of key `key` at position `skip` of shape `shape` that
+;; `normalize-relate!` pairs with the other side's first position, that is,
+;; `head` (an outer node, `normalize-outer-node`) when `skip` is 0, else the
+;; node of the name there; when that name is not known, every node of the key
+;; but its outer one (relating them all is what a transfer that does not line
+;; up does).
+(define (normalize-head-nodes-into!
+  [nodes : (& nodes NormalizeNodes)]
+  [shapes : (& shapes NormalizeShapes)]
+  [key : i64]
+  [shape : i64]
+  [skip : i64]
+  [head : i64]
+  [out : (&mut out (__tl_dyn-array i64))]) : unit
+  (if (and (>= head 0) (= skip 0))
+    (normalize-push-i64! out head)
+    (let
+      [name : i64 (normalize-shape-name-at-position shapes shape skip)]
+      [node : i64
+        (if (= name -2)
+          -1
+          (normalize-node-of nodes shapes key name))]
+      (if (>= node 0)
+        (normalize-push-i64! out node)
+        (let
+          [all : (__tl_dyn-array i64) (normalize-no-i64s)]
+          [index : i64 0]
+          (normalize-key-nodes-into! nodes shapes key shape (&mut all))
+          (while (< index (array-length all))
+            (unless
+              (= (array-ref all index) head)
+              (normalize-push-i64! out (array-ref all index)))
+            (set! index (+ index 1))))))))
+
+;; `normalize-relate!`, where a side may have an outer node at its first
+;; related position (`from-head`, `to-head`; -1 for none,
+;; `normalize-outer-node?`): that node, not the node of the position's name,
+;; is the position. It is covariant, the outer region of a reference: its
+;; edges flow from -> to (both ways when `both?`), and the positions after it
+;; relate as before. Where the DAG zip cannot skip that far (it skips one
+;; position) the first positions also relate by name, as without the outer
+;; node: more edges, never fewer. Shapes that do not line up relate every
+;; node, the outer ones included (`normalize-relate-all!`).
+(define (normalize-relate-heads!
+  [edges : (&mut edges NormalizeRegionEdges)]
+  [nodes : (& nodes NormalizeNodes)]
+  [shapes : (& shapes NormalizeShapes)]
+  [from-key : i64]
+  [from-shape : i64]
+  [from-skip : i64]
+  [from-head : i64]
+  [to-key : i64]
+  [to-shape : i64]
+  [to-skip : i64]
+  [to-head : i64]
+  [both? : bool]) : unit
+  (if (and
+    (or
+      (and (>= from-head 0) (= from-skip 0))
+      (and (>= to-head 0) (= to-skip 0)))
+    (>= from-shape 0)
+    (>= to-shape 0)
+    (> (- (array-ref shapes.lens.items from-shape) from-skip) 0)
+    (=
+      (- (array-ref shapes.lens.items from-shape) from-skip)
+      (- (array-ref shapes.lens.items to-shape) to-skip)))
+    (let
+      [left : (__tl_dyn-array i64) (normalize-no-i64s)]
+      [right : (__tl_dyn-array i64) (normalize-no-i64s)]
+      [i : i64 0]
+      (normalize-head-nodes-into!
+        nodes
+        shapes
+        from-key
+        from-shape
+        from-skip
+        from-head
+        (&mut left))
+      (normalize-head-nodes-into!
+        nodes
+        shapes
+        to-key
+        to-shape
+        to-skip
+        to-head
+        (&mut right))
+      (while (and (< i (array-length left)) (not edges.exhausted))
+        (let
+          [j : i64 0]
+          (while (< j (array-length right))
+            (normalize-region-edge!
+              edges
+              (array-ref left i)
+              (array-ref right j))
+            (when
+              both?
+              (normalize-region-edge!
+                edges
+                (array-ref right j)
+                (array-ref left i)))
+            (set! j (+ j 1))))
+        (set! i (+ i 1)))
+      (if (and
+        (or (= from-skip 0) (normalize-shape-flat? shapes from-shape))
+        (or (= to-skip 0) (normalize-shape-flat? shapes to-shape)))
+        (normalize-relate!
+          edges
+          nodes
+          shapes
+          from-key
+          from-shape
+          (+ from-skip 1)
+          to-key
+          to-shape
+          (+ to-skip 1)
+          both?)
+        (normalize-relate!
+          edges
+          nodes
+          shapes
+          from-key
+          from-shape
+          from-skip
+          to-key
+          to-shape
+          to-skip
+          both?)))
+    (normalize-relate!
+      edges
+      nodes
+      shapes
+      from-key
+      from-shape
+      from-skip
+      to-key
+      to-shape
+      to-skip
+      both?)))
 
 ;; Relate shape `from-shape` (positions from `from-skip` on) of key `from-key`
 ;; with `to-shape` (from `to-skip`) of `to-key`, position by position: a
@@ -14851,43 +15099,51 @@
 ;; does not spell all of them (a closure's captures), every one of the place's
 ;; regions is related both ways with the reference's inner regions and
 ;; outlives its outer one; the outer region, which holds the borrow's own
-;; loan, is never identified with the borrowed place's.
+;; loan, is never identified with the borrowed place's. Outer nodes
+;; (`normalize-outer-node?`; `from-head`, `to-head`, or -1): the borrowed
+;; place's is its first position, and the reference's is its outer region.
 (define (normalize-relate-borrow!
   [edges : (&mut edges NormalizeRegionEdges)]
   [nodes : (& nodes NormalizeNodes)]
   [shapes : (& shapes NormalizeShapes)]
   [from-key : i64]
   [from-shape : i64]
+  [from-head : i64]
   [to-key : i64]
-  [to-shape : i64]) : unit
+  [to-shape : i64]
+  [to-head : i64]) : unit
   (if (and
     (>= from-shape 0)
     (>= to-shape 0)
     (=
       (array-ref shapes.lens.items from-shape)
       (- (array-ref shapes.lens.items to-shape) 1)))
-    (normalize-relate!
+    (normalize-relate-heads!
       edges
       nodes
       shapes
       from-key
       from-shape
       0
+      from-head
       to-key
       to-shape
       1
+      to-head
       true)
     (let
       [place : (__tl_dyn-array i64) (normalize-no-i64s)]
       [reference : (__tl_dyn-array i64) (normalize-no-i64s)]
       [outer : i64
-        (if (and (>= to-shape 0) (> (array-ref shapes.lens.items to-shape) 0))
-          (normalize-node-of
-            nodes
-            shapes
-            to-key
-            (normalize-shape-first shapes to-shape))
-          -1)]
+        (cond
+          [(>= to-head 0) to-head]
+          [(and (>= to-shape 0) (> (array-ref shapes.lens.items to-shape) 0))
+            (normalize-node-of
+              nodes
+              shapes
+              to-key
+              (normalize-shape-first shapes to-shape))]
+          [else -1])]
       [i : i64 0]
       (normalize-key-nodes-into! nodes shapes from-key from-shape (&mut place))
       (normalize-key-nodes-into! nodes shapes to-key to-shape (&mut reference))
@@ -14916,7 +15172,9 @@
 ;; same name (an outlives edge; the typing picked the reference that bounds
 ;; it), and every inner name is that very region. A name the root's type does
 ;; not spell relates both ways with all of its nodes; a reborrow of unknown
-;; type relates everything.
+;; type relates everything. Outer nodes (`normalize-outer-node?`): the
+;; reborrow's own (`to-head`, or -1) is its outer position, and the root's,
+;; which holds the loans of the reference the root is, bounds it too.
 (define (normalize-relate-reborrow!
   [edges : (&mut edges NormalizeRegionEdges)]
   [nodes : (& nodes NormalizeNodes)]
@@ -14924,7 +15182,8 @@
   [from-key : i64]
   [from-shape : i64]
   [to-key : i64]
-  [to-shape : i64]) : unit
+  [to-shape : i64]
+  [to-head : i64]) : unit
   (if (< to-shape 0)
     (normalize-relate-all!
       edges
@@ -14961,6 +15220,7 @@
           to-shape
           (& others)
           (normalize-shape-first shapes to-shape)
+          to-head
           true))
       (while (< index count)
         (normalize-reborrow-position!
@@ -14973,11 +15233,13 @@
           to-shape
           (& others)
           (normalize-shape-name-at shapes to-shape true index)
+          -1
           false)
         (set! index (+ index 1))))))
 
 ;; The edges of a reborrow position of lifetime `name` (`first?`: its outer
-;; one), see `normalize-relate-reborrow!`.
+;; one, whose node is `head` when that is not -1), see
+;; `normalize-relate-reborrow!`.
 (define (normalize-reborrow-position!
   [edges : (&mut edges NormalizeRegionEdges)]
   [nodes : (& nodes NormalizeNodes)]
@@ -14988,10 +15250,18 @@
   [to-shape : i64]
   [others : (& others (__tl_dyn-array i64))]
   [name : i64]
+  [head : i64]
   [first? : bool]) : unit
   (let
-    [to : i64 (normalize-node-of nodes shapes to-key name)]
+    [to : i64
+      (if (>= head 0)
+        head
+        (normalize-node-of nodes shapes to-key name))]
     [from : i64 (normalize-node-of nodes shapes from-key name)]
+    [from-head : i64
+      (if (>= from-key 0)
+        (array-ref nodes.outer from-key)
+        -1)]
     (cond
       [(< to 0)
         (normalize-relate-all!
@@ -15003,7 +15273,10 @@
           to-key
           to-shape)]
       [(and (>= from 0) first?)
-        (normalize-region-edge-kind! edges from to true)]
+        (normalize-region-edge-kind! edges from to true)
+        (when
+          (>= from-head 0)
+          (normalize-region-edge-kind! edges from-head to true))]
       [(>= from 0)
         (normalize-region-edge! edges from to)
         (normalize-region-edge! edges to from)]
@@ -15050,7 +15323,8 @@
                 (normalize-region-root state (array-ref state.flow-from index))
                 from-shape
                 (normalize-region-root state to)
-                to-shape)]
+                to-shape
+                (normalize-outer-node state nodes to))]
             [contents?
               (normalize-relate-borrow!
                 (&mut edges)
@@ -15058,8 +15332,10 @@
                 shapes
                 (normalize-region-root state (array-ref state.flow-from index))
                 from-shape
+                (normalize-outer-node state nodes from)
                 (normalize-region-root state to)
-                to-shape)]
+                to-shape
+                (normalize-outer-node state nodes to))]
             ;; A reborrow `to` through reference `from`.
             [(array-ref state.flow-outlives index)
               (normalize-relate-reborrow!
@@ -15069,7 +15345,8 @@
                 (normalize-region-root state (array-ref state.flow-from index))
                 from-shape
                 (normalize-region-root state to)
-                to-shape)]
+                to-shape
+                (normalize-outer-node state nodes to))]
             [(and
                 (>= from-shape 0)
                 (>= to-shape 0)
@@ -15077,16 +15354,18 @@
                 (= (array-ref shapes.lens.items to-shape) 0))
               unit]
             [else
-              (normalize-relate!
+              (normalize-relate-heads!
                 (&mut edges)
                 nodes
                 shapes
                 (normalize-region-root state (array-ref state.flow-from index))
                 from-shape
                 0
+                (normalize-outer-node state nodes from)
                 (normalize-region-root state to)
                 to-shape
                 0
+                (normalize-outer-node state nodes to)
                 false)])))
       (set! index (+ index 1)))
     ;; Calls: operands into the callee's formals, its formal result into the
@@ -15115,6 +15394,7 @@
                     shapes
                     (normalize-region-root state place)
                     pshape
+                    (normalize-outer-node state nodes place)
                     key)
                   (unless
                     (and
@@ -15138,18 +15418,20 @@
                           (=
                             (+ (array-ref shapes.lens.items pshape) 1)
                             (array-ref shapes.lens.items formal)))]
-                      (normalize-relate!
+                      (normalize-relate-heads!
                         (&mut edges)
                         nodes
                         shapes
                         (normalize-region-root state place)
                         pshape
                         0
+                        (normalize-outer-node state nodes place)
                         key
                         formal
                         (if ended?
                           1
                           0)
+                        -1
                         ended?)))))))
           (set! operand (+ operand 1)))
         (let
@@ -15172,16 +15454,18 @@
                   (>= res-shape 0)
                   (= (array-ref shapes.lens.items ret-shape) 0)
                   (= (array-ref shapes.lens.items res-shape) 0))
-                (normalize-relate!
+                (normalize-relate-heads!
                   (&mut edges)
                   nodes
                   shapes
                   key
                   ret-shape
                   0
+                  -1
                   (normalize-region-root state res-place)
                   res-shape
                   to-skip
+                  (normalize-outer-node state nodes res-place)
                   false))))))
       (set! index (+ index 1)))
     ;; Returned values into the declared return type's universal regions.
@@ -15203,16 +15487,18 @@
                   ret-zero?
                   (>= pshape 0)
                   (= (array-ref shapes.lens.items pshape) 0))
-                (normalize-relate!
+                (normalize-relate-heads!
                   (&mut edges)
                   nodes
                   shapes
                   (normalize-region-root state place)
                   pshape
                   0
+                  (normalize-outer-node state nodes place)
                   -1
                   shapes.return-shape
                   0
+                  -1
                   false)))))
         (set! index (+ index 1))))
     ;; Well-formedness of every root's, formal's and the return's type.
@@ -15286,65 +15572,88 @@
 ;; it lies under (`(&mut r (T s))` has `s` outliving `r`), so that reference
 ;; keeps the loans of the regions behind it, as a call result typed with `r`
 ;; does. These are outlives edges: they do not change where a reference
-;; points.
+;; points. A root's outer node (`normalize-outer-node?`) is its outer
+;; reference's region.
 (define (normalize-shape-outlives!
   [edges : (&mut edges NormalizeRegionEdges)]
   [nodes : (& nodes NormalizeNodes)]
   [shapes : (& shapes NormalizeShapes)]
   [key : i64]
   [shape : i64]) : unit
-  (when
-    (normalize-shape-flat? shapes shape)
-    (let
-      [first : i64 (array-ref shapes.flat-first.items shape)]
-      [len : i64 (array-ref shapes.lens.items shape)]
-      [index : i64 0]
-      (while (and (< index len) (normalize-edges-work! edges 1))
-        (let
-          [outer : i64 (array-ref shapes.flat-outers.items (+ first index))]
-          (when
-            (>= outer 0)
-            (normalize-region-edge-kind!
-              edges
-              (normalize-node-of
-                nodes
-                shapes
-                key
-                (array-ref shapes.flat-names.items (+ first index)))
-              (normalize-node-of
-                nodes
-                shapes
-                key
-                (array-ref shapes.flat-names.items (+ first outer)))
-              true)))
-        (set! index (+ index 1)))
-      (return unit)))
   (let
-    [root : i64 (normalize-shape-root shapes shape)]
+    [head : i64
+      (if (>= key 0)
+        (array-ref nodes.outer key)
+        -1)]
     (when
-      (>= root 0)
+      (normalize-shape-flat? shapes shape)
       (let
-        [at : i64 (array-ref shapes.node-out-first.items root)]
-        [end : i64
-          (+
-            (array-ref shapes.node-out-first.items root)
-            (array-ref shapes.node-out-count.items root))]
-        ;; At the root an inherited item lies under no reference.
-        (while (and (< at end) (normalize-edges-work! edges 1))
+        [first : i64 (array-ref shapes.flat-first.items shape)]
+        [len : i64 (array-ref shapes.lens.items shape)]
+        [index : i64 0]
+        (while (and (< index len) (normalize-edges-work! edges 1))
           (let
-            [outer : i64 (array-ref shapes.out-outers.items at)]
+            [outer : i64 (array-ref shapes.flat-outers.items (+ first index))]
             (when
-              (!= outer normalize-out-inherited)
+              (>= outer 0)
               (normalize-region-edge-kind!
                 edges
                 (normalize-node-of
                   nodes
                   shapes
                   key
-                  (array-ref shapes.out-names.items at))
-                (normalize-node-of nodes shapes key outer)
+                  (array-ref shapes.flat-names.items (+ first index)))
+                (if (and (= outer 0) (>= head 0))
+                  head
+                  (normalize-node-of
+                    nodes
+                    shapes
+                    key
+                    (array-ref shapes.flat-names.items (+ first outer))))
                 true)))
-          (set! at (+ at 1)))))))
+          (set! index (+ index 1)))
+        (return unit)))
+    (let
+      [root : i64 (normalize-shape-root shapes shape)]
+      (when
+        (>= root 0)
+        (let
+          [at : i64 (array-ref shapes.node-out-first.items root)]
+          [end : i64
+            (+
+              (array-ref shapes.node-out-first.items root)
+              (array-ref shapes.node-out-count.items root))]
+          ;; At the root an inherited item lies under no reference.
+          (while (and (< at end) (normalize-edges-work! edges 1))
+            (let
+              [outer : i64 (array-ref shapes.out-outers.items at)]
+              (when
+                (!= outer normalize-out-inherited)
+                (normalize-region-edge-kind!
+                  edges
+                  (normalize-node-of
+                    nodes
+                    shapes
+                    key
+                    (array-ref shapes.out-names.items at))
+                  (normalize-node-of nodes shapes key outer)
+                  true)
+                ;; Without positions, an item under the outer name may lie
+                ;; under the outer reference itself.
+                (when
+                  (and
+                    (>= head 0)
+                    (= outer (normalize-shape-first shapes shape)))
+                  (normalize-region-edge-kind!
+                    edges
+                    (normalize-node-of
+                      nodes
+                      shapes
+                      key
+                      (array-ref shapes.out-names.items at))
+                    head
+                    true))))
+            (set! at (+ at 1))))))))
 
 ;; Close node loan sets (rows of `words` 64-bit words) over the region edges,
 ;; leaving out the outlives edges unless `outlives?`: a worklist over the
@@ -15751,34 +16060,44 @@
           live
           row)
         (normalize-key-rows-or! nodes shapes root shape bits words live row)))
-    (if (or (< shape 0) (= (array-ref shapes.lens.items shape) 0))
-      (normalize-key-rows-or!
-        aim-nodes
-        shapes
-        root
-        shape
-        aimed
-        words
-        pointed
-        row)
-      (let
-        [node : i64
-          (normalize-node-of
-            aim-nodes
-            shapes
-            root
-            (normalize-shape-first shapes shape))]
-        (if (>= node 0)
-          (normalize-row-or! aimed node words pointed row)
-          (normalize-key-rows-or!
-            aim-nodes
-            shapes
-            root
-            shape
-            aimed
-            words
-            pointed
-            row))))))
+    (cond
+      ;; A reference of the body's own points by its outer node.
+      [(>= (normalize-outer-node state aim-nodes place) 0)
+        (normalize-row-or!
+          aimed
+          (normalize-outer-node state aim-nodes place)
+          words
+          pointed
+          row)]
+      [(or (< shape 0) (= (array-ref shapes.lens.items shape) 0))
+        (normalize-key-rows-or!
+          aim-nodes
+          shapes
+          root
+          shape
+          aimed
+          words
+          pointed
+          row)]
+      [else
+        (let
+          [node : i64
+            (normalize-node-of
+              aim-nodes
+              shapes
+              root
+              (normalize-shape-first shapes shape))]
+          (if (>= node 0)
+            (normalize-row-or! aimed node words pointed row)
+            (normalize-key-rows-or!
+              aim-nodes
+              shapes
+              root
+              shape
+              aimed
+              words
+              pointed
+              row)))])))
 
 ;; OR node `node`'s loan row (of `words` words) into the row at `row` of `out`.
 (define (normalize-row-or!
@@ -15849,18 +16168,23 @@
     [out : (__tl_dyn-array i64) (normalize-no-i64s)]
     [root : i64 (normalize-region-root state place)]
     [shape : i64 (array-ref shapes.place-shapes place)]
-    (if (or (< shape 0) (= (array-ref shapes.lens.items shape) 0))
-      (normalize-key-nodes-into! nodes shapes root shape (&mut out))
-      (let
-        [node : i64
-          (normalize-node-of
-            nodes
-            shapes
-            root
-            (normalize-shape-first shapes shape))]
-        (if (>= node 0)
-          (normalize-push-i64! (&mut out) node)
-          (normalize-key-nodes-into! nodes shapes root shape (&mut out)))))
+    [head : i64 (normalize-outer-node state nodes place)]
+    (cond
+      ;; A reference of the body's own points by its outer node.
+      [(>= head 0) (normalize-push-i64! (&mut out) head)]
+      [(or (< shape 0) (= (array-ref shapes.lens.items shape) 0))
+        (normalize-key-nodes-into! nodes shapes root shape (&mut out))]
+      [else
+        (let
+          [node : i64
+            (normalize-node-of
+              nodes
+              shapes
+              root
+              (normalize-shape-first shapes shape))]
+          (if (>= node 0)
+            (normalize-push-i64! (&mut out) node)
+            (normalize-key-nodes-into! nodes shapes root shape (&mut out))))])
     out))
 
 ;; Each dereference of a local reference binder went through the loan it was

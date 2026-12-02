@@ -461,6 +461,7 @@
                       (admit child (verify-kind child true cancel))]
                     [_ (new-state -1 (relative-open-error result))])))]))))))
 
+;: Map a failed relative NT open to a rooted filesystem outcome.
 (define (relative-open-error [error : fs.FsWindowsNtCreateResult]) : Outcome
   (match error
     [(WindowsNtCreateAlreadyExists) AlreadyExists]
@@ -1248,14 +1249,17 @@
                   (cast 14 : i32)))))
           (Status IoFailure Closed))))))
 
+;: Supply a cancellation callback for operations that must run to completion.
 (define (never-cancel) : bool
   false)
 
+;: Report whether the operation returned Ok.
 (define (ok-outcome? [value : Outcome]) : bool
   (match value
     [(Ok) true]
     [_ false]))
 
+;: Accept a successful operation with a successful close or an already closed handle.
 (define (status-success? [status : Status]) : bool
   (and
     (ok-outcome? status.operation)

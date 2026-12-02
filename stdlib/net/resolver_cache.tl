@@ -87,9 +87,11 @@
   (set! storage.last-now now)
   true)
 
-;: Maximum lifetime in seconds for validated positive and negative answers.
+;: Maximum lifetime in seconds for a validated positive answer.
 (define positive-ttl-max : i64
   86400)
+
+;: Maximum lifetime in seconds for a validated negative answer.
 (define negative-ttl-max : i64
   3600)
 

@@ -48,9 +48,9 @@
   (generation i64)
   (answers cache.Cache))
 
-;: One resolver with exclusive mutation and no process-global state.
+;: One resolver with exclusive mutation and a single arena-owned state slot.
 (defstruct Resolver
-  (state ResolverState (:opaque)))
+  (state (Box ResolverState) (:opaque)))
 
 ;: Construction from a prepared snapshot or a bounded preparation failure.
 (defenum OpenResult
@@ -68,21 +68,23 @@
     [(ConfigUnavailable) (ConfigUnavailable error)]
     [_ (ConfigMalformed error)]))
 
-;: Open at an explicit nonnegative generation. Snapshot allocation belongs
-;: to the provider. The empty cache is constructed in fixed inline storage.
+;: Open at an explicit nonnegative generation. The prepared snapshot is moved
+;: into a state slot in the active arena. The cache uses fixed inline storage.
 (define (open [prepared : config.ResolverConfigResult] [generation : i64]) : OpenResult
   (when (< generation 0) (return (OpenFailed (InvalidRequest))))
   (match prepared
     [(ResolverConfigErr error) (OpenFailed (config-failure error))]
     [(ResolverConfigOk snapshot)
-      (Opened (Resolver (ResolverState snapshot generation (cache.empty))))]))
+      (Opened
+        (Resolver (box (ResolverState snapshot generation (cache.empty)))))]))
 
 ;: Read the currently published generation.
 (define (generation [resolver : (& Resolver)]) : i64
-  resolver.state.generation)
+  (deref resolver.state).generation)
 
 ;: Publish a fully prepared snapshot and empty cache with one replacement.
-;: The detached previous state is dropped on return.
+;: Reload reuses the owner's state slot. The detached previous state is dropped
+;: on return.
 (define (reload!
   [resolver : (&mut Resolver)]
   [prepared : config.ResolverConfigResult]) : ReloadResult
@@ -90,12 +92,15 @@
     [(ResolverConfigErr error) (ReloadFailed (config-failure error))]
     [(ResolverConfigOk snapshot)
       (when
-        (= resolver.state.generation 9223372036854775807)
+        (= (deref resolver.state).generation 9223372036854775807)
         (return (ReloadFailed (LimitExceeded))))
       (let
         [next : ResolverState
-          (ResolverState snapshot (+ resolver.state.generation 1) (cache.empty))]
-        [_previous : ResolverState (replace! resolver.state next)]
+          (ResolverState
+            snapshot
+            (+ (deref resolver.state).generation 1)
+            (cache.empty))]
+        [_previous : ResolverState (replace! (deref resolver.state) next)]
         (Reloaded))]))
 
 ;: The original question owns the first edge, and each target owns the next.
@@ -479,7 +484,10 @@
     (match (query.clock-check (&mut budget) request.deadline)
       [(Stopped error) (return (ResolveFailed (query-failure error)))]
       [(Ready _) unit])
-    (match (policy.plan (& resolver.state.snapshot) input request.family)
+    (match (policy.plan
+      (& (deref resolver.state).snapshot)
+      input
+      request.family)
       [(Local addresses) (Resolved addresses)]
       [(NotFound) (ResolveFailed (NotFound))]
       [(NoData) (ResolveFailed (NoData))]
@@ -490,7 +498,7 @@
           [staging : Staging (Staging (make-array Staged 12) 0)]
           [result : ResolveResult
             (resolve-plan!
-              (&mut resolver.state)
+              (&mut (deref resolver.state))
               (& plan)
               (&mut budget)
               (&mut staging))]
@@ -501,5 +509,5 @@
           (match (query.clock-check (&mut budget) request.deadline)
             [(Stopped error) (ResolveFailed (query-failure error))]
             [(Ready now)
-              (commit! (& staging) (&mut resolver.state.answers) now)
+              (commit! (& staging) (&mut (deref resolver.state).answers) now)
               result]))])))

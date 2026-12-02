@@ -348,8 +348,9 @@ data independently of the Resolver.
 
 Prepare reloads with the configuration provider, then pass the prepared
 result to `resolver.reload!`. The Resolver increments the generation and
-publishes the new snapshot and empty cache together. A preparation error
-or generation overflow preserves the previous generation and cache.
+publishes the new snapshot and empty cache together in its existing state
+slot. A preparation error or generation overflow preserves the previous
+generation and cache.
 
 ```lisp
 (import stdlib.byte_buf)

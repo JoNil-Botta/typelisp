@@ -1,7 +1,6 @@
 (import git_checkout_materialize_core as stage)
 (import git_checkout_plan_core as plan)
 (import git_object_core as git)
-(import git_pack_core as pack)
 (import stdlib.byte_buf as bytes)
 (import stdlib.fs)
 (import stdlib.fs_rooted as rooted)
@@ -17,12 +16,6 @@
   (all windows rooted-windows-test)
   (import stdlib.fs_rooted_windows as windows))
 
-;; Six Git-generated objects: one commit, three trees, and two blobs.
-(define (fixture-pack [wide : bool]) : String
-  (if wide
-    "5041434b00000002000000069c08789c75c93b0ac3300c00d0dda7f0de451f2771a0942c39882cc9345093621cc8f17b82bef58dee1e31235a76f3220693b2e2bab072c6524cb32412cd840624094c85740212e2bace7561491ee41aefb3c7fd96f6fd787cca565e11e2030020e8d9da3186fffb508f7b5cddc30f6ca52953a105789c015100aeff3430303030206100296a12ef5743d30d4c779348606f0a9b42a813f7f0921a7fb5ec4cd374ee35cd313030363434207a003d53e8ae3bbd918c865e7623dd1b6ca06d84929a016318c1b3a94308564947e300f42118a305789c015300acff34303030302065006ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc53213130303735352072756e00858b48861f11fffc7d2a08838d60dee64e644ad2f1bf48cb616a67e1fd89a762c938261f20789c03000000000134789c2b2acde30200041101603c789ccb48cdc9c96728cf2fca49e102001d920447d696e77d0fe170a34f1252f2c20223be7a10c786b19f82e9c8398531b27dedfd"
-    "5041434b00000002000000069407789c75c9310ac3300c00c0ddafd09e45756c478652baf4219222d3404c825120cfef0b7aebf93003955c528a5a73b4a5922d55951f42ad244971a675cd2a4c14f8f2ef31e073733f778327bfe50508132262d0a3f7cdddfe7d68dbedd7b0f003e8b82270a903789c3331303030504864488c2ed6fd119f7144da512dfbc896ec08c32cc1278606066626260a550c7db1cbb3556eae981750d9c4287549de4752b4e11b002c8d145dab03789c013b00c4ff34303030302065004b825dc642cb6eb9a060e54bf8d69288fbee49043130303735352072756e00f5bdd214e01603ecd6c83be9f66d88579c588ec6ec781b5c20789c03000000000134789c2b2acde30200041101603c789ccb48cdc9c96728cf2fca49e102001d9204471a76a287c201bbf5787706308298a129ab074316"))
-
 (define (require [ok : bool] [message : String]) : unit
   (unless ok (io.panic message)))
 
@@ -35,9 +28,6 @@
   (match (git.git-object-id-from-hex format hex)
     [(Ok id) id]
     [(Err message) (io.panic message)]))
-
-(define (keep-going) : bool
-  true)
 
 (define (decode-hex [hex : (& str)]) : bytes.ByteBuf
   (let
@@ -56,64 +46,90 @@
           (cast (+ (* high 16) low) : u8))))
     data))
 
-(define (load-pack [wide : bool]) : pack.GitPackStore
+;; Git cat-file supplied the raw commit, tree and blob bytes from the same
+;; checkout in SHA-1 and SHA-256 repositories. Check the ceiling before
+;; decoding a body. Commit resolution, planning and staging verify the IDs.
+(define (fixture-object
+  [hex : (& str)]
+  [ceiling : i64]
+  [kind : git.GitObjectKind]
+  [body : (& str)]) : plan.SourceResult
   (let
-    [data : bytes.ByteBuf (decode-hex (& (fixture-pack wide)))]
-    [size : i64 (bytes.bytes-length (bytes.as-bytes (& data)))]
-    (match (pack.new (format-for wide) (pack.default-limits))
-      [(Err _) (io.panic "pack reader")]
-      [(Ok reader)
-        (let
-          [step
-            (pack.feed-exact!
-              (&mut reader)
-              (bytes.as-bytes (& data))
-              keep-going)]
-          (require
-            (match (& step.progress)
-              [(PackEnd) (= size step.consumed)]
-              [_ false])
-            "pack feed")
-          (match (pack.finish
-            reader
-            (& (make-array git.GitObjectRecord 0))
-            keep-going)
-            [(Err _) (io.panic "pack verification")]
-            [(Ok store)
-              (require
-                (= (pack.object-count (& store)) 6)
-                "fixture object count")
-              store]))])))
-
-;; The store is read-only while workers are live. Each lookup checks the ceiling
-;; on the borrowed record before copying bytes into the current scope.
-(defenum FixtureStore
-  (Empty)
-  (Active pack.GitPackStore))
-
-(define fixture-store : FixtureStore
-  Empty)
+    [size (/ (string.string-length body) 2)]
+    (if (> size ceiling)
+      (OverLimit)
+      (let
+        [data (decode-hex body)]
+        (Object
+          (git.GitObjectRecord
+            (oid (format-for (= (string.string-length hex) 64)) hex)
+            kind
+            (bytes.bytes-to-string (bytes.as-bytes (& data))))
+          size)))))
 
 (define (lookup [hex : String] [ceiling : i64]) : plan.SourceResult
-  (let
-    [format (format-for (= (string.string-length (& hex)) 64))]
-    [id (oid format (& hex))]
-    (match (& fixture-store)
-      [(Empty) (Missing)]
-      [(Active store)
-        (match (pack.lookup-id store (& id))
-          [(Missing) (Missing)]
-          [(Found record)
-            (let
-              [length (string.string-length (& record.content))]
-              (if (> length ceiling)
-                (OverLimit)
-                (Object
-                  (git.GitObjectRecord
-                    id
-                    (pack.entry-kind (pack.kind-code (& record.kind)))
-                    (string.copy (& record.content)))
-                  length)))])])))
+  (cond
+    [(string.eq (& hex) "226f56c5d03bee6764acac8500214ea53bcf8a9e")
+      (fixture-object
+        (& hex)
+        ceiling
+        (git.Commit)
+        "7472656520636235363434326339353265373938653739636361316238663634623432333864643563626138380a617574686f72204578616d706c65203c6140623e2030202b303030300a636f6d6d6974746572204578616d706c65203c6140623e2030202b303030300a0a666978747572650a")]
+    [(string.eq (& hex) "4b825dc642cb6eb9a060e54bf8d69288fbee4904")
+      (fixture-object (& hex) ceiling (git.Tree) "")]
+    [(string.eq (& hex) "615b732df85f68c41b41266bc4b46b58316a11e4")
+      (fixture-object
+        (& hex)
+        ceiling
+        (git.Tree)
+        "34303030302065004b825dc642cb6eb9a060e54bf8d69288fbee49043130303735352072756e00f5bdd214e01603ecd6c83be9f66d88579c588ec6")]
+    [(string.eq (& hex) "8e5da76b24d9a89e507982011ad21f4c191580f6")
+      (fixture-object (& hex) ceiling (git.Blob) "68656c6c6f00776f726c640a")]
+    [(string.eq (& hex) "cb56442c952e798e79cca1b8f64b4238dd5cba88")
+      (fixture-object
+        (& hex)
+        ceiling
+        (git.Tree)
+        "3430303030206100615b732df85f68c41b41266bc4b46b58316a11e4313030363434207a008e5da76b24d9a89e507982011ad21f4c191580f6")]
+    [(string.eq (& hex) "f5bdd214e01603ecd6c83be9f66d88579c588ec6")
+      (fixture-object (& hex) ceiling (git.Blob) "72756e0a")]
+    [(string.eq
+        (& hex)
+        "0d1d05d3b31905f2b2fd47beb08e9637b0f41645be45a08848660b78d5b49881")
+      (fixture-object
+        (& hex)
+        ceiling
+        (git.Commit)
+        "7472656520313831316438656465626164303563336331393733633338316262646338613432616338323164303261343064636132633530326132336639366637336134650a617574686f72204578616d706c65203c6140623e2030202b303030300a636f6d6d6974746572204578616d706c65203c6140623e2030202b303030300a0a666978747572650a")]
+    [(string.eq
+        (& hex)
+        "1811d8edebad05c3c1973c381bbdc8a42ac821d02a40dca2c502a23f96f73a4e")
+      (fixture-object
+        (& hex)
+        ceiling
+        (git.Tree)
+        "3430303030206100296a12ef5743d30d4c779348606f0a9b42a813f7f0921a7fb5ec4cd374ee35cd313030363434207a003d53e8ae3bbd918c865e7623dd1b6ca06d84929a016318c1b3a94308564947e3")]
+    [(string.eq
+        (& hex)
+        "296a12ef5743d30d4c779348606f0a9b42a813f7f0921a7fb5ec4cd374ee35cd")
+      (fixture-object
+        (& hex)
+        ceiling
+        (git.Tree)
+        "34303030302065006ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc53213130303735352072756e00858b48861f11fffc7d2a08838d60dee64e644ad2f1bf48cb616a67e1fd89a762")]
+    [(string.eq
+        (& hex)
+        "3d53e8ae3bbd918c865e7623dd1b6ca06d84929a016318c1b3a94308564947e3")
+      (fixture-object (& hex) ceiling (git.Blob) "68656c6c6f00776f726c640a")]
+    [(string.eq
+        (& hex)
+        "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321")
+      (fixture-object (& hex) ceiling (git.Tree) "")]
+    [(string.eq
+        (& hex)
+        "858b48861f11fffc7d2a08838d60dee64e644ad2f1bf48cb616a67e1fd89a762")
+      (fixture-object (& hex) ceiling (git.Blob) "72756e0a")]
+    [else (Missing)]))
 
 (define (resolve-lookup [hex : String]) : git.ResultGitObjectRecord
   (match (lookup hex 4096)
@@ -545,11 +561,8 @@
     [parent : String (temp "." "git-stage")]
     [sentinel : String (child (& parent) "sentinel")]
     (put (& sentinel) "outside")
-    (set! fixture-store (Active (load-pack false)))
     (success-test (& parent) false)
-    (set! fixture-store (Active (load-pack true)))
     (success-test (& parent) true)
-    (set! fixture-store (Active (load-pack false)))
     (let
       [checked : plan.Plan (fixture-plan false)]
       (existing-file-test (& parent) (& checked))
@@ -570,7 +583,6 @@
       [parent : String (temp "." "git-stage-faults")]
       [sentinel : String (child (& parent) "sentinel")]
       (put (& sentinel) "outside")
-      (set! fixture-store (Active (load-pack false)))
       (let
         [checked : plan.Plan (fixture-plan false)]
         (cfg

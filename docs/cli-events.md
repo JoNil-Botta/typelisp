@@ -43,8 +43,14 @@ require a schema version increment.
   `profile`, `artifact_kind`, `path` and `state` (`rebuilt` or `fresh`).
   Source builds have null package and profile. Kinds include `executable`,
   `static-library`, `assembly`, `object`, `runtime-inputs`, `tli`, `tlci` and
-  `debug-symbols` where produced. Private staging files are excluded. Earlier
-  successful jobs can publish artifacts before a later job fails. Compile
+  `debug-symbols` where produced. Static libraries also report `archive_route`,
+  the versioned `archive_profile`, and `archive_digest` from the sidecar's
+  `runtime-output` field. The digest covers the complete archive, including
+  member names, object bytes, and the export index. Private staging files are
+  excluded. A rolled-back archive publication emits no artifact records.
+  A foreground build terminated by a signal can end before `command-status`.
+  A live dependency scheduler reports a terminated worker's status.
+  Earlier successful jobs can publish artifacts before a later job fails. Compile
   publishes `assembly`, `ir`, `pic-fixups` and `tli`. Windows COFF batch compile
   publishes each selected `object` or `assembly` as it is written and the
   `result-plan` after all entries succeed.

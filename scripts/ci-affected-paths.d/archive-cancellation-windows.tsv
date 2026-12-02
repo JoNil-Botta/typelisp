@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/fixtures/archive_cancel_windows.tl	windows-native-link-build-run	@corpus	Native console fixture for Windows archive publication cancellation.

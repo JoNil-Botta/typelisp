@@ -85209,6 +85209,63 @@
 ;; the same, `tc-selected-place-temporary`): the referent is borrowed for the
 ;; reference's own lifetime, shared when the reference is, and the receiver's
 ;; own effects (a move in a `begin` prefix) stay checked.
+;; A field of a place that holds a reference (`(deref x)` for `x` a reference
+;; to a reference) is a field of its referent, as a field read is: the place
+;; steps through the reference as `tc-borrow-place-deref` does for an element
+;; or box place, keeping the path's lifetime and shared flag. Only a chain of
+;; dereferences of references rooted at a name steps through: a reference held
+;; in a box or an element can be moved out while the field stays borrowed,
+;; which the move check does not yet see (#10433).
+(define (tc-borrow-receiver-reference-chain?
+  [ctx : TcContext]
+  [expr-bases : i64]
+  [env : TcTypeEnv]
+  [receiver : (& ast.AstExpr)]) : bool
+  (match (ast.ast-expr-unspan-with-segment-bases expr-bases receiver)
+    [(ast.AstExpr.BoxTake inner-box)
+      (let
+        [inner : ast.AstExpr
+          (ast.ast-expr-segment-bases-get expr-bases inner-box)]
+        (match (tc-expr
+          ctx
+          env
+          (ast.ast-expr-segment-bases-get expr-bases inner-box))
+          [(ResultTcType.Ok inner-ty)
+            (match (tc-type-strip-region
+              (tc-resolve-type ctx (ast.clone-ast-type (& inner-ty))))
+              [(or (ast.AstType.Ref _ _) (ast.AstType.MutRef _ _))
+                (match (ast.ast-expr-unspan-with-segment-bases
+                  expr-bases
+                  (& inner))
+                  [(ast.AstExpr.Var _) true]
+                  [_
+                    (tc-borrow-receiver-reference-chain?
+                      ctx
+                      expr-bases
+                      env
+                      (& inner))])]
+              [_ false])]
+          [(ResultTcType.Err _) false]))]
+    [_ false]))
+
+(define (tc-borrow-place-through-reference
+  [ctx : TcContext]
+  [place : TcBorrowPlace]) : TcBorrowPlace
+  (match place
+    [(TcBorrowPlace lifetime held shared through-ref)
+      (let
+        [resolved : ast.AstType
+          (tc-type-strip-region
+            (tc-resolve-type ctx (ast.clone-ast-type (& held))))]
+        (match (& resolved)
+          [(or (ast.AstType.Ref _ _) (ast.AstType.MutRef _ _))
+            (tc-borrow-place-projected-type
+              lifetime
+              resolved
+              shared
+              through-ref)]
+          [_ (TcBorrowPlace lifetime held shared through-ref)]))]))
+
 (define (tc-borrow-place-deref
   [ctx : TcContext]
   [expr-bases : i64]
@@ -85329,16 +85386,27 @@
       (let
         [receiver : ast.AstExpr
           (ast.ast-expr-segment-bases-get expr-bases receiver-box)]
+        [through-reference : bool
+          (tc-borrow-receiver-reference-chain? ctx expr-bases env (& receiver))]
         (match (tc-borrow-place-with-access ctx expr-bases env mutable receiver)
-          [(ResultTcBorrowPlace.Ok place)
-            (match (if mutable
-              (match (tc-global-shared-view place)
-                [(TcBorrowPlace _ receiver-ty _ _)
-                  (tc-struct-field-mutation-admission ctx env receiver-ty field)])
-              ResultTcUnit.Ok)
-              [(ResultTcUnit.Ok)
-                (tc-borrow-place-struct-field-id ctx place field)]
-              [(ResultTcUnit.Err message) (ResultTcBorrowPlace.Err message)])]
+          [(ResultTcBorrowPlace.Ok held)
+            (let
+              [place : TcBorrowPlace
+                (if through-reference
+                  (tc-borrow-place-through-reference ctx held)
+                  held)]
+              (match (if mutable
+                (match (tc-global-shared-view place)
+                  [(TcBorrowPlace _ receiver-ty _ _)
+                    (tc-struct-field-mutation-admission
+                      ctx
+                      env
+                      receiver-ty
+                      field)])
+                ResultTcUnit.Ok)
+                [(ResultTcUnit.Ok)
+                  (tc-borrow-place-struct-field-id ctx place field)]
+                [(ResultTcUnit.Err message) (ResultTcBorrowPlace.Err message)]))]
           [(ResultTcBorrowPlace.Err message) (ResultTcBorrowPlace.Err message)]))]
     [(ast.AstExpr.TupleRef tuple-box index)
       (let

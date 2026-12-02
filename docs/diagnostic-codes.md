@@ -73,8 +73,8 @@ duplicate rows.
 | E0410 | package | package cache integrity failure | package cache | Commit identity, checkout confinement, corrupt cache recovery and package interface/companion validation | detailed |
 | E0900 | driver | error limit reached | compiler driver | `compiler-diagnostic-parse-budget-summary` | detailed |
 | E0701 | specialization | invalid specialization argument | specializer | spec-rewrite-specialized-args-at | detailed |
-| E0702 | specialization | runtime use of a compile-time value | specializer | spec-ctfe-value-to-expr-with-owner and substitution of variables, writes and addresses | detailed |
-| E0703 | specialization | invalid generated identity or payload | generated declaration normalization | gen-incompatible-diag, generated key evaluation, registration and metadata validation | detailed |
+| E0702 | specialization | compile-time value used as runtime storage | specializer | spec-ctfe-value-to-expr-with-owner and substitution of variables, writes and addresses | detailed |
+| E0703 | specialization | invalid generated declaration identity | generated declaration normalization | gen-incompatible-diag, generated key evaluation, registration and metadata validation | detailed |
 | E0710 | lowering | unsupported reference representation | reference lowering | reference parameter admission, place borrows, callable and capture storage | detailed |
 | E0711 | lowering | unsupported SIMD lowering | SPMD lowering | foreach plan rejection, numeric admission, masked operations, helper inlining and imported specialization selection | detailed |
 | E0712 | lowering | invalid package SIMD specialization | package callable lowering | package-only and backend-mode admission, parameter/body validation in lower-spmd-package-specialization-function-active | detailed |
@@ -90,17 +90,19 @@ duplicate rows.
 Rows are in registry order, which is append order. `E01..` codes are parse
 codes, `E02..` codes are typecheck codes, and `E03..` codes are loader codes.
 `E04..` codes belong to the package workflow. `E05..` codes belong to macro expansion and compile-time evaluation.
-`E06..` codes belong to the public source tools.
+`E06..` codes belong to the public source tools, `E07..` to specialization
+and native code emission, and `E0900` to the driver’s parse error limit.
 
 ## Executable explanations and fallback codes
 
 The public CLI transcript in `tests/cli/public-explain-examples.cases`
-replays each E01xx–E06xx entry from `typelisp explain`. It checks the code and
+replays every registered entry from `typelisp explain`. It checks the code and
 exit status of the failing example and runs the corrected example in the same
-case directory. Single-file examples use `typelisp check`. Multi-file and
-tool examples show their setup and commands for a POSIX shell in an empty
-directory. The transcript compares its coverage with the registry, this table
-and the explain entry definitions.
+case directory. Entries that show only TypeLisp source use `typelisp check`.
+Entries that need files, flags or another command show the setup and commands
+for a POSIX shell in an empty directory. The transcript compares the exercised
+codes and entry definitions with the full registry. It also checks that this
+table lists the same codes and titles in registry order.
 
 E0200 is the internal typecheck fallback. It can reach users:
 `tc-unresolved-dotted-name-message` currently returns an untagged message,
@@ -348,7 +350,7 @@ When adding a code:
    same way (`parse-kind-message`). The code never depends on the wording.
 3. Add `Description`, `Minimal failing example`, `Fix`, `Corrected example`
    and `See also` sections in the corresponding explain module. Add the code to its
-   executable example corpus. For E01xx–E06xx, the public transcript reads
+   executable example corpus. The public transcript reads
    both programs or shell sessions directly from the rendered entry.
 4. Add a public CLI or safety-corpus assertion that observes the code without
    changing JSON, LSP, or other machine-output schemas.

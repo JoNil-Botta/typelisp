@@ -1265,8 +1265,11 @@ Minimal failing example:
     (define (main) : i64 (answer true))
 
 Fix:
-    Use (answer 1). For a parameter declared as type, pass a type value such as
-    (type i64).
+    Pass an integer to the i64 parameter.
+
+Corrected example:
+    (define (answer [comptime n : i64]) : i64 n)
+    (define (main) : i64 (answer 1))
 
 See also:
     SPEC.md, compile-time function parameters. The rule applies on both targets.
@@ -1286,8 +1289,11 @@ Minimal failing example:
     (define (main) : i64 (bad 3))
 
 Fix:
-    Make an ordinary local copy before changing it:
+    Copy the compile-time value into a local variable before assigning to it.
+
+Corrected example:
     (define (bad [comptime n : i64]) : i64 (let [x : i64 n] (set! x 1) x))
+    (define (main) : i64 (bad 3))
 
 See also:
     SPEC.md, compile-time function parameters. Both targets specialize before
@@ -1303,15 +1309,33 @@ Description:
     of one key must yield compatible declarations in the destination module. The
     diagnostic notes identify the generator and key when available.
 
+Setup in an empty directory (shell):
+    cat > main.tl <<'EOF'
+    (import stdlib.comptime)
+
+    (defmacro (emit [value : comptime.Expr]) : Decls
+      (match value
+        [(comptime.Expr.Int _) `(module generated.target (define answer : i64 1))]
+        [_ `(module generated.target (define answer : i64 2))]))
+
+    (defmacro (make-one) : Module
+      `(begin (module generated.one) (emit 3)))
+    (defmacro (make-two) : Module
+      `(begin (module generated.two) (emit (+ 1 2))))
+    (import (make-one) as one)
+    (import (make-two) as two)
+    (define (main) : i64 42)
+    EOF
+
 Minimal failing example:
-    typelisp check tests/safety/decls_explicit_target_incompatible.tl
-    In this fixture (emit 3) and (emit (+ 1 2)) both declare answer in the same
-    target module, but their bodies return 1 and 2.
+    typelisp check main.tl
 
 Fix:
-    Change the second expansion to (emit 3). Both occurrences then supply the
-    same declaration payload. Use distinct modules or item names when both
-    definitions are needed.
+    Use the same expansion for both declarations of generated.target.answer.
+
+Corrected example:
+    sed 's/(emit (+ 1 2))/(emit 3)/' main.tl > fixed.tl
+    typelisp check fixed.tl
 
 See also:
     SPEC.md, generated declarations. Identity is shared across importing files on
@@ -1333,7 +1357,10 @@ Minimal failing example:
     (define (main) : i64 (let [f : (-> i64) answer] (read (&mut f))))
 
 Fix:
-    Pass the callable by value:
+    Pass the callable by value and call it directly.
+
+Corrected example:
+    (define (answer) : i64 42)
     (define (read [f : (-> i64)]) : i64 (f))
     (define (main) : i64 (read answer))
 
@@ -1351,13 +1378,29 @@ Description:
     imported helper shape. The message names the unsupported operation or
     required specialization.
 
+Setup in an empty directory (shell):
+    cat > main.tl <<'EOF'
+    (define (fill [xs : (& r (__tl_dyn-array i32))]
+                  [ys : (&mut r (__tl_dyn-array f32))] [n : i64]) : unit
+      (foreach ([i : i64 0 n])
+        (if (> (array-ref xs i) (cast 0 : i32))
+          (set! (array-ref ys i) (cast (array-ref xs i) : f32))
+          unit)))
+    (define (main) : i64
+      (let [xs : (__tl_dyn-array i32) (__tl_make-array i32 8)]
+           [ys : (__tl_dyn-array f32) (__tl_make-array f32 8)]
+        (fill (& xs) (&mut ys) 8)
+        0))
+    EOF
+
 Minimal failing example:
-    Compile `tests/spmd/masked_cast_i32_f32_reject.tl` with `--backend-mode avx2`.
-    The active lanes of a masked branch cast i32 to f32 before storing the result.
+    typelisp compile main.tl -o main.s --backend-mode avx2
 
 Fix:
-    Compile `tests/spmd/masked_cast_i32_f32_reject.tl` with `--backend-mode scalar`.
-    The scalar backend can perform the conversion in each active iteration.
+    Select the scalar backend for this masked conversion.
+
+Corrected example:
+    typelisp compile main.tl -o main.s --backend-mode scalar
 
 See also:
     SPEC.md, SPMD foreach. The selected lane type, mask context and backend mode
@@ -1373,18 +1416,27 @@ Description:
     parameter classes, lane width, index and result must match both the
     function and the selected private ABI.
 
-Minimal failing example:
-    Compile this as a standalone source:
+Setup in an empty directory (shell):
+    cat > main.tl <<'EOF'
     (define (helper [x : i64])
       (:spmd-callable (specialization (lanes 8) (args varying)
                        (result varying) (index-param 0)))
       : i64 (+ x 1))
     (define (main) : i64 (helper 41))
+    EOF
+
+Minimal failing example:
+    typelisp compile main.tl -o main.s
 
 Fix:
-    For an ordinary function, use (define (helper [x : i64]) : i64 (+ x 1)).
-    To publish the specialization, put the annotated helper in a package and
-    build its static library for a supported backend, such as avx512.
+    Remove the package specialization annotation from the standalone helper.
+
+Corrected example:
+    cat > main.tl <<'EOF'
+    (define (helper [x : i64]) : i64 (+ x 1))
+    (define (main) : i64 (helper 41))
+    EOF
+    typelisp compile main.tl -o main.s
 
 See also:
     SPEC.md, :spmd-callable. Linux and Windows use the same private ABI.
@@ -1398,17 +1450,27 @@ Description:
     The selected target cannot pass this aggregate by value across a C call.
     Classification depends on the layout of its fields, including nested fields.
 
-Minimal failing example:
-    Compile for windows-x86_64:
+Setup in an empty directory (shell):
+    cat > main.tl <<'EOF'
     (defstruct Inner (value (Box u8)))
     (defstruct Outer (inner Inner))
     (extern (consume [value : Outer]) : i64)
     (define (main) : i64 (consume (Outer (Inner (box (cast 0 : u8))))))
+    EOF
+
+Minimal failing example:
+    typelisp compile main.tl -o main.s --target windows-x86_64
 
 Fix:
-    Use a layout supported by the target C ABI. For example, if the foreign
-    function takes a byte, declare its parameter as u8 and pass (cast 0 : u8).
-    Keep the declaration and the foreign function's signature in agreement.
+    If the foreign function takes a byte, declare the parameter as u8 and pass
+    a byte. Keep the extern declaration and foreign signature in agreement.
+
+Corrected example:
+    cat > main.tl <<'EOF'
+    (extern (consume [value : u8]) : i64)
+    (define (main) : i64 (consume (cast 0 : u8)))
+    EOF
+    typelisp compile main.tl -o main.s --target windows-x86_64
 
 See also:
     SPEC.md, C ABI and extern declarations.
@@ -1423,14 +1485,26 @@ Description:
     the entry point. An explicit export needs a valid and unique assembler
     symbol.
 
-Minimal failing example:
+Setup in an empty directory (shell):
+    cat > main.tl <<'EOF'
     (define (a) (:export-symbol \"same\") : i64 1)
     (define (b) (:export-symbol \"same\") : i64 2)
     (define (main) : i64 (+ (a) (b)))
+    EOF
+
+Minimal failing example:
+    typelisp compile main.tl -o main.s
 
 Fix:
-    Change b to (define (b) (:export-symbol \"second\") : i64 2). Remove
-    :export-symbol from main so the backend can emit the target entry.
+    Give b a distinct export name.
+
+Corrected example:
+    cat > main.tl <<'EOF'
+    (define (a) (:export-symbol \"same\") : i64 1)
+    (define (b) (:export-symbol \"second\") : i64 2)
+    (define (main) : i64 (+ (a) (b)))
+    EOF
+    typelisp compile main.tl -o main.s
 
 See also:
     SPEC.md, extern declarations and :export-symbol. ELF and COFF both check
@@ -1445,16 +1519,32 @@ Description:
     An AVX-512 helper call passes at most eight varying value arguments and five
     varying bool arguments. A separate mask register carries the active lanes.
 
+Setup in an empty directory (shell):
+    cat > main.tl <<'EOF'
+    (define (sum9 [a : f64] [b : f64] [c : f64] [d : f64] [e : f64]
+                  [f : f64] [g : f64] [h : f64] [i : f64]) : f64
+      (+ (+ (+ a b) (+ c d)) (+ (+ e f) (+ g (+ h i)))))
+    (define (fill [xs : (&mut r (__tl_dyn-array f64))] [n : i64]) : unit
+      (foreach ([k : i64 0 n])
+        (let [x : f64 (array-ref xs k)]
+          (set! (array-ref xs k)
+            (sum9 x (+ x 1.0) (+ x 2.0) (+ x 3.0) (+ x 4.0)
+                    (+ x 5.0) (+ x 6.0) (+ x 7.0) (+ x 8.0))))))
+    (define (main) : i64
+      (let [xs : (__tl_dyn-array f64) (__tl_make-array f64 8)]
+        (fill (&mut xs) 8)
+        (cast (array-ref xs 0) : i64)))
+    EOF
+
 Minimal failing example:
-    Compile `tests/spmd/private_helper_uniform_stack_f64_wide.tl` with
-    `--backend-mode avx512`.
-    The helper needs nine independent varying f64 inputs.
+    typelisp compile main.tl -o main.s --backend-mode avx512
 
 Fix:
-    Compile `tests/spmd/private_helper_uniform_stack_f64.tl` with `--backend-mode
-    avx512`.
-    This version fits the varying arguments into the available registers. The
-    wide version also compiles in scalar mode.
+    Use the scalar backend for this nine-argument helper, or refactor the call
+    to fit the AVX-512 register limit.
+
+Corrected example:
+    typelisp compile main.tl -o main.s --backend-mode scalar
 
 See also:
     SPEC.md, SPMD helpers. The private AVX-512 register limits apply on Linux and
@@ -1469,14 +1559,23 @@ Description:
     A raw syscall uses the Linux x86-64 kernel calling convention. Windows target
     assembly cannot use that interface.
 
-Minimal failing example:
+Setup in an empty directory (shell):
+    cat > main.tl <<'EOF'
     (define (main) : i64 (unsafe (syscall 39)))
-    Compile this Linux process-ID query with `--target windows-x86_64`.
+    EOF
+
+Minimal failing example:
+    typelisp compile main.tl -o main.s --target windows-x86_64
 
 Fix:
-    Select the operating-system API at compile time. For Windows, declare (extern
-    (pid) : u32 (:abi c) (:symbol \"GetCurrentProcessId\")) and use (cast (pid) :
-    i64). Compile the raw syscall for linux-x86_64.
+    Call the Windows process-ID API when targeting Windows.
+
+Corrected example:
+    cat > main.tl <<'EOF'
+    (extern (pid) : u32 (:abi c) (:symbol \"GetCurrentProcessId\"))
+    (define (main) : i64 (cast (pid) : i64))
+    EOF
+    typelisp compile main.tl -o main.s --target windows-x86_64
 
 See also:
     SPEC.md, syscall and extern. The selected compilation target controls this
@@ -1492,13 +1591,30 @@ Description:
     reference to the raw tl_thread_init entry would create a thread with
     incompatible runtime state.
 
+Setup in an empty directory (shell):
+    cat > main.tl <<'EOF'
+    (extern (initialize) : unit (:symbol \"tl_thread_init\"))
+
+    (define (start) : unit
+      (initialize))
+
+    (define (main) : i64
+      (start)
+      0)
+    EOF
+
 Minimal failing example:
-    TYPELISP_BACKEND_CODE_MODEL=shared-object typelisp compile tests/shared-object/thread-init-tail.tl
-    The entry calls an extern bound to tl_thread_init.
+    TYPELISP_BACKEND_CODE_MODEL=shared-object typelisp compile main.tl -o main.s --target linux-x86_64
 
 Fix:
-    Have the host create the thread and call an exported worker function such as
-    (define (work) (:export-symbol \"work\") : i64 42).
+    Have the host create the thread and call an exported worker. Compile the
+    standalone worker with --no-entry to emit library assembly.
+
+Corrected example:
+    cat > main.tl <<'EOF'
+    (define (work) (:export-symbol \"work\") : i64 42)
+    EOF
+    TYPELISP_BACKEND_CODE_MODEL=shared-object typelisp compile main.tl -o main.s --target linux-x86_64 --no-entry
 
 See also:
     docs/compiler-architecture.md, Linux shared objects. This restriction belongs
@@ -1513,12 +1629,19 @@ Description:
     An executable needs an entry function. A file containing only declarations or
     library functions can produce library code.
 
+Setup in an empty directory (shell):
+    cat > main.tl <<'EOF'
+    (define value : i64 7)
+    EOF
+
 Minimal failing example:
-    Save (define value : i64 7) in library.tl and run typelisp compile library.tl.
+    typelisp compile main.tl -o main.s
 
 Fix:
-    Add (define (main) : i64 value), or run compile library.tl with `--no-entry`
-    to emit library assembly.
+    Emit library assembly with --no-entry, or define main for an executable.
+
+Corrected example:
+    typelisp compile main.tl -o main.s --no-entry
 
 See also:
     docs/language-guide.md, programs and declarations. The executable entry is
@@ -1533,14 +1656,25 @@ Description:
     The `--pic` fixup table describes references within a single image. It cannot
     resolve a call to a separately linked external function.
 
-Minimal failing example:
+Setup in an empty directory (shell):
+    cat > main.tl <<'EOF'
     (extern (foreign-call [n : i64]) : i64 (:abi c) (:symbol \"foreign_exact\"))
     (define (main) : i64 (foreign-call 1))
-    Compile with `--pic`.
+    EOF
+
+Minimal failing example:
+    typelisp compile main.tl -o main.s --pic
 
 Fix:
-    Use an internal definition, for example (define (foreign-call [n : i64]) :
-    i64 n), or compile without `--pic` and link the provider.
+    Define the function within the image, or compile without --pic and link
+    the external provider.
+
+Corrected example:
+    cat > main.tl <<'EOF'
+    (define (foreign-call [n : i64]) : i64 n)
+    (define (main) : i64 (foreign-call 1))
+    EOF
+    typelisp compile main.tl -o main.s --pic
 
 See also:
     The `--pic` option in compile help. Both ELF and COFF use the internal fixup
@@ -1556,17 +1690,53 @@ Description:
     detailed reason accompanies the diagnostic. A failure on assembly emitted
     unmodified by the compiler should be reported with the source and target.
 
+Setup in an empty directory (shell):
+    cat > main.s <<'EOF'
+    .text
+        frobnicate
+    EOF
+
 Minimal failing example:
-    Put .text followed by an unknown instruction such as frobnicate in bad.s. Run
-    `typelisp assemble bad.s -o bad.o` with `--target linux-x86_64`.
+    typelisp assemble main.s -o main.o
 
 Fix:
-    Use .text followed by ret. Run `typelisp assemble good.s -o good.o` with
-    `--target linux-x86_64`, or use `--target windows-x86_64` for COFF.
+    Replace the unknown instruction with a valid return instruction.
+
+Corrected example:
+    cat > main.s <<'EOF'
+    .text
+        ret
+    EOF
+    typelisp assemble main.s -o main.o
 
 See also:
     The assemble command’s `--help`. Use the same target for compile and
     assemble. Linux emits ELF and Windows emits COFF.
+")
+
+(define (diagnostic-explain-e0900)
+  (:cold) : String
+  "E0900: error limit reached
+
+Description:
+    Parsing stopped after reporting 50 errors in this compilation root.
+
+Setup in an empty directory (shell):
+    awk 'BEGIN { for (i = 1; i <= 51; i++) print \"(define)\" }' > main.tl
+
+Minimal failing example:
+    typelisp check main.tl
+
+Fix:
+    Give each definition a name, type and value, then check the file again.
+
+Corrected example:
+    awk 'BEGIN { for (i = 1; i <= 50; i++) print \"(define x\" i \" : i64 0)\" }' > main.tl
+    echo '(define (main) : i64 0)' >> main.tl
+    typelisp check main.tl
+
+See also:
+    E0103 (malformed form).
 ")
 
 (define (diagnostic-explain-lookup [code : String])
@@ -1791,22 +1961,7 @@ See also:
     [(diagnostic-explain-ascii-case-eq code "E0730")
       (DiagnosticExplainDetailed (diagnostic-explain-e0730))]
     [(diagnostic-explain-ascii-case-eq code "E0900")
-      (DiagnosticExplainDetailed
-        "E0900: error limit reached
-
-Description:
-    Parsing stopped after reporting 50 errors in this compilation root.
-
-Minimal failing example:
-    A file containing 51 separate top-level forms of the shape `(define)`
-    reaches the limit before the parser reads the last form.
-
-Fix:
-    Correct the reported errors and check the file again.
-
-See also:
-    E0103 (malformed form).
-")]
+      (DiagnosticExplainDetailed (diagnostic-explain-e0900))]
     [else DiagnosticExplainUnknown]))
 
 (define (diagnostic-explain-print-registry-row [index : i64])

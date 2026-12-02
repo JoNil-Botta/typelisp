@@ -4,14 +4,19 @@ set -eu
 # Marker writes are test-only and use retired stack below the imminent scrub.
 # A mutant replaces one phase's call with no wipe or a 64-byte wipe; the
 # sentinel check, algorithm, setup and result checks remain identical.
-[ "$#" -eq 5 ] || { echo 'usage: check-crypto-stack-scrub.sh ASSEMBLY OUTPUT TARGET OPT MUTANT' >&2; exit 2; }
+{ [ "$#" -eq 5 ] || [ "$#" -eq 6 ]; } || { echo 'usage: check-crypto-stack-scrub.sh ASSEMBLY OUTPUT TARGET OPT MUTANT [production|injected]' >&2; exit 2; }
 assembly=$1
 output=$2
 target=$3
 opt=$4
 mutant=$5
+case ${6:-production} in
+    production) phases=15 ;;
+    injected) phases=17 ;;
+    *) echo 'invalid residue probe build' >&2; exit 2 ;;
+esac
 mkdir -p "$output"
-LC_ALL=C awk -v output="$output" -v target="$target" -v opt="$opt" -v mutant="$mutant" '
+LC_ALL=C awk -v output="$output" -v target="$target" -v opt="$opt" -v mutant="$mutant" -v phases="$phases" '
 function fail(message) { print "crypto-stack-scrub: " message > "/dev/stderr"; failed=1; exit 1 }
 function trim(s) { sub(/^[[:space:]]+/, "", s); sub(/[[:space:]]+$/, "", s); return s }
 # Restrict proof operands to decimal as emitted by the compiler. A leading zero
@@ -355,7 +360,6 @@ END {
         if (low[k]>-required[line_number]) fail("under-coverage: " n " " k " needs " required[line_number] " low=" low[k])
         print n "\t" line_number "\t" k "\t" depth "\t" required[line_number] > (output "/coverage.tsv")
     }
-    phases=17
     for (line_number=1;line_number<=NR;line_number++) {
         line=source[line_number]; s=trim(line)
         if (line_number in call_kind) {

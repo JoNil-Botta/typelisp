@@ -30,6 +30,7 @@ shrink-p256-peer	-12	1
 shrink-p256-invalid-peer	-13	1
 shrink-p256-faulted-generator	-14	1
 shrink-p256-faulted-peer	-15	1
+positive-injected	0	42
 remove-p256-ecdh-reject	16	1
 remove-p256-ecdh-random-failure	17	1
 shrink-p256-ecdh-reject	-16	1

@@ -8822,6 +8822,13 @@
     (& values.cfgs)
     values.debug))
 
+(define (lsp-begin-semantic-check!
+  [values : (& compiler_load.ResolvedCompilerValues)]) : sym_i64_env.SymI64Env
+  ;; Rewind names interned while expanding the previous document to the
+  ;; loader's cached import floor. Bind cfg names in the new generation.
+  (compiler_check_core.compiler-check-reset-interns!)
+  (lsp-resolved-cfgs values))
+
 (define (lsp-resolve-uri-compiler-config
   [workspace : (& lsp_vector_families.LspWorkspaceIndex)]
   [uri : (& str)]
@@ -8918,7 +8925,7 @@
                       (lsp-global-shared-view source.path)
                       text
                       (lsp_svec.clone-vec (& resolved.stdlib-bindings))
-                      (lsp-resolved-cfgs (& resolved.values))
+                      (lsp-begin-semantic-check! (& resolved.values))
                       (& project))
                       [(Ok _ index) index]
                       [(Partial _ index) index]
@@ -13883,7 +13890,7 @@
                 (& state.workspace.options))])]
         [cfgs : sym_i64_env.SymI64Env
           (match (& config-error)
-            [(None) (lsp-resolved-cfgs (& config.values))]
+            [(None) (lsp-begin-semantic-check! (& config.values))]
             [(Rejected _) (sym_i64_env.sym-i64-empty)])]
         (cond
           [(string.eq method "textDocument/didOpen")
@@ -13964,7 +13971,7 @@
                 text
                 version
                 (lsp_svec.clone-vec (& config.stdlib-bindings))
-                (lsp-resolved-cfgs (& config.values))
+                (lsp-begin-semantic-check! (& config.values))
                 (& (LspConfigDiagnostic.None))
                 (& project))]
             [(Err error)

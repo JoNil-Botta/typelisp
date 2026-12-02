@@ -278,7 +278,37 @@ step missing-parent
 run new missing/parent/project --dry-run
 exit 1
 test ! -e "{{dir}}/missing"
+if-host windows
+step refuse-normalized-leaf
+run new parent/normalized. --name sample --dry-run
+exit 2
+run new parent/normalized. --name sample
+exit 2
+test ! -e "{{dir}}/parent/normalized"
+end-if
 if-host linux
+step directory-binding
+file directory-binding.tl
+(import scaffold_cli_core as scaffold)
+(import stdlib.io)
+
+(define (main) : i64
+  (let [base (io.arg 1)] [other (io.arg 2)]
+    [dir (scaffold.scaffold-open-dir (& base) false)]
+    (when (< dir 0) (return 1))
+    (let [same (scaffold.scaffold-bound? (& base) dir)]
+      [different (scaffold.scaffold-bound? (& other) dir)]
+      (if (and (scaffold.scaffold-close dir) same (not different)) 0 1))))
+end-file
+exec "{{compiler}}" run "{{dir}}/directory-binding.tl" --no-prebuilt-stdlib --stdlib-root "{{root}}/src" --stdlib-root "{{root}}/stdlib" -- "{{dir}}/parent" "{{dir}}/second"
+exit 0
+step literal-destination
+sh cd "{{dir}}" && leaf=$(printf 'literal\134') && "{{compiler}}" new --name literal --dry-run "parent/$leaf" --message-format json > "{{dir}}/literal-preview" && test ! -e "parent/$leaf" && "{{compiler}}" new --name literal "parent/$leaf" --message-format json > "{{dir}}/literal-created" && test -f "parent/$leaf/typelisp.pkg" && test ! -e parent/literal
+sh jq -es --arg leaf "$(printf 'parent/literal\134')" '[.[] | select(.path) | .path] == [$leaf+"/src/main.tl",$leaf+"/.gitignore",$leaf+"/typelisp.pkg"]' "{{dir}}/literal-preview" >/dev/null
+sh jq -sc '[.[]|select(.path)|.path]' "{{dir}}/literal-preview" > "{{dir}}/paths" && jq -sc '[.[]|select(.path)|.path]' "{{dir}}/literal-created" > "{{dir}}/actual" && cmp "{{dir}}/paths" "{{dir}}/actual"
+sh cd "{{dir}}" && p=$(printf 'parent/dir\134part') && mkdir "$p" && "{{compiler}}" new "$p/nested" && test -f "$p/nested/typelisp.pkg"
+step invalid-destination-encoding
+sh cd "{{dir}}" && bad=$(printf 'parent/bad\377') && for mode in --dry-run ''; do if "{{compiler}}" new --name valid $mode "$bad" --message-format json > "{{dir}}/events"; then exit 1; fi && jq -es 'map(.kind)==["command-error","command-status"] and .[-1].exit_code==2' "{{dir}}/events" >/dev/null && test ! -e "$bad" || exit 1; done
 step source-directory-link
 sh mkdir "{{dir}}/existing" "{{dir}}/outside" && ln -s ../outside "{{dir}}/existing/src"
 cwd existing

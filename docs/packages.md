@@ -21,6 +21,10 @@ such as `NUL` and `COM1` are reserved on both hosts.
 typelisp new "projects/math tools" --name math-tools --lib --layout flat --readme --license 0BSD --ci github --dry-run
 ```
 
+Destination paths use the host's separators and must round-trip through UTF-8
+path events. On Linux, a backslash is part of the filename. Use `--name` when
+the destination's final component is unsuitable as a package name.
+
 Remove `--dry-run` to create the files. Use `init [options] <name>` or
 `init [options] --name <name>` to add a project in the current directory.
 Existing unrelated files and a regular `.gitignore` are preserved.
@@ -40,8 +44,9 @@ Project creation works offline. Generated manifests inherit the usual build
 settings, and the sample source uses the standard formatter and lint defaults.
 
 Both commands check all planned paths before writing and create files
-exclusively. The manifest is written last. If creation stops partway, change
-into the destination and run `typelisp init <name> --resume` with the original
+exclusively through retained directory handles. Before publishing the manifest,
+the command verifies that each directory still names the one it opened. If creation
+stops partway, change into the destination and run `typelisp init <name> --resume` with the original
 template options. Add `--dry-run` first to inspect the missing files. Resume
 reuses byte-identical template files and an existing regular `.gitignore`.
 Check a preserved `.gitignore` if creation stopped while writing it.

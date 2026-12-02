@@ -6102,19 +6102,27 @@
               head)))))))
 
 (define (lsp-completion-record-owns-rendered-type?
+  [index : (& index compiler_semantic_index.CompilerSemanticSourceIndex)]
   [record : (& record compiler_semantic_index.CompilerSemanticRecord)]
   [owner-name : (& owner-name str)])
   (:cold) : bool
+  (when (string.eq owner-name record.display-name) (return true))
+  ;; Module IDs are local to the analysis that produced this index.
   (let
-    [module : String (tc.macro-decl-module-display record.symbol.module-id)]
-    [module-len : i64 (string.string-length module)]
-    [display-len : i64 (string.string-length record.display-name)]
-    (or
-      (string.eq owner-name record.display-name)
+    [owner : i64
+      (compiler_semantic_index.compiler-semantic-module-index-find
+        (& index.modules)
+        index.module-len
+        record.symbol.module-id)]
+    (when (< owner 0) (return false))
+    (let
+      [module : (& index str) (& (array-ref index.modules owner).name)]
+      [module-len : i64 (string.string-length module)]
+      [display-len : i64 (string.string-length record.display-name)]
       (and
         (> module-len 0)
         (= (string.string-length owner-name) (+ module-len (+ display-len 1)))
-        (string.is-string-prefix-at owner-name (& module) 0)
+        (string.is-string-prefix-at owner-name module 0)
         (or
           (= (string.string-ref owner-name module-len) '/')
           (= (string.string-ref owner-name module-len) '.'))
@@ -6150,7 +6158,10 @@
             (match record.kind
               [(Enum) true]
               [_ false]))
-          (lsp-completion-record-owns-rendered-type? (& record) owner-name))
+          (lsp-completion-record-owns-rendered-type?
+            index
+            (& record)
+            owner-name))
           (set! found record-index)
           unit)
         (+= record-index 1)))

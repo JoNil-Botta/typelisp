@@ -154,7 +154,7 @@
       (for [i (iterator.range 0 count)]
         (set!
           (array-ref data i)
-          (clone-field (& (array-ref fields (array-ref indices i))))))
+          (replace! (array-ref fields (array-ref indices i)) (Field "" (Null)))))
       (Record (box (FieldSeq data count))))))
 
 (defenum Lookup

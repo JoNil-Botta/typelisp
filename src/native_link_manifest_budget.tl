@@ -68,47 +68,57 @@
   [T : type]
   [value : comptime.Expr]
   [budget : comptime.Expr]) : comptime.Expr
+  ;; The caller already charges the tag node. Only payloads need a walk.
   (let
-    [arms : comptime.MatchArmList (comptime.match-arm-list-empty)]
     [i : i64 (- (enum-variant-count T) 1)]
-    [owner : String
-      (comptime.string-append
-        (type-nominal-module T)
-        (comptime.string-append "." (type-nominal-name T)))]
-    (while (>= i 0)
-      (let
-        [prefix : String
-          (comptime.string-append
-            "__native_budget_payload_"
-            (comptime.string-append (comptime.int->string i) "_"))]
-        [count : i64 (enum-variant-payload-count T i)]
-        [j : i64 (- count 1)]
-        [items : comptime.ExprList (comptime.expr-list-empty)]
-        (while (>= j 0)
-          (let
-            [ty : comptime.Expr (enum-variant-payload-type T i j)]
-            [binding : comptime.Expr
-              (comptime.expr-var
-                (comptime.string-append prefix (comptime.int->string j)))]
-            (set!
-              items
-              (comptime.expr-list-cons
-                `(native_link_manifest_budget.observe-body ,ty ,binding ,budget)
-                items)))
-          (set! j (- j 1)))
-        (set!
-          arms
-          (comptime.match-arm-list-cons
-            (comptime.match-arm
-              (comptime.pattern-variant
-                (comptime.string-append
-                  owner
-                  (comptime.string-append "." (enum-variant-name T i)))
-                (comptime.pattern-list-bindings prefix count))
-              (comptime.expr-begin-unit items))
-            arms)))
+    (while (and (>= i 0) (= (enum-variant-payload-count T i) 0))
       (set! i (- i 1)))
-    (comptime.expr-match value arms)))
+    (if (< i 0)
+      `unit
+      (let
+        [arms : comptime.MatchArmList (comptime.match-arm-list-empty)]
+        [i : i64 (- (enum-variant-count T) 1)]
+        [owner : String
+          (comptime.string-append
+            (type-nominal-module T)
+            (comptime.string-append "." (type-nominal-name T)))]
+        (while (>= i 0)
+          (let
+            [prefix : String
+              (comptime.string-append
+                "__native_budget_payload_"
+                (comptime.string-append (comptime.int->string i) "_"))]
+            [count : i64 (enum-variant-payload-count T i)]
+            [j : i64 (- count 1)]
+            [items : comptime.ExprList (comptime.expr-list-empty)]
+            (while (>= j 0)
+              (let
+                [ty : comptime.Expr (enum-variant-payload-type T i j)]
+                [binding : comptime.Expr
+                  (comptime.expr-var
+                    (comptime.string-append prefix (comptime.int->string j)))]
+                (set!
+                  items
+                  (comptime.expr-list-cons
+                    `(native_link_manifest_budget.observe-body
+                      ,ty
+                      ,binding
+                      ,budget)
+                    items)))
+              (set! j (- j 1)))
+            (set!
+              arms
+              (comptime.match-arm-list-cons
+                (comptime.match-arm
+                  (comptime.pattern-variant
+                    (comptime.string-append
+                      owner
+                      (comptime.string-append "." (enum-variant-name T i)))
+                    (comptime.pattern-list-bindings prefix count))
+                  (comptime.expr-begin-unit items))
+                arms)))
+          (set! i (- i 1)))
+        (comptime.expr-match value arms)))))
 
 (defmacro (observe-node
   [T : type]
@@ -116,46 +126,49 @@
   [budget : comptime.Expr]) : comptime.Expr
   (let
     [kind : String (type-kind T)]
-    `(when
-      ,(comptime.expr-struct-get budget "ok")
-      (native_link_manifest_budget.charge! ,budget 1 0)
-      ,(match kind
-        ["string"
-          `(native_link_manifest_budget.charge!
-            ,budget
-            0
-            (stdlib.string.string-length (& ,value)))]
-        ["struct"
-          `(native_link_manifest_budget.observe-struct ,T ,value ,budget)]
-        ["enum"
-          `(native_link_manifest_budget.observe-enum ,T (& ,value) ,budget)]
-        [(or "array" "dyn-array")
-          (let
-            [element : comptime.Expr (array-element-type T)]
-            `(let
-              [__native_count : i64 (array-length ,value)]
-              [__native_index : i64 0]
-              (when
-                (>
-                  __native_count
-                  (-
-                    ,(comptime.expr-struct-get
-                      (comptime.expr-struct-get budget "limits")
-                      "max-nodes")
-                    ,(comptime.expr-struct-get budget "nodes")))
-                (set! ,(comptime.expr-struct-get budget "ok") false))
-              (while (and
-                ,(comptime.expr-struct-get budget "ok")
-                (< __native_index __native_count))
-                (native_link_manifest_budget.observe-body
-                  ,element
-                  (array-ref ,value __native_index)
-                  ,budget)
-                (set! __native_index (+ __native_index 1)))))]
-        [(or "u8" "u16" "u32" "u64" "i8" "i16" "i32" "i64" "bool") `unit]
-        [_
-          (comptime.comptime-error
-            "native link preflight: unsupported schema type")]))))
+    (match kind
+      [(or "u8" "u16" "u32" "u64" "i8" "i16" "i32" "i64" "bool")
+        `(native_link_manifest_budget.charge! ,budget 1 0)]
+      [_
+        `(when
+          ,(comptime.expr-struct-get budget "ok")
+          (native_link_manifest_budget.charge! ,budget 1 0)
+          ,(match kind
+            ["string"
+              `(native_link_manifest_budget.charge!
+                ,budget
+                0
+                (stdlib.string.string-length (& ,value)))]
+            ["struct"
+              `(native_link_manifest_budget.observe-struct ,T ,value ,budget)]
+            ["enum"
+              `(native_link_manifest_budget.observe-enum ,T (& ,value) ,budget)]
+            [(or "array" "dyn-array")
+              (let
+                [element : comptime.Expr (array-element-type T)]
+                `(let
+                  [__native_count : i64 (array-length ,value)]
+                  [__native_index : i64 0]
+                  (when
+                    (>
+                      __native_count
+                      (-
+                        ,(comptime.expr-struct-get
+                          (comptime.expr-struct-get budget "limits")
+                          "max-nodes")
+                        ,(comptime.expr-struct-get budget "nodes")))
+                    (set! ,(comptime.expr-struct-get budget "ok") false))
+                  (while (and
+                    ,(comptime.expr-struct-get budget "ok")
+                    (< __native_index __native_count))
+                    (native_link_manifest_budget.observe-body
+                      ,element
+                      (array-ref ,value __native_index)
+                      ,budget)
+                    (set! __native_index (+ __native_index 1)))))]
+            [_
+              (comptime.comptime-error
+                "native link preflight: unsupported schema type")]))])))
 
 ;; Compile the largest subtrees once. The reflected traversal and charges
 ;; remain identical, including the node at each function boundary.

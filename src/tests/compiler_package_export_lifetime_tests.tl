@@ -32,7 +32,8 @@
     (load.compiler-pkg-settings-empty)
     ""
     ""
-    ""))
+    ""
+    (load.compiler-pkg-unread-lock)))
 
 (define (export-test-sources [manifest : load.CompilerPkgManifest]) : source_set.PackageSourceSet
   (let

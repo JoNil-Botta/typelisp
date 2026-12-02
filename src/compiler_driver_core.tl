@@ -6393,6 +6393,29 @@
   [sources : (&mut sources compiler_diagnostic.CompilerDiagnosticSources)]
   [diag : compiler_diagnostic.CompilerDiagnostic])
   (:cold) : String
+  (compiler-driver-render-source-diagnostic-resolving
+    sources
+    diag
+    (& (sym_i64_env.sym-i64-empty))))
+
+(define (compiler-driver-diagnostic-physical-path
+  [path : String]
+  [provenance : (& sym_i64_env.SymI64Env)]) : String
+  (match (ci.intern-lookup (string.copy (& path)))
+    [(InternLookupFound path-id)
+      (let
+        [physical-id : i64
+          (sym_i64_env.sym-i64-lookup-id-or provenance path-id -1)]
+        (if (>= physical-id 0)
+          (compiler_typecheck_core.tc-provenance-display-path physical-id)
+          path))]
+    [(InternLookupMissing) path]))
+
+(define (compiler-driver-render-source-diagnostic-resolving
+  [sources : (&mut sources compiler_diagnostic.CompilerDiagnosticSources)]
+  [diag : compiler_diagnostic.CompilerDiagnostic]
+  [provenance : (& sym_i64_env.SymI64Env)])
+  (:cold) : String
   (when
     (compiler_diagnostic.compiler-diagnostic-source-read-failure? (& diag))
     (return
@@ -6425,7 +6448,10 @@
           (compiler_diagnostic.compiler-diagnostic-sources-slot
             sources
             (compiler_load.compiler-load-prelude-diagnostic-source-path
-              (& source-path)
+              (&
+                (compiler-driver-diagnostic-physical-path
+                  (string.copy (& source-path))
+                  provenance))
               load-failure?
               (not (string.eq source-path path)))
             compiler-driver-diagnostic-human-source-read)]
@@ -6441,7 +6467,7 @@
         (compiler_diagnostic.compiler-diagnostic-sources-slot
           sources
           (compiler_load.compiler-load-prelude-source-path
-            (& path)
+            (& (compiler-driver-diagnostic-physical-path path provenance))
             load-failure?)
           compiler-driver-diagnostic-human-source-read)]
       (compiler_diagnostic.compiler-diagnostic-render-indexed-source-with-labels

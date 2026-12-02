@@ -294,10 +294,23 @@
     (match (config.parse-hosts (byte_buf.str-as-bytes (& source)))
       [(HostsSnapshotErr _) (io.panic "16384 input bindings rejected")]
       [(HostsSnapshotOk hosts)
-        (test.assert-i64-eq
-          (config.binding-count (& hosts))
-          4
-          "binding limit inclusive")]))
+        (let
+          [copy (config.clone-hosts-snapshot (& hosts))]
+          [snapshot (config.from-hosts copy)]
+          [retained (config.hosts (& snapshot))]
+          (test.assert-i64-eq
+            (config.binding-count retained)
+            4
+            "binding limit inclusive")
+          (match (names.parse "D.")
+            [(DnsNameErr _) (io.panic "invalid fixture name")]
+            [(DnsNameOk key)
+              (let
+                [addresses (config.hosts-lookup retained (& key))]
+                (test.assert-i64-eq
+                  (config.address-count (& addresses))
+                  1
+                  "lookup after clone and move"))]))]))
   (let
     [source : String
       "nameserver ::1\nnameserver ::2\nnameserver ::3\nnameserver ::4\nnameserver ::5\nnameserver ::6\nnameserver ::7\nnameserver ::8\nsearch a b c d e f"]

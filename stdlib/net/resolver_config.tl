@@ -69,8 +69,14 @@
 
 ;: Immutable-by-API hosts storage, sorted unique indices into bounded bindings.
 (defstruct HostsSnapshot
+  (bindings (__tl_dyn-array HostBinding) (:opaque))
+  (order (__tl_dyn-array i64) (:opaque))
+  (len i64 (:opaque)))
+
+;: Only the parser constructs this after checking each binding and the input bounds.
+(defstruct ParsedHosts
+  (:opaque)
   (bindings (__tl_dyn-array HostBinding))
-  (order (__tl_dyn-array i64))
   (len i64))
 
 ;: Complete hosts construction result.
@@ -304,8 +310,10 @@
         (set! parent child)))))
 
 ;: Sort binding indices in O(n log n), then compact exact duplicate tuples.
-(define (finish-hosts [bindings : (__tl_dyn-array HostBinding)] [length : i64]) : HostsSnapshot
+(define (finish-hosts [parsed : ParsedHosts]) : HostsSnapshot
   (let
+    [bindings parsed.bindings]
+    [length parsed.len]
     [order : (__tl_dyn-array i64) (__tl_make-array i64 length)]
     [cursor : i64 0]
     (while (< cursor length)
@@ -445,7 +453,7 @@
             (+ end 1)
             end)))
       (set! line (+ line 1)))
-    (HostsSnapshotOk (finish-hosts bindings count))))
+    (HostsSnapshotOk (finish-hosts (ParsedHosts bindings count)))))
 
 ;: Borrow a unique binding by its sorted position.
 (define (binding-ref [snapshot : (& snapshot HostsSnapshot)] [index : i64]) : (&

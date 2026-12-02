@@ -7359,19 +7359,14 @@
             doctests
             (let
               [status : i64
-                (build-package-run-doctest-worker-or-inline
+                (build-package-run-doctest-worker
                   (& request.resolved)
-                  (string.copy (& request.manifest.name))
-                  (string.copy (& request.entry-path))
                   (string.copy (& request.manifest-path))
                   (clone-build-package-lock-policy (& request.lock-policy))
-                  (load.clone-compiler-pkg-deps (& request.manifest.deps))
                   (& request.manifest)
                   (& request.graph-cfgs)
                   (& request.graph-roots)
-                  (& request.invocation)
-                  (string.copy (& request.manifest-dir))
-                  request.emit-entry)]
+                  (& request.invocation))]
               (when (not (= status 0)) (return status))
               (compiler_driver_core.compiler-driver-reset-file-state!)
               (ci.intern-persistent-arena-reset!)))
@@ -8093,19 +8088,14 @@
       1
       (events.machine?))))
 
-(define (build-package-run-doctest-worker-or-inline
+(define (build-package-run-doctest-worker
   [resolved : (& load.ResolvedCompilerConfig)]
-  [owner : String]
-  [entry-path : String]
   [manifest-path : String]
   [lock-policy : BuildPackageLockPolicy]
-  [deps : load.CompilerPkgDeps]
   [manifest : (& load.CompilerPkgManifest)]
   [graph-cfgs : (& cfg_core.CompilerCfgSnapshot)]
   [graph-roots : (& cli_svec.Vec)]
-  [paths : (& cli_option.CompilerInvocationPaths)]
-  [manifest-dir : String]
-  [emit-entry : bool])
+  [paths : (& cli_option.CompilerInvocationPaths)])
   (:cold) : i64
   (let
     [command : process.ProcessCommand
@@ -8131,34 +8121,11 @@
           (build_run_core.source-tool-forward-output (& output)))
         (process.output-status output)]
       [(ErrProcessOutput error)
-        (if (or
-          (process.error-spawn-failed?
-            (owned_view.compiler-owned-shared-view error))
-          (process.error-unsupported?
-            (owned_view.compiler-owned-shared-view error)))
-          (begin
-            (compiler_driver_core.compiler-driver-reset-file-state!)
-            (build-package-closure-doctest-status
-              owner
-              entry-path
-              (build_run_core.source-tool-backend-target
-                (target_cfg.clone-compiler-target-cfg
-                  (& resolved.values.target)))
-              (pkg_profile.clone-package-profile (& resolved.values.profile))
-              (cli_svec.clone-vec (& resolved.stdlib-bindings))
-              (& resolved.values.cfgs)
-              graph-cfgs
-              graph-roots
-              manifest-dir
-              deps
-              emit-entry
-              resolved.values.debug))
-          (begin
-            (events.report-error
-              (str_cat.str-cat
-                "build: failed to run package doctest worker: "
-                (process.error-message error)))
-            1))])))
+        (events.report-error
+          (str_cat.str-cat
+            "build: failed to run package doctest worker: "
+            (process.error-message error)))
+        1])))
 
 (define (build-package-worker-run-from
   [idx : i64]

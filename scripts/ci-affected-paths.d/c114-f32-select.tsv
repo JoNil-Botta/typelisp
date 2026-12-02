@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/integration/c114_float_select.tl	stage2-regalloc-backend-asm-shape-gates	@corpus	Scalar f32/f64 select lowering (minss/maxss and cmpss mask blends) is pinned through asm-shape.d/c114-f32-select.cases.

@@ -169,6 +169,13 @@ exec sh "{{root}}/scripts/verify-format-conformance.sh" --case "{{compiler}}" "{
 exit 0
 stderr empty
 
+case format-conformance-debug-bytes
+source tests/format_conformance/runtime/debug-bytes.tl
+each source embedded
+exec sh "{{root}}/scripts/verify-format-conformance.sh" --case "{{compiler}}" "{{dir}}" "{{root}}/tests/format_conformance/runtime/debug-bytes.tl" "{{root}}/tests/format_conformance/runtime/debug-bytes.expected" runtime-success String "{{each}}"
+exit 0
+stderr empty
+
 case format-conformance-debug-owner-builders
 source tests/format_conformance/runtime/debug-owner-builders.tl
 each source embedded

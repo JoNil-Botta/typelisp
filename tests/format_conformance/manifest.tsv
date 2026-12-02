@@ -1,5 +1,5 @@
 case-id	feature-id	kind	owner-issue	source-fixture	expected-fixture	destination	route	platform	allocation-class	status	non-equivalence
-# cases: 94
+# cases: 95
 format-conformance-align-center	align-center	runtime-success	#6646	tests/format_conformance/runtime/align-center.tl	tests/format_conformance/runtime/align-center.expected	String	source+embedded	portable	string-materialization	green	-
 format-conformance-align-default	align-default	runtime-success	#6646	tests/format_conformance/runtime/align-default.tl	tests/format_conformance/runtime/align-default.expected	String	source+embedded	portable	string-materialization	green	-
 format-conformance-align-fill	align-fill	runtime-success	#6646	tests/format_conformance/runtime/align-fill.tl	tests/format_conformance/runtime/align-fill.expected	String	source+embedded	portable	string-materialization	green	-
@@ -23,6 +23,7 @@ format-conformance-argument-raw-name	argument-raw-name	compile-fail	#6644	tests/
 format-conformance-argument-unknown-capture	argument-unknown-capture	compile-fail	#6644	tests/diagnostics/format/argument-unknown-capture.tl	tests/diagnostics/format/argument-unknown-capture.expected	none	source+embedded	portable	none	green	-
 format-conformance-argument-unused-named	argument-unused-named	compile-fail	#6644	tests/diagnostics/format/argument-unused-named.tl	tests/diagnostics/format/argument-unused-named.expected	none	source+embedded	portable	none	green	-
 format-conformance-argument-unused-positional	argument-unused-positional	compile-fail	#6644	tests/diagnostics/format/argument-unused-positional.tl	tests/diagnostics/format/argument-unused-positional.expected	none	source+embedded	portable	none	green	-
+format-conformance-debug-bytes	debug-bytes	runtime-success	#6899	tests/format_conformance/runtime/debug-bytes.tl	tests/format_conformance/runtime/debug-bytes.expected	String	source+embedded	portable	string-materialization	green	-
 format-conformance-debug-owner-builders	debug-owner-builders	runtime-success	#6748	tests/format_conformance/runtime/debug-owner-builders.tl	tests/format_conformance/runtime/debug-owner-builders.expected	String	source+embedded	portable	string-materialization	green	-
 format-conformance-escape-close	escape-close	runtime-success	#6643	tests/format_conformance/runtime/escape-close.tl	tests/format_conformance/runtime/escape-close.expected	String	source+embedded	portable	string-materialization	green	-
 format-conformance-escape-open	escape-open	runtime-success	#6643	tests/format_conformance/runtime/escape-open.tl	tests/format_conformance/runtime/escape-open.expected	String	source+embedded	portable	string-materialization	green	-

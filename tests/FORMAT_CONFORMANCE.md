@@ -8,10 +8,10 @@ entry points in [stdlib.io](../stdlib/io.tl).
 
 The open tracker owns remaining grammar and example coverage, additional
 selectors and type categories, package and bootstrap coverage, and allocation
-measurements. The owner Debug row exercises the builders landed for #6748.
-Structural Debug and collection integrations follow #6749, #6833 and
-#6897–#6899. Each allocation class below describes the tested destination
-and path. The gate compares output and diagnostics.
+measurements. The Debug rows exercise the owner builders from #6748 and byte
+lists from #6899. Structural Debug and the remaining collection integrations
+follow #6749, #6833, #6897 and #6898. Each allocation class below describes the
+tested destination and path. The gate compares output and diagnostics.
 
 Run `TYPELISP_BIN=/path/to/produced/typelisp scripts/verify-format-conformance.sh`
 with a locally built compiler that embeds the current stdlib. Each portable
@@ -128,6 +128,7 @@ the tested TypeLisp adaptation there.
 | argument-unknown-capture | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#named-parameters) | A name with no explicit operand or lexical binding is diagnosed | #6644 | format-conformance-argument-unknown-capture | none | source+embedded | portable | none | green | - |
 | argument-unused-named | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#named-parameters) | Every explicit named operand must be used | #6644 | format-conformance-argument-unused-named | none | source+embedded | portable | none | green | - |
 | argument-unused-positional | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#positional-parameters) | Every explicit positional operand must be used | #6644 | format-conformance-argument-unused-positional | none | source+embedded | portable | none | green | - |
+| debug-bytes | [Rust](https://doc.rust-lang.org/1.98.0/std/primitive.slice.html#impl-Debug-for-%5BT%5D) | ByteBuf and checked byte ranges match Rust byte lists in compact, pretty and hexadecimal Debug | #6899 | format-conformance-debug-bytes | String | source+embedded | portable | string-materialization | green | - |
 | debug-owner-builders | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/struct.Formatter.html#method.debug_struct) | User-defined list, tuple, struct, map and set builders compose in compact, nested pretty and hexadecimal Debug, including a singleton tuple map key, escaped strings and signed i8 leaves | #6748 | format-conformance-debug-owner-builders | String | source+embedded | portable | string-materialization | green | - |
 | escape-close | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#escaping) | Doubled closing brace emits one brace | #6643 | format-conformance-escape-close | String | source+embedded | portable | string-materialization | green | - |
 | escape-open | [Rust](https://doc.rust-lang.org/1.98.0/std/fmt/#escaping) | Doubled opening brace emits one brace | #6643 | format-conformance-escape-open | String | source+embedded | portable | string-materialization | green | - |

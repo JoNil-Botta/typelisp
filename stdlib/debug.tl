@@ -42,15 +42,18 @@
             ,(comptime.expr-var "__debug_context"))
           value)
         (stdlib.format.formatter-result sink))]
+    [element : Expr (reference-element-type T)]
+    [writer-body : Expr
+      (if flag
+        `(unsafe
+          ,body)
+        body)]
     [decl : Expr
       `(define (debug-root
-        [value : (& value ,(reference-element-type T))]
+        [value : (& value ,element)]
         [sink : (&mut sink stdlib.format.Formatter)]
         [context : stdlib.format.DebugContext]) : stdlib.format.FormatResult
-        ,(if flag
-          `(unsafe
-            ,body)
-          body))]
+        ,writer-body)]
     (if flag
       `(begin
         (define debug-root-requires-unsafe : bool
@@ -938,28 +941,30 @@
             ,@entries
             (,close builder)))]
       ["list"
-        `(let
-          [builder (stdlib.format.debug-list ,sink ,context)]
-          [index : i64 0]
-          [count : i64 (array-length ,value)]
-          (let
-            [state (&mut builder.state)]
-            (while (and
-              (< index count)
-              (stdlib.format.debug-formatter-ready? state.formatter))
-              (stdlib.debug.entry!
-                (&mut (deref state))
-                0
-                unit
-                ,(comptime.expr-list-nth children 0)
-                ,(let
-                  [elem (array-element-type T)]
-                  (match (type-kind elem)
-                    ["ref" `(array-ref ,value index)]
-                    ["mut-ref" `(& (deref (array-ref ,value index)))]
-                    [_ `(& (array-ref ,value index))])))
-              (set! index (+ index 1))))
-          (stdlib.format.debug-list-finish builder))]
+        (let
+          [element : Expr (array-element-type T)]
+          [projection : Expr
+            (match (type-kind element)
+              ["ref" `(array-ref ,value index)]
+              ["mut-ref" `(& (deref (array-ref ,value index)))]
+              [_ `(& (array-ref ,value index))])]
+          `(let
+            [builder (stdlib.format.debug-list ,sink ,context)]
+            [index : i64 0]
+            [count : i64 (array-length ,value)]
+            (let
+              [state (&mut builder.state)]
+              (while (and
+                (< index count)
+                (stdlib.format.debug-formatter-ready? state.formatter))
+                (stdlib.debug.entry!
+                  (&mut (deref state))
+                  0
+                  unit
+                  ,(comptime.expr-list-nth children 0)
+                  ,projection)
+                (set! index (+ index 1))))
+            (stdlib.format.debug-list-finish builder)))]
       ["enum"
         (let
           [selected : i64 -2]
@@ -1020,28 +1025,33 @@
                       [call : Expr (comptime.expr-list-nth children slot)]
                       [state : Expr
                         `(stdlib.format.debug-tuple-state (&mut builder))]
-                      [entry : Expr
-                        (if (string.eq (type-kind child) "box")
-                          `(stdlib.format.debug-builder-render!
-                            ,state
-                            0
-                            unit
-                            stdlib.debug.boxed-payload!
-                            ,call
-                            ,(let
-                              [inner (box-element-type child)]
-                              (match (type-kind inner)
-                                ["ref"
-                                  `(stdlib.debug.payload-view ,inner ,part)]
-                                ["mut-ref"
-                                  `(stdlib.debug.payload-view ,inner ,part)]
-                                [_ part])))
+                      [entry : Expr `(begin)]
+                      (if (string.eq (type-kind child) "box")
+                        (let
+                          [inner : Expr (box-element-type child)]
+                          [projected : Expr
+                            (match (type-kind inner)
+                              ["ref" `(stdlib.debug.payload-view ,inner ,part)]
+                              ["mut-ref"
+                                `(stdlib.debug.payload-view ,inner ,part)]
+                              [_ part])]
+                          (set!
+                            entry
+                            `(stdlib.format.debug-builder-render!
+                              ,state
+                              0
+                              unit
+                              stdlib.debug.boxed-payload!
+                              ,call
+                              ,projected)))
+                        (set!
+                          entry
                           `(stdlib.debug.entry!
                             ,state
                             0
                             unit
                             ,call
-                            (stdlib.debug.payload-view ,child ,part)))]
+                            (stdlib.debug.payload-view ,child ,part))))
                       (set! entries (comptime.expr-list-cons entry entries))
                       (set! index (- index 1))))
                   (set!
@@ -1083,15 +1093,20 @@
             (stdlib.format.formatter-result ,sink)))]
       ["view"
         ;; The writer receives a shared view and accounts for the reference edge.
-        `(begin
-          (stdlib.format.debug-child-dispatch!
-            ,sink
-            ,context
-            ,(if (string.eq (type-kind (reference-element-type T)) "bytes")
-              `stdlib.format.debug-render-bytes!
-              `stdlib.format.debug-render-str!)
-            ,value)
-          (stdlib.format.formatter-result ,sink))]
+        (let
+          [element : Expr (reference-element-type T)]
+          [renderer : Expr
+            (comptime.expr-var
+              (if (string.eq (type-kind element) "bytes")
+                "stdlib.format.debug-render-bytes!"
+                "stdlib.format.debug-render-str!"))]
+          `(begin
+            (stdlib.format.debug-child-dispatch!
+              ,sink
+              ,context
+              ,renderer
+              ,value)
+            (stdlib.format.formatter-result ,sink)))]
       ["text"
         `(begin
           (stdlib.format.debug-render-str! ,value ,sink ,context)

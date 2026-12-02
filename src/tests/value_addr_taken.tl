@@ -1,6 +1,7 @@
 ;; Refs #9420 sections 2-6: each pass gates its complete fact region.
 (import compiler_optimize as opt)
 (import compiler_ir_types as ir)
+(import compiler_opt_range as opt_range)
 (import compiler_ir_text as irt)
 (import compiler_ast_types as ast)
 (import stdlib.iterator)
@@ -80,17 +81,17 @@
       (let
         [_addr-taken : unit
           (opt.opt-function-addr-taken-install! frame (& blocks))]
-        [next
-          (opt.opt-cvp-range-blocks-with-context
-            (ast.ast-node-pool-reader-type-segment-bases)
-            (&
-              (opt.opt-cfg-context-build
-                (opt.opt-bool-branch-clone-blocks (& blocks))))
-            (& params)
-            frame
-            (& (imap.with-capacity 1))
-            blocks)]
-        (Function name params ret frame next abi cold?))]))
+        (match (opt.opt-cvp-range-blocks-with-context
+          (ast.ast-node-pool-reader-type-segment-bases)
+          (&
+            (opt.opt-cfg-context-build
+              (opt.opt-bool-branch-clone-blocks (& blocks))))
+          (& params)
+          frame
+          (& (imap.with-capacity 1))
+          blocks)
+          [(opt_range.Result next next-frame)
+            (Function name params ret next-frame next abi cold?)]))]))
 
 (test
   value-gate-divrem

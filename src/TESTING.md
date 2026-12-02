@@ -2034,10 +2034,12 @@ sources they own and then drop them from production codegen.
 imported files provide runtime declarations but do not contribute their own
 tests to the harness.
 
-Package integration discovery skips the reserved `tests/format_golden/**`,
-`tests/golden/**`, `tests/inline/**`, `tests/no-libc/**`, `tests/public-tools/**`,
-`tests/safety/**`, `tests/spmd/**`, and `tests/tlci/**` fixture corpora. When
-`tests/integration/manifest.d` exists, package discovery also leaves
+Package integration discovery skips the reserved `tests/fixtures/**`,
+`tests/format_golden/**`, `tests/golden/**`, `tests/inline/**`, `tests/no-libc/**`,
+`tests/public-tools/**`, `tests/safety/**`, `tests/spmd/**`, and `tests/tlci/**`
+fixture corpora before descending. A `.typelisp-test-fixture` entry in a directory
+under `tests/` marks its subtree as fixtures owned by a separate runner.
+When `tests/integration/manifest.d` exists, package discovery also leaves
 `tests/integration/**` to the explicit integration runner. Dedicated
 verification scripts own those files.
 

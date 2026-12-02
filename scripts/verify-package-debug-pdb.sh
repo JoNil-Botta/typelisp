@@ -9,6 +9,8 @@ mkdir -p "$work"
 work=$(mktemp -d "$work/pdb.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 
+fail() { echo "[package-debug-pdb:$linker] $*" >&2; exit 1; }
+
 mkdir -p "$work/main/src" "$work/other/src"
 cat > "$work/main/typelisp.pkg" <<'EOF'
 (package (name "debug_app") (version "0.1.0") (kind bin))
@@ -29,41 +31,50 @@ build() {
 }
 
 pdb_guid() {
-    llvm-pdbutil dump --summary "$1" | awk '/^  GUID:/ {print $2}'
+    llvm-pdbutil dump --summary "$1" | awk '/^  GUID:/ {sub(/\r$/, ""); print $2}'
 }
 
 check_symbols() {
-    llvm-readobj --coff-debug-directory --sections "$exe" > "$work/pe"
+    llvm-readobj --coff-debug-directory --sections "$exe" > "$work/pe.raw"
+    sed 's/\r$//' "$work/pe.raw" > "$work/pe"
     locator=$(awk '/PDBFileName:/ {print $2}' "$work/pe")
-    [ "$locator" = debug_app.pdb ]
+    [ "$locator" = debug_app.pdb ] || fail "expected sibling locator debug_app.pdb, got '$locator'"
     linked_pdb="$(dirname "$exe")/$locator"
-    llvm-pdbutil dump --summary -l "$linked_pdb" > "$work/pdb"
+    llvm-pdbutil dump --summary -l "$linked_pdb" > "$work/pdb.raw"
+    sed 's/\r$//' "$work/pdb.raw" > "$work/pdb"
     pe_guid=$(awk '/PDBGUID:/ {print $2}' "$work/pe")
     pe_age=$(awk '/PDBAge:/ {print $2}' "$work/pe")
     info_guid=$(awk '/^  GUID:/ {print $2}' "$work/pdb")
     info_age=$(awk '/^  Age:/ {print $2}' "$work/pdb")
-    [ -n "$pe_guid" ]
-    [ "$pe_guid" = "$info_guid" ]
-    [ -n "$pe_age" ]
-    [ "$pe_age" = "$info_age" ]
+    [ -n "$pe_guid" ] && [ "$pe_guid" = "$info_guid" ] || fail "PE GUID '$pe_guid', PDB GUID '$info_guid'"
+    [ -n "$pe_age" ] && [ "$pe_age" = "$info_age" ] || fail "PE age '$pe_age', PDB age '$info_age'"
     text_rva=$(awk '/Name: \.text / {text=1} text && /VirtualAddress:/ {print $2; exit}' "$work/pe")
     line_offset=$(awk '/[\\/]main[.]tl \(/ {getline; split($1,a,"[:-]"); if (a[1]=="0001") print a[2]; exit}' "$work/pdb")
-    [ -n "$text_rva" ]
-    [ -n "$line_offset" ]
+    [ -n "$text_rva" ] || fail "could not find the .text RVA in $exe"
+    [ -n "$line_offset" ] || fail "could not find the main.tl line contribution in $linked_pdb"
     rva=$(printf '0x%x' "$((text_rva + 0x$line_offset))")
     llvm-symbolizer --relative-address --obj "$exe" "$rva" > "$work/symbol"
-    grep -Fx main "$work/symbol"
-    grep -E '[\\/]main\.tl:2:[0-9]+' "$work/symbol"
+    sed 's/\r$//' "$work/symbol" > "$work/symbol.lines"
+    grep -Fx main "$work/symbol.lines" && grep -E '[\\/]main\.tl:2:[0-9]+' "$work/symbol.lines" || {
+        cat "$work/symbol" >&2
+        fail "expected main at main.tl line 2 for RVA $rva"
+    }
     test -z "$(find "$(dirname "$exe")" -name '.t[0-9]*' -print)"
 }
 
 exe="$work/main/target/dev/debug_app.exe"
 pdb="$work/main/target/dev/debug_app.pdb"
-build main -g > "$work/first.json"
+build main -g > "$work/first.json" || {
+    cat "$work/first.json" >&2
+    fail "debug package build failed"
+}
 jq -se --arg linker "$linker" '
     any(.[]; .kind == "native-tool" and .role == "linker" and .exit_code == 0 and
         (.tool | ascii_downcase | gsub("\\\\"; "/") | split("/") | last | rtrimstr(".exe")) == $linker)
-' "$work/first.json" >/dev/null
+' "$work/first.json" >/dev/null || {
+    cat "$work/first.json" >&2
+    fail "expected successful linker event for '$linker'"
+}
 check_symbols
 build main --debug > "$work/second.json"
 grep '"artifact_kind":"debug-symbols".*"state":"fresh"' "$work/second.json"

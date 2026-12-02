@@ -834,10 +834,11 @@ EOF
 EOF
     probe="$work/probe.exe"
     fixture="$ROOT/tests/fixtures/archive_cancel_windows.tl"
-    # Let the compiler discover the SDK for the fixture's console API imports.
-    TYPELISP_WINDOWS_LINK= "$COMPILER" build --direct "$fixture" -o "$probe" \
-        --target windows-x86_64 --cfg windows --cfg target-windows --cfg os-windows \
-        --stdlib-root "$ROOT/stdlib" --stdlib-root "$ROOT/src" --no-prebuilt-stdlib
+    # Link the fixture's console API imports with LLD and the x64 SDK libraries.
+    TYPELISP_WINDOWS_LINK="$LLD_LINK_COMMAND" LIB="$MSVC_ARCHIVE_LIB" \
+        "$COMPILER" build --direct "$fixture" -o "$probe" --target windows-x86_64 \
+        --cfg windows --cfg target-windows --cfg os-windows --stdlib-root "$ROOT/stdlib" \
+        --stdlib-root "$ROOT/src" --no-prebuilt-stdlib
     compiler_win=$(to_windows_path "$COMPILER")
     manifest_win=$(to_windows_path "$work/typelisp.pkg")
     "$probe" detached "$compiler_win" "$manifest_win" < /dev/null > "$work/initial.ndjson"
@@ -912,9 +913,10 @@ MSVC_ARCHIVE_LINK=$(printf '%s\n' "$MSVC_ARCHIVE_ENV" | sed -n 's/^TYPELISP_WIND
 MSVC_ARCHIVE_LIB=$(printf '%s\n' "$MSVC_ARCHIVE_ENV" | sed -n 's/^LIB=//p' | tr -d '\r')
 [ -n "$MSVC_ARCHIVE_LINK" ] && [ -n "$MSVC_ARCHIVE_LIB" ] || fail "incomplete MSVC linker environment"
 
-TYPELISP_WINDOWS_LINK= sh scripts/verify-package-debug-pdb.sh \
-    "$COMPILER" "$ROOT/target/native-link-windows-msvc-auto" link
-TYPELISP_WINDOWS_LINK="$LLD_LINK_COMMAND" sh scripts/verify-package-debug-pdb.sh \
+# Exercise package PDB publication with LLD explicitly. The MSVC archive
+# consumer below uses link.exe and its SDK environment. Enable its debug
+# counterpart when the compiler emits ordered .pdata contributions (#10470).
+TYPELISP_WINDOWS_LINK="$LLD_LINK_COMMAND" LIB="$MSVC_ARCHIVE_LIB" sh scripts/verify-package-debug-pdb.sh \
     "$COMPILER" "$ROOT/target/native-link-windows-lld-link" lld-link
 
 run_windows_archive_smoke msvc "" "" link

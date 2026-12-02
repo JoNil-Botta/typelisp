@@ -49,8 +49,8 @@ by the byte limit, with the usual string terminator and allocator overhead.
 
 The native integration case `git_checkout_unicode_key` reuses the hash-checked
 inputs from [the Unicode 17 scalar tables](git-checkout-unicode17.md). It
-compares NFC against all five columns of every normalization vector, uses
-source `NFKC_CF` mappings as the mapped input oracle, and exercises every
+compares NFC against all five columns of the 20,034 normalization vectors,
+uses source `NFKC_CF` mappings as the mapped input oracle, and exercises every
 scalar value against source assignment and noncharacter records. It also
 checks idempotence for every accepted scalar key. The single-scalar tests
 enforce a decomposition bound of six intermediate scalars per original
@@ -59,5 +59,5 @@ requires at most 1,530 intermediate scalars.
 
 Both native CI hosts run the same byte oracles, including exact budget and
 offset cases, varied slice alignment and arena history, and long equal and
-descending combining-class runs. The test emits key sizes and elapsed times
-for two stress sizes without using timing as a pass criterion.
+descending combining-class runs. The test repeats the stress cases at two
+sizes with exact byte oracles and no timing-dependent assertions.

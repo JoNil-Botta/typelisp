@@ -97,9 +97,14 @@
               (!= (string.string-ref (& record) 0) '@'))
             (nfc-row (& record) file line)
             (set! rows (+ rows 1))))))
+    ;; The six @Part headers are excluded from the five-column vector count.
     (unless
-      (= rows 20040)
-      (pins.fail file 0 "wrong number of normalization rows"))))
+      (= rows 20034)
+      (pins.fail file 0 "wrong number of normalization rows"))
+    (io.println
+      "Unicode 17 NFC corpus: {} vectors, {} comparisons"
+      rows
+      (* rows 5))))
 
 (define (add-status!
   [flags : (&mut (Slice u8))]
@@ -212,7 +217,8 @@
                   (+ covered (verify-fold-row! flags (& fields) file line)))))))))
     (unless
       (= covered 10583)
-      (pins.fail file 0 "wrong number of explicit fold sources"))))
+      (pins.fail file 0 "wrong number of explicit fold sources"))
+    (io.println "Unicode 17 NFKC_CF corpus: {} explicit source scalars" covered)))
 
 (define (verify-omitted [cp : i64]) : unit
   (let

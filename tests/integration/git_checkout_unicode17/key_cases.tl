@@ -5,7 +5,6 @@
 (import stdlib.str_cat)
 (import stdlib.string)
 (import stdlib.string_utf8 as utf8)
-(import stdlib.time)
 
 (define normal-limits : collision.Limits
   (collision.Limits 255 16384 16384))
@@ -210,6 +209,31 @@
       (set! out (byte_buf.append-bytes out (byte_buf.str-as-bytes pattern))))
     (byte_buf.to-string out)))
 
+(define (checkout-limits) : unit
+  (let
+    [input : String (repeat "ﷺ" 85)]
+    [expected : String (repeat "صلى الله عليه وسلم" 85)]
+    (expect-key
+      (& input)
+      (& expected)
+      normal-limits
+      "255-byte checkout component")
+    (expect-error
+      (& input)
+      (collision.Limits 254 16384 16384)
+      (collision.InputLimit)
+      252)
+    (expect-error
+      (& input)
+      (collision.Limits 255 1529 16384)
+      (collision.IntermediateLimit)
+      252)
+    (expect-error
+      (& input)
+      (collision.Limits 255 16384 2804)
+      (collision.OutputLimit)
+      252)))
+
 (define (stress [count : i64]) : unit
   (let
     [high : String (repeat "́" count)]
@@ -222,23 +246,13 @@
     [expansion : String (repeat "ﷺ" count)]
     [expanded : String (repeat "صلى الله عليه وسلم" count)]
     [bytes : i64 (string.string-length (& expanded))]
-    [start : i64 (time.ms-or (time.monotonic-ms) -1)]
     (expect-key (& input) (& expected) limits "reverse CCC runs")
     (expect-key (& expected) (& expected) limits "equal CCC runs")
     (expect-key
       (& expansion)
       (& expanded)
       (collision.Limits (* count 3) (* count 18) bytes)
-      "long expansion at exact limits")
-    (let
-      [finish : i64 (time.ms-or (time.monotonic-ms) -1)]
-      (when
-        (and (>= start 0) (>= finish start))
-        (io.println
-          "Unicode 17 stress: {} repeats, {} key bytes, {} ms"
-          count
-          (+ (* count 8) bytes)
-          (- finish start))))))
+      "long expansion at exact limits")))
 
 (define (overflow-cases) : unit
   (let
@@ -294,5 +308,6 @@
   (offset-cases)
   (overflow-cases)
   (alignments)
+  (checkout-limits)
   (with-arena smaller (stress 4096))
   (with-arena larger (stress 8192)))

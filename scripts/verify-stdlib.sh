@@ -217,10 +217,13 @@ net_windows_winsock.tl
 ssh_aes128_gcm.tl
 ssh_channel_bodies.tl
 ssh_codec.tl
+ssh_extensions.tl
 ssh_kex.tl
 ssh_key_blob.tl
 ssh_known_hosts_parse.tl
 ssh_message_fields.tl
+ssh_proposal.tl
+ssh_transport_policy.tl
 ssh_userauth.tl
 ssh_wire_core.tl
 json.tl
@@ -348,6 +351,7 @@ stdlib/tests/net_url_api.tl|42|-|-|-
 stdlib/tests/ssh_aes128_gcm_api.tl|42|-|-|-
 stdlib/tests/ssh_aes128_gcm_profile.tl|42|-|-|-
 stdlib/tests/ssh_codec_api.tl|42|-|-|-
+stdlib/tests/ssh_transport_policy_api.tl|42|-|-|-
 stdlib/tests/ssh_known_hosts_parse_api.tl|42|-|-|-
 stdlib/tests/ssh_wire_core_api.tl|42|-|-|-
 stdlib/tests/format_negative_dynamic_precision.tl|134|-|literal:format: precision count must be nonnegative|-

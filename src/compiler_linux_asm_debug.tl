@@ -17,7 +17,7 @@
 (defenum Action
   (Line i64 i64 i64)
   (Function i64 String)
-  (Parameter i64 i64 String)
+  (Parameter i64 i64 i64 i64 String)
   (Home)
   (Leave)
   (Resume)
@@ -35,7 +35,25 @@
 (import (vector.vector events.Vec core) as lists)
 (import (vector.vector String core) as files)
 
+(defstruct DebugType
+  (tag i64)
+  (size i64)
+  (operand i64)
+  (name String)
+  (first-member i64)
+  (member-count i64))
+
+(defstruct DebugMember
+  (type i64)
+  (offset i64)
+  (name String))
+
+(import (vector.vector DebugType core) as debug_types)
+(import (vector.vector DebugMember core) as debug_members)
+
 (defstruct Debug
+  (types debug_types.Vec)
+  (members debug_members.Vec)
   (paths files.Vec)
   (by-section lists.Vec)
   (lines bool)
@@ -45,7 +63,16 @@
   (after-leave bool))
 
 (define (new) : Debug
-  (Debug (files.new) (lists.new) false false 0 false false))
+  (Debug
+    (debug_types.Vec (__tl_make-array DebugType 0) 0)
+    (debug_members.Vec (__tl_make-array DebugMember 0) 0)
+    (files.new)
+    (lists.new)
+    false
+    false
+    0
+    false
+    false))
 
 (define (reg [name : (& str)]) : dir.Number
   (match (string.copy name)
@@ -117,7 +144,17 @@
         [i : i64 0]
         [first (try (dir.number (& (dir.argument args (&mut i)))))]
         [parameter? (string.eq word ".tl_dwarf_parameter")]
+        [type? (string.eq word ".tl_dwarf_type")]
+        [member? (string.eq word ".tl_dwarf_member")]
         [second
+          (if (or parameter? type? member?)
+            (try (dir.number (& (dir.argument args (&mut i)))))
+            0)]
+        [third
+          (if (or parameter? type?)
+            (try (dir.number (& (dir.argument args (&mut i)))))
+            0)]
+        [indirect
           (if parameter?
             (try (dir.number (& (dir.argument args (&mut i)))))
             0)]
@@ -139,11 +176,61 @@
                 (return (Err "invalid DWARF function directive")))
               (set! debug.in-function true)
               (record-action! debug image (Function first name))]
-            [(string.eq word ".tl_dwarf_parameter")
+            [parameter?
               (unless
-                (and debug.in-function (>= first -1) (<= first 10))
+                (and
+                  debug.in-function
+                  (>= first -2)
+                  (< first debug.types.len)
+                  (or (= indirect 0) (and (= indirect 1) (= third 0))))
                 (return (Err "invalid DWARF parameter directive")))
-              (record-action! debug image (Parameter first second name))]
+              (record-action!
+                debug
+                image
+                (Parameter first second third indirect name))]
+            [type?
+              (unless
+                (and
+                  (> debug.primary-file 0)
+                  (not debug.in-function)
+                  (>= second 0)
+                  (cond
+                    [(= first 0)
+                      (and
+                        (>= third 0)
+                        (< third debug.types.len)
+                        (not (= (array-ref debug.types.slots third).tag 0)))]
+                    [(= first 0x24)
+                      (and
+                        (> second 0)
+                        (<= second 255)
+                        (> third 0)
+                        (<= third 255))]
+                    [(= first 0x0f)
+                      (and (> second 0) (<= second 255) (>= third 0))]
+                    [else (or (= first 0x13) (= first 0x3b))]))
+                (return (Err "invalid DWARF type directive")))
+              (debug_types.push-ref!
+                (&mut debug.types)
+                (DebugType first second third name debug.members.len 0))]
+            [member?
+              (let
+                [owner (- debug.types.len 1)]
+                (unless
+                  (and
+                    (not debug.in-function)
+                    (>= owner 0)
+                    (= (array-ref debug.types.slots owner).tag 0x13)
+                    (>= first 0)
+                    (>= second 0)
+                    (<= second (array-ref debug.types.slots owner).size))
+                  (return (Err "invalid DWARF member directive")))
+                (set!
+                  (array-ref debug.types.slots owner).member-count
+                  (+ (array-ref debug.types.slots owner).member-count 1))
+                (debug_members.push-ref!
+                  (&mut debug.members)
+                  (DebugMember first second name)))]
             [else (return (Err "unknown TypeLisp DWARF directive"))])))])
   (Ok unit))
 
@@ -412,7 +499,7 @@
         [row : (& rows Event) (& (array-ref rows.slots i))]
         [at (asm.label-address code (& row.at))]
         (match row.action
-          [(or (Line _ _ _) (Function _ _) (Parameter _ _ _) (Home) (Leave)
+          [(or (Line _ _ _) (Function _ _) (Parameter _ _ _ _ _) (Home) (Leave)
                (Resume))
             unit]
           [(Start)
@@ -535,6 +622,18 @@
   (abbrev! s 5 0x05 0 (& (ann (array 0x3 0x8 0x34 0x19) : (Array u8 4))))
   ;; base_type: name/string, byte_size/data1, encoding/data1.
   (abbrev! s 6 0x24 0 (& (ann (array 0x3 0x8 0xb 0xb 0x3e 0xb) : (Array u8 6))))
+  ;; structure_type: name/string, byte_size/udata.
+  (abbrev! s 8 0x13 1 (& (ann (array 0x3 0x8 0xb 0xf) : (Array u8 4))))
+  ;; member: name/string, type/ref4, data_member_location/udata.
+  (abbrev!
+    s
+    9
+    0x0d
+    0
+    (& (ann (array 0x3 0x8 0x49 0x13 0x38 0xf) : (Array u8 6))))
+  ;; pointer_type: byte_size/data1, type/ref4.
+  (abbrev! s 10 0x0f 0 (& (ann (array 0xb 0xb 0x49 0x13) : (Array u8 4))))
+  (abbrev! s 11 0x3b 0 (& (ann (array 0x3 0x8) : (Array u8 2))))
   (u8! (&mut s.raw) 0))
 
 (define (v5-list-header! [s : (&mut asm.Section)]) : unit
@@ -547,23 +646,71 @@
 (define (v5-finish! [s : (&mut asm.Section)]) : unit
   (byte_le.set-u32! (&mut s.raw.slots) 0 (- s.raw.len 4)))
 
-(define (v5-types! [b : (&mut buf.ByteBufBuilder)]) : (Array i64 10)
+(defstruct TypeReference
+  (at i64)
+  (target i64))
+
+(import (vector.vector TypeReference core) as type_references)
+
+(define (v5-type-reference!
+  [b : (&mut buf.ByteBufBuilder)]
+  [references : (&mut type_references.Vec)]
+  [target : i64]) : unit
+  (type_references.push-ref! references (TypeReference b.len target))
+  (byte_le.push-u32! b 0))
+
+(define (v5-types!
+  [b : (&mut buf.ByteBufBuilder)]
+  [debug : (& d Debug)]
+  [offsets : (&mut (__tl_dyn-array i64))]) : asm.Status
   (let
-    [offsets : (Array i64 10) (make-array i64 10)]
-    [names : (Array String 10)
-      (array "i8" "i16" "i32" "i64" "u8" "u16" "u32" "u64" "bool" "char")]
-    (for [i (iterator.range 0 10)]
-      (set! (array-ref offsets i) b.len)
-      (u8! b 6)
-      (cstring! b (& (array-ref names i)))
-      (u8!
-        b
-        (if (< i 8)
-          (shl 1 (% i 4))
-          1))
-      ;; DW_ATE_signed, DW_ATE_unsigned, DW_ATE_boolean, DW_ATE_unsigned_char.
-      (u8! b (cond [(< i 4) 5] [(< i 8) 7] [(= i 8) 2] [else 8])))
-    offsets))
+    [references (type_references.new)]
+    (for [i (iterator.range 0 debug.types.len)]
+      (let
+        [node : (& d DebugType) (& (array-ref debug.types.slots i))]
+        (set!
+          (array-ref offsets i)
+          (if (= node.tag 0)
+            (array-ref offsets node.operand)
+            b.len))
+        (cond
+          [(= node.tag 0) unit]
+          [(= node.tag 0x24)
+            (u8! b 6)
+            (cstring! b (& node.name))
+            (u8! b node.size)
+            (u8! b node.operand)]
+          [(= node.tag 0x13)
+            (u8! b 8)
+            (cstring! b (& node.name))
+            (leb128.push-unsigned! b node.size)
+            (for [m
+              (iterator.range
+                node.first-member
+                (+ node.first-member node.member-count))]
+              (let
+                [member : (& d DebugMember)
+                  (& (array-ref debug.members.slots m))]
+                (u8! b 9)
+                (cstring! b (& member.name))
+                (v5-type-reference! b (&mut references) member.type)
+                (leb128.push-unsigned! b member.offset)))
+            (u8! b 0)]
+          [(= node.tag 0x0f)
+            (u8! b 10)
+            (u8! b node.size)
+            (v5-type-reference! b (&mut references) node.operand)]
+          [else
+            (u8! b 11)
+            (cstring! b (& node.name))])))
+    (for [i (iterator.range 0 references.len)]
+      (let
+        [ref (array-ref references.slots i)]
+        (unless
+          (and (>= ref.target 0) (< ref.target debug.types.len))
+          (return (Err "DWARF type reference out of bounds")))
+        (byte_le.set-u32! (&mut b.slots) ref.at (array-ref offsets ref.target)))))
+  (Ok unit))
 
 (defstruct HomeRange
   (start i64)
@@ -579,28 +726,49 @@
     (and (>= start 0) (< start end))
     (home_ranges.push-ref! ranges (HomeRange start (- end start)))))
 
+(define (v5-fbreg! [b : (&mut buf.ByteBufBuilder)] [offset : i64]) : unit
+  (u8! b 0x91)
+  (leb128.push-signed! b offset))
+
 (define (v5-locations!
   [s : (&mut asm.Section)]
   [id : i64]
   [offset : i64]
+  [second : i64]
+  [indirect : i64]
+  [cfa : i64]
   [ranges : (& home_ranges.Vec)]) : unit
-  (for [i (iterator.range 0 ranges.len)]
-    (let
-      [r (array-ref ranges.slots i)]
-      ;; DW_LLE_start_length, followed by DW_OP_fbreg.
-      (u8! (&mut s.raw) 8)
-      (address! s id r.start 8 1)
-      (leb128.push-unsigned! (&mut s.raw) r.length)
-      (leb128.push-unsigned! (&mut s.raw) (+ 1 (leb128.signed-size offset)))
-      (u8! (&mut s.raw) 0x91)
-      (leb128.push-signed! (&mut s.raw) offset)))
+  (let
+    [expr (buf.byte-buf-builder-new)]
+    (v5-fbreg! (&mut expr) (- offset cfa))
+    (cond
+      [(= indirect 1) (u8! (&mut expr) 0x06)]
+      ;; DW_OP_deref
+      [(and (not (= second 0)) (not (= second (+ offset 8))))
+        (u8! (&mut expr) 0x93)
+        ;; DW_OP_piece
+        (u8! (&mut expr) 8)
+        (v5-fbreg! (&mut expr) (- second cfa))
+        (u8! (&mut expr) 0x93)
+        (u8! (&mut expr) 8)]
+      [else unit])
+    (for [i (iterator.range 0 ranges.len)]
+      (let
+        [r (array-ref ranges.slots i)]
+        (u8! (&mut s.raw) 8)
+        ;; DW_LLE_start_length
+        (address! s id r.start 8 1)
+        (leb128.push-unsigned! (&mut s.raw) r.length)
+        (leb128.push-unsigned! (&mut s.raw) expr.len)
+        (for [j (iterator.range 0 expr.len)]
+          (buf.byte-buf-builder-push (&mut s.raw) (array-ref expr.slots j))))))
   (u8! (&mut s.raw) 0))
 
 (define (v5-function!
   [info : (&mut asm.Section)]
   [locs : (&mut asm.Section)]
   [loc-id : i64]
-  [types : (& (Array i64 10))]
+  [types : (& (__tl_dyn-array i64))]
   [code : (& asm.Section)]
   [id : i64]
   [rows : (& rows events.Vec)]
@@ -631,20 +799,23 @@
         ;; DW_OP_call_frame_cfa
         (for [i (iterator.range (+ first 1) last)]
           (match (& (array-ref rows.slots i).action)
-            [(Parameter kind offset name)
+            [(Parameter type-id offset second indirect name)
               (let
-                [located? (and (> kind 0) (> ranges.len 0) (> cfa 0))]
+                [located?
+                  (and
+                    (>= type-id 0)
+                    (not (= offset 0))
+                    (> ranges.len 0)
+                    (> cfa 0))]
                 (u8!
                   (&mut info.raw)
-                  (cond [located? 3] [(< kind 0) 5] [else 4]))
+                  (cond [located? 3] [(= type-id -1) 5] [else 4]))
                 (cstring! (&mut info.raw) name)
                 (when
                   located?
-                  (byte_le.push-u32!
-                    (&mut info.raw)
-                    (array-ref types (- kind 1)))
+                  (byte_le.push-u32! (&mut info.raw) (array-ref types type-id))
                   (address! info loc-id locs.raw.len 4 10)
-                  (v5-locations! locs id (- offset cfa) ranges)))]
+                  (v5-locations! locs id offset second indirect cfa ranges)))]
             [_ unit]))
         (when has-params? (u8! (&mut info.raw) 0))]
       [_ unit])))
@@ -653,7 +824,7 @@
   [info : (&mut asm.Section)]
   [locs : (&mut asm.Section)]
   [loc-id : i64]
-  [types : (& (Array i64 10))]
+  [types : (& (__tl_dyn-array i64))]
   [code : (& asm.Section)]
   [id : i64]
   [rows : (& rows events.Vec)]
@@ -678,7 +849,7 @@
             (set! cfa-register -1)
             (set! established? false)
             (set! has-params? false)]
-          [(Parameter _ _ _) (set! has-params? true)]
+          [(Parameter _ _ _ _ _) (set! has-params? true)]
           [(CfaOffset bytes) (set! cfa-offset bytes)]
           [(CfaRegister reg) (set! cfa-register reg)]
           [(Home)
@@ -769,10 +940,8 @@
       (v5-header! (&mut info) debug line-id)
       (v5-abbreviations! (&mut abbrev)))
     (let
-      [types : (Array i64 10)
-        (if v5?
-          (v5-types! (&mut info.raw))
-          (make-array i64 10))]
+      [types : (__tl_dyn-array i64) (__tl_make-array i64 debug.types.len)]
+      (when v5? (try (v5-types! (&mut info.raw) debug (&mut types))))
       (when debug.frames (cie! (&mut frames)))
       (when debug.lines (line-header! (&mut lines.raw) debug))
       (for [i (iterator.range 0 debug.by-section.len)]

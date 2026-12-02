@@ -1,0 +1,5 @@
+path	required	advisory	reason
+stdlib/git_checkout_unicode17*.tl	stage2-native-integration-corpus	@stdlib	Native Unicode 17 lookup and stale-table replay on Linux and Windows.
+tests/fixtures/git-checkout-unicode17/*	stage2-native-integration-corpus	@corpus	Exact Unicode inputs and byte-preserving checkout rules feed the native Unicode 17 replay.
+tests/integration/git_checkout_unicode17/*	stage2-native-integration-corpus	@corpus	Offline generation, pin validation and lookup vectors run in the native corpus.
+tests/integration/manifest.d/git-checkout-unicode17.manifest	stage2-native-integration-corpus	@corpus	The Unicode 17 replay and lookup vector case is selected on both native hosts.

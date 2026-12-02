@@ -145,7 +145,8 @@ spmd_mode_expected_compile_diagnostic() {
     _prog=$1
     _mode=$2
     case "$_prog:$_mode:$3" in
-        tests/spmd/inline_helper_shadow_i64.tl:avx2:[012] | tests/spmd/inline_helper_shadow_i64.tl:avx512:[012])
+        tests/spmd/inline_helper_shadow_i64.tl:avx2:[012] | tests/spmd/inline_helper_shadow_i64.tl:avx512:[012] | \
+            tests/spmd/c114_spmd_sqrt_shadow.tl:avx2:[012] | tests/spmd/c114_spmd_sqrt_shadow.tl:avx512:[012])
             expected_diag="lower: SPMD foreach does not match a SIMD lowering pattern for this backend mode; use scalar or a contiguous map/zip body with supported array and uniform operands"
             ;;
         tests/spmd/varying_match_enum_helper_reject.tl:avx2:[012] | tests/spmd/varying_match_enum_helper_reject.tl:avx512:[012])

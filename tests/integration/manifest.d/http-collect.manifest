@@ -1,0 +1,2 @@
+# Capped response collection over a live injected HTTP/1.1 exchange.
+http_collect|all|0,1,2|tests/integration/http_collect.tl|42|-|-|-|stage-stdlib

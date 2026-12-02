@@ -575,6 +575,55 @@
       err
       (string.int->string saved))))
 
+;; Linux functions (`.type NAME,@function` .. `.size NAME`) that name a %ymm
+;; register yet never run `vzeroupper` and are not private SPMD helpers whose
+;; varying or mask result travels in %ymm0 (`__tl_spmd_ret_varying_` /
+;; `__tl_spmd_ret_mask_`, the backend's own test). Such a function returns with
+;; dirty upper halves and slows the legacy-SSE code that follows it.
+(define (metric-ymm-without-vzeroupper [lines : (& lines svec.Vec)]) : String
+  (let
+    [re-type : regex.RegexProg
+      (regex.regex-compile "^[[:space:]]*\\.type[[:space:]].*,@function$" false)]
+    [re-size : regex.RegexProg
+      (regex.regex-compile "^[[:space:]]*\\.size[[:space:]]" false)]
+    [re-vzeroupper : regex.RegexProg
+      (regex.regex-compile "^[[:space:]]+vzeroupper$" false)]
+    [n : i64 (svec.len lines)]
+    [count : i64 0]
+    [in-fn : bool false]
+    [helper : bool false]
+    [ymm : bool false]
+    [vz : bool false]
+    [i : i64 0]
+    (while (< i n)
+      (let
+        [line : String (svec.get lines i "")]
+        (cond
+          [(regex.regex-match-line? (& re-type) (& line))
+            (set! in-fn true)
+            (set!
+              helper
+              (or
+                (>=
+                  (util.index-of-str-from (& line) "__tl_spmd_ret_varying_" 0)
+                  0)
+                (>= (util.index-of-str-from (& line) "__tl_spmd_ret_mask_" 0) 0)))
+            (set! ymm false)
+            (set! vz false)]
+          [(and in-fn (regex.regex-match-line? (& re-size) (& line)))
+            (when (and ymm (not vz) (not helper)) (set! count (+ count 1)))
+            (set! in-fn false)]
+          [in-fn
+            (when
+              (>= (util.index-of-str-from (& line) "%ymm" 0) 0)
+              (set! ymm true))
+            (when
+              (regex.regex-match-line? (& re-vzeroupper) (& line))
+              (set! vz true))]
+          [else unit]))
+      (set! i (+ i 1)))
+    (string.int->string count)))
+
 (define (metric-csr-pushes-parity [lines : (& lines svec.Vec)]) : String
   (let
     [s : String (metric-csr-pushes lines)]
@@ -1442,6 +1491,8 @@
         (AnalyzerResult true (metric-cmov-under-cmp (& lines)))]
       [(string.eq name "distinct")
         (AnalyzerResult true (metric-distinct (& lines) arg))]
+      [(string.eq name "ymm-without-vzeroupper")
+        (AnalyzerResult true (metric-ymm-without-vzeroupper (& lines)))]
       [(string.eq name "copy24-sequences")
         (AnalyzerResult true (metric-copy24-sequences (& lines)))]
       [else (AnalyzerResult false "analyzer-error")])))

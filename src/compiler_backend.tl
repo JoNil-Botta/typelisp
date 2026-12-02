@@ -207,11 +207,6 @@
     [(be_state.ResultCompilerBackend.Err message)
       (be_state.compiler-backend-instr-error-from ,instr-diag message)]))
 
-(define (compiler-backend-mode-prologue [mode : be_state.CompilerBackendMode]) : String
-  (match mode
-    [(Avx2) "    vzeroupper\n"]
-    [_ ""]))
-
 ;; Per-function dense operand-home view for emission.
 ;; compiler-backend-emit-function installs the function's FINAL (post-coloring)
 ;; assignment table after every re-plan stage (caller-save,
@@ -252,11 +247,11 @@
 (define (compiler-backend-instr-uses-simd?
   [instr : (& instr compiler_ir_types.CompilerIrInstr)]) : bool
   (match instr
-    [(or (LaneId _ _ _) (Splat _ _ _ _) (VectorBinOp _) (VectorPrefix _)
-         (VectorReduce _ _ _ _ _) (VectorCompare _) (MaskBinOp _ _ _ _ _)
-         (MaskNot _ _ _) (MaskReduce _ _ _ _) (VectorLoad _ _ _ _ _)
-         (VectorStore _) (PredicatedStore _) (PredicatedLoad _) (GatherLoad _)
-         (VectorShuffle _) (TailMask _ _ _ _))
+    [(or (LaneId _ _ _) (Splat _ _ _ _) (VectorBinOp _) (VectorUnOp _)
+         (VectorPrefix _) (VectorReduce _ _ _ _ _) (VectorCompare _)
+         (MaskBinOp _ _ _ _ _) (MaskNot _ _ _) (MaskReduce _ _ _ _)
+         (VectorLoad _ _ _ _ _) (VectorStore _) (PredicatedStore _)
+         (PredicatedLoad _) (GatherLoad _) (VectorShuffle _) (TailMask _ _ _ _))
       true]
     [(SpmdCall p)
       (match (& p.backend)
@@ -2170,15 +2165,85 @@
 ;; Every instruction emitted through here guards its shift against its OWN
 ;; count's bound, whichever instruction's step it runs inside; the step's bound
 ;; is restored afterwards for the rest of the step.
+;; ASM, one call-family instruction's text, with `vzeroupper` ahead of its
+;; first returning `call` when the function carries the AVX2 upper-state duty
+;; (compiler-backend-function-bool-vzeroupper-calls). Regalloc keeps no vector
+;; value in a register across a call-family instruction, and its setup before
+;; that point moves only general-purpose and scalar XMM operands, whose low
+;; 128 bits `vzeroupper` keeps; a varying SPMD argument is stored to the frame.
+;; A noreturn abort needs none, and a site without a `call` (an inline memory
+;; helper, a tail `jmp` that leads its epilogue with its own) is unchanged.
+(define (compiler-backend-vzeroupper-before-call
+  [backend-state : be_state.CompilerBackendState]
+  [result : be_state.ResultCompilerBackend]) : be_state.ResultCompilerBackend
+  (match result
+    [(Ok asm)
+      (if (be_state.compiler-backend-function-state-bool?
+        (be_state.compiler-backend-state-function-state backend-state)
+        be_state.compiler-backend-function-bool-vzeroupper-calls)
+        (let
+          [data : (Ptr u8)
+            (unsafe
+              (string-data asm))]
+          [n : i64 (string.string-length asm)]
+          [at : i64 -1]
+          [from : i64 0]
+          (while (and (< at 0) (>= from 0))
+            (let
+              [pos : i64
+                (compiler-backend-string-find-from asm "    call " from)]
+              (if (< pos 0)
+                (set! from -1)
+                (let
+                  [nl : i64 (string.index-of-byte (& asm) pos 10)]
+                  [end : i64
+                    (if (< nl 0)
+                      n
+                      nl)]
+                  (if (and
+                    (or
+                      (= pos 0)
+                      (=
+                        (be_state.compiler-backend-peephole-byte-at
+                          data
+                          (- pos 1))
+                        10))
+                    (not
+                      (be_peephole.compiler-backend-peephole-line-noreturn-abort?
+                        data
+                        pos
+                        end)))
+                    (set! at pos)
+                    (set! from end))))))
+          (if (< at 0)
+            (Ok asm)
+            (Ok
+              (str_cat.str-cat
+                (string.substring asm 0 at)
+                "    vzeroupper\n"
+                (string.substring asm at (- n at))))))
+        (Ok asm))]
+    [(Err message) (Err message)]))
+
 (define (compiler-backend-emit-instr
   [ctx : be_state.CompilerBackendEmissionContext]
   [fallthrough : be_state.CompilerBackendMaybeLabel]
   [instr : compiler_ir_types.CompilerIrInstr]) : be_state.ResultCompilerBackend
-  (if (match (& instr)
-    [(BinOp _ op _ _ _) (compiler_ir_types.compiler-ir-binop-shift? (& op))]
-    [_ false])
-    (compiler-backend-emit-instr-with-shift-bound ctx fallthrough instr)
-    (compiler-backend-emit-instr-with-bound ctx fallthrough instr)))
+  (cond
+    [(match (& instr)
+        [(BinOp _ op _ _ _) (compiler_ir_types.compiler-ir-binop-shift? (& op))]
+        [_ false])
+      (compiler-backend-emit-instr-with-shift-bound ctx fallthrough instr)]
+    [(match (& instr)
+        [(or (Call _ _ _ _) (CallIndirect _) (CallIndirectC _)
+             (CallCAbiStoreResult _) (CallIndirectCAbiStoreResult _)
+             (SpmdCall _) (TailCall _ _ _) (TailCallIndirect _ _ _))
+          true]
+        [_ false])
+      (compiler-backend-vzeroupper-before-call
+        ctx.backend-state
+        (compiler-backend-emit-instr-with-bound ctx fallthrough instr))]
+    [else (compiler-backend-emit-instr-with-bound ctx fallthrough instr)]))
 
 (define (compiler-backend-emit-instr-with-shift-bound
   [ctx : be_state.CompilerBackendEmissionContext]
@@ -2429,6 +2494,18 @@
             elem-ty
             (compiler-backend-emission-instr-diagnostic ctx source-instr)
             ctx.backend-state))]
+      [(VectorUnOp (box (fields dst op src lanes ty)))
+        (be_simd.compiler-backend-emit-vector-unop
+          (be_operand.compiler-backend-vector-mode (& ty) lanes)
+          ctx.type-segment-bases
+          ctx.assignments
+          dst
+          op
+          src
+          lanes
+          ty
+          (compiler-backend-emission-instr-diagnostic ctx source-instr)
+          ctx.backend-state)]
       [(VectorPrefix payload-box)
         (let
           [dst (deref payload-box).dst]
@@ -3907,7 +3984,9 @@
               ctx.function-state
               be_state.compiler-backend-function-i64-rax-forward-pending-var
               -1)
-            rax-forward-result)
+            (compiler-backend-vzeroupper-before-call
+              ctx.backend-state
+              rax-forward-result))
           (compiler-backend-emit-instr ctx fallthrough instr))]
       [(CallIndirect (box (fields dst [func callee] args ty)))
         (if (compiler-backend-call-leading-arg-uses-var?
@@ -3940,7 +4019,9 @@
               ctx.function-state
               be_state.compiler-backend-function-i64-rax-forward-pending-var
               -1)
-            rax-forward-result)
+            (compiler-backend-vzeroupper-before-call
+              ctx.backend-state
+              rax-forward-result))
           (compiler-backend-emit-instr ctx fallthrough instr))]
       [_ (compiler-backend-emit-instr ctx fallthrough instr)])))
 
@@ -12231,26 +12312,28 @@
                     ty
                     (& ctx.ret-ty)))
                   (compiler-backend-emit-terminator-into
-                    (compiler-backend-emit-call-return
-                      ctx.type-segment-bases
-                      ctx.target-policy.target
-                      ctx.source-function
-                      ctx.blocks
-                      name
-                      args
-                      ctx.assignments
-                      ctx.types
-                      ctx.global-types
-                      ctx.vars
-                      ctx.plan
-                      ctx.functions
-                      ctx.externs
-                      ctx.program-index
-                      (be_state.compiler-backend-instr-diagnostic
-                        ctx.spans
+                    (compiler-backend-vzeroupper-before-call
+                      ctx.backend-state
+                      (compiler-backend-emit-call-return
+                        ctx.type-segment-bases
+                        ctx.target-policy.target
                         ctx.source-function
-                        instr
-                        ctx.func-diag))
+                        ctx.blocks
+                        name
+                        args
+                        ctx.assignments
+                        ctx.types
+                        ctx.global-types
+                        ctx.vars
+                        ctx.plan
+                        ctx.functions
+                        ctx.externs
+                        ctx.program-index
+                        (be_state.compiler-backend-instr-diagnostic
+                          ctx.spans
+                          ctx.source-function
+                          instr
+                          ctx.func-diag)))
                     out
                     ctx.backend-state)
                   (compiler-backend-emit-instrs-normal
@@ -18223,6 +18306,45 @@
             true
             (compiler-backend-blocks-have-returning-call? rest))])]))
 
+;; Sets the AVX2 upper-state duty (compiler-backend-function-bool-vzeroupper-
+;; calls / -ret) of the function about to be emitted. 256-bit registers are
+;; written only by SIMD instructions, by the SPMD calling convention (varying
+;; arguments, results and bodies), and by vector copies of SIMD values, so the
+;; IR tells which functions can leave the upper halves dirty. A private SPMD
+;; function whose varying or mask result travels in %ymm0 keeps it at `ret`.
+;; Its varying arguments travel in the frame, never in a register, so no call
+;; carries a live 256-bit value.
+(define (compiler-backend-set-vzeroupper-duty!
+  [backend-state : be_state.CompilerBackendState]
+  [mode : be_state.CompilerBackendMode]
+  [name : i64]
+  [function-abi : (& function-abi compiler_ir_types.CompilerIrFunctionAbi)]
+  [blocks : (& blocks compiler_ir_types.CompilerIrBlockList)]) : unit
+  (let
+    [function-state : be_state.CompilerBackendFunctionState
+      (be_state.compiler-backend-state-function-state backend-state)]
+    [dirty? : bool
+      (and
+        (be_state.compiler-backend-mode-avx2? mode)
+        (compiler-backend-function-uses-simd? function-abi blocks))]
+    (be_state.compiler-backend-function-state-set-bool!
+      function-state
+      be_state.compiler-backend-function-bool-vzeroupper-calls
+      dirty?)
+    (be_state.compiler-backend-function-state-set-bool!
+      function-state
+      be_state.compiler-backend-function-bool-vzeroupper-ret
+      (and
+        dirty?
+        (not
+          (be_scalar.compiler-backend-spmd-varying-return-function?
+            backend-state
+            name))
+        (not
+          (be_scalar.compiler-backend-spmd-mask-return-function?
+            backend-state
+            name))))))
+
 (define compiler-backend-sweep-capacity : i64
   131072)
 
@@ -20749,10 +20871,10 @@
     ;; A TailCall's callee and a Store's global are symbol ids; this pass reads
     ;; them as destinations.
     [(or (TailCall name _ _) (Store name _ _)) name]
-    [(or (StoreOwned _ _ _) (VectorBinOp _) (VectorPrefix _) (VectorCompare _)
-         (Select _) (VectorStore _) (PredicatedStore _) (PredicatedLoad _)
-         (GatherLoad _) (VectorShuffle _) (CallCAbiStoreResult _)
-         (CallIndirectCAbiStoreResult _) (SpmdCall _))
+    [(or (StoreOwned _ _ _) (VectorBinOp _) (VectorUnOp _) (VectorPrefix _)
+         (VectorCompare _) (Select _) (VectorStore _) (PredicatedStore _)
+         (PredicatedLoad _) (GatherLoad _) (VectorShuffle _)
+         (CallCAbiStoreResult _) (CallIndirectCAbiStoreResult _) (SpmdCall _))
       (- 0 2)]
     [_ (compiler_ir_types.compiler-ir-instr-dst instr)]))
 
@@ -24665,6 +24787,86 @@
                   (and (>= var 0) (< var (array-length uncertain)))
                   (set! (array-ref uncertain var) true))))]))]))
 
+(defstruct CompilerBackendDwarfParameterHome
+  (first i64)
+  (second i64)
+  (indirect i64))
+
+;; The graph describes the source value. The emitted parameter's slot plan
+;; separately proves where that value's transport words have been saved.
+(define (compiler-backend-dwarf-parameter-home
+  [graph : (& graph compiler_ir_types.CompilerDebugTypeGraph)]
+  [type-id : i64]
+  [var : i64]
+  [vars : i64]
+  [assignments : compiler_regalloc.CompilerRegAssignmentTable]
+  [backend-state : be_state.CompilerBackendState]) : CompilerBackendDwarfParameterHome
+  (let
+    [node : (& graph compiler_ir_types.CompilerDebugTypeNode)
+      (& (array-ref graph.nodes type-id))]
+    [struct? (= node.kind compiler_ir_types.compiler-debug-type-struct)]
+    [scalar?
+      (and
+        (= node.kind compiler_ir_types.compiler-debug-type-scalar)
+        (> (be_scalar.compiler-backend-dwarf-scalar-encoding (& node.name)) 0))]
+    [pointer?
+      (and
+        (= node.kind compiler_ir_types.compiler-debug-type-pointer)
+        (let
+          [target (& (array-ref graph.nodes node.target))]
+          (=
+            (if (= target.kind compiler_ir_types.compiler-debug-type-forward)
+              (__tl-project-field (array-ref graph.nodes target.target) kind)
+              target.kind)
+            compiler_ir_types.compiler-debug-type-struct)))]
+    [indirect : i64
+      (if (and struct? (= node.register-words 0))
+        1
+        0)]
+    (unless
+      (or scalar? pointer? (and struct? (> node.size 0)))
+      (return (CompilerBackendDwarfParameterHome 0 0 0)))
+    (let
+      [group? (be_facts.compiler-backend-group-var? backend-state var)]
+      (when
+        (if (and struct? (= node.register-words 2))
+          (not group?)
+          group?)
+        (return (CompilerBackendDwarfParameterHome 0 0 0)))
+      (match (be_operand.compiler-backend-emit-assignment-lookup
+        backend-state
+        assignments
+        var)
+        [(Some (SpillPair first second))
+          (if group?
+            (CompilerBackendDwarfParameterHome first second 0)
+            (CompilerBackendDwarfParameterHome 0 0 0))]
+        [(Some (Spill offset))
+          (if group?
+            (CompilerBackendDwarfParameterHome offset (- offset 8) 0)
+            (CompilerBackendDwarfParameterHome offset 0 indirect))]
+        [(No)
+          (if group?
+            (CompilerBackendDwarfParameterHome
+              (be_scalar.compiler-backend-group-unassigned-word-offset
+                var
+                0
+                vars
+                assignments
+                backend-state)
+              (be_scalar.compiler-backend-group-unassigned-word-offset
+                var
+                1
+                vars
+                assignments
+                backend-state)
+              0)
+            (CompilerBackendDwarfParameterHome
+              (compiler_regalloc.compiler-reg-stack-slot-offset var)
+              0
+              indirect))]
+        [_ (CompilerBackendDwarfParameterHome 0 0 0)]))))
+
 (define (compiler-backend-dwarf-parameter-directives
   [params : (& compiler_ir_types.CompilerIrParamSeq)]
   [blocks : (& blocks compiler_ir_types.CompilerIrBlockList)]
@@ -24675,8 +24877,9 @@
   (let
     [out (text_buf.empty)]
     [extent : i64 0]
-    [kinds
+    [types
       (be_state.compiler-backend-state-debug-formals backend-state function)]
+    [graph (be_state.compiler-backend-state-debug-types backend-state)]
     (for [i (iterator.range 0 params.len)]
       (match (compiler_ir_types.compiler-ir-param-seq-borrow params i)
         [(Param _ _ var)
@@ -24690,38 +24893,41 @@
         (match (compiler_ir_types.compiler-ir-param-seq-borrow params i)
           [(Param name _ var)
             (let
-              [kind : i64
+              [type-id
                 (cond
-                  [(< i (array-length kinds)) (cast (array-ref kinds i) : i64)]
+                  [(< i (array-length types)) (array-ref types i)]
                   [(string.is-string-prefix-at name "$" 0) -1]
-                  [else 0])]
-              [offset
-                (if (and
-                  (> kind 0)
-                  (>= var 0)
-                  (< var extent)
-                  (not (array-ref uncertain var)))
-                  (match (be_operand.compiler-backend-emit-assignment-lookup
-                    backend-state
-                    assignments
-                    var)
-                    [(Some (Spill offset)) offset]
-                    [(No)
-                      (compiler_regalloc.compiler-reg-stack-slot-offset var)]
-                    [_ 0])
-                  0)]
+                  [else -2])]
+              [home : CompilerBackendDwarfParameterHome
+                (match (& graph)
+                  [(Graph graph)
+                    (if (and
+                      (>= type-id 0)
+                      (>= var 0)
+                      (< var extent)
+                      (not (array-ref uncertain var)))
+                      (compiler-backend-dwarf-parameter-home
+                        graph
+                        type-id
+                        var
+                        vars
+                        assignments
+                        backend-state)
+                      (CompilerBackendDwarfParameterHome 0 0 0))]
+                  [(None) (CompilerBackendDwarfParameterHome 0 0 0)])]
               (set!
                 out
                 (text_buf.append
                   out
                   (str_cat.str-cat
                     "    .tl_dwarf_parameter "
-                    (string.int->string
-                      (if (and (> kind 0) (= offset 0))
-                        0
-                        kind))
+                    (string.int->string type-id)
                     ", "
-                    (string.int->string offset)
+                    (string.int->string home.first)
+                    ", "
+                    (string.int->string home.second)
+                    ", "
+                    (string.int->string home.indirect)
                     ", \""
                     (be_facts.compiler-backend-escape-string (string.copy name))
                     "\"\n"))))]))
@@ -25481,6 +25687,14 @@
                 assignments
                 backend-state)
               (& compiler-backend-empty-i64-array)))]
+        ;; Before `function-abi` moves into the scavenge function below.
+        [_vzeroupper-duty : unit
+          (compiler-backend-set-vzeroupper-duty!
+            program-index.backend-state
+            mode
+            name
+            (& function-abi)
+            (& emit-blocks-list))]
         [symbol : String
           (be_operand.compiler-backend-function-symbol-index program-index name)]
         [inline-memory-name : String
@@ -26318,7 +26532,6 @@
                         (str_cat.str-cat saving-prologue-body guarded-body ""))]
                     [post-prologue : String
                       (str_cat.str-cat
-                        (compiler-backend-mode-prologue mode)
                         framed-body
                         (be_calls.compiler-backend-return-epilogue
                           program-index.backend-state
@@ -26983,7 +27196,6 @@
                                       at
                                       (string.string-length selected-prologue))))
                                 0)
-                              (compiler-backend-mode-prologue mode)
                               assignments
                               slot-vars
                               frame

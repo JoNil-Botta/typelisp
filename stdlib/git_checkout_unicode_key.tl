@@ -1,4 +1,5 @@
 ;# Unicode 17.0.0 comparison keys for native Git checkout.
+;# The profile and byte-offset contract are in docs/git-checkout-unicode-key.md.
 (import stdlib.byte_buf)
 (import stdlib.clone)
 (import stdlib.git_checkout_unicode17 as unicode)
@@ -8,11 +9,13 @@
 (import stdlib.string_utf8 as utf8)
 (import stdlib.vector)
 
+;: Caller budgets for source bytes, decomposed mapped scalars, and key bytes.
 (defstruct Limits
   (max-input-bytes i64)
   (max-intermediate-scalars i64)
   (max-output-bytes i64))
 
+;: UTF-8 failure, scalar rejection, or a size or budget failure.
 (defenum KeyErrorKind
   (InvalidUtf8 utf8.DecodeError)
   (Noncharacter)
@@ -22,10 +25,12 @@
   (OutputLimit)
   (SizeOverflow))
 
+;: Failure kind and byte offset into the original component.
 (defstruct KeyError
   (kind KeyErrorKind)
   (offset i64))
 
+;: Owned comparison key or structured failure.
 (defenum KeyResult
   (:must-use)
   (Key String)
@@ -33,6 +38,7 @@
 
 (clone.gen-clone KeyResult)
 
+;: Internal decomposed scalar, its combining class, and its source byte offset.
 (defstruct Entry
   (origin i64)
   (scalar u32)
@@ -40,19 +46,21 @@
 
 (import (vector.vector Entry core) as entries)
 
+;: Internal result of admitting one step of an expansion.
 (defenum AppendResult
   (:must-use)
   (Appended)
   (Rejected KeyError))
 
-;; Leave room for allocator alignment and the trailing String NUL. Limits
-;; above these ceilings still admit small inputs. Only actual sizes are checked.
+;: Internal byte ceiling that leaves room for alignment and the String NUL.
 (define storage-byte-limit : i64
   0x7ffffffffffff000)
+
+;: Internal element ceiling derived from the size of one intermediate entry.
 (define scalar-storage-limit : i64
   (/ storage-byte-limit (comptime (size-of (type Entry)))))
 
-;; Both callers maintain 0 <= used <= limit and used <= ceiling.
+;: Internal check for one addition. Callers keep used within both bounds.
 (define (admit-size
   [used : i64]
   [width : i64]
@@ -65,6 +73,7 @@
     [(> width (- ceiling used)) (Rejected (KeyError (SizeOverflow) origin))]
     [else (Appended)]))
 
+;: Internal insertion of a decomposed scalar with bounded geometric growth.
 (define (append-leaf!
   [items : (&mut entries.Vec)]
   [cp : i64]
@@ -104,8 +113,8 @@
       (Entry origin (cast cp : u32) (cast (unicode.combining-class cp) : u8)))
     (Appended)))
 
-;; Depth-first expansion. Unicode 17 uses singleton and pair canonical
-;; mappings. The fixed pending stack also accommodates Hangul's three jamo.
+;: Internal depth-first canonical expansion. The fixed stack covers Unicode 17
+;: singleton and pair mappings and Hangul's three jamo.
 (define (append-canonical!
   [items : (&mut entries.Vec)]
   [cp : i64]
@@ -169,6 +178,7 @@
             [_ (io.panic "invalid Unicode 17 canonical decomposition")]))))
     (Appended)))
 
+;: Internal expansion of a source scalar through NFKC_CF and decomposition.
 (define (append-folded!
   [items : (&mut entries.Vec)]
   [cp : i64]
@@ -189,6 +199,7 @@
       (Appended)]
     [(unicode.InvalidMapping) (io.panic "invalid Unicode 17 casefold mapping")]))
 
+;: Internal stable counting sort of one run of nonzero combining classes.
 (define (order-run!
   [items : (&mut (Slice Entry))]
   [scratch : (&mut (Slice Entry))]) : unit
@@ -215,8 +226,8 @@
     (for [index (iterator.range 0 (length items))]
       (set! (array-ref items index) (array-ref scratch index)))))
 
-;; Each run is visited a constant number of times. Reuse scratch storage for
-;; disordered runs. The 256 buckets preserve the input order within each CCC.
+;: Internal scan that reuses scratch storage for disordered runs. Each run is
+;: visited a constant number of times, preserving input order within each CCC.
 (define (order-from! [items : (&mut (Slice Entry))] [start : i64]) : unit
   (with-arena
     reorder
@@ -245,6 +256,7 @@
                 (slice-mut-view scratch 0 count))))
           (when (< index (length items)) (set! index (+ index 1))))))))
 
+;: Internally order the decomposed stream, allocating scratch on first inversion.
 (define (canonical-order! [items : (&mut (Slice Entry))]) : unit
   (let
     [start : i64 0]
@@ -257,6 +269,7 @@
           (when (< ccc previous) (order-from! items start) (return unit)))
         (set! previous ccc)))))
 
+;: Internal lookup of the canonical pair composition, including Hangul.
 (define (compose-pair [first : i64] [second : i64]) : i64
   (let
     [lead : i64 (- first unicode.hangul-l-base)]
@@ -282,8 +295,8 @@
         (+ first tail)]
       [else (unicode.composition first second)])))
 
-;; Compact the composed prefix in place. The previous surviving class blocks
-;; composition at equal or lower CCC. A consumed entry cannot block a pair.
+;: Internally compose and compact in place. The previous surviving class
+;: blocks composition at equal or lower CCC.
 (define (compose! [items : (&mut (Slice Entry))]) : i64
   (let
     [count : i64 0]
@@ -306,9 +319,11 @@
             (set! previous item.ccc)))))
     count))
 
+;: Internal UTF-8 byte width of a validated scalar.
 (define (utf8-width [cp : u32]) : i64
   (cond [(< cp 0x80) 1] [(< cp 0x800) 2] [(< cp 0x10000) 3] [else 4]))
 
+;: Internal encoding pass that checks the composed byte length before allocation.
 (define (encode-key [items : (& (Slice Entry))] [limit : i64]) : KeyResult
   (let
     [size : i64 0]
@@ -342,12 +357,14 @@
           [_ (io.panic "Unicode 17 key failed checked UTF-8 encoding")]))
       (Key (byte_buf.to-string out)))))
 
+;: Internal NFC and UTF-8 phase for the concatenated, decomposed mappings.
 (define (finish-key! [items : (&mut (Slice Entry))] [limit : i64]) : KeyResult
   (canonical-order! items)
   (let
     [count : i64 (compose! items)]
     (encode-key (slice-view items 0 count) limit)))
 
+;: Internal pipeline for checked decoding, scalar admission, mapping, and NFC.
 (define (build-key [text : (& str)] [limits : Limits]) : KeyResult
   (let
     [length : i64 (string.string-length text)]

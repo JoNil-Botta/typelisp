@@ -28,6 +28,7 @@
   (ConfigMalformedDirective)
   (ConfigInvalidAddress ip.IpAddrErrorKind)
   (ConfigInvalidName dns_name.DnsNameErrorKind)
+  (ConfigUnspecifiedServer)
   (ConfigInvalidPort)
   (ConfigInvalidScope)
   (ConfigInvalidTimeout)
@@ -510,6 +511,13 @@
     (set! (array-ref slots 1) (V4 (ip.ipv4 127 0 0 1)))
     (HostAddresses slots 2)))
 
+;: An unspecified bind address cannot identify a connected DNS peer.
+(define (unspecified-server? [address : (& ip.IpAddr)]) : bool
+  (let
+    [v4 : ip.IpAddr (V4 (ip.ipv4 0 0 0 0))]
+    [v6 : ip.IpAddr (V6 (ip.ipv6 0 0 0 0 0 0 0 0))]
+    (or (ip.ip-eq? address (& v4)) (ip.ip-eq? address (& v6)))))
+
 ;: Checked explicit endpoint constructor; no zone text or narrowing casts.
 (define (nameserver [address : ip.IpAddr] [port : i64] [scope-id : i64]) : NameserverResult
   (when
@@ -519,6 +527,10 @@
     (or (< scope-id 0) (> scope-id 4294967295))
     (return
       (NameserverErr (error-at (ConfigExplicit) 0 0 (ConfigInvalidScope)))))
+  (when
+    (unspecified-server? (& address))
+    (return
+      (NameserverErr (error-at (ConfigExplicit) 0 0 (ConfigUnspecifiedServer)))))
   (match address
     [(V4 _)
       (when
@@ -574,6 +586,10 @@
   (when
     (= server.port 0)
     (return (ConfigInvalid (error-at source line offset (ConfigInvalidPort)))))
+  (when
+    (unspecified-server? (& server.address))
+    (return
+      (ConfigInvalid (error-at source line offset (ConfigUnspecifiedServer)))))
   (match server.address
     [(V4 _)
       (when

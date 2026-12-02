@@ -124,7 +124,8 @@
     [(ConfigInvalidPort) 12]
     [(ConfigInvalidScope) 13]
     [(ConfigInvalidTimeout) 14]
-    [(ConfigUnavailable) 15]))
+    [(ConfigUnavailable) 15]
+    [(ConfigUnspecifiedServer) 16]))
 
 (define (expect-host-error [source : String] [kind : i64] [line : i64]) : unit
   (match (config.parse-hosts (byte_buf.str-as-bytes (& source)))

@@ -389,6 +389,13 @@
     (match (resolver.reload! (&mut state) (prepared "" "nameserver invalid\n"))
       [(ReloadFailed (ConfigMalformed _)) unit]
       [_ (io.panic "expected atomic malformed reload failure")])
+    (match (resolver.reload! (&mut state) (prepared "" "nameserver 0.0.0.0\n"))
+      [(ReloadFailed (ConfigMalformed error))
+        (match error.kind
+          [(ConfigUnspecifiedServer)
+            (expect (= error.line 1) "unusable server location")]
+          [_ (io.panic "expected unspecified nameserver rejection")])]
+      [_ (io.panic "expected atomic unusable reload failure")])
     (expect
       (= (resolver.generation (& state)) 7)
       "failed reload preserves generation")

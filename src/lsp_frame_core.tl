@@ -844,6 +844,32 @@
     [(Ok text) text]
     [(Missing) fallback]))
 
+(define lsp-hierarchical-symbols : bool
+  false)
+
+(define (lsp-initialize-hierarchical-symbols? [message : (& json.Json)])
+  (:cold) : bool
+  (match (lsp-json-field-ref message "params")
+    [(Found params)
+      (match (lsp-json-field-ref params "capabilities")
+        [(Found caps)
+          (match (lsp-json-field-ref caps "textDocument")
+            [(Found document)
+              (match (lsp-json-field-ref document "documentSymbol")
+                [(Found symbols)
+                  (match (lsp-json-field-ref
+                    symbols
+                    "hierarchicalDocumentSymbolSupport")
+                    [(Found value)
+                      (match value
+                        [(JsonBool enabled) enabled]
+                        [_ false])]
+                    [_ false])]
+                [_ false])]
+            [_ false])]
+        [_ false])]
+    [_ false]))
+
 (define lsp-position-encoding-utf8 : bool
   false)
 
@@ -1470,6 +1496,7 @@
     (lsp-diagnostic-uris-empty)
     (lsp_decl_vec.new)
     false
+    ""
     LspCheckCacheInvalid
     (lsp-semantic-snapshot-empty)))
 
@@ -1528,6 +1555,7 @@
         (set! (array-ref docs.slots index).path path)
         (set! (array-ref docs.slots index).text text)
         (set! (array-ref docs.slots index).version version)
+        (set! (array-ref docs.slots index).outline "")
         (set!
           (array-ref docs.slots index).diagnostic-uris
           cached-diagnostic-uris)
@@ -1547,6 +1575,7 @@
             cached-diagnostic-uris
             (lsp_decl_vec.new)
             false
+            ""
             LspCheckCacheInvalid
             (lsp-semantic-snapshot-empty))]
         ;; Open buffers are correctness state, not an eviction cache. The
@@ -1615,6 +1644,7 @@
         (lsp-semantic-snapshot-release!
           (&mut (array-ref docs.slots index).semantic))
         (set! (array-ref docs.slots index).semantic snapshot)
+        (set! (array-ref docs.slots index).outline "")
         docs)
       (begin
         (compiler_semantic_index.compiler-semantic-source-index-release!
@@ -1711,6 +1741,7 @@
                 (set! (array-ref docs.slots index).path path)
                 (set! (array-ref docs.slots index).text disk-text)
                 (set! (array-ref docs.slots index).version -1)
+                (set! (array-ref docs.slots index).outline "")
                 (set! (array-ref docs.slots index).decls (lsp_decl_vec.new))
                 (set! (array-ref docs.slots index).decls-valid false)
                 (set!
@@ -4044,7 +4075,7 @@
   (:cold) : i64
   (source_text.source-text-column-units c (not lsp-position-encoding-utf8)))
 
-(define (lsp-string-position-units [text : String])
+(define (lsp-string-position-units [text : (& str)])
   (:cold) : i64
   (let
     [n : i64 (string.string-length text)]
@@ -4777,7 +4808,7 @@
       (set! cache.col col)
       (LspLineCol line col))))
 
-(define (lsp-def-keyword? [kw : String])
+(define (lsp-def-keyword? [kw : (& str)])
   (:cold) : bool
   (or
     (string.eq kw "define")
@@ -7940,6 +7971,18 @@
 ;; the tl/findPosition kind filter). In particular, those tools continue to
 ;; classify every define as "function", while the standard outline
 ;; distinguishes function-head and value declarations.
+(define (lsp-decl-symbol-kind [kw : (& str)] [function-head : bool])
+  (:cold) : i64
+  (cond
+    [(string.eq kw "defstruct") 23]
+    [(string.eq kw "defenum") 10]
+    [(or (string.eq kw "defmacro") (string.eq kw "defdispatch")) 12]
+    [(or (string.eq kw "define") (string.eq kw "extern"))
+      (if function-head
+        12
+        13)]
+    [else 13]))
+
 (define (lsp-decl-symbol-kind-at [text : (& text str)] [i : i64] [n : i64])
   (:cold) : i64
   (let
@@ -7952,15 +7995,7 @@
         [after-kw : i64 (source_text.source-text-skip-space text kw-end n)]
         [function-head : bool
           (and (< after-kw n) (= (string.string-ref text after-kw) '('))]
-        (cond
-          [(string.eq kw "defstruct") 23]
-          [(string.eq kw "defenum") 10]
-          [(or (string.eq kw "defmacro") (string.eq kw "defdispatch")) 12]
-          [(or (string.eq kw "define") (string.eq kw "extern"))
-            (if function-head
-              12
-              13)]
-          [else 13])))))
+        (lsp-decl-symbol-kind (& kw) function-head)))))
 
 (define (lsp-scan-decls [text : String])
   (:cold) : lsp_decl_vec.Vec
@@ -8124,6 +8159,7 @@
       (lsp-diagnostic-uris-copy (& doc.diagnostic-uris))
       (lsp-decls-copy (& doc.decls))
       doc.decls-valid
+      (string.copy (& doc.outline))
       (lsp-check-cache-copy (& doc.check-cache))
       ;; The semantic snapshot owns its index and source identity in the index
       ;; arena, so server-state arena swaps transfer this value without copying.
@@ -10036,6 +10072,9 @@
         (lsp-initialize-workspace-roots message)
         (lsp-workspace-sources-new)
         (cli_option.clone-cli-compile-options options))]
+    [_clear-outline : unit
+      (for [i (iterator.range 0 (lsp_document_vec.len (& docs)))]
+        (set! (array-ref docs.slots i).outline ""))]
     [_build : unit (lsp-workspace-index-build-sources! (&mut workspace) docs)]
     [semantic-cache : lsp_vector_families.LspWorkspaceSemanticCache
       (lsp-workspace-semantic-cache-copy state.semantic-cache)]
@@ -11398,15 +11437,568 @@
   (:cold) : json.Json
   (lsp-json-array (lsp-decls-to-document-symbol-list decls 0)))
 
+;; One slot per source token. Delimiter pairs supply full ranges while checked
+;; definitions supply binding identity. Only balanced forms enter the outline.
+(defstruct LspOutlineSlot
+  (group i64)
+  (head i64)
+  (quoted bool)
+  (generator String)
+  (module-header bool)
+  (close i64)
+  (position LspLineCol)
+  (name String)
+  (selection i64)
+  (kind i64)
+  (owner i64)
+  (first-child i64)
+  (next-sibling i64)
+  (child-count i64))
+
+(defstruct LspOutline
+  (stream format_tokens.FormatTokenStream)
+  (slots (__tl_dyn-array LspOutlineSlot))
+  (token-at (__tl_dyn-array i64)))
+
+(define (lsp-outline-init [text : (& str)])
+  (:cold) : LspOutline
+  (let
+    [stream (format_tokens.format-lex-recover (string.copy text))]
+    [slots (__tl_make-array LspOutlineSlot (+ stream.count 1))]
+    [at (__tl_make-array i64 (+ (string.string-length text) 1))]
+    [group : i64 0]
+    [cache (LspLineColCache -1 1 1)]
+    [prefix : bool false]
+    ;; Slot zero is the implicit document root.
+    (for [t (iterator.range 0 stream.count)]
+      (let
+        [i (+ t 1)]
+        [offset (array-ref stream.starts t)]
+        (set! (array-ref at offset) i)
+        (set! (array-ref slots i).group group)
+        (set!
+          (array-ref slots i).position
+          (lsp-line-col-cache-at-offset! (&mut cache) text offset))
+        (unless
+          (match (& (array-ref stream.tokens t))
+            [(Comment _) true]
+            [_ false])
+          (when
+            (and (> group 0) (= (array-ref slots group).head 0))
+            (set! (array-ref slots group).head i))
+          (set!
+            (array-ref slots i).quoted
+            (or prefix (array-ref slots group).quoted))
+          (set!
+            prefix
+            (match (& (array-ref stream.tokens t))
+              [(or (Quote) (Backtick)) true]
+              [_ false])))
+        (match (& (array-ref stream.tokens t))
+          [(or (LParen) (LBracket)) (set! group i)]
+          [(or (RParen) (RBracket))
+            (when
+              (> group 0)
+              (if (match (& (array-ref stream.tokens (- group 1)))
+                [(LParen)
+                  (match (& (array-ref stream.tokens t))
+                    [(RParen) true]
+                    [_ false])]
+                [_
+                  (match (& (array-ref stream.tokens t))
+                    [(RBracket) true]
+                    [_ false])])
+                (begin
+                  (set! (array-ref slots group).close i)
+                  (set! group (array-ref slots group).group))
+                ;; Discard the malformed top-level form and resume at the next.
+                (set! group 0)))]
+          [_ unit])))
+    (LspOutline stream slots at)))
+
+(define (lsp-outline-name!
+  [tree : (&mut LspOutline)]
+  [node : i64]
+  [token-index : i64]
+  [name : String]
+  [kind : i64])
+  (:cold) : unit
+  (set! (array-ref tree.slots node).selection token-index)
+  (set! (array-ref tree.slots node).name name)
+  (set! (array-ref tree.slots node).kind kind))
+
+(define (lsp-outline-next-datum
+  [tree : (& LspOutline)]
+  [start : i64]
+  [limit : i64])
+  (:cold) : i64
+  (let
+    [i start]
+    (while (and
+      (< i limit)
+      (match (& (array-ref tree.stream.tokens (- i 1)))
+        [(Comment _) true]
+        [_ false]))
+      (+= i 1))
+    i))
+
+(define (lsp-outline-forms! [tree : (&mut LspOutline)] [text : (& str)])
+  (:cold) : unit
+  (for [i (iterator.range 1 (+ tree.stream.count 1))]
+    (let
+      [close (array-ref tree.slots i).close]
+      [group (array-ref tree.slots i).group]
+      [head (array-ref tree.slots i).head]
+      (when
+        (and
+          (> close head)
+          (> head 0)
+          (not (array-ref tree.slots i).quoted)
+          (or (= group 0) (= (array-ref tree.slots group).kind 2))
+          (match (& (array-ref tree.stream.tokens (- i 1)))
+            [(LParen) true]
+            [_ false]))
+        (match (& (array-ref tree.stream.tokens (- head 1)))
+          [(Symbol kw)
+            (when
+              (or
+                (lsp-def-keyword? kw)
+                (string.eq kw "module")
+                (string.eq kw "test"))
+              (let
+                [next (lsp-outline-next-datum tree (+ head 1) close)]
+                [function-head
+                  (match (& (array-ref tree.stream.tokens (- next 1)))
+                    [(LParen) true]
+                    [_ false])]
+                [sel
+                  (if function-head
+                    (array-ref tree.slots next).head
+                    next)]
+                [kind
+                  (cond
+                    [(string.eq kw "module") 2]
+                    [(string.eq kw "test") 12]
+                    [else (lsp-decl-symbol-kind kw function-head)])]
+                (when
+                  (and
+                    (> sel 0)
+                    (< sel close)
+                    (match (& (array-ref tree.stream.tokens (- sel 1)))
+                      [(Symbol _) true]
+                      [_ false]))
+                  (let
+                    [start (array-ref tree.stream.starts (- sel 1))]
+                    [end
+                      (lsp-scan-ident
+                        text
+                        start
+                        (array-ref tree.stream.starts (- close 1)))]
+                    (when
+                      (> end start)
+                      (when
+                        (= kind 2)
+                        (let
+                          [after-name (+ sel 1)]
+                          ;; Dotted names may span several formatter tokens.
+                          (while (and
+                            (< after-name close)
+                            (<
+                              (array-ref tree.stream.starts (- after-name 1))
+                              end))
+                            (+= after-name 1))
+                          (set!
+                            (array-ref tree.slots i).module-header
+                            (=
+                              (lsp-outline-next-datum tree after-name close)
+                              close))))
+                      (lsp-outline-name!
+                        tree
+                        i
+                        sel
+                        (string.substring text start (- end start))
+                        kind))))))]
+          [_ unit])))))
+
+(define (lsp-outline-record-kind
+  [record : (& compiler_semantic_index.CompilerSemanticRecord)])
+  (:cold) : i64
+  (match record.kind
+    [(Field) 8]
+    [(EnumMember) 22]
+    [(or (Local) (Parameter) (Value) (ExternValue)) 13]
+    [(Struct) 23]
+    [(Enum) 10]
+    [(or (Function) (Macro) (ExternFunction)) 12]
+    [_ 0]))
+
+(define (lsp-outline-record!
+  [tree : (&mut LspOutline)]
+  [index : (& compiler_semantic_index.CompilerSemanticSourceIndex)]
+  [text : (& str)]
+  [record : (& compiler_semantic_index.CompilerSemanticRecord)])
+  (:cold) : unit
+  (let
+    [start record.span.start-byte]
+    [end record.span.end-byte]
+    (unless
+      (and (>= start 0) (> end start) (<= end (string.string-length text)))
+      (return unit))
+    (let
+      [idx (array-ref tree.token-at start)]
+      (unless (> idx 0) (return unit))
+      (let
+        [group (array-ref tree.slots idx).group]
+        (unless
+          (and (> group 0) (> (array-ref tree.slots group).close 0))
+          (return unit))
+        ;; Keep the resolved macro owner, including through an import alias.
+        (when
+          (and
+            (= idx (array-ref tree.slots group).head)
+            (or
+              (= (array-ref tree.slots group).group 0)
+              (=
+                (array-ref tree.slots (array-ref tree.slots group).group).kind
+                2))
+            (match record.kind
+              [(Macro) true]
+              [_ false])
+            (match record.role
+              [(Use) true]
+              [_ false])
+            (lsp-semantic-record-exact-editable? record))
+          (let
+            [m
+              (compiler_semantic_index.compiler-semantic-module-index-find
+                (& index.modules)
+                index.module-len
+                record.symbol.module-id)]
+            (when
+              (>= m 0)
+              (let
+                [module-name (string.copy (& (array-ref index.modules m).name))]
+                (set!
+                  (array-ref tree.slots group).generator
+                  (if (string.eq module-name "")
+                    (string.copy (& record.display-name))
+                    (lsp-str3
+                      module-name
+                      "/"
+                      (string.copy (& record.display-name))))))))
+          (return unit))
+        (let
+          [kind (lsp-outline-record-kind record)]
+          (unless
+            (and
+              (> kind 0)
+              (string.eq
+                (& record.display-name)
+                (string.substring text start (- end start))))
+            (return unit))
+          (match record.provenance
+            [(EditableSource)
+              (unless
+                (and
+                  (lsp-semantic-record-exact-editable? record)
+                  (match record.role
+                    [(Definition) true]
+                    [_ false])
+                  (match record.kind
+                    [(or (Field) (EnumMember) (Parameter) (Local)) true]
+                    [_ false]))
+                (return unit))
+              (let
+                [node
+                  (if (and
+                    (= idx (array-ref tree.slots group).head)
+                    (= (array-ref tree.slots group).kind 0))
+                    group
+                    idx)]
+                (lsp-outline-name!
+                  tree
+                  node
+                  idx
+                  (string.copy (& record.display-name))
+                  kind))]
+            [(Generated generator item _)
+              ;; A generated name needs an actual written operand of its own
+              ;; invocation. Synthetic names and template-only helpers have no row.
+              (when
+                (and
+                  (match record.role
+                    [(Definition) true]
+                    [_ false])
+                  (string.eq item (& record.display-name))
+                  (> record.span.utf16-start-col 0))
+                (set!
+                  (array-ref tree.slots idx).generator
+                  (string.copy generator))
+                (lsp-outline-name!
+                  tree
+                  idx
+                  idx
+                  (string.copy (& record.display-name))
+                  kind))]))))))
+
+;; Promote a macro invocation only when a generated definition has both an
+;; exact user-written operand and the same resolved generator as its call.
+(define (lsp-outline-generated! [tree : (&mut LspOutline)] [text : (& str)])
+  (:cold) : unit
+  (for [i (iterator.range 1 (+ tree.stream.count 1))]
+    (when
+      (and
+        (> (array-ref tree.slots i).kind 0)
+        (= (array-ref tree.slots i).close 0)
+        (> (string.string-length (& (array-ref tree.slots i).generator)) 0))
+      (let
+        [group (array-ref tree.slots i).group]
+        (while (and
+          (> group 0)
+          (not
+            (string.eq
+              (& (array-ref tree.slots i).generator)
+              (& (array-ref tree.slots group).generator))))
+          (set! group (array-ref tree.slots group).group))
+        (if (and
+          (> group 0)
+          (not (array-ref tree.slots group).quoted)
+          (> i (array-ref tree.slots group).head))
+          (let
+            [head (array-ref tree.slots group).head]
+            ;; The invocation is the complete user-facing declaration range.
+            ;; The selection still points to the exact spliced identifier.
+            (set! (array-ref tree.slots i).group group)
+            (lsp-outline-name!
+              tree
+              group
+              head
+              (lsp-symbol-at-offset
+                text
+                (array-ref tree.stream.starts (- head 1)))
+              12))
+          (set! (array-ref tree.slots i).kind 0))))))
+
+(define (lsp-outline-link! [tree : (&mut LspOutline)])
+  (:cold) : unit
+  (let
+    [module : i64 0]
+    [n tree.stream.count]
+    (for [i (iterator.range 1 (+ n 1))]
+      (let
+        [group (array-ref tree.slots i).group]
+        [owner
+          (if (= group 0)
+            module
+            (array-ref tree.slots group).owner)]
+        [kind (array-ref tree.slots i).kind]
+        ;; An unfinished ancestor cannot prove containment.
+        (when
+          (and (> group 0) (= (array-ref tree.slots group).close 0))
+          (set! owner -1))
+        (when
+          (and
+            (> owner 0)
+            (= kind 0)
+            (> (array-ref tree.slots i).close 0)
+            (not (array-ref tree.slots i).quoted)
+            (or
+              (= (array-ref tree.slots owner).kind 12)
+              (= (array-ref tree.slots owner).kind 13))
+            (match (&
+              (array-ref tree.stream.tokens (- (array-ref tree.slots i).head 1)))
+              [(Symbol name) (string.eq name "lambda")]
+              [_ false]))
+          (lsp-outline-name! tree i (array-ref tree.slots i).head "lambda" 12)
+          (set! kind 12))
+        (when
+          (and (array-ref tree.slots i).module-header (= group 0))
+          (when (> module 0) (set! (array-ref tree.slots module).close i))
+          (set! owner 0)
+          (set! module i))
+        (if (and (> kind 0) (>= owner 0))
+          (begin
+            (set! (array-ref tree.slots i).owner i)
+            (set! (array-ref tree.slots i).next-sibling owner)
+            (set!
+              (array-ref tree.slots owner).child-count
+              (+ (array-ref tree.slots owner).child-count 1)))
+          (set! (array-ref tree.slots i).owner owner))))
+    (when (> module 0) (set! (array-ref tree.slots module).close n))
+    ;; Prepend in reverse source order. No sort or recursive sibling walk.
+    (let
+      [i n]
+      (while (> i 0)
+        (when
+          (= (array-ref tree.slots i).owner i)
+          (let
+            [parent (array-ref tree.slots i).next-sibling]
+            (set!
+              (array-ref tree.slots i).next-sibling
+              (array-ref tree.slots parent).first-child)
+            (set! (array-ref tree.slots parent).first-child i)))
+        (-= i 1)))))
+
+(define (lsp-outline-range
+  [start : (& LspLineCol)]
+  [end : (& LspLineCol)]
+  [width : i64])
+  (:cold) : json.Json
+  (lsp-json-object2
+    "start"
+    (lsp-position start.line start.col)
+    "end"
+    (lsp-position end.line (+ end.col width))))
+
+(define (lsp-outline-children [tree : (& tree LspOutline)] [parent : i64])
+  (:cold) : json.Json
+  (let
+    [count (array-ref tree.slots parent).child-count]
+    [items (__tl_make-array json.Json count)]
+    [i (array-ref tree.slots parent).first-child]
+    (for [j (iterator.range 0 count)]
+      (let
+        [slot : (& tree LspOutlineSlot) (& (array-ref tree.slots i))]
+        [name (string.copy (& slot.name))]
+        [width (lsp-string-position-units name)]
+        [sel (array-ref tree.slots slot.selection).position]
+        [form
+          (if (and
+            (= slot.close 0)
+            (> (string.string-length (& slot.generator)) 0))
+            slot.group
+            i)]
+        [close (array-ref tree.slots form).close]
+        [end
+          (if (> close 0)
+            (array-ref tree.slots close).position
+            sel)]
+        [end-width (cond [slot.module-header 0] [(> close 0) 1] [else width])]
+        [members (__tl_make-array json.JsonMember 5)]
+        [len : i64 4]
+        (set! (array-ref members 0) (json.JsonMember "name" (JsonString name)))
+        (set!
+          (array-ref members 1)
+          (json.JsonMember "kind" (lsp-json-number slot.kind)))
+        (set!
+          (array-ref members 2)
+          (json.JsonMember
+            "range"
+            (lsp-outline-range
+              (& (array-ref tree.slots form).position)
+              (& end)
+              end-width)))
+        (set!
+          (array-ref members 3)
+          (json.JsonMember
+            "selectionRange"
+            (lsp-outline-range (& sel) (& sel) width)))
+        (when
+          (> slot.child-count 0)
+          (set!
+            (array-ref members 4)
+            (json.JsonMember "children" (lsp-outline-children tree i)))
+          (set! len 5))
+        (set!
+          (array-ref items j)
+          (lsp-json-object (json.JsonMemberSeq members len)))
+        (set! i slot.next-sibling)))
+    (lsp-json-array (json.JsonSeq items count))))
+
+(define (lsp-outline-json [doc : (& doc lsp_vector_families.LspDocument)])
+  (:cold) : json.Json
+  (let
+    [tree (lsp-outline-init (& doc.text))]
+    (lsp-outline-forms! (&mut tree) (& doc.text))
+    (unless
+      lsp-hierarchical-symbols
+      (return (lsp-flat-outline-json (& tree) (& doc.uri))))
+    (match (lsp-document-semantic-snapshot-status doc)
+      [(Current _ _)
+        (for [i (iterator.range 0 doc.semantic.index.len)]
+          (let
+            [record : (& doc compiler_semantic_index.CompilerSemanticRecord)
+              (& (array-ref doc.semantic.index.records i))]
+            (when
+              (string.eq (& record.span.path) (& doc.path))
+              (lsp-outline-record!
+                (&mut tree)
+                (& doc.semantic.index)
+                (& doc.text)
+                record))))]
+      [_ unit])
+    (lsp-outline-generated! (&mut tree) (& doc.text))
+    (lsp-outline-link! (&mut tree))
+    (lsp-outline-children (& tree) 0)))
+
+(define (lsp-flat-outline-json [tree : (& tree LspOutline)] [uri : (& str)])
+  (:cold) : json.Json
+  ;; Legacy SymbolInformation uses locations and lists completed declarations
+  ;; in source order. The semantic member pass is unnecessary for this shape.
+  (let
+    [count : i64 0]
+    (for [i (iterator.range 1 (+ tree.stream.count 1))]
+      (when (> (array-ref tree.slots i).kind 0) (+= count 1)))
+    (let
+      [items (__tl_make-array json.Json count)]
+      [j : i64 0]
+      (for [i (iterator.range 1 (+ tree.stream.count 1))]
+        (let
+          [slot : (& tree LspOutlineSlot) (& (array-ref tree.slots i))]
+          (when
+            (> slot.kind 0)
+            (let
+              [sel (array-ref tree.slots slot.selection).position]
+              (set!
+                (array-ref items j)
+                (lsp-json-object3
+                  "name"
+                  (JsonString (string.copy (& slot.name)))
+                  "kind"
+                  (lsp-json-number slot.kind)
+                  "location"
+                  (lsp-json-object2
+                    "uri"
+                    (JsonString (string.copy uri))
+                    "range"
+                    (lsp-outline-range
+                      (& sel)
+                      (& sel)
+                      (lsp-string-position-units (& slot.name))))))
+              (+= j 1)))))
+      (lsp-json-array (json.JsonSeq items count)))))
+
 (define (lsp-handle-document-symbol
   [id : json.Json]
   [params : json.Json]
-  [docs : lsp_document_vec.Vec])
+  [docs : (&mut docs lsp_document_vec.Vec)])
   (:cold) : unit
-  (match (lsp-get-document-decls params docs)
-    [(Found _ _ _ decls)
-      (lsp-write-response id (lsp-document-symbols-json decls))]
-    [(Missing) (lsp-write-response id (lsp-json-array (json.list-empty)))]))
+  (match (lsp-tl-request-uri params)
+    [(Ok uri)
+      (let
+        [i (lsp-documents-find-index docs uri)]
+        (when
+          (>= i 0)
+          (let
+            [doc : (&mut docs lsp_vector_families.LspDocument)
+              (&mut (array-ref docs.slots i))]
+            (when
+              (string.eq (& doc.outline) "")
+              (let
+                [result (lsp-outline-json doc)]
+                (set!
+                  doc.outline
+                  (lsp-cache-string-copy (json.stringify result)))))
+            (lsp-frame-write-body
+              (lsp-str5
+                "{\"jsonrpc\":\"2.0\",\"id\":"
+                (json.stringify id)
+                ",\"result\":"
+                (string.copy (& doc.outline))
+                "}"))
+            (return unit))))]
+    [_ unit])
+  (lsp-write-response id (lsp-json-array (json.list-empty))))
 
 (define (lsp-decls-to-position-map-members
   [decls : lsp_decl_vec.Vec]
@@ -13598,29 +14190,6 @@
               [(JsonMissing) unit]))
           (set! result (Continue (owned_view.compiler-owned-shared-view docs))))
         (when
-          (and (not handled) (string.eq method "textDocument/documentSymbol"))
-          (set! handled true)
-          (let
-            [id-key : String "id"]
-            (match (json.object-get
-              (owned_view.compiler-owned-shared-view message)
-              (& id-key))
-              [(JsonFound id)
-                (let
-                  [params-key : String "params"]
-                  (match (json.object-get
-                    (owned_view.compiler-owned-shared-view message)
-                    (& params-key))
-                    [(JsonFound params)
-                      (lsp-handle-document-symbol
-                        id
-                        params
-                        (owned_view.compiler-owned-shared-view docs))]
-                    [(JsonMissing)
-                      (lsp-write-response id (lsp-json-array (json.list-empty)))]))]
-              [(JsonMissing) unit]))
-          (set! result (Continue (owned_view.compiler-owned-shared-view docs))))
-        (when
           (and
             (not handled)
             (string.eq method "textDocument/documentHighlight"))
@@ -13840,6 +14409,9 @@
             (lsp-write-error id -32602 config-error)
             (Continue state)]
           [(Ok options)
+            (set!
+              lsp-hierarchical-symbols
+              (lsp-initialize-hierarchical-symbols? (& message)))
             (set!
               lsp-position-encoding-utf8
               (lsp-initialize-position-encoding-utf8?
@@ -14499,13 +15071,15 @@
             (arena.tl_arena_destroy scratch))
           (Continue state))])))
 
-;; Semantic-token arrays and their lexical stream are request-local. The open
-;; document and its immutable semantic owner remain in the server-state arena.
-(define (lsp-handle-semantic-tokens-message
+;; Build tokens and outlines in request scratch. A document retains only its
+;; serialized outline so warm requests skip lexing and semantic record visits.
+(define (lsp-handle-document-index-message
+  [method : (& str)]
   [message : json.Json]
   [state : lsp_vector_families.LspServerState])
   (:cold) : LspHandleResult
   (let
+    [state state]
     [id-key : String "id"]
     (match (json.object-get
       (owned_view.compiler-owned-shared-view message)
@@ -14522,10 +15096,12 @@
           (match (json.object-get message (& params-key))
             [(JsonMissing) (lsp-write-response id JsonNull)]
             [(JsonFound params)
-              (lsp-handle-semantic-tokens-with-params!
-                id
-                params
-                (owned_view.compiler-owned-shared-view state.documents))])
+              (if (string.eq method "textDocument/documentSymbol")
+                (lsp-handle-document-symbol id params (&mut state.documents))
+                (lsp-handle-semantic-tokens-with-params!
+                  id
+                  params
+                  (owned_view.compiler-owned-shared-view state.documents)))])
           (unsafe
             (arena.tl_arena_set previous)
             (arena.tl_arena_destroy scratch))
@@ -14891,8 +15467,10 @@
           (lsp-handle-references-message message state stdlib-roots)]
         [(string.eq method "textDocument/completion")
           (lsp-handle-completion-message message state)]
-        [(string.eq method "textDocument/semanticTokens/full")
-          (lsp-handle-semantic-tokens-message message state)]
+        [(or
+            (string.eq method "textDocument/documentSymbol")
+            (string.eq method "textDocument/semanticTokens/full"))
+          (lsp-handle-document-index-message method message state)]
         [(or
             (string.eq method "workspace/symbol")
             (string.eq method "tl/projectSearch"))
@@ -15087,6 +15665,7 @@
     [status : i64 0]
     [state : lsp_vector_families.LspServerState (lsp-server-state-new)]
     [job-state : tc.TcJobState (tc.tc-job-state-new)]
+    (set! lsp-hierarchical-symbols false)
     (lsp-position-encoding-use-utf16!)
     (lsp-frame-session-cache-enable!)
     (while (not done)

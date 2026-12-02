@@ -10,7 +10,7 @@
     {"jsonpath_id": 6, "raw_contains": "\"code\":-32601"},
     {"jsonpath_id": 7, "raw_contains": "\"code\":-32600"},
     {"jsonpath_id": 8, "raw_contains": "\"success\":true", "raw_contains": "(define (main) : i32 42)"},
-    {"jsonpath_id": 9, "raw_contains": "\"name\":\"main\""},
+    {"jsonpath_id": 9, "raw_contains": "\"name\":\"main\",\"kind\":12,\"location\":{\"uri\":"},
     {"jsonpath_id": 10, "raw_contains": "\"success\":true", "raw_contains": "(define (main) : i32 43)"},
     {"jsonpath_id": 11, "jsonpath_result": null}
   ]

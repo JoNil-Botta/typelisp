@@ -30,7 +30,8 @@ cwd csvstat
 step inline-tests
 run test
 stderr contains TypeLisp tests: 4 passed; 0 failed
-stdout contains TypeLisp package tests passed: 4 test(s) in 1 file(s)
+stderr contains TypeLisp tests: 1 passed; 0 failed
+stdout contains TypeLisp package tests passed: 5 test(s) in 2 file(s)
 step doctests
 run doc --test src/csv.tl
 stdout contains Doc tests passed: 1 example(s)
@@ -182,6 +183,88 @@ sh cp "{{dir}}/main.tl.good" "{{dir}}/csvstat/src/main.tl"
 run build
 stdout match ^Fresh .*csvstat
 exec "{{dir}}/csvstat/target/dev/csvstat{{exe}}" data/scores.csv
+same "{{stdout}}" "{{dir}}/csvstat/expected/scores.stdout"
+
+# Apply and save the editor's spelling fix, then check it in a fresh session.
+case csvstat-editor-quickfix
+sh cp -R "{{root}}/tests/apps/csvstat" "{{dir}}/csvstat"
+sh rm -rf "{{dir}}/csvstat/target"
+cwd csvstat
+step edit
+sh sed 's/(column-line (\& column))/(colmun-line (\& column))/' "{{root}}/tests/apps/csvstat/src/main.tl" > "{{dir}}/csvstat/src/main.tl"
+sh sh "{{root}}/scripts/csvstat-editor-transcript.sh" fix "{{dir}}" "{{native-dir}}"
+step diagnostic-and-quickfix
+run lsp < "{{dir}}/fix.in"
+stderr empty
+stdout count = 1 "method":"textDocument/publishDiagnostics".*/csvstat/src/main\.tl","diagnostics":\[\{"range":\{"start":\{"line":174,"character":43\},"end":\{"line":174,"character":44\}\}.*"code":"E0201".*"data":\{"version":1,"kind":"compiler","index":0\}.*"message":"typecheck: unbound name colmun-line"
+stdout match ^\{"jsonrpc":"2\.0","id":2,"result":\[\{"title":"Replace misspelled name","kind":"quickfix"
+sh sh "{{root}}/scripts/csvstat-editor-transcript.sh" apply "{{dir}}" "{{native-dir}}" "{{stdout}}"
+same "{{dir}}/main.tl.fixed" "{{root}}/tests/apps/csvstat/src/main.tl"
+step explain
+run explain E0201
+stderr empty
+stdout contains E0201: unbound name
+stdout contains correct its spelling
+step save-and-reopen
+sh cp "{{dir}}/main.tl.fixed" "{{dir}}/csvstat/src/main.tl"
+sh sh "{{root}}/scripts/csvstat-editor-transcript.sh" recheck "{{dir}}" "{{native-dir}}"
+run lsp < "{{dir}}/recheck.in"
+stderr empty
+stdout count = 1 "method":"textDocument/publishDiagnostics"
+stdout match "method":"textDocument/publishDiagnostics".*/csvstat/src/main\.tl","diagnostics":\[\]
+stdout match ^\{"jsonrpc":"2\.0","id":2,"result":\{"success":true
+step check-saved-source
+run check
+stderr empty
+stdout contains Type checking passed!
+step build
+run build
+stderr empty
+stdout match ^Built .*csvstat
+step run-repaired-stdin
+exec "{{dir}}/csvstat/target/dev/csvstat{{exe}}" - < "{{dir}}/csvstat/data/scores.csv"
+stderr empty
+same "{{stdout}}" "{{dir}}/csvstat/expected/scores.stdout"
+
+# A bad operand spliced into a cond arm keeps its source and invocation spans.
+case csvstat-macro-diagnostic
+sh cp -R "{{root}}/tests/apps/csvstat" "{{dir}}/csvstat"
+sh rm -rf "{{dir}}/csvstat/target"
+cwd csvstat
+step introduce-type-error
+sh sed 's/CsvError quote-line quote-col/CsvError quote-line (+ quote-col true)/' "{{root}}/tests/apps/csvstat/src/csv.tl" > "{{dir}}/csvstat/src/csv.tl"
+run check
+exit 1
+stdout empty
+stderr after ^error\[E0206\]: typecheck: integer operator expects matching integer operands
+next-line ^  --> src[/\\]csv\.tl:159:50$
+stderr contains (Err (CsvError quote-line (+ quote-col true) "unterminated quoted field"))
+stderr match ^  --> src[/\\]csv\.tl:156:7$
+stderr contains in expansion of macro
+stderr contains stdlib.core_macros/cond
+step recover
+sh cp "{{root}}/tests/apps/csvstat/src/csv.tl" "{{dir}}/csvstat/src/csv.tl"
+run check
+stderr empty
+stdout contains Type checking passed!
+
+# Corrupt the decimal accumulator in a copy, then recover with the same input.
+case csvstat-backtrace
+sh cp -R "{{root}}/tests/apps/csvstat" "{{dir}}/csvstat"
+sh rm -rf "{{dir}}/csvstat/target"
+cwd csvstat
+step faulting-run
+sh sed 's/(\* value 10)/(\/ value (- n n))/' "{{root}}/tests/apps/csvstat/src/csv.tl" > "{{dir}}/csvstat/src/csv.tl"
+run run --backtrace --opt-level 0 -- data/scores.csv
+exit 135
+stdout empty
+stderr match ^tl: .*src[/\\]csv\.tl:241:[0-9]+: integer division or remainder error: dividend=0 divisor=0$
+stderr match ^stack backtrace:$
+stderr match ^  [0-9]+: .*src[/\\]csv\.tl::csv/parse-int at .*src[/\\]csv\.tl:226:[0-9]+$
+step recover-and-run
+sh cp "{{root}}/tests/apps/csvstat/src/csv.tl" "{{dir}}/csvstat/src/csv.tl"
+run run --backtrace --opt-level 0 -- data/scores.csv
+stderr empty
 same "{{stdout}}" "{{dir}}/csvstat/expected/scores.stdout"
 
 # The project and its input live under directories whose names contain spaces.

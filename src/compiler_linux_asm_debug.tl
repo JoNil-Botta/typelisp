@@ -11,10 +11,16 @@
 (import stdlib.leb128)
 (import stdlib.string)
 (import stdlib.iterator)
+(import stdlib.fs)
 (import stdlib.vector)
 
 (defenum Action
   (Line i64 i64 i64)
+  (Function i64 String)
+  (Parameter i64 i64 String)
+  (Home)
+  (Leave)
+  (Resume)
   (Start)
   (End)
   (CfaOffset i64)
@@ -33,10 +39,13 @@
   (paths files.Vec)
   (by-section lists.Vec)
   (lines bool)
-  (frames bool))
+  (frames bool)
+  (primary-file i64)
+  (in-function bool)
+  (after-leave bool))
 
 (define (new) : Debug
-  (Debug (files.new) (lists.new) false false))
+  (Debug (files.new) (lists.new) false false 0 false false))
 
 (define (reg [name : (& str)]) : dir.Number
   (match (string.copy name)
@@ -59,6 +68,85 @@
     ["%rip" (Ok 16)]
     [_ (Err "unknown .cfi register")]))
 
+(define (record-action!
+  [debug : (&mut Debug)]
+  [image : (& asm.Image)]
+  [action : Action]) : unit
+  (let
+    [id image.current]
+    [pos (asm.position (& (array-ref image.items.slots id)) id)]
+    (while (<= debug.by-section.len id)
+      (lists.push-ref! (&mut debug.by-section) (events.new)))
+    (events.push-ref!
+      (&mut (array-ref debug.by-section.slots id))
+      (Event pos action))))
+
+;; In framed scalar text a leave is followed by the terminating ret or jmp.
+;; The byte immediately after the terminator can be a different CFG block.
+(define (instruction-boundary!
+  [debug : (&mut Debug)]
+  [image : (& asm.Image)]
+  [leave? : bool]) : unit
+  (cond
+    [debug.after-leave
+      (record-action! debug image (Resume))
+      (set! debug.after-leave false)]
+    [leave?
+      (record-action! debug image (Leave))
+      (set! debug.after-leave true)]
+    [else unit]))
+
+(define (record-dwarf!
+  [debug : (&mut Debug)]
+  [image : (& asm.Image)]
+  [word : (& str)]
+  [args : (& str)]) : asm.Status
+  (cond
+    [(string.eq word ".tl_dwarf_unit")
+      (let
+        [file (try (dir.number args))]
+        (unless
+          (and (= debug.primary-file 0) (> file 0) (<= file debug.paths.len))
+          (return (Err "invalid DWARF primary file")))
+        (set! debug.primary-file file))]
+    [(string.eq word ".tl_dwarf_home")
+      (unless debug.in-function (return (Err "DWARF home outside function")))
+      (record-action! debug image (Home))]
+    [else
+      (let
+        [i : i64 0]
+        [first (try (dir.number (& (dir.argument args (&mut i)))))]
+        [parameter? (string.eq word ".tl_dwarf_parameter")]
+        [second
+          (if parameter?
+            (try (dir.number (& (dir.argument args (&mut i)))))
+            0)]
+        [text (buf.byte-buf-builder-new)]
+        (try
+          (dir.literal!
+            (&mut text)
+            (& (op.range args i (string.string-length args)))))
+        (let
+          [name (buf.byte-buf-builder-finish-string (& text))]
+          (cond
+            [(string.eq word ".tl_dwarf_function")
+              (unless
+                (and
+                  (> debug.primary-file 0)
+                  (not debug.in-function)
+                  (> first 0)
+                  (<= first debug.paths.len))
+                (return (Err "invalid DWARF function directive")))
+              (set! debug.in-function true)
+              (record-action! debug image (Function first name))]
+            [(string.eq word ".tl_dwarf_parameter")
+              (unless
+                (and debug.in-function (>= first -1) (<= first 10))
+                (return (Err "invalid DWARF parameter directive")))
+              (record-action! debug image (Parameter first second name))]
+            [else (return (Err "unknown TypeLisp DWARF directive"))])))])
+  (Ok unit))
+
 (define (record!
   [debug : (&mut Debug)]
   [image : (& asm.Image)]
@@ -69,6 +157,9 @@
     [head (x64.word-end args)]
     [first : String (op.range args 0 head)]
     [rest : String (op.range args head n)]
+    (when
+      (string.is-string-prefix-at word ".tl_dwarf_" 0)
+      (return (record-dwarf! debug image word args)))
     (when
       (string.eq word ".file")
       (let
@@ -111,7 +202,10 @@
               (set! debug.lines true)
               (Line file line col))]
           [(string.eq word ".cfi_startproc") (Start)]
-          [(string.eq word ".cfi_endproc") (End)]
+          [(string.eq word ".cfi_endproc")
+            (set! debug.in-function false)
+            (set! debug.after-leave false)
+            (End)]
           [(string.eq word ".cfi_def_cfa_offset")
             (CfaOffset (try (dir.number args)))]
           [(string.eq word ".cfi_def_cfa_register")
@@ -126,13 +220,7 @@
                 (return (Err "invalid .cfi_offset")))
               (RegisterOffset r (/ offset -8)))]
           [else (return (Err "unsupported .cfi directive"))])]
-      [id image.current]
-      [pos (asm.position (& (array-ref image.items.slots id)) id)]
-      (while (<= debug.by-section.len id)
-        (lists.push-ref! (&mut debug.by-section) (events.new)))
-      (events.push-ref!
-        (&mut (array-ref debug.by-section.slots id))
-        (Event pos act))
+      (record-action! debug image act)
       (Ok unit))))
 
 (define (u8! [b : (&mut buf.ByteBufBuilder)] [v : i64]) : unit
@@ -151,30 +239,77 @@
   (buf.byte-buf-builder-append-string b (string.copy s))
   (u8! b 0))
 
+(define (primary-path [debug : (& d Debug)]) : (& d str)
+  (& (array-ref debug.paths.slots (- debug.primary-file 1))))
+
+(define (comp-dir [path : (& str)]) : String
+  (if (fs.path-absolute? path)
+    (fs.dirname path)
+    "."))
+
 (define (line-header! [b : (&mut buf.ByteBufBuilder)] [debug : (& Debug)]) : unit
-  (byte_le.push-u32! b 0)
-  (byte_le.push-u16! b 3)
-  (byte_le.push-u32! b 0)
-  ;; minimum instruction length, default is_stmt, line base, line range,
-  ;; opcode base, and the operand counts of standard opcodes 1..12.
   (let
-    [header : (Array u8 17) (array 1 1 251 14 13 0 1 1 1 1 0 0 0 1 0 0 1)]
-    (for [i (iterator.range 0 17)]
-      (buf.byte-buf-builder-push b (array-ref header i))))
-  (u8! b 0)
-  (for [i (iterator.range 0 debug.paths.len)]
-    (cstring! b (& (array-ref debug.paths.slots i)))
-    (u8! b 0)
-    (u8! b 0)
-    (u8! b 0))
-  (u8! b 0)
-  (byte_le.set-u32! (&mut b.slots) 6 (- b.len 10)))
+    [v5? (> debug.primary-file 0)]
+    (byte_le.push-u32! b 0)
+    (byte_le.push-u16!
+      b
+      (if v5?
+        5
+        3))
+    (when v5? (u8! b 8) (u8! b 0))
+    (let
+      [length-at b.len]
+      (byte_le.push-u32! b 0)
+      (u8! b 1)
+      (when v5? (u8! b 1))
+      ;; Default is_stmt, line base, line range, opcode base and operand counts.
+      (let
+        [header : (Array u8 16) (array 1 251 14 13 0 1 1 1 1 0 0 0 1 0 0 1)]
+        (for [i (iterator.range 0 16)]
+          (buf.byte-buf-builder-push b (array-ref header i))))
+      (if v5?
+        (begin
+          ;; Directories and files both use DW_LNCT_path / DW_FORM_string.
+          ;; Entry zero is the CU's source. Existing .file IDs stay one-based.
+          (u8! b 1)
+          (u8! b 1)
+          (u8! b 8)
+          (u8! b 1)
+          (cstring! b (& (comp-dir (primary-path debug))))
+          (u8! b 1)
+          (u8! b 1)
+          (u8! b 8)
+          (leb128.push-unsigned! b debug.paths.len)
+          (cstring! b (primary-path debug))
+          (for [i (iterator.range 0 debug.paths.len)]
+            (unless
+              (= (+ i 1) debug.primary-file)
+              (cstring! b (& (array-ref debug.paths.slots i))))))
+        (begin
+          (u8! b 0)
+          (for [i (iterator.range 0 debug.paths.len)]
+            (cstring! b (& (array-ref debug.paths.slots i)))
+            (u8! b 0)
+            (u8! b 0)
+            (u8! b 0))
+          (u8! b 0)))
+      (byte_le.set-u32! (&mut b.slots) length-at (- b.len (+ length-at 4))))))
+
+;; File zero is the primary source in DWARF5. Keep the existing .file/.loc
+;; IDs at the assembly boundary and project both line rows and DIEs together.
+(define (line-file [file : i64] [primary : i64]) : i64
+  (cond
+    [(= primary 0) file]
+    [(= file primary) 0]
+    [(> file primary) (- file 1)]
+    [else file]))
 
 (define (line-program!
   [s : (&mut asm.Section)]
   [code : (& asm.Section)]
   [id : i64]
-  [rows : (& rows events.Vec)]) : bool
+  [rows : (& rows events.Vec)]
+  [primary : i64]) : bool
   (let
     [pc : i64 0]
     [line : i64 1]
@@ -185,8 +320,22 @@
       (let
         [row : (& rows Event) (& (array-ref rows.slots i))]
         (match row.action
-          [(Line f ln c)
+          [(Home)
+            (when
+              started
+              (let
+                [at (asm.label-address code (& row.at))]
+                (unless
+                  (= at pc)
+                  (u8! (&mut s.raw) 2)
+                  (leb128.push-unsigned! (&mut s.raw) (- at pc))
+                  (set! pc at))
+                (u8! (&mut s.raw) 10)
+                ;; DW_LNS_set_prologue_end
+                (u8! (&mut s.raw) 1)))]
+          [(Line source-file ln c)
             (let
+              [f (line-file source-file primary)]
               [at (asm.label-address code (& row.at))]
               (unless
                 started
@@ -263,7 +412,9 @@
         [row : (& rows Event) (& (array-ref rows.slots i))]
         [at (asm.label-address code (& row.at))]
         (match row.action
-          [(Line _ _ _) unit]
+          [(or (Line _ _ _) (Function _ _) (Parameter _ _ _) (Home) (Leave)
+               (Resume))
+            unit]
           [(Start)
             (when (>= fde 0) (return (Err "nested .cfi_startproc")))
             (set! fde s.raw.len)
@@ -338,6 +489,253 @@
     (for [i (iterator.range 0 29)]
       (buf.byte-buf-builder-push (&mut s.raw) (array-ref bytes i)))))
 
+;; DWARF5 abbreviations. The numeric pairs are DW_AT / DW_FORM.
+(define (abbrev!
+  [s : (&mut asm.Section)]
+  [code : i64]
+  [tag : i64]
+  [children : i64]
+  [attributes : (& (Slice u8))]) : unit
+  (u8! (&mut s.raw) code)
+  (u8! (&mut s.raw) tag)
+  (u8! (&mut s.raw) children)
+  (for [i (iterator.range 0 (length attributes))]
+    (buf.byte-buf-builder-push (&mut s.raw) (array-ref attributes i)))
+  (u8! (&mut s.raw) 0)
+  (u8! (&mut s.raw) 0))
+
+(define (v5-abbreviations! [s : (&mut asm.Section)]) : unit
+  ;; compile_unit: producer/string, language/data2, name/string,
+  ;; comp_dir/string, stmt_list/sec_offset, ranges/sec_offset.
+  (abbrev!
+    s
+    1
+    0x11
+    1
+    (&
+      (ann
+        (array 0x25 0x8 0x13 0x5 0x3 0x8 0x1b 0x8 0x10 0x17 0x55 0x17)
+        : (Array u8 12))))
+  ;; subprogram: name/string, decl_file/udata, low_pc/addr,
+  ;; high_pc/data8, frame_base/exprloc. Provenance has a body span.
+  (let
+    [attrs : (Array u8 10) (array 0x3 0x8 0x3a 0xf 0x11 0x1 0x12 0x7 0x40 0x18)]
+    (abbrev! s 2 0x2e 1 (& attrs))
+    (abbrev! s 7 0x2e 0 (& attrs)))
+  ;; formal_parameter: name/string, type/ref4, location/sec_offset.
+  (abbrev!
+    s
+    3
+    0x05
+    0
+    (& (ann (array 0x3 0x8 0x49 0x13 0x2 0x17) : (Array u8 6))))
+  ;; An unavailable or unsupported parameter has no type/location in this
+  ;; slice. Hidden physical parameters additionally carry artificial=true.
+  (abbrev! s 4 0x05 0 (& (ann (array 0x3 0x8) : (Array u8 2))))
+  (abbrev! s 5 0x05 0 (& (ann (array 0x3 0x8 0x34 0x19) : (Array u8 4))))
+  ;; base_type: name/string, byte_size/data1, encoding/data1.
+  (abbrev! s 6 0x24 0 (& (ann (array 0x3 0x8 0xb 0xb 0x3e 0xb) : (Array u8 6))))
+  (u8! (&mut s.raw) 0))
+
+(define (v5-list-header! [s : (&mut asm.Section)]) : unit
+  (byte_le.push-u32! (&mut s.raw) 0)
+  (byte_le.push-u16! (&mut s.raw) 5)
+  (u8! (&mut s.raw) 8)
+  (u8! (&mut s.raw) 0)
+  (byte_le.push-u32! (&mut s.raw) 0))
+
+(define (v5-finish! [s : (&mut asm.Section)]) : unit
+  (byte_le.set-u32! (&mut s.raw.slots) 0 (- s.raw.len 4)))
+
+(define (v5-types! [b : (&mut buf.ByteBufBuilder)]) : (Array i64 10)
+  (let
+    [offsets : (Array i64 10) (make-array i64 10)]
+    [names : (Array String 10)
+      (array "i8" "i16" "i32" "i64" "u8" "u16" "u32" "u64" "bool" "char")]
+    (for [i (iterator.range 0 10)]
+      (set! (array-ref offsets i) b.len)
+      (u8! b 6)
+      (cstring! b (& (array-ref names i)))
+      (u8!
+        b
+        (if (< i 8)
+          (shl 1 (% i 4))
+          1))
+      ;; DW_ATE_signed, DW_ATE_unsigned, DW_ATE_boolean, DW_ATE_unsigned_char.
+      (u8! b (cond [(< i 4) 5] [(< i 8) 7] [(= i 8) 2] [else 8])))
+    offsets))
+
+(defstruct HomeRange
+  (start i64)
+  (length i64))
+
+(import (vector.vector HomeRange core) as home_ranges)
+
+(define (v5-close-home!
+  [ranges : (&mut home_ranges.Vec)]
+  [start : i64]
+  [end : i64]) : unit
+  (when
+    (and (>= start 0) (< start end))
+    (home_ranges.push-ref! ranges (HomeRange start (- end start)))))
+
+(define (v5-locations!
+  [s : (&mut asm.Section)]
+  [id : i64]
+  [offset : i64]
+  [ranges : (& home_ranges.Vec)]) : unit
+  (for [i (iterator.range 0 ranges.len)]
+    (let
+      [r (array-ref ranges.slots i)]
+      ;; DW_LLE_start_length, followed by DW_OP_fbreg.
+      (u8! (&mut s.raw) 8)
+      (address! s id r.start 8 1)
+      (leb128.push-unsigned! (&mut s.raw) r.length)
+      (leb128.push-unsigned! (&mut s.raw) (+ 1 (leb128.signed-size offset)))
+      (u8! (&mut s.raw) 0x91)
+      (leb128.push-signed! (&mut s.raw) offset)))
+  (u8! (&mut s.raw) 0))
+
+(define (v5-function!
+  [info : (&mut asm.Section)]
+  [locs : (&mut asm.Section)]
+  [loc-id : i64]
+  [types : (& (Array i64 10))]
+  [code : (& asm.Section)]
+  [id : i64]
+  [rows : (& rows events.Vec)]
+  [first : i64]
+  [last : i64]
+  [ranges : (& home_ranges.Vec)]
+  [cfa : i64]
+  [primary : i64]
+  [has-params? : bool]) : unit
+  (let
+    [fn : (& rows Event) (& (array-ref rows.slots first))]
+    [start (asm.label-address code (& fn.at))]
+    [end (asm.label-address code (& (array-ref rows.slots last).at))]
+    (when (>= start end) (return unit))
+    (match (& fn.action)
+      [(Function file name)
+        (u8!
+          (&mut info.raw)
+          (if has-params?
+            2
+            7))
+        (cstring! (&mut info.raw) name)
+        (leb128.push-unsigned! (&mut info.raw) (line-file file primary))
+        (address! info id start 8 1)
+        (byte_le.push-u64! (&mut info.raw) (- end start))
+        (u8! (&mut info.raw) 1)
+        (u8! (&mut info.raw) 0x9c)
+        ;; DW_OP_call_frame_cfa
+        (for [i (iterator.range (+ first 1) last)]
+          (match (& (array-ref rows.slots i).action)
+            [(Parameter kind offset name)
+              (let
+                [located? (and (> kind 0) (> ranges.len 0) (> cfa 0))]
+                (u8!
+                  (&mut info.raw)
+                  (cond [located? 3] [(< kind 0) 5] [else 4]))
+                (cstring! (&mut info.raw) name)
+                (when
+                  located?
+                  (byte_le.push-u32!
+                    (&mut info.raw)
+                    (array-ref types (- kind 1)))
+                  (address! info loc-id locs.raw.len 4 10)
+                  (v5-locations! locs id (- offset cfa) ranges)))]
+            [_ unit]))
+        (when has-params? (u8! (&mut info.raw) 0))]
+      [_ unit])))
+
+(define (v5-functions!
+  [info : (&mut asm.Section)]
+  [locs : (&mut asm.Section)]
+  [loc-id : i64]
+  [types : (& (Array i64 10))]
+  [code : (& asm.Section)]
+  [id : i64]
+  [rows : (& rows events.Vec)]
+  [primary : i64]) : unit
+  (let
+    [ranges (home_ranges.new)]
+    [fn : i64 -1]
+    [home : i64 -1]
+    [cfa-offset : i64 0]
+    [cfa-register : i64 -1]
+    [established? false]
+    [has-params? false]
+    (for [i (iterator.range 0 rows.len)]
+      (let
+        [row : (& rows Event) (& (array-ref rows.slots i))]
+        (match (& row.action)
+          [(Function _ _)
+            (set! fn i)
+            (set! home -1)
+            (set! ranges.len 0)
+            (set! cfa-offset 0)
+            (set! cfa-register -1)
+            (set! established? false)
+            (set! has-params? false)]
+          [(Parameter _ _ _) (set! has-params? true)]
+          [(CfaOffset bytes) (set! cfa-offset bytes)]
+          [(CfaRegister reg) (set! cfa-register reg)]
+          [(Home)
+            (set! established? (= cfa-register 6))
+            ;; DWARF x86-64 rbp
+            (when established? (set! home (asm.label-address code (& row.at))))]
+          [(Leave)
+            (v5-close-home!
+              (&mut ranges)
+              home
+              (asm.label-address code (& row.at)))
+            (set! home -1)]
+          [(Resume)
+            (when established? (set! home (asm.label-address code (& row.at))))]
+          [(End)
+            (when
+              (>= fn 0)
+              (v5-close-home!
+                (&mut ranges)
+                home
+                (asm.label-address code (& row.at)))
+              (v5-function!
+                info
+                locs
+                loc-id
+                types
+                code
+                id
+                rows
+                fn
+                i
+                (& ranges)
+                cfa-offset
+                primary
+                has-params?)
+              (set! fn -1))]
+          [_ unit])))))
+
+(define (v5-header!
+  [info : (&mut asm.Section)]
+  [debug : (& Debug)]
+  [line-id : i64]) : unit
+  (byte_le.push-u32! (&mut info.raw) 0)
+  (byte_le.push-u16! (&mut info.raw) 5)
+  (u8! (&mut info.raw) 1)
+  ;; DW_UT_compile
+  (u8! (&mut info.raw) 8)
+  (address! info (+ line-id 2) 0 4 10)
+  (u8! (&mut info.raw) 1)
+  (cstring! (&mut info.raw) "TypeLisp")
+  (byte_le.push-u16! (&mut info.raw) 2)
+  ;; DW_LANG_C
+  (cstring! (&mut info.raw) (primary-path debug))
+  (cstring! (&mut info.raw) (& (comp-dir (primary-path debug))))
+  (address! info line-id 0 4 10)
+  (address! info (+ line-id 1) 12 4 10))
+
 (define (generate!
   [debug : (& d Debug)]
   [image : (&mut img asm.Image)]
@@ -345,67 +743,119 @@
   (unless (or debug.lines debug.frames) (return (Ok unit)))
   (let
     [lines (asm.new-section ".debug_line" 1 0 0 -1 "")]
-    [ranges (asm.new-section ".debug_ranges" 1 0 0 -1 "")]
+    [v5? (> debug.primary-file 0)]
+    [ranges
+      (asm.new-section
+        (if v5?
+          ".debug_rnglists"
+          ".debug_ranges")
+        1
+        0
+        0
+        -1
+        "")]
     [info (asm.new-section ".debug_info" 1 0 0 -1 "")]
     [abbrev (asm.new-section ".debug_abbrev" 1 0 0 -1 "")]
     [frames (asm.new-section ".eh_frame" 1 2 0 -1 "")]
+    [locs (asm.new-section ".debug_loclists" 1 0 0 -1 "")]
     [line-id image.items.len]
     [range-id (+ line-id 1)]
     [abbrev-id (+ line-id 2)]
-    (when debug.frames (cie! (&mut frames)))
-    (when debug.lines (line-header! (&mut lines.raw) debug))
-    (for [i (iterator.range 0 debug.by-section.len)]
-      (let
-        [code : (& img asm.Section) (& (array-ref image.items.slots i))]
-        [rows : (& d events.Vec) (& (array-ref debug.by-section.slots i))]
-        (when
-          (and debug.lines (line-program! (&mut lines) code i rows))
-          (address! (&mut ranges) i 0 8 1)
-          (address! (&mut ranges) i code.size 8 1))
-        (when debug.frames (try (frame-program! (&mut frames) code i rows)))))
+    [loc-id (+ line-id 3)]
     (when
-      debug.lines
-      (byte_le.set-u32! (&mut lines.raw.slots) 0 (- lines.raw.len 4))
-      (byte_le.push-u64! (&mut ranges.raw) 0)
-      (byte_le.push-u64! (&mut ranges.raw) 0)
-      (abbreviations! (&mut abbrev))
-      (byte_le.push-u32! (&mut info.raw) 0)
-      (byte_le.push-u16! (&mut info.raw) 4)
-      (address! (&mut info) abbrev-id 0 4 10)
-      (u8! (&mut info.raw) 8)
-      (u8! (&mut info.raw) 1)
-      (address! (&mut info) line-id 0 4 10)
-      (address! (&mut info) range-id 0 4 10)
-      (cstring! (&mut info.raw) (& (array-ref debug.paths.slots 0)))
-      (cstring! (&mut info.raw) "TypeLisp")
-      (byte_le.push-u16! (&mut info.raw) 0x8001)
-      (for [i (iterator.range 0 image.table.entries.len)]
+      v5?
+      (v5-list-header! (&mut ranges))
+      (v5-list-header! (&mut locs))
+      (v5-header! (&mut info) debug line-id)
+      (v5-abbreviations! (&mut abbrev)))
+    (let
+      [types : (Array i64 10)
+        (if v5?
+          (v5-types! (&mut info.raw))
+          (make-array i64 10))]
+      (when debug.frames (cie! (&mut frames)))
+      (when debug.lines (line-header! (&mut lines.raw) debug))
+      (for [i (iterator.range 0 debug.by-section.len)]
         (let
-          [s : (& img sym.Symbol) (& (array-ref image.table.entries.slots i))]
+          [code : (& img asm.Section) (& (array-ref image.items.slots i))]
+          [rows : (& d events.Vec) (& (array-ref debug.by-section.slots i))]
           (when
-            (and (= s.kind 2) (>= (array-ref values.items i).section 0))
-            (let
-              [dot (resolve.at-position image (& s.size-origin))]
-              [size (try (resolve.evaluate! image values (& s.size) (& dot)))]
-              (u8! (&mut info.raw) 2)
-              (cstring! (&mut info.raw) (& s.name))
-              (u8!
-                (&mut info.raw)
-                (if (> s.binding 0)
-                  1
-                  0))
-              (address!
-                (&mut info)
-                (array-ref values.items i).section
-                (array-ref values.items i).offset
-                8
-                1)
-              (byte_le.push-u64! (&mut info.raw) size.offset)))))
-      (u8! (&mut info.raw) 0)
-      (byte_le.set-u32! (&mut info.raw.slots) 0 (- info.raw.len 4))
-      (try (asm.append-generated! image lines))
-      (try (asm.append-generated! image ranges))
-      (try (asm.append-generated! image abbrev))
-      (try (asm.append-generated! image info)))
+            (and
+              debug.lines
+              (line-program! (&mut lines) code i rows debug.primary-file))
+            (if v5?
+              (begin
+                (u8! (&mut ranges.raw) 7)
+                ;; DW_RLE_start_length
+                (address! (&mut ranges) i 0 8 1)
+                (leb128.push-unsigned! (&mut ranges.raw) code.size))
+              (begin
+                (address! (&mut ranges) i 0 8 1)
+                (address! (&mut ranges) i code.size 8 1))))
+          (when
+            v5?
+            (v5-functions!
+              (&mut info)
+              (&mut locs)
+              loc-id
+              (& types)
+              code
+              i
+              rows
+              debug.primary-file))
+          (when debug.frames (try (frame-program! (&mut frames) code i rows)))))
+      (when
+        debug.lines
+        (byte_le.set-u32! (&mut lines.raw.slots) 0 (- lines.raw.len 4))
+        (if v5?
+          (begin
+            (u8! (&mut ranges.raw) 0)
+            (v5-finish! (&mut ranges))
+            (v5-finish! (&mut locs)))
+          (begin
+            (byte_le.push-u64! (&mut ranges.raw) 0)
+            (byte_le.push-u64! (&mut ranges.raw) 0)
+            (abbreviations! (&mut abbrev))
+            (byte_le.push-u32! (&mut info.raw) 0)
+            (byte_le.push-u16! (&mut info.raw) 4)
+            (address! (&mut info) abbrev-id 0 4 10)
+            (u8! (&mut info.raw) 8)
+            (u8! (&mut info.raw) 1)
+            (address! (&mut info) line-id 0 4 10)
+            (address! (&mut info) range-id 0 4 10)
+            (cstring! (&mut info.raw) (& (array-ref debug.paths.slots 0)))
+            (cstring! (&mut info.raw) "TypeLisp")
+            (byte_le.push-u16! (&mut info.raw) 0x8001)
+            (for [i (iterator.range 0 image.table.entries.len)]
+              (let
+                [s : (& img sym.Symbol)
+                  (& (array-ref image.table.entries.slots i))]
+                (when
+                  (and (= s.kind 2) (>= (array-ref values.items i).section 0))
+                  (let
+                    [dot (resolve.at-position image (& s.size-origin))]
+                    [size
+                      (try (resolve.evaluate! image values (& s.size) (& dot)))]
+                    (u8! (&mut info.raw) 2)
+                    (cstring! (&mut info.raw) (& s.name))
+                    (u8!
+                      (&mut info.raw)
+                      (if (> s.binding 0)
+                        1
+                        0))
+                    (address!
+                      (&mut info)
+                      (array-ref values.items i).section
+                      (array-ref values.items i).offset
+                      8
+                      1)
+                    (byte_le.push-u64! (&mut info.raw) size.offset)))))))
+        (u8! (&mut info.raw) 0)
+        (v5-finish! (&mut info))
+        (try (asm.append-generated! image lines))
+        (try (asm.append-generated! image ranges))
+        (try (asm.append-generated! image abbrev))
+        (when v5? (try (asm.append-generated! image locs)))
+        (try (asm.append-generated! image info))))
     (when debug.frames (try (asm.append-generated! image frames)))
     (Ok unit)))

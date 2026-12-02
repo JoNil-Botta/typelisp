@@ -541,8 +541,8 @@ done
 repo="$work/repo"
 mkdir -p "$repo/scripts" "$repo/tests/safety/manifest.d"
 printf '/target/\n' > "$repo/.gitignore"
-cp "$selector" "$ROOT/scripts/lib-ci-gates.sh" "$ROOT/scripts/lib-ci-local.sh" "$ROOT/scripts/lib-stage0.sh" \
-    "$ROOT/scripts/lib-linux-entry.sh" "$ROOT/scripts/lib-gate.sh" "$repo/scripts/"
+cp "$selector" "$ROOT/scripts/ci-lane.sh" "$ROOT/scripts/lib-ci-gates.sh" "$ROOT/scripts/lib-ci-local.sh" \
+    "$ROOT/scripts/lib-stage0.sh" "$ROOT/scripts/lib-linux-entry.sh" "$ROOT/scripts/lib-gate.sh" "$repo/scripts/"
 cp -R "$ROOT/scripts/ci-gates.d" "$ROOT/scripts/ci-affected-paths.d" "$repo/scripts/"
 cat > "$repo/scripts/ci-verify.sh" <<'STUB'
 #!/usr/bin/env sh
@@ -979,6 +979,9 @@ expect_rejected invalid-map "$fixture_selector" --base "$base" --run
 cp "$ROOT/scripts/ci-affected-paths.d/tests-other.tsv" "$repo/scripts/ci-affected-paths.d/tests-other.tsv"
 printf 'path\trequired\tadvisory\treason\ntests/*\tstage2-safety-corpus\t-\tduplicate test row\n' > "$repo/scripts/ci-affected-paths.d/zz-dup.tsv"
 expect_rejected duplicate-map "$fixture_selector" --base "$base"
+expect_rejected duplicate-map-lane "$repo/scripts/ci-lane.sh" setup linux-1
+grep -F 'zz-dup.tsv:2: duplicate path: tests/*' "$work/duplicate-map-lane.err" > /dev/null ||
+    fail 'lane setup lost the duplicate-path diagnostic'
 rm -f "$repo/scripts/ci-affected-paths.d/zz-dup.tsv"
 awk -F '\t' -v OFS='\t' '$1 == "tests/*" {$2 = ""} {print}' "$ROOT/scripts/ci-affected-paths.d/tests-other.tsv" > "$repo/scripts/ci-affected-paths.d/tests-other.tsv"
 cp "$work/run.call" "$work/empty-map-before.call"

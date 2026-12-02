@@ -1,0 +1,5 @@
+(package
+  (name "levels")
+  (version "0.1.0")
+  (kind "staticlib")
+  (entry "src/lib.tl"))

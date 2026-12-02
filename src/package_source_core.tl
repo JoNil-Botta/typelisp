@@ -1,3 +1,5 @@
+(import cli_option_core as cli_option)
+
 ;; package_source_core.tl - Shared package source discovery helpers.
 ;;
 ;; Package-wide tool commands should agree on which files belong to a package.
@@ -9,6 +11,7 @@
 (import stdlib.iterator)
 (import source_text_core as source_text)
 (import compiler_owned_view as owned_view)
+(import package_cache_inventory as cache_inventory)
 (import stdlib.fs)
 (import stdlib.byte_buf)
 (import stdlib.io)
@@ -381,6 +384,54 @@
     checkout-root
     (File)))
 
+;; Compiler staging paths can disappear between listing and inspection.
+(define (package-source-fetched-checkout-audit-error
+  [package-name : String]
+  [checkout-root : String]
+  [relative : (& str)]
+  [error : io.IoError])
+  (:cold) : ResultPackageSourceConfinedPath
+  (if (and
+    (cache_inventory.package-inventory-build-output? relative)
+    (io.error-not-found? error))
+    (Ok checkout-root)
+    (Err
+      (package-source-fetched-boundary-message
+        package-name
+        "checkout path"
+        (if (string.eq relative "")
+          "."
+          (string.copy relative))
+        checkout-root))))
+
+;; Match every segment to the on-disk spelling verified by the inventory.
+(define (package-source-fetched-directory-spelling?
+  [dir : (& str)]
+  [relative : (& relative str)])
+  (:cold) : bool
+  (let
+    [size : i64 (string.string-length relative)]
+    [end : i64 (package-source-relative-separator relative 0 size)]
+    [segment : (& relative str) (string.substring-view relative 0 end)]
+    (match (fs.try-read-dir dir)
+      [(OkIoStringVector listing)
+        (for [i (iterator.range 0 (fs.string-vector-len (& listing)))]
+          (let
+            [name : String (fs.string-vector-get (& listing) i "")]
+            (when
+              (string.eq (& name) segment)
+              (return
+                (or
+                  (= end size)
+                  (package-source-fetched-directory-spelling?
+                    (& (fs.path-join dir segment))
+                    (string.substring-view
+                      relative
+                      (+ end 1)
+                      (- size (+ end 1)))))))))
+        false]
+      [_ false])))
+
 (define (package-source-fetched-checkout-audit-entry
   [package-name : String]
   [checkout-root : String]
@@ -395,13 +446,12 @@
       [child-relative : String (package-source-relative-join relative name)]
       [child : String (package-source-root-join checkout-root child-relative)]
       (match (fs.try-file-kind-no-follow (& child))
-        [(ErrFsFileKind _)
-          (Err
-            (package-source-fetched-boundary-message
-              package-name
-              "checkout path"
-              child-relative
-              checkout-root))]
+        [(ErrFsFileKind error)
+          (package-source-fetched-checkout-audit-error
+            package-name
+            checkout-root
+            (& child-relative)
+            error)]
         [(OkFsFileKind kind)
           (if (fs.file-kind-directory? kind)
             (package-source-fetched-checkout-audit-dir
@@ -443,15 +493,12 @@
   (let
     [dir : String (package-source-root-join checkout-root relative)]
     (match (fs.try-read-dir (& dir))
-      [(ErrIoStringVector _)
-        (Err
-          (package-source-fetched-boundary-message
-            package-name
-            "checkout path"
-            (if (string.eq relative "")
-              "."
-              relative)
-            checkout-root))]
+      [(ErrIoStringVector error)
+        (package-source-fetched-checkout-audit-error
+          package-name
+          checkout-root
+          (& relative)
+          error)]
       [(OkIoStringVector entries)
         (package-source-fetched-checkout-audit-entries-from
           package-name
@@ -881,7 +928,8 @@
 (define (package-source-reachable-owned-files
   [paths : (& ast.AstDeclPathList)]
   [manifest-dir : (& str)]
-  [stdlib-roots : (& svec.Vec)])
+  [stdlib-roots : (& svec.Vec)]
+  [invocation : (& cli_option.CompilerInvocationPaths)])
   (:cold) : svec.Vec
   (let
     [cwd : String (fs.current-dir)]
@@ -918,12 +966,19 @@
                   (& root)
                   (& relative)
                   false)
-                ;; Reachability can include labels from compiled surfaces.
-                ;; Check filesystem sources and follow their loaded symlinks.
-                (match (fs.try-file-kind (& absolute))
-                  [(OkFsFileKind kind)
-                    (package-source-include-kind? (& absolute) kind)]
-                  [(ErrFsFileKind _) false]))
+                ;; Compiled surfaces may contribute virtual labels. For a
+                ;; fetched source, the snapshot identifies files even if a
+                ;; tracked file disappeared after the load.
+                (package-source-tl-file? (& absolute))
+                (match (compiler_load.compiler-load-fetched-source
+                  invocation
+                  (& absolute))
+                  [(Tracked _) true]
+                  [(Untracked) false]
+                  [(OutsideCheckout)
+                    (match (fs.try-file-kind (& absolute))
+                      [(OkFsFileKind kind) (fs.file-kind-regular? kind)]
+                      [(ErrFsFileKind _) false])]))
               (set!
                 sources
                 (package-source-vec-insert sources (string.copy (& path)))))

@@ -7,18 +7,16 @@ set -eu
 #   scripts/ci-lane.sh setup LANE
 #   scripts/ci-lane.sh aggregate HOST LANES_RESULT DOWNLOADS JOBS ARTIFACTS DIGESTS OUT
 #
-# check validates the assignment against scripts/ci-verify.sh --list-gates of
-# both hosts: every gate has exactly one owning lane, every closure duplicate
+# check validates the affected-path fragments and checks the assignment
+# against scripts/ci-verify.sh --list-gates of both hosts. Every gate has
+# exactly one owning lane, every closure duplicate
 # is declared, there are at most two lanes per host, and the self_compile
 # ledger names the job that runs linux-self-compile-measurement.
 #
 # setup prints a lane job's configuration as KEY=VALUE lines: the gates it
 # owns (for scripts/ci-verify.sh --gates), whether it needs the Linux
 # instruction-count tools or runs the self_compile check, and its
-# build-invariance worker count: four only when no other gate can run beside
-# build-invariance in that lane (it reserves the lane's whole ci-verify memory
-# budget, or every other planned gate is its need or needs it), otherwise the
-# script default.
+# build-invariance worker count of four where that gate is planned.
 #
 # aggregate is a host's required check. LANES_RESULT is the lane jobs' needs
 # result, DOWNLOADS holds the downloaded lane envelopes, JOBS and ARTIFACTS are
@@ -41,9 +39,6 @@ AFFECTED_PATHS_DIR=$ROOT/scripts/ci-affected-paths.d
 LANES_PER_HOST=2
 BUILD_INVARIANCE=stage2-opt1-opt2-build-invariance
 SELF_COMPILE=linux-self-compile-measurement
-# The --memory-mib of every lane job's scripts/ci-verify.sh in
-# .github/workflows/ci.yml: a gate whose memory column reserves it runs alone.
-LANE_MEMORY_MIB=14336
 TAB=$(printf '\t')
 
 lane_fail() {
@@ -76,6 +71,7 @@ lane_closure() {
 # (host, id, owner, declared duplicate lanes or -, label; table order) and
 # $LANE_WORK/lanes.tsv (host, lane, owned IDs, planned IDs; comma lists).
 lane_check() {
+    ci_affected_paths_load "$AFFECTED_PATHS_DIR" > "$LANE_WORK/affected-paths.tsv" || exit 1
     ci_gates_load "$GATES_DIR" > "$LANE_WORK/gates-full.tsv" || exit 1
     lane_inventory linux > "$LANE_WORK/linux.inv"
     lane_inventory windows > "$LANE_WORK/windows.inv"
@@ -181,8 +177,6 @@ lane_scope() {
     _scope_base=$(git rev-parse --verify HEAD^1 2>/dev/null) || return 0
     git -c core.quotePath=true diff --no-relative --no-ext-diff --no-textconv \
         --name-only --no-renames "$_scope_base" HEAD -- > "$LANE_WORK/changed" || return 0
-    ci_affected_paths_load "$AFFECTED_PATHS_DIR" > "$LANE_WORK/affected-paths.tsv" || return 0
-
     # Only independent, source-free self-tests can be omitted. Retain gates
     # that participate in the dependency graph so the closure stays valid.
     if ! awk -F '\t' '
@@ -277,22 +271,10 @@ lane_setup() {
     done
     _ls_self_compile=0
     case ",$_ls_planned," in *",$SELF_COMPILE,"*) _ls_self_compile=1 ;; esac
-    # Exclusive: build-invariance reserves the lane's whole ci-verify budget,
-    # so no gate starts beside its pool. Isolated: every other planned gate is
-    # a need of build-invariance or needs it, so none can run beside its pool.
+    # The catalog reservation covers the measured four-worker pool.
     _ls_workers=
     case ",$_ls_planned," in
-        *",$BUILD_INVARIANCE,"*)
-            _ls_workers=4
-            _ls_memory=$(awk -F '\t' -v id="$BUILD_INVARIANCE" '$1 == id { print $7 }' "$LANE_WORK/gates-full.tsv")
-            if [ "$_ls_memory" -lt "$LANE_MEMORY_MIB" ]; then
-                _ls_ancestors=,$(lane_closure "$_ls_host" "$BUILD_INVARIANCE" | paste -sd, -),
-                for _ls_gate in $(printf '%s\n' "$_ls_planned" | tr ',' ' '); do
-                    case "$_ls_ancestors" in *",$_ls_gate,"*) continue ;; esac
-                    lane_closure "$_ls_host" "$_ls_gate" | grep -qxF "$BUILD_INVARIANCE" || _ls_workers=
-                done
-            fi
-            ;;
+        *",$BUILD_INVARIANCE,"*) _ls_workers=4 ;;
     esac
     printf 'lane=%s\ngates=%s\ninstruction_tools=%s\nself_compile=%s\nbuild_invariance_workers=%s\n' \
         "$1" "$_ls_owned" "$_ls_tools" "$_ls_self_compile" "$_ls_workers"

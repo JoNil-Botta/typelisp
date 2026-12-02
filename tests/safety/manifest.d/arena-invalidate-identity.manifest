@@ -1,0 +1,4 @@
+# Safety corpus cases: an :invalidate call's other arguments and result are decided by the ownership graph by identity (#9256).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+arena_invalidate_result_tied_discarded_reject|check-fail|tests/safety/arena_invalidate_result_tied_discarded_reject.tl|tests/safety/arena_invalidate_result_tied_discarded_reject.tl:20:25|an :invalidate call cannot pass a value tied to the arena it destroys

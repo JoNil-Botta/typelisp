@@ -1,0 +1,2 @@
+# Incremental HTTP response framing, exact consumption and transport outcomes.
+http_body_decode|all|0,1,2|tests/integration/http_body_decode.tl|42|-|-|-|stage-stdlib

@@ -27691,6 +27691,38 @@
        %6 = gt %5, %0 : i64
        return %6"))
 
+;; Word extraction of a group that is no pack (here loaded) is numbered like
+;; any pure op within its call-free span: the second `word %2, 1` of `entry`
+;; becomes a copy of the first, while `word %2, 0` (another index) and the
+;; `word %2, 1` of `use` (another block) stay. `between` is spliced after the
+;; first read: a redefinition of `%2`, a store through its address, or a call
+;; must keep both reads of word 1 in `entry`.
+(define (opt-global-word-blocks [between : String]) : ir.CompilerIrBlockList
+  (irt.blocks
+    (str_cat.str-cat
+      "entry:
+         %2 = load %0 : Pair
+         %3 = word %2, 1 : i64
+         "
+      between
+      "
+         %4 = word %2, 1 : i64
+         %5 = word %2, 0 : i64
+         %6 = add %4, %5 : i64
+         %7 = add %6, %3 : i64
+         jump use
+       use:
+         %9 = word %2, 1 : i64
+         %10 = add %7, %9 : i64
+         return %10")))
+
+;; The Words a global GVN run over `opt-global-word-blocks` keeps.
+(define (opt-global-word-count [name : String] [between : String]) : i64
+  (let
+    [blocks : ir.CompilerIrBlockList
+      (opt-global-pack-word-run name (opt-global-word-blocks between))]
+    (opt-count-words-blocks (ir.compiler-ir-block-list-view blocks))))
+
 ;; Whether the run kept the read: one Word, and the compare `%6` still reads
 ;; `%5`.
 (define (opt-global-pack-word-kept? [blocks : ir.CompilerIrBlockList]) : bool
@@ -29205,6 +29237,30 @@
       [(not (opt-global-pack-word-kept? pack-word-phi)) 51]
       [(not (opt-global-pack-word-kept? pack-word-load)) 52]
       [(not (opt-global-pack-word-kept? pack-word-value-stored)) 53]
+      ;; An earlier Word of the same group and index in the same block
+      ;; merges; another index, another block, a redefined group, a group
+      ;; written through its address, or a call between does not.
+      [(not (= (opt-global-word-count "global_word" "%8 = mov 0 : i64") 3)) 54]
+      [(not
+          (=
+            (opt-global-word-count "global_word_redef" "%2 = load %1 : Pair")
+            4))
+        55]
+      [(not
+          (=
+            (opt-global-word-count
+              "global_word_stored"
+              "%8 = addr_of %2
+               store_ptr %8, 7 : i64")
+            4))
+        56]
+      [(not
+          (=
+            (opt-global-word-count
+              "global_word_call"
+              "%8 = call unrelated() : i64")
+            4))
+        57]
       ;; The slice walk bounded by the slice's own length keeps its call and
       ;; drops its element check; bounded by anything else it keeps both.
       [(not

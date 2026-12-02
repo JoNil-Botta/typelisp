@@ -783,21 +783,8 @@ in file {{dir}}/mutual/target/dev/mutual_app.runtime-inputs
 count-fixed = 1 arg 3:-lm
 count-fixed = 2 arg 15:-Wl,--as-needed
 count-fixed = 1 arg 17:-Wl,--start-group
-# A fetched wrapper's relative search path resolves inside its locked checkout
-# and may not leave it.
-file fetched/typelisp.pkg
-(package
-  (name "fetched_app")
-  (version "0.1.0")
-  (kind bin)
-  (dependencies
-    (remote (github "JoNil-Botta/typelisp-test-dep" (rev "0123456789abcdef0123456789abcdef01234567")))))
-end-file
-file fetched/src/main.tl
-(import remote.src.lib as remote)
-(define (main) : i64 (remote.remote-add 35))
-end-file
-file fetched/target/typelisp/git-deps/remote/typelisp.pkg
+# A fetched wrapper's relative search path resolves inside its locked checkout.
+file native-repo/typelisp.pkg
 (package
   (name "fetched_wrap")
   (version "0.1.0")
@@ -806,30 +793,12 @@ file fetched/target/typelisp/git-deps/remote/typelisp.pkg
     (linux-search-paths "vendor")
     (linux-libraries "ffi_add7")))
 end-file
-file fetched/target/typelisp/git-deps/remote/src/lib.tl
+file native-repo/src/lib.tl
 (extern (ffi_add7 [x : i64]) : i64)
 (define (remote-add [x : i64]) : i64 (ffi_add7 x))
 end-file
-sh mkdir -p "{{dir}}/fetched/target/typelisp/git-deps/remote/vendor" && cp "{{dir}}/wrap/vendor/libffi_add7.a" "{{dir}}/fetched/target/typelisp/git-deps/remote/vendor/"
-step fetched-build
-run build --manifest-path "{{dir}}/fetched/typelisp.pkg" --target linux-x86_64 --opt-level 0
-stderr empty
-step fetched-run
-exec "{{dir}}/fetched/target/dev/fetched_app"
-exit 42
-file escape/typelisp.pkg
-(package
-  (name "escape_app")
-  (version "0.1.0")
-  (kind bin)
-  (dependencies
-    (remote (github "JoNil-Botta/typelisp-test-dep" (rev "0123456789abcdef0123456789abcdef01234567")))))
-end-file
-file escape/src/main.tl
-(import remote.src.lib as remote)
-(define (main) : i64 (remote.remote-add 35))
-end-file
-file escape/target/typelisp/git-deps/remote/typelisp.pkg
+sh mkdir -p "{{dir}}/native-repo/vendor" && cp "{{dir}}/wrap/vendor/libffi_add7.a" "{{dir}}/native-repo/vendor/"
+file escape-repo/typelisp.pkg
 (package
   (name "escape_wrap")
   (version "0.1.0")
@@ -838,13 +807,70 @@ file escape/target/typelisp/git-deps/remote/typelisp.pkg
     (linux-search-paths "../..")
     (linux-libraries "ffi_add7")))
 end-file
-file escape/target/typelisp/git-deps/remote/src/lib.tl
+file escape-repo/src/lib.tl
 (extern (ffi_add7 [x : i64]) : i64)
 (define (remote-add [x : i64]) : i64 (ffi_add7 x))
 end-file
+sh git -C "{{dir}}/native-repo" init -q && git -C "{{dir}}/native-repo" add . && git -C "{{dir}}/native-repo" -c user.name=Fixture -c user.email=fixture@example.invalid commit -q -m "native input fixture"
+sh git -C "{{dir}}/escape-repo" init -q && git -C "{{dir}}/escape-repo" add . && git -C "{{dir}}/escape-repo" -c user.name=Fixture -c user.email=fixture@example.invalid commit -q -m "native path fixture"
+sh CCV_native_rev=$(git -C "{{dir}}/native-repo" rev-parse HEAD)
+sh CCV_escape_rev=$(git -C "{{dir}}/escape-repo" rev-parse HEAD)
+file -x native-gitconfig
+[url "{{dir}}/native-repo"]
+    insteadOf = https://github.com/a/n.git
+[url "{{dir}}/escape-repo"]
+    insteadOf = https://github.com/a/e.git
+end-file
+sh CCV_gitconfig=$(cc_native_path "{{dir}}/native-gitconfig")
+file -x fetched/typelisp.pkg
+(package
+  (name "fetched_app")
+  (version "0.1.0")
+  (kind bin)
+  (dependencies
+    (remote (github "a/n" (rev "{{native_rev}}")))))
+end-file
+file fetched/src/main.tl
+(import remote.src.lib as remote)
+(define (main) : i64 (remote.remote-add 35))
+end-file
+file -x escape/typelisp.pkg
+(package
+  (name "escape_app")
+  (version "0.1.0")
+  (kind bin)
+  (dependencies
+    (remote (github "a/e" (rev "{{escape_rev}}")))))
+end-file
+file escape/src/main.tl
+(import remote.src.lib as remote)
+(define (main) : i64 (remote.remote-add 35))
+end-file
+step fetched-build
+exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --manifest-path "{{dir}}/fetched/typelisp.pkg" --target linux-x86_64 --opt-level 0
+stderr empty
+step fetched-run
+exec "{{dir}}/fetched/target/dev/fetched_app"
+exit 42
+sh CCV_archive=$(find "{{dir}}/fetched/target/typelisp/cache/packages/v2/git" -name libffi_add7.a -print -quit)
+test -f "{{archive}}"
+sh mv "{{dir}}/native-repo" "{{dir}}/native-repo.offline"
+sh printf x >> "{{archive}}"
+step fetched-native-input-changed
+exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --locked --manifest-path "{{dir}}/fetched/typelisp.pkg" --target linux-x86_64 --opt-level 0
+exit 1
+stdout empty
+stderr contains error[E0410]:
+stderr contains checkout inventory: changed file at `vendor/libffi_add7.a`
+sh mv "{{dir}}/native-repo.offline" "{{dir}}/native-repo"
+step fetched-native-input-refetched
+exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --locked --manifest-path "{{dir}}/fetched/typelisp.pkg" --target linux-x86_64 --opt-level 0
+stderr empty
+same "{{archive}}" "{{dir}}/wrap/vendor/libffi_add7.a"
 step fetched-escape
-run build --manifest-path "{{dir}}/escape/typelisp.pkg" --target linux-x86_64 --opt-level 0
+exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --manifest-path "{{dir}}/escape/typelisp.pkg" --target linux-x86_64 --opt-level 0
 exit nonzero
+stderr contains error[E0410]:
 stderr contains field `linux-search-paths` path `../..` is not confined to locked checkout
 test ! -e "{{dir}}/escape/target/dev/escape_app"
 

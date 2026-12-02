@@ -266,7 +266,7 @@ a gate. A gate that starts running a new host tool adds its ID to that tool's
 row. The listing validates this table too: its header, five fields, hosts, and
 that each gate exists and runs on every host of its row.
 
-Producers hand their outputs to later gates through plain path files under
+Producers hand required outputs to later gates through plain path files under
 `target/` (the bootstrap compilers, build-invariance's opt1 reference
 assembly, the compile-profile CLI). A gate receives an output only from a
 producer among its own `needs`; any other names a path that cannot exist, so a
@@ -274,6 +274,10 @@ gate that uses an output without needing its producer fails in every run
 order. A `stage2` gate must need `bootstrap-compiler` and a `profile` gate
 `stage2-compile-profile-verifier`. Consumers check that what they reuse exists
 and fail otherwise.
+
+Source lint can reuse build-invariance's compared opt2-built `src_core.tli`
+when its receipt matches the host, compiler, sources, and bundle bytes.
+Lint emits its own interface when the receipt is absent or mismatched.
 
 `--jobs N --memory-mib MIB` runs up to N gates at once, each in its own
 subshell, through the bounded pool of `lib-bounded-pool.sh`. A gate starts
@@ -564,18 +568,16 @@ same-producer embedded parity. The aggregate requires its successful parity
 receipt and matches the stage2 producer and `stage3.s` digests across lanes.
 Standalone and mutation bootstraps run their own embedded parity checks.
 
-`ci-lane.sh check` fails when a gate is unassigned, assigned twice, unknown or
-assigned to a host it does not run on, when a duplicate is undeclared or a
+`ci-lane.sh check` validates the affected-path map. It also fails when a gate
+is unassigned, assigned twice, unknown or assigned to a host it does not run
+on, when a duplicate is undeclared or a
 declaration is stale, when a host has more than two lanes, or when
 `SC_CI_JOB_NAME` (`lib-self-compile.sh`) does not name the lane that runs
 `linux-self-compile-measurement`. Every lane and aggregator runs it, so a new
 `scripts/ci-gates.d/<id>.tsv` file needs a lane before CI can pass. `ci-lane.sh setup LANE`
-gives the workflow a lane's gates and needs. `ci-lane.sh setup` grants the
-three-worker build-invariance pool only to a lane that holds nothing else;
-under this layout lane `linux-1` also carries the gates the replay moved
-beside it, so build-invariance runs at the default two workers (per-chunk
-caps and the pool budget unchanged). Local runs keep their own worker
-settings.
+gives the workflow a lane's gates and needs. Build-invariance uses four workers
+in its hosted lane. Its catalog reservation lets other gates start when their
+reservations fit the lane budget. Local runs keep their own worker settings.
 
 Each lane seals a receipt into its compiler stage envelope: its plan, its
 `--gates` request, every planned gate's result (`ci-verify.sh` writes

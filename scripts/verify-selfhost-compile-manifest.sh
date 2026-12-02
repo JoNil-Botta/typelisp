@@ -55,9 +55,8 @@ EXPECTATION_MODE=${TYPELISP_COMPILE_MANIFEST_EXPECTATION_MODE:-stage0}
 # entries, and library rows are distributed round-robin across chunks so heavy
 # adjacent compiler modules (backend/regalloc/cli-driver) spread evenly across
 # workers instead of forming a single straggler chunk. Using 8-entry chunks on
-# both hosts keeps per-chunk memory safely inside the 4096 MiB cap on Windows
-# while cutting Windows Job Object process-launch overhead and giving the
-# 3-worker pool balanced chunks on Linux.
+# both hosts cuts Windows Job Object launch overhead and keeps the pool's
+# workload balanced.
 if [ -n "${TYPELISP_COMPILE_MANIFEST_BATCH_SIZE:-}" ]; then
     BATCH_CHUNK_SIZE=$TYPELISP_COMPILE_MANIFEST_BATCH_SIZE
 else
@@ -83,22 +82,19 @@ if [ "$BATCH_CHUNK_SIZE" -lt 1 ]; then
     exit 1
 fi
 
-# Chunks compile in a bounded pool (scripts/lib-bounded-pool.sh):
-# TYPELISP_COMPILE_MANIFEST_WORKERS compiler processes at once (1-3, default
-# 3), each under an enforced memory cap and timeout (a user cgroup on Linux, a
-# Job Object on Windows), so at most workers x cap MiB of caps run
-# concurrently. A chunk's peak is its heaviest entry's (see above), main.tl's;
-# the cap leaves over 2x headroom above it while three capped chunks stay within
-# a 16 GB hosted runner.
-MANIFEST_POOL_WORKERS=${TYPELISP_COMPILE_MANIFEST_WORKERS:-3}
+# Admission reserves each compiler's enforced cap (Linux cgroup or Windows
+# Job Object). Four 2048 MiB reservations fit the fixed 8192 MiB budget.
+MANIFEST_POOL_WORKERS=${TYPELISP_COMPILE_MANIFEST_WORKERS:-4}
 case "$MANIFEST_POOL_WORKERS" in
-    1 | 2 | 3) ;;
+    1 | 2 | 3 | 4) ;;
     *)
-        echo "invalid TYPELISP_COMPILE_MANIFEST_WORKERS: $MANIFEST_POOL_WORKERS (expected 1-3)" >&2
+        echo "invalid TYPELISP_COMPILE_MANIFEST_WORKERS: $MANIFEST_POOL_WORKERS (expected 1-4)" >&2
         exit 2
         ;;
 esac
-MANIFEST_POOL_CHUNK_CAP_MIB=4096
+MANIFEST_POOL_CHUNK_CAP_MIB=2048
+MANIFEST_POOL_BUDGET_MIB=8192
+MANIFEST_CHECK_EXPECTATIONS=0
 MANIFEST_POOL_JOB_TIMEOUT_SECONDS=900
 # Internal: only the pool self-test turns enforcement off, on Windows, where
 # the Job Object wrapper cannot launch its shell-script compiler.
@@ -168,15 +164,6 @@ run_with_heartbeat_capture() {
     kill "$heartbeat_pid" 2>/dev/null || true
     wait "$heartbeat_pid" 2>/dev/null || true
     return "$heartbeat_status"
-}
-
-compiler_batch_path() {
-    path=$1
-    if [ "$HOST_OS" = windows ] && command -v cygpath >/dev/null 2>&1; then
-        cygpath -m "$path"
-    else
-        printf '%s\n' "$path"
-    fi
 }
 
 # A case's contains / not-contains / count-at-least directives are checked in
@@ -420,67 +407,76 @@ prepare_compile_batch() {
     : > "$BATCH_LIBRARY_INPUT"
     rm -rf "$BATCH_CHUNK_DIR"
     mkdir -p "$BATCH_CHUNK_DIR"
-    prep_case_id=
-    prep_case_source=
-    prep_case_mode=
-    prep_case_dir=
-    prep_requires_stage0_mode=
+    _source_root=$ROOT
+    _output_root=$WORKDIR
+    if [ "$HOST_OS" = windows ] && command -v cygpath >/dev/null 2>&1; then
+        _source_root=$(cygpath -m "$ROOT")
+        _output_root=$(cygpath -m "$WORKDIR")
+    fi
+    case_id=
+    case_count=0
 
     while IFS='|' read -r kind a b c d e; do
         case "$kind" in
             ""|\#*) ;;
             case)
-                [ -z "$prep_case_id" ] ||
-                    fail "$prep_case_id has no end directive before case $a"
-                prep_case_id=$a
-                prep_case_source=$b
-                prep_output_mode=$c
-                prep_main_policy=$d
-                prep_case_mode=$e
-                [ "$prep_output_mode" = "assembly" ] || fail "$prep_case_id has unsupported output mode: $prep_output_mode"
-                [ "$prep_case_mode" = "direct" ] || [ "$prep_case_mode" = "stage" ] || fail "$prep_case_id has unknown mode: $prep_case_mode"
-                prep_case_dir="$WORKDIR/$prep_case_id"
-                rm -rf "$prep_case_dir"
-                mkdir -p "$prep_case_dir"
-                if [ "$prep_case_mode" = "stage" ]; then
-                    cp "$prep_case_source" "$prep_case_dir/$(basename "$prep_case_source")"
+                [ -z "$case_id" ] || fail "$case_id has no end directive before case $a"
+                case_id=$a
+                case_source=$b
+                main_policy=$d
+                case_mode=$e
+                [ "$c" = assembly ] || fail "$case_id has unsupported output mode: $c"
+                [ "$case_mode" = direct ] || [ "$case_mode" = stage ] || fail "$case_id has unknown mode: $case_mode"
+                case_dir="$WORKDIR/$case_id"
+                rm -rf "$case_dir"
+                mkdir -p "$case_dir"
+                expectation_case_begin
+                case_requires_stage0_mode=
+                if [ "$case_mode" = stage ]; then
+                    case_basename=${case_source##*/}
+                    cp "$case_source" "$case_dir/$case_basename"
+                    compile_source="$_output_root/$case_id/$case_basename"
+                else
+                    compile_source="$_source_root/$case_source"
                 fi
-                prep_requires_stage0_mode=
                 ;;
             requires-stage0-symbol)
-                [ -n "$prep_case_id" ] || fail "requires-stage0-symbol appears before a case"
+                [ -n "$case_id" ] || fail "requires-stage0-symbol appears before a case"
                 ;;
             requires-stage0-mode)
-                [ -n "$prep_case_id" ] || fail "requires-stage0-mode appears before a case"
-                prep_requires_stage0_mode=$a
+                [ -n "$case_id" ] || fail "requires-stage0-mode appears before a case"
+                case_requires_stage0_mode=$a
                 ;;
             copy)
-                [ -n "$prep_case_id" ] || fail "copy appears before a case"
-                [ "$prep_case_mode" = "stage" ] || fail "$prep_case_id copy is only valid for staged cases"
-                mkdir -p "$(dirname -- "$prep_case_dir/$b")"
-                cp "$a" "$prep_case_dir/$b"
+                [ -n "$case_id" ] || fail "copy appears before a case"
+                [ "$case_mode" = stage ] || fail "$case_id copy is only valid for staged cases"
+                mkdir -p "$(dirname -- "$case_dir/$b")"
+                cp "$a" "$case_dir/$b"
                 ;;
-            contains | not-contains | count-at-least) ;;
+            contains | not-contains | count-at-least)
+                [ -n "$case_id" ] || fail "$kind appears before a case"
+                if [ "$kind" = count-at-least ]; then
+                    case "$b" in
+                        "" | *[!0-9]*) fail "$case_id count-at-least [$a] needs a non-negative integer minimum, got [$b]" ;;
+                    esac
+                fi
+                expectation_add "$kind" "$a" "$b"
+                ;;
             lint-root)
-                [ -n "$prep_case_id" ] || fail "lint-root appears before a case"
-                [ -n "$a" ] || fail "$prep_case_id has an empty lint-root"
+                [ -n "$case_id" ] || fail "lint-root appears before a case"
+                [ -n "$a" ] || fail "$case_id has an empty lint-root"
                 ;;
             end)
-                [ -n "$prep_case_id" ] || fail "end appears before a case"
-                if [ "$EXPECTATION_MODE" = stage1 ] && [ -n "$prep_requires_stage0_mode" ]; then
-                    fail "$prep_case_id declares a stage1 blocker in fail-closed CI: $prep_requires_stage0_mode"
+                [ -n "$case_id" ] || fail "end appears before a case"
+                if [ "$EXPECTATION_MODE" = stage1 ] && [ -n "$case_requires_stage0_mode" ]; then
+                    fail "$case_id declares a stage1 blocker in fail-closed CI: $case_requires_stage0_mode"
                 fi
-                if [ "$prep_case_mode" = "stage" ]; then
-                    prep_compile_source="$prep_case_dir/$(basename "$prep_case_source")"
-                else
-                    prep_compile_source="$ROOT/$prep_case_source"
-                fi
-                prep_batch_input=$BATCH_INPUT
-                [ "$prep_main_policy" != none ] || prep_batch_input=$BATCH_LIBRARY_INPUT
-                printf '%s|%s\n' \
-                    "$(compiler_batch_path "$prep_compile_source")" \
-                    "$(compiler_batch_path "$prep_case_dir/$prep_case_id.s")" >> "$prep_batch_input"
-                prep_case_id=
+                batch_input=$BATCH_INPUT
+                [ "$main_policy" != none ] || batch_input=$BATCH_LIBRARY_INPUT
+                printf '%s|%s/%s/%s.s\n' "$compile_source" "$_output_root" "$case_id" "$case_id" >> "$batch_input"
+                printf '%s\n' "$main_policy" > "$case_dir/main-policy"
+                case_count=$((case_count + 1))
+                case_id=
                 ;;
             *)
                 fail "unknown manifest directive: $kind"
@@ -488,11 +484,24 @@ prepare_compile_batch() {
         esac
     done < "$MANIFEST_INPUT"
 
-    if [ -n "$prep_case_id" ]; then
-        fail "manifest ended before case $prep_case_id had an end directive"
-    fi
-
+    [ -z "$case_id" ] || fail "manifest ended before case $case_id had an end directive"
     split_compile_batch
+}
+
+# Run each assembly check as soon as its chunk is compiled. Keep the existing
+# per-case logs and report failures in manifest order after the workers join.
+manifest_check_chunk() {
+    while IFS='|' read -r _check_src _check_asm; do
+        case_id=${_check_asm##*/}
+        case_id=${case_id%.s}
+        case_dir="$WORKDIR/$case_id"
+        read -r main_policy < "$case_dir/main-policy" || return 1
+        case_expectations="$case_dir/expectations.tsv"
+        case_expectation_keys="$case_dir/expectation-keys.txt"
+        _check_rc=0
+        (expectation_case_check) >"$case_dir/check.out" 2>"$case_dir/check.err" || _check_rc=$?
+        printf '%s\n' "$_check_rc" > "$case_dir/check.status" || return 1
+    done < "$1"
 }
 
 # Split BATCH_INPUT, then BATCH_LIBRARY_INPUT, into BATCH_CHUNK_SIZE-entry
@@ -667,13 +676,16 @@ bounded_pool_run_job() {
     _pool_chunk_path=$MANIFEST_CHUNK_PATH
     manifest_compile_chunk "$_pool_chunk_path" \
         "$_pool_index" "$batch_chunk_count" "$_pool_cap" || return 1
+    read -r _pool_chunk_rc < "$_pool_chunk_path.status" || return 1
     if [ -n "$_pool_cap" ] && ! bounded_pool_read_report \
-        "$_pool_chunk_path.memory" \
-        "$(cat "$_pool_chunk_path.status")" "$_pool_cap" "$HOST_OS"; then
+        "$_pool_chunk_path.memory" "$_pool_chunk_rc" "$_pool_cap" "$HOST_OS"; then
         echo "[selfhost-compile] batch compile manifest chunk $_pool_index/$batch_chunk_count $BOUNDED_POOL_REPORT_FAILURE" \
             "(reason=$BOUNDED_POOL_REPORT_REASON, reported-exit=$BOUNDED_POOL_REPORT_EXIT_CODE)" >&2
         sed 's/^/  /' "$_pool_chunk_path.err" >&2 || true
         return 1
+    fi
+    if [ "$MANIFEST_CHECK_EXPECTATIONS" -eq 1 ] && [ "$_pool_chunk_rc" -eq 0 ]; then
+        manifest_check_chunk "$_pool_chunk_path"
     fi
 }
 
@@ -722,9 +734,9 @@ run_compile_batch() {
     if [ "$batch_chunk_count" -eq 0 ]; then
         fail "batch compile manifest has no chunks"
     fi
-    _pool_budget=$((MANIFEST_POOL_WORKERS * MANIFEST_POOL_CHUNK_CAP_MIB))
+    _pool_budget=$MANIFEST_POOL_BUDGET_MIB
     echo "[selfhost-compile] batch compile manifest ($batch_chunk_count chunk(s), size $BATCH_CHUNK_SIZE)"
-    echo "[selfhost-compile] batch pool: $MANIFEST_POOL_WORKERS worker(s), $_pool_budget MiB of enforced caps at once"
+    echo "[selfhost-compile] batch pool: $MANIFEST_POOL_WORKERS worker(s), $_pool_budget MiB aggregate budget, $MANIFEST_POOL_CHUNK_CAP_MIB MiB per chunk"
     MANIFEST_POOL_DIR="$WORKDIR/compile-batch-pool"
     _pool_queue="$WORKDIR/compile-batch-pool.queue"
     : > "$_pool_queue"
@@ -1077,7 +1089,7 @@ FAKE
     fi
 
     # The worker count is validated before anything runs.
-    for _st_workers in 0 4 x; do
+    for _st_workers in 0 5 x; do
         _st_status=0
         TYPELISP_COMPILE_MANIFEST_WORKERS=$_st_workers sh "$ROOT/scripts/verify-selfhost-compile-manifest.sh" \
             --self-test-pool > /dev/null 2>&1 || _st_status=$?
@@ -1154,149 +1166,19 @@ if [ "$SELF_TEST_POOL" -eq 1 ]; then
 fi
 
 prepare_compile_batch
+MANIFEST_CHECK_EXPECTATIONS=1
 run_compile_batch
 
-case_id=
-case_source=
-case_mode=
-main_policy=
-case_dir=
-case_count=0
-case_requires_stage0_mode=
-EXPECTATION_CASES_FILE="$WORKDIR/expectation-cases.tsv"
-: > "$EXPECTATION_CASES_FILE"
-
-while IFS='|' read -r kind a b c d e; do
-    case "$kind" in
-        ""|\#*) ;;
-        case)
-            case_id=$a
-            case_source=$b
-            output_mode=$c
-            main_policy=$d
-            case_mode=$e
-            [ "$output_mode" = "assembly" ] || fail "$case_id has unsupported output mode: $output_mode"
-            [ "$case_mode" = "direct" ] || [ "$case_mode" = "stage" ] || fail "$case_id has unknown mode: $case_mode"
-            case_dir="$WORKDIR/$case_id"
-            mkdir -p "$case_dir"
-            expectation_case_begin
-            case_requires_symbol=
-            case_requires_stage0_mode=
-            case_count=$((case_count + 1))
-            ;;
-        requires-stage0-symbol)
-            [ -n "$case_id" ] || fail "requires-stage0-symbol appears before a case"
-            case_requires_symbol=$a
-            ;;
-        requires-stage0-mode)
-            [ -n "$case_id" ] || fail "requires-stage0-mode appears before a case"
-            case_requires_stage0_mode=$a
-            ;;
-        copy)
-            [ -n "$case_id" ] || fail "copy appears before a case"
-            [ "$case_mode" = "stage" ] || fail "$case_id copy is only valid for staged cases"
-            mkdir -p "$(dirname -- "$case_dir/$b")"
-            cp "$a" "$case_dir/$b"
-            ;;
-        contains)
-            [ -n "$case_id" ] || fail "contains appears before a case"
-            expectation_add contains "$a"
-            ;;
-        lint-root)
-            [ -n "$case_id" ] || fail "lint-root appears before a case"
-            [ -n "$a" ] || fail "$case_id has an empty lint-root"
-            ;;
-        not-contains)
-            [ -n "$case_id" ] || fail "not-contains appears before a case"
-            expectation_add not-contains "$a"
-            ;;
-        count-at-least)
-            [ -n "$case_id" ] || fail "count-at-least appears before a case"
-            case "$b" in
-                "" | *[!0-9]*) fail "$case_id count-at-least [$a] needs a non-negative integer minimum, got [$b]" ;;
-            esac
-            expectation_add count-at-least "$a" "$b"
-            ;;
-        end)
-            [ -n "$case_id" ] || fail "end appears before a case"
-            printf '%s\t%s\n' "$case_id" "$main_policy" >> "$EXPECTATION_CASES_FILE"
-            case_id=
-            ;;
-        *)
-            fail "unknown manifest directive: $kind"
-            ;;
-    esac
-done < "$MANIFEST_INPUT"
-
-if [ -n "$case_id" ]; then
-    fail "manifest ended before case $case_id had an end directive"
-fi
-
-# Evaluate each case's independent expectation check across up to
-# MANIFEST_POOL_WORKERS workers, then report any failure in manifest order.
-_exp_pids=
-cleanup_exp_pids() {
-    for _exp_pid in $_exp_pids; do
-        kill "$_exp_pid" 2>/dev/null || true
-    done
-    for _exp_pid in $_exp_pids; do
-        wait "$_exp_pid" 2>/dev/null || true
-    done
-    _exp_pids=
-}
-trap 'cleanup_exp_pids' EXIT
-trap 'trap "" HUP INT TERM; cleanup_exp_pids; exit 1' HUP INT TERM
-
-_exp_worker=0
-while [ "$_exp_worker" -lt "$MANIFEST_POOL_WORKERS" ]; do
-    (
-        _exp_pids=
-        _exp_child_pid=
-        cleanup_exp_worker() {
-            if [ -n "$_exp_child_pid" ]; then
-                kill "$_exp_child_pid" 2>/dev/null || true
-                wait "$_exp_child_pid" 2>/dev/null || true
-                _exp_child_pid=
-            fi
-        }
-        trap 'cleanup_exp_worker' EXIT
-        trap 'trap "" HUP INT TERM; cleanup_exp_worker; exit 1' HUP INT TERM
-
-        _exp_idx=0
-        while IFS="$EXPECTATION_TAB" read -r case_id main_policy; do
-            if [ $((_exp_idx % MANIFEST_POOL_WORKERS)) -eq "$_exp_worker" ]; then
-                case_dir="$WORKDIR/$case_id"
-                case_expectations="$case_dir/expectations.tsv"
-                case_expectation_keys="$case_dir/expectation-keys.txt"
-                _exp_rc=0
-                ( expectation_case_check ) >"$case_dir/check.out" 2>"$case_dir/check.err" &
-                _exp_child_pid=$!
-                wait "$_exp_child_pid" || _exp_rc=$?
-                _exp_child_pid=
-                printf '%s\n' "$_exp_rc" > "$case_dir/check.status"
-            fi
-            _exp_idx=$((_exp_idx + 1))
-        done < "$EXPECTATION_CASES_FILE"
-    ) &
-    _exp_pids="$_exp_pids $!"
-    _exp_worker=$((_exp_worker + 1))
-done
-_exp_wait_rc=0
-for _exp_pid in $_exp_pids; do
-    wait "$_exp_pid" || _exp_wait_rc=1
-done
-_exp_pids=
-while IFS="$EXPECTATION_TAB" read -r case_id main_policy; do
+while IFS='|' read -r kind case_id _rest; do
+    [ "$kind" = case ] || continue
     case_dir="$WORKDIR/$case_id"
-    if [ ! -s "$case_dir/check.status" ]; then
+    if ! read -r _exp_rc < "$case_dir/check.status"; then
         fail "$case_id expectation worker left no status"
     fi
-    _exp_rc=$(cat "$case_dir/check.status")
     if [ "$_exp_rc" -ne 0 ]; then
         cat "$case_dir/check.err" >&2 || true
         exit 1
     fi
-done < "$EXPECTATION_CASES_FILE"
-[ "$_exp_wait_rc" -eq 0 ] || fail "expectation worker failed"
+done < "$MANIFEST_INPUT"
 
 echo "selfhost compile manifest passed: $case_count case(s) ($EXPECTATION_MODE mode)"

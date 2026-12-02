@@ -1,0 +1,12 @@
+# opt2 assembly-shape gates for static inliner decisions (gate
+# stage2-regalloc-backend-asm-shape-gates). See tests/codegen/asm-shape.d/.
+
+args --stdlib-root {{root}}/stdlib --stdlib-root {{root}}/src
+
+# A loop-free callee at two loop sites of one caller takes the larger block
+# cap: both copies are inlined although together they exceed the ordinary one.
+case static-inline-acyclic-loop-blocks
+source tests/integration/static_inline_acyclic_loop_blocks.tl
+target linux-x86_64 windows-x86_64
+in fn _tl_static_inline_acyclic_loop_blocks_trace
+not-match _tl_static_inline_acyclic_loop_blocks_slab_hit$

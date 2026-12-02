@@ -354,15 +354,17 @@
   [cfgs : sym_i64_env.SymI64Env]
   [cache-scope : String]
   [job-state : tc.TcJobState]
+  [error-limit : i64]
   [preparation : CompilerCheckPreparation])
   (:cold) : ResultCompilerCheck
   (match (events.compiler-phase
     "parse"
     (& path)
-    (parser.parse-ast-source-recovery-diagnostic-with-cfg
+    (parser.parse-ast-source-recovery-diagnostic
       (owned_view.compiler-owned-shared-view path)
       (& source)
-      cfgs))
+      cfgs
+      error-limit))
     [(Fatal diagnostics)
       (begin
         (cfg compile-profile (compiler-check-profile-finish "load"))
@@ -468,12 +470,14 @@
   [deps : compiler_load.CompilerPkgDeps]
   [cfgs : sym_i64_env.SymI64Env]
   [job-state : tc.TcJobState]
+  [error-limit : i64]
   [preparation : CompilerCheckPreparation])
   (:cold) : ResultCompilerCheck
-  (match (parser.parse-ast-source-recovery-diagnostic-with-cfg
+  (match (parser.parse-ast-source-recovery-diagnostic
     (owned_view.compiler-owned-shared-view path)
     (& source)
-    cfgs)
+    cfgs
+    error-limit)
     [(Fatal diagnostics)
       (begin
         (cfg compile-profile (compiler-check-profile-finish "load"))
@@ -685,6 +689,7 @@
   [cfgs : sym_i64_env.SymI64Env]
   [graph : (& CompilerCheckPackageGraph)]
   [job-state : tc.TcJobState]
+  [error-limit : i64]
   [preparation : CompilerCheckPreparation])
   (:cold) : ResultCompilerCheck
   (begin
@@ -728,6 +733,7 @@
                   deps
                   cfgs
                   job-state
+                  error-limit
                   preparation)]
               [(Err diag)
                 (begin
@@ -755,6 +761,7 @@
     (cfg_core.compiler-cfg-snapshot-to-env (& config.cfgs))
     (& config.graph)
     (tc.tc-serial-job-state)
+    cdiag.compiler-error-budget-default
     CompilerCheckPreparation.Unchanged))
 
 (define (compiler-check-package-begin! [job-state : tc.TcJobState])
@@ -869,6 +876,7 @@
             request.stdlib-roots
             parse-cfgs
             job
+            cdiag.compiler-error-budget-default
             prepare)]
         [(PreparedPackageSource path source manifest-dir deps graph prepare)
           (compiler-check-package-source-prepared
@@ -880,6 +888,7 @@
             parse-cfgs
             (& graph)
             job
+            cdiag.compiler-error-budget-default
             prepare)]
         [(File path)
           (compiler-check-source-with-roots-and-cfg-and-job-state
@@ -914,6 +923,7 @@
   [stdlib-roots : svec.Vec]
   [cfgs : sym_i64_env.SymI64Env]
   [job-state : tc.TcJobState]
+  [error-limit : i64]
   [preparation : CompilerCheckPreparation])
   (:cold) : ResultCompilerCheck
   (begin
@@ -956,6 +966,7 @@
                     stdlib-roots
                     cfgs)
                   job-state
+                  error-limit
                   preparation)]
               [(Err diag)
                 (begin
@@ -979,6 +990,7 @@
     stdlib-roots
     cfgs
     job-state
+    cdiag.compiler-error-budget-default
     CompilerCheckPreparation.Unchanged))
 
 (define (compiler-check-source-in-project
@@ -990,12 +1002,14 @@
   [job : tc.TcJobState]) : ResultCompilerCheck
   (match project
     [(File)
-      (compiler-check-source-with-roots-and-cfg-and-job-state
+      (compiler-check-source-prepared
         path
         source
         roots
         cfgs
-        job)]
+        job
+        parser.parse-recovery-unlimited
+        CompilerCheckPreparation.Unchanged)]
     [(Package manifest-dir deps _ config _ _)
       (let
         [scope : CompilerCheckProjectScope
@@ -1010,6 +1024,7 @@
             (cfg_core.compiler-cfg-snapshot-to-env (& config.cfgs))
             (& config.graph)
             job
+            parser.parse-recovery-unlimited
             CompilerCheckPreparation.Unchanged)]
         (compiler-check-source-project-finish! scope)
         result)]))

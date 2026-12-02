@@ -17686,7 +17686,7 @@
   (test.assert-owned-string-eq
     (compiler-lower-debug-type-graph-text
       (compiler-lower-debug-type-graph-source))
-    "debug-types v1 nodes=30\nt0 scalar i8 size=1 align=1\nt1 scalar i16 size=2 align=2\nt2 scalar i32 size=4 align=4\nt3 scalar i64 size=8 align=8\nt4 scalar u8 size=1 align=1\nt5 scalar u16 size=2 align=2\nt6 scalar u32 size=4 align=4\nt7 scalar u64 size=8 align=8\nt8 scalar f32 size=4 align=4\nt9 scalar f64 size=8 align=8\nt10 scalar bool size=1 align=1\nt11 scalar char size=1 align=1\nt12 scalar unit size=0 align=1\nt13 pointer (& Point) size=8 align=8 target=t14\nt14 struct Point size=16 align=8 regs=2\n  .x t3 @0\n  .y t3 @8\nt15 handle (& str) size=8 align=8 target=t4\nt16 view (& (Slice i64)) size=16 align=8 target=t3\nt17 handle String size=8 align=8 target=t4\nt18 view (__tl_dyn-array i64) size=16 align=8 target=t3\nt19 struct Line size=40 align=8\n  .a t14 @0\n  .b t14 @16\n  .tag t4 @32\nt20 tuple (Tuple u8 i64 bool) size=24 align=8\n  .0 t4 @0\n  .1 t3 @8\n  .2 t10 @16\nt21 enum Shape size=40 align=8 target=t3 count=3\n  variant Circle =0\n    .0 t9 @8\n  variant Rect =1\n    .0 t14 @8\n    .1 t14 @24\n  variant Empty =2\nt22 array (Array Point 3) size=48 align=8 target=t14 count=3\nt23 enum Tree size=24 align=8 target=t3 count=2\n  variant Leaf =0\n    .0 t3 @8\n  variant Branch =1\n    .0 t24 @8\n    .1 t24 @16\nt24 pointer (Box Tree) size=8 align=8 target=t25\nt25 forward Tree size=24 align=8 target=t23\nt26 pointer (Box i64) size=8 align=8 target=t3\nt27 enum stdlib.option.generated.i64/Option size=16 align=8 target=t3 count=2 regs=2\n  variant None =0\n  variant Some =1\n    .0 t3 @8\nt28 enum stdlib.option.generated.bool/Option size=16 align=8 target=t3 count=2 regs=2\n  variant None =0\n  variant Some =1\n    .0 t10 @8\nt29 array (Array i64 2) size=16 align=8 target=t3 count=2\n"
+    "debug-types v1 nodes=31\nt0 scalar i8 size=1 align=1\nt1 scalar i16 size=2 align=2\nt2 scalar i32 size=4 align=4\nt3 scalar i64 size=8 align=8\nt4 scalar u8 size=1 align=1\nt5 scalar u16 size=2 align=2\nt6 scalar u32 size=4 align=4\nt7 scalar u64 size=8 align=8\nt8 scalar f32 size=4 align=4\nt9 scalar f64 size=8 align=8\nt10 scalar bool size=1 align=1\nt11 scalar char size=1 align=1\nt12 scalar unit size=0 align=1\nt13 pointer (& Point) size=8 align=8 target=t14\nt14 struct Point size=16 align=8 regs=2\n  .x t3 @0\n  .y t3 @8\nt15 pointer (& str) size=8 align=8 target=t16\nt16 view String size=16 align=8 target=t4 regs=2\n  .data t17 @0\n  .len t3 @8\nt17 pointer (Ptr u8) size=8 align=8 target=t4\nt18 view (& (Slice i64)) size=16 align=8 target=t3\nt19 view (__tl_dyn-array i64) size=16 align=8 target=t3\nt20 struct Line size=40 align=8\n  .a t14 @0\n  .b t14 @16\n  .tag t4 @32\nt21 tuple (Tuple u8 i64 bool) size=24 align=8\n  .0 t4 @0\n  .1 t3 @8\n  .2 t10 @16\nt22 enum Shape size=40 align=8 target=t3 count=3\n  variant Circle =0\n    .0 t9 @8\n  variant Rect =1\n    .0 t14 @8\n    .1 t14 @24\n  variant Empty =2\nt23 array (Array Point 3) size=48 align=8 target=t14 count=3\nt24 enum Tree size=24 align=8 target=t3 count=2\n  variant Leaf =0\n    .0 t3 @8\n  variant Branch =1\n    .0 t25 @8\n    .1 t25 @16\nt25 pointer (Box Tree) size=8 align=8 target=t26\nt26 forward Tree size=24 align=8 target=t24\nt27 pointer (Box i64) size=8 align=8 target=t3\nt28 enum stdlib.option.generated.i64/Option size=16 align=8 target=t3 count=2 regs=2\n  variant None =0\n  variant Some =1\n    .0 t3 @8\nt29 enum stdlib.option.generated.bool/Option size=16 align=8 target=t3 count=2 regs=2\n  variant None =0\n  variant Some =1\n    .0 t10 @8\nt30 array (Array i64 2) size=16 align=8 target=t3 count=2\n"
     "the debug type graph has every layout the typechecker computes"))
 
 (test
@@ -17697,6 +17697,50 @@
     (compiler-lower-debug-type-graph-text
       (compiler-lower-debug-type-graph-source))
     "two lowerings of one program give identical graphs"))
+
+(test
+  compiler-lower-debug-type-graph-string-layout
+  (test.assert-owned-string-eq
+    (compiler-lower-debug-type-graph-text
+      "(defstruct Packet (text String) (sentinel i64))
+(defstruct Envelope (tag i64) (packet Packet))
+(define (probe [borrowed : (& str)] [wrapper : (& Envelope)]) : i64 0)
+(define (main) : i64 0)")
+    "debug-types v1 nodes=8\nt0 pointer (& str) size=8 align=8 target=t1\nt1 view String size=16 align=8 target=t2 regs=2\n  .data t3 @0\n  .len t4 @8\nt2 scalar u8 size=1 align=1\nt3 pointer (Ptr u8) size=8 align=8 target=t2\nt4 scalar i64 size=8 align=8\nt5 pointer (& Envelope) size=8 align=8 target=t6\nt6 struct Envelope size=32 align=8\n  .tag t4 @0\n  .packet t7 @8\nt7 struct Packet size=24 align=8\n  .text t1 @0\n  .sentinel t4 @16\n"
+    "the str pointer and nested String field share the typed descriptor layout"))
+
+(defstruct DebugStringPacket
+  (text String)
+  (sentinel i64))
+
+(defstruct DebugStringEnvelope
+  (tag i64)
+  (packet DebugStringPacket))
+
+(test
+  compiler-lower-debug-type-graph-string-native-layout
+  (let
+    [sentinel : i64 0x1122334455667788]
+    [envelope : DebugStringEnvelope
+      (DebugStringEnvelope 7 (DebugStringPacket "data" sentinel))]
+    [packet : (Ptr u8)
+      (unsafe
+        (ptr-cast (ptr-addr-of envelope.packet) : (Ptr u8)))]
+    [borrowed (& envelope.packet.text)]
+    (unsafe
+      (test.assert-true
+        (and
+          (=
+            (volatile-load (ptr-cast (ptr-addr-of borrowed) : (Ptr u64)))
+            (ptr->int packet))
+          (=
+            (volatile-load (ptr-cast packet : (Ptr u64)))
+            (ptr->int (string-data borrowed)))
+          (= (volatile-load (ptr-cast (ptr-offset packet 8) : (Ptr i64))) 4)
+          (=
+            (volatile-load (ptr-cast (ptr-offset packet 16) : (Ptr i64)))
+            sentinel))
+        "native borrowed str addresses the inline String and leaves the sentinel at byte 16"))))
 
 (test
   compiler-lower-debug-type-graph-off-without-debug-info

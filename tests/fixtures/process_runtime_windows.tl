@@ -781,13 +781,13 @@
       "process: SetHandleInformation(stdin reader) failed (1234)")
     (fault 5 1 0 true "process: GetTempPathA failed (1234)")
     (fault 6 1 0 true "process: GetTempPathA required length failed (320)")
-    (fault 7 2 0 true "process: GetTempFileNameA failed (1234)")
+    (fault 8 1 0 true "process: CreateFileA(capture) failed (1234)")
     (fault
       8
       2
-      9
+      24
       true
-      "process: CreateFileA(capture) failed (1234); cleanup: DeleteFileA failed (1235)")
+      "process: CreateFileA(capture) failed (1234); cleanup: CloseHandle(stdin reader) failed (1235)")
     (fault 10 1 0 true "process: GetEnvironmentStringsA failed (1234)")
     (fault 11 1 0 true "process: FreeEnvironmentStringsA failed (1234)")
     (fault

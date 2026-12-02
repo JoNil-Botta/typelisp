@@ -1,0 +1,3 @@
+path	required	advisory	reason
+stdlib/ssh_aes128_gcm.tl	stage2-stdlib-modules-and-fixtures,stage2-stdlib-selfhost-verifier	@stdlib	SSH direction state and RFC 5647 packet protection public API.
+stdlib/tests/ssh_aes128_gcm*.tl	stage2-stdlib-modules-and-fixtures,stage2-stdlib-selfhost-verifier	@stdlib	SSH packet vectors, state transitions, and ownership diagnostics in the stdlib verifiers.

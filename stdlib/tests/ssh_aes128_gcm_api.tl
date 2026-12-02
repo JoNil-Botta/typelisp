@@ -1,0 +1,346 @@
+; Independent RFC 5647 packet oracles: Paramiko 5.1.0 Packetizer.send_message
+; (AESGCM, padding os.urandom(n) replaced by bytes(range(n))) and AsyncSSH
+; 2.24.2 get_encryption(b'aes128-gcm@openssh.com').encrypt_packet. Both
+; produced these identical complete packets in order for each key/initial IV.
+(import stdlib.ssh_aes128_gcm as ssh)
+(import stdlib.ssh_wire_core as wire)
+(import stdlib.tests.crypto_aes_core_inline as vectors)
+(import stdlib.tests.ssh_wire_core_api as fixture)
+(import stdlib.crypto_secret as secret)
+(import stdlib.byte_buf as buf)
+(import stdlib.iterator)
+(import stdlib.io)
+(import stdlib.test)
+
+(define (key-hex [reverse : bool]) : String
+  (if reverse
+    "0f0e0d0c0b0a09080706050403020100"
+    "000102030405060708090a0b0c0d0e0f"))
+
+(define (iv-hex [reverse : bool]) : String
+  (if reverse
+    "112233440000000000000086"
+    "a1b2c3d4000000000000ffff"))
+
+(define (packet [reverse : bool] [second : bool]) : buf.ByteBuf
+  (fixture.hex
+    (if reverse
+      (if second
+        "00000030ecc6c75ad80776014ced517df9b2cf3556e293f1d23c350c3e9e36da3fe24845370b9442b595bd3f63e78d5f18ba239b70e90540a979d3f64802e14c48c17033"
+        "00000010620f1b57ec5302905dd316d5f52eb391724cb3267ffad47458df1207fa891b7f")
+      (if second
+        "000000300c8b6799ed6fffbdd27397dc16c5b4b5b6b6b39974c02f5694262d3cc21df96e60b4c40edbc69a0d219cdf236d3cb36f4b5549c3dc15dcb17def5431f6d358e9"
+        "00000010c1dea4d7fb2b3f439cd894a5ba9231866eaa3ba123dc4aa583bae5b695d695bf"))))
+
+(define (material [key : String] [iv : String]) : ssh.SshKeyMaterial
+  (let
+    [raw : buf.ByteBuf (fixture.hex iv)]
+    (match (secret.bytes-from-bytes (buf.as-bytes (& raw)) (buf.len (& raw)))
+      [(SecretBytesOk nonce)
+        (ssh.SshKeyMaterial (vectors.fixed-hex (secret.Secret16) key) nonce)]
+      [_ (io.panic "IV fixture")])))
+
+(define (limits) : wire.SshWireLimits
+  (let
+    [l : wire.SshWireLimits (wire.default-limits)]
+    (set! l.max-packet-length 48)
+    l))
+
+(define (policy) : ssh.SshPolicy
+  (ssh.SshPolicy
+    (ssh.SshVolume 2 10 400)
+    (ssh.SshVolume 4 16 800)
+    (ssh.SshVolume 2 4 104)))
+
+(define (sender [key : String] [iv : String] [seq : u32]) : ssh.SshSealState
+  (match (ssh.new-seal
+    (ssh.SshSealMaterial (material key iv))
+    seq
+    (policy)
+    (& (limits)))
+    [(SealStateOk state) state]
+    [_ (io.panic "seal setup")]))
+
+(define (receiver [key : String] [iv : String] [seq : u32]) : ssh.SshOpenState
+  (match (ssh.new-open
+    (ssh.SshOpenMaterial (material key iv))
+    seq
+    (policy)
+    (& (limits)))
+    [(OpenStateOk state) state]
+    [_ (io.panic "open setup")]))
+
+(define (frame [second : bool]) : buf.ByteBuf
+  (let
+    [payload : buf.ByteBuf
+      (fixture.hex
+        (if second
+          "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c"
+          "15"))]
+    [padding : buf.ByteBuf
+      (fixture.hex
+        (if second
+          "000102030405060708090a0b0c0d0e0f101112"
+          "000102030405060708090a0b0c0d"))]
+    (match (wire.encode-frame
+      (& (wire.SshFrameAesGcm))
+      (buf.as-bytes (& payload))
+      (buf.as-bytes (& padding))
+      (& (limits)))
+      [(SshFrameOk result) result]
+      [_ (io.panic "clear packet")])))
+
+(define (part [p : (& p buf.ByteBuf)] [start : i64] [n : i64]) : (& p bytes)
+  (buf.bytes-slice-view (buf.as-bytes p) start n))
+
+(define (send [s : (&mut ssh.SshSealState)] [seq : u32] [f : (& f buf.ByteBuf)]) : ssh.SshSealResult
+  (ssh.seal! s seq (part f 0 4) (part f 4 (- (buf.len f) 4))))
+
+(define (receive
+  [s : (&mut ssh.SshOpenState)]
+  [seq : u32]
+  [p : (& p buf.ByteBuf)]) : ssh.SshOpenResult
+  (let
+    [n : i64 (- (buf.len p) 20)]
+    (ssh.open! s seq (part p 0 4) (part p 4 n) (part p (+ 4 n) 16))))
+
+(define (kat
+  [s : (&mut ssh.SshSealState)]
+  [r : (&mut ssh.SshOpenState)]
+  [reverse : bool]
+  [second : bool]
+  [seq : u32]) : unit
+  (let
+    [clear : buf.ByteBuf (frame second)]
+    [want : buf.ByteBuf (packet reverse second)]
+    [n : i64 (- (buf.len (& clear)) 4)]
+    (match (send s seq (& clear))
+      [(Sealed p hint)
+        (test.assert-i64-eq
+          (ssh.wire-length (& p))
+          (+ n 20)
+          "logical segmented length")
+        (test.assert-true
+          (fixture.bytes-eq? (ssh.header (& p)) (part (& want) 0 4))
+          "length AAD")
+        (test.assert-true
+          (fixture.bytes-eq? (ssh.ciphertext (& p)) (part (& want) 4 n))
+          "ciphertext")
+        (test.assert-true
+          (fixture.bytes-eq? (ssh.tag (& p)) (part (& want) (+ n 4) 16))
+          "full tag")
+        (test.assert-true
+          (match hint
+            [(Ready) (not second)]
+            [(RekeyRequired) second]
+            [_ false])
+          "seal signal")]
+      [_ (io.panic "KAT seal")])
+    (match (receive r seq (& want))
+      [(Opened body spans hint)
+        (test.assert-true
+          (fixture.bytes-eq? (buf.as-bytes (& body)) (part (& clear) 4 n))
+          "authenticated body")
+        (test.assert-i64-eq
+          spans.payload.count
+          (if second
+            28
+            1)
+          "authenticated payload")
+        (test.assert-true
+          (match hint
+            [(Ready) (not second)]
+            [(RekeyRequired) second]
+            [_ false])
+          "open signal")]
+      [_ (io.panic "KAT open")])))
+
+(define (handoff [strict : bool]) : unit
+  (let
+    [seq : u32 (cast 4294967294 : u32)]
+    [s : ssh.SshSealState (sender (key-hex false) (iv-hex false) seq)]
+    [r : ssh.SshOpenState (receiver (key-hex false) (iv-hex false) seq)]
+    [next : u32
+      (if strict
+        (cast 0 : u32)
+        (+ seq (cast 1 : u32)))]
+    (kat (&mut s) (&mut r) false false seq)
+    (match (ssh.rekey-seal
+      (ssh.SealHandoff
+        s
+        (ssh.SshSealMaterial (material (key-hex true) (iv-hex true))))
+      next
+      (policy)
+      (& (limits)))
+      [(SealStateOk fresh)
+        (match (ssh.rekey-open
+          (ssh.OpenHandoff
+            r
+            (ssh.SshOpenMaterial (material (key-hex true) (iv-hex true))))
+          next
+          (policy)
+          (& (limits)))
+          [(OpenStateOk peer)
+            (kat (&mut fresh) (&mut peer) true false next)
+            (kat (&mut fresh) (&mut peer) true true (+ next (cast 1 : u32)))
+            (ssh.close-open peer)]
+          [_ (io.panic "open handoff")])
+        (ssh.close-seal fresh)]
+      [_
+        (ssh.close-open r)
+        (io.panic "seal handoff")])))
+
+(define (mutations) : unit
+  (for [m (iterator.range 0 10)]
+    (let
+      [p : buf.ByteBuf (packet false false)]
+      [seq : u32 (cast 0 : u32)]
+      [r : ssh.SshOpenState (receiver (key-hex (= m 6)) (iv-hex (= m 7)) seq)]
+      (when
+        (< m 3)
+        (let
+          [i : i64 (cond [(= m 0) 3] [(= m 1) 4] [else 35])]
+          [flipped : u8 (bit-xor (buf.ref (& p) i) (cast 1 : u8))]
+          (buf.bytes-set! (buf.as-mut-bytes (&mut p)) i flipped)))
+      (match (ssh.open!
+        (&mut r)
+        (cast
+          (if (= m 8)
+            1
+            0)
+          : u32)
+        (part
+          (& p)
+          0
+          (if (= m 3)
+            3
+            4))
+        (part
+          (& p)
+          4
+          (if (= m 4)
+            15
+            16))
+        (part
+          (& p)
+          20
+          (if (= m 5)
+            15
+            16)))
+        [(OpenRejected)
+          (test.assert-true (!= m 9) "only unmodified packet succeeds")]
+        [(Opened _ _ _)
+          (test.assert-true (= m 9) "invalid candidate released output")])
+      (let
+        [valid : buf.ByteBuf (packet false false)]
+        (match (receive (&mut r) seq (& valid))
+          [(OpenRejected) unit]
+          [_ (io.panic "replay/poisoned retry")]))
+      (test.assert-true
+        (match (ssh.open-usage (& r)).status
+          [(Poisoned) true]
+          [_ false])
+        "terminal state")
+      (ssh.close-open r))))
+
+(define (splits) : unit
+  (let
+    [p : buf.ByteBuf (packet false false)]
+    [end : i64 (buf.len (& p))]
+    (for [cut (iterator.range 0 (+ end 1))]
+      (let
+        [reader : wire.SshPacketReader
+          (wire.packet-reader-new (limits) (wire.SshFrameAesGcm))]
+        [r : ssh.SshOpenState
+          (receiver (key-hex false) (iv-hex false) (cast 0 : u32))]
+        (match (wire.packet-reader-next! (&mut reader) (part (& p) 0 cut))
+          [(SshPacketNeedMore consumed)
+            (test.assert-i64-eq consumed cut "partial frame")
+            (test.assert-i64-eq
+              (ssh.open-usage (& r)).volume.packets
+              0
+              "partial input uses no IV")
+            (match (wire.packet-reader-next!
+              (&mut reader)
+              (part (& p) cut (- end cut)))
+              [(SshPacketComplete rest)
+                (test.assert-i64-eq rest (- end cut) "remaining bytes")]
+              [_ (io.panic "incomplete frame")])]
+          [(SshPacketComplete count)
+            (test.assert-i64-eq count end "complete frame")]
+          [_ (io.panic "reader failed")])
+        (match (ssh.open!
+          (&mut r)
+          (cast 0 : u32)
+          (wire.packet-reader-header (& reader))
+          (wire.packet-reader-body (& reader))
+          (wire.packet-reader-tag (& reader)))
+          [(Opened _ _ _) unit]
+          [_ (io.panic "split packet authentication")])
+        (ssh.close-open r)))))
+
+(define (boundaries) : unit
+  (let
+    [seq : u32 (cast 4294967295 : u32)]
+    [f : buf.ByteBuf (frame false)]
+    [s : ssh.SshSealState (sender (key-hex false) (iv-hex false) seq)]
+    [r : ssh.SshOpenState (receiver (key-hex false) (iv-hex false) seq)]
+    (match (send (&mut s) (cast 0 : u32) (& f))
+      [(SealRejected) unit]
+      [_ (io.panic "bad sequence")])
+    (match (ssh.seal! (&mut s) seq (part (& f) 0 3) (part (& f) 4 16))
+      [(SealRejected) unit]
+      [_ (io.panic "bad AAD")])
+    (test.assert-i64-eq
+      (ssh.seal-usage (& s)).volume.packets
+      0
+      "retry-safe local refusal")
+    (kat (&mut s) (&mut r) false false seq)
+    (kat (&mut s) (&mut r) false true (cast 0 : u32))
+    (for [i (iterator.range 1 3)]
+      (match (send (&mut s) (cast i : u32) (& f))
+        [(Sealed p status)
+          (test.assert-true
+            (match status
+              [(RekeyRequired) (= i 1)]
+              [(Exhausted) (= i 2)]
+              [_ false])
+            "old key headroom")
+          (match (ssh.open!
+            (&mut r)
+            (cast i : u32)
+            (ssh.header (& p))
+            (ssh.ciphertext (& p))
+            (ssh.tag (& p)))
+            [(Opened _ _ _) unit]
+            [_ (io.panic "KEX headroom")])]
+        [_ (io.panic "early hard refusal")]))
+    (match (send (&mut s) (cast 3 : u32) (& f))
+      [(SealRejected) unit]
+      [_ (io.panic "hard+1")])
+    (let
+      [usage : (& s ssh.SshUsage) (ssh.seal-usage (& s))]
+      (test.assert-i64-eq usage.volume.blocks 6 "encrypted blocks")
+      (test.assert-i64-eq usage.body-bytes 96 "encrypted bytes")
+      (test.assert-i64-eq usage.volume.wire-bytes 176 "complete bytes"))
+    (ssh.close-seal s)
+    (ssh.close-open r))
+  (let
+    [f : buf.ByteBuf (frame false)]
+    [s : ssh.SshSealState
+      (sender (key-hex false) "01020304ffffffffffffffff" (cast 0 : u32))]
+    (match (send (&mut s) (cast 0 : u32) (& f))
+      [(Sealed _ (Exhausted)) unit]
+      [_ (io.panic "last unique invocation")])
+    (match (send (&mut s) (cast 1 : u32) (& f))
+      [(SealRejected) unit]
+      [_ (io.panic "wrapped nonce")])
+    (ssh.close-seal s)))
+
+(define (main) : i64
+  (boundaries)
+  (mutations)
+  (splits)
+  (handoff false)
+  (handoff true)
+  42)

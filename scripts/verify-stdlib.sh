@@ -220,6 +220,7 @@ ssh_key_blob.tl
 ssh_known_hosts_parse.tl
 ssh_message_fields.tl
 ssh_userauth.tl
+ssh_aes128_gcm.tl
 ssh_wire_core.tl
 json.tl
 local_ipc.tl
@@ -345,6 +346,7 @@ stdlib/tests/net_tls_wire_encode_reject.tl|134|-|printf:tl: array index out of b
 stdlib/tests/net_url_api.tl|42|-|-|-
 stdlib/tests/ssh_codec_api.tl|42|-|-|-
 stdlib/tests/ssh_known_hosts_parse_api.tl|42|-|-|-
+stdlib/tests/ssh_aes128_gcm_api.tl|42|-|-|-
 stdlib/tests/ssh_wire_core_api.tl|42|-|-|-
 stdlib/tests/format_negative_dynamic_precision.tl|134|-|literal:format: precision count must be nonnegative|-
 stdlib/tests/format_negative_dynamic_width.tl|134|-|literal:format: dynamic width argument must be nonnegative|-

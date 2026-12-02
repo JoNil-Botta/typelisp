@@ -3,8 +3,9 @@
 ;# From a checkout, use `--stdlib-root stdlib` to resolve this module and
 ;# its codec dependencies. Installed-compiler packaging is tracked in #10405.
 ;#
-;# Transfer a connected adapter to exchange-open, then pass the connection to
-;# exchange-start with an origin-form request and no request body. Content-Length
+;# Wrap a connected transport with exchange-adapter and move it to exchange-open.
+;# Pass the connection to exchange-start with an origin-form request and no
+;# request body. Content-Length
 ;# zero is allowed. Fixed and chunked uploads, Expect, CONNECT, and switching
 ;# protocols are unsupported. The strict head codec rejects HTTP/1.0.
 ;#
@@ -16,12 +17,13 @@
 ;# Informational steps expose the checked head and retain any coalesced bytes.
 ;#
 ;# Keep each returned owner for the next step or use its cleanup function to
-;# abandon it. When a final head is returned, the body owner controls the
-;# connection. Body data is copied into caller storage and the returned count
+;# abandon it. HttpExchangeResponse returns an owner of the checked final head,
+;# body and connection. Borrow the head with exchange-response-head.
+;# Body data is copied into caller storage and the returned count
 ;# gives the live prefix. An open body with empty output returns
-;# HttpExchangeOutput. Drive through HttpExchangeBodyComplete to collect the
-;# trailers and any reusable connection. Dropping an owner via its cleanup
-;# closes it. A completed response with a buffered suffix closes as poisoned;
+;# HttpExchangeOutput. Drive through HttpExchangeBodyComplete to obtain the final
+;# head, trailers and any reusable connection. Dropping an owner via its cleanup
+;# closes the transport. A completed response with a buffered suffix closes as poisoned;
 ;# the error retains those exact bytes for explicit inspection.
 (import stdlib.byte_buf)
 (import stdlib.iterator)
@@ -39,24 +41,37 @@
   (HttpExchangeWouldBlock)
   (HttpExchangeTerminal body.HttpBodyTerminalSignal))
 
-;: Callbacks are finite, retain no buffer borrows and use context as an opaque
-;: adapter identity. Transfer each exclusively owned context only once. Close
-;: consumes the transport, including when its underlying close reports failure.
-(defstruct HttpExchangeAdapter
-  (context i64)
-  (read (-> i64 (&mut buffer bytes) HttpExchangeIo))
-  (write (-> i64 (& buffer bytes) HttpExchangeIo))
-  (close (-> i64 unit))
-  (transport body.HttpBodyTransport))
+;: Bind the close callback to its transport context.
+(defstruct HttpExchangeClose
+  (context i64 (:opaque))
+  (callback (-> i64 unit) (:opaque)))
 
-;: Release the transport through the close callback registered for this context.
-(define (close-adapter [adapter : HttpExchangeAdapter]) : unit
-  (adapter.close adapter.context))
+;: Release a transport using its registered callback.
+(define (close-transport [handle : HttpExchangeClose]) : unit
+  (handle.callback handle.context))
+
+;: Move-only owner of a connected transport.
+(defstruct HttpExchangeAdapter
+  (:cleanup close-adapter)
+  (handle HttpExchangeClose (:opaque) (:cleanup close-transport))
+  (read (-> i64 (&mut buffer bytes) HttpExchangeIo) (:opaque))
+  (write (-> i64 (& buffer bytes) HttpExchangeIo) (:opaque))
+  (transport body.HttpBodyTransport (:opaque)))
+
+;: Adopt an exclusively owned context once. Callbacks are finite and retain no
+;: buffer borrows. Close consumes the transport even if the underlying close fails.
+(define (exchange-adapter
+  [context : i64]
+  [read : (-> i64 (&mut buffer bytes) HttpExchangeIo)]
+  [write : (-> i64 (& buffer bytes) HttpExchangeIo)]
+  [close : (-> i64 unit)]
+  [transport : body.HttpBodyTransport]) : HttpExchangeAdapter
+  (HttpExchangeAdapter (HttpExchangeClose context close) read write transport))
 
 ;: Exclusive idle transport, either newly opened or returned by completion.
 (defstruct HttpExchangeConnection
   (:cleanup exchange-close)
-  (adapter HttpExchangeAdapter (:opaque) (:cleanup close-adapter)))
+  (adapter HttpExchangeAdapter (:opaque) (:owned)))
 
 ;: Bound each transport operation, the number of informational heads, and each response framing stage.
 (defstruct HttpExchangeLimits
@@ -168,19 +183,25 @@
   (:cleanup exchange-abandon-head)
   (cursor HttpExchangeHeadCursor (:opaque) (:owned)))
 
-;: Own buffered input and the decoder until the response body reaches a terminal disposition.
+;: Own the checked final head, buffered input and decoder until completion or failure.
 (defstruct HttpExchangeBodyCursor
   (:cleanup close-body-cursor)
   (connection HttpExchangeConnection (:opaque) (:owned))
+  (head http.HttpResponseHead (:opaque))
   (decoder body.HttpBodyDecoder (:opaque))
   (receive HttpExchangeReceive (:opaque))
   (close-requested bool (:opaque))
   (counts HttpExchangeCounts (:opaque)))
 
-;: Move this handle into each body step. Abandoning an unread response closes the connection.
+;: The checked final head and its body. Move the owner into each body step.
 (defstruct HttpExchangeBody
   (:cleanup exchange-abandon-body)
   (cursor HttpExchangeBodyCursor (:opaque) (:owned)))
+
+;: Borrow the final checked head before or during body streaming.
+(define (exchange-response-head [response : (& HttpExchangeBody)]) : (&
+    http.HttpResponseHead)
+  (& response.cursor.head))
 
 ;: Progress and the decoder's authoritative remaining-length information.
 (defstruct HttpExchangeBodySnapshot
@@ -205,12 +226,12 @@
   (HttpExchangeStarted HttpExchangePending (:owned))
   (HttpExchangeRejected HttpExchangeRejection HttpExchangeConnection (:owned)))
 
-;: Return the next I/O interest, an informational head, the final head and body, or an error.
+;: Return the next I/O interest, an informational head, the final response owner, or an error.
 (defenum HttpExchangeHeadStep
   (:cleanup exchange-drop-head-step)
   (HttpExchangeHeadPending HttpExchangeInterest HttpExchangePending (:owned))
   (HttpExchangeInformational http.HttpResponseHead HttpExchangePending (:owned))
-  (HttpExchangeResponse http.HttpResponseHead HttpExchangeBody (:owned))
+  (HttpExchangeResponse HttpExchangeBody (:owned))
   (HttpExchangeHeadFailed HttpExchangeError))
 
 ;: Transfer an idle connection to its next caller or report that the exchange closed it.
@@ -225,6 +246,7 @@
   (HttpExchangeBodyPending HttpExchangeInterest HttpExchangeBody (:owned))
   (HttpExchangeBodyData i64 HttpExchangeBody (:owned))
   (HttpExchangeBodyComplete
+    http.HttpResponseHead
     body.HttpBodyCompletion
     HttpExchangeCounts
     HttpExchangeDisposition
@@ -443,7 +465,9 @@
 (define (exchange-read-once!
   [adapter : (& HttpExchangeAdapter)]
   [receive : (&mut HttpExchangeReceive)]) : HttpExchangeIo
-  (adapter.read adapter.context (byte_buf.as-mut-bytes (&mut receive.storage))))
+  (adapter.read
+    adapter.handle.context
+    (byte_buf.as-mut-bytes (&mut receive.storage))))
 
 ;: Check that the adapter returned a positive count within the offered range.
 (define (valid-progress? [count : i64] [offered : i64]) : bool
@@ -544,10 +568,10 @@
                   "close"
                   pending.limits.head.max-value-bytes))]
             (HttpExchangeResponse
-              response
               (HttpExchangeBody
                 (HttpExchangeBodyCursor
                   pending.connection
+                  response
                   decoder
                   pending.receive
                   close-requested
@@ -583,7 +607,7 @@
     [adapter : (& pending HttpExchangeAdapter) (& pending.connection.adapter)]
     [io
       (adapter.write
-        adapter.context
+        adapter.handle.context
         (byte_buf.bytes-slice-view
           (byte_buf.as-bytes (& request))
           offset
@@ -752,12 +776,14 @@
           [(HttpBodyReuseEligible) true]
           [_ false]))
         (HttpExchangeBodyComplete
+          stream.head
           completion
           stream.counts
           (HttpExchangeReusable stream.connection))
         (begin
           (exchange-close stream.connection)
           (HttpExchangeBodyComplete
+            stream.head
             completion
             stream.counts
             (HttpExchangeClosed))))]))

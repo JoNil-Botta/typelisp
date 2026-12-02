@@ -98,7 +98,7 @@
 
 (define (open-fixture [transport : body.HttpBodyTransport]) : exchange.HttpExchangeConnection
   (exchange.exchange-open
-    (exchange.HttpExchangeAdapter
+    (exchange.exchange-adapter
       0
       read-fixture
       write-fixture
@@ -137,14 +137,17 @@
     [(HttpCollectLimitOk validated) validated]
     [_ (io.panic "fixture cap rejected")]))
 
+(define (await-response [pending : exchange.HttpExchangePending]) : exchange.HttpExchangeBody
+  (match (exchange.exchange-head-step pending (exchange.HttpExchangeContinue))
+    [(HttpExchangeHeadPending _ next) (await-response next)]
+    [(HttpExchangeInformational _ next) (await-response next)]
+    [(HttpExchangeResponse stream) stream]
+    [(HttpExchangeHeadFailed _) (io.panic "unexpected head failure")]))
+
 (define (start-collect
   [pending : exchange.HttpExchangePending]
   [cap : collect.HttpCollectLimit]) : collect.HttpCollectStep
-  (match (exchange.exchange-head-step pending (exchange.HttpExchangeContinue))
-    [(HttpExchangeHeadPending _ next) (start-collect next cap)]
-    [(HttpExchangeInformational _ next) (start-collect next cap)]
-    [(HttpExchangeResponse head stream) (collect.collect-start head stream cap)]
-    [(HttpExchangeHeadFailed _) (io.panic "unexpected head failure")]))
+  (collect.collect-start (await-response pending) cap))
 
 (define (collect-plain [cap : i64]) : collect.HttpCollectStep
   (start-collect
@@ -342,6 +345,41 @@
   (test.assert-i64-eq writes 2 "same transport accepted a second request")
   (test.assert-i64-eq closes 1 "reused transport closed once"))
 
+(define (reject-partially-streamed-response) : unit
+  (script (fixed-head) "abc" 4096)
+  (let
+    [output : byte_buf.ByteBuf (byte_buf.from-array (__tl_make-array u8 1))]
+    (match (exchange.exchange-body-step
+      (await-response (start (open-fixture (body.HttpBodyPlainTransport))))
+      (exchange.HttpExchangeContinue)
+      (byte_buf.as-mut-bytes (&mut output)))
+      [(HttpExchangeBodyData count response)
+        (let
+          [head : (& response http.HttpResponseHead)
+            (exchange.exchange-response-head (& response))]
+          (test.assert-i64-eq
+            head.status.code
+            200
+            "checked head after streaming"))
+        (let
+          [error : collect.HttpCollectError
+            (failed (collect.collect-start response (limit 3)) 0)]
+          (test.assert-i64-eq count 1 "streamed bytes")
+          (test.assert-i64-eq
+            error.counts.response-body-consumed
+            1
+            "retained wire count")
+          (test.assert-i64-eq
+            reads
+            2
+            "already-read refusal performs no extra I/O")
+          (test.assert-true
+            (match error.cause
+              [(HttpCollectAlreadyRead decoded) (= decoded 1)]
+              [_ false])
+            "already-read refusal"))]
+      [_ (io.panic "expected initial body data")])))
+
 (define (assert-overflow [step : collect.HttpCollectStep] [cap : i64]) : unit
   (test.assert-true
     (match (failed (drive step) cap).cause
@@ -518,6 +556,7 @@
       [_ false])
     "portable ceiling")
   (fixed-and-empty)
+  (reject-partially-streamed-response)
   (unknown-length)
   (interruption-and-errors)
   (large-body)

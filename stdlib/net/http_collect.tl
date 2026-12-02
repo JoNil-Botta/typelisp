@@ -4,7 +4,7 @@
 ;# Installed-compiler packaging is tracked in #10405.
 ;#
 ;# Call collect-limit before moving the response from exchange-head-step.
-;# Pass the head and its body together to collect-start. For each
+;# Pass the final response owner to collect-start. For each
 ;# HttpCollectPending, follow its exchange interest and call collect-step
 ;# with HttpExchangeContinue on readiness or HttpExchangeCancel /
 ;# HttpExchangeTimeout on interruption. Explicitly abandon the pending
@@ -22,12 +22,10 @@
 ;# ```typelisp
 ;# (import stdlib.net.http_collect)
 ;# (import stdlib.net.http_exchange)
-;# (import stdlib.net.http_types)
 ;# (define (start-validated-collection
-;#   [head : http_types.HttpResponseHead]
-;#   [stream : http_exchange.HttpExchangeBody]
+;#   [response : http_exchange.HttpExchangeBody]
 ;#   [limit : http_collect.HttpCollectLimit]) : http_collect.HttpCollectStep
-;#   (http_collect.collect-start head stream limit))
+;#   (http_collect.collect-start response limit))
 ;#
 ;# (define (main) : i64
 ;#   (match (http_collect.collect-limit 4096)
@@ -86,10 +84,9 @@
   (collected i64)
   (cause HttpCollectFailure))
 
-;: Exclusive collector continuation and its response body owner.
+;: Exclusive collector continuation and its response owner.
 (defstruct HttpCollectState
   (:cleanup collect-abandon)
-  (head http.HttpResponseHead (:opaque))
   (stream exchange.HttpExchangeBody (:opaque) (:owned))
   (storage byte_buf.ByteBuf (:opaque))
   (collected i64 (:opaque)))
@@ -117,10 +114,9 @@
       collected
       cause)))
 
-;: Start from a checked head and its unread body. Oversize fixed bodies are
+;: Consume the final response owner with a validated cap. Oversize fixed bodies are
 ;: closed before collection allocates a body buffer or reads from the stream.
 (define (collect-start
-  [head : http.HttpResponseHead]
   [stream : exchange.HttpExchangeBody]
   [limit : HttpCollectLimit]) : HttpCollectStep
   (let
@@ -152,7 +148,7 @@
         (byte_buf.from-array (__tl_make-array u8 capacity))]
       (HttpCollectPending
         (exchange.HttpExchangeAdvance)
-        (HttpCollectState head stream storage 0)))))
+        (HttpCollectState stream storage 0)))))
 
 ;: Interrupt promptly, even if the body decoder was already complete.
 (define (collect-interrupt
@@ -198,7 +194,7 @@
           [(HttpExchangeBodyPending interest stream)
             (set! state.stream stream)
             (HttpCollectPending interest state)]
-          [(HttpExchangeBodyComplete completion counts disposition)
+          [(HttpExchangeBodyComplete head completion counts disposition)
             (if (!= completion.decoded state.collected)
               (begin
                 (exchange.exchange-drop-disposition disposition)
@@ -209,11 +205,7 @@
               (begin
                 (set! state.storage.len state.collected)
                 (HttpCollectComplete
-                  (HttpCollectedResponse
-                    state.head
-                    state.storage
-                    completion
-                    counts)
+                  (HttpCollectedResponse head state.storage completion counts)
                   disposition)))]
           [(HttpExchangeBodyFailed error)
             (collect-failure

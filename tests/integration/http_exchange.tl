@@ -125,14 +125,11 @@
   (set! script-close-calls (+ script-close-calls 1))
   (test.assert-i64-eq script-close-calls 1 "close twice"))
 
+(define (script-adapter [transport : body.HttpBodyTransport]) : exchange.HttpExchangeAdapter
+  (exchange.exchange-adapter 17 script-read script-write script-close transport))
+
 (define (open-script [transport : body.HttpBodyTransport]) : exchange.HttpExchangeConnection
-  (exchange.exchange-open
-    (exchange.HttpExchangeAdapter
-      17
-      script-read
-      script-write
-      script-close
-      transport)))
+  (exchange.exchange-open (script-adapter transport)))
 
 (define (bytes-equal? [actual : (& bytes)] [expected : (& bytes)]) : bool
   (let
@@ -200,13 +197,9 @@
       (exchange.exchange-close conn)
       (io.panic "unexpected request rejection")]))
 
-(defenum FinalHead
-  (:cleanup drop-final)
-  (Final http.HttpResponseHead exchange.HttpExchangeBody (:owned)))
-
 (define (advance-head
   [pending : exchange.HttpExchangePending]
-  [info-count : i64]) : FinalHead
+  [info-count : i64]) : exchange.HttpExchangeBody
   (match (exchange.exchange-head-step pending (exchange.HttpExchangeContinue))
     [(HttpExchangeHeadPending _ next) (advance-head next info-count)]
     [(HttpExchangeInformational interim next)
@@ -217,9 +210,9 @@
           100)
         "informational order")
       (advance-head next (- info-count 1))]
-    [(HttpExchangeResponse final stream)
+    [(HttpExchangeResponse stream)
       (test.assert-i64-eq info-count 0 "informational count")
-      (Final final stream)]
+      stream]
     [(HttpExchangeHeadFailed _) (io.panic "unexpected response head failure")]))
 
 (defstruct Finished
@@ -255,7 +248,7 @@
             (byte_buf.bytes-slice-view expected offset count))
           "body contents")
         (drain next expected (+ offset count) output-bytes complete-control)]
-      [(HttpExchangeBodyComplete completion counts disposition)
+      [(HttpExchangeBodyComplete _ completion counts disposition)
         (test.assert-i64-eq
           offset
           (byte_buf.bytes-length expected)
@@ -332,28 +325,27 @@
         1
         7))
     (when single-byte (set! script-read-limit 1))
-    (match (advance-head
-      (started
-        (start
-          (open-script (body.HttpBodyPlainTransport))
-          "GET"
-          (request-headers)
-          (exchange.default-exchange-limits)))
-      info-count)
-      [(Final final stream)
-        (test.assert-i64-eq final.status.code 200 "final status")
-        (assert-request "GET / HTTP/1.1\r\nHost: example.test\r\n\r\n")
-        (assert-complete
-          (drain
-            stream
-            (byte_buf.str-as-bytes (& expected))
-            0
-            2
-            (exchange.HttpExchangeContinue))
-          head-bytes
-          (- wire-bytes head-bytes)
-          trailer?
-          false)])))
+    (assert-complete
+      (drain
+        (final-body
+          (advance-head
+            (started
+              (start
+                (open-script (body.HttpBodyPlainTransport))
+                "GET"
+                (request-headers)
+                (exchange.default-exchange-limits)))
+            info-count)
+          200)
+        (byte_buf.str-as-bytes (& expected))
+        0
+        2
+        (exchange.HttpExchangeContinue))
+      head-bytes
+      (- wire-bytes head-bytes)
+      trailer?
+      false)
+    (assert-request "GET / HTTP/1.1\r\nHost: example.test\r\n\r\n")))
 
 (define (layout-fixtures) : unit
   (let
@@ -403,11 +395,12 @@
       (request-headers)
       (exchange.default-exchange-limits))))
 
-(define (final-body [final : FinalHead] [status : i64]) : exchange.HttpExchangeBody
-  (match final
-    [(Final head stream)
-      (test.assert-i64-eq head.status.code status "response status")
-      stream]))
+(define (final-body [stream : exchange.HttpExchangeBody] [status : i64]) : exchange.HttpExchangeBody
+  (let
+    [head : (& stream http.HttpResponseHead)
+      (exchange.exchange-response-head (& stream))]
+    (test.assert-i64-eq head.status.code status "response status"))
+  stream)
 
 (define (finish-success
   [pending : exchange.HttpExchangePending]
@@ -558,7 +551,7 @@
     [(HttpExchangeHeadFailed error)
       (test.assert-i64-eq script-close-calls 1 "head failure closes")
       error]
-    [(HttpExchangeResponse _ stream)
+    [(HttpExchangeResponse stream)
       (exchange.exchange-abandon-body stream)
       (io.panic "unexpected response")]))
 
@@ -576,7 +569,7 @@
       [(HttpExchangeBodyFailed error)
         (test.assert-i64-eq script-close-calls 1 "body failure closes")
         error]
-      [(HttpExchangeBodyComplete _ _ disposition)
+      [(HttpExchangeBodyComplete _ _ _ disposition)
         (exchange.exchange-drop-disposition disposition)
         (io.panic "unexpected completion")])))
 
@@ -795,7 +788,11 @@
         (+ script-read-calls script-write-calls)
         0
         "invalid request performs no I/O")
-      (exchange.exchange-close connection)]
+      (exchange.exchange-close connection)
+      (test.assert-i64-eq
+        script-close-calls
+        1
+        "returned connection closes once")]
     [(HttpExchangeStarted pending)
       (exchange.exchange-abandon-head pending)
       (io.panic "unsupported request started")]))
@@ -878,6 +875,13 @@
       "body cancellation terminal")))
 
 (define (cleanup-fixtures) : unit
+  (reset-script "" 0)
+  (with
+    ([_adapter
+        (script-adapter (body.HttpBodyPlainTransport))
+        exchange.close-adapter])
+    (test.assert-i64-eq script-close-calls 0 "live unopened adapter"))
+  (test.assert-i64-eq script-close-calls 1 "unopened adapter closes once")
   (reset-script "" 0)
   (with
     ([_pending

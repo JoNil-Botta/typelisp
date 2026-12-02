@@ -60,3 +60,7 @@ tests/fixtures/format-rust-reference/*.rs text eol=lf
 tests/fixtures/format-rust-reference/*.tsv text eol=lf
 tests/fixtures/format-rust-reference/provenance.txt text eol=lf
 tests/fixtures/format-rust-reference/*.expected binary
+
+# Native-link v1 golden bytes are byte-exact on both checkout hosts.
+tests/fixtures/native-link/*.in binary
+tests/fixtures/native-link/*.expected text eol=lf

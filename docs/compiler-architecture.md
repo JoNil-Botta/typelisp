@@ -87,6 +87,12 @@ including a lone splice in a body stored as one AST expression. The
 [body representation contract](compiler-invariants.md#architecture) records
 the singleton `Begin` rule alongside the `While` body-list contract.
 
+The pure [native-link v1 contract](native-link-v1.md) owns ordered native input
+events, provenance and resolved profiles. Its admission, canonical codec and
+closed capability rows govern the closed Linux executable route and provide
+the built-in Windows providers to the PE resolver. #7421–#7424 and #7368
+track broader producers and adapters. Operational bindings remain separate.
+
 | Shared fact | Canonical implementation | Consumer obligation |
 | --- | --- | --- |
 | Syntax and pooled AST nodes | [parser](../src/compiler_parse_core.tl), [AST model](../src/compiler_ast_types.tl) | Reuse parsing and `ast-expr-child-ids`/`ast-expr-children`; carry the node's owner. |

@@ -5309,88 +5309,127 @@
     [(Var src-var)
       (let
         [is-float : bool (be_operand.compiler-backend-float-type? ty)]
-        (match (compiler-backend-group-word-operand-with-backend-state
+        (if (compiler-backend-word-alias-def?
           assignments
+          dst
           src-var
           index
-          vars
           backend-state)
-          [(Ok operand)
-            (Ok
-              (if (be_operand.compiler-backend-peephole-register-operand?
-                operand)
-                (be_operand.compiler-backend-emit-store-typed-var
-                  assignments
-                  dst
-                  operand
-                  ty
-                  backend-state)
-                (let
-                  [dst-home : String
-                    (compiler-backend-var-register-home
-                      backend-state
-                      assignments
-                      dst)]
-                  ;; vreg-model: a register-homed 8-byte dst takes the spilled word
-                  ;; straight into its home (movq operand, dst-home), skipping the
-                  ;; temp stage + store -- this is the struct-word/param move flood
-                  ;; (e.g. pair.left of a spilled register-group arg).
-                  ;; An 8-byte scalar word fills the whole register; float words can
-                  ;; also load directly to an XMM home. Spilled / narrow scalar dsts
-                  ;; use a scavenged temp before the normal typed store.
-                  (if (if (string.eq dst-home "")
-                    false
-                    (if is-float
-                      true
-                      (=
-                        (be_operand.compiler-backend-type-size
-                          type-segment-bases
-                          ty)
-                        8)))
-                    (compiler-backend-emit-group-word-move
-                      operand
-                      dst-home
-                      is-float)
-                    (let
-                      [no-exclude : (__tl_dyn-array String)
-                        (__tl_make-array String 0)]
-                      [scratch : String
-                        (if is-float
-                          (be_operand.compiler-backend-scavenge-xmm-reg
+          (Ok "")
+          (match (compiler-backend-group-word-operand-with-backend-state
+            assignments
+            src-var
+            index
+            vars
+            backend-state)
+            [(Ok operand)
+              (Ok
+                (if (be_operand.compiler-backend-peephole-register-operand?
+                  operand)
+                  (be_operand.compiler-backend-emit-store-typed-var
+                    assignments
+                    dst
+                    operand
+                    ty
+                    backend-state)
+                  (let
+                    [dst-home : String
+                      (compiler-backend-var-register-home
+                        backend-state
+                        assignments
+                        dst)]
+                    ;; vreg-model: a register-homed 8-byte dst takes the spilled word
+                    ;; straight into its home (movq operand, dst-home), skipping the
+                    ;; temp stage + store -- this is the struct-word/param move flood
+                    ;; (e.g. pair.left of a spilled register-group arg).
+                    ;; An 8-byte scalar word fills the whole register; float words can
+                    ;; also load directly to an XMM home. Spilled / narrow scalar dsts
+                    ;; use a scavenged temp before the normal typed store.
+                    (if (if (string.eq dst-home "")
+                      false
+                      (if is-float
+                        true
+                        (=
+                          (be_operand.compiler-backend-type-size
+                            type-segment-bases
+                            ty)
+                          8)))
+                      (compiler-backend-emit-group-word-move
+                        operand
+                        dst-home
+                        is-float)
+                      (let
+                        [no-exclude : (__tl_dyn-array String)
+                          (__tl_make-array String 0)]
+                        [scratch : String
+                          (if is-float
+                            (be_operand.compiler-backend-scavenge-xmm-reg
+                              dst
+                              no-exclude
+                              0
+                              "%xmm2"
+                              backend-state)
+                            (be_operand.compiler-backend-scavenge-reg
+                              dst
+                              no-exclude
+                              0
+                              "%r8"
+                              backend-state))]
+                        (str_cat.str-cat
+                          (compiler-backend-emit-group-word-move
+                            operand
+                            scratch
+                            is-float)
+                          (be_operand.compiler-backend-emit-store-typed-var
+                            assignments
                             dst
-                            no-exclude
-                            0
-                            "%xmm2"
-                            backend-state)
-                          (be_operand.compiler-backend-scavenge-reg
-                            dst
-                            no-exclude
-                            0
-                            "%r8"
-                            backend-state))]
-                      (str_cat.str-cat
-                        (compiler-backend-emit-group-word-move
-                          operand
-                          scratch
-                          is-float)
-                        (be_operand.compiler-backend-emit-store-typed-var
-                          assignments
-                          dst
-                          scratch
-                          ty
-                          backend-state)))))))]
-          [(Err message)
-            (let
-              [message-view : compiler_diagnostic.CompilerDiagnostic
-                (deref message)]
-              (be_state.compiler-backend-instr-error
-                instr-diag
-                (compiler_diagnostic.compiler-diagnostic-message
-                  (& message-view))))]))]
+                            scratch
+                            ty
+                            backend-state)))))))]
+            [(Err message)
+              (let
+                [message-view : compiler_diagnostic.CompilerDiagnostic
+                  (deref message)]
+                (be_state.compiler-backend-instr-error
+                  instr-diag
+                  (compiler_diagnostic.compiler-diagnostic-message
+                    (& message-view))))])))]
     [_
       (be_state.compiler-backend-instr-error
         instr-diag
         "backend: CompilerIrInstr.Word src must be a register-group var")]))
+
+;; A `word k` whose dst memory home is the source group's word-k slot (a
+;; direct-home stack parameter's word alias) copies nothing.
+(define (compiler-backend-word-alias-def?
+  [assignments : compiler_regalloc.CompilerRegAssignmentTable]
+  [dst : i64]
+  [src-var : i64]
+  [index : i64]
+  [backend-state : be_state.CompilerBackendState]) : bool
+  (match (be_operand.compiler-backend-emit-assignment-lookup
+    backend-state
+    assignments
+    dst)
+    [(Some dst-location)
+      (match dst-location
+        [(Spill dst-offset)
+          (match (be_operand.compiler-backend-emit-assignment-lookup
+            backend-state
+            assignments
+            src-var)
+            [(Some src-location)
+              (match src-location
+                [(SpillPair off0 off1)
+                  (=
+                    dst-offset
+                    (if (= index 0)
+                      off0
+                      off1))]
+                [_ false])]
+            [(No) false])]
+        [_ false])]
+    [(No) false]))
 
 ;; The assembly operand (register name or memory slot) holding word `index`
 ;; of a register-group var, regardless of how the allocator homed it. Used by the
@@ -6253,29 +6292,50 @@
   [exclude-n : i64]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (let
-    [dst
-      (try
-        (compiler-backend-group-word-operand-with-backend-state
-          assignments
-          var
-          word-index
-          vars
-          backend-state))]
-    (compiler-backend-emit-group-word-copy
-      entry
-      target
-      (be_operand.compiler-backend-frame-offset-with-backend-state
+    [incoming-offset : i64
+      (be_facts.compiler-backend-incoming-stack-arg-offset target stack-idx)]
+    [direct-home? : bool
+      (match (be_operand.compiler-backend-emit-assignment-lookup
         backend-state
-        (be_facts.compiler-backend-incoming-stack-arg-offset target stack-idx))
-      dst
-      (be_facts.compiler-backend-group-word-sse?
-        type-segment-bases
-        program-index
-        ty
-        word-index)
-      exclude
-      exclude-n
-      backend-state)))
+        assignments
+        var)
+        [(Some location)
+          (match location
+            [(SpillPair off0 off1)
+              (=
+                incoming-offset
+                (if (= word-index 0)
+                  off0
+                  off1))]
+            [_ false])]
+        [(No) false])]
+    [dst
+      (if direct-home?
+        ""
+        (try
+          (compiler-backend-group-word-operand-with-backend-state
+            assignments
+            var
+            word-index
+            vars
+            backend-state)))]
+    (if direct-home?
+      (Ok "")
+      (compiler-backend-emit-group-word-copy
+        entry
+        target
+        (be_operand.compiler-backend-frame-offset-with-backend-state
+          backend-state
+          incoming-offset)
+        dst
+        (be_facts.compiler-backend-group-word-sse?
+          type-segment-bases
+          program-index
+          ty
+          word-index)
+        exclude
+        exclude-n
+        backend-state))))
 
 (define (compiler-backend-emit-group-word-param
   [entry : (&mut entry be_state.CompilerBackendAsmBuf)]

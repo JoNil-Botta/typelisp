@@ -75013,6 +75013,44 @@
             (ResourceOwnership)
             "typecheck: with cleanup function type mismatch"))])))
 
+;; The cleanup's formal resource type FORMAL instantiated against the
+;; resource type ACTUAL the `with` binds, as a call instantiates its callee's
+;; signature lifetimes (#8116): a declared cleanup's lifetimes other than
+;; `program` are its own, whatever a binding at the `with` is spelled; a
+;; locally bound callable owns only those no scope fixes. The others compare
+;; as they are.
+(define (tc-resource-cleanup-param-for
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [cleanup-box : i64]
+  [formal : (& formal ast.AstType)]
+  [actual : (& actual ast.AstType)]) : ast.AstType
+  (let
+    [collected : TcNameIdList
+      (tc-name-id-list-without-program
+        (tc-type-collect-reference-lifetimes (ast.clone-ast-type formal)))]
+    [lifetimes : ast.AstLifetimeList
+      (tc-name-id-list-to-lifetime-list
+        (if (= (tc-selected-cleanup-callee-id ctx env cleanup-box) -2)
+          (tc-call-value-owned-lifetimes env collected)
+          collected))]
+    (if (ast.ast-lifetime-list-empty? (& lifetimes))
+      (ast.clone-ast-type formal)
+      (match (tc-infer-call-argument-lifetime-subst
+        ctx
+        env
+        (ast.clone-ast-lifetime-list (& lifetimes))
+        Nil
+        (ast.clone-ast-type formal)
+        (ast.clone-ast-type actual)
+        false)
+        [(Ok log)
+          (tc-lifetime-subst-type
+            (tc-call-lifetime-solve env (& lifetimes) log)
+            (ast.clone-ast-type formal))]
+        ;; The shapes differ: the resource check reports it.
+        [(Err _) (ast.clone-ast-type formal)]))))
+
 (define (tc-resource-bindings
   [ctx : TcContext]
   [env : TcTypeEnv]
@@ -75084,13 +75122,21 @@
     ;; Arena ends validate the branded operand at the scope exit.
     (when
       (= end-kind (tc-arena-safe-call-kind-none))
-      (try
-        (tc-expect
-          (ast.clone-ast-type (& cleanup-param))
-          (tc-type-without-regions (tc-global-shared-view init-ty))
-          (tc-kind-message
-            (ResourceOwnership)
-            "typecheck: with cleanup function type mismatch"))))
+      (let
+        [resource-ty : ast.AstType
+          (tc-type-without-regions (tc-global-shared-view init-ty))]
+        (try
+          (tc-expect
+            (tc-resource-cleanup-param-for
+              ctx
+              env
+              cleanup-box
+              (& cleanup-param)
+              (& resource-ty))
+            resource-ty
+            (tc-kind-message
+              (ResourceOwnership)
+              "typecheck: with cleanup function type mismatch")))))
     (tc-with-resource-arena-store-note!
       ctx
       env

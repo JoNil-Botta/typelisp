@@ -5067,53 +5067,47 @@
       (sha256.Sha256Digest (tli_extract.tli-extract-cfg-digest cfgs))]
     (sha256.to-hex (& digest))))
 
+(define (build-package-stdlib-transcript
+  [state : (& load.CompilerLoadSessionState)]) : String
+  (let
+    [prebuilt? : bool
+      (load.compiler-load-session-state-tli-stdlib-hydrated? state)]
+    [digest : String
+      (if prebuilt?
+        (let
+          [archive : String
+            (load.compiler-load-session-state-tli-archive-path state)]
+          [dir : String (fs.dirname (& archive))]
+          [bundle : String (tli_cli.tli-sysroot-bundle-path (& dir))]
+          (match (build-package-file-sha256-hex (& bundle))
+            [(Ok hex) hex]
+            [(Err _) "missing"]))
+        "none")]
+    (str_cat.str-cat
+      (build-package-transcript-field
+        "stdlib-mode"
+        (if prebuilt?
+          "prebuilt"
+          "source"))
+      (build-package-transcript-field "stdlib-tli-sha256" digest))))
+
 (define (build-package-v3-extra-inputs
   [paths : (& cli_option.CompilerInvocationPaths)]
   [manifest-dir : (& str)]
   [manifest : (& load.CompilerPkgManifest)]
   [profile : pkg_profile.PackageProfile]
-  [target : be_state.CompilerBackendTarget]
   [cfg-digest : String]
   [stdlib-roots : (& cli_svec.Vec)]
   [sources : (& cli_svec.Vec)])
   (:cold) : ResultBuildString
   (let
     [out : text_buf.TextBuf (text_buf.empty)]
-    [sysroot : cli_option.TliSysrootOptions
-      (cli_option.tli-sysroot-options-clone (& paths.sysroot))]
-    [stdlib-mode : String
-      (cond
-        [sysroot.disabled "disabled"]
-        [(> (string.string-length (& sysroot.explicit-root)) 0)
-          (string.copy (& sysroot.explicit-root))]
-        [else "auto"])]
-    [stdlib-tli-digest : String
-      (match (tli_cli.tli-sysroot-discover
-        (& sysroot)
-        (build-package-target-cfg target))
-        [(Found dir)
-          (let
-            [bundle-path : String (tli_cli.tli-sysroot-bundle-path (& dir))]
-            (match (build-package-file-sha256-hex (& bundle-path))
-              [(Ok hex) hex]
-              [(Err _) "missing"]))]
-        [_ "none"])]
     [manifest-digest : String (string.copy (& manifest.source-digest))]
     (set!
       out
       (text_buf.append
         out
         (build-package-transcript-field "cfg-fingerprint-sha256" cfg-digest)))
-    (set!
-      out
-      (text_buf.append
-        out
-        (build-package-transcript-field "stdlib-mode" stdlib-mode)))
-    (set!
-      out
-      (text_buf.append
-        out
-        (build-package-transcript-field "stdlib-tli-sha256" stdlib-tli-digest)))
     (unless
       (string.eq paths.embedded-stdlib-source-manifest "")
       (set!
@@ -6380,6 +6374,8 @@
     (:cold) : i64
     (let
       [cfg-digest : String (build-package-runtime-cfg-digest cfgs)]
+      [stdlib-inputs : String
+        (build-package-stdlib-transcript (& scope.state.load-session))]
       [lowered : compiler_driver_core.ResultCompilerDriverLowered
         (events.compiler-phase
           "lower"
@@ -6444,11 +6440,10 @@
               manifest-dir
               manifest
               profile
-              target
               cfg-digest
               stdlib-roots
               (& sources))
-              [(Ok text) text]
+              [(Ok text) (str_cat.str-cat text stdlib-inputs)]
               [(Err _) ""])])]
       (match prepared
         [(Err message)
@@ -7785,7 +7780,11 @@
                 (load.compiler-load-session-state-source-provider-finish!
                   (&mut scope.state.load-session))]
               (build-package-lib-source-transcript
-                (& request.lib-input-transcript)
+                (&
+                  (str_cat.str-cat
+                    (string.copy (& request.lib-input-transcript))
+                    (build-package-stdlib-transcript
+                      (& scope.state.load-session))))
                 (& ledger)))
             "")]
         [verify-lib-deps? : bool
@@ -7807,6 +7806,11 @@
                 (deref diag)))
             (Finished 1)]
           [(Ok decls paths _ seen)
+            (events.compiler-cache-lookup!
+              "prebuilt-stdlib"
+              (& request.entry-path)
+              (load.compiler-load-session-state-tli-stdlib-hydrated?
+                (& scope.state.load-session)))
             (when
               (and
                 capture-inputs
@@ -8152,7 +8156,6 @@
                 (& manifest-dir)
                 (& manifest)
                 profile
-                target
                 (build-package-runtime-cfg-digest compile-cfgs)
                 (& resolved.stdlib-bindings)
                 (& lib-sources))
@@ -9965,10 +9968,18 @@
   [lock-policy : BuildPackageLockPolicy]
   [producer-identity : String]) : i64
   (let
+    [sysroot-error : String
+      (tli_cli.tli-build-sysroot-error
+        (& graph-options.paths.sysroot)
+        graph-options.target)]
     [target : be_state.CompilerBackendTarget
       (build_run_core.source-tool-backend-target graph-options.target)]
     [normalized-path : String
       (build-package-normalize-manifest-path manifest-path)]
+    (unless
+      (string.eq sysroot-error "")
+      (events.report-error sysroot-error)
+      (return 1))
     (match (build-package-resolve-manifest-deps
       (&mut graph-options.paths)
       (string.copy (& normalized-path))

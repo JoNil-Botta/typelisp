@@ -94,6 +94,7 @@ cli_transcripts_files() {
                 tests/cli/public-resolved-config.cases \
                 tests/cli/public-config-show.cases \
                 tests/cli/public-prebuilt-stdlib.cases \
+                tests/cli/public-cross-sysroot.cases \
                 tests/cli/public-run-events.cases \
                 tests/cli/public-extra-tli-generated.cases \
                 tests/cli/public-loader-import-identity.cases \

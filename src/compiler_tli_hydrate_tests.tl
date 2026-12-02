@@ -782,7 +782,7 @@
         (tli-test-mkdir (& bin))
         (tli-test-touch-bundle (& parent))
         (tli-test-selected
-          (sysroot.tli-sysroot-resolve (& automatic) "" (& exe) "target")
+          (sysroot.tli-sysroot-resolve (& automatic) "" (& exe) "target" true)
           (& parent))
         (let
           [nearby : String (tli-test-make-layout (& bin))]
@@ -794,33 +794,96 @@
             (sysroot.tli-sysroot-target-dir "explicit" "target")]
           (tli-test-touch-bundle (& nearby))
           (tli-test-selected
-            (sysroot.tli-sysroot-resolve (& automatic) "" (& exe) "target")
+            (sysroot.tli-sysroot-resolve (& automatic) "" (& exe) "target" true)
             (& nearby))
           (tli-test-selected
             (sysroot.tli-sysroot-resolve
               (& automatic)
               (& root)
               (& exe)
-              "target")
+              "target"
+              true)
             (& parent))
           (tli-test-selected
-            (sysroot.tli-sysroot-resolve (& explicit) "none" (& exe) "target")
+            (sysroot.tli-sysroot-resolve
+              (& explicit)
+              "none"
+              (& exe)
+              "target"
+              true)
             (& expected))
           (match (sysroot.tli-sysroot-resolve
             (& automatic)
             "none"
             (& exe)
-            "target")
+            "target"
+            true)
             [(Disabled) unit]
             [_ (io.panic "environment opt-out ignored")])
           (match (sysroot.tli-sysroot-resolve
             (& disabled)
             (& root)
             (& exe)
-            "target")
+            "target"
+            true)
             [(Disabled) unit]
             [_ (io.panic "flag opt-out ignored")])
           (tli-test-clean-layout (& bin) (& nearby)))
+        (let
+          [absent : String (sysroot.tli-sysroot-target-dir (& root) "foreign")]
+          [explicit : cli_option.TliSysrootOptions
+            (cli_option.TliSysrootOptions
+              (string.copy (& root))
+              false
+              ""
+              ""
+              ""
+              "")]
+          (match (sysroot.tli-sysroot-resolve
+            (& automatic)
+            ""
+            (& exe)
+            "foreign"
+            true)
+            [(Missing) unit]
+            [_ (io.panic "adjacent host-only install did not fall back")])
+          (match (sysroot.tli-sysroot-resolve
+            (& automatic)
+            (& root)
+            (& exe)
+            "foreign"
+            true)
+            [(Missing) unit]
+            [_ (io.panic "environment host-only install did not fall back")])
+          (tli-test-selected
+            (sysroot.tli-sysroot-resolve
+              (& automatic)
+              (& root)
+              (& exe)
+              "foreign"
+              false)
+            (& absent))
+          (tli-test-selected
+            (sysroot.tli-sysroot-resolve (& explicit) "" (& exe) "foreign" true)
+            (& absent))
+          (tli-test-mkdir (& absent))
+          (tli-test-selected
+            (sysroot.tli-sysroot-resolve
+              (& automatic)
+              (& root)
+              (& exe)
+              "foreign"
+              true)
+            (& absent))
+          (tli-test-selected
+            (sysroot.tli-sysroot-resolve
+              (& automatic)
+              ""
+              (& exe)
+              "foreign"
+              true)
+            (& absent))
+          (fs.try-remove-dir-if-exists (& absent)))
         (tli-test-clean-layout (& root) (& parent))
         (fs.try-remove-dir-if-exists (& bin))
         (fs.try-remove-dir-if-exists (& root))

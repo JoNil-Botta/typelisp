@@ -860,6 +860,10 @@
   [link-inputs : (&mut SourceToolLinkInputs)])
   (:cold) : ResultSourceToolString
   (let
+    [telemetry-source : String
+      (if (events.compiler-telemetry?)
+        (string.copy (& source))
+        "")]
     [lowered : compiler_driver_core.ResultCompilerDriverLowered
       (source-tool-lower-source
         (& source)
@@ -882,6 +886,10 @@
       (source-tool-link-inputs-empty? link-inputs))
       [(Ok asm advisories)
         (compiler_driver_core.compiler-driver-print-advisories (& advisories))
+        (events.compiler-cache-lookup!
+          "prebuilt-stdlib"
+          (& telemetry-source)
+          (compiler_driver_core.compiler-driver-last-hydrated-stdlib?))
         (Ok (source-tool-augment-assembly-for-target asm target))]
       [(Err diag advisories)
         (compiler_driver_core.compiler-driver-print-advisories (& advisories))
@@ -1631,6 +1639,18 @@
                 (byte_buf.bytes-length bytes)))]
           (source-tool-assemble-text target (& asm-path) (& obj-path) (& asm)))])))
 
+(define (source-tool-package-archive?
+  [origins : (& SourceToolLinkOrigins)]
+  [archive : (& str)]) : bool
+  (for [i (iterator.range 0 (process.args-count origins.kinds))]
+    (let
+      [kind : String (process.args-ref origins.kinds i)]
+      [value : String (process.args-ref origins.values i)]
+      (when
+        (and (string.eq (& kind) "archive") (string.eq (& value) archive))
+        (return true))))
+  false)
+
 (define (source-tool-static-elf?
   [target : be_state.CompilerBackendTarget]
   [inputs : (& SourceToolLinkInputs)]
@@ -1640,7 +1660,6 @@
     (match target
       [(Linux) true]
       [(Windows) false])
-    (not (fs.windows?))
     (not debug?)
     (not (source-tool-linux-crt-entry? target inputs))
     (let
@@ -1649,12 +1668,19 @@
         (= count 0)
         (and
           (= count 1)
-          (compiler_driver_core.compiler-driver-last-hydrated-stdlib?)
           (let
             [archive : String (process.args-ref inputs.archives 0)]
             [hydrated : String
               (compiler_driver_core.compiler-driver-last-hydrated-archive-path)]
-            (string.eq (& archive) (& hydrated))))))))
+            (or
+              (and
+                (compiler_driver_core.compiler-driver-last-hydrated-stdlib?)
+                (string.eq (& archive) (& hydrated)))
+              ;; Cross-host ELF linking can consume one package graph archive.
+              ;; The ELF linker admits a single indexed GNU archive.
+              (and
+                (fs.windows?)
+                (source-tool-package-archive? (& inputs.origins) (& archive))))))))))
 
 (define (source-tool-pe-host-reason
   [inputs : (& SourceToolLinkInputs)]

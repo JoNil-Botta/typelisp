@@ -237,7 +237,10 @@
     [release : String
       (marker
         name
-        (if (or (string.eq name "late-drain") (string.eq name "partial"))
+        (if (or
+          (string.eq name "late-drain")
+          (string.eq name "partial")
+          (string.eq name "drop-exited-leader"))
           "release-late"
           "release"))]
     (while (< attempt 15000)
@@ -284,6 +287,20 @@
   (publish-pid name "leader")
   (read-marker (marker name "release"))
   23)
+
+(cfg
+  windows
+  (define (run-seal-leader [name : (& str)]) : i64
+    (unsafe
+      (native-launch name "worker"))
+    (publish-pid name "leader")
+    (read-marker (marker name "spawn-next"))
+    (unsafe
+      (native-launch name "after-seal"))
+    (read-marker (marker name "after-seal"))
+    (write-marker (marker name "spawned") "ok")
+    (read-marker (marker name "release"))
+    23))
 
 (define (launch [name : (& str)]) : process.ResultProcessChild
   (let
@@ -1082,6 +1099,169 @@
       17
       18)))
 
+(define (read-input-delayed [name : (& str)]) : i64
+  (publish-pid name "leader")
+  (read-marker (marker name "release"))
+  (read-input))
+
+(cfg
+  process-linux-test-hooks
+  (define (run-linux-eperm-stdin) : unit
+    (let
+      [before : i64 (handle-count)]
+      [command : process.ProcessCommand
+        (process.command-with-stdin
+          (process.command
+            (io.arg 0)
+            (process.args-cons
+              "read-input-delayed"
+              (process.args-single "eperm-stdin")))
+          (byte_buf.to-string (byte_buf.from-array (__tl_make-array u8 262144))))]
+      (hooks.reset!)
+      (hooks.fail-on! runtime.process-linux-syscall-kill 1 1)
+      (match (process.start-contained command)
+        [(process.OkProcessChild child)
+          (with
+            ([owner child process.cleanup-process-child])
+            (let
+              [leader : i64 (target-handle "eperm-stdin" "leader")]
+              (let
+                [_slept : time.ResultTimeUnit (time.sleep-ms 20)]
+                unit)
+              (match (process.terminate-and-wait (&mut owner))
+                [(process.ErrProcessOutput (process.ProcessWaitFailed detail))
+                  (test.assert-true
+                    (string.contains detail "terminate failed (-1)")
+                    "EPERM rejection preserves native failure")]
+                [_ (io.panic "expected EPERM rejection at group kill")])
+              (assert-running leader)
+              (write-marker (marker "eperm-stdin" "release") "go")
+              (match (process.wait (&mut owner))
+                [(process.OkProcessOutput output)
+                  (test.assert-i64-eq
+                    (process.output-status output)
+                    17
+                    "ordinary wait completes stdin pumping after EPERM")]
+                [(process.ErrProcessOutput error)
+                  (io.panic (process.error-message error))])
+              (assert-consumed (&mut owner))
+              (assert-drained leader)))]
+        [(process.ErrProcessChild error)
+          (io.panic (process.error-message error))])
+      (hooks.reset!)
+      (test.assert-i64-eq
+        (handle-count)
+        before
+        "EPERM stdin recovery releases resources")
+      (fs.remove-file-status (marker "eperm-stdin" "leader"))
+      (fs.remove-file-status (marker "eperm-stdin" "release"))
+      unit)))
+
+(cfg
+  process-windows-test-hooks
+  (define (run-windows-seal-recovery [op : i64] [expected : (& str)]) : unit
+    (let
+      [before : i64 (handle-count)]
+      [command : process.ProcessCommand
+        (process.command
+          (io.arg 0)
+          (process.args-cons
+            "seal-leader"
+            (process.args-single "seal-recovery")))]
+      (match (process.start-contained command)
+        [(process.OkProcessChild child)
+          (with
+            ([owner child process.cleanup-process-child])
+            (let
+              [leader : i64 (target-handle "seal-recovery" "leader")]
+              [worker : i64 (target-handle "seal-recovery" "worker")]
+              [grandchild : i64 (target-handle "seal-recovery" "grandchild")]
+              (runtime.windows-test-arm op 1 0)
+              (match (process.terminate-and-wait (&mut owner))
+                [(process.ErrProcessOutput (process.ProcessWaitFailed detail))
+                  (test.assert-true
+                    (string.contains detail expected)
+                    "post-seal drain failure preserves native error")]
+                [_ (io.panic "expected post-seal drain failure")])
+              (test.assert-i64-eq
+                runtime.windows-test-operation
+                0
+                "post-seal drain fault fired")
+              (assert-running leader)
+              (assert-running worker)
+              (assert-running grandchild)
+              (write-marker (marker "seal-recovery" "spawn-next") "go")
+              (read-marker (marker "seal-recovery" "spawned"))
+              (let
+                [spawned : i64 (target-handle "seal-recovery" "after-seal")]
+                (assert-running spawned)
+                (match (process.terminate-and-wait (&mut owner))
+                  [(process.OkProcessOutput output) (assert-output output 1)]
+                  [(process.ErrProcessOutput error)
+                    (io.panic (process.error-message error))])
+                (assert-consumed (&mut owner))
+                (assert-drained leader)
+                (assert-drained worker)
+                (assert-drained grandchild)
+                (assert-drained spawned))))]
+        [(process.ErrProcessChild error)
+          (io.panic (process.error-message error))])
+      (test.assert-i64-eq
+        (handle-count)
+        before
+        "post-seal recovery releases resources")
+      (fs.remove-file-status (marker "seal-recovery" "after-seal"))
+      (fs.remove-file-status (marker "seal-recovery" "spawn-next"))
+      (fs.remove-file-status (marker "seal-recovery" "spawned"))
+      (clear-markers "seal-recovery"))))
+
+(cfg
+  process-windows-test-hooks
+  (define (run-windows-drop-after-leader-exit [op : i64] [expected : (& str)]) : unit
+    (let
+      [before : i64 (handle-count)]
+      (match (launch "drop-exited-leader")
+        [(process.OkProcessChild child)
+          (let
+            [leader : i64 (target-handle "drop-exited-leader" "leader")]
+            [worker : i64 (target-handle "drop-exited-leader" "worker")]
+            [grandchild : i64 (target-handle "drop-exited-leader" "grandchild")]
+            (with
+              ([owner child process.cleanup-process-child])
+              (write-marker (marker "drop-exited-leader" "release") "go")
+              (await-drain leader)
+              (assert-drained leader)
+              (assert-running worker)
+              (assert-running grandchild)
+              (runtime.windows-test-arm op 1 0)
+              (match (process.wait (&mut owner))
+                [(process.ErrProcessOutput (process.ProcessWaitFailed detail))
+                  (test.assert-true
+                    (string.contains detail expected)
+                    "wait retains ownership on drain preparation failure")]
+                [_ (io.panic "expected drain preparation failure")])
+              (test.assert-i64-eq
+                runtime.windows-test-operation
+                0
+                "wait consumed injected drain preparation fault")
+              (assert-running worker)
+              (assert-running grandchild)
+              (runtime.windows-test-arm op 1 0)
+              unit)
+            (test.assert-i64-eq
+              runtime.windows-test-operation
+              0
+              "drop consumed injected drain preparation fault")
+            (assert-drained worker)
+            (assert-drained grandchild))]
+        [(process.ErrProcessChild error)
+          (io.panic (process.error-message error))])
+      (test.assert-i64-eq
+        (handle-count)
+        before
+        "drop after leader exit releases resources")
+      (clear-markers "drop-exited-leader"))))
+
 (define (main) : i64
   (cond
     [(= (io.arg-count) 1)
@@ -1133,6 +1313,15 @@
       (cfg
         process-windows-test-hooks
         (begin
+          (run-windows-seal-recovery
+            50
+            "QueryInformationJobObject(process IDs)")
+          (run-windows-seal-recovery 51 "HeapAlloc(job members)")
+          (run-windows-seal-recovery 52 "OpenProcess(job member)")
+          (run-windows-drop-after-leader-exit
+            50
+            "QueryInformationJobObject(process IDs)")
+          (run-windows-drop-after-leader-exit 51 "HeapAlloc(job members)")
           (run-finalize-fault 44 0 "TerminateJobObject")
           (run-finalize-fault 45 0 "QueryInformationJobObject")
           (run-finalize-fault 47 0 "LockFileEx(capture)")
@@ -1144,6 +1333,7 @@
       (cfg
         process-linux-test-hooks
         (begin
+          (run-linux-eperm-stdin)
           (hooks.reset!)
           (run-finalize-fault
             runtime.process-linux-syscall-capture-seek
@@ -1162,6 +1352,10 @@
         1
         (unsafe
           (check-sigchld)))]
+    [(string.eq (io.arg 1) "seal-leader")
+      (cfg windows (run-seal-leader (io.arg 2)) 1)]
+    [(string.eq (io.arg 1) "read-input-delayed")
+      (read-input-delayed (io.arg 2))]
     [(string.eq (io.arg 1) "exit-during-capture")
       (cfg
         process-windows-test-hooks

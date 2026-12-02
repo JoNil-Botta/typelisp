@@ -3907,6 +3907,98 @@
   (define process-linux-rejected-live : i64
     8192))
 
+(cfg
+  (not windows)
+  (unsafe
+    (define (linux-contained-kill-group [leader : i64]) : i64
+      (unsafe
+        (let
+          [injected : i64 (linux-injected-result process-linux-syscall-kill)]
+          (if (= injected process-linux-no-injection)
+            (syscall 62 (neg leader) 9)
+            injected))))))
+
+(cfg
+  (not windows)
+  (unsafe
+    (define (linux-contained-close-writer [writer : (&mut i64)]) : unit
+      (unsafe
+        (when
+          (>= (deref writer) 0)
+          (let
+            [_result : i64 (syscall 3 (deref writer))]
+            unit)
+          (set! (deref writer) -1))))))
+
+(cfg
+  (not windows)
+  (unsafe
+    (define (linux-contained-await-retry
+      [leader : i64]
+      [control : i64]
+      [owner-pidfd : i64]
+      [observed : i64]) : bool
+      (unsafe
+        (let
+          [events : (Array i64 2)
+            (array
+              (bit-or control 0x100000000)
+              (bit-or owner-pidfd 0x100000000))]
+          [address : i64 (cast (ptr->int (__tl_array-data events)) : i64)]
+          (while true
+            (let
+              [polled : i64
+                (syscall
+                  7
+                  address
+                  2
+                  (if (= observed 0)
+                    10
+                    -1))]
+              (cond
+                [(= polled -4) unit]
+                [(= polled 0)
+                  (when (!= (linux-contained-observe leader) 0) (return false))]
+                [else
+                  (return
+                    (or
+                      (< polled 0)
+                      (!= (linux-contained-receive control true) 1)))])))
+          false)))))
+
+(cfg
+  (not windows)
+  (unsafe
+    (define (linux-contained-reap-all
+      [leader : i64]
+      [control : i64]
+      [writer : (&mut i64)]) : i64
+      (unsafe
+        (linux-contained-close-writer writer)
+        ;; Stop accepting retries before publishing the drain marker. Discard
+        ;; a racing request so close cannot reset the final status packet.
+        (let
+          [_shutdown : i64 (syscall 48 control 0)]
+          (while (= (linux-contained-receive control true) 1)
+            unit))
+        ;; A readable control socket starts the caller's drain budget.
+        (linux-contained-send control process-linux-draining)
+        (let
+          [status : i32 0]
+          [address : i64 (cast (ptr->int (ptr-addr-of status)) : i64)]
+          [exit-status : i64 -71]
+          (while true
+            ;; __WALL. Adoption precedes a parent's wait event.
+            (let
+              [waited : i64 (linux-contained-wait4 -1 address 0x40000000)]
+              (cond
+                [(= waited -10) (return exit-status)]
+                [(< waited 0) (return waited)]
+                [(and (= waited leader) (linux-terminal-status? status))
+                  (set! exit-status (decode-status status))]
+                [else unit])))
+          exit-status)))))
+
 ;: Kill while the observed leader still pins the group. Drain all reparented
 ;: descendants, including clone children, until the kernel reports ECHILD.
 (cfg
@@ -3915,25 +4007,36 @@
     (define (linux-contained-drain
       [leader : i64]
       [control : i64]
-      [owner-pidfd : i64]) : i64
+      [owner-pidfd : i64]
+      [writer : (&mut i64)]
+      [wait-first? : bool]) : i64
       (unsafe
         (let
           [observed : i64 (linux-contained-observe leader)]
-          (when (< observed 0) (return observed))
+          (when
+            (< observed 0)
+            (linux-contained-close-writer writer)
+            (return observed))
           (let
-            [disconnected? : bool false]
+            [disconnected? : bool
+              (if wait-first?
+                (linux-contained-await-retry
+                  leader
+                  control
+                  owner-pidfd
+                  observed)
+                false)]
             (while true
               (let
-                [injected : i64
-                  (linux-injected-result process-linux-syscall-kill)]
-                [killed : i64
-                  (if (= injected process-linux-no-injection)
-                    (syscall 62 (neg leader) 9)
-                    injected)]
+                [killed : i64 (linux-contained-kill-group leader)]
                 ;; ESRCH still requires reaping to ECHILD. After disconnect a
                 ;; persistent denial falls back to blocking adoption and wait.
                 (when (or (>= killed 0) (= killed -3) disconnected?) (break))
                 (set! observed (linux-contained-observe leader))
+                (when
+                  (< observed 0)
+                  (linux-contained-close-writer writer)
+                  (return observed))
                 (linux-contained-send
                   control
                   (-
@@ -3941,57 +4044,14 @@
                       process-linux-rejected-live
                       process-linux-rejected-terminal)
                     killed))
-                (let
-                  [events : (Array i64 2)
-                    (array
-                      (bit-or control 0x100000000)
-                      (bit-or owner-pidfd 0x100000000))]
-                  [address : i64
-                    (cast (ptr->int (__tl_array-data events)) : i64)]
-                  (while true
-                    (let
-                      [polled : i64
-                        (syscall
-                          7
-                          address
-                          2
-                          (if (= observed 0)
-                            10
-                            -1))]
-                      (cond
-                        [(= polled -4) unit]
-                        [(= polled 0)
-                          (when (!= (linux-contained-observe leader) 0) (break))]
-                        [else
-                          (set!
-                            disconnected?
-                            (or
-                              (< polled 0)
-                              (!= (linux-contained-receive control true) 1)))
-                          (break)])))))))
-          ;; Stop accepting retries before publishing the drain marker. Discard
-          ;; a racing request so close cannot reset the final status packet.
-          (let
-            [_shutdown : i64 (syscall 48 control 0)]
-            (while (= (linux-contained-receive control true) 1)
-              unit))
-          ;; A readable control socket starts the caller's drain budget.
-          (linux-contained-send control process-linux-draining)
-          (let
-            [status : i32 0]
-            [address : i64 (cast (ptr->int (ptr-addr-of status)) : i64)]
-            [exit-status : i64 -71]
-            (while true
-              ;; __WALL. Adoption precedes a parent's wait event.
-              (let
-                [waited : i64 (linux-contained-wait4 -1 address 0x40000000)]
-                (cond
-                  [(= waited -10) (return exit-status)]
-                  [(< waited 0) (return waited)]
-                  [(and (= waited leader) (linux-terminal-status? status))
-                    (set! exit-status (decode-status status))]
-                  [else unit])))
-            exit-status))))))
+                (set!
+                  disconnected?
+                  (linux-contained-await-retry
+                    leader
+                    control
+                    owner-pidfd
+                    observed)))))
+          (linux-contained-reap-all leader control writer))))))
 
 ;: Watch the control socket and the waitable leader while pumping stdin.
 ;: The writer is nonblocking and kept out of the launching process.
@@ -4017,6 +4077,8 @@
           [offset : i64 0]
           [delay : i64 0]
           [failure : i64 0]
+          [killed? : bool false]
+          [wait-first? : bool false]
           (while true
             (let
               [observed : i64 (linux-contained-observe leader)]
@@ -4026,9 +4088,33 @@
                 (when
                   (> polled 0)
                   (let
-                    [_word : i64 (linux-contained-receive control true)]
-                    unit)
-                  (break))
+                    [word : i64 (linux-contained-receive control true)]
+                    (if (= word 1)
+                      (let
+                        [killed : i64 (linux-contained-kill-group leader)]
+                        (cond
+                          [(or (>= killed 0) (= killed -3))
+                            (set! killed? true)
+                            (break)]
+                          [else
+                            (let
+                              [after : i64 (linux-contained-observe leader)]
+                              (when
+                                (< after 0)
+                                (linux-contained-close-writer (&mut writer))
+                                (return after))
+                              (linux-contained-send
+                                control
+                                (-
+                                  (if (= after 0)
+                                    process-linux-rejected-live
+                                    process-linux-rejected-terminal)
+                                  killed))
+                              (when
+                                (!= after 0)
+                                (set! wait-first? true)
+                                (break)))]))
+                      (break))))
                 (when (= polled -4) (continue))
                 (when (< polled 0) (set! failure polled) (break))))
             (set! delay 5)
@@ -4058,17 +4144,17 @@
                       (break)])))
               (when
                 (= offset spawn.stdin-len)
-                (let
-                  [_result : i64 (syscall 3 writer)]
-                  unit)
-                (set! writer -1))))
-          (when
-            (>= writer 0)
-            (let
-              [_result : i64 (syscall 3 writer)]
-              unit))
+                (linux-contained-close-writer (&mut writer)))))
           (let
-            [status : i64 (linux-contained-drain leader control owner-pidfd)]
+            [status : i64
+              (if killed?
+                (linux-contained-reap-all leader control (&mut writer))
+                (linux-contained-drain
+                  leader
+                  control
+                  owner-pidfd
+                  (&mut writer)
+                  wait-first?))]
             (if (< status 0)
               status
               (if (< failure 0)
@@ -6385,12 +6471,17 @@
           (while (> (windows-job-time-left started) 0)
             (let
               [ok : i32
-                (win-query-job-information
-                  job
-                  3
-                  (array-u64-addr (& members))
-                  (cast (* (+ capacity 1) 8) : i32)
-                  0)]
+                (if (cfg
+                  process-windows-test-hooks
+                  (windows-test-take 50)
+                  false)
+                  0
+                  (win-query-job-information
+                    job
+                    3
+                    (array-u64-addr (& members))
+                    (cast (* (+ capacity 1) 8) : i32)
+                    0))]
               [code : i64
                 (if (= ok 0)
                   (windows-last-error)
@@ -6449,7 +6540,10 @@
       [failure : (&mut ProcessWindowsFailure)]) : i64
       (unsafe
         (let
-          [member : i64 (win-open-job-member 0x100400 0 pid)]
+          [member : i64
+            (if (cfg process-windows-test-hooks (windows-test-take 52) false)
+              0
+              (win-open-job-member 0x100400 0 pid))]
           (when
             (= member 0)
             (let
@@ -6561,6 +6655,20 @@
           (set! (deref pending) 0)
           true)))))
 
+(cfg
+  windows
+  (unsafe
+    (define (windows-restore-job-limit
+      [job : i64]
+      [failure : (&mut ProcessWindowsFailure)]) : unit
+      (unsafe
+        (when
+          (= (windows-set-job-limit job 0x2000) 0)
+          (windows-cleanup-failed
+            failure
+            "SetInformationJobObject(restore limits)"
+            (windows-last-error)))))))
+
 ;: ActiveProcesses can reach zero before the process objects are signaled.
 ;: Pin listed members and wait on their exact handles. Capture writer exclusion
 ;: below independently covers inheritance concurrent with the PID query.
@@ -6578,108 +6686,148 @@
         (let
           [accounting : (Array u64 6) (make-array u64 6)]
           [address : i64 (cast (ptr->int (__tl_array-data accounting)) : i64)]
-          [started : u64 (win-job-tick-count)]
-          (when
-            (!= (deref pending) 0)
-            (return
-              (windows-finish-job-drain job pending started consuming? failure)))
-          (when
-            (=
-              (if (cfg process-windows-test-hooks (windows-test-take 45) false)
-                0
-                (win-query-job-information job 1 address 48 0))
-              0)
-            (windows-cleanup-failed
-              failure
-              "QueryInformationJobObject"
-              (windows-last-error))
-            (when
-              (= (win-query-job-information job 1 address 48 0) 0)
-              (return false)))
-          ;; JobObjectBasicAccountingInformation.ActiveProcesses is the DWORD at offset 40.
-          (when (= (cast (array-ref accounting 5) : u32) 0) (return true))
-          (when
-            (cfg process-windows-test-hooks (windows-test-take 44) false)
+          [sealed? : bool false]
+          (while true
             (let
-              [code : i64 (windows-last-error)]
+              [started : u64 (win-job-tick-count)]
               (when
-                recoverable?
-                (windows-fail failure "TerminateJobObject" code false)
-                (return false))
-              (windows-cleanup-failed failure "TerminateJobObject" code)))
-          (when
-            (= (windows-set-job-limit job 0x2008) 0)
-            (windows-fail
-              failure
-              "SetInformationJobObject(active process limit)"
-              (windows-last-error)
-              false)
-            (return false))
-          (let
-            [members : (__tl_dyn-array u64)
-              (windows-job-member-list job started failure)]
-            [count : i64
-              (if (= (array-length members) 0)
-                0
-                (cast (shr (array-ref members 0) 32) : i64))]
-            [block : (MutPtr i64)
-              (ptr-cast
-                (win-heap-alloc (win-get-process-heap) 8 (* 8 (+ count 1)))
-                : (MutPtr i64))]
-            (when
-              (= (ptr->int block) 0)
-              (windows-cleanup-failed failure "HeapAlloc(job members)" 8)
-              (return false))
-            (ptr-write! block count)
-            (let
-              [complete? : bool (!= (array-length members) 0)]
-              (for [i (iterator.range 1 (+ count 1))]
-                (let
-                  [member : i64
-                    (windows-pin-job-member
-                      job
-                      (cast (array-ref members i) : i32)
-                      failure)]
-                  (if (< member 0)
-                    (set! complete? false)
-                    (ptr-write! (ptr-offset block i) member))))
-              (let
-                [terminated? : bool
-                  (and complete? (!= (win-terminate-job job 1) 0))]
+                (!= (deref pending) 0)
+                (return
+                  (windows-finish-job-drain
+                    job
+                    pending
+                    started
+                    consuming?
+                    failure)))
+              (when
+                (=
+                  (if (cfg
+                    process-windows-test-hooks
+                    (windows-test-take 45)
+                    false)
+                    0
+                    (win-query-job-information job 1 address 48 0))
+                  0)
+                (windows-cleanup-failed
+                  failure
+                  "QueryInformationJobObject"
+                  (windows-last-error))
                 (when
-                  (and complete? (not terminated?))
+                  (= (win-query-job-information job 1 address 48 0) 0)
+                  (unless consuming? (return false))
+                  (win-sleep 10)
+                  (continue)))
+              ;; JobObjectBasicAccountingInformation.ActiveProcesses is the DWORD at offset 40.
+              (when (= (cast (array-ref accounting 5) : u32) 0) (return true))
+              (when
+                (cfg process-windows-test-hooks (windows-test-take 44) false)
+                (let
+                  [code : i64 (windows-last-error)]
+                  (when
+                    recoverable?
+                    (windows-fail failure "TerminateJobObject" code false)
+                    (return false))
+                  (windows-cleanup-failed failure "TerminateJobObject" code)))
+              (unless
+                sealed?
+                (when
+                  (= (windows-set-job-limit job 0x2008) 0)
+                  (windows-fail
+                    failure
+                    "SetInformationJobObject(active process limit)"
+                    (windows-last-error)
+                    false)
+                  (unless consuming? (return false))
+                  (win-sleep 10)
+                  (continue))
+                (set! sealed? true))
+              (let
+                [members : (__tl_dyn-array u64)
+                  (windows-job-member-list job started failure)]
+                (when
+                  (= (array-length members) 0)
+                  (when recoverable? (windows-restore-job-limit job failure))
+                  (unless consuming? (return false))
+                  (win-sleep 10)
+                  (continue))
+                (let
+                  [count : i64 (cast (shr (array-ref members 0) 32) : i64)]
+                  [block : (MutPtr i64)
+                    (if (cfg
+                      process-windows-test-hooks
+                      (windows-test-take 51)
+                      false)
+                      (int->ptr (cast 0 : u64) : (MutPtr i64))
+                      (ptr-cast
+                        (win-heap-alloc
+                          (win-get-process-heap)
+                          8
+                          (* 8 (+ count 1)))
+                        : (MutPtr i64)))]
+                  (when
+                    (= (ptr->int block) 0)
+                    (windows-cleanup-failed failure "HeapAlloc(job members)" 8)
+                    (when recoverable? (windows-restore-job-limit job failure))
+                    (unless consuming? (return false))
+                    (win-sleep 10)
+                    (continue))
+                  (ptr-write! block count)
                   (let
-                    [code : i64 (windows-last-error)]
-                    (if recoverable?
-                      (begin
-                        (windows-fail failure "TerminateJobObject" code false)
+                    [complete? : bool true]
+                    (for [i (iterator.range 1 (+ count 1))]
+                      (let
+                        [member : i64
+                          (windows-pin-job-member
+                            job
+                            (cast (array-ref members i) : i32)
+                            failure)]
+                        (if (< member 0)
+                          (set! complete? false)
+                          (ptr-write! (ptr-offset block i) member))))
+                    (let
+                      [terminated? : bool
+                        (and complete? (!= (win-terminate-job job 1) 0))]
+                      (when
+                        (and complete? (not terminated?))
+                        (let
+                          [code : i64 (windows-last-error)]
+                          (if recoverable?
+                            (windows-fail
+                              failure
+                              "TerminateJobObject"
+                              code
+                              false)
+                            (begin
+                              (windows-cleanup-failed
+                                failure
+                                "TerminateJobObject"
+                                code)
+                              (set!
+                                terminated?
+                                (!= (win-terminate-job job 1) 0))))))
+                      (unless
+                        terminated?
                         (when
-                          (= (windows-set-job-limit job 0x2000) 0)
-                          (windows-cleanup-failed
-                            failure
-                            "SetInformationJobObject(restore limits)"
-                            (windows-last-error))))
-                      (begin
-                        (windows-cleanup-failed
-                          failure
-                          "TerminateJobObject"
-                          code)
-                        (set! terminated? (!= (win-terminate-job job 1) 0))))))
-                (unless
-                  terminated?
-                  (for [i (iterator.range 1 (+ count 1))]
-                    (windows-close-job-member
-                      (ptr-read (ptr-cast (ptr-offset block i) : (Ptr i64)))
-                      failure))
-                  (windows-free-job-members block failure)
-                  (return false))
-                (set! (deref pending) (cast (ptr->int block) : i64))
-                (windows-finish-job-drain
-                  job
-                  pending
-                  started
-                  consuming?
-                  failure)))))))))
+                          recoverable?
+                          (windows-restore-job-limit job failure))
+                        (for [i (iterator.range 1 (+ count 1))]
+                          (windows-close-job-member
+                            (ptr-read
+                              (ptr-cast (ptr-offset block i) : (Ptr i64)))
+                            failure))
+                        (windows-free-job-members block failure)
+                        (unless consuming? (return false))
+                        (win-sleep 10)
+                        (continue))
+                      (set! (deref pending) (cast (ptr->int block) : i64))
+                      (return
+                        (windows-finish-job-drain
+                          job
+                          pending
+                          started
+                          consuming?
+                          failure))))))))
+          false)))))
 
 ;: ReOpenFile creates a separate writable file object for the child. The
 ;: parent's read handle remains private and carries delete-on-close.
@@ -7214,7 +7362,7 @@
                 (return unit))))
           (win-sleep 1))))))
 
-;: Finalize the Job before joining stdin or exposing capture. The process
+;: Finalize the Job only after member drain has been confirmed. The process
 ;: handle stays live until the stdin worker has stopped using it.
 (cfg
   windows
@@ -7222,30 +7370,24 @@
     (define (windows-release-contained
       [claim : (&mut ProcessRuntimeChildClaim)]
       [exited? : bool]
-      [members-drained? : bool]
       [failure : (&mut ProcessWindowsFailure)]) : ProcessRuntimeContainedSettlement
       (unsafe
         (let
           [job : i64 claim.containment]
           [process : i64 claim.pid]
           [status : i64 0]
-          ;; Kill-on-close is the fallback when a checked drain fails.
           (windows-close-owned (&mut job) failure "CloseHandle(job)")
-          (if members-drained?
-            (set!
-              status
-              (if exited?
-                (windows-child-exit-code process failure)
-                (windows-wait process failure)))
-            (windows-abort-child process failure))
+          (set!
+            status
+            (if exited?
+              (windows-child-exit-code process failure)
+              (windows-wait process failure)))
           (windows-join-stdin claim.stdin-context failure)
           (windows-close-owned (&mut process) failure "CloseHandle(process)")
-          (when
-            members-drained?
-            (let
-              [started : u64 (win-job-tick-count)]
-              (windows-seal-capture (&mut claim.stdout-handle) started failure)
-              (windows-seal-capture (&mut claim.stderr-handle) started failure)))
+          (let
+            [started : u64 (win-job-tick-count)]
+            (windows-seal-capture (&mut claim.stdout-handle) started failure)
+            (windows-seal-capture (&mut claim.stderr-handle) started failure))
           (if (and
             (= (__tl_string_length (& failure.operation)) 0)
             (= (__tl_string_length (& failure.cleanup)) 0))
@@ -7278,13 +7420,13 @@
                 false
                 consuming?
                 failure))]
-          (when
-            (and (not members-drained?) (not consuming?))
+          (unless
+            members-drained?
             (return
               (ProcessRuntimeContainedSettlementFailed
                 (windows-failure-error failure)
                 false)))
-          (windows-release-contained claim exited? members-drained? failure))))))
+          (windows-release-contained claim exited? failure))))))
 
 (cfg
   windows

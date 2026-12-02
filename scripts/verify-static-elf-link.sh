@@ -231,8 +231,6 @@ frame_rows() {
     readelf -wF "$1" > "$RUN/readelf.frames"
     grep -q ' FDE ' "$RUN/readelf.frames"
     awk -v base="$((0x$text_addr))" '
-        # Compare readelf's interpreted register rules in text-relative coordinates.
-        # Record padding and section addresses depend on the linker's layout.
         function hex(s,    i,n) {
             for (i=1; i<=length(s); i++) n=16*n+index("0123456789abcdef",substr(s,i,1))-1
             return n

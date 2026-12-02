@@ -107,6 +107,7 @@ execute_case() {
 # as independently built libraries imported through the package manifest.
 package_case() (
     compiler=$1 work=$2 fixture=$3 expected=$4 route=$5
+    source_stdlib=${6:-$ROOT/stdlib}
     cd "$work"
     mkdir -p alpha/src direct/src
     cp "$ROOT/tests/integration/format_debug_owner_alpha.tl" alpha/src/lib.tl
@@ -124,8 +125,12 @@ PACKAGE
     export XDG_CONFIG_HOME="$PWD" APPDATA="$PWD" NO_COLOR=1
     case "$route" in
         source-check)
+            # Missing disk modules otherwise resolve from the embedded payload.
+            for module in byte_buf debug format io option string; do
+                [ -s "$source_stdlib/$module.tl" ] || fail "missing package source stdlib module $module.tl"
+            done
             isolated_cli "$PWD" "$compiler" check --manifest-path typelisp.pkg \
-                --no-prebuilt-stdlib --stdlib-root "$ROOT/stdlib" ;;
+                --no-prebuilt-stdlib --stdlib-root "$source_stdlib" ;;
         installed-release)
             "$compiler" inspect sysroot > sysroot.txt
             "$compiler" build --release --manifest-path typelisp.pkg
@@ -416,7 +421,16 @@ self_test() {
         cat "$WORK/mutation.log" >&2
         fail "self-test did not catch changed diagnostic"
     fi
-    echo "format-conformance: 15 fail-closed checks passed"
+    mkdir -p "$WORK/package-missing-debug" "$WORK/package-stdlib"
+    cp "$ROOT"/stdlib/*.tl "$WORK/package-stdlib/"
+    rm "$WORK/package-stdlib/debug.tl"
+    if package_case "$COMPILER" "$WORK/package-missing-debug" "$ROOT/$RUNTIME/package-owner.tl" \
+        "$ROOT/$RUNTIME/package-owner.expected" source-check "$WORK/package-stdlib" > "$WORK/mutation.log" 2>&1 ||
+        ! grep -Fxq "format-conformance: missing package source stdlib module debug.tl" "$WORK/mutation.log"; then
+        cat "$WORK/mutation.log" >&2
+        fail "self-test did not reject the missing disk debug module"
+    fi
+    echo "format-conformance: 16 fail-closed checks passed"
 }
 
 verify_inventory "$ROOT"

@@ -1,6 +1,6 @@
 # identity	declared-params	shape	result	fixture	native-status	fuel	comparison
 stdlib.debug/invoke!	4	fixed	expr	tests/integration/format_debug_derive_graph.tl	ok	default	assembly
-stdlib.debug/forward-root-effect	1	fixed	decls	tests/integration/format_debug_derive_effect.tl	ok	default	assembly
+stdlib.debug/forward-root	2	fixed	decls	tests/integration/format_debug_derive_effect.tl	ok	default	assembly
 stdlib.debug/derive	1	fixed	module	tests/integration/format_debug_derive.tl	ok	default	assembly
 stdlib.debug/discover	2	fixed	module	tests/integration/format_debug_derive_graph.tl	ok	default	assembly
 stdlib.debug/install-writers	6	fixed	decls	tests/integration/format_debug_derive.tl	ok	default	assembly

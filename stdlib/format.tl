@@ -1655,6 +1655,13 @@
       (let
         [signature : comptime.Expr
           (comptime.module-value-type owner "debug-root")]
+        ;; Borrowing a reference place reborrows its referent. The
+        ;; reference registration therefore takes that checked shared view.
+        [receiver-type : comptime.Expr
+          (match (type-kind T)
+            ["ref" (comptime.reference-element-type T)]
+            ["mut-ref" (comptime.reference-element-type T)]
+            [_ T])]
         [matches : bool false]
         (if (string.eq (type-kind signature) "function")
           (if (= (function-param-count signature) 3)
@@ -1667,7 +1674,7 @@
                     matches
                     (if (string.eq
                       (type-key (comptime.reference-element-type receiver))
-                      (type-key T))
+                      (type-key receiver-type))
                       (if (string.eq
                         (type-key (comptime.reference-element-type sink))
                         (type-key
@@ -1721,6 +1728,7 @@
             (comptime.expr-list-empty))]
         [spelling : String ""]
         [recoverable : bool true]
+        [explicit-type : bool false]
         (while (> (comptime.expr-list-length todo) 0)
           (let
             [part : comptime.Expr (comptime.expr-list-nth todo 0)]
@@ -1759,6 +1767,13 @@
                         ["struct" (type-nominal-name ty)]
                         ["enum" (type-nominal-name ty)]
                         [_ kind])]
+                    [arguments : comptime.ExprList
+                      (comptime.expr-call-args `,ty)]
+                    [nominal-args : bool
+                      (match kind
+                        ["struct" (> (comptime.expr-list-length arguments) 1)]
+                        ["enum" (> (comptime.expr-list-length arguments) 1)]
+                        [_ false])]
                     [owner : String
                       (match kind
                         ["struct" (type-nominal-module ty)]
@@ -1773,6 +1788,11 @@
                       [_ false])
                       (set! recoverable false)
                       unit)
+                    (if nominal-args
+                      (begin
+                        (set! explicit-type true)
+                        (set! spelling (comptime.string-append spelling "(")))
+                      unit)
                     (if (string.eq owner "")
                       unit
                       (set!
@@ -1780,7 +1800,22 @@
                         (comptime.string-append
                           spelling
                           (comptime.string-append owner "."))))
-                    (set! spelling (comptime.string-append spelling leaf)))
+                    (set! spelling (comptime.string-append spelling leaf))
+                    (if nominal-args
+                      (begin
+                        (set! i 1)
+                        (while (< i (comptime.expr-list-length arguments))
+                          (match (comptime.expr-list-nth arguments i)
+                            [(comptime.Expr.Var lifetime)
+                              (set!
+                                spelling
+                                (comptime.string-append
+                                  spelling
+                                  (comptime.string-append " " lifetime)))]
+                            [_ (set! recoverable false)])
+                          (set! i (+ i 1)))
+                        (set! spelling (comptime.string-append spelling ")")))
+                      unit))
                   (let
                     [array-size : i64
                       (if (string.eq kind "array")
@@ -1836,7 +1871,13 @@
                         (set! i (- i 1))))))))
             (set! todo rest)))
         (if recoverable
-          unit
+          (if explicit-type
+            (set!
+              spelling
+              (comptime.string-append
+                "(type "
+                (comptime.string-append spelling ")")))
+            unit)
           (set! spelling "<root-type>"))
         (let
           [suffix : String
@@ -2031,7 +2072,9 @@
           ,value
           ,formatter
           ,context)
-        (if (if (string.eq kind "box")
+        (if (if (if reference?
+          true
+          (string.eq kind "box"))
           (comptime.module-value?
             (comptime.string-append "stdlib.debug.generated." (type-key T))
             "debug-root")

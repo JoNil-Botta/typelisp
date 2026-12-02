@@ -624,6 +624,14 @@ records the remaining conditional key-recovery exposure and boundary checks.
 | `text_buf.tl` / `text_buf_borrowed.tl` helpers | Owned `TextBuf` chunks and rendered strings allocate in the active arena. Append helpers avoid concatenating the accumulated prefix until `text_buf.render`; `text_buf.clear`/`text_buf.reset` return a fresh empty buffer value, and the `clear!`/`reset!` place macros clear a buffer in place. `TextBufBorrowed` carries one source lifetime, stores borrowed whole-text chunks, source slices, printable char chunks, and owned chunks without copying at append time. `text_buf_borrowed.append-copy` copies unrelated borrowed chunks into owned active-arena storage before appending, while `text_buf_borrowed.render` copies the ordered borrowed/owned chunks directly into one rendered string at the materialization boundary. |
 | `msvc.*` helpers | Non-owning target/tool/version/path inputs are borrowed `str` values. Discovery results store owned executable, PATH, LIB, and INCLUDE strings. PATH, Visual Studio toolset, and Windows SDK candidate scans use `StringVec` storage internally. Some internal path probes copy borrowed paths until the lower-level `io/fs` APIs are fully borrowed. |
 
+For a reference root `(& a T)` or `(&mut a T)`, the registration is keyed by
+that reference type. Its `debug-root` accepts a shared reborrow of the
+referent, followed by the formatter and context. This is the receiver produced
+by borrowing a reference place. A literal borrow of a reference slot would
+require a nested-reference parameter, which native lowering cannot compile.
+The writer spends one reference descent and preserves the referent writer's
+unsafe effect. Shared text and shared or mutable byte views remain checked views.
+
 The recoverable I/O API maps the runtime's integer status codes into the public
 `IoError` model. Common not-found, permission, invalid-path, interrupted, and
 directory-read statuses get semantic variants; target-specific or unstable

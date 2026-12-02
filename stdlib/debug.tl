@@ -24,40 +24,69 @@
             ,(comptime.expr-var "__debug_sink")
             result))))))
 
-;: Reflect the referent's published effect onto a reference-only registration.
-(defmacro (forward-root-effect [registration : Module]) : Decls
+;: Forward one checked reference descent through the referent's typed registration.
+(defmacro (forward-root [T : type] [registration : Module]) : Decls
   (let
     [owner : String (comptime.module-name registration)]
-    (if (comptime.module-value? owner "debug-root-requires-unsafe")
-      `(define debug-root-requires-unsafe : bool
-        true)
-      `(begin))))
+    [entry : Expr (comptime.module-value-expr owner "debug-root")]
+    [flag : bool (comptime.module-value? owner "debug-root-requires-unsafe")]
+    [body : Expr
+      `(begin
+        (stdlib.format.debug-child-dispatch!
+          sink
+          context
+          stdlib.debug.invoke!
+          (,entry
+            ,(comptime.expr-var "__debug_operand")
+            ,(comptime.expr-var "__debug_sink")
+            ,(comptime.expr-var "__debug_context"))
+          value)
+        (stdlib.format.formatter-result sink))]
+    [decl : Expr
+      `(define (debug-root
+        [value : (& value ,(reference-element-type T))]
+        [sink : (&mut sink stdlib.format.Formatter)]
+        [context : stdlib.format.DebugContext]) : stdlib.format.FormatResult
+        ,(if flag
+          `(unsafe
+            ,body)
+          body))]
+    (if flag
+      `(begin
+        (define debug-root-requires-unsafe : bool
+          true)
+        (unsafe
+          ,decl))
+      decl)))
 
 ;: Emit all reachable writers in one module, including mutually recursive writers.
 (defmacro (derive [T : type]) : Module
   (let
     [root : Expr T]
     [kind : String (type-kind T)]
-    [root-kind : String kind]
-    (while (match root-kind
-      ["ref" true]
-      ["mut-ref" true]
-      [_ false])
-      (set! root (reference-element-type root))
-      (set! root-kind (type-kind root)))
-    (if (match kind
-      ["ref" true]
-      ["mut-ref" true]
-      [_ false])
+    [forward : bool
+      (match kind
+        ["ref" true]
+        ["mut-ref" true]
+        [_ false])]
+    (if forward
+      (match (type-kind (reference-element-type T))
+        ["bytes" (set! forward false)]
+        ["str" (set! forward false)]
+        [_ unit])
+      unit)
+    (if forward
       (let
+        [element : Expr (reference-element-type T)]
         [wrapper : Expr
           (comptime.expr-var
             (comptime.string-append "stdlib.debug.generated." (type-key T)))]
         `(begin
           (module ,wrapper)
           (import stdlib.debug)
-          (import (stdlib.debug.derive ,root) as referent)
-          (stdlib.debug.forward-root-effect referent)))
+          (import stdlib.format)
+          (import (stdlib.debug.derive ,element) as referent)
+          (stdlib.debug.forward-root ,T referent)))
       (let
         [key : String (type-key root)]
         [registration : Expr
@@ -198,9 +227,10 @@
             [element-kind : String (type-kind element)]
             ;; The checked view is the terminal shape. Bare bytes cannot be
             ;; supplied as the type operand of a generated writer.
-            (if (string.eq element-kind "bytes")
-              (set! shape "leaf")
-              unit))
+            (match element-kind
+              ["bytes" (set! shape "leaf")]
+              ["str" (set! shape "leaf")]
+              [_ unit]))
           unit)
         (match (comptime.expr-list-nth info 0)
           [(comptime.Expr.Int n) (set! status n)]
@@ -802,9 +832,23 @@
 
 ;: Borrow a Copy payload or reuse a shared projection from a borrowed match.
 (defmacro (payload-view [T : type] [value : Expr]) : Expr
-  (if (string.eq (type-key T) (type-key (comptime.expr-type value)))
-    `(& ,value)
-    value))
+  (let
+    [actual : Expr (comptime.expr-type value)]
+    (match (type-kind T)
+      ["ref"
+        (if (string.eq
+          (type-kind (reference-element-type actual))
+          (type-kind (reference-element-type T)))
+          value
+          `(deref ,value))]
+      ["mut-ref"
+        (if (string.eq (type-kind actual) "mut-ref")
+          `(& (deref ,value))
+          `(& (deref (deref ,value))))]
+      [_
+        (if (string.eq (type-key T) (type-key actual))
+          `(& ,value)
+          value)])))
 
 ;: Render a single discovered shape. Child descriptors are in declaration order.
 (defmacro (render
@@ -837,9 +881,10 @@
       (let
         [element : Expr (reference-element-type T)]
         [element-kind : String (type-kind element)]
-        (if (string.eq element-kind "bytes")
-          (set! shape "byte-view")
-          unit))
+        (match element-kind
+          ["bytes" (set! shape "view")]
+          ["str" (set! shape "view")]
+          [_ unit]))
       unit)
     (match shape
       ["fields"
@@ -907,7 +952,12 @@
                 0
                 unit
                 ,(comptime.expr-list-nth children 0)
-                (& (array-ref ,value index)))
+                ,(let
+                  [elem (array-element-type T)]
+                  (match (type-kind elem)
+                    ["ref" `(array-ref ,value index)]
+                    ["mut-ref" `(& (deref (array-ref ,value index)))]
+                    [_ `(& (array-ref ,value index))])))
               (set! index (+ index 1))))
           (stdlib.format.debug-list-finish builder))]
       ["enum"
@@ -978,7 +1028,14 @@
                             unit
                             stdlib.debug.boxed-payload!
                             ,call
-                            ,part)
+                            ,(let
+                              [inner (box-element-type child)]
+                              (match (type-kind inner)
+                                ["ref"
+                                  `(stdlib.debug.payload-view ,inner ,part)]
+                                ["mut-ref"
+                                  `(stdlib.debug.payload-view ,inner ,part)]
+                                [_ part])))
                           `(stdlib.debug.entry!
                             ,state
                             0
@@ -1011,7 +1068,10 @@
         (let
           [borrowed : Expr
             (if (string.eq kind "box")
-              `(& (deref (deref ,value)))
+              (match (type-kind (box-element-type T))
+                ["ref" `(deref (deref ,value))]
+                ["mut-ref" `(& (deref (deref (deref ,value))))]
+                [_ `(& (deref (deref ,value)))])
               value)]
           `(begin
             (stdlib.format.debug-child-dispatch!
@@ -1021,13 +1081,15 @@
               ,(comptime.expr-list-nth children 0)
               ,borrowed)
             (stdlib.format.formatter-result ,sink)))]
-      ["byte-view"
+      ["view"
         ;; The writer receives a shared view and accounts for the reference edge.
         `(begin
           (stdlib.format.debug-child-dispatch!
             ,sink
             ,context
-            stdlib.format.debug-render-bytes!
+            ,(if (string.eq (type-kind (reference-element-type T)) "bytes")
+              `stdlib.format.debug-render-bytes!
+              `stdlib.format.debug-render-str!)
             ,value)
           (stdlib.format.formatter-result ,sink))]
       ["text"

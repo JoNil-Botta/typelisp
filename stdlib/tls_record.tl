@@ -1,7 +1,7 @@
 ;# TLS 1.3 AES-128-GCM protected records (RFC 9846 sections 4.7.3 and 5).
 ;#
 ;# Install a fresh schedule handoff once per direction. Each direction starts
-;# at sequence and generation zero. The caller owns framing and handshake
+;# at sequence and generation zero. The caller owns handshake
 ;# legality, transport acknowledgements, and connection closure on fatal input.
 ;# The reader reuses one bounded plaintext buffer across records and updates.
 ;# Both directions reclaim temporary crypto workspace on each call.
@@ -78,16 +78,15 @@
   (sequence u64 (:opaque)))
 
 ;: Each receive operation moves the epoch into its authenticated event.
-;: Keep the last five authenticated handshake octets across adjacent
-;: fragments so a KeyUpdate can end at this record's boundary.
+;: Its private wire reader reassembles only this direction's authenticated
+;: handshake stream across record boundaries.
 (defstruct TlsReadEpoch
   (:cleanup close-read)
   (epoch RecordEpoch (:owned) (:opaque))
   (plaintext buf.ByteBuf (:opaque))
   (sequence u64 (:opaque))
   (exhausted bool (:opaque))
-  (tail u64 (:opaque))
-  (tail-length i64 (:opaque)))
+  (handshake wire.TlsHandshakeReader (:opaque)))
 
 ;: The plaintext and the exact receiving epoch stay bound until the caller
 ;: continues the same epoch or accepts a checked KeyUpdate. Dropping this
@@ -292,7 +291,12 @@
       (let
         [plaintext : buf.ByteBuf (buf.with-capacity epoch.limit)]
         (ReadReady
-          (TlsReadEpoch epoch plaintext (cast 0 : u64) false (cast 0 : u64) 0)))]
+          (TlsReadEpoch
+            epoch
+            plaintext
+            (cast 0 : u64)
+            false
+            (wire.handshake-reader-new (wire.default-limits)))))]
     [(EpochFailed error) (ReadFailed error)]))
 
 ;: Consume a one-time schedule handoff for a handshake sender.
@@ -676,34 +680,27 @@
           (wipe-bytes! (ptr-cast (ptr-addr-of nonce.octets) : (MutPtr u8)) 12))
         alert))))
 
-(unsafe
-  (define (note-handshake!
-    [state : (&mut TlsReadEpoch)]
-    [content-type : i64]
-    [length : i64]) : unit
-    (if (!= content-type wire.content-type-handshake)
-      (begin
-        (set! state.tail (cast 0 : u64))
-        (set! state.tail-length 0))
-      (let
-        [index : i64
-          (if (> length 5)
-            (- length 5)
-            0)]
-        (while (< index length)
-          (set!
-            state.tail
-            (bit-and
-              (cast 1099511627775 : u64)
-              (bit-or
-                (shl state.tail (cast 8 : u64))
-                (cast (buf.ref (& state.plaintext) index) : u64))))
-          (set! index (+ index 1)))
-        (set!
-          state.tail-length
-          (if (>= (+ state.tail-length length) 5)
-            5
-            (+ state.tail-length length)))))))
+;: Feed one authenticated record. Leave a boundary-aligned KeyUpdate held
+;: in the reader so the owning event can decode it before the next feed.
+(define (note-handshake!
+  [reader : (&mut wire.TlsHandshakeReader)]
+  [content-type : i64]
+  [content : (& bytes)]) : wire.TlsWireCheck
+  (when
+    (!= content-type wire.content-type-handshake)
+    (return (wire.handshake-reader-note-record! reader content-type)))
+  (match (wire.handshake-reader-feed! reader content)
+    [(TlsWireErr error) (return (wire.TlsWireErr error))]
+    [_ unit])
+  (while true
+    (match (wire.handshake-reader-next! reader)
+      [(TlsHandshakeReady kind _)
+        (when
+          (= kind wire.handshake-key-update)
+          (return (wire.handshake-reader-check-key-change reader)))]
+      [(TlsHandshakeFailed error) (return (wire.TlsWireErr error))]
+      [(TlsHandshakeNeedMore) (break)]))
+  (wire.TlsWireOk))
 
 ;: Accept only a complete protected frame. Authentication consumes the sequence
 ;: before parsing the inner plaintext. Every alert consumes and retires the epoch.
@@ -743,8 +740,18 @@
             (clear-plaintext! (&mut state.plaintext))
             (close-read state)
             (return (ReceiveAlert wire.alert-unexpected-message)))
-          (unsafe
-            (note-handshake! (&mut state) content-type (- end 1)))
+          (match (note-handshake!
+            (&mut state.handshake)
+            content-type
+            (buf.bytes-slice-view
+              (buf.as-bytes (& state.plaintext))
+              0
+              (- end 1)))
+            [(TlsWireErr error)
+              (clear-plaintext! (&mut state.plaintext))
+              (close-read state)
+              (return (ReceiveAlert error.alert))]
+            [_ unit])
           (Authenticated (TlsRecordEvent state content-type (- end 1) sequence)))))))
 
 ;: Consume the receiver to authenticate a complete frame or return a fatal alert.
@@ -761,13 +768,15 @@
   `(continue-read-input (EventInput ,event)))
 
 ;: A KeyUpdate encodes one request octet after the wire handshake header.
-;: The handshake state machine owns message legality and boundaries.
+;: The handshake driver owns message ordering and response policy.
 (define (key-update-code [encoded : (& bytes)]) : wire.TlsCodeResult
   (if (and
-    (= (buf.bytes-length encoded) 5)
+    (>= (buf.bytes-length encoded) wire.handshake-header-length)
     (= (wire.read-be encoded 0 1) wire.handshake-key-update)
-    (= (wire.read-be encoded 1 3) 1))
-    (wire.decode-key-update (buf.bytes-slice-view encoded 4 1))
+    (=
+      (wire.read-be encoded 1 3)
+      (- (buf.bytes-length encoded) wire.handshake-header-length)))
+    (wire.decode-key-update (wire.handshake-body encoded))
     (wire.TlsCodeErr
       (wire.TlsWireError
         wire.error-illegal-value
@@ -859,66 +868,50 @@
 (defmacro (commit-key-update [pending : Expr]) : TlsCommitUpdateResult
   `(commit-key-update-input (PendingInput ,pending)))
 
-;: Install the peer's next read generation after the caller has framed and
-;: checked a KeyUpdate ending at the authenticated handshake boundary.
-;: The result of the wire decoder alone carries no authority: compare it
-;: with the actual authenticated bytes in the event's receiving epoch.
-(define (accept-key-update-input
-  [input : EventInput]
-  [decoded : wire.TlsCodeResult]) : TlsAcceptUpdateResult
+;: Decode the KeyUpdate held at this authenticated event's boundary.
+;: The request code is available for the handshake driver's response policy.
+(define (event-key-update [event : (& TlsRecordEvent)]) : wire.TlsCodeResult
+  (if (= event.content-type wire.content-type-handshake)
+    (key-update-code
+      (wire.handshake-reader-message (& event.receiver.handshake)))
+    (wire.TlsCodeErr
+      (wire.TlsWireError
+        wire.error-illegal-value
+        0
+        wire.alert-unexpected-message))))
+
+;: Consume the event that completed the checked wire frame under its old key.
+(define (accept-key-update-input [input : EventInput]) : TlsAcceptUpdateResult
   (clear-plaintext! (&mut input.event.receiver.plaintext))
-  (let
-    [request : i64
-      (match decoded
-        [(TlsCodeOk value) value]
-        [_ -1])]
-    [tail : u64 input.event.receiver.tail]
-    [encoded : (Array u8 5)
-      (array
-        (cast (shr tail (cast 32 : u64)) : u8)
-        (cast (shr tail (cast 24 : u64)) : u8)
-        (cast (shr tail (cast 16 : u64)) : u8)
-        (cast (shr tail (cast 8 : u64)) : u8)
-        (cast tail : u8))]
-    (unless
-      (and
-        (= input.event.content-type wire.content-type-handshake)
-        (= input.event.receiver.tail-length 5)
-        (match (key-update-code (__tl_bytes-view encoded 0 5))
-          [(TlsCodeOk actual) (= actual request)]
-          [_ false]))
+  (match (event-key-update (& input.event))
+    [(TlsCodeErr error)
       (close-event input.event)
-      (return (PeerUpdateAlert wire.alert-illegal-parameter)))
-    ;; The unsigned generation is informational and may wrap. The event
-    ;; always owns the exact receiving epoch, independent of this count.
-    (match (unsafe
-      (stage-epoch
-        (& input.event.receiver.epoch)
-        (+ input.event.receiver.epoch.generation (cast 1 : u64))))
-      [(EpochFailed error)
-        (close-event input.event)
-        (PeerUpdateAlert
-          (match error
-            [(UpdateUnavailable) wire.alert-unexpected-message]
-            [_ wire.alert-internal-error]))]
-      [(EpochReady next)
-        (match input.event
-          [(TlsRecordEvent receiver _ _ _)
-            (match receiver
-              [(TlsReadEpoch old plaintext _ _ _ _)
-                (close-record-epoch old)
-                (PeerUpdated
-                  (TlsReadEpoch
-                    next
-                    plaintext
-                    (cast 0 : u64)
-                    false
-                    (cast 0 : u64)
-                    0))])])])))
+      (return (PeerUpdateAlert error.alert))]
+    [_ unit])
+  ;; The unsigned generation is informational and may wrap. The event
+  ;; always owns the exact receiving epoch, independent of this count.
+  (match (unsafe
+    (stage-epoch
+      (& input.event.receiver.epoch)
+      (+ input.event.receiver.epoch.generation (cast 1 : u64))))
+    [(EpochFailed error)
+      (close-event input.event)
+      (PeerUpdateAlert
+        (match error
+          [(UpdateUnavailable) wire.alert-unexpected-message]
+          [_ wire.alert-internal-error]))]
+    [(EpochReady next)
+      (match input.event
+        [(TlsRecordEvent receiver _ _ _)
+          (match receiver
+            [(TlsReadEpoch old plaintext _ _ handshake)
+              (close-record-epoch old)
+              (PeerUpdated
+                (TlsReadEpoch next plaintext (cast 0 : u64) false handshake))])])]))
 
 ;: Consume the authenticated event and verify its decoded peer KeyUpdate.
-(defmacro (accept-key-update [event : Expr] [decoded : Expr]) : TlsAcceptUpdateResult
-  `(accept-key-update-input (EventInput ,event) ,decoded))
+(defmacro (accept-key-update [event : Expr]) : TlsAcceptUpdateResult
+  `(accept-key-update-input (EventInput ,event)))
 
 (cfg test (import stdlib.io))
 (cfg test (import stdlib.test))
@@ -1386,9 +1379,7 @@
         [(UpdateCommitted next)
           (unsafe
             (check-retirement old-send))
-          (match (accept-key-update
-            event
-            (wire.decode-key-update (buf.bytes-slice-view view 4 1)))
+          (match (accept-key-update event)
             [(PeerUpdated receiver)
               (unsafe
                 (check-retirement old-read))
@@ -1498,9 +1489,7 @@
           (test-event (unprotect reader (buf.as-bytes (& first))))]
         [event : TlsRecordEvent
           (test-event (unprotect (continue-read part) (buf.as-bytes (& last))))]
-        (match (accept-key-update
-          event
-          (wire.decode-key-update (buf.bytes-slice-view view 4 1)))
+        (match (accept-key-update event)
           [(PeerUpdated next)
             (test.assert-true
               (=
@@ -1508,24 +1497,98 @@
                 (+ (send-generation-limit) (cast 1 : u64)))
               "peer exceeded sender-only cap")
             (close-read next)]
-          [_ (io.panic "fragmented peer KeyUpdate refused")]))
-      (let
-        [another : TlsReadEpoch (test-reader 8)]
-        [addresses : (Tuple (Ptr u8) (Ptr u8) (Ptr u8) (Ptr u8))
+          [_ (io.panic "fragmented peer KeyUpdate refused")])))))
+
+(cfg
+  test
+  (define (test-handshake-record
+    [writer : (&mut TlsWriteEpoch)]
+    [hex : (& str)]) : buf.ByteBuf
+    (let
+      [content : buf.ByteBuf (schedule.hex-bytes hex)]
+      (test-record
+        (protect!
+          writer
+          wire.content-type-handshake
+          (buf.as-bytes (& content))
+          0)))))
+
+(cfg
+  test
+  (define (expect-update-rejection [input : EventInput] [alert : i64]) : unit
+    (let
+      [addresses : (Tuple (Ptr u8) (Ptr u8) (Ptr u8) (Ptr u8))
+        (unsafe
+          (retirement-probe (& input.event.receiver.epoch)))]
+      (match (accept-key-update input.event)
+        [(PeerUpdateAlert actual)
+          (test.assert-i64-eq actual alert "peer update rejection")
           (unsafe
-            (retirement-probe (& another.epoch)))]
-        [part : TlsRecordEvent
-          (test-event (unprotect another (buf.as-bytes (& first))))]
-        [event : TlsRecordEvent
-          (test-event (unprotect (continue-read part) (buf.as-bytes (& last))))]
-        (match (accept-key-update
-          event
-          (wire.TlsCodeOk wire.key-update-not-requested))
-          [(PeerUpdateAlert alert)
-            (test.assert-i64-eq
-              alert
-              wire.alert-illegal-parameter
-              "decode must match actual bytes")
-            (unsafe
-              (check-retirement addresses))]
-          [_ (io.panic "unrelated decoded value changed read keys")])))))
+            (check-retirement addresses))]
+        [_ (io.panic "unrelated frame changed read keys")]))))
+
+(test
+  tls-record-peer-update-provenance
+  (with
+    ([writer (test-writer 16) close-write])
+    (let
+      ;; The same five octets are a whole frame in one record and the body
+      ;; of a NewSessionTicket frame in the next. Only the former qualifies.
+      [valid : buf.ByteBuf (test-handshake-record (&mut writer) "1800000101")]
+      [nested : buf.ByteBuf
+        (test-handshake-record (&mut writer) "040000051800000101")]
+      [first : TlsRecordEvent
+        (test-event (unprotect (test-reader 16) (buf.as-bytes (& valid))))]
+      (match (event-key-update (& first))
+        [(TlsCodeOk code)
+          (test.assert-i64-eq code wire.key-update-requested "checked event")]
+        [_ (io.panic "missing request")])
+      (let
+        [second : TlsRecordEvent
+          (test-event
+            (unprotect (continue-read first) (buf.as-bytes (& nested))))]
+        (expect-update-rejection
+          (EventInput second)
+          wire.alert-illegal-parameter))))
+  (with
+    ([writer (test-writer 16) close-write])
+    (let
+      [unaligned : buf.ByteBuf
+        (test-handshake-record (&mut writer) "180000010104")]
+      (expect-receive-alert
+        (ReadInput (test-reader 16))
+        (buf.as-bytes (& unaligned))
+        wire.alert-unexpected-message)))
+  (with
+    ([writer (test-writer 16) close-write])
+    (let
+      [bad : buf.ByteBuf (test-handshake-record (&mut writer) "1800000102")]
+      [event : TlsRecordEvent
+        (test-event (unprotect (test-reader 16) (buf.as-bytes (& bad))))]
+      (expect-update-rejection (EventInput event) wire.alert-illegal-parameter))))
+
+(test
+  tls-record-same-final-fragment-different-readers
+  (with
+    ([left (test-writer 16) close-write] [right (test-writer 16) close-write])
+    (let
+      ;; Both readers authenticate the same final ciphertext at sequence one.
+      ;; The preceding record determines where the ticket body ends.
+      [short : buf.ByteBuf (test-handshake-record (&mut left) "04000001")]
+      [long : buf.ByteBuf (test-handshake-record (&mut right) "04000006")]
+      [last : buf.ByteBuf (test-handshake-record (&mut left) "001800000100")]
+      [wire-bytes : (& last bytes) (buf.as-bytes (& last))]
+      [a : TlsRecordEvent
+        (test-event (unprotect (test-reader 16) (buf.as-bytes (& short))))]
+      [b : TlsRecordEvent
+        (test-event (unprotect (test-reader 16) (buf.as-bytes (& long))))]
+      [framed : TlsRecordEvent
+        (test-event (unprotect (continue-read a) wire-bytes))]
+      [embedded : TlsRecordEvent
+        (test-event (unprotect (continue-read b) wire-bytes))]
+      (match (accept-key-update framed)
+        [(PeerUpdated next) (close-read next)]
+        [_ (io.panic "coalesced ticket and KeyUpdate refused")])
+      (expect-update-rejection
+        (EventInput embedded)
+        wire.alert-illegal-parameter))))

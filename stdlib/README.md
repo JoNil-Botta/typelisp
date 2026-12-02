@@ -653,16 +653,19 @@ after each successful transport write. `commit-key-update` yields the next
 writer after the final acknowledgement. Closing a pending update retires both
 epochs. A requested response is ignored at the local sending generation cap.
 
-The handshake driver checks legal message order and reassembles frames. For
-peer KeyUpdate it passes the final authenticated event and
-`net.tls_wire.decode-key-update` result to `accept-key-update` after confirming
-the message ends at that record boundary. Success installs the next read epoch
-at sequence zero. The sender's usage and generation limits apply only to the
+The read epoch feeds authenticated handshake content to its own
+`net.tls_wire` reader with the default wire limits. It carries a partial
+message across records and checks that a framed KeyUpdate ends its record.
+The handshake driver checks message order and decides whether to respond.
+It can inspect the completed request with `event-key-update` and pass that
+same event to `accept-key-update` to install the next read epoch at sequence
+zero. The sender's usage and generation limits apply only to the
 write epoch.
 
 `protect!` allocates its returned ciphertext in the active arena. A read owner
 allocates one plaintext buffer at installation and reuses it across records
-and updates. Both paths reclaim their temporary AES-GCM workspace on return.
+and updates. Its wire reader grows a reusable buffer for handshake fragments.
+Both paths reclaim their temporary AES-GCM workspace on return.
 Epoch owners wipe the expanded AES key, GHASH key, static IV, and application
 traffic secret on retirement or structured cleanup.
 

@@ -283,7 +283,52 @@
             (record.event-content (& closed))
             (buf.as-bytes (& expected-alert))))))))
 
-(define (main) : i64
+;; Synthetic continuation of the RFC 8448 server epoch. Sequence zero
+;; coalesces its NewSessionTicket and the first three KeyUpdate header bytes.
+;; The next record completes KeyUpdate. The data byte uses the updated
+;; server traffic secret at generation one, sequence zero.
+(define (check-peer-update [reader : record.TlsReadEpoch]) : unit
+  (let
+    [first : buf.ByteBuf
+      (hex-bytes
+        "17030300e13a6b8f90414a97d6959c3487680de5134a2b240e6cffac116e95d41d6af8f6b580dcf3d11d63c758db289a015940252f55713e061dc13e078891a38efbcf5753ad8ef170ad3c7353d16d9da773b9ca7f2b9fa1b6c0d4a3d03f75e09c30ba1e62972ac46f75f7b981be63439b2999ce13064615139891d5e4c5b406f16e3fc181a77ca475840025db2f0a77f81b5ab05b94c01346755f69232c86519d86cbeeac87aac347d143f9605d64f650db4d023e70e952ca49fe5137121c74bc2697687e248746d6df353005f3bce186961c771696b28536456447c288b68bacde7bfebc8f")]
+    [last : buf.ByteBuf
+      (hex-bytes "17030300132f936a10fbfee1ff79317e5b31e7d135294f2b")]
+    [data : buf.ByteBuf
+      (hex-bytes "170303001235bd84847853245be28b2061320112abcf7b")]
+    [part : record.TlsRecordEvent
+      (require-event (record.unprotect reader (buf.as-bytes (& first))))]
+    (match (record.event-key-update (& part))
+      [(TlsCodeErr _) unit]
+      [_ (io.panic "partial KeyUpdate completed early")])
+    (let
+      [event : record.TlsRecordEvent
+        (require-event
+          (record.unprotect (record.continue-read part) (buf.as-bytes (& last))))]
+      (match (record.event-key-update (& event))
+        [(TlsCodeOk code)
+          (test.assert-i64-eq code wire.key-update-requested "framed request")]
+        [_ (io.panic "missing fragmented request")])
+      (match (record.accept-key-update event)
+        [(PeerUpdated next)
+          (with
+            ([opened
+                (require-event (record.unprotect next (buf.as-bytes (& data))))
+                record.close-event])
+            (test.assert-i64-eq
+              (cast (record.event-generation (& opened)) : i64)
+              1
+              "read generation")
+            (test.assert-i64-eq
+              (cast (record.event-sequence (& opened)) : i64)
+              0
+              "updated sequence")
+            (assert-bytes
+              (record.event-content (& opened))
+              (buf.str-as-bytes "B")))]
+        [_ (io.panic "peer KeyUpdate refused")]))))
+
+(define (check-trace [peer-update : bool]) : unit
   (let
     [state : transcript.TlsTranscript
       (match (transcript.new (transcript.default-limits))
@@ -331,8 +376,15 @@
                 (hkdf.close-okm exporter)
                 (check-client-application
                   (require-write (record.write-application client limit)))
-                (check-server-application
-                  (require-read (record.read-application server limit)))])]
+                (if peer-update
+                  (check-peer-update
+                    (require-read (record.read-application server limit)))
+                  (check-server-application
+                    (require-read (record.read-application server limit))))])]
           [_ (io.panic "RFC 8448 application schedule rejected")]))
-      (transcript.close! (&mut state))
-      42)))
+      (transcript.close! (&mut state)))))
+
+(define (main) : i64
+  (check-trace false)
+  (check-trace true)
+  42)

@@ -41,6 +41,14 @@
   (set! unavailable.tail marker)
   unavailable.tail)
 
+(define (ownership-probe [raw : (Ptr Node)] [owner : (Box Pair)]) : i64
+  (let
+    [taken owner]
+    (+
+      (unsafe
+        (deref raw).value)
+      (deref taken).left)))
+
 (define (main) : i64
   (let
     [leaf
@@ -62,7 +70,8 @@
           large
           (& node))
         (stack-probe 1 2 3 4 5 6 (Pair 1101 2202))
-        (written large 604))]
-    (if (= total 48343)
+        (written large 604)
+        (ownership-probe node.next (box (Pair 11 22))))]
+    (if (= total 49061)
       0
       1)))

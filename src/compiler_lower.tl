@@ -22428,7 +22428,11 @@
                           (& ty)))]
                     (set!
                       (array-ref ids (+ source-start i))
-                      (if separate?
+                      (if (or
+                        separate?
+                        (tc_core.tc-type-move-only?
+                          ctx
+                          (ast.clone-ast-type (& ty))))
                         -2
                         id)))]))
             (compiler-lower-state-set-debug-formals!

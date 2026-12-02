@@ -24664,9 +24664,13 @@
     [pointer?
       (and
         (= node.kind compiler_ir_types.compiler-debug-type-pointer)
-        (=
-          (__tl-project-field (array-ref graph.nodes node.target) kind)
-          compiler_ir_types.compiler-debug-type-struct))]
+        (let
+          [target (& (array-ref graph.nodes node.target))]
+          (=
+            (if (= target.kind compiler_ir_types.compiler-debug-type-forward)
+              (__tl-project-field (array-ref graph.nodes target.target) kind)
+              target.kind)
+            compiler_ir_types.compiler-debug-type-struct)))]
     [indirect : i64
       (if (and struct? (= node.register-words 0))
         1

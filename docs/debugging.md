@@ -37,7 +37,8 @@ storage. Pointer fields can refer back to the same struct type. Referent
 access in GDB uses the recorded memory address.
 
 A parameter with an unproven home appears unavailable. This includes
-indirect by-value parameters moved to separate writable storage. The
+move-only parameters, such as `(Box Pair)`, and indirect by-value
+parameters copied to separate writable storage. The
 location ranges end while the frame is being torn down. Struct members
 can describe supported primitives, nested named structs, and pointer-like
 types. Other member types are shown as unspecified types. Enum, tuple,

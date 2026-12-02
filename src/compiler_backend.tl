@@ -18084,21 +18084,6 @@
             true
             (compiler-backend-blocks-have-returning-call? rest))])]))
 
-(define (compiler-backend-blocks-have-spmd-call?
-  [blocks : (& blocks (Slice compiler_ir_types.CompilerIrBlock))]) : bool
-  (match blocks
-    [(slice) false]
-    [(slice block & rest)
-      (match block
-        [(Block _ instrs)
-          (let
-            [found : bool false]
-            (for [i (iterator.range 0 instrs.len)]
-              (match (compiler_ir_types.compiler-ir-instr-seq-borrow instrs i)
-                [(SpmdCall _) (set! found true)]
-                [_ unit]))
-            (or found (compiler-backend-blocks-have-spmd-call? rest)))])]))
-
 ;; Sets the AVX2 upper-state duty (compiler-backend-function-bool-vzeroupper-
 ;; calls / -ret) of the function about to be emitted. 256-bit registers are
 ;; written only by SIMD instructions, by the SPMD calling convention (varying
@@ -18119,10 +18104,7 @@
     [dirty? : bool
       (and
         (be_state.compiler-backend-mode-avx2? mode)
-        (or
-          (compiler-backend-function-uses-simd? function-abi blocks)
-          (compiler-backend-blocks-have-spmd-call?
-            (compiler_ir_types.compiler-ir-block-list-view blocks))))]
+        (compiler-backend-function-uses-simd? function-abi blocks))]
     (be_state.compiler-backend-function-state-set-bool!
       function-state
       be_state.compiler-backend-function-bool-vzeroupper-calls

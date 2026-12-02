@@ -2305,6 +2305,21 @@
 (define (compiler-backend-emergency-text-park-allowed? [text : (& text str)]) : bool
   (not (be_operand.compiler-backend-string-contains? text "call")))
 
+;; The spelling an AVX2 emergency park saves and restores XMM-family REG under.
+;; Only a function with the upper-state duty
+;; (compiler-backend-function-bool-vzeroupper-calls) can hold a 256-bit value,
+;; so only it parks the whole %ymm register; anywhere else the VEX-encoded
+;; 128-bit form keeps the upper halves clean, and the function owes no
+;; `vzeroupper`.
+(define (compiler-backend-emergency-avx2-park-reg
+  [backend-state : be_state.CompilerBackendState]
+  [reg : i64]) : String
+  (if (be_state.compiler-backend-function-state-bool?
+    (be_state.compiler-backend-state-function-state backend-state)
+    be_state.compiler-backend-function-bool-vzeroupper-calls)
+    (be_operand.compiler-backend-vector-home-to-reg reg "ymm")
+    (compiler_abi.compiler-abi-register-spelling reg)))
+
 (define (compiler-backend-emergency-reg-save-asm
   [reg : i64]
   [offset : i64]
@@ -2323,7 +2338,7 @@
         [(Avx2)
           (str_cat.str-cat
             "    vmovdqu "
-            (be_operand.compiler-backend-vector-home-to-reg reg "ymm")
+            (compiler-backend-emergency-avx2-park-reg backend-state reg)
             ", "
             slot
             "\n")]
@@ -2356,7 +2371,7 @@
             "    vmovdqu "
             slot
             ", "
-            (be_operand.compiler-backend-vector-home-to-reg reg "ymm")
+            (compiler-backend-emergency-avx2-park-reg backend-state reg)
             "\n")]
         [(Avx512)
           (str_cat.str-cat

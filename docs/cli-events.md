@@ -61,13 +61,14 @@ require a schema version increment.
   latter also carries the lockfile `path`. An invalid lock yields an inventory
   error and leaves the orphan set unknown.
 - **`cache-reference`** and **`cache-orphan`** carry the cache-relative
-  `path`, `slot_id` (SHA-256 of the remote directory component), `commit`,
-  observed `state`, nullable `detail`, and nullable `size_bytes`.
+  `path`, `slot_id` (the v2 slot name, SHA-256 of the URL and `#`-separated
+  commit), `commit`, observed `state`, nullable `detail`, and nullable
+  `size_bytes`. An orphan's `commit` is empty when its metadata cannot identify
+  the slot.
   `integrity` is `unverified` throughout. A reference also carries the
   `dependency` alias, `remote`, `remote_id` (SHA-256 of the declared URL),
   `pin_kind` and `pin_value`. Credential-bearing remote names and pin values
-  are redacted. The slot ID and commit identify a physical slot even if its path
-  is redacted.
+  are redacted. The slot ID identifies the physical slot.
 - **`cache-inventory-error`** carries `scope` and a stable `message`
   describing a lock read or cache traversal failure.
 - **`git-invocation`** carries `operation`, the package `dependency` alias

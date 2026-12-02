@@ -435,6 +435,11 @@
   (unsafe
     (extern (fs-win-close-handle [arg0 : i64]) : i32 (:symbol "CloseHandle"))))
 
+(cfg
+  windows
+  (unsafe
+    (extern (fs-win-get-file-information [handle : i64] [info : (MutPtr u8)]) : i32 (:symbol "GetFileInformationByHandle"))))
+
 ;: Audited x64 `winternl.h` ABI for the one native NT boundary used by rooted
 ;: filesystem operations. Keep the pointer-shaped fields as integer words so
 ;: the representation stays explicit and the public surface does not expose
@@ -760,6 +765,47 @@
         (if (= (fs-win-move-file-ex source destination (cast 9 : i32)) 0)
           (fs-windows-nonzero-status (fs-windows-last-error-status))
           0)))))
+
+;; Legacy file and directory APIs interpret paths using the current file-API
+;; codepage. Resolve the full name to measure its Win32 UTF-16 path budget.
+(cfg
+  windows
+  (define (windows-full-path-units [path : (& str)]) : i64
+    (unsafe
+      (let
+        [bytes : (__tl_dyn-array u8) (io.c-string path)]
+        [ptr : (Ptr u8) (io.array-const-ptr bytes)]
+        [codepage : u32
+          (cast
+            (if (= (fs-win-are-file-apis-ansi) 0)
+              1
+              0)
+            : u32)]
+        [units : i64 (fs-windows-rename-path-units codepage ptr)]
+        (when (<= units 0) (return 0))
+        (let
+          [wide : (__tl_dyn-array u16) (__tl_make-array u16 units)]
+          [wide-ptr : (MutPtr u16) (__tl_array-data wide)]
+          (unless
+            (=
+              (cast
+                (fs-win-multi-byte-to-wide-char
+                  codepage
+                  8
+                  ptr
+                  -1
+                  wide-ptr
+                  (cast units : i32))
+                : i64)
+              units)
+            (return 0))
+          (cast
+            (fs-win-get-full-path-name
+              (ptr-cast wide-ptr : (Ptr u16))
+              0
+              (int->ptr (cast 0 : u64) : (MutPtr u16))
+              (int->ptr (cast 0 : u64) : (MutPtr (Ptr u16))))
+            : i64))))))
 
 ;; Both native statuses are captured at their calls. A primary rename error
 ;; survives cleanup. A negative status reports a close failure after commit.
@@ -1254,7 +1300,7 @@
               (begin
                 (__tl_array-push! out.slots byte)
                 (set! i (+ i 1))))))
-        (__tl_array-push! out.slots (cast '\n' : u8))))))
+        (__tl_array-push! out.slots (cast 10 : u8))))))
 
 ;: Append a raw entry name only when its terminator occurs within `capacity`.
 ;: The caller must prove that `name` addresses that many initialized bytes.
@@ -1620,7 +1666,8 @@
 (defstruct FsFileMetadataProbe
   (status i64)
   (kind i64)
-  (size i64))
+  (size i64)
+  (mode i64))
 
 ;: Byte size of the Windows `WIN32_FILE_ATTRIBUTE_DATA` buffer.
 (define fs-windows-file-attribute-data-size : i64
@@ -1796,18 +1843,19 @@
                   0))))]
         (if (= status io.io-status-ok)
           (let
-            [kind : i64
-              (linux-file-kind-from-mode
-                (cast
-                  (metadata-read-u32-from (& statbuf) fs-linux-stat-mode-offset)
-                  : i64))]
+            [mode : i64
+              (cast
+                (metadata-read-u32-from (& statbuf) fs-linux-stat-mode-offset)
+                : i64)]
+            [kind : i64 (linux-file-kind-from-mode mode)]
             (FsFileMetadataProbe
               status
               kind
               (if (= kind fs-file-kind-regular-code)
                 (metadata-read-i64-from (& statbuf) fs-linux-stat-size-offset)
-                0)))
-          (FsFileMetadataProbe status status 0))))))
+                0)
+              mode))
+          (FsFileMetadataProbe status status 0 0))))))
 
 ;: On Linux, check whether a path resolves to the same object as stdout,
 ;: including when stdout is redirected. Probe both sides without opening
@@ -1905,7 +1953,7 @@
         (if (= ok (cast 0 : i32))
           (let
             [status : i64 (fs-windows-metadata-error-status)]
-            (FsFileMetadataProbe status status 0))
+            (FsFileMetadataProbe status status 0 0))
           (let
             [kind : i64
               (fs-windows-file-kind-from-attributes
@@ -1932,7 +1980,86 @@
               kind
               (if (= kind fs-file-kind-regular-code)
                 (cast (bit-or low (shl high 32)) : i64)
-                0))))))))
+                0)
+              0)))))))
+
+;: Identity of a filesystem object, including the device or volume that owns it.
+(defstruct FsFileIdentity
+  (device u64)
+  (file u64))
+
+;: Filesystem identity on success or the host error for the requested path.
+(defenum ResultFsFileIdentity
+  (OkFsFileIdentity FsFileIdentity)
+  (ErrFsFileIdentity io.IoError))
+
+(cfg
+  windows
+  (unsafe
+    (define (file-identity-from-path [ptr : (Ptr u8)] [path : (& str)]) : ResultFsFileIdentity
+      (unsafe
+        (let
+          ;; FILE_FLAG_BACKUP_SEMANTICS permits a metadata-only directory open.
+          [handle : i64 (fs-win-create-file ptr 0 7 0 3 0x02000000 0)]
+          (when
+            (= handle -1)
+            (return
+              (ErrFsFileIdentity
+                (io.error-from-status path (fs-windows-last-error-status)))))
+          (let
+            ;; BY_HANDLE_FILE_INFORMATION: volume serial at 28, file index at 44.
+            [data : (__tl_dyn-array u8) (__tl_make-array u8 52)]
+            [ok : i32 (fs-win-get-file-information handle (io.array-ptr data))]
+            [status : i64
+              (if (= ok 0)
+                (fs-windows-last-error-status)
+                0)]
+            [closed : i32 (fs-win-close-handle handle)]
+            (cond
+              [(= ok 0) (ErrFsFileIdentity (io.error-from-status path status))]
+              [(= closed 0)
+                (ErrFsFileIdentity
+                  (io.error-from-status path (fs-windows-last-error-status)))]
+              [else
+                (OkFsFileIdentity
+                  (FsFileIdentity
+                    (cast (metadata-read-u32-from (& data) 28) : u64)
+                    (bit-or
+                      (shl (cast (metadata-read-u32-from (& data) 44) : u64) 32)
+                      (cast (metadata-read-u32-from (& data) 48) : u64))))])))))))
+
+(cfg
+  (not windows)
+  (unsafe
+    (define (file-identity-from-path [ptr : (Ptr u8)] [path : (& str)]) : ResultFsFileIdentity
+      (unsafe
+        (let
+          [data : (__tl_dyn-array u8)
+            (__tl_make-array u8 fs-linux-stat-buffer-size)]
+          [status : i64
+            (status-from-result
+              (linux-syscall-newfstatat
+                fs-linux-at-fdcwd
+                ptr
+                (io.array-ptr data)
+                0))]
+          (if (= status 0)
+            (OkFsFileIdentity
+              (FsFileIdentity
+                (cast
+                  (metadata-read-i64-from (& data) fs-linux-stat-device-offset)
+                  : u64)
+                (cast
+                  (metadata-read-i64-from (& data) fs-linux-stat-inode-offset)
+                  : u64)))
+            (ErrFsFileIdentity (io.error-from-status path status))))))))
+
+;: Identify a filesystem object through any path that resolves to it.
+(define (file-identity [path : (& str)]) : ResultFsFileIdentity
+  (unsafe
+    (let
+      [bytes : (__tl_dyn-array u8) (io.c-string path)]
+      (file-identity-from-path (io.array-const-ptr bytes) path))))
 
 ;: Probe path metadata and return status, kind sentinel, and regular-file size.
 (define (file-metadata-probe-with-links
@@ -2531,6 +2658,62 @@
           OkIoUnit
           (ErrIoUnit error))))))
 
+;: Delete a Windows file entry even when its read-only attribute is set.
+;: Other hard links retain their attributes, and reparse points are not followed.
+(cfg
+  windows
+  (define (try-remove-read-only-file [path : (& str)]) : io.ResultIoUnit
+    (if (io.empty-path? path)
+      (ErrIoUnit (io.invalid-path-error path))
+      (let
+        [path-bytes : (__tl_dyn-array u8) (io.c-string path)]
+        [flags : (__tl_dyn-array u32) (__tl_make-array u32 1)]
+        ;; DELETE | POSIX_SEMANTICS | IGNORE_READONLY_ATTRIBUTE.
+        (set! (array-ref flags 0) (cast 0x13 : u32))
+        (let
+          ;; DELETE access, share all, OPEN_EXISTING, OPEN_REPARSE_POINT.
+          [handle : i64
+            (unsafe
+              (fs-win-create-file
+                (io.array-const-ptr path-bytes)
+                0x10000
+                7
+                0
+                3
+                0x200000
+                0))]
+          (when
+            (= handle -1)
+            (return
+              (ErrIoUnit
+                (io.error-from-status
+                  path
+                  (fs-windows-nonzero-status (fs-windows-last-error-status))))))
+          (let
+            [status : i64
+              (unsafe
+                (if (=
+                  (fs-win-set-file-information
+                    handle
+                    21
+                    (ptr-cast (__tl_array-data flags) : (Ptr u8))
+                    4)
+                  0)
+                  (fs-windows-nonzero-status (fs-windows-last-error-status))
+                  io.io-status-ok))]
+            [closed : i32
+              (unsafe
+                (fs-win-close-handle handle))]
+            (cond
+              [(not (= status io.io-status-ok))
+                (ErrIoUnit (io.error-from-status path status))]
+              [(= closed 0)
+                (ErrIoUnit
+                  (io.error-from-status
+                    path
+                    (fs-windows-nonzero-status (fs-windows-last-error-status))))]
+              [else OkIoUnit])))))))
+
 ;: Remove an empty directory path, returning a structured status.
 (define (try-remove-dir [path : (& path str)]) : io.ResultIoUnit
   (let
@@ -2632,6 +2815,25 @@
     (if (= status io.io-status-ok)
       OkIoUnit
       (ErrIoUnit (io.error-from-label "file-lock-release" status)))))
+
+;: Check a regular file's size and, where representable, its Git executable bit.
+;: Symlinks and reparse points fail this check.
+(define (regular-file-matches?
+  [path : (& str)]
+  [size : i64]
+  [_executable : bool]) : bool
+  (let
+    [probe : FsFileMetadataProbe (file-metadata-probe-with-links path true)]
+    (and
+      (= probe.status io.io-status-ok)
+      (= probe.kind fs-file-kind-regular-code)
+      (= probe.size size)
+      (cfg
+        windows
+        true
+        (if _executable
+          (!= (bit-and probe.mode 64) 0)
+          (= (bit-and probe.mode 64) 0))))))
 
 ;: Probe the coarse filesystem kind of `path`.
 ;:

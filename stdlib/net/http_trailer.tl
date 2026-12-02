@@ -47,18 +47,19 @@
   (HttpResponseTrailerFailed HttpResponseTrailerError))
 
 ;: Incremental parser owning its reusable current-line scratch and approved
-;: field collection. `total-bytes` is relative to the trailer-section start.
+;: field collection. Its representation keeps the parser and its validated
+;: policy and limits together. `total-bytes` is relative to the section start.
 (defstruct HttpResponseTrailerParser
-  (line byte_buf.ByteBuf)
-  (line-start i64)
-  (saw-cr bool)
-  (total-bytes i64)
-  (retained-bytes i64)
-  (fields http_types.HttpHeaders)
-  (declared http_types.HttpHeaderNameSet)
-  (policy http_trailer_policy.HttpTrailerPolicy)
-  (limits HttpResponseTrailerLimits)
-  (state HttpResponseTrailerParserState))
+  (line byte_buf.ByteBuf (:opaque))
+  (line-start i64 (:opaque))
+  (saw-cr bool (:opaque))
+  (total-bytes i64 (:opaque))
+  (retained-bytes i64 (:opaque))
+  (fields http_types.HttpHeaders (:opaque))
+  (declared http_types.HttpHeaderNameSet (:opaque))
+  (policy http_trailer_policy.HttpTrailerPolicy (:opaque))
+  (limits HttpResponseTrailerLimits (:opaque))
+  (state HttpResponseTrailerParserState (:opaque)))
 
 ;: Recoverable construction result. Invalid local policy/limits consume no
 ;: input and are never connection-poisoning.
@@ -488,3 +489,17 @@
           (HttpResponseTrailerIncompleteResult)
           parser.fields.len
           parser.total-bytes))]))
+
+;: True for an open parser that has not accepted or rejected any input.
+(define (response-trailer-parser-fresh?
+  [parser : (& HttpResponseTrailerParser)]) : bool
+  (and
+    (= parser.total-bytes 0)
+    (match parser.state
+      [(HttpResponseTrailerOpen) true]
+      [_ false])))
+
+;: Allocated capacity of the reusable line buffer.
+(define (response-trailer-parser-line-capacity
+  [parser : (& HttpResponseTrailerParser)]) : i64
+  (byte_buf.capacity (& parser.line)))

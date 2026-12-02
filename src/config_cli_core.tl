@@ -477,7 +477,7 @@
       output
       "cache-dir"
       (config-text-value (& user.cache-dir) false)
-      (json.JsonString "target/typelisp/cache/packages/v1")
+      (json.JsonString "target/typelisp/cache/packages/v2")
       (not (string.eq (& user.cache-dir) ""))
       verbose)
     (let

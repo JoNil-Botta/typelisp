@@ -6329,32 +6329,46 @@
   (:cold) : compiler_diagnostic.CompilerDiagnosticSources
   (compiler_diagnostic.compiler-diagnostic-sources-new))
 
+(define (compiler-driver-read-diagnostic-source
+  [path : (& path str)]
+  [human : bool])
+  (:cold) : compiler_diagnostic.CompilerDiagnosticSource
+  (unless
+    (string.eq path "")
+    (match (compiler_load.compiler-load-session-try-read-source-text path)
+      [(OkIoString text)
+        (return (compiler_diagnostic.compiler-diagnostic-source-index text))]
+      [(ErrIoString _)
+        ;; Virtual local sources (including doctests) have no backing file.
+        ;; Preserve their human location frame only outside inventory roots.
+        (when
+          (and
+            (compiler_load.compiler-load-source-absent? path)
+            (match (compiler_load.compiler-load-expected-source-blob
+              (& compiler_load.compiler-load-active-session-state)
+              path)
+              [(OkIoString id) (= (string.string-length (& id)) 0)]
+              [_ false]))
+          (when
+            (compiler_load.compiler-load-embedded-stdlib-provider-path? path)
+            (match (compiler_load.compiler-load-embedded-stdlib-source-for-path
+              path)
+              [(embedded_stdlib.CompilerEmbeddedStdlibSomeSource text)
+                (return
+                  (compiler_diagnostic.compiler-diagnostic-source-index text))]
+              [(embedded_stdlib.CompilerEmbeddedStdlibNoSource) unit]))
+          (when
+            human
+            (return (compiler_diagnostic.compiler-diagnostic-source-index ""))))]))
+  (compiler_diagnostic.compiler-diagnostic-source-unavailable))
+
 (define (compiler-driver-diagnostic-source-read [path : (& path str)])
   (:cold) : compiler_diagnostic.CompilerDiagnosticSource
-  (if (string.eq path "")
-    (compiler_diagnostic.compiler-diagnostic-source-unavailable)
-    (match (io.try-read-file path)
-      [(OkIoBytes source)
-        (compiler_diagnostic.compiler-diagnostic-source-index
-          (byte_buf.to-string source))]
-      [(ErrIoBytes _)
-        (if (compiler_load.compiler-load-embedded-stdlib-provider-path? path)
-          (match (compiler_load.compiler-load-embedded-stdlib-source-for-path
-            path)
-            [(embedded_stdlib.CompilerEmbeddedStdlibSomeSource text)
-              (compiler_diagnostic.compiler-diagnostic-source-index text)]
-            [(embedded_stdlib.CompilerEmbeddedStdlibNoSource)
-              (compiler_diagnostic.compiler-diagnostic-source-unavailable)])
-          (compiler_diagnostic.compiler-diagnostic-source-unavailable))])))
+  (compiler-driver-read-diagnostic-source path false))
 
 (define (compiler-driver-diagnostic-human-source-read [path : (& path str)])
   (:cold) : compiler_diagnostic.CompilerDiagnosticSource
-  (let
-    [source : compiler_diagnostic.CompilerDiagnosticSource
-      (compiler-driver-diagnostic-source-read path)]
-    (if (= source.lines 0)
-      (compiler_diagnostic.compiler-diagnostic-source-index "")
-      source)))
+  (compiler-driver-read-diagnostic-source path true))
 
 ;; `compiler-driver-render-source-diagnostic` for one diagnostic of a batch,
 ;; reusing the batch's already read and indexed texts.
@@ -6362,6 +6376,12 @@
   [sources : (&mut sources compiler_diagnostic.CompilerDiagnosticSources)]
   [diag : compiler_diagnostic.CompilerDiagnostic])
   (:cold) : String
+  (when
+    (compiler_diagnostic.compiler-diagnostic-source-read-failure? (& diag))
+    (return
+      (compiler_diagnostic.compiler-diagnostic-render-indexed-source
+        (& diag)
+        (& (compiler_diagnostic.compiler-diagnostic-source-unavailable)))))
   (let
     [path : String (compiler_diagnostic.compiler-diagnostic-path (& diag))]
     [load-failure? : bool

@@ -76611,14 +76611,7 @@
   (let
     [name : String (tc_core.tc-type-render (ast.clone-ast-type (& ty)))]
     (match ty
-      [(or (ast.AstType.String) (ast.AstType.Str))
-        (lower-debug-node
-          ir.compiler-debug-type-handle
-          name
-          8
-          8
-          (lower-debug-type-id! ctx types (ast.AstType.U8))
-          -1)]
+      [(ast.AstType.String) (lower-debug-string-node ctx types name size align)]
       [(ast.AstType.Tuple elems)
         (lower-debug-tuple-node ctx types name (deref elems) size align)]
       [(ast.AstType.Array elem count)
@@ -76651,9 +76644,43 @@
       [(or (ast.AstType.Func _ _) (ast.AstType.CFunc _ _))
         (lower-debug-node ir.compiler-debug-type-function name 8 8 -1 -1)]
       [(or (ast.AstType.Expr) (ast.AstType.ExprList) (ast.AstType.Var _)
-           (ast.AstType.VarArgs _ _) (ast.AstType.Slice _) (ast.AstType.Bytes))
+           (ast.AstType.VarArgs _ _) (ast.AstType.Slice _) (ast.AstType.Bytes)
+           (ast.AstType.Str))
         (lower-debug-node ir.compiler-debug-type-opaque name size align -1 -1)]
       [_ (lower-debug-node ir.compiler-debug-type-scalar name size align -1 -1)])))
+
+(define (lower-debug-string-node
+  [ctx : tc_core.TcContext]
+  [types : (&mut types LowerDebugTypes)]
+  [name : String]
+  [size : i64]
+  [align : i64])
+  (:cold) : ir.CompilerDebugTypeNode
+  (let
+    [elem : i64 (lower-debug-type-id! ctx types (ast.AstType.U8))]
+    [data : i64
+      (lower-debug-type-id!
+        ctx
+        types
+        (lower-register-word-type ctx (& (ast.AstType.String)) 0))]
+    [len : i64
+      (lower-debug-type-id!
+        ctx
+        types
+        (lower-register-word-type ctx (& (ast.AstType.String)) 1))]
+    [first : i64 types.graph.member-count]
+    (lower-debug-member! types -1 "data" -1 data 0)
+    (lower-debug-member! types -1 "len" -1 len 8)
+    (ir.CompilerDebugTypeNode
+      ir.compiler-debug-type-view
+      name
+      size
+      align
+      elem
+      -1
+      (lower-type-register-words ctx (ast.AstType.String))
+      first
+      2)))
 
 (define (lower-debug-pointer-node
   [ctx : tc_core.TcContext]
@@ -76669,9 +76696,8 @@
     (lower-debug-type-id! ctx types (tc_core.tc-context-type-get ctx elem))
     -1))
 
-;; A borrow of str reuses the referent's handle; a borrow of a Slice or bytes
-;; is a {data, len} view; any other borrow (including a borrow of an inline
-;; 16-byte dynamic-array descriptor) addresses its referent's storage.
+;; Slice and bytes borrows carry an inline descriptor. A str borrow points to
+;; the same descriptor layout as String. Other borrows address the referent.
 (define (lower-debug-reference-node
   [ctx : tc_core.TcContext]
   [types : (&mut types LowerDebugTypes)]
@@ -76684,11 +76710,11 @@
     (match (& referent)
       [(ast.AstType.Str)
         (lower-debug-node
-          ir.compiler-debug-type-handle
+          ir.compiler-debug-type-pointer
           name
           8
           8
-          (lower-debug-type-id! ctx types (ast.AstType.U8))
+          (lower-debug-type-id! ctx types (ast.AstType.String))
           -1)]
       [(ast.AstType.Slice elem)
         (lower-debug-node

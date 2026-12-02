@@ -1,0 +1,988 @@
+(import stdlib.byte_buf)
+(import stdlib.io)
+(import stdlib.iterator)
+(import stdlib.net.http_body_decode as body)
+(import stdlib.net.http_exchange as exchange)
+(import stdlib.net.http_trailer_policy as policy)
+(import stdlib.net.http_types as http)
+(import stdlib.test)
+
+(define script-wire : (Array u8 256)
+  (make-array u8 256))
+(define script-wire-length : i64
+  0)
+(define script-read-at : i64
+  0)
+(define script-split : i64
+  0)
+(define script-read-limit : i64
+  256)
+(define script-max-offer : i64
+  65536)
+(define script-write-limit : i64
+  256)
+(define script-read-calls : i64
+  0)
+(define script-write-calls : i64
+  0)
+(define script-close-calls : i64
+  0)
+(define script-capture : (Array u8 256)
+  (make-array u8 256))
+(define script-written : i64
+  0)
+(define script-exchange-write-at : i64
+  0)
+(define script-read-event-at : i64
+  0)
+(define script-write-event-at : i64
+  0)
+(define script-read-event : exchange.HttpExchangeIo
+  (exchange.HttpExchangeWouldBlock))
+(define script-write-event : exchange.HttpExchangeIo
+  (exchange.HttpExchangeWouldBlock))
+(define script-terminal : body.HttpBodyTerminalSignal
+  (body.HttpBodyOrderlyEof))
+
+(define (reset-script [wire : String] [split : i64]) : unit
+  (let
+    [input : (& wire bytes) (byte_buf.str-as-bytes (& wire))]
+    (set! script-wire-length (byte_buf.bytes-length input))
+    (for [index (iterator.range 0 script-wire-length)]
+      (set! (array-ref script-wire index) (byte_buf.bytes-ref input index))))
+  (set! script-read-at 0)
+  (set! script-split split)
+  (set! script-read-limit 256)
+  (set! script-write-limit 256)
+  (set! script-max-offer 65536)
+  (set! script-read-calls 0)
+  (set! script-write-calls 0)
+  (set! script-close-calls 0)
+  (set! script-written 0)
+  (set! script-exchange-write-at 0)
+  (set! script-read-event-at 0)
+  (set! script-write-event-at 0)
+  (set! script-read-event (exchange.HttpExchangeWouldBlock))
+  (set! script-write-event (exchange.HttpExchangeWouldBlock))
+  (set! script-terminal (body.HttpBodyOrderlyEof)))
+
+(define (lesser [a : i64] [b : i64]) : i64
+  (if (< a b)
+    a
+    b))
+
+(define (script-read [context : i64] [output : (&mut bytes)]) : exchange.HttpExchangeIo
+  (test.assert-i64-eq context 17 "read context")
+  (test.assert-true
+    (and
+      (> (byte_buf.bytes-mut-length output) 0)
+      (<= (byte_buf.bytes-mut-length output) script-max-offer))
+    "bounded read offer")
+  (test.assert-i64-eq script-close-calls 0 "read after close")
+  (set! script-read-calls (+ script-read-calls 1))
+  (when (= script-read-calls script-read-event-at) (return script-read-event))
+  (let
+    [end : i64
+      (if (< script-read-at script-split)
+        script-split
+        script-wire-length)]
+    [count : i64
+      (lesser
+        (- end script-read-at)
+        (lesser script-read-limit (byte_buf.bytes-mut-length output)))]
+    (when (= count 0) (return (exchange.HttpExchangeTerminal script-terminal)))
+    (for [index (iterator.range 0 count)]
+      (byte_buf.bytes-set!
+        output
+        index
+        (array-ref script-wire (+ script-read-at index))))
+    (set! script-read-at (+ script-read-at count))
+    (exchange.HttpExchangeProgress count)))
+
+(define (script-write [context : i64] [input : (& bytes)]) : exchange.HttpExchangeIo
+  (test.assert-i64-eq context 17 "write context")
+  (test.assert-true
+    (and
+      (> (byte_buf.bytes-length input) 0)
+      (<= (byte_buf.bytes-length input) script-max-offer))
+    "bounded write offer")
+  (test.assert-i64-eq script-close-calls 0 "write after close")
+  (set! script-write-calls (+ script-write-calls 1))
+  (when
+    (= script-write-calls script-write-event-at)
+    (return script-write-event))
+  (let
+    [count : i64 (lesser script-write-limit (byte_buf.bytes-length input))]
+    (for [index (iterator.range 0 count)]
+      (set!
+        (array-ref script-capture (+ script-written index))
+        (byte_buf.bytes-ref input index)))
+    (set! script-written (+ script-written count))
+    (exchange.HttpExchangeProgress count)))
+
+(define (script-close [context : i64]) : unit
+  (test.assert-i64-eq context 17 "close context")
+  (set! script-close-calls (+ script-close-calls 1))
+  (test.assert-i64-eq script-close-calls 1 "close twice"))
+
+(define (script-adapter [transport : body.HttpBodyTransport]) : exchange.HttpExchangeAdapter
+  (exchange.exchange-adapter 17 script-read script-write script-close transport))
+
+(define (open-script [transport : body.HttpBodyTransport]) : exchange.HttpExchangeConnection
+  (exchange.exchange-open (script-adapter transport)))
+
+(define (bytes-equal? [actual : (& bytes)] [expected : (& bytes)]) : bool
+  (let
+    [len : i64 (byte_buf.bytes-length actual)]
+    (when (!= len (byte_buf.bytes-length expected)) (return false))
+    (for [index (iterator.range 0 len)]
+      (when
+        (!=
+          (byte_buf.bytes-ref actual index)
+          (byte_buf.bytes-ref expected index))
+        (return false)))
+    true))
+
+(define (assert-bytes [actual : (& bytes)] [expected : String]) : unit
+  (test.assert-true
+    (bytes-equal? actual (byte_buf.str-as-bytes (& expected)))
+    "byte contents"))
+
+(define (assert-request [expected : String]) : unit
+  (let
+    [wire : (& expected bytes) (byte_buf.str-as-bytes (& expected))]
+    [length : i64 (byte_buf.bytes-length wire)]
+    (test.assert-i64-eq script-written length "request length")
+    (for [index (iterator.range 0 length)]
+      (test.assert-true
+        (= (array-ref script-capture index) (byte_buf.bytes-ref wire index))
+        "serialized request"))))
+
+(define (header [name : String] [value : String]) : http.HttpHeaderField
+  (http.HttpHeaderField
+    (http.HttpHeaderName (byte_buf.from-string name))
+    (http.HttpHeaderValue (byte_buf.from-string value))
+    (http.HttpHeaderPublic)))
+
+(define (request-headers) : http.HttpHeaders
+  (http.headers-append (http.headers-empty) (header "Host" "example.test")))
+
+(define (trailer-policy) : policy.HttpTrailerPolicy
+  (match (policy.trailer-policy-add
+    (policy.trailer-policy-empty)
+    (http.HttpHeaderName (byte_buf.from-string "x-check"))
+    (http.HttpHeaderSensitive)
+    (policy.HttpTrailerAtMostOnce))
+    [(HttpTrailerPolicyAddOk result) result]
+    [_ (io.panic "trailer policy setup")]))
+
+(define (start
+  [conn : exchange.HttpExchangeConnection]
+  [method : String]
+  [headers : http.HttpHeaders]
+  [limits : exchange.HttpExchangeLimits]) : exchange.HttpExchangeStart
+  (set! script-exchange-write-at script-written)
+  (exchange.exchange-start
+    conn
+    (http.HttpMethod (byte_buf.from-string method))
+    (http.HttpRequestTarget (byte_buf.from-string "/"))
+    headers
+    limits
+    (trailer-policy)))
+
+(define (started [result : exchange.HttpExchangeStart]) : exchange.HttpExchangePending
+  (match result
+    [(HttpExchangeStarted pending) pending]
+    [(HttpExchangeRejected _ conn)
+      (exchange.exchange-close conn)
+      (io.panic "unexpected request rejection")]))
+
+(define (advance-head
+  [pending : exchange.HttpExchangePending]
+  [info-count : i64]) : exchange.HttpExchangeBody
+  (match (exchange.exchange-head-step pending (exchange.HttpExchangeContinue))
+    [(HttpExchangeHeadPending _ next) (advance-head next info-count)]
+    [(HttpExchangeInformational interim next)
+      (test.assert-i64-eq
+        interim.status.code
+        (if (= info-count 2)
+          103
+          100)
+        "informational order")
+      (advance-head next (- info-count 1))]
+    [(HttpExchangeResponse stream)
+      (test.assert-i64-eq info-count 0 "informational count")
+      stream]
+    [(HttpExchangeHeadFailed _) (io.panic "unexpected response head failure")]))
+
+(defstruct Finished
+  (:cleanup drop-finished)
+  (completion body.HttpBodyCompletion)
+  (counts exchange.HttpExchangeCounts)
+  (disposition exchange.HttpExchangeDisposition (:owned)))
+
+(define (drain
+  [stream : exchange.HttpExchangeBody]
+  [expected : (& expected bytes)]
+  [offset : i64]
+  [output-bytes : i64]
+  [complete-control : exchange.HttpExchangeControl]) : Finished
+  (let
+    [output : byte_buf.ByteBuf
+      (byte_buf.from-array (__tl_make-array u8 output-bytes))]
+    (match (exchange.exchange-body-step
+      stream
+      (if (= offset (byte_buf.bytes-length expected))
+        complete-control
+        (exchange.HttpExchangeContinue))
+      (byte_buf.as-mut-bytes (&mut output)))
+      [(HttpExchangeBodyPending _ next)
+        (drain next expected offset output-bytes complete-control)]
+      [(HttpExchangeBodyData count next)
+        (test.assert-true
+          (and (> count 0) (<= count output-bytes))
+          "bounded body data")
+        (test.assert-true
+          (bytes-equal?
+            (byte_buf.bytes-slice-view (byte_buf.as-bytes (& output)) 0 count)
+            (byte_buf.bytes-slice-view expected offset count))
+          "body contents")
+        (drain next expected (+ offset count) output-bytes complete-control)]
+      [(HttpExchangeBodyComplete _ completion counts disposition)
+        (test.assert-i64-eq
+          offset
+          (byte_buf.bytes-length expected)
+          "complete delivery")
+        (test.assert-i64-eq completion.decoded offset "decoded evidence")
+        (test.assert-i64-eq
+          completion.wire-consumed
+          counts.response-body-consumed
+          "wire evidence")
+        (test.assert-i64-eq
+          counts.request-head-accepted
+          (- script-written script-exchange-write-at)
+          "write evidence")
+        (test.assert-i64-eq counts.request-body-accepted 0 "no upload accepted")
+        (Finished completion counts disposition)]
+      [(HttpExchangeBodyFailed _) (io.panic "unexpected body failure")])))
+
+(define (assert-complete
+  [finished : Finished]
+  [head-bytes : i64]
+  [wire-bytes : i64]
+  [trailers : bool]
+  [closed : bool]) : unit
+  (test.assert-i64-eq
+    finished.counts.response-head-consumed
+    head-bytes
+    "head consumption")
+  (test.assert-i64-eq
+    finished.counts.response-body-consumed
+    wire-bytes
+    "body consumption")
+  (test.assert-i64-eq
+    (http.headers-len (& finished.completion.trailers))
+    (if trailers
+      1
+      0)
+    "trailer count")
+  (when
+    trailers
+    (let
+      [field : (& finished http.HttpHeaderField)
+        (http.headers-ref (& finished.completion.trailers) 0)]
+      (assert-bytes (http.header-value-bytes (& field.value)) "verified")
+      (test.assert-true
+        (match (http.header-field-sensitivity field)
+          [(HttpHeaderSensitive) true]
+          [_ false])
+        "trailer policy sensitivity")))
+  (match finished.disposition
+    [(HttpExchangeClosed)
+      (test.assert-true closed "unexpected close")
+      (test.assert-i64-eq script-close-calls 1 "closed disposition")]
+    [(HttpExchangeReusable connection)
+      (test.assert-true (not closed) "unexpected reuse")
+      (test.assert-i64-eq script-close-calls 0 "reusable open")
+      (exchange.exchange-close connection)]))
+
+(define (check-layout
+  [wire : String]
+  [split : i64]
+  [single-byte : bool]
+  [expected : String]
+  [info-count : i64]
+  [head-bytes : i64]
+  [trailer? : bool]) : unit
+  (let
+    [wire-bytes : i64 (string-length wire)]
+    (reset-script wire split)
+    (set! script-read-event-at 1)
+    (set! script-write-event-at 2)
+    (set!
+      script-write-limit
+      (if single-byte
+        1
+        7))
+    (when single-byte (set! script-read-limit 1))
+    (assert-complete
+      (drain
+        (final-body
+          (advance-head
+            (started
+              (start
+                (open-script (body.HttpBodyPlainTransport))
+                "GET"
+                (request-headers)
+                (exchange.default-exchange-limits)))
+            info-count)
+          200)
+        (byte_buf.str-as-bytes (& expected))
+        0
+        2
+        (exchange.HttpExchangeContinue))
+      head-bytes
+      (- wire-bytes head-bytes)
+      trailer?
+      false)
+    (assert-request "GET / HTTP/1.1\r\nHost: example.test\r\n\r\n")))
+
+(define (layout-fixtures) : unit
+  (let
+    [fixed-head : String "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\n"]
+    [chunk-heads : String
+      "HTTP/1.1 103 Early Hints\r\n\r\nHTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTrailer: x-check\r\n\r\n"]
+    [fixed-head-bytes : i64 (string-length fixed-head)]
+    [chunk-head-bytes : i64 (string-length chunk-heads)]
+    [fixed-length : i64 (+ fixed-head-bytes 5)]
+    [chunk-length : i64
+      (+
+        chunk-head-bytes
+        (string-length
+          "2;a=1\r\nhe\r\n3\r\nllo\r\n0\r\nx-check: verified\r\n\r\n"))]
+    (for [split (iterator.range 0 fixed-length)]
+      (check-layout
+        "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello"
+        split
+        false
+        "hello"
+        0
+        fixed-head-bytes
+        false))
+    (for [split (iterator.range 0 chunk-length)]
+      (check-layout
+        "HTTP/1.1 103 Early Hints\r\n\r\nHTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTrailer: x-check\r\n\r\n2;a=1\r\nhe\r\n3\r\nllo\r\n0\r\nx-check: verified\r\n\r\n"
+        split
+        false
+        "hello"
+        2
+        chunk-head-bytes
+        true))
+    (check-layout
+      "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello"
+      0
+      true
+      "hello"
+      0
+      fixed-head-bytes
+      false)))
+
+(define (default-start [method : String] [transport : body.HttpBodyTransport]) : exchange.HttpExchangePending
+  (started
+    (start
+      (open-script transport)
+      method
+      (request-headers)
+      (exchange.default-exchange-limits))))
+
+(define (final-body [stream : exchange.HttpExchangeBody] [status : i64]) : exchange.HttpExchangeBody
+  (let
+    [head : (& stream http.HttpResponseHead)
+      (exchange.exchange-response-head (& stream))]
+    (test.assert-i64-eq head.status.code status "response status"))
+  stream)
+
+(define (finish-success
+  [pending : exchange.HttpExchangePending]
+  [status : i64]
+  [expected : String]
+  [control : exchange.HttpExchangeControl]) : Finished
+  (drain
+    (final-body (advance-head pending 0) status)
+    (byte_buf.str-as-bytes (& expected))
+    0
+    2
+    control))
+
+(define (reuse [finished : Finished]) : exchange.HttpExchangeConnection
+  (match finished.disposition
+    [(HttpExchangeReusable connection) connection]
+    [(HttpExchangeClosed) (io.panic "wanted a reusable connection")]))
+
+(define (completion-fixtures) : unit
+  (reset-script "HTTP/1.1 200 OK\r\nContent-Length: 42\r\n\r\n" 0)
+  (let
+    [length : i64 script-wire-length]
+    (assert-complete
+      (finish-success
+        (default-start "HEAD" (body.HttpBodyPlainTransport))
+        200
+        ""
+        (exchange.HttpExchangeContinue))
+      length
+      0
+      false
+      false))
+  (reset-script "HTTP/1.1 304 Not Modified\r\nContent-Length: 42\r\n\r\n" 0)
+  (assert-complete
+    (finish-success
+      (default-start "GET" (body.HttpBodyPlainTransport))
+      304
+      ""
+      (exchange.HttpExchangeContinue))
+    script-wire-length
+    0
+    false
+    false)
+  (reset-script
+    "HTTP/1.1 204 No Content\r\nConnection: other\r\nConnection: more, ClOsE\r\n\r\n"
+    0)
+  (assert-complete
+    (finish-success
+      (default-start "GET" (body.HttpBodyPlainTransport))
+      204
+      ""
+      (exchange.HttpExchangeContinue))
+    script-wire-length
+    0
+    false
+    true)
+  (reset-script "HTTP/1.1 204 No Content\r\n\r\n" 0)
+  (assert-complete
+    (finish-success
+      (started
+        (start
+          (open-script (body.HttpBodyPlainTransport))
+          "GET"
+          (http.headers-append (request-headers) (header "Connection" "close"))
+          (exchange.default-exchange-limits)))
+      204
+      ""
+      (exchange.HttpExchangeContinue))
+    script-wire-length
+    0
+    false
+    true)
+  (reset-script "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello" 0)
+  (assert-complete
+    (finish-success
+      (default-start "GET" (body.HttpBodyPlainTransport))
+      200
+      "hello"
+      (exchange.HttpExchangeCancel))
+    (- script-wire-length 5)
+    5
+    false
+    true)
+  (test.assert-i64-eq script-read-calls 1 "complete body never polls for EOF")
+  (reset-script "HTTP/1.1 200 OK\r\n\r\nhello" 0)
+  (assert-complete
+    (finish-success
+      (default-start "GET" (body.HttpBodyPlainTransport))
+      200
+      "hello"
+      (exchange.HttpExchangeContinue))
+    (- script-wire-length 5)
+    5
+    false
+    true)
+  (test.assert-i64-eq script-read-calls 2 "close-delimited body reads EOF")
+  (reset-script "HTTP/1.1 200 OK\r\n\r\nhello" 0)
+  (set! script-terminal (body.HttpBodyTlsCloseNotify))
+  (assert-complete
+    (finish-success
+      (default-start "GET" (body.HttpBodyTlsTransport))
+      200
+      "hello"
+      (exchange.HttpExchangeContinue))
+    (- script-wire-length 5)
+    5
+    false
+    true))
+
+(define (reuse-fixture) : unit
+  (let
+    [first : String "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi"]
+    [boundary : i64 (string-length first)]
+    ;; The first read ends exactly at the first response boundary.
+    (reset-script
+      "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhiHTTP/1.1 204 No Content\r\n\r\n"
+      boundary)
+    (assert-complete
+      (finish-success
+        (started
+          (start
+            (reuse
+              (finish-success
+                (default-start "GET" (body.HttpBodyPlainTransport))
+                200
+                "hi"
+                (exchange.HttpExchangeContinue)))
+            "GET"
+            (request-headers)
+            (exchange.default-exchange-limits)))
+        204
+        ""
+        (exchange.HttpExchangeContinue))
+      (- script-wire-length boundary)
+      0
+      false
+      false)
+    (test.assert-i64-eq script-read-calls 2 "two response reads")
+    (assert-request
+      "GET / HTTP/1.1\r\nHost: example.test\r\n\r\nGET / HTTP/1.1\r\nHost: example.test\r\n\r\n")))
+
+(define (head-failure
+  [pending : exchange.HttpExchangePending]
+  [control : exchange.HttpExchangeControl]) : exchange.HttpExchangeError
+  (match (exchange.exchange-head-step pending control)
+    [(HttpExchangeHeadPending _ next) (head-failure next control)]
+    [(HttpExchangeInformational _ next) (head-failure next control)]
+    [(HttpExchangeHeadFailed error)
+      (test.assert-i64-eq script-close-calls 1 "head failure closes")
+      error]
+    [(HttpExchangeResponse stream)
+      (exchange.exchange-abandon-body stream)
+      (io.panic "unexpected response")]))
+
+(define (body-failure
+  [stream : exchange.HttpExchangeBody]
+  [control : exchange.HttpExchangeControl]) : exchange.HttpExchangeError
+  (let
+    [output : byte_buf.ByteBuf (byte_buf.from-array (__tl_make-array u8 2))]
+    (match (exchange.exchange-body-step
+      stream
+      control
+      (byte_buf.as-mut-bytes (&mut output)))
+      [(HttpExchangeBodyPending _ next) (body-failure next control)]
+      [(HttpExchangeBodyData _ next) (body-failure next control)]
+      [(HttpExchangeBodyFailed error)
+        (test.assert-i64-eq script-close-calls 1 "body failure closes")
+        error]
+      [(HttpExchangeBodyComplete _ _ _ disposition)
+        (exchange.exchange-drop-disposition disposition)
+        (io.panic "unexpected completion")])))
+
+(define (suffix-failure
+  [wire : String]
+  [method : String]
+  [status : i64]
+  [wire-body : i64]) : unit
+  (reset-script wire 0)
+  (let
+    [error : exchange.HttpExchangeError
+      (body-failure
+        (final-body
+          (advance-head (default-start method (body.HttpBodyPlainTransport)) 0)
+          status)
+        (exchange.HttpExchangeContinue))]
+    (test.assert-true
+      (match error.phase
+        [(HttpExchangeResponseBody) true]
+        [_ false])
+      "suffix phase")
+    (test.assert-i64-eq
+      error.counts.response-body-consumed
+      wire-body
+      "suffix excluded from consumption")
+    (test.assert-i64-eq
+      script-read-calls
+      1
+      "suffix retained from the same read")
+    (match error.cause
+      [(HttpExchangeUnexpectedSuffix suffix)
+        (assert-bytes (exchange.exchange-suffix (& suffix)) "NEXT")]
+      [_ (io.panic "missing exact suffix")])))
+
+(define (failures-fixtures) : unit
+  (suffix-failure
+    "HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nabcNEXT"
+    "GET"
+    200
+    3)
+  (suffix-failure
+    "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n1\r\na\r\n0\r\n\r\nNEXT"
+    "GET"
+    200
+    11)
+  (suffix-failure
+    "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nNEXT"
+    "HEAD"
+    200
+    0)
+  (suffix-failure "HTTP/1.1 204 No Content\r\n\r\nNEXT" "GET" 204 0)
+  ;; Lowercase head is an ordinary extension method.
+  (reset-script "HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\na" 0)
+  (assert-complete
+    (finish-success
+      (default-start "head" (body.HttpBodyPlainTransport))
+      200
+      "a"
+      (exchange.HttpExchangeContinue))
+    (- script-wire-length 1)
+    1
+    false
+    false)
+  (reset-script "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhi" 0)
+  (let
+    [error : exchange.HttpExchangeError
+      (body-failure
+        (final-body
+          (advance-head (default-start "GET" (body.HttpBodyPlainTransport)) 0)
+          200)
+        (exchange.HttpExchangeContinue))]
+    (test.assert-i64-eq
+      error.counts.response-body-consumed
+      2
+      "partial body evidence")
+    (test.assert-true
+      (match error.cause
+        [(HttpExchangeBodyError detail)
+          (match detail.kind
+            [(HttpBodyIncomplete (HttpBodyOrderlyEof)) true]
+            [_ false])]
+        [_ false])
+      "premature fixed EOF"))
+  (reset-script "HTTP/1.1 200 OK\r\n\r\nx" 0)
+  (set! script-terminal (body.HttpBodyTlsIncompleteClose))
+  (let
+    [error : exchange.HttpExchangeError
+      (body-failure
+        (final-body
+          (advance-head (default-start "GET" (body.HttpBodyTlsTransport)) 0)
+          200)
+        (exchange.HttpExchangeContinue))]
+    (test.assert-true
+      (match error.cause
+        [(HttpExchangeBodyError detail)
+          (match detail.kind
+            [(HttpBodyIncomplete (HttpBodyTlsIncompleteClose)) true]
+            [_ false])]
+        [_ false])
+      "TLS truncation"))
+  (reset-script "HTTP/1.0 200 OK\r\nContent-Length: 0\r\n\r\n" 0)
+  (let
+    [error : exchange.HttpExchangeError
+      (head-failure
+        (default-start "GET" (body.HttpBodyPlainTransport))
+        (exchange.HttpExchangeContinue))]
+    (test.assert-true
+      (match error.cause
+        [(HttpExchangeHeadError detail)
+          (match detail.kind
+            [(HttpInvalidVersion) true]
+            [_ false])]
+        [_ false])
+      "HTTP/1.0 conservatively rejected"))
+  (reset-script "HTTP/1.1 101 Switching Protocols\r\n\r\n" 0)
+  (let
+    [error : exchange.HttpExchangeError
+      (head-failure
+        (default-start "GET" (body.HttpBodyPlainTransport))
+        (exchange.HttpExchangeContinue))]
+    (test.assert-true
+      (match error.cause
+        [(HttpExchangeSwitchingProtocols) true]
+        [_ false])
+      "101 rejected"))
+  (reset-script "HTTP/1.1 103 Early Hints\r\n\r\n" 0)
+  (let
+    [limits : exchange.HttpExchangeLimits (exchange.default-exchange-limits)]
+    (set! limits.max-informational 0)
+    (let
+      [error : exchange.HttpExchangeError
+        (head-failure
+          (started
+            (start
+              (open-script (body.HttpBodyPlainTransport))
+              "GET"
+              (request-headers)
+              limits))
+          (exchange.HttpExchangeContinue))]
+      (test.assert-i64-eq
+        error.counts.response-head-consumed
+        script-wire-length
+        "bounded informational consumption")
+      (test.assert-true
+        (match error.cause
+          [(HttpExchangeTooManyInformational) true]
+          [_ false])
+        "informational limit"))))
+
+(define (bad-io-fixture [count : i64] [write? : bool]) : unit
+  (reset-script "" 0)
+  (if write?
+    (begin
+      (set! script-write-event-at 2)
+      (set! script-write-limit 1)
+      (set! script-write-event (exchange.HttpExchangeProgress count)))
+    (begin
+      (set! script-read-event-at 1)
+      (set! script-read-event (exchange.HttpExchangeProgress count))))
+  (let
+    [error : exchange.HttpExchangeError
+      (head-failure
+        (default-start "GET" (body.HttpBodyPlainTransport))
+        (exchange.HttpExchangeContinue))]
+    (test.assert-true
+      (match error.phase
+        [(HttpExchangeRequestHead) write?]
+        [(HttpExchangeResponseHead) (not write?)]
+        [_ false])
+      "invalid I/O phase")
+    (test.assert-i64-eq
+      error.counts.request-head-accepted
+      script-written
+      "exact accepted bytes")
+    (test.assert-i64-eq
+      error.counts.response-head-consumed
+      0
+      "invalid read never advances")
+    (test.assert-true
+      (match error.cause
+        [(HttpExchangeInvalidIoCount reported offered)
+          (and (= reported count) (> offered 0))]
+        [_ false])
+      "invalid I/O count")
+    (test.assert-true
+      (match error.retry-evidence
+        [(HttpExchangeBytesMayBeObserved) true]
+        [_ false])
+      "request progress evidence")))
+
+(define (assert-preflight-rejection
+  [headers : http.HttpHeaders]
+  [method : String]
+  [expected : i64]) : unit
+  (reset-script "" 0)
+  (match (start
+    (open-script (body.HttpBodyPlainTransport))
+    method
+    headers
+    (exchange.default-exchange-limits))
+    [(HttpExchangeRejected reason connection)
+      (test.assert-i64-eq
+        (match reason
+          [(HttpExchangeUnsupportedExpect) 1]
+          [(HttpExchangeUnsupportedConnect) 2]
+          [(HttpExchangeUnsupportedUpgrade) 3]
+          [(HttpExchangeInvalidRequest detail)
+            (match detail.kind
+              [(HttpRequestBodyPlanMismatch) 4]
+              [_ 0])]
+          [_ 0])
+        expected
+        "local request rejection")
+      (test.assert-i64-eq script-close-calls 0 "rejection retains connection")
+      (test.assert-i64-eq
+        (+ script-read-calls script-write-calls)
+        0
+        "invalid request performs no I/O")
+      (exchange.exchange-close connection)
+      (test.assert-i64-eq
+        script-close-calls
+        1
+        "returned connection closes once")]
+    [(HttpExchangeStarted pending)
+      (exchange.exchange-abandon-head pending)
+      (io.panic "unsupported request started")]))
+
+(define (interruption-fixtures) : unit
+  (reset-script "" 0)
+  (let
+    [error : exchange.HttpExchangeError
+      (head-failure
+        (default-start "GET" (body.HttpBodyPlainTransport))
+        (exchange.HttpExchangeCancel))]
+    (test.assert-i64-eq script-write-calls 0 "cancel before write")
+    (test.assert-true
+      (match error.retry-evidence
+        [(HttpExchangeNoBytesObserved) true]
+        [_ false])
+      "untouched transport evidence"))
+  (reset-script "" 0)
+  (set! script-write-limit 1)
+  (set! script-write-event-at 1)
+  (match (exchange.exchange-head-step
+    (default-start "GET" (body.HttpBodyPlainTransport))
+    (exchange.HttpExchangeContinue))
+    [(HttpExchangeHeadPending (HttpExchangeWritable) next)
+      (let
+        [error : exchange.HttpExchangeError
+          (head-failure next (exchange.HttpExchangeTimeout))]
+        (test.assert-true
+          (match error.cause
+            [(HttpExchangeTransport (HttpBodyTimeout)) true]
+            [_ false])
+          "write wait timeout")
+        (test.assert-i64-eq script-write-calls 1 "no retry while interrupted"))]
+    [_ (io.panic "missing write interest")])
+  (reset-script "" 0)
+  (set! script-read-event-at 1)
+  (match (exchange.exchange-head-step
+    (default-start "GET" (body.HttpBodyPlainTransport))
+    (exchange.HttpExchangeContinue))
+    [(HttpExchangeHeadPending (HttpExchangeAdvance) next)
+      (match (exchange.exchange-head-step next (exchange.HttpExchangeContinue))
+        [(HttpExchangeHeadPending (HttpExchangeReadable) waiting)
+          (let
+            [error : exchange.HttpExchangeError
+              (head-failure waiting (exchange.HttpExchangeCancel))]
+            (test.assert-true
+              (match error.phase
+                [(HttpExchangeResponseHead) true]
+                [_ false])
+              "head cancellation phase")
+            (test.assert-i64-eq
+              script-read-calls
+              1
+              "head cancellation before further read"))]
+        [_ (io.panic "missing read interest")])]
+    [_ (io.panic "missing write completion")])
+  (reset-script "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi" 0)
+  (let
+    [error : exchange.HttpExchangeError
+      (body-failure
+        (final-body
+          (advance-head (default-start "GET" (body.HttpBodyPlainTransport)) 0)
+          200)
+        (exchange.HttpExchangeCancel))]
+    (test.assert-i64-eq
+      script-read-calls
+      1
+      "body cancellation before further read")
+    (test.assert-i64-eq
+      error.counts.response-body-consumed
+      0
+      "cancel before buffered body")
+    (test.assert-true
+      (match error.cause
+        [(HttpExchangeBodyError detail)
+          (match detail.kind
+            [(HttpBodyIncomplete (HttpBodyCancelled)) true]
+            [_ false])]
+        [_ false])
+      "body cancellation terminal")))
+
+(define (cleanup-fixtures) : unit
+  (reset-script "" 0)
+  (with
+    ([_adapter
+        (script-adapter (body.HttpBodyPlainTransport))
+        exchange.close-adapter])
+    (test.assert-i64-eq script-close-calls 0 "live unopened adapter"))
+  (test.assert-i64-eq script-close-calls 1 "unopened adapter closes once")
+  (reset-script "" 0)
+  (with
+    ([_pending
+        (default-start "GET" (body.HttpBodyPlainTransport))
+        exchange.exchange-abandon-head])
+    (test.assert-i64-eq script-close-calls 0 "live pending head"))
+  (test.assert-i64-eq
+    (+ script-read-calls script-write-calls)
+    0
+    "pending drop performs no transfer")
+  (test.assert-i64-eq script-close-calls 1 "pending drop closes")
+  (reset-script "HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nabc" 0)
+  (let
+    [output : byte_buf.ByteBuf (byte_buf.from-array (__tl_make-array u8 1))]
+    (with
+      ([_step
+          (exchange.exchange-body-step
+            (final-body
+              (advance-head
+                (default-start "GET" (body.HttpBodyPlainTransport))
+                0)
+              200)
+            (exchange.HttpExchangeContinue)
+            (byte_buf.as-mut-bytes (&mut output)))
+          exchange.exchange-drop-body-step])
+      (assert-bytes (byte_buf.as-bytes (& output)) "a")
+      (test.assert-i64-eq script-close-calls 0 "live partial body")))
+  (test.assert-i64-eq script-close-calls 1 "abandoned partial body closes"))
+
+(define (bounded-io-fixture) : unit
+  (reset-script
+    "HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nabc"
+    (string-length "HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\n"))
+  (set! script-max-offer 3)
+  (let
+    [limits : exchange.HttpExchangeLimits (exchange.default-exchange-limits)]
+    [expected : String "abc"]
+    [empty : byte_buf.ByteBuf (byte_buf.new)]
+    [output : byte_buf.ByteBuf (byte_buf.from-array (__tl_make-array u8 3))]
+    (set! limits.io-bytes 3)
+    (match (exchange.exchange-body-step
+      (final-body
+        (advance-head
+          (started
+            (start
+              (open-script (body.HttpBodyPlainTransport))
+              "GET"
+              (http.headers-append
+                (request-headers)
+                (header "Content-Length" "0"))
+              limits))
+          0)
+        200)
+      (exchange.HttpExchangeContinue)
+      (byte_buf.as-mut-bytes (&mut empty)))
+      [(HttpExchangeBodyPending (HttpExchangeOutput) stream)
+        (set! script-read-event-at (+ script-read-calls 1))
+        (match (exchange.exchange-body-step
+          stream
+          (exchange.HttpExchangeContinue)
+          (byte_buf.as-mut-bytes (&mut output)))
+          [(HttpExchangeBodyPending (HttpExchangeReadable) next)
+            (assert-complete
+              (drain
+                next
+                (byte_buf.str-as-bytes (& expected))
+                0
+                2
+                (exchange.HttpExchangeContinue))
+              (- script-wire-length 3)
+              3
+              false
+              false)]
+          [_ (io.panic "missing body read interest")])]
+      [_ (io.panic "missing body output interest")])))
+
+(define (main) : i64
+  (layout-fixtures)
+  (completion-fixtures)
+  (reuse-fixture)
+  (failures-fixtures)
+  (bad-io-fixture 0 true)
+  (bad-io-fixture -1 true)
+  (bad-io-fixture 65537 true)
+  (bad-io-fixture 0 false)
+  (bad-io-fixture -1 false)
+  (bad-io-fixture 65537 false)
+  (assert-preflight-rejection
+    (http.headers-append (request-headers) (header "Expect" "100-continue"))
+    "GET"
+    1)
+  (assert-preflight-rejection (request-headers) "CONNECT" 2)
+  (assert-preflight-rejection
+    (http.headers-append (request-headers) (header "Connection" "Upgrade"))
+    "GET"
+    3)
+  (assert-preflight-rejection
+    (http.headers-append (request-headers) (header "Content-Length" "12"))
+    "GET"
+    4)
+  (interruption-fixtures)
+  (cleanup-fixtures)
+  (bounded-io-fixture)
+  42)

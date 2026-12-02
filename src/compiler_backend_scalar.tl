@@ -880,22 +880,14 @@
 
 ;; The x64 unwind format records a prologue of at most 255 bytes. Upper bounds
 ;; per instruction: pushq %rbp 1, movq %rsp, %rbp 3, the allocation 13 (the
-;; `__chkstk` probe sequence), each XMM `movdqu` save 10, the mode prologue 4,
-;; each GP `movq` save 8.
+;; `__chkstk` probe sequence), each XMM `movdqu` save 10, each GP `movq` save 8.
 (define compiler-backend-windows-prologue-limit : i64
   255)
 
 (define (compiler-backend-windows-framed-prologue-bound
   [xmm-count : i64]
-  [mode-prologue? : bool]
   [gp-count : i64]) : i64
-  (+
-    17
-    (* 10 xmm-count)
-    (if mode-prologue?
-      4
-      0)
-    (* 8 gp-count)))
+  (+ 17 (* 10 xmm-count) (* 8 gp-count)))
 
 (define (compiler-backend-windows-framed-save-error
   [symbol : (& symbol str)]
@@ -928,7 +920,6 @@
 (define (compiler-backend-windows-framed-save-splice
   [body : (& body str)]
   [base : i64]
-  [mode-prologue : (& mode-prologue str)]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [vars : i64]
   [frame : i64]
@@ -999,20 +990,11 @@
           " is missing from its shrink-wrapped body"))
       unit)
     (let
-      [start : i64
-        (if (and
-          (> gp-count 0)
-          (> (string.string-length mode-prologue) 0)
-          (string.is-string-prefix-at body mode-prologue base))
-          (+ base (string.string-length mode-prologue))
-          base)]
+      [start : i64 base]
       [pos : i64 start]
       [rows : String ""]
       [bound : i64
-        (compiler-backend-windows-framed-prologue-bound
-          xmm-count
-          (> start 0)
-          gp-count)]
+        (compiler-backend-windows-framed-prologue-bound xmm-count gp-count)]
       (if (and
         (string.eq error "")
         (> bound compiler-backend-windows-prologue-limit))
@@ -2323,6 +2305,21 @@
 (define (compiler-backend-emergency-text-park-allowed? [text : (& text str)]) : bool
   (not (be_operand.compiler-backend-string-contains? text "call")))
 
+;; The spelling an AVX2 emergency park saves and restores XMM-family REG under.
+;; Only a function with the upper-state duty
+;; (compiler-backend-function-bool-vzeroupper-calls) can hold a 256-bit value,
+;; so only it parks the whole %ymm register; anywhere else the VEX-encoded
+;; 128-bit form keeps the upper halves clean, and the function owes no
+;; `vzeroupper`.
+(define (compiler-backend-emergency-avx2-park-reg
+  [backend-state : be_state.CompilerBackendState]
+  [reg : i64]) : String
+  (if (be_state.compiler-backend-function-state-bool?
+    (be_state.compiler-backend-state-function-state backend-state)
+    be_state.compiler-backend-function-bool-vzeroupper-calls)
+    (be_operand.compiler-backend-vector-home-to-reg reg "ymm")
+    (compiler_abi.compiler-abi-register-spelling reg)))
+
 (define (compiler-backend-emergency-reg-save-asm
   [reg : i64]
   [offset : i64]
@@ -2341,7 +2338,7 @@
         [(Avx2)
           (str_cat.str-cat
             "    vmovdqu "
-            (be_operand.compiler-backend-vector-home-to-reg reg "ymm")
+            (compiler-backend-emergency-avx2-park-reg backend-state reg)
             ", "
             slot
             "\n")]
@@ -2374,7 +2371,7 @@
             "    vmovdqu "
             slot
             ", "
-            (be_operand.compiler-backend-vector-home-to-reg reg "ymm")
+            (compiler-backend-emergency-avx2-park-reg backend-state reg)
             "\n")]
         [(Avx512)
           (str_cat.str-cat
@@ -2924,6 +2921,19 @@
       source-function)
     (compiler_ir_types.compiler-ir-label "return")))
 
+;; `vzeroupper` when the function being emitted carries the AVX2 upper-state
+;; duty FLAG (compiler-backend-function-bool-vzeroupper-calls / -ret), else "".
+;; At a return or tail transfer it leads the epilogue, so the Win64 epilogue
+;; that follows keeps the shape its unwinder recognizes.
+(define (compiler-backend-vzeroupper-for
+  [backend-state : be_state.CompilerBackendState]
+  [flag : i64]) : String
+  (if (be_state.compiler-backend-function-state-bool?
+    (be_state.compiler-backend-state-function-state backend-state)
+    flag)
+    "    vzeroupper\n"
+    ""))
+
 (define (compiler-backend-inline-return-tail
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [vars : i64]
@@ -2938,6 +2948,9 @@
   [target : String]
   [backend-state : be_state.CompilerBackendState]) : String
   (str_cat.str-cat
+    (compiler-backend-vzeroupper-for
+      backend-state
+      be_state.compiler-backend-function-bool-vzeroupper-calls)
     (compiler-backend-emit-restore-callee-regs assignments vars backend-state)
     (str_cat.str-cat "    leave\n    jmp " target "\n" "")))
 
@@ -21046,32 +21059,40 @@
       (be_state.compiler-backend-function-state-string
         function-state
         be_state.compiler-backend-function-string-shrinkwrap-bare-label)]
-    (if (or
-      (and
-        (not (string.eq bare-label ""))
-        (be_operand.compiler-backend-string-prefix-at?
-          (compiler_ir_types.compiler-ir-label-text
-            (be_state.compiler-backend-function-state-i64
-              function-state
-              be_state.compiler-backend-function-i64-current-block-label))
-          bare-label
-          0))
-      (compiler-backend-swb-bare-label?
+    ;; Every return site leads with the upper-state duty, ahead of a shared
+    ;; return's `jmp` too: shrink-wrap tail duplication copies a site's body
+    ;; and gives it a bare `ret`.
+    (str_cat.str-cat
+      (compiler-backend-vzeroupper-for
         backend-state
-        (be_state.compiler-backend-function-state-i64
-          function-state
-          be_state.compiler-backend-function-i64-current-block-label)))
-      "    ret\n"
-      (if (compiler-backend-use-shared-return-count?
-        backend-state
-        assignments
-        return-count)
-        (str_cat.str-cat
-          "    jmp "
-          (compiler-backend-return-label backend-state source-function)
-          "\n"
-          "")
-        (compiler-backend-inline-return-tail assignments vars backend-state)))))
+        be_state.compiler-backend-function-bool-vzeroupper-ret)
+      (if (or
+        (and
+          (not (string.eq bare-label ""))
+          (be_operand.compiler-backend-string-prefix-at?
+            (compiler_ir_types.compiler-ir-label-text
+              (be_state.compiler-backend-function-state-i64
+                function-state
+                be_state.compiler-backend-function-i64-current-block-label))
+            bare-label
+            0))
+        (compiler-backend-swb-bare-label?
+          backend-state
+          (be_state.compiler-backend-function-state-i64
+            function-state
+            be_state.compiler-backend-function-i64-current-block-label)))
+        "    ret\n"
+        (if (compiler-backend-use-shared-return-count?
+          backend-state
+          assignments
+          return-count)
+          (str_cat.str-cat
+            "    jmp "
+            (compiler-backend-return-label backend-state source-function)
+            "\n"
+            "")
+          (compiler-backend-inline-return-tail assignments vars backend-state)))
+      "")))
 
 (define (compiler-backend-return-tail
   [backend-state : be_state.CompilerBackendState]

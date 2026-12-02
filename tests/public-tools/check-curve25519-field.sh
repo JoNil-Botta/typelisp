@@ -93,8 +93,14 @@ BEGIN {
     signature("pow22523_bang invert_or_zero_bang","PPP")
     sig["sqrt_ratio_bang"]="PPPP"
     split(target ~ /windows/ ? "rcx rdx r8 r9" : "rdi rsi rdx rcx", abi," ")
-    split("rax rbx rcx rdx rsi rdi rbp r8 r9 r10 r11 r12 r13 r14 r15",regs," ")
-    split(target ~ /windows/ ? "rax rcx rdx r8 r9 r10 r11" : "rax rcx rdx rsi rdi r8 r9 r10 r11",volatile," ")
+    split("rax rbx rcx rdx rsi rdi rbp r8 r9 r10 r11 r12 r13 r14 r15 xmm4 xmm5",regs," ")
+    split(target ~ /windows/ ? "rax rcx rdx r8 r9 r10 r11 xmm4 xmm5" : "rax rcx rdx rsi rdi r8 r9 r10 r11 xmm4 xmm5",volatile," ")
+}
+function gpr64(x) {
+    return x ~ /^%(r(ax|bx|cx|dx|di|si|bp|sp)|r([89]|1[0-5]))$/
+}
+function parkxmm(x) {
+    return x ~ /^%xmm[45]$/
 }
 function reg(x) {
     sub(/^%/,"",x)
@@ -257,6 +263,11 @@ function analyze(    i,k,op,ops,n,a,d,v,ret,t) {
             if(d !~ /^%/) fail("unsupported pop destination")
             writeval(d,state["stack" sp]+0,op); sp+=8
         } else if(op=="leaq") writeval(d,addr(a[1]),op)
+        else if(op=="movq" && n==2 && (parkxmm(a[1]) || parkxmm(d))) {
+            if(gpr64(a[1]) && a[1]!="%rsp" && parkxmm(d)) state[substr(d,2)]=state[reg(a[1])]+0
+            else if(parkxmm(a[1]) && gpr64(d)) writeval(d,state[substr(a[1],2)]+0,op)
+            else fail("unsupported xmm move")
+        }
         else if(op ~ /^mov(q|l|b|zbl)$/) writeval(d,value(a[1]),op)
         else if(op ~ /^(cmp|test)q$/) state["flags"]=(value(d)+value(a[1])>0)
         else if(op ~ /^(addq|subq|and[ql]|orq|xor[ql]|sh[lr]q|imulq|negq|notq)$/) {
@@ -328,9 +339,39 @@ EOF
     ); then exit 1; fi
     case "$diagnostic" in *"secret-dependent branch"*) ;; *) echo "$diagnostic" >&2; exit 1 ;; esac
 done
+# Taint must propagate through the emergency-park XMM registers and re-taint on calls.
+for setup in "movq $mask, %xmm4" "movq $arg, %xmm4
+    call _tl_crypto_curve25519_field_zero_bang"; do
+    if diagnostic=$(audit - 2>&1 <<EOF
+_tl_crypto_curve25519_field_select_bang:
+    subq \$136, %rsp
+    $setup
+    movq %xmm4, %rax
+    cmpq \$0, %rax
+    jne .Ldone
+.Ldone:
+    addq \$136, %rsp
+    ret
+EOF
+    ); then exit 1; fi
+    case "$diagnostic" in *"secret-dependent branch"*) ;; *) echo "$diagnostic" >&2; exit 1 ;; esac
+done
 # Unsupported forms must fail on their operand even when they carry public data.
-for instruction in 'movq $0, 0x28(%rsp)' 'popq 8(%rsp)'; do
-    case "$instruction" in popq*) expected='unsupported pop destination' ;; *) expected='unsupported stack address' ;; esac
+for instruction in \
+    'movq $0, 0x28(%rsp)' \
+    'popq 8(%rsp)' \
+    'movq %rax, %xmm0' \
+    'addq %xmm4, %rax' \
+    'movq (%rsp), %xmm4' \
+    'movq %xmm4, %rsp'; do
+    case "$instruction" in
+        popq*) expected='unsupported pop destination' ;;
+        *'(%rsp), %xmm4') expected='unsupported xmm move' ;;
+        *' %rsp') expected='unsupported stack pointer write' ;;
+        *'%xmm0') expected='unknown register xmm0' ;;
+        addq*) expected='unknown register xmm4' ;;
+        *) expected='unsupported stack address' ;;
+    esac
     if diagnostic=$(audit - 2>&1 <<EOF
 _tl_crypto_curve25519_field_select_bang:
     subq \$136, %rsp

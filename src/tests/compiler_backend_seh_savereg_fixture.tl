@@ -55,7 +55,6 @@
     (match (be_scalar.compiler-backend-windows-framed-save-splice
       body
       0
-      ""
       assignments
       vars
       frame

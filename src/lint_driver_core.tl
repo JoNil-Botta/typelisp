@@ -1449,6 +1449,7 @@
         cfgs
         (& (selfhost-lint-package-check-graph cfgs graph-options))
         job-state
+        cdiag.compiler-error-budget-default
         compiler_check_core.CompilerCheckPreparation.Unchanged)]))
 
 (define (selfhost-lint-extra-tli-error

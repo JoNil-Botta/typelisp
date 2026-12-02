@@ -1,0 +1,2 @@
+path	required	advisory	reason
+stdlib/tests/ssh_codec_api.tl	stage2-stdlib-modules-and-fixtures,stage2-stdlib-selfhost-verifier	@stdlib	Public contextual SSH message vectors and split-point regressions run in the stdlib fixture verifiers.

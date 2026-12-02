@@ -11670,12 +11670,14 @@
   (empty bool))
 
 ;; The `.seh_endproc` line that closes a function body (-1 when the body holds
-;; another `.seh_` directive or never closes), and whether the body calls or
-;; moves %rsp.
+;; another `.seh_` directive or never closes), whether the body calls or moves
+;; %rsp, and whether its last instruction is a `call` -- a call to a noreturn
+;; callee, whose return address is the function's end.
 (defstruct CompilerBackendWin64UnwindBody
   (close i64)
   (close-end i64)
-  (stack? bool))
+  (stack? bool)
+  (tail-call? bool))
 
 ;; One span of the group text the lowering replaces.
 (defstruct CompilerBackendWin64UnwindEdit
@@ -12085,12 +12087,24 @@
     [close : i64 -1]
     [close-end : i64 -1]
     [stack? : bool false]
+    [tail-call? : bool false]
     [done : bool false]
     [i : i64 start]
     (while (and (not done) (< i n))
       (let
         [e : i64 (compiler-backend-win64-line-end data i n)]
         [first : i64 (compiler-backend-cold-line-first data i e)]
+        (when
+          (and
+            (< first e)
+            (!= (be_state.compiler-backend-peephole-byte-at data first) 46)
+            (!= (be_state.compiler-backend-peephole-byte-at data first) 35)
+            (!=
+              (be_state.compiler-backend-peephole-byte-at
+                data
+                (- (compiler-backend-cold-line-last data first e) 1))
+              58))
+          (set! tail-call? (compiler-backend-cold-prefix? data first e "call")))
         (when
           (< first e)
           (if (= (be_state.compiler-backend-peephole-byte-at data first) 46)
@@ -12125,7 +12139,7 @@
                         "%rsp")))
                   (set! stack? true))))))
         (set! i (+ e 1))))
-    (CompilerBackendWin64UnwindBody close close-end stack?)))
+    (CompilerBackendWin64UnwindBody close close-end stack? tail-call?)))
 
 ;; The `.xdata` label of `info`, interning it in the emission's table on first
 ;; use when `publish?` is true; the returned flag says the record is new and
@@ -12312,16 +12326,25 @@
                         (-
                           (compiler-backend-cold-line-last data (+ first 10) e)
                           (+ first 10)))]
+                    ;; A body that ends in a call to a noreturn callee gets a
+                    ;; `ud2` after it, so the call's return address -- what
+                    ;; RtlLookupFunctionEntry is given for this frame while the
+                    ;; callee unwinds or captures a backtrace -- stays inside
+                    ;; the function's `.pdata` range instead of at its end.
                     [close-text : String
-                      (if (and pro.empty (not body.stack?))
-                        ""
-                        (compiler-backend-win64-unwind-close-text
-                          stream
-                          symbol
-                          (& comdat)
-                          (= ifdef-depth 0)
-                          (& pro)
-                          home))]
+                      (str_cat.str-cat
+                        (if body.tail-call?
+                          "    ud2\n"
+                          "")
+                        (if (and pro.empty (not body.stack?))
+                          ""
+                          (compiler-backend-win64-unwind-close-text
+                            stream
+                            symbol
+                            (& comdat)
+                            (= ifdef-depth 0)
+                            (& pro)
+                            home)))]
                     [j : i64 i]
                     ;; Drop every `.seh_` line of the prologue.
                     (while (< j pro.body)

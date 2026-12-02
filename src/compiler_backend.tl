@@ -20561,7 +20561,8 @@
 
 ;; Terminator classes the layout needs to tell apart: 0 = none (the block falls
 ;; through to its list successor and cannot be moved), 1 = Jump, 2 = two-arm
-;; branch, 3 = switch, 4 = leaves the function, 5 = a Jump that is the block's
+;; branch, 3 = switch, 4 = leaves the function (a return, a tail call, or a
+;; call typed `never`, which has no successor), 5 = a Jump that is the block's
 ;; only instruction -- a block that can emit nothing, so whatever precedes it
 ;; may in effect fall through past it to its target.
 (define (compiler-backend-placement-term-kind
@@ -20570,15 +20571,21 @@
     [n : i64 instrs.len]
     (if (= n 0)
       0
-      (match (array-ref instrs.slots (- n 1))
-        [(Jump _)
-          (if (= n 1)
-            5
-            1)]
-        [(or (Branch _ _ _) (TotalEnumBranch _ _ _)) 2]
-        [(or (Switch _ _ _ _) (TotalEnumSwitch _ _ _ _ _)) 3]
-        [(or (Return _) (TailCall _ _ _) (TailCallIndirect _ _ _)) 4]
-        [_ 0]))))
+      (let
+        [last : (& instrs compiler_ir_types.CompilerIrInstr)
+          (& (array-ref instrs.slots (- n 1)))]
+        (match last
+          [(Jump _)
+            (if (= n 1)
+              5
+              1)]
+          [(or (Branch _ _ _) (TotalEnumBranch _ _ _)) 2]
+          [(or (Switch _ _ _ _) (TotalEnumSwitch _ _ _ _ _)) 3]
+          [(or (Return _) (TailCall _ _ _) (TailCallIndirect _ _ _)) 4]
+          [_
+            (if (compiler_ir_types.compiler-ir-instr-terminator? last)
+              4
+              0)])))))
 
 (define (compiler-backend-placement-index-of
   [ids : (& ids backend_label_i64_map.Map)]

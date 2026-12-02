@@ -37,14 +37,49 @@
     (string.eq risk "resource-state")
     (string.eq risk "untrusted-input")))
 
+;; Check every distinct observation of a reviewed owner in the profile union.
+(define (check-identity
+  [owner : (& owner str)]
+  [fact : (& f strings.Vec)]
+  [pins : (& p index.Map)]
+  [identities : (& identities strings.Vec)]) : unit
+  (let
+    [pin (table.lookup pins owner)]
+    [generator (col fact 7)]
+    [item (col fact 8)]
+    [specialization (col fact 9)]
+    (cond
+      [(and
+          (string.eq (& generator) "-")
+          (string.eq (& item) "-")
+          (string.eq (& specialization) "-"))
+        (when (>= pin 0) (reject "expected generated declaration" owner))]
+      [(< pin 0) (reject "missing reviewed generated identity" owner)]
+      [else
+        (let
+          [observed
+            (cat.str-cat
+              (string.copy owner)
+              "\t"
+              generator
+              "\t"
+              item
+              "\t"
+              specialization)]
+          (unless
+            (string.eq (& observed) (col identities pin))
+            (reject "generated identity differs from review" owner)))])))
+
 (define (verify
   [facts : (& facts strings.Vec)]
   [rows : (& rows strings.Vec)]
   [evidence : (& evidence strings.Vec)]
-  [issues : (& issues strings.Vec)]) : unit
+  [issues : (& issues strings.Vec)]
+  [identities : (& identities strings.Vec)]) : unit
   (let
     [decls (index.with-capacity 128)]
     [owners (index.with-capacity 32)]
+    [pins (index.with-capacity 32)]
     [unknown (index.with-capacity 32)]
     [risks (index.with-capacity 32)]
     [gaps (index.with-capacity 32)]
@@ -113,6 +148,15 @@
                   (string.eq (col (& f) 5) "-")))
               (reject "missing contract" (& owner)))))
         (io.print "proof\t{}\n" line)))
+    (for [i (iterator.range 0 (strings.len identities))]
+      (let
+        [line (col identities i)]
+        [f (checked-fields (& line) 4)]
+        [owner (col (& f) 0)]
+        (when
+          (< (table.lookup (& owners) (& owner)) 0)
+          (reject "identity without proof owner" (& owner)))
+        (add! (&mut pins) (& owner) i)))
     (for [i (iterator.range 0 (strings.len evidence))]
       (let
         [line (col evidence i)]
@@ -146,18 +190,19 @@
           (string.eq (col (& f) 0) "decl")
           (let
             [owner (col (& f) 1)]
-            (when
-              (< (table.lookup (& owners) (& owner)) 0)
-              (io.print "coverage\t{}\tunreviewed\n" owner))))))))
+            (if (< (table.lookup (& owners) (& owner)) 0)
+              (io.print "coverage\t{}\tunreviewed\n" owner)
+              (check-identity (& owner) (& f) (& pins) identities))))))))
 
 (define (main) : i64
   (unless
-    (= (io.arg-count) 5)
-    (io.panic "usage: verify FACTS ROWS EVIDENCE OPEN-GAPS"))
+    (= (io.arg-count) 6)
+    (io.panic "usage: verify FACTS ROWS EVIDENCE OPEN-GAPS IDENTITIES"))
   (let
     [facts (table.lines (io.arg 1))]
     [rows (table.lines (io.arg 2))]
     [evidence (table.lines (io.arg 3))]
     [issues (table.lines (io.arg 4))]
-    (verify (& facts) (& rows) (& evidence) (& issues))
+    [identities (table.lines (io.arg 5))]
+    (verify (& facts) (& rows) (& evidence) (& issues) (& identities))
     0))

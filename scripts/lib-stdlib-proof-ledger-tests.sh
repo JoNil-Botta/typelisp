@@ -112,8 +112,9 @@ expect_failure 'unsafe callable' "$w/observe$suffix" "$w/changed.tl" linux
 # Blocked records retain named obligations and an offline issue relation.
 printf 'function:outer\tsafe-wrapper\tblocked\t-\t-\t-\tJoNil-Botta/typelisp#7463\n' > "$w/test.rows"
 printf 'function:outer\tmemory-validity\t-\t-\n' > "$w/test.evidence"
+: > "$w/test.identities"
 run_proof() {
-    "$w/verify$suffix" "$w/fixture.graph" "$1" "$2" "$3"
+    "$w/verify$suffix" "$w/fixture.graph" "$1" "$2" "$3" "$w/test.identities"
 }
 run_proof "$w/test.rows" "$w/test.evidence" "$tool/open-gaps.txt" > "$w/test.proofs"
 cat "$w/test.rows" "$w/test.rows" > "$w/duplicate"
@@ -155,3 +156,50 @@ expect_failure 'has state CLOSED' env PATH="$w/mock-bin:$PATH" scripts/verify-st
 printf '(cfg ledger-synthetic-new-feature (define answer : i64 1))\n' > "$w/new-cfg.tl"
 
 expect_failure 'unclassified cfg ledger-synthetic-new-feature' "$w/configs$suffix" "$w/new-cfg.tl" "$tool/configuration.tsv"
+
+# Keep the owner and evidence fixed while changing only observed metadata.
+identity_fixture=$tool/fixtures/generated-identity.tl
+identity_owner=function:generated.identity_fixture/constant
+identity_facts() {
+    "$w/observe$suffix" "$1" "$2" > "$w/identity.events"
+    awk -F '\t' -v owner="$identity_owner" '$1=="decl" && $2==owner' "$w/identity.events"
+}
+identity_facts "$identity_fixture" linux > "$w/decl"
+identity_facts "$identity_fixture" windows > "$w/absent"
+[ ! -s "$w/absent" ] || die 'fixture owner present on windows'
+cut -f2,8-10 "$w/decl" | sort -u > "$w/pin"
+printf '%s\tsafe-wrapper\tsubmitted\tunit input\treturns 42\t-\t-\n' "$identity_owner" > "$w/constant.rows"
+printf '%s\tmemory-validity\tpositive\tadversarial\n' "$identity_owner" > "$w/constant.evidence"
+check_constant() {
+    "$w/verify$suffix" "$1" "$w/constant.rows" "$w/constant.evidence" "$tool/open-gaps.txt" "$2" > /dev/null
+}
+# One profile may omit this owner. Where present, differing spans are fine.
+cat "$w/absent" "$w/decl" > "$w/several"
+check_constant "$w/several" "$w/pin"
+awk -F '\t' 'BEGIN {OFS=FS} {print; $5+=1; print}' "$w/decl" > "$w/several"
+check_constant "$w/several" "$w/pin"
+expect_failure 'unknown proof owner' check_constant "$w/empty" "$w/pin"
+expect_failure 'missing reviewed generated identity' check_constant "$w/decl" "$w/empty"
+# The macro deliberately ignores its argument. Changing it keeps the same
+# qualified function and body while the compiler emits a new specialization.
+sed 's/constant-module first/constant-module second/' "$identity_fixture" > "$w/changed.tl"
+identity_facts "$w/changed.tl" linux > "$w/mutated"
+expect_failure 'generated identity differs from review' check_constant "$w/mutated" "$w/pin"
+cut -f2,8-10 "$w/mutated" | sort -u > "$w/reviewed"
+check_constant "$w/mutated" "$w/reviewed"
+for column in 8 9; do
+    awk -F '\t' -v col="$column" 'BEGIN {OFS=FS} {$col=$col "-changed"; print}' "$w/decl" > "$w/mutated"
+    expect_failure 'generated identity differs from review' check_constant "$w/mutated" "$w/pin"
+    cat "$w/decl" "$w/mutated" > "$w/several"
+    expect_failure 'generated identity differs from review' check_constant "$w/several" "$w/pin"
+    cut -f2,8-10 "$w/mutated" | sort -u > "$w/reviewed"
+    check_constant "$w/mutated" "$w/reviewed"
+done
+awk -F '\t' 'BEGIN {OFS=FS} {$8=$9=$10="-"; print}' "$w/decl" > "$w/source-decl"
+expect_failure 'expected generated declaration' check_constant "$w/source-decl" "$w/pin"
+check_constant "$w/source-decl" "$w/empty"
+cat "$w/source-decl" "$w/decl" > "$w/several"
+expect_failure 'expected generated declaration' check_constant "$w/several" "$w/pin"
+cat "$w/pin" "$w/pin" > "$w/duplicate"
+expect_failure 'duplicate ID' check_constant "$w/decl" "$w/duplicate"
+expect_failure 'identity without proof owner' "$w/verify$suffix" "$w/decl" "$w/empty" "$w/empty" "$tool/open-gaps.txt" "$w/pin"

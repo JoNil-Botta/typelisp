@@ -28,6 +28,7 @@ collect() {
 }
 collect rows.d "$(printf 'owner\tclass\tdisposition\tpreconditions\tpostconditions\tcaller_obligations\tissue')" > "$w/rows"
 collect evidence.d "$(printf 'owner\trisk\tpositive\tadversarial')" > "$w/evidence"
+collect identities.d "$(printf 'owner\tgenerator\titem\tspecialization')" > "$w/identities"
 # The mechanics gap stays open while a root set and primitive policy are partial.
 { echo 'JoNil-Botta/typelisp#7463'; cut -f7 "$w/rows"; } > "$w/issue-fields"
 sed '/^-$/d' "$w/issue-fields" | sort -u > "$w/required-issues"
@@ -152,7 +153,7 @@ done
 sort -u "$w/repeat" > "$w/repeat.sorted"
 cmp "$w/profiles/linux-0.events" "$w/repeat.sorted" || die "nondeterministic checked facts"
 sort -u "$w/all" > "$w/union"
-"$w/verify$suffix" "$w/union" "$w/rows" "$w/evidence" "$tool/open-gaps.txt" > "$w/proofs"
+"$w/verify$suffix" "$w/union" "$w/rows" "$w/evidence" "$tool/open-gaps.txt" "$w/identities" > "$w/proofs"
 {
     printf 'schema\tstdlib-proof-ledger-v1\nscope\tchecked-import-closure\t%s/roots.tl\n' "$tool"
     cat "$w/matrix"

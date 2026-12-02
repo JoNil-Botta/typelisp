@@ -118,6 +118,21 @@ checked configuration fails. The current schema admits `safe-wrapper` and
 `unsafe-public-api` claims for source nodes. Compiler-private classifications
 require the separate admission proof from #7069.
 
+For each generated owner with a family row, record its checked `decl` fields
+`owner`, `generator`, `item` and `specialization` once in the family's
+`identities.d/` TSV. Use the header from `identities.d/schema.tsv`.
+This applies to both submitted and blocked rows, including partial evidence.
+Source declarations need no identity entry. An owner may be absent from
+some configurations. Every configuration in which it appears must agree
+with the reviewed tuple, independently of expansion path and span.
+
+Ordinary verification detects graph changes by comparing the ledger bytes.
+Regeneration replaces those bytes, but first compares all observed identities
+for reviewed owners with the family inputs. A change to any tuple field,
+or a transition between source and generated, requires the family reviewer
+to reassess the contract and evidence and update the identity entry. An owner
+absent from the entire matrix fails the existing proof-owner check.
+
 A `submitted` row needs preconditions, postconditions, at least one risk and
 two resolving evidence IDs for each named risk. Unsafe public APIs also need
 explicit caller obligations. Use `-` for an absent optional field. A

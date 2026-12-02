@@ -1491,6 +1491,22 @@ cat > "$DISCARDED_PROBE_SRC" <<'FIXTURE'
       (io.println "")
       0)))
 FIXTURE
+# A recoverable parse error per form. Loading finishes, but the root must
+# return before typechecking even the declarations parsed before the limit.
+budget_source="$WORKDIR/parse-budget.tl"
+printf '%s\n' '(define (unchecked) : i64 missing)' > "$budget_source"
+awk 'BEGIN { for (i = 0; i < 60; i++) print "(define)" }' >> "$budget_source"
+budget_status=0
+run_tracked "$PROFILE_BIN" check "$budget_source" --stdlib-root . --stdlib-root stdlib \
+    > "$CHECK_STDOUT" 2> "$CHECK_STDERR" || budget_status=$?
+[ "$budget_status" -eq 1 ] || fail "expected parse budget check to exit 1, got $budget_status"
+profile_rows "$CHECK_STDOUT" "$CHECK_STDERR" <<'ROWS'
+lines 1 error[E0900]
+has compile-profile|check.load|
+lacks compile-profile|check.typecheck|
+lacks compile-profile|typecheck.env.unbound_scans|
+ROWS
+
 echo "[compile-profile] check discarded operand probes build no unbound-name suggestion"
 run_logged "$DISCARDED_PROBE_STDOUT" "$DISCARDED_PROBE_STDERR" "discarded operand probe fixture check failed" \
     "$PROFILE_BIN" check "$DISCARDED_PROBE_SRC" --stdlib-root . --stdlib-root stdlib

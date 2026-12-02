@@ -1,0 +1,11 @@
+# Safety corpus cases: moving a `&mut` (or a value holding one) out of a box while a borrow of its referent is live, and the accepted twins whose borrow is dead or that copy a scalar out (#10433).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+boxed_ref_move_reborrowed_reject|check-fail|tests/safety/boxed_ref_move_reborrowed_reject.tl|tests/safety/boxed_ref_move_reborrowed_reject.tl:11:8|error[E0207]: typecheck: cannot move borrowed place `b`
+boxed_ref_move_reborrow_call_reject|check-fail|tests/safety/boxed_ref_move_reborrow_call_reject.tl|tests/safety/boxed_ref_move_reborrow_call_reject.tl:13:8|error[E0207]: typecheck: cannot move borrowed place `b`
+boxed_ref_move_shared_reject|check-fail|tests/safety/boxed_ref_move_shared_reject.tl|tests/safety/boxed_ref_move_shared_reject.tl:7:8|error[E0207]: typecheck: cannot move borrowed place `b`
+boxed_tuple_ref_move_reject|check-fail|tests/safety/boxed_tuple_ref_move_reject.tl|tests/safety/boxed_tuple_ref_move_reject.tl:10:8|error[E0207]: typecheck: cannot move borrowed place `b`
+boxed_ref_move_dead_ok|run-exit|tests/safety/boxed_ref_move_dead_ok.tl|5|-
+boxed_tuple_ref_move_dead_ok|run-exit|tests/safety/boxed_tuple_ref_move_dead_ok.tl|5|-
+boxed_ref_box_move_dead_ok|run-exit|tests/safety/boxed_ref_box_move_dead_ok.tl|5|-
+boxed_copy_read_borrowed_ok|run-exit|tests/safety/boxed_copy_read_borrowed_ok.tl|14|-

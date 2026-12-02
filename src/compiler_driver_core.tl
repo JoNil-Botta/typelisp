@@ -5721,7 +5721,7 @@
 ;; Serial preflight boundary: callers retain manifest/root/dependency strings,
 ;; while discovery owns every parsed node, interned name and derived surface.
 ;; Restore the enclosing session before freeing the temporary owners so the
-;; following doctest (including inline worker fallback) starts with live state.
+;; following doctest starts with live state.
 (define (compiler-driver-load-package-discovery-paths
   [input-path : String]
   [target : be_state.CompilerBackendTarget]

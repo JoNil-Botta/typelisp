@@ -298,43 +298,42 @@
       (hex-bytes "170303001235bd84847853245be28b2061320112abcf7b")]
     [part : record.TlsRecordEvent
       (require-event (record.unprotect reader (buf.as-bytes (& first))))]
-    (let
-      [event : record.TlsPeerKeyUpdate
-        (match (record.unprotect
-          (record.continue-read part)
-          (buf.as-bytes (& last)))
-          [(AuthenticatedKeyUpdate update) update]
-          [_ (io.panic "missing fragmented request")])]
-      (test.assert-i64-eq
-        (record.update-request (& event))
-        wire.key-update-requested
-        "framed request")
-      (test.assert-i64-eq
-        (cast (record.update-generation (& event)) : i64)
-        0
-        "old generation")
-      (test.assert-i64-eq
-        (cast (record.update-sequence (& event)) : i64)
-        1
-        "final record sequence")
-      (match (record.accept-key-update event)
-        [(PeerUpdated next)
-          (with
-            ([opened
-                (require-event (record.unprotect next (buf.as-bytes (& data))))
-                record.close-event])
-            (test.assert-i64-eq
-              (cast (record.event-generation (& opened)) : i64)
-              1
-              "read generation")
-            (test.assert-i64-eq
-              (cast (record.event-sequence (& opened)) : i64)
-              0
-              "updated sequence")
-            (assert-bytes
-              (record.event-content (& opened))
-              (buf.str-as-bytes "B")))]
-        [_ (io.panic "peer KeyUpdate refused")]))))
+    [event : record.TlsPeerKeyUpdate
+      (match (record.unprotect
+        (record.continue-read part)
+        (buf.as-bytes (& last)))
+        [(AuthenticatedKeyUpdate update) update]
+        [_ (io.panic "missing fragmented request")])]
+    (test.assert-i64-eq
+      (record.update-request (& event))
+      wire.key-update-requested
+      "framed request")
+    (test.assert-i64-eq
+      (cast (record.update-generation (& event)) : i64)
+      0
+      "old generation")
+    (test.assert-i64-eq
+      (cast (record.update-sequence (& event)) : i64)
+      1
+      "final record sequence")
+    (match (record.accept-key-update event)
+      [(PeerUpdated next)
+        (with
+          ([opened
+              (require-event (record.unprotect next (buf.as-bytes (& data))))
+              record.close-event])
+          (test.assert-i64-eq
+            (cast (record.event-generation (& opened)) : i64)
+            1
+            "read generation")
+          (test.assert-i64-eq
+            (cast (record.event-sequence (& opened)) : i64)
+            0
+            "updated sequence")
+          (assert-bytes
+            (record.event-content (& opened))
+            (buf.str-as-bytes "B")))]
+      [_ (io.panic "peer KeyUpdate refused")])))
 
 (define (check-trace [peer-update : bool]) : unit
   (let

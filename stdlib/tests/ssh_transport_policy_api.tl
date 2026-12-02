@@ -621,6 +621,70 @@
           (= (policy.discard-next? (& s)) (or (>= k 2) (>= h 2)))
           "guess uses literal first entries")))))
 
+(define (check-directional-boundaries) : unit
+  (let
+    [s (client)]
+    [empty (buf.new)]
+    (select-ordinary! (&mut s) false)
+    (send-init! (&mut s))
+    (test.assert-true
+      (is-rejected?
+        (policy.received!
+          (&mut s)
+          (codec.Frame
+            (codec.EcdhReply
+              (wire.SshSpan 0 0)
+              (wire.SshSpan 0 0)
+              (wire.SshSpan 0 0)))
+          (buf.as-bytes (& empty))
+          1
+          true))
+      "wrap before initial receive reset"))
+  (let
+    [s (client)]
+    [c (cookie)]
+    [k (ordinary false)]
+    (select-ordinary! (&mut s) false)
+    (send-init! (&mut s))
+    (verify-reply! (&mut s))
+    (receive-keys! (&mut s))
+    (match (recv-hex (&mut s) "0200000000")
+      [(Continue) unit]
+      [_ (io.panic "peer crossed NEWKEYS")])
+    (send-keys! (&mut s) false)
+    (test.assert-true
+      (policy.begin-rekey! (&mut s) (buf.as-bytes (& c)))
+      "local rekey")
+    (match (recv-hex (&mut s) "0600000003737368")
+      [(Continue) unit]
+      [_ (io.panic "in-flight service packet")])
+    (test.assert-true
+      (selected-ed? (recv (&mut s) (buf.as-bytes (& k)) 3 false))
+      "peer rekey")
+    (match (recv-hex (&mut s) "0300000000")
+      [(Continue) unit]
+      [_ (io.panic "generic transport during rekey")])
+    (test.assert-true
+      (is-rejected? (recv-hex (&mut s) "0600000003737368"))
+      "service packet after peer KEXINIT"))
+  (let
+    [s (client)]
+    (select-ordinary! (&mut s) true)
+    (send-init! (&mut s))
+    (verify-reply! (&mut s))
+    (match (send-hex (&mut s) "15")
+      [(ResetSendAndSendClientExtension) unit]
+      [_ (io.panic "announcement owed")])
+    (test.assert-true
+      (is-rejected? (send-hex (&mut s) "0200000000"))
+      "mandatory next send slot"))
+  (let
+    [s (client)]
+    (establish! (&mut s) false)
+    (test.assert-true
+      (is-rejected? (send-hex (&mut s) "15"))
+      "duplicate sent NEWKEYS")))
+
 (define (main) : i64
   (check-proposal)
   (check-intersections)
@@ -628,6 +692,7 @@
   (check-full-payload)
   (check-guess)
   (check-strict)
+  (check-directional-boundaries)
   (check-splits)
   (check-snapshots)
   (check-rekey)

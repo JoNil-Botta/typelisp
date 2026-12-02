@@ -142,6 +142,16 @@
     s.recv-keys
     (not s.owe-ext)))
 
+;: A locally initiated rekey can cross ordinary inbound packets sent under old keys.
+(define (peer-traffic? [s : (& Client)]) : bool
+  (or
+    s.recv-keys
+    (and
+      (not s.initial)
+      (match s.phase
+        [(AwaitOffer) true]
+        [_ false]))))
+
 ;: Start an exchange after an established one. For peer-initiated rekey, call
 ;: before submitting its decoded KEXINIT. A cookie/encoding error leaves the old state intact.
 (define (begin-rekey! [s : (&mut Client)] [cookie : (& bytes)]) : bool
@@ -228,11 +238,15 @@
       (Disconnected)]
     [(or (KexInit _) (EcdhReply _ _ _) (ExtInfo _)) (reject! s)]
     [(UserauthRequest _)
-      (unless (and (established? s) (not s.authenticated)) (return (reject! s)))
+      (unless (and s.send-keys (not s.authenticated)) (return (reject! s)))
       (set! s.auth-request true)
       (Continue)]
+    [(or (Ignore _) (Debug _ _ _) (Unimplemented _))
+      (if (or (not s.initial) s.send-keys)
+        (Continue)
+        (reject! s))]
     [_
-      (if (established? s)
+      (if s.send-keys
         (Continue)
         (reject! s))]))
 
@@ -246,8 +260,10 @@
         [_ false]))))
 
 ;: Consume exactly one complete, framed successor without any payload dispatch.
-(define (discard-guessed! [s : (&mut Client)]) : Action
-  (unless (discard-next? s) (return (reject! s)))
+(define (discard-guessed! [s : (&mut Client)] [wrapped : bool]) : Action
+  (unless
+    (and (discard-next? s) (not (and s.initial wrapped)))
+    (return (reject! s)))
   (set! s.discard false)
   (DiscardedGuess))
 
@@ -271,7 +287,8 @@
       [(Stopped) true]
       [_ false])
     (return (Rejected)))
-  (when s.discard (return (discard-guessed! s)))
+  (when (and s.initial (not s.recv-keys) wrapped) (return (reject! s)))
+  (when s.discard (return (discard-guessed! s wrapped)))
   (let
     [first-slot s.first-slot]
     (set! s.first-slot false)
@@ -282,7 +299,7 @@
         (Disconnected)]
       [(UnknownMessage number _)
         (if (and
-          (established? s)
+          (peer-traffic? s)
           (not s.await-success)
           (or (< number 30) (> number 49)))
           (Continue)
@@ -303,7 +320,7 @@
                 (match s.phase
                   [(AwaitOffer) true]
                   [_ false])
-                (or (not s.initial) (and (= sequence 0) (not wrapped))))
+                (or (not s.initial) (= sequence 0)))
               (return (reject! s)))
             (match (proposal.select raw (& peer) s.initial)
               [(NoMatch) (reject! s)]
@@ -358,14 +375,18 @@
                 (SnapshotChanged s.extensions.generation)])]
           [(UserauthSuccess)
             (unless
-              (and (established? s) s.auth-request (not s.authenticated))
+              (and (peer-traffic? s) s.auth-request (not s.authenticated))
               (return (reject! s)))
             (set! s.authenticated true)
             (set! s.await-success false)
             (Continue)]
           [(EcdhInit _) (reject! s)]
+          [(or (Ignore _) (Debug _ _ _) (Unimplemented _))
+            (if (or (not s.initial) s.recv-keys)
+              (Continue)
+              (reject! s))]
           [_
-            (if (established? s)
+            (if (peer-traffic? s)
               (Continue)
               (reject! s))])])))
 

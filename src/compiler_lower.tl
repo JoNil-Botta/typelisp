@@ -14414,7 +14414,8 @@
   [ctx : (& ctx tc_core.TcContext)]
   [state : LowerState]
   [label-prefix : String]
-  [expr : ast.AstExpr]) : LowerState
+  [expr : ast.AstExpr]
+  [path : i64]) : LowerState
   (let
     [pools : ast.AstNodePoolContext
       (tc_core.tc-context-pools
@@ -14427,7 +14428,9 @@
       (match (lower-ast-expr-location
         (& pools)
         expr
-        (lower-state-expression-source-path-id state))
+        (if (>= path 0)
+          path
+          (lower-state-expression-source-path-id state)))
         [(No) state]
         [(Some location)
           (let
@@ -14457,11 +14460,19 @@
   [ctx : (& ctx tc_core.TcContext)]
   [state : LowerState]
   [expr : ast.AstExpr]) : LowerState
+  (lower-state-record-latest-bounds-check-in-source ctx state expr -1))
+
+(define (lower-state-record-latest-bounds-check-in-source
+  [ctx : (& ctx tc_core.TcContext)]
+  [state : LowerState]
+  [expr : ast.AstExpr]
+  [path : i64]) : LowerState
   (lower-state-record-latest-bounds-check-named-at-expr
     ctx
     state
     "bounds_ok"
-    expr))
+    expr
+    path))
 
 (define (lower-state-finish-block [state : LowerState] [next-label : i64]) : LowerState
   (let
@@ -18858,6 +18869,7 @@
   [arr : ast.AstExpr]
   [index : ast.AstExpr]
   [origin : ast.AstExpr]
+  [origin-path : i64]
   [result-ty : ast.AstType]
   ;; A borrow of an owned handle is the handle itself. A stored reference
   ;; is borrowed as a reference to the slot, just like `replace!` addresses it.
@@ -18927,10 +18939,11 @@
                                 (Ok
                                   (lower-borrow-place-slot-reference
                                     scope.ctx
-                                    (lower-state-record-latest-bounds-check-at-expr
+                                    (lower-state-record-latest-bounds-check-in-source
                                       scope.ctx
                                       addr-state
-                                      origin)
+                                      origin
+                                      origin-path)
                                     elem-ptr
                                     (& elem-type)
                                     result-ty
@@ -18981,10 +18994,11 @@
                                 (Ok
                                   (lower-borrow-place-slot-reference
                                     scope.ctx
-                                    (lower-state-record-latest-bounds-check-at-expr
+                                    (lower-state-record-latest-bounds-check-in-source
                                       scope.ctx
                                       addr-state
-                                      origin)
+                                      origin
+                                      origin-path)
                                     elem-ptr
                                     (& elem-type)
                                     result-ty
@@ -19036,10 +19050,11 @@
                                 (Ok
                                   (lower-borrow-place-slot-reference
                                     scope.ctx
-                                    (lower-state-record-latest-bounds-check-at-expr
+                                    (lower-state-record-latest-bounds-check-in-source
                                       scope.ctx
                                       addr-state
-                                      origin)
+                                      origin
+                                      origin-path)
                                     elem-ptr
                                     (& fixed-elem-ty)
                                     result-ty
@@ -19072,6 +19087,26 @@
   [place : ast.AstExpr]
   [origin : ast.AstExpr]
   [result-ty : ast.AstType]) : ResultLowerExpr
+  ;; Place operands may enter a different file from the borrow.
+  (lower-borrow-place-address-in-source
+    ctx
+    state
+    env
+    type-env
+    place
+    origin
+    (lower-state-expression-source-path-id state)
+    result-ty))
+
+(define (lower-borrow-place-address-in-source
+  [ctx : tc_core.TcContext]
+  [state : LowerState]
+  [env : sym_i64_env.SymI64Env]
+  [type-env : tc_core.TcTypeEnv]
+  [place : ast.AstExpr]
+  [origin : ast.AstExpr]
+  [origin-path : i64]
+  [result-ty : ast.AstType]) : ResultLowerExpr
   (lower-with-expression-source
     state
     (lower-wrapped-expr-path ctx (& place) -1)
@@ -19082,6 +19117,7 @@
       type-env
       place
       origin
+      origin-path
       result-ty)))
 
 (define (lower-borrow-place-address-unwrapped
@@ -19091,19 +19127,21 @@
   [type-env : tc_core.TcTypeEnv]
   [place : ast.AstExpr]
   [origin : ast.AstExpr]
+  [origin-path : i64]
   [result-ty : ast.AstType]) : ResultLowerExpr
   (match (ast.ast-expr-unspan (& place))
     [(Var name)
       (if (tc_core.tc-dotted-local-field-name-id? ctx type-env name)
         (match (tc_core.tc-dotted-local-field-expr-id ctx type-env name)
           [(Ok virtual-id)
-            (lower-borrow-place-address
+            (lower-borrow-place-address-in-source
               ctx
               state
               env
               type-env
               (tc_core.tc-context-expr-get ctx virtual-id)
               origin
+              origin-path
               result-ty)]
           [(Err message)
             (Err (box (lower-diagnostic-at-expr ctx origin message)))])
@@ -19139,6 +19177,7 @@
           arr
           index
           origin
+          origin-path
           result-ty
           true))]
     [(BoxGet box-box)
@@ -25921,7 +25960,7 @@
   [arg-ty : ast.AstType]) : ResultLowerCallArg
   (let
     [operand : ast.AstExpr
-      (lower-context-expr-get
+      (tc_core.tc-context-expr-get
         scope.ctx
         (tc_core.tc-call-temporary-borrow-operand-id
           (tc_core.tc-context-expr-bases scope.ctx)
@@ -25932,20 +25971,23 @@
         (lower-global-shared-view arg-ty)
         (lower-global-shared-view operand))]
     [lowered : ResultLowerExpr
-      (match hint
-        [(ast.AstMaybeType.Some hint-ty)
-          (lower-expr-expected
-            scope.ctx
-            state
-            scope.env
-            scope.type-env
-            (& operand)
-            (&
-              (tc_core.tc-type-without-regions
-                (tc_core.tc-resolve-type scope.ctx hint-ty)))
-            operand)]
-        [(ast.AstMaybeType.No)
-          (lower-expr scope.ctx state scope.env scope.type-env operand)])]
+      (lower-with-expression-source
+        state
+        (lower-wrapped-expr-path scope.ctx (& arg) -1)
+        (match hint
+          [(ast.AstMaybeType.Some hint-ty)
+            (lower-expr-expected
+              scope.ctx
+              state
+              scope.env
+              scope.type-env
+              (& operand)
+              (&
+                (tc_core.tc-type-without-regions
+                  (tc_core.tc-resolve-type scope.ctx hint-ty)))
+              operand)]
+          [(ast.AstMaybeType.No)
+            (lower-expr scope.ctx state scope.env scope.type-env operand)]))]
     [lowered-operand (try lowered)]
     (match lowered-operand
       [(LowerExpr.Expr value-state value value-ty)
@@ -26179,10 +26221,7 @@
       (ResultLowerCallArgs.Err
         (box (lower-diagnostic "lower: constructor arity mismatch")))
       (let
-        [arg-id : i64
-          (lower-context-expr-transparent-id
-            scope.ctx
-            (ast.ast-expr-list-get args index 0))]
+        [arg-id : i64 (ast.ast-expr-list-get args index 0)]
         [arg : ast.AstExpr (tc_core.tc-context-expr-get scope.ctx arg-id)]
         [expected-id : i64
           (ast.ast-type-list-get types index (ast.ast-type-id-fallback))]
@@ -26678,10 +26717,7 @@
       (ResultLowerArgs.Err
         (box (lower-diagnostic "lower: constructor arity mismatch")))
       (let
-        [arg-id : i64
-          (lower-context-expr-transparent-id
-            scope.ctx
-            (ast.ast-expr-list-get args index 0))]
+        [arg-id : i64 (ast.ast-expr-list-get args index 0)]
         [arg : ast.AstExpr (tc_core.tc-context-expr-get scope.ctx arg-id)]
         [expected-id : i64
           (ast.ast-type-list-get types index (ast.ast-type-id-fallback))]
@@ -32506,7 +32542,8 @@
                                 scope.ctx
                                 loaded-state
                                 "str_bounds_ok"
-                                origin)
+                                origin
+                                -1)
                               value
                               ty))]))])]))
           (Err
@@ -32694,7 +32731,8 @@
         ctx
         copy-start
         "slice_view_ok"
-        origin)]
+        origin
+        -1)]
     (if (= (lower-type-size ctx elem-ty) 0)
       (Ok (lower-slice-view-pack checked-start src-ptr len-value result-ty))
       (match (lower-emit-elem-addr-gep
@@ -32973,7 +33011,8 @@
           (lower-state-emit (lower-oob-abort fail-start) (Jump ok-label))
           ok-label)
         "slice_split_at_ok"
-        origin)]
+        origin
+        -1)]
     (match (lower-emit-binop-borrowed ok-start Sub src-len (& mid) (& (I64)))
       [(Expr remaining-state remaining _)
         (if (= (lower-type-size ctx elem-ty) 0)
@@ -42570,6 +42609,7 @@
                 arr
                 index
                 origin
+                -1
                 (tc_core.tc-type-without-regions elem-ty)
                 false)])]
         [(Err message)

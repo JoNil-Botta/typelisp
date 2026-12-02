@@ -122,8 +122,8 @@ cmp target/exp/field/replay.bin tests/integration/curve25519_vectors.bin
 Add each reviewed production importer's path to
 `tests/fixtures/curve25519/importers.expected`.
 The gate checks qualified field members and single-item imports against
-the adapter API. Only `left`, `right` and `result-slot` expose tight
-workspace operands, at word offsets 90, 100 and 110. The loose operand
+the adapter API. The original workspace exposes tight operands through
+`left`, `right` and `result-slot`, at word offsets 90, 100 and 110. The loose operand
 starts at word 120. The kernel constructs its scratch
 handles at literal offsets within the first 90 words.
 
@@ -134,7 +134,8 @@ outside the module, and reject loose operands for square and 31- or
 The no-entry x86-64 fixture retains individual function bodies even when a
 consumer inlines them. At opt1 and opt2 the checker propagates secret-data
 taint from operand loads and mask arguments through registers, spills and
-control-flow joins. If a body forms a stack address, an indirect store or
+control-flow joins. It follows 64-bit GP transfers through XMM4 and XMM5
+and treats both registers as clobbered across calls on both ABIs. If a body forms a stack address, an indirect store or
 call taints its entire frame. Calls to field helpers that form stack addresses
 require a new audit. The checker verifies memory addresses, conditional branches,
 shift counts and the public parameters of direct calls. Unknown
@@ -145,3 +146,12 @@ scrubber in that order. Each protocol consumer must include its callback
 frame when checking the depth against the scrubber’s covered interval. The check
 covers the current Linux and Windows machine schedules. It does not model
 processor timing, speculation, fault leakage or future protocol callers.
+
+The reviewed X25519 importer also uses `with-secret-field-quad!`. It validates
+64 initialized codec bytes and 1,456 bytes of capacity, then lends the callback
+an array of four additional tight handles. Their ten-word ranges start at work
+offsets 130, 140, 150 and 160. The callback receives the original three codecs
+and workspace as in `with-secret-field!`. The adapter zeroes the 80 operand
+words before calling it, then volatile-wipes all 170 work words and scrubs the
+retired stack. Only the handles have public stack storage. Their digits remain
+in the borrowed secret owner.

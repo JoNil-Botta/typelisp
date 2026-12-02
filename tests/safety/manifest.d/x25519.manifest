@@ -1,0 +1,17 @@
+x25519_second_agree_reject|check-fail|tests/safety/x25519_second_agree_reject.tl|-|use of moved value `key`
+x25519_public_after_agree_reject|check-fail|tests/safety/x25519_public_after_agree_reject.tl|-|use of moved value `key`
+x25519_shared_reuse_reject|check-fail|tests/safety/x25519_shared_reuse_reject.tl|-|use of moved value `shared`
+x25519_key_clone_reject|check-fail|tests/safety/x25519_key_clone_reject.tl|-|gen-clone: unsupported cleanup-owning type struct_22_stdlibZ2ecrypto_x255199_Ephemeral at clone.deep
+x25519_shared_clone_reject|check-fail|tests/safety/x25519_shared_clone_reject.tl|-|gen-clone: unsupported cleanup-owning type struct_22_stdlibZ2ecrypto_x2551912_SharedSecret at clone.deep
+x25519_shared_field_reject|check-fail|tests/safety/x25519_shared_field_reject.tl|-|cannot access a private field of stdlib.crypto_x25519/SharedSecret with an opaque field outside its module family
+x25519_key_field_reject|check-fail|tests/safety/x25519_key_field_reject.tl|-|cannot access a private field of stdlib.crypto_x25519/Ephemeral with an opaque field outside its module family
+x25519_forge_key_reject|check-fail|tests/safety/x25519_forge_key_reject.tl|-|cannot construct stdlib.crypto_x25519/Ephemeral with an opaque field outside its module family
+x25519_forge_shared_reject|check-fail|tests/safety/x25519_forge_shared_reject.tl|-|cannot construct stdlib.crypto_x25519/SharedSecret with an opaque field outside its module family
+x25519_key_debug_reject|check-fail|tests/safety/x25519_key_debug_reject.tl|-|format: Debug is not implemented for nominal type Ephemeral in canonical module stdlib.crypto_x25519; expected debug or debug-Ephemeral : (-> (& Ephemeral) (&mut stdlib.format.Formatter) stdlib.format.DebugContext stdlib.format.FormatResult)
+x25519_shared_debug_reject|check-fail|tests/safety/x25519_shared_debug_reject.tl|-|format: Debug is not implemented for nominal type SharedSecret in canonical module stdlib.crypto_x25519; expected debug or debug-SharedSecret : (-> (& SharedSecret) (&mut stdlib.format.Formatter) stdlib.format.DebugContext stdlib.format.FormatResult)
+x25519_test_key_reject|check-fail|tests/safety/x25519_test_key_reject.tl|-|unbound name x.test-key
+x25519_injected_source_reject|check-fail|tests/safety/x25519_injected_source_reject.tl|-|unbound name x.Seed
+x25519_derive_private_reject|check-fail|tests/safety/x25519_derive_private_reject.tl|-|which holds by value the opaque type stdlib.crypto_x25519/Derivation outside its module family
+x25519_shared_eq_hook_reject|check-fail|tests/safety/x25519_shared_eq_hook_reject.tl|-|eq.gen: SharedSecret must be generated in its canonical owner module stdlib.crypto_x25519 (current module <root>)
+x25519_shared_hash_hook_reject|check-fail|tests/safety/x25519_shared_hash_hook_reject.tl|-|hash.gen: SharedSecret must be generated in its canonical owner module stdlib.crypto_x25519 (current module <root>)
+x25519_test_derive_reject|check-fail|tests/safety/x25519_test_derive_reject.tl|-|unbound name x.test-derive!

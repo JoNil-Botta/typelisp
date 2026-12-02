@@ -219,21 +219,24 @@
   (let
     [count : i64 builder.count]
     [slots : (__tl_dyn-array n.NativeLinkEvent) builder.slots]
-    (when (= count (array-length slots)) (return slots))
-    (let
-      [events : (__tl_dyn-array n.NativeLinkEvent)
-        (__tl_make-array n.NativeLinkEvent count)]
-      (for [i (iterator.range 0 count)]
-        (set!
-          (array-ref events i)
-          (replace!
-            (array-ref slots i)
-            (n.NativeLinkEvent
-              (cast 0 : u64)
-              ""
-              (n.CommandLineOrigin (cast 0 : u64))
-              (n.ForcedUndefined "")))))
-      events)))
+    (if (= count (array-length slots))
+      slots
+      (let
+        [events : (__tl_dyn-array n.NativeLinkEvent)
+          (__tl_make-array n.NativeLinkEvent count)]
+        [i : i64 0]
+        (while (< i count)
+          (set!
+            (array-ref events i)
+            (replace!
+              (array-ref slots i)
+              (n.NativeLinkEvent
+                (cast 0 : u64)
+                ""
+                (n.CommandLineOrigin (cast 0 : u64))
+                (n.ForcedUndefined ""))))
+          (set! i (+ i 1)))
+        events))))
 
 ;: Finish binds the exact canonical profile digest. Semantic admission remains
 ;: explicit through core.validate, so unsupported requests retain diagnostics.

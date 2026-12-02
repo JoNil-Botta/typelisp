@@ -130,22 +130,26 @@
   [v : (&mut v NativeLinkValidation)]
   [cost : i64]
   [event : i64]) : bool
-  (when (< v.work-left 0) (return false))
-  (when
-    (> cost v.work-left)
-    (diagnose!
-      v
-      (ResourceLimit)
-      "validation.work"
-      event
-      "semantic scan budget exceeded")
-    (set! v.work-left -1)
-    (return false))
-  (set! v.work-left (- v.work-left cost))
-  true)
+  (if (< v.work-left 0)
+    false
+    (if (<= cost v.work-left)
+      (begin
+        (set! v.work-left (- v.work-left cost))
+        true)
+      (begin
+        (diagnose!
+          v
+          (ResourceLimit)
+          "validation.work"
+          event
+          "semantic scan budget exceeded")
+        (set! v.work-left -1)
+        false))))
 
 (defmacro (scan-step [validation : Expr] [cost : Expr] [event : Expr]) : unit
-  `(when (not (charge-work! ,validation ,cost ,event)) (break)))
+  `(if (charge-work! ,validation ,cost ,event)
+    unit
+    (break)))
 
 (define (comparison-work [left : (& l str)] [right : (& r str)]) : i64
   (let
@@ -1804,10 +1808,17 @@
 (define (same-identity?
   [a : (& a n.ContentIdentity)]
   [b : (& b n.ContentIdentity)]) : bool
-  (when (!= a.algorithm-version b.algorithm-version) (return false))
-  (for [i (iterator.range 0 32)]
-    (when (!= (array-ref a.sha256 i) (array-ref b.sha256 i)) (return false)))
-  true)
+  (if (!= a.algorithm-version b.algorithm-version)
+    (return false)
+    unit)
+  (let
+    [i : i64 0]
+    (while (< i 32)
+      (if (!= (array-ref a.sha256 i) (array-ref b.sha256 i))
+        (return false)
+        unit)
+      (set! i (+ i 1)))
+    true))
 
 (define (same-content?
   [a : (& a n.ExpectedContent)]

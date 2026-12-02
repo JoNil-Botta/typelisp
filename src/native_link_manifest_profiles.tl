@@ -12,45 +12,44 @@
 
 ;; SHA-256 of the independent kind-2 wire goldens for the reserved v1 records.
 (define (reserved-profile-identity [id : (& str)]) : ReservedProfileIdentity
-  (cond
-    [(string.eq id "typelisp-freestanding-linux-x86_64-v1")
-      (let
-        [sha256 : (Array u8 32)
-          (array
-            120
-            210
-            138
-            150
-            140
-            213
-            229
-            9
-            98
-            111
-            228
-            133
-            133
-            231
-            156
-            203
-            83
-            0
-            84
-            45
-            51
-            88
-            33
-            248
-            248
-            133
-            187
-            149
-            6
-            253
-            224
-            163)]
-        (ReservedProfile (n.ContentIdentity (cast 1 : u32) sha256)))]
-    [(string.eq id "typelisp-freestanding-windows-x86_64-v1")
+  (if (string.eq id "typelisp-freestanding-linux-x86_64-v1")
+    (let
+      [sha256 : (Array u8 32)
+        (array
+          120
+          210
+          138
+          150
+          140
+          213
+          229
+          9
+          98
+          111
+          228
+          133
+          133
+          231
+          156
+          203
+          83
+          0
+          84
+          45
+          51
+          88
+          33
+          248
+          248
+          133
+          187
+          149
+          6
+          253
+          224
+          163)]
+      (ReservedProfile (n.ContentIdentity (cast 1 : u32) sha256)))
+    (if (string.eq id "typelisp-freestanding-windows-x86_64-v1")
       (let
         [sha256 : (Array u8 32)
           (array
@@ -86,8 +85,8 @@
             229
             53
             213)]
-        (ReservedProfile (n.ContentIdentity (cast 1 : u32) sha256)))]
-    [else (CustomProfile)]))
+        (ReservedProfile (n.ContentIdentity (cast 1 : u32) sha256)))
+      (CustomProfile))))
 
 (define (freestanding-profile [target : n.NativeTarget]) : n.NativeToolchainProfile
   (let

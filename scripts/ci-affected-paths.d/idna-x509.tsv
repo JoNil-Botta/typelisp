@@ -1,0 +1,3 @@
+path	required	advisory	reason
+stdlib/net_idna_x509.tl	stage2-idna-runtime	-	Opt-in handoff from a checked lookup domain to an owned X.509 DNS reference.
+stdlib/x509.tl	stage2-idna-runtime	-	Public reference model and SAN matching consumed by the IDNA handoff.

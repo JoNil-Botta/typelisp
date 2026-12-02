@@ -1,0 +1,37 @@
+Report { lookup: {(42,): [42, "line\nbreak"], "off\tline": {true, (-17,)}}, active: true }
+Report {
+    lookup: {
+        (
+            42,
+        ): [
+            42,
+            "line\nbreak",
+        ],
+        "off\tline": {
+            true,
+            (
+                -17,
+            ),
+        },
+    },
+    active: true,
+}
+Report { lookup: {(2a,): [2a, "line\nbreak"], "off\tline": {true, (ef,)}}, active: true }
+Report { lookup: {(2A,): [2A, "line\nbreak"], "off\tline": {true, (EF,)}}, active: true }
+Report {
+    lookup: {
+        (
+            0x2A,
+        ): [
+            0x2A,
+            "line\nbreak",
+        ],
+        "off\tline": {
+            true,
+            (
+                0xEF,
+            ),
+        },
+    },
+    active: true,
+}

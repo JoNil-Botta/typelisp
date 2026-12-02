@@ -187,6 +187,7 @@ net/ip.tl
 net/dns_name.tl
 net/resolver_config.tl
 net/resolver_config_linux.tl
+net/resolver_policy.tl
 net/tls_transcript.tl
 net/tls_wire.tl
 net/url.tl

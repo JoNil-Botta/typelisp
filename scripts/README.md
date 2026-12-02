@@ -576,8 +576,9 @@ declaration is stale, when a host has more than two lanes, or when
 `linux-self-compile-measurement`. Every lane and aggregator runs it, so a new
 `scripts/ci-gates.d/<id>.tsv` file needs a lane before CI can pass. `ci-lane.sh setup LANE`
 gives the workflow a lane's gates and needs. Build-invariance uses four workers
-in its hosted lane. Its catalog reservation lets other gates start when their
-reservations fit the lane budget. Local runs keep their own worker settings.
+on the four-vCPU `linux-1` runner. It reserves the full 14336 MiB lane budget
+so those workers run without competing with other gates. Local runs keep their
+own worker settings.
 
 Each lane seals a receipt into its compiler stage envelope: its plan, its
 `--gates` request, every planned gate's result (`ci-verify.sh` writes

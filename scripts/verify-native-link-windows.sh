@@ -630,6 +630,36 @@ cmp "$WORKDIR/foreign-first.lib" "$LINK_LIB_DIR/ffi_add7.lib"
 echo "[windows-native-link:$SMOKE_NAME] smoke passed"
 }
 
+inspect_msvc_archive() (
+    msvc_tools=$(dirname "$(to_unix_path "$MSVC_ARCHIVE_LINK")")
+    archive_win=$(to_windows_path "$ARCHIVE_LIB")
+    export PATH="$msvc_tools:$PATH" MSYS2_ARG_CONV_EXCL='*'
+
+    MSVC_MEMBERS="$ARCHIVE_WORKDIR/msvc-members.txt"
+    if ! "$msvc_tools/lib.exe" /NOLOGO /LIST "$archive_win" > "$MSVC_MEMBERS" 2>&1 ||
+        [ "$(tr -d '\r' < "$MSVC_MEMBERS" | awk 'NF { print $1 }')" != 000_archive_lib_src_lib.obj ]; then
+        cat "$MSVC_MEMBERS" >&2
+        fail "MSVC lib.exe did not list the expected archive member"
+    fi
+
+    MSVC_INDEX="$ARCHIVE_WORKDIR/msvc-linkermember.txt"
+    if ! "$msvc_tools/dumpbin.exe" /NOLOGO /LINKERMEMBER:2 "$archive_win" > "$MSVC_INDEX" 2>&1 ||
+        ! awk -v prefix=_tl___tl_package_archive_5flib_2fsrc_2flib_2etl_3a_3aarchive_2d '
+            { sub(/\r$/, "") }
+            $2 == prefix "answer" || $2 == prefix "base" {
+                if ($1 !~ /^0*1$/) bad_index = 1
+                symbols[$2]++
+            }
+            END { exit !(symbols[prefix "answer"] == 1 && symbols[prefix "base"] == 1 && !bad_index) }
+        ' "$MSVC_INDEX"; then
+        cat "$MSVC_INDEX" >&2
+        fail "MSVC dumpbin did not index both archive exports under member 1"
+    fi
+    cmp -s "$ARCHIVE_WORKDIR/archive-first.lib" "$ARCHIVE_LIB" ||
+        fail "MSVC inspection changed the archive bytes"
+    echo "[windows-native-archive:$ARCHIVE_SMOKE_NAME] MSVC member and index inspection passed"
+)
+
 run_windows_archive_smoke() (
     ARCHIVE_SMOKE_NAME=$1
     ARCHIVER_OVERRIDE=$2
@@ -723,15 +753,15 @@ EOF
     if ! cmp -s "$ARCHIVE_WORKDIR/archive-first.lib" "$ARCHIVE_LIB"; then
         fail "clean package builds produced nondeterministic .lib archives ($ARCHIVE_SMOKE_NAME)"
     fi
+    if [ "$ARCHIVE_SMOKE_NAME" = poisoned ]; then
+        inspect_msvc_archive
+    fi
 
     # Auto-discovery may legitimately fall back to LLD. Exercise the installed
     # MSVC toolchain explicitly for the consumer that requires link.exe.
     if [ "$EXPECTED_LINKER" = link ]; then
-        "$ROOT/scripts/ci-msvc-x64-link-env.sh" > "$ARCHIVE_WORKDIR/msvc.env"
-        TYPELISP_WINDOWS_LINK=$(sed -n 's/^TYPELISP_WINDOWS_LINK=//p' "$ARCHIVE_WORKDIR/msvc.env" | tr -d '\r')
-        LIB=$(sed -n 's/^LIB=//p' "$ARCHIVE_WORKDIR/msvc.env" | tr -d '\r')
-        [ -n "$TYPELISP_WINDOWS_LINK" ] && [ -n "$LIB" ] || fail "incomplete MSVC linker environment"
-        export TYPELISP_WINDOWS_LINK LIB
+        printf '%s\n' "$MSVC_ARCHIVE_ENV" > "$ARCHIVE_WORKDIR/msvc.env"
+        export TYPELISP_WINDOWS_LINK="$MSVC_ARCHIVE_LINK" LIB="$MSVC_ARCHIVE_LIB"
     fi
 
     if ! "$COMPILER" build --manifest-path "$ARCHIVE_APP_PKG/typelisp.pkg" \
@@ -876,6 +906,11 @@ if [ -z "$LLD_LINK_COMMAND" ]; then
     fail "missing linker fallback: lld-link"
 fi
 run_windows_link_smoke lld-link "$LLD_LINK_COMMAND"
+
+MSVC_ARCHIVE_ENV=$("$ROOT/scripts/ci-msvc-x64-link-env.sh")
+MSVC_ARCHIVE_LINK=$(printf '%s\n' "$MSVC_ARCHIVE_ENV" | sed -n 's/^TYPELISP_WINDOWS_LINK=//p' | tr -d '\r')
+MSVC_ARCHIVE_LIB=$(printf '%s\n' "$MSVC_ARCHIVE_ENV" | sed -n 's/^LIB=//p' | tr -d '\r')
+[ -n "$MSVC_ARCHIVE_LINK" ] && [ -n "$MSVC_ARCHIVE_LIB" ] || fail "incomplete MSVC linker environment"
 
 TYPELISP_WINDOWS_LINK= sh scripts/verify-package-debug-pdb.sh \
     "$COMPILER" "$ROOT/target/native-link-windows-msvc-auto" link

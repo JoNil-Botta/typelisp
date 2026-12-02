@@ -13355,7 +13355,7 @@
     CompilerDebugPoint
     CompilerMaybeSourceLocation)
   (Exit i64 CompilerDebugPoint)
-  (Binding i64 i64 String i64 i64 CompilerMaybeSourceLocation)
+  (Binding i64 String i64 i64 CompilerMaybeSourceLocation)
   (Location i64 CompilerDebugPoint CompilerDebugLocation))
 
 ;; Row indices are job-local identities. Scope and binding IDs occupy
@@ -13372,8 +13372,8 @@
     [(Enter parent kind function point source)
       (Enter parent kind function point source)]
     [(Exit scope point) (Exit scope point)]
-    [(Binding scope name spelling type-id param source)
-      (Binding scope name (string.copy (& spelling)) type-id param source)]
+    [(Binding scope spelling type-id param source)
+      (Binding scope (string.copy (& spelling)) type-id param source)]
     [(Location binding point location) (Location binding point location)]))
 
 (define (compiler-debug-bindings-push!
@@ -13429,11 +13429,82 @@
     [(Address var) (str_cat.str-cat "address %" (string.int->string var))]
     [(Moved) "moved"]))
 
+(defstruct CompilerDebugPointBounds
+  (functions ir_i64_i64_map.Map)
+  (blocks (__tl_dyn-array ir_i64_i64_map.Map)))
+
+(define (compiler-debug-block-bounds [blocks : (& CompilerIrBlockList)]) : ir_i64_i64_map.Map
+  (match blocks
+    [(Array seq)
+      (let
+        [n : i64 (compiler-ir-block-seq-count seq)]
+        [bounds : ir_i64_i64_map.Map
+          (ir_i64_i64_map.with-capacity (+ (* n 2) 1))]
+        (for [i (iterator.range 0 n)]
+          (match (compiler-ir-block-seq-borrow seq i)
+            [(Block label instrs)
+              (ir_i64_i64_map.insert-ref!
+                (&mut bounds)
+                label
+                (compiler-ir-instr-seq-count instrs))]))
+        bounds)]))
+
+(define (compiler-debug-point-bounds
+  [program : (& CompilerIrProgram)]
+  [enabled? : bool]) : CompilerDebugPointBounds
+  (match program
+    [(Program _ functions _ _)
+      (let
+        [n : i64
+          (if enabled?
+            functions.len
+            0)]
+        [symbols : ir_i64_i64_map.Map
+          (ir_i64_i64_map.with-capacity (+ (* n 2) 1))]
+        [blocks : (__tl_dyn-array ir_i64_i64_map.Map)
+          (__tl_make-array ir_i64_i64_map.Map n)]
+        (for [i (iterator.range 0 n)]
+          (match (compiler-ir-function-seq-borrow functions i)
+            [(Function symbol _ _ _ body _ _)
+              (ir_i64_i64_map.insert-ref! (&mut symbols) symbol i)
+              (set! (array-ref blocks i) (compiler-debug-block-bounds body))]))
+        (CompilerDebugPointBounds symbols blocks))]))
+
+;; The block label and instruction boundary must exist in the function
+;; being printed. Labels such as entry are shared by different functions.
+(define (compiler-debug-point-valid?
+  [bounds : (& CompilerDebugPointBounds)]
+  [function : i64]
+  [point : CompilerDebugPoint]) : bool
+  (let
+    [i : i64 (ir_i64_i64_map.get-value-or (& bounds.functions) function -1)]
+    (and
+      (>= i 0)
+      (>= point.index 0)
+      (<=
+        point.index
+        (ir_i64_i64_map.get-value-or
+          (& (array-ref bounds.blocks i))
+          point.block
+          -1)))))
+
+(define (compiler-debug-scope-function
+  [bindings : (& CompilerDebugBindings)]
+  [scope : i64]) : i64
+  (if (>= scope 0)
+    (match (& (array-ref bindings.slots scope))
+      [(Enter _ _ function _ _) function]
+      [_ -1])
+    -1))
+
 (define (compiler-debug-bindings-render
   [bindings : (& bindings CompilerDebugBindings)]
   [graph : (& graph CompilerDebugTypeGraph)]
+  [program : (& CompilerIrProgram)]
   [lowered-coordinates? : bool]) : String
   (let
+    [bounds : CompilerDebugPointBounds
+      (compiler-debug-point-bounds program lowered-coordinates?)]
     [buf : text_buf.TextBuf
       (text_buf.append
         (text_buf.empty)
@@ -13457,7 +13528,7 @@
                 (compiler-ir-symbol-text function)
                 " source="
                 (compiler-debug-source-render source)
-                (if lowered-coordinates?
+                (if (compiler-debug-point-valid? (& bounds) function point)
                   (str_cat.str-cat " at=" (compiler-debug-point-render point))
                   "")
                 "\n")]
@@ -13466,11 +13537,15 @@
                 (str_cat.str-cat
                   "  end "
                   (string.int->string scope)
-                  " at="
-                  (compiler-debug-point-render point)
+                  (if (compiler-debug-point-valid?
+                    (& bounds)
+                    (compiler-debug-scope-function bindings scope)
+                    point)
+                    (str_cat.str-cat " at=" (compiler-debug-point-render point))
+                    "")
                   "\n")
                 "")]
-            [(Binding scope _ name type-id param source)
+            [(Binding scope name type-id param source)
               (let
                 [type-name : String
                   (if (and (>= type-id 0) (< type-id graph.node-count))
@@ -13493,16 +13568,22 @@
                   (compiler-debug-source-render source)
                   "\n"))]
             [(Location binding point location)
-              (if lowered-coordinates?
-                (str_cat.str-cat
-                  "  location "
-                  (string.int->string binding)
-                  " at="
-                  (compiler-debug-point-render point)
-                  " "
-                  (compiler-debug-location-render location)
-                  "\n")
-                "")])]
+              (match (& (array-ref bindings.slots binding))
+                [(Binding scope _ _ _ _)
+                  (if (compiler-debug-point-valid?
+                    (& bounds)
+                    (compiler-debug-scope-function bindings scope)
+                    point)
+                    (str_cat.str-cat
+                      "  location "
+                      (string.int->string binding)
+                      " at="
+                      (compiler-debug-point-render point)
+                      " "
+                      (compiler-debug-location-render location)
+                      "\n")
+                    "")]
+                [_ ""])])]
         (set! buf (text_buf.append buf row))))
     (text_buf.render buf)))
 

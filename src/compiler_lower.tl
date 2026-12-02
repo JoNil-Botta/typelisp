@@ -530,6 +530,20 @@
   (No)
   (Some i64 lower_i64_i64_map.Map))
 
+;; Active names belong to this IR function. The stack restores shadowed
+;; entries when their inner lexical scope exits.
+(defstruct LowerDebugBinding
+  (name i64)
+  (scope i64)
+  (id i64)
+  (var i64)
+  (previous i64))
+
+(defstruct LowerDebugBindingIndex
+  (names lower_i64_i64_map.Map)
+  (stack (__tl_dyn-array LowerDebugBinding))
+  (len i64))
+
 (defstruct CompilerLowerFunctionStateData
   (owner-address i64)
   (inline-helper-stack LowerIdSet)
@@ -556,7 +570,8 @@
   ;; -1 unavailable or invalidated; 0 no loop exposure; 1 lexical census.
   (address-exposure-mode i64)
   (address-exposure LowerAddressExposure)
-  (debug-scope i64))
+  (debug-scope i64)
+  (debug-index LowerDebugBindingIndex))
 
 (defstruct CompilerLowerFunctionState
   (address i64))
@@ -8648,7 +8663,14 @@
           (lower_i64_i64_map.with-capacity 0)
           (lower_i64_i64_map.with-capacity 0)
           (__tl_make-array i64 0))
-        -1))
+        -1
+        (LowerDebugBindingIndex
+          (lower_i64_i64_map.Map
+            (__tl_make-array lower_i64_i64_map.GeneratedHashmapSlot 0)
+            0
+            0)
+          (__tl_make-array LowerDebugBinding 0)
+          0)))
     (CompilerLowerFunctionState address)))
 
 (define (compiler-lower-function-state-new [owner : CompilerLowerState]) : CompilerLowerFunctionState
@@ -22397,6 +22419,7 @@
   [type-cache : LowerTypeCache]
   [function-state : CompilerLowerFunctionState]
   [logical-name : i64]
+  [lexical-parent : i64]
   [params : ast.AstParamList]
   [ret : ast.AstType]
   [body : ast.AstExpr]
@@ -22461,9 +22484,10 @@
           source-start
           (+ source-start param-count))]
       [debug-parent : i64
-        (lower-debug-enter!
+        (lower-debug-enter-with-parent!
           ctx
           state
+          lexical-parent
           (ir.CompilerDebugScopeKind.Lambda)
           (& body))]
       (lower-spmd-enumerate-function! ctx state (lower-clone-ast-expr (& body)))
@@ -22621,6 +22645,8 @@
             (lower-state-type-cache state)
             (compiler-lower-function-state-new (lower-state-owner state))
             lambda-name
+            (lower-debug-scope named-state)
+            (ir.CompilerDebugScopeKind.Lambda)
             false
             params
             ret-ty
@@ -22674,6 +22700,7 @@
                   (compiler-lower-function-state-new
                     (lower-state-owner named-state))
                   lambda-name
+                  (lower-debug-scope named-state)
                   params
                   ret-ty
                   body
@@ -44479,6 +44506,7 @@
                               (>= debug-id 0)
                               (lower-debug-location!
                                 argument-state
+                                name-id
                                 debug-id
                                 (if memory-class?
                                   (ir.CompilerDebugLocation.Address var-id)
@@ -68338,6 +68366,7 @@
                           scrut-var)]
                       (lower-debug-location!
                         body-start
+                        name
                         id
                         (lower-debug-storage ctx body-start var-id (& debug-ty))))]
                   [(tc_core.TcMaybeNameId.No) unit])
@@ -72047,6 +72076,7 @@
                     (& origin))]
                 (lower-debug-location!
                   state
+                  name
                   id
                   (match (& classification)
                     [(or (Memory _) (ByRef _))
@@ -72112,6 +72142,7 @@
                       (!= source-var physical-index)
                       (lower-debug-location!
                         next-state
+                        name
                         debug-id
                         (ir.CompilerDebugLocation.Address source-var)))]
                   [_ unit]))
@@ -72696,6 +72727,8 @@
   [type-cache : LowerTypeCache]
   [function-state : CompilerLowerFunctionState]
   [logical-name : i64]
+  [lexical-parent : i64]
+  [debug-kind : ir.CompilerDebugScopeKind]
   [cold? : bool]
   [params : ast.AstParamList]
   [ret : ast.AstType]
@@ -72785,10 +72818,11 @@
           (& ret-ty)
           (& body))]
       [debug-parent : i64
-        (lower-debug-enter!
+        (lower-debug-enter-with-parent!
           ctx
           state
-          (ir.CompilerDebugScopeKind.Function)
+          lexical-parent
+          debug-kind
           (& body))]
       (lower-spmd-enumerate-function! ctx state (lower-clone-ast-expr (& body)))
       (if (match (& ret-class)
@@ -73852,6 +73886,8 @@
         type-cache
         function-state
         logical-name
+        -1
+        (ir.CompilerDebugScopeKind.Function)
         cold?
         params
         ret
@@ -76708,14 +76744,14 @@
           span))]
     [(No) (No)]))
 
-(define (lower-debug-enter!
+(define (lower-debug-enter-with-parent!
   [ctx : tc_core.TcContext]
   [state : LowerState]
+  [parent : i64]
   [kind : ir.CompilerDebugScopeKind]
   [expr : (& ast.AstExpr)]) : i64
   (if (lower-debug-enabled? state)
     (let
-      [parent : i64 (lower-debug-scope state)]
       [scope : i64
         (lower-debug-record!
           state
@@ -76729,17 +76765,79 @@
       parent)
     -1))
 
+(define (lower-debug-enter!
+  [ctx : tc_core.TcContext]
+  [state : LowerState]
+  [kind : ir.CompilerDebugScopeKind]
+  [expr : (& ast.AstExpr)]) : i64
+  (lower-debug-enter-with-parent! ctx state (lower-debug-scope state) kind expr))
+
+(define (lower-debug-index [state : LowerState]) : LowerDebugBindingIndex
+  (unsafe
+    (deref
+      (compiler-lower-function-state-view (lower-state-function-state state))).debug-index))
+
+(define (lower-debug-set-index!
+  [state : LowerState]
+  [index : LowerDebugBindingIndex]) : unit
+  (unsafe
+    (set!
+      (deref
+        (compiler-lower-function-state-ptr (lower-state-function-state state))).debug-index
+      index)))
+
+(define (lower-debug-index-pop-scope!
+  [index : (&mut index LowerDebugBindingIndex)]
+  [scope : i64]) : unit
+  (while (> index.len 0)
+    (let
+      [entry : LowerDebugBinding (array-ref index.stack (- index.len 1))]
+      (when (!= entry.scope scope) (return unit))
+      (if (< entry.previous 0)
+        (begin
+          (lower_i64_i64_map.remove-ref! (&mut index.names) entry.name)
+          unit)
+        (lower_i64_i64_map.insert-ref!
+          (&mut index.names)
+          entry.name
+          entry.previous))
+      (set! index.len (- index.len 1)))))
+
 (define (lower-debug-exit! [state : LowerState] [parent : i64]) : unit
   (when
     (lower-debug-enabled? state)
     (let
+      [scope : i64 (lower-debug-scope state)]
       [_record : i64
         (lower-debug-record!
           state
-          (ir.CompilerDebugRecord.Exit
-            (lower-debug-scope state)
-            (lower-debug-point state)))]
+          (ir.CompilerDebugRecord.Exit scope (lower-debug-point state)))]
+      [index : LowerDebugBindingIndex (lower-debug-index state)]
+      (lower-debug-index-pop-scope! (&mut index) scope)
+      (lower-debug-set-index! state index)
       (lower-debug-set-scope! state parent))))
+
+(define (lower-debug-index-push!
+  [index : (&mut index LowerDebugBindingIndex)]
+  [scope : i64]
+  [name : i64]
+  [id : i64]) : unit
+  (let
+    [slot : i64 index.len]
+    [previous : i64 (lower_i64_i64_map.get-value-or (& index.names) name -1)]
+    (when
+      (>= slot (array-length index.stack))
+      (let
+        [grown : (__tl_dyn-array LowerDebugBinding)
+          (__tl_make-array LowerDebugBinding (+ 8 (* 2 slot)))]
+        (for [old (iterator.range 0 slot)]
+          (set! (array-ref grown old) (array-ref index.stack old)))
+        (set! index.stack grown)))
+    (set!
+      (array-ref index.stack slot)
+      (LowerDebugBinding name scope id -1 previous))
+    (set! index.len (+ slot 1))
+    (lower_i64_i64_map.insert-ref! (&mut index.names) name slot)))
 
 (define (lower-debug-binding!
   [ctx : tc_core.TcContext]
@@ -76751,24 +76849,42 @@
   (let
     [owner : CompilerLowerState (lower-state-owner state)]
     [type-id : i64 (lower-debug-type-root-id! owner ctx ty)]
-    (lower-debug-record!
-      state
-      (ir.CompilerDebugRecord.Binding
-        (lower-debug-scope state)
-        name
-        (tc_core.tc-env-key-name-text name)
-        type-id
-        param
-        (lower-debug-source ctx state source)))))
+    [scope : i64 (lower-debug-scope state)]
+    [id : i64
+      (lower-debug-record!
+        state
+        (ir.CompilerDebugRecord.Binding
+          scope
+          (tc_core.tc-env-key-name-text name)
+          type-id
+          param
+          (lower-debug-source ctx state source)))]
+    [index : LowerDebugBindingIndex (lower-debug-index state)]
+    (lower-debug-index-push! (&mut index) scope name id)
+    (lower-debug-set-index! state index)
+    id))
 
 (define (lower-debug-location!
   [state : LowerState]
+  [name : i64]
   [binding : i64]
   [location : ir.CompilerDebugLocation]) : unit
-  (lower-debug-record!
-    state
-    (ir.CompilerDebugRecord.Location binding (lower-debug-point state) location))
-  unit)
+  (let
+    [var : i64
+      (match location
+        [(or (Value var) (Address var)) var]
+        [(Moved) -1])]
+    [index : LowerDebugBindingIndex (lower-debug-index state)]
+    [slot : i64 (lower_i64_i64_map.get-value-or (& index.names) name -1)]
+    (set! (array-ref index.stack slot).var var)
+    (lower-debug-set-index! state index)
+    (lower-debug-record!
+      state
+      (ir.CompilerDebugRecord.Location
+        binding
+        (lower-debug-point state)
+        location))
+    unit))
 
 (define (lower-debug-storage
   [ctx : tc_core.TcContext]
@@ -76781,26 +76897,21 @@
     (ir.CompilerDebugLocation.Address var-id)
     (ir.CompilerDebugLocation.Value var-id)))
 
-;; Some lowering paths have no debug binding yet. Match the initializer's
-;; actual IR source as well as its lexical name before attributing a move.
-(define (lower-debug-binding-at-var?
-  [bindings : (& bindings ir.CompilerDebugBindings)]
-  [id : i64]
-  [var-id : i64]) : bool
+;; An untracked binding can shadow a recorded name. Require its actual IR
+;; variable too, and only consult the current function's active names.
+(define (lower-debug-move-source
+  [index : (& LowerDebugBindingIndex)]
+  [name : i64]
+  [var-id : i64]) : i64
   (let
-    [index : i64 (- bindings.len 1)]
-    (while (> index id)
-      (match (& (array-ref bindings.slots index))
-        [(Location binding _ location)
-          (when
-            (= binding id)
-            (return
-              (match location
-                [(or (Value var) (Address var)) (= var var-id)]
-                [(Moved) false])))]
-        [_ unit])
-      (set! index (- index 1)))
-    false))
+    [slot : i64 (lower_i64_i64_map.get-value-or (& index.names) name -1)]
+    (if (>= slot 0)
+      (let
+        [entry : LowerDebugBinding (array-ref index.stack slot)]
+        (if (= entry.var var-id)
+          entry.id
+          -1))
+      -1)))
 
 ;; Resolve the old binding before introducing the new one; a shadowing let
 ;; may transfer ownership from the preceding binding of the same name.
@@ -76819,31 +76930,21 @@
           (when
             (tc_core.tc-type-move-only? ctx (ast.clone-ast-type ty))
             (let
-              [bindings : ir.CompilerDebugBindings
-                (compiler-lower-state-debug-bindings (lower-state-owner state))]
-              [scope : i64 (lower-debug-scope state)]
-              [index : i64 (- bindings.len 1)]
-              (while (and (>= scope 0) (>= index 0))
-                (match (& (array-ref bindings.slots index))
-                  [(Binding declaring-scope declared _ _ _ _)
-                    (when
-                      (and (= scope declaring-scope) (= name declared))
-                      (when
-                        (lower-debug-binding-at-var? (& bindings) index var-id)
-                        (lower-debug-location!
-                          state
-                          index
-                          (ir.CompilerDebugLocation.Moved)))
-                      (return unit))]
-                  [(Enter parent _ _ _ _)
-                    (when (= index scope) (set! scope parent))]
-                  [_ unit])
-                (set! index (- index 1)))))]
+              [index : LowerDebugBindingIndex (lower-debug-index state)]
+              [binding : i64 (lower-debug-move-source (& index) name var-id)]
+              (when
+                (>= binding 0)
+                (lower-debug-location!
+                  state
+                  name
+                  binding
+                  (ir.CompilerDebugLocation.Moved)))))]
         [_ unit])]
     [_ unit]))
 
 (define (compiler-lower-debug-bindings-render
   [owner : CompilerLowerState]
+  [program : (& ir.CompilerIrProgram)]
   [lowered-coordinates? : bool]) : String
   (if (compiler-lower-state-debug-info owner)
     (let
@@ -76853,6 +76954,7 @@
       (ir.compiler-debug-bindings-render
         (& bindings)
         (& types.graph)
+        program
         lowered-coordinates?))
     ""))
 

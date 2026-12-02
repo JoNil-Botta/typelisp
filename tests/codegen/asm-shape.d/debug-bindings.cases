@@ -92,3 +92,101 @@ exec sed -n '/^debug-bindings/,$p' "{{dir}}/pattern.ir"
 stdout contains name=owner
 stdout contains name=taken
 stdout not-contains  moved
+
+case debug-ir-discarded-block
+file early.tl
+(define (main) : i64
+  (let [x : i64 (+ (return 42) 1)]
+    (let [y x]
+      y)))
+end-file
+cwd .
+step lower
+exec "{{compiler}}" compile early.tl --dump-ir --debug --opt-level 0 --target {{target}} --backend-mode scalar --stdlib-root "{{root}}/stdlib" -o early.ir
+stderr empty
+step bindings
+exec cat "{{dir}}/early.ir"
+stdout contains locations=lowered
+stdout contains name=x
+stdout contains name=y
+stdout not-contains exit_dead
+stdout not-contains   location
+sh test "$(sed -nE 's/^  end [0-9]+$/end/p' "{{dir}}/early.ir" | wc -l)" -eq 3
+step optimize
+exec "{{compiler}}" compile early.tl --dump-ir --debug --opt-level 2 --target {{target}} --backend-mode scalar --stdlib-root "{{root}}/stdlib" -o optimized.ir
+stderr empty
+step optimized-bindings
+exec sed -n '/^debug-bindings/,$p' "{{dir}}/optimized.ir"
+stdout contains locations=unknown
+stdout contains name=x
+stdout contains name=y
+stdout not-contains  at=
+
+case debug-ir-nested-lambdas
+file nested.tl
+(define (main) : i64
+  (let [owner : (Box i64) (box 30)]
+    [offset : i64 2]
+    [capturing
+      (lambda () : i64
+        (let [plain
+          (lambda ([owner : (Box i64)]) : i64
+            (let [owner owner]
+              (deref owner)))]
+          (+ offset (plain (box 3)))))]
+    [shadow : i64
+      (let [owner : (Box i64) (box 7)]
+        [taken owner]
+        (deref taken))]
+    [taken owner]
+    (+ (deref taken) (+ (capturing) shadow))))
+end-file
+cwd .
+step lower
+exec "{{compiler}}" compile nested.tl --dump-ir --debug --opt-level 0 --target {{target}} --backend-mode scalar --stdlib-root "{{root}}/stdlib" -o nested.ir
+stderr empty
+step bindings
+exec sed -n '/^debug-bindings/,$p' "{{dir}}/nested.ir"
+stdout contains scope 1 let parent=0 function=@main
+stdout contains scope 6 lambda parent=1 function=@__tl_lambda_main_0
+stdout contains scope 7 let parent=6 function=@__tl_lambda_main_0
+stdout contains scope 8 lambda parent=7 function=@__tl_lambda___tl_lambda_main_0_0
+stdout contains binding 9 scope=8 name=owner
+stdout contains location 9 at=entry:0 moved
+stdout contains binding 24 scope=23 name=owner
+stdout contains location 24 at=entry:21 moved
+stdout contains binding 2 scope=1 name=owner
+stdout contains location 2 at=entry:25 moved
+
+# The untracked payload and outer let binding both lower to %12. The
+# lambda's move must leave the outer binding alone despite the collision.
+case debug-ir-move-function-boundary
+file boundary.tl
+(defenum Payload
+  (Present (Box i64))
+  (Absent))
+
+(define (main) : i64
+  (let [_padding : i64 (+ (+ 1 2) (+ 3 4))]
+    [_slot _padding]
+    [owner : (Box i64) (box 42)]
+    [run
+      (lambda () : i64
+        (match (Present (box 1))
+          [(Present owner)
+            (let [taken owner]
+              (deref taken))]
+          [(Absent) 0]))]
+    (+ (deref owner) (run))))
+end-file
+cwd .
+step lower
+exec "{{compiler}}" compile boundary.tl --dump-ir --debug --opt-level 0 --target {{target}} --backend-mode scalar --stdlib-root "{{root}}/stdlib" -o boundary.ir
+stderr empty
+step bindings
+exec cat "{{dir}}/boundary.ir"
+stdout contains %13 = mov %12 : (Box i64)
+stdout contains binding 6 scope=1 name=owner
+stdout contains location 6 at=entry:14 value %12
+stdout contains scope 8 lambda parent=1 function=@__tl_lambda_main_0
+stdout not-contains  moved

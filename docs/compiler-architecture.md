@@ -45,11 +45,13 @@ intervening writes.
 
 The compiler carries the sidecar separately from executable instructions.
 Its IDs, spellings and type references survive function scratch rewind and
-IR replacement. `compile --debug --dump-ir --opt-level 0` prints the
-observations with the lowered IR. Optimized dumps retain source records and
-report locations as unknown, since optimizer and register allocator
-coordinates have different meanings. Ordinary compilation performs no
-binding census and allocates no binding journal.
+IR replacement. `compile --debug --dump-ir --opt-level 0` prints observations
+whose block and instruction boundary exist in the dumped function. Source
+scopes and bindings survive even when lowering discards their blocks.
+Optimized dumps retain source records and report locations as unknown, since
+optimizer and register allocator coordinates have different meanings.
+Ordinary compilation performs no binding census and allocates no binding
+journal.
 
 `compiler_backend` drives emission and imports the helpers below;
 division planning comes through `compiler_backend_scalar`. The imports are

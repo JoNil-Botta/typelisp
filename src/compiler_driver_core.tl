@@ -6202,6 +6202,7 @@
                 text
                 (compiler_lower.compiler-lower-debug-bindings-render
                   lower-state
+                  (& optimized)
                   (and (= opt-level 0) (= (string.string-length dump-pass) 0))))
               text)
             advisories))))))

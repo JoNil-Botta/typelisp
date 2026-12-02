@@ -160,6 +160,8 @@ crypto_sha1_git.tl
 crypto_sha256.tl
 crypto_sha512.tl
 generated/idna_unicode12_data.tl
+git_checkout_unicode17.tl
+git_checkout_unicode17_data.tl
 idna_unicode12.tl
 dense_list.tl
 io_core.tl

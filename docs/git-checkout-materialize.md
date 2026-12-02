@@ -53,9 +53,14 @@ and checks the staged bytes, mode, and inventory. It also checks exclusive
 creation of existing files and directories, concurrent attempts, malformed
 lookup results, cancellation, and a sentinel outside the stage.
 
-The same fixture can be compiled with `--cfg fs-rooted-linux-test-hooks`
-on Linux or `--cfg rooted-windows-test` on Windows to exercise the existing
-rooted backend fault hooks. The rooted filesystem suites own the native
+The opt-level integration shard also runs one fault fixture per host.
+Its launcher uses the compiler supplied by the integration gate to compile
+and run the staged test payload at O2. To run the payload directly, pass
+`tests/integration/git_checkout_materialize_fault_payload.tl` to
+`typelisp run` with `--stdlib-root src --stdlib-root stdlib --no-prebuilt-stdlib`
+and `--cfg fs-rooted-linux-test-hooks` on Linux or
+`--cfg rooted-windows-test` on Windows. The payload requires the selected
+host's fault hooks. The rooted filesystem suites own the native
 no-follow and redirection cases. The materializer's calls to
 `rooted.create-directory` and `rooted.create-file` take only the borrowed
 live parent and `plan.entry-component`.

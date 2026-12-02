@@ -475,9 +475,42 @@
     [parent : (& str)]
     [checked : (& checked plan.Plan)]) : unit
     (let
-      [faults
-        (array (windows.Query) (windows.ZeroWrite) (windows.FlushAndClose))]
-      (for [i (iterator.range 0 3)]
+      [path (temp parent "root-fault")]
+      [before : i64 windows.test-close-count]
+      (windows.inject! windows.Query)
+      (match (stage.materialize checked (& path) lookup (options true))
+        [(Err (Filesystem -1 (OpenRoot) status))
+          (require
+            (and
+              (match status.operation
+                [(IoFailure) true]
+                [_ false])
+              (rooted.ok? status.close))
+            "failed root query was closed")]
+        [_ (io.panic "root query fault accepted")])
+      (windows.inject! windows.Normal)
+      (require (= (- windows.test-close-count before) 1) "root closed once")
+      (cleanup-stage (& path)))
+    (let
+      [path (temp parent "directory-close-fault")]
+      [before : i64 windows.test-close-count]
+      (windows.inject! windows.FlushAndClose)
+      (match (stage.materialize checked (& path) lookup (options true))
+        [(Err (Filesystem 1 (CloseDirectory) status))
+          (require
+            (match status.close
+              [(CloseFailure) true]
+              [_ false])
+            "subtree close failed")]
+        [_ (io.panic "directory close fault accepted")])
+      (windows.inject! windows.Normal)
+      (require
+        (= (- windows.test-close-count before) 3)
+        "three directories closed once")
+      (cleanup-stage (& path)))
+    (let
+      [faults (array (windows.ZeroWrite) (windows.FlushAndClose))]
+      (for [i (iterator.range 0 2)]
         (let
           [path (temp parent "io-fault")]
           [before : i64 windows.test-close-count]
@@ -489,20 +522,16 @@
               (options true))]
           (windows.inject! windows.Normal)
           (match result
-            [(Err (Filesystem 2 op status))
+            [(Err (Filesystem 2 (FinishFile) status))
               (require
-                (match op
-                  [(CreateFile) (= i 0)]
-                  [(FinishFile)
-                    (match status.operation
-                      [(WriteFailure) (= i 1)]
-                      [(FlushFailure)
-                        (and
-                          (= i 2)
-                          (match status.close
-                            [(CloseFailure) true]
-                            [_ false]))]
-                      [_ false])]
+                (match status.operation
+                  [(WriteFailure) (and (= i 0) (rooted.ok? status.close))]
+                  [(FlushFailure)
+                    (and
+                      (= i 1)
+                      (match status.close
+                        [(CloseFailure) true]
+                        [_ false]))]
                   [_ false])
                 "native fault details")]
             [_ (io.panic "I/O fault accepted")])
@@ -525,15 +554,7 @@
       [checked : plan.Plan (fixture-plan false)]
       (existing-file-test (& parent) (& checked))
       (lookup-tests (& parent) (& checked))
-      (cancellation-test (& parent) (& checked))
-      (cfg
-        (all linux fs-rooted-linux-test-hooks)
-        (begin
-          (linux-fault-tests (& parent) (& checked))
-          (linux-cancel-write-test (& parent) (& checked))))
-      (cfg
-        (all windows rooted-windows-test)
-        (windows-fault-tests (& parent) (& checked))))
+      (cancellation-test (& parent) (& checked)))
     (cfg
       (not (any fs-rooted-linux-test-hooks rooted-windows-test))
       (concurrent-test (& parent)))
@@ -541,3 +562,26 @@
     (require-io (fs.try-remove-file (& sentinel)))
     (require-io (fs.try-remove-dir (& parent)))
     42))
+
+(cfg
+  (any (all linux fs-rooted-linux-test-hooks) (all windows rooted-windows-test))
+  (define (run-faults) : i64
+    (let
+      [parent : String (temp "." "git-stage-faults")]
+      [sentinel : String (child (& parent) "sentinel")]
+      (put (& sentinel) "outside")
+      (set! fixture-store (Active (load-pack false)))
+      (let
+        [checked : plan.Plan (fixture-plan false)]
+        (cfg
+          (all linux fs-rooted-linux-test-hooks)
+          (begin
+            (linux-fault-tests (& parent) (& checked))
+            (linux-cancel-write-test (& parent) (& checked))))
+        (cfg
+          (all windows rooted-windows-test)
+          (windows-fault-tests (& parent) (& checked))))
+      (check-file (& sentinel) "outside" false)
+      (require-io (fs.try-remove-file (& sentinel)))
+      (require-io (fs.try-remove-dir (& parent)))
+      42)))

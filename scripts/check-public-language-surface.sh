@@ -23,6 +23,7 @@ if [ "${1:-}" = --emit ]; then
     exit 0
 fi
 [ "$#" -eq 0 ] || { echo "usage: $0 [--emit]" >&2; exit 2; }
+"$inspect" --check-scan-order
 "$inspect" > "$work/repeated.tsv"
 cmp "$work/derived.tsv" "$work/repeated.tsv"
 "$COMPILER" build "$tool/check.tl" --stdlib-root stdlib -o "$check" >&2
@@ -40,21 +41,21 @@ else
     # The first revision of the policy establishes the reviewed baseline.
     : > "$work/base.tsv"
 fi
-"$check" "$work/derived.tsv" "$policy" "$work/base.tsv"
+"$check" "$work/derived.tsv" "$policy" "$work/base.tsv" > "$work/admissions.tsv"
 
 # Every registered private fallback needs a well-typed call. Compare the
 # fixture keys with the compiler table before interpreting any probe.
 tab=$(printf '\t')
 tr -d '\r' < "$policy" > "$work/policy-lf.tsv"
 tr -d '\r' < "$tool/private-calls.tsv" > "$work/calls.tsv"
-awk -F '\t' '$4 == "private-fallback" { print $1 }' "$work/derived.tsv" > "$work/private-ids"
+tr -d '\r' < "$work/admissions.tsv" > "$work/admissions-lf.tsv"
+cut -f1 "$work/admissions-lf.tsv" > "$work/private-ids"
 cut -f1 "$work/calls.tsv" > "$work/probe-ids"
 diff -u "$work/private-ids" "$work/probe-ids"
-while IFS="$tab" read -r id expr; do
+cut -f2 "$work/calls.tsv" | paste "$work/admissions-lf.tsv" - > "$work/probes.tsv"
+while IFS="$tab" read -r id ordinary foreach expr; do
     name=${id#surface:}
     case "$expr" in "($name "*) ;; *) echo "malformed private call witness for $id" >&2; exit 1 ;; esac
-    ordinary=$(awk -F '\t' -v id="$id" '$1 == id {print $7}' "$work/policy-lf.tsv")
-    availability=$(awk -F '\t' -v id="$id" '$1 == id {print $15}' "$work/policy-lf.tsv")
     for route in ordinary forged foreach; do
         expected=$ordinary
         header=
@@ -63,22 +64,24 @@ while IFS="$tab" read -r id expr; do
             forged) header='(module stdlib.private_probe)' ;;
             foreach)
                 body="(foreach ([lane : i64 0 1]) (begin $expr unit)) 0"
-                expected=${availability##*,foreach:}
+                expected=$foreach
                 ;;
         esac
         printf '%s\n(define (main) : i64 %s)\n' "$header" "$body" > "$work/probe.tl"
-        if "$COMPILER" check "$work/probe.tl" --stdlib-root stdlib > "$work/probe.log" 2>&1; then
-            actual=reachable
-        elif grep -F "error[E0201]: typecheck: unbound name $name" "$work/probe.log" >/dev/null; then
-            actual=unavailable
-        else
-            cat "$work/probe.log" >&2
-            echo "$id at builtin/private-fallback: unrecognized $route admission diagnostic" >&2
-            exit 1
-        fi
-        [ "$expected" = "$actual" ] || { echo "$id at builtin/private-fallback: $route is $actual, policy says $expected" >&2; exit 1; }
+        for platform in linux windows; do
+            if "$COMPILER" check "$work/probe.tl" --stdlib-root stdlib --target "$platform-x86_64" > "$work/probe.log" 2>&1; then
+                actual=reachable
+            elif grep -F "error[E0201]: typecheck: unbound name $name" "$work/probe.log" >/dev/null; then
+                actual=unavailable
+            else
+                cat "$work/probe.log" >&2
+                echo "$id at builtin/private-fallback: unrecognized $platform $route admission diagnostic" >&2
+                exit 1
+            fi
+            [ "$expected" = "$actual" ] || { echo "$id at builtin/private-fallback: $platform $route is $actual, policy says $expected" >&2; exit 1; }
+        done
     done
-done < "$work/calls.tsv"
+done < "$work/probes.tsv"
 
 # Drive the production verifier with a small fork of a reviewed policy. Each
 # negative control must fail for its specific reason, including the identity.
@@ -87,14 +90,15 @@ sample_sites=builtin/fixed
 sample_class=public
 sample_call=-
 sample_fallback=-
+sample_availability=unassessed
 sample_source=unassessed
 sample_issue=-
 sample_decision=-
 fixture() {
     printf '%s\t%s\t%s\t%s\n' "$sample" "$sample_sites" "$sample_call" "$sample_fallback" > "$work/sample.tsv"
     head -n 1 "$work/policy-lf.tsv" > "$work/review.tsv"
-    printf '%s\t%s\t%s\t%s\t%s\tunassessed\t%s\tSPEC.md#6.1\t-\t-\t-\t%s\t%s\tbuiltin\tunassessed\tsrc/compiler_builtin_ids.tl\n' \
-        "$sample" "$sample_sites" "$sample_call" "$sample_fallback" "$sample_class" "$sample_source" "$sample_issue" "$sample_decision" >> "$work/review.tsv"
+    printf '%s\t%s\t%s\t%s\t%s\tunassessed\t%s\tSPEC.md#6.1\t-\t-\t-\t%s\t%s\tbuiltin\t%s\tsrc/compiler_builtin_ids.tl\n' \
+        "$sample" "$sample_sites" "$sample_call" "$sample_fallback" "$sample_class" "$sample_source" "$sample_issue" "$sample_decision" "$sample_availability" >> "$work/review.tsv"
 }
 expect_rejection() {
     if "$check" "$work/sample.tsv" "$work/review.tsv" "$work/previous.tsv" > "$work/rejection.log" 2>&1; then
@@ -106,9 +110,24 @@ expect_rejection() {
 fixture
 cp "$work/review.tsv" "$work/previous.tsv"
 "$check" "$work/sample.tsv" "$work/review.tsv" "$work/previous.tsv"
-sample_sites=parser/expression
+sample_sites=builtin/fixed,parser/dispatch
+fixture
+cp "$work/review.tsv" "$work/previous.tsv"
+for role in parser/declaration parser/type parser/pattern parser/operator parser/expression builtin/ctfe; do
+    sample_sites=builtin/fixed,parser/dispatch,$role
+    fixture
+    expect_rejection 'new public identity needs a language decision'
+done
+sample_sites=typechecker/layout-query
+fixture
+cp "$work/review.tsv" "$work/previous.tsv"
+sample_sites=typechecker/layout-query,typechecker/process-entry
 fixture
 expect_rejection 'new public identity needs a language decision'
+sample_sites=builtin/fixed,typechecker/layout-query
+fixture
+expect_rejection 'new public identity needs a language decision'
+sample_sites=parser/expression
 sample=surface:define
 fixture
 expect_rejection 'new public identity needs a language decision'
@@ -131,10 +150,31 @@ expect_rejection 'transitional budget cannot grow'
 sample_class=compiler-private
 sample_issue=-
 sample_fallback=private-fallback
+sample_availability=unshadowed-call,foreach:unavailable
 sample_source=reachable
 fixture
 expect_rejection 'ordinary source newly resolves a private fallback'
 sample_source=unavailable
+fixture
+cp "$work/review.tsv" "$work/previous.tsv"
+sample_availability=unshadowed-call,foreach:reachable
+fixture
+expect_rejection 'foreach newly resolves a private fallback'
+cp "$work/review.tsv" "$work/previous.tsv"
+"$check" "$work/sample.tsv" "$work/review.tsv" "$work/previous.tsv" > "$work/sample-admissions.tsv"
+printf '%s\tunavailable\treachable\n' "$sample" > "$work/expected.tsv"
+tr -d '\r' < "$work/sample-admissions.tsv" | diff -u "$work/expected.tsv" -
+for invalid in reachable foreach:reachable unshadowed-call,foreach:reachable-extra \
+    unshadowed-call,foreach:unavailable,foreach:reachable unshadowed-call,foreach:reachable,foreach:unavailable; do
+    sample_availability=$invalid
+    fixture
+    expect_rejection 'expected unshadowed-call and exactly one canonical foreach admission'
+done
+cp "$work/review.tsv" "$work/previous.tsv"
+sample_availability=unshadowed-call,foreach:reachable
+fixture
+expect_rejection 'expected unshadowed-call and exactly one canonical foreach admission'
+cp "$work/review.tsv" "$work/previous.tsv"
 sample_sites=lsp/builtin
 fixture
 expect_rejection 'private identity offered by language completion'

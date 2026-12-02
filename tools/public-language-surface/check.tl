@@ -133,6 +133,33 @@
                 id
                 (string.append "missing evidence for " (array-ref labels i))))])))))
 
+(define (foreach-admission [id : (& str)] [availability : String]) : String
+  (cond
+    [(string.eq availability "unshadowed-call,foreach:reachable") "reachable"]
+    [(string.eq availability "unshadowed-call,foreach:unavailable")
+      "unavailable"]
+    [else
+      (fail
+        id
+        "expected unshadowed-call and exactly one canonical foreach admission")]))
+
+(define (added-language-role? [sites : (& str)] [previous : String]) : bool
+  (let
+    [roles (env.path-split-with-separator-vec sites ",")]
+    [old : String (cat.str-cat "," previous ",")]
+    (for [i (iterator.range 0 (strings.len (& roles)))]
+      (let
+        [role : String (field (& roles) i)]
+        (when
+          (and
+            (or
+              (string.is-string-prefix-at (& role) "parser/" 0)
+              (string.is-string-prefix-at (& role) "builtin/" 0)
+              (string.is-string-prefix-at (& role) "typechecker/" 0))
+            (not (string.contains old (cat.str-cat "," role ","))))
+          (return true))))
+    false))
+
 (define (validate!
   [cells : (& strings.Vec)]
   [previous : (& strings.Vec)]
@@ -201,15 +228,23 @@
             (fail (& id) "supply diagnostic family, risk and caller obligation")))))
     (when
       (string.eq (field cells 3) "private-fallback")
-      (when
-        (and
-          (not initial?)
-          (string.contains (field cells 14) ",foreach:reachable")
-          (not
-            (and
-              (string.eq (field previous 3) "private-fallback")
-              (string.contains (field previous 14) ",foreach:reachable"))))
-        (fail (& id) "foreach newly resolves a private fallback"))
+      (let
+        [current : String (foreach-admission (& id) (field cells 14))]
+        [prior : String
+          (if (string.eq (field previous 3) "private-fallback")
+            (foreach-admission (& id) (field previous 14))
+            "unavailable")]
+        (when
+          (and
+            (not initial?)
+            (string.eq current "reachable")
+            (not (string.eq prior "reachable")))
+          (fail (& id) "foreach newly resolves a private fallback"))
+        (io.println
+          "{}\t{}\t{}"
+          (string.copy (& id))
+          (string.copy (& source))
+          current))
       (unless
         (string.eq class "compiler-private")
         (fail (& id) "private fallback reclassified"))
@@ -244,18 +279,7 @@
           (or
             (not (string.eq previous-class "public"))
             (not (string.eq (field previous 12) "-"))
-            (and
-              (string.contains sites "parser/expression")
-              (not (string.contains previous-sites "parser/expression")))
-            (and
-              (string.contains sites "builtin/fixed")
-              (not (string.contains previous-sites "builtin/fixed")))
-            (and
-              (string.contains sites "builtin/ctfe")
-              (not (string.contains previous-sites "builtin/ctfe")))
-            (and
-              (string.contains sites "typechecker/")
-              (not (string.contains previous-sites "typechecker/")))))
+            (added-language-role? (& sites) previous-sites)))
         (fail
           (& id)
           "new public identity needs a language decision and coverage evidence"))

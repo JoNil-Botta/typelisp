@@ -4,23 +4,23 @@ surface: __tl_atomic_arena_owner	builtin/fixed	-	-	compiler-private	unassessed	u
 surface: __tl_cleanup_owner	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
 surface: __tl_ordinary_arena_owner	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
 surface: __tl_unsafe_context	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
-surface:!=	builtin/ctfe,parser/dispatch,parser/operator,parser/slot/macro-binop-symbol-id	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	operator	parse	src/compiler_parse_core.tl
+surface:!=	builtin/ctfe,parser/dispatch,parser/operator	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	operator	parse	src/compiler_parse_core.tl
 surface:$lower.precise-type-dce	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
-surface:%	builtin/ctfe,parser/dispatch,parser/operator,parser/slot/macro-binop-symbol-id	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	operator	parse	src/compiler_parse_core.tl
-surface:&	builtin/ctfe,parser/dispatch,parser/slot/compiler-parse-semantic-pattern-origins!,parser/slot/macro-expr-to-spanned-sexpr-with-span,parser/slot/macro-slice-pattern-to-spanned-sexpr,parser/slot/macro-type-to-spanned-sexpr,parser/slot/parse-ast-slice-rest-marker?,parser/slot/parse-ast-slice-rest-target?,parser/type	-	-	public	unassessed	conditional	SPEC.md#3	-	-	-	-	-	type	parse	src/compiler_parse_core.tl
-surface:&mut	builtin/ctfe,parser/dispatch,parser/slot/macro-expr-to-spanned-sexpr-with-span,parser/slot/macro-type-to-spanned-sexpr,parser/type	-	-	public	unassessed	conditional	SPEC.md#3	-	-	-	-	-	type	parse	src/compiler_parse_core.tl
-surface:*	builtin/ctfe,parser/dispatch,parser/operator,parser/slot/macro-binop-symbol-id	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	operator	parse	src/compiler_parse_core.tl
-surface:+	builtin/ctfe,parser/dispatch,parser/operator,parser/slot/macro-binop-symbol-id	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	operator	parse	src/compiler_parse_core.tl
+surface:%	builtin/ctfe,parser/dispatch,parser/operator	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	operator	parse	src/compiler_parse_core.tl
+surface:&	builtin/ctfe,parser/dispatch,parser/slot/compiler-parse-semantic-pattern-origins!,parser/slot/parse-ast-slice-rest-marker?,parser/slot/parse-ast-slice-rest-target?,parser/type	-	-	public	unassessed	conditional	SPEC.md#3	-	-	-	-	-	type	parse	src/compiler_parse_core.tl
+surface:&mut	builtin/ctfe,parser/dispatch,parser/type	-	-	public	unassessed	conditional	SPEC.md#3	-	-	-	-	-	type	parse	src/compiler_parse_core.tl
+surface:*	builtin/ctfe,parser/dispatch,parser/operator	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	operator	parse	src/compiler_parse_core.tl
+surface:+	builtin/ctfe,parser/dispatch,parser/operator	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	operator	parse	src/compiler_parse_core.tl
 surface:+=	stdlib/core_macros.tl/linux-x86_64,stdlib/core_macros.tl/windows-x86_64	-	-	stdlib	unassessed	unassessed	stdlib/core_macros.tl	-	-	-	-	-	prelude-declaration	linux-x86_64,windows-x86_64	stdlib/core_macros.tl
-surface:-	builtin/ctfe,parser/dispatch,parser/operator,parser/slot/macro-binop-symbol-id,parser/slot/macro-unop-symbol-id	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	operator	parse	src/compiler_parse_core.tl
+surface:-	builtin/ctfe,parser/dispatch,parser/operator	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	operator	parse	src/compiler_parse_core.tl
 surface:-=	stdlib/core_macros.tl/linux-x86_64,stdlib/core_macros.tl/windows-x86_64	-	-	stdlib	unassessed	unassessed	stdlib/core_macros.tl	-	-	-	-	-	prelude-declaration	linux-x86_64,windows-x86_64	stdlib/core_macros.tl
-surface:->	builtin/ctfe,parser/dispatch,parser/slot/macro-type-to-spanned-sexpr,parser/type	-	-	public	unassessed	conditional	SPEC.md#3	-	-	-	-	-	type	parse	src/compiler_parse_core.tl
+surface:->	builtin/ctfe,parser/dispatch,parser/type	-	-	public	unassessed	conditional	SPEC.md#3	-	-	-	-	-	type	parse	src/compiler_parse_core.tl
 surface:...	builtin/ctfe,parser/slot/parse-ast-extern-varargs-open?,parser/slot/parse-ast-macro-param-after-type	-	-	public	unassessed	unassessed	SPEC.md#6.1	-	-	-	-	-	modifier	parse	src/compiler_builtin_ids.tl
 surface:.L_tl_abort	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
 surface:.L_tl_flush_stdout	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
 surface:.L_tl_stdin_eof	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
-surface:/	builtin/ctfe,parser/dispatch,parser/operator,parser/slot/macro-binop-symbol-id	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	operator	parse	src/compiler_parse_core.tl
-surface::	builtin/ctfe,builtin/fixed,parser/slot/macro-child-type-form3-id,parser/slot/macro-expr-to-spanned-sexpr-with-span,parser/slot/macro-hygiene-output-return-type-env,parser/slot/macro-lambda-params-to-spanned-sexpr,parser/slot/macro-let-binding-bracket,parser/slot/macro-range-binder-bracket,parser/slot/macro-state-binder-bracket	-	-	public	unassessed	unassessed	SPEC.md#4	-	-	-	-	-	contextual-name	unassessed	src/compiler_builtin_ids.tl
+surface:/	builtin/ctfe,parser/dispatch,parser/operator	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	operator	parse	src/compiler_parse_core.tl
+surface::	builtin/ctfe,builtin/fixed	-	-	public	unassessed	unassessed	SPEC.md#4	-	-	-	-	-	contextual-name	unassessed	src/compiler_builtin_ids.tl
 surface::abi	builtin/ctfe,parser/slot/parse-ast-extern-head-post-ret,parser/slot/parse-ast-extern-head-rest,parser/slot/parse-ast-extern-items	-	-	public	unassessed	unassessed	SPEC.md#4	-	-	-	-	-	metadata	declaration-context	src/compiler_parse_core.tl
 surface::align	builtin/ctfe,parser/slot/parse-ast-align-metadata?,parser/slot/parse-ast-defstruct-items	-	-	public	unassessed	unassessed	SPEC.md#4	-	-	-	-	-	metadata	declaration-context	src/compiler_parse_core.tl
 surface::as	builtin/ctfe	-	-	public	unassessed	unassessed	SPEC.md#4	-	-	-	-	-	metadata	declaration-context	src/compiler_parse_core.tl
@@ -28,7 +28,7 @@ surface::cleanup	builtin/ctfe,parser/slot/parse-ast-defenum-items,parser/slot/pa
 surface::consume	builtin/ctfe,parser/slot/compiler-parse-semantic-func-type-item-origins!,parser/slot/parse-ast-param-metadata-error,parser/slot/parse-ast-type	-	-	public	unassessed	unassessed	SPEC.md#4	-	-	-	-	-	metadata	declaration-context	src/compiler_parse_core.tl
 surface::export-symbol	builtin/ctfe,parser/slot/parse-ast-define-fn-rest	-	-	public	unassessed	unassessed	SPEC.md#4	-	-	-	-	-	metadata	declaration-context	src/compiler_parse_core.tl
 surface::ignore	builtin/ctfe,parser/slot/parse-ast-test-metadata-forms	-	-	public	unassessed	unassessed	SPEC.md#4	-	-	-	-	-	metadata	declaration-context	src/compiler_parse_core.tl
-surface::invalidate	builtin/ctfe,parser/slot/compiler-parse-semantic-type-origins!,parser/slot/macro-type-to-spanned-sexpr,parser/slot/parse-ast-param-invalidate-metadata,parser/slot/parse-ast-param-metadata-error,parser/slot/parse-ast-type	-	-	public	unassessed	unassessed	SPEC.md#4	-	-	-	-	-	metadata	declaration-context	src/compiler_parse_core.tl
+surface::invalidate	builtin/ctfe,parser/slot/compiler-parse-semantic-type-origins!,parser/slot/parse-ast-param-invalidate-metadata,parser/slot/parse-ast-param-metadata-error,parser/slot/parse-ast-type	-	-	public	unassessed	unassessed	SPEC.md#4	-	-	-	-	-	metadata	declaration-context	src/compiler_parse_core.tl
 surface::kind	builtin/ctfe,parser/slot/parse-ast-macro-type-kind-constraint	-	-	public	unassessed	unassessed	SPEC.md#4	-	-	-	-	-	metadata	declaration-context	src/compiler_parse_core.tl
 surface::lifetimes	builtin/ctfe,parser/slot/parse-ast-defenum-items,parser/slot/parse-ast-defstruct-items	-	-	public	unassessed	unassessed	SPEC.md#4	-	-	-	-	-	metadata	declaration-context	src/compiler_parse_core.tl
 surface::link-arg	builtin/ctfe,parser/slot/parse-ast-extern-head-post-ret,parser/slot/parse-ast-extern-head-rest,parser/slot/parse-ast-extern-items	-	-	public	unassessed	unassessed	SPEC.md#4	-	-	-	-	-	metadata	declaration-context	src/compiler_parse_core.tl
@@ -42,16 +42,16 @@ surface::repr	builtin/ctfe,parser/slot/parse-ast-defstruct-items	-	-	public	unas
 surface::slow	builtin/ctfe,parser/slot/parse-ast-test-metadata-forms	-	-	public	unassessed	unassessed	SPEC.md#4	-	-	-	-	-	metadata	declaration-context	src/compiler_parse_core.tl
 surface::spmd-callable	builtin/ctfe,parser/slot/parse-ast-define-fn-rest	-	-	public	unassessed	unassessed	SPEC.md#4	-	-	-	-	-	metadata	declaration-context	src/compiler_parse_core.tl
 surface::symbol	builtin/ctfe,parser/slot/parse-ast-extern-head-post-ret,parser/slot/parse-ast-extern-head-rest,parser/slot/parse-ast-extern-items	-	-	public	unassessed	unassessed	SPEC.md#4	-	-	-	-	-	metadata	declaration-context	src/compiler_parse_core.tl
-surface:<	builtin/ctfe,parser/dispatch,parser/operator,parser/slot/macro-binop-symbol-id	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	operator	parse	src/compiler_parse_core.tl
-surface:<=	builtin/ctfe,parser/dispatch,parser/operator,parser/slot/macro-binop-symbol-id	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	operator	parse	src/compiler_parse_core.tl
+surface:<	builtin/ctfe,parser/dispatch,parser/operator	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	operator	parse	src/compiler_parse_core.tl
+surface:<=	builtin/ctfe,parser/dispatch,parser/operator	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	operator	parse	src/compiler_parse_core.tl
 surface:<ast-decl-list-fallback>	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
 surface:<parse-ast-decl-vec-fallback>	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
-surface:=	builtin/ctfe,parser/dispatch,parser/operator,parser/slot/macro-binop-symbol-id	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	operator	parse	src/compiler_parse_core.tl
-surface:>	builtin/ctfe,parser/dispatch,parser/operator,parser/slot/macro-binop-symbol-id	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	operator	parse	src/compiler_parse_core.tl
-surface:>=	builtin/ctfe,parser/dispatch,parser/operator,parser/slot/macro-binop-symbol-id	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	operator	parse	src/compiler_parse_core.tl
+surface:=	builtin/ctfe,parser/dispatch,parser/operator	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	operator	parse	src/compiler_parse_core.tl
+surface:>	builtin/ctfe,parser/dispatch,parser/operator	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	operator	parse	src/compiler_parse_core.tl
+surface:>=	builtin/ctfe,parser/dispatch,parser/operator	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	operator	parse	src/compiler_parse_core.tl
 surface:>int	builtin/ctfe,builtin/fixed	-	-	stdlib	unassessed	unassessed	stdlib/string.tl	-	-	-	-	-	library-function	imported	stdlib/string.tl
 surface:ArenaMark	builtin/fixed	-	-	stdlib	unassessed	unassessed	stdlib/arena.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
-surface:Array	builtin/ctfe,builtin/fixed,lsp/type,parser/dispatch,parser/slot/macro-type-to-spanned-sexpr,parser/type	-	-	public	unassessed	conditional	SPEC.md#3	-	-	-	-	-	type	parse	src/compiler_parse_core.tl
+surface:Array	builtin/ctfe,builtin/fixed,lsp/type,parser/dispatch,parser/type	-	-	public	unassessed	conditional	SPEC.md#3	-	-	-	-	-	type	parse	src/compiler_parse_core.tl
 surface:Begin	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
 surface:Binding	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
 surface:Bool	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
@@ -79,7 +79,7 @@ surface:MatchArm	builtin/fixed	-	-	stdlib	unassessed	unassessed	stdlib/comptime.
 surface:MatchArmList	builtin/fixed	-	-	stdlib	unassessed	unassessed	stdlib/comptime.tl	-	-	-	-	-	comptime-api	comptime	stdlib/comptime.tl
 surface:Maybe	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
 surface:Module	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
-surface:MutPtr	builtin/ctfe,lsp/type,parser/dispatch,parser/slot/macro-type-to-spanned-sexpr,parser/type	-	-	public	unassessed	conditional	SPEC.md#3	-	-	-	-	-	type	parse	src/compiler_parse_core.tl
+surface:MutPtr	builtin/ctfe,lsp/type,parser/dispatch,parser/type	-	-	public	unassessed	conditional	SPEC.md#3	-	-	-	-	-	type	parse	src/compiler_parse_core.tl
 surface:Nil	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
 surface:None	builtin/ctfe	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
 surface:Opaque	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
@@ -87,7 +87,7 @@ surface:Packet	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/comp
 surface:Pattern	builtin/fixed	-	-	stdlib	unassessed	unassessed	stdlib/comptime.tl	-	-	-	-	-	comptime-api	comptime	stdlib/comptime.tl
 surface:PatternList	builtin/fixed	-	-	stdlib	unassessed	unassessed	stdlib/comptime.tl	-	-	-	-	-	comptime-api	comptime	stdlib/comptime.tl
 surface:Point	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
-surface:Ptr	builtin/ctfe,lsp/type,parser/dispatch,parser/slot/macro-type-to-spanned-sexpr,parser/type	-	-	public	unassessed	conditional	SPEC.md#3	-	-	-	-	-	type	parse	src/compiler_parse_core.tl
+surface:Ptr	builtin/ctfe,lsp/type,parser/dispatch,parser/type	-	-	public	unassessed	conditional	SPEC.md#3	-	-	-	-	-	type	parse	src/compiler_parse_core.tl
 surface:Quasiquote	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
 surface:Quote	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
 surface:Ready	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
@@ -98,11 +98,11 @@ surface:Slice	builtin/fixed,parser/dispatch,parser/type	-	-	public	unassessed	co
 surface:Some	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
 surface:Splice	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
 surface:Status	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
-surface:String	builtin/ctfe,lsp/type,parser/dispatch,parser/slot/macro-type-to-spanned-sexpr,parser/type	-	-	public	unassessed	conditional	SPEC.md#3	-	-	-	-	-	type	parse	src/compiler_parse_core.tl
+surface:String	builtin/ctfe,lsp/type,parser/dispatch,parser/type	-	-	public	unassessed	conditional	SPEC.md#3	-	-	-	-	-	type	parse	src/compiler_parse_core.tl
 surface:Struct	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
 surface:T	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
 surface:ThreadBox	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
-surface:Tuple	builtin/ctfe,builtin/fixed,lsp/type,parser/dispatch,parser/slot/macro-type-to-spanned-sexpr,parser/type	-	-	public	unassessed	conditional	SPEC.md#3	-	-	-	-	-	type	parse	src/compiler_parse_core.tl
+surface:Tuple	builtin/ctfe,builtin/fixed,lsp/type,parser/dispatch,parser/type	-	-	public	unassessed	conditional	SPEC.md#3	-	-	-	-	-	type	parse	src/compiler_parse_core.tl
 surface:TypeField	builtin/fixed	-	-	stdlib	unassessed	unassessed	stdlib/comptime.tl	-	-	-	-	-	comptime-api	comptime	stdlib/comptime.tl
 surface:TypeFieldList	builtin/fixed	-	-	stdlib	unassessed	unassessed	stdlib/comptime.tl	-	-	-	-	-	comptime-api	comptime	stdlib/comptime.tl
 surface:TypeInfo	builtin/fixed	-	-	stdlib	unassessed	unassessed	stdlib/comptime.tl	-	-	-	-	-	comptime-api	comptime	stdlib/comptime.tl
@@ -121,7 +121,7 @@ surface:UsedEnum	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/co
 surface:Var	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
 surface:Variant	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
 surface:Wildcard	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
-surface:_	builtin/ctfe,parser/dispatch,parser/pattern,parser/slot/macro-pattern-to-spanned-sexpr	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	pattern	parse	src/compiler_parse_core.tl
+surface:_	builtin/ctfe,parser/dispatch,parser/pattern	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	pattern	parse	src/compiler_parse_core.tl
 surface:__tl-box-place	stdlib/core_macros.tl/linux-x86_64,stdlib/core_macros.tl/windows-x86_64	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	prelude-declaration	linux-x86_64,windows-x86_64	stdlib/core_macros.tl
 surface:__tl-clone-out	stdlib/core_macros.tl/linux-x86_64,stdlib/core_macros.tl/windows-x86_64	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	prelude-declaration	linux-x86_64,windows-x86_64	stdlib/core_macros.tl
 surface:__tl-project-field	stdlib/core_macros.tl/linux-x86_64,stdlib/core_macros.tl/windows-x86_64	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	prelude-declaration	linux-x86_64,windows-x86_64	stdlib/core_macros.tl
@@ -191,11 +191,11 @@ surface:abort-write-word	stdlib/runtime.tl/linux-x86_64,stdlib/runtime.tl/window
 surface:acc	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
 surface:alias	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
 surface:align-of	builtin/ctfe,typechecker/layout-query	-	-	public	unassessed	unassessed	SPEC.md#5.18	-	-	-	-	-	builtin	comptime	src/compiler_typecheck_core.tl
-surface:all	builtin/ctfe,parser/slot/compiler-cfg-eval,parser/slot/macro-reduce-op-symbol,parser/slot/parse-ast-spmd-reduce-op	-	-	public	unassessed	unassessed	SPEC.md#5.15	-	-	-	-	-	contextual-keyword	spmd-context	src/compiler_parse_core.tl
+surface:all	builtin/ctfe,parser/slot/compiler-cfg-eval,parser/slot/parse-ast-spmd-reduce-op	-	-	public	unassessed	unassessed	SPEC.md#5.15	-	-	-	-	-	contextual-keyword	spmd-context	src/compiler_parse_core.tl
 surface:all?	stdlib/core_macros.tl/linux-x86_64,stdlib/core_macros.tl/windows-x86_64	-	-	stdlib	unassessed	unassessed	stdlib/core_macros.tl	-	-	-	-	-	prelude-declaration	linux-x86_64,windows-x86_64	stdlib/core_macros.tl
-surface:and	builtin/ctfe,lsp/keyword,parser/slot/macro-binop-symbol-id,stdlib/core_macros.tl/linux-x86_64,stdlib/core_macros.tl/windows-x86_64	-	-	stdlib	unassessed	unassessed	stdlib/core_macros.tl	-	-	-	-	-	prelude-declaration	linux-x86_64,windows-x86_64	stdlib/core_macros.tl
-surface:ann	builtin/ctfe,lsp/keyword,parser/dispatch,parser/expression,parser/slot/macro-expr-uniform-head-id	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	expression	parse	src/compiler_parse_core.tl
-surface:any	builtin/ctfe,parser/slot/compiler-cfg-eval,parser/slot/macro-reduce-op-symbol,parser/slot/parse-ast-spmd-reduce-op	-	-	public	unassessed	unassessed	SPEC.md#5.15	-	-	-	-	-	contextual-keyword	spmd-context	src/compiler_parse_core.tl
+surface:and	builtin/ctfe,lsp/keyword,stdlib/core_macros.tl/linux-x86_64,stdlib/core_macros.tl/windows-x86_64	-	-	stdlib	unassessed	unassessed	stdlib/core_macros.tl	-	-	-	-	-	prelude-declaration	linux-x86_64,windows-x86_64	stdlib/core_macros.tl
+surface:ann	builtin/ctfe,lsp/keyword,parser/dispatch,parser/expression	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	expression	parse	src/compiler_parse_core.tl
+surface:any	builtin/ctfe,parser/slot/compiler-cfg-eval,parser/slot/parse-ast-spmd-reduce-op	-	-	public	unassessed	unassessed	SPEC.md#5.15	-	-	-	-	-	contextual-keyword	spmd-context	src/compiler_parse_core.tl
 surface:any?	stdlib/core_macros.tl/linux-x86_64,stdlib/core_macros.tl/windows-x86_64	-	-	stdlib	unassessed	unassessed	stdlib/core_macros.tl	-	-	-	-	-	prelude-declaration	linux-x86_64,windows-x86_64	stdlib/core_macros.tl
 surface:append	builtin/ctfe,builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
 surface:arena-current	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
@@ -208,13 +208,13 @@ surface:arena-set!	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/
 surface:arena.Arena	builtin/fixed	-	-	stdlib	unassessed	unassessed	stdlib/arena.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
 surface:args	builtin/ctfe,parser/slot/parse-ast-spmd-specialization-fields	-	-	public	unassessed	conditional	SPEC.md#5.17	-	-	-	-	-	specialization-field	parse	src/compiler_parse_core.tl
 surface:arm	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
-surface:array	builtin/ctfe,lsp/builtin,parser/dispatch,parser/expression,parser/slot/macro-expr-uniform-head-id,parser/slot/macro-pattern-to-spanned-sexpr,parser/slot/parse-ast-macro-type-kind-known?	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	expression	parse	src/compiler_parse_core.tl
+surface:array	builtin/ctfe,lsp/builtin,parser/dispatch,parser/expression,parser/slot/parse-ast-macro-type-kind-known?	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	expression	parse	src/compiler_parse_core.tl
 surface:array-data	builtin/ctfe,parser/dispatch,parser/expression	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	expression	parse	src/compiler_parse_core.tl
-surface:array-dynamic?	builtin/ctfe,parser/slot/tc-macro-abstract-reflection-supported?,parser/slot/tc-macro-abstract-required	-	-	public	unassessed	unassessed	SPEC.md#6.1	-	-	-	-	-	contextual-name	unassessed	src/compiler_builtin_ids.tl
-surface:array-element-type	builtin/ctfe,parser/slot/tc-macro-abstract-reflection-supported?,parser/slot/tc-macro-abstract-required	-	-	public	unassessed	unassessed	SPEC.md#6.1	-	-	-	-	-	contextual-name	unassessed	src/compiler_builtin_ids.tl
-surface:array-length	builtin/ctfe,builtin/fixed,parser/slot/tc-macro-abstract-reflection-supported?,parser/slot/tc-macro-abstract-required	-	-	public	unassessed	unassessed	SPEC.md#6.1	-	-	-	-	-	contextual-name	unassessed	src/compiler_builtin_ids.tl
+surface:array-dynamic?	builtin/ctfe	-	-	public	unassessed	unassessed	SPEC.md#6.1	-	-	-	-	-	contextual-name	unassessed	src/compiler_builtin_ids.tl
+surface:array-element-type	builtin/ctfe	-	-	public	unassessed	unassessed	SPEC.md#6.1	-	-	-	-	-	contextual-name	unassessed	src/compiler_builtin_ids.tl
+surface:array-length	builtin/ctfe,builtin/fixed	-	-	public	unassessed	unassessed	SPEC.md#6.1	-	-	-	-	-	contextual-name	unassessed	src/compiler_builtin_ids.tl
 surface:array-push!	builtin/ctfe,parser/dispatch,parser/expression	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	expression	parse	src/compiler_parse_core.tl
-surface:array-ref	builtin/ctfe,lsp/builtin,parser/dispatch,parser/expression,parser/slot/macro-expr-uniform-head-id	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	expression	parse	src/compiler_parse_core.tl
+surface:array-ref	builtin/ctfe,lsp/builtin,parser/dispatch,parser/expression	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	expression	parse	src/compiler_parse_core.tl
 surface:array-set!	builtin/ctfe,parser/dispatch,parser/expression	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	expression	parse	src/compiler_parse_core.tl
 surface:array-take!	parser/dispatch,parser/expression	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	expression	parse	src/compiler_parse_core.tl
 surface:array-zero	stdlib/runtime.tl/linux-x86_64/unsafe,stdlib/runtime.tl/windows-x86_64/unsafe	-	-	stdlib	unsafe	unassessed	stdlib/runtime.tl	UnsafeContext	memory-write	Provide a live writable range with a representable end. Large ranges must be fresh storage from the immediately preceding allocation.	-	-	prelude-declaration	linux-x86_64,windows-x86_64	stdlib/runtime.tl
@@ -246,34 +246,34 @@ surface:atomic-load	builtin/unsafe-call	unsafe-call	-	public	unsafe	conditional	
 surface:atomic-store!	builtin/unsafe-call	unsafe-call	-	public	unsafe	conditional	SPEC.md#6.1	UnsafeContext	atomic-memory	Provide live naturally aligned storage of the supported width with appropriate read or write access for the operation.	-	-	builtin	unshadowed-call	src/compiler_builtin_ids.tl
 surface:avx2	builtin/ctfe,parser/slot/parse-ast-dispatch-isa	-	-	public	unassessed	unassessed	SPEC.md#5.15	-	-	-	-	-	contextual-keyword	spmd-context	src/compiler_parse_core.tl
 surface:avx512	builtin/ctfe,parser/slot/parse-ast-dispatch-isa	-	-	public	unassessed	unassessed	SPEC.md#5.15	-	-	-	-	-	contextual-keyword	spmd-context	src/compiler_parse_core.tl
-surface:begin	builtin/ctfe,lsp/keyword,parser/dispatch,parser/expression,parser/slot/macro-expr-uniform-head-id,parser/slot/macro-hygiene-output-decl-env	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	expression	parse	src/compiler_parse_core.tl
-surface:bit-and	builtin/ctfe,parser/dispatch,parser/operator,parser/slot/macro-binop-symbol-id	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	operator	parse	src/compiler_parse_core.tl
-surface:bit-not	builtin/ctfe,parser/dispatch,parser/operator,parser/slot/macro-unop-symbol-id	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	operator	parse	src/compiler_parse_core.tl
-surface:bit-or	builtin/ctfe,parser/dispatch,parser/operator,parser/slot/macro-binop-symbol-id	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	operator	parse	src/compiler_parse_core.tl
-surface:bit-xor	builtin/ctfe,parser/dispatch,parser/operator,parser/slot/macro-binop-symbol-id	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	operator	parse	src/compiler_parse_core.tl
+surface:begin	builtin/ctfe,lsp/keyword,parser/dispatch,parser/expression	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	expression	parse	src/compiler_parse_core.tl
+surface:bit-and	builtin/ctfe,parser/dispatch,parser/operator	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	operator	parse	src/compiler_parse_core.tl
+surface:bit-not	builtin/ctfe,parser/dispatch,parser/operator	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	operator	parse	src/compiler_parse_core.tl
+surface:bit-or	builtin/ctfe,parser/dispatch,parser/operator	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	operator	parse	src/compiler_parse_core.tl
+surface:bit-xor	builtin/ctfe,parser/dispatch,parser/operator	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	operator	parse	src/compiler_parse_core.tl
 surface:body	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
-surface:bool	builtin/ctfe,lsp/type,parser/dispatch,parser/slot/macro-type-to-spanned-sexpr,parser/slot/parse-ast-macro-type-kind-known?,parser/type	-	-	public	unassessed	conditional	SPEC.md#3	-	-	-	-	-	type	parse	src/compiler_parse_core.tl
+surface:bool	builtin/ctfe,lsp/type,parser/dispatch,parser/slot/parse-ast-macro-type-kind-known?,parser/type	-	-	public	unassessed	conditional	SPEC.md#3	-	-	-	-	-	type	parse	src/compiler_parse_core.tl
 surface:borrowed-owner-hook	builtin/ctfe	-	-	stdlib	unassessed	unassessed	stdlib/comptime.tl	-	-	-	-	-	comptime-api	comptime	stdlib/comptime.tl
-surface:box	builtin/ctfe,lsp/builtin,parser/dispatch,parser/expression,parser/slot/macro-expr-uniform-head-id,parser/slot/parse-ast-macro-type-kind-known?	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	expression	parse	src/compiler_parse_core.tl
-surface:box-element-type	builtin/ctfe,parser/slot/tc-macro-abstract-reflection-supported?,parser/slot/tc-macro-abstract-required	-	-	stdlib	unassessed	unassessed	stdlib/comptime.tl	-	-	-	-	-	comptime-api	comptime	stdlib/comptime.tl
+surface:box	builtin/ctfe,lsp/builtin,parser/dispatch,parser/expression,parser/slot/parse-ast-macro-type-kind-known?	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	expression	parse	src/compiler_parse_core.tl
+surface:box-element-type	builtin/ctfe	-	-	stdlib	unassessed	unassessed	stdlib/comptime.tl	-	-	-	-	-	comptime-api	comptime	stdlib/comptime.tl
 surface:box-get	builtin/ctfe,parser/dispatch,parser/expression	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	expression	parse	src/compiler_parse_core.tl
 surface:box-take	builtin/ctfe,parser/dispatch,parser/expression	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	expression	parse	src/compiler_parse_core.tl
 surface:break	parser/dispatch,parser/expression	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	expression	parse	src/compiler_parse_core.tl
-surface:bytes	builtin/ctfe,parser/dispatch,parser/slot/macro-type-to-spanned-sexpr,parser/type	-	-	public	unassessed	conditional	SPEC.md#3	-	-	-	-	-	type	parse	src/compiler_parse_core.tl
+surface:bytes	builtin/ctfe,parser/dispatch,parser/type	-	-	public	unassessed	conditional	SPEC.md#3	-	-	-	-	-	type	parse	src/compiler_parse_core.tl
 surface:c	builtin/fixed	-	-	public	unassessed	unassessed	SPEC.md#6.1	-	-	-	-	-	contextual-name	unassessed	src/compiler_builtin_ids.tl
 surface:c-fn-check	builtin/fixed,lsp/builtin	-	-	public	safe	unassessed	SPEC.md#5.20	typecheck	-	-	-	-	contextual-name	unassessed	src/compiler_builtin_ids.tl
 surface:c-function	builtin/ctfe,parser/slot/parse-ast-macro-type-kind-known?	-	-	public	unassessed	conditional	SPEC.md#5.17	-	-	-	-	-	comptime-kind	parse	src/compiler_parse_core.tl
 surface:c-function-null-abort	stdlib/runtime.tl/linux-x86_64,stdlib/runtime.tl/windows-x86_64	-	-	stdlib	unassessed	unassessed	stdlib/runtime.tl	-	-	-	-	-	prelude-declaration	linux-x86_64,windows-x86_64	stdlib/runtime.tl
 surface:c-varargs	builtin/ctfe,parser/slot/parse-ast-extern-abi-tail	-	-	public	unassessed	conditional	SPEC.md#4.3	-	-	-	-	-	abi-mode	parse	src/compiler_parse_core.tl
 surface:callback-target	builtin/fixed	-	-	public	unassessed	unassessed	SPEC.md#6.1	-	-	-	-	-	contextual-name	unassessed	src/compiler_builtin_ids.tl
-surface:cast	builtin/ctfe,lsp/keyword,parser/dispatch,parser/expression,parser/slot/macro-expr-uniform-head-id	-	-	public	conditional	conditional	SPEC.md#5.12	UnsafeContext	function-address	Preserve function lifetime, ABI and calling convention when extracting an address.	-	-	expression	parse	src/compiler_parse_core.tl
-surface:cfg	builtin/ctfe,parser/slot/compiler-parse-decl-origin-syntax-span,parser/slot/macro-hygiene-output-call-env,parser/slot/parse-ast-call-arg-maybe,parser/slot/parse-ast-decl-maybe-with-pools,parser/slot/parse-ast-expr-list-item-maybe,parser/slot/parse-ast-expr-with-pools	-	-	public	unassessed	unassessed	SPEC.md#4.4.9	-	-	-	-	-	conditional-form	parse	src/compiler_builtin_ids.tl
-surface:char	builtin/ctfe,lsp/type,parser/dispatch,parser/slot/macro-type-to-spanned-sexpr,parser/slot/parse-ast-macro-type-kind-known?,parser/type	-	-	public	unassessed	conditional	SPEC.md#3	-	-	-	-	-	type	parse	src/compiler_parse_core.tl
+surface:cast	builtin/ctfe,lsp/keyword,parser/dispatch,parser/expression	-	-	public	conditional	conditional	SPEC.md#5.12	UnsafeContext	function-address	Preserve function lifetime, ABI and calling convention when extracting an address.	-	-	expression	parse	src/compiler_parse_core.tl
+surface:cfg	builtin/ctfe,parser/slot/compiler-parse-decl-origin-syntax-span,parser/slot/parse-ast-call-arg-maybe,parser/slot/parse-ast-decl-maybe-with-pools,parser/slot/parse-ast-expr-list-item-maybe,parser/slot/parse-ast-expr-with-pools	-	-	public	unassessed	unassessed	SPEC.md#4.4.9	-	-	-	-	-	conditional-form	parse	src/compiler_builtin_ids.tl
+surface:char	builtin/ctfe,lsp/type,parser/dispatch,parser/slot/parse-ast-macro-type-kind-known?,parser/type	-	-	public	unassessed	conditional	SPEC.md#3	-	-	-	-	-	type	parse	src/compiler_parse_core.tl
 surface:char-at	builtin/ctfe,builtin/fixed	-	-	stdlib	unassessed	unassessed	SPEC.md#6	-	-	-	-	-	interned-name	unassessed	stdlib/string.tl
 surface:comptime	builtin/fixed,lsp/keyword,parser/dispatch,parser/expression	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	expression	parse	src/compiler_parse_core.tl
 surface:comptime-error	builtin/ctfe,builtin/fixed	-	-	public	unassessed	unassessed	SPEC.md#6.1	-	-	-	-	-	contextual-name	unassessed	src/compiler_builtin_ids.tl
-surface:comptime.comptime-error	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
-surface:comptime.error	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
+surface:comptime.comptime-error	builtin/fixed	-	-	stdlib	unassessed	conditional	stdlib/comptime.tl	-	-	-	-	-	comptime-api	comptime	stdlib/comptime.tl
+surface:comptime.error	builtin/fixed	-	-	stdlib	unassessed	conditional	stdlib/comptime.tl	-	-	-	-	-	comptime-api	comptime	stdlib/comptime.tl
 surface:comptime/comptime-error	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
 surface:comptime/error	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
 surface:concat	builtin/ctfe,builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
@@ -281,10 +281,10 @@ surface:cond	builtin/fixed,lsp/keyword,stdlib/core_macros.tl/linux-x86_64,stdlib
 surface:continue	parser/dispatch,parser/expression	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	expression	parse	src/compiler_parse_core.tl
 surface:count	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
 surface:cpuid	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
-surface:cpuid-eax	builtin/ctfe,lsp/builtin,parser/slot/macro-expr-uniform-head-id,parser/slot/tc-cpu-query-spelling-kind,typechecker/cpu-query	-	-	public	unassessed	unassessed	SPEC.md#6.1	-	-	-	-	-	builtin	typecheck	src/compiler_typecheck_core.tl
-surface:cpuid-ebx	builtin/ctfe,lsp/builtin,parser/slot/macro-expr-uniform-head-id,parser/slot/tc-cpu-query-spelling-kind,typechecker/cpu-query	-	-	public	unassessed	unassessed	SPEC.md#6.1	-	-	-	-	-	builtin	typecheck	src/compiler_typecheck_core.tl
-surface:cpuid-ecx	builtin/ctfe,lsp/builtin,parser/slot/macro-expr-uniform-head-id,parser/slot/tc-cpu-query-spelling-kind,typechecker/cpu-query	-	-	public	unassessed	unassessed	SPEC.md#6.1	-	-	-	-	-	builtin	typecheck	src/compiler_typecheck_core.tl
-surface:cpuid-edx	builtin/ctfe,lsp/builtin,parser/slot/macro-expr-uniform-head-id,parser/slot/tc-cpu-query-spelling-kind,typechecker/cpu-query	-	-	public	unassessed	unassessed	SPEC.md#6.1	-	-	-	-	-	builtin	typecheck	src/compiler_typecheck_core.tl
+surface:cpuid-eax	builtin/ctfe,lsp/builtin,typechecker/cpu-query	-	-	public	unassessed	unassessed	SPEC.md#6.1	-	-	-	-	-	builtin	typecheck	src/compiler_typecheck_core.tl
+surface:cpuid-ebx	builtin/ctfe,lsp/builtin,typechecker/cpu-query	-	-	public	unassessed	unassessed	SPEC.md#6.1	-	-	-	-	-	builtin	typecheck	src/compiler_typecheck_core.tl
+surface:cpuid-ecx	builtin/ctfe,lsp/builtin,typechecker/cpu-query	-	-	public	unassessed	unassessed	SPEC.md#6.1	-	-	-	-	-	builtin	typecheck	src/compiler_typecheck_core.tl
+surface:cpuid-edx	builtin/ctfe,lsp/builtin,typechecker/cpu-query	-	-	public	unassessed	unassessed	SPEC.md#6.1	-	-	-	-	-	builtin	typecheck	src/compiler_typecheck_core.tl
 surface:current-module	builtin/ctfe	-	-	stdlib	unassessed	unassessed	stdlib/comptime.tl	-	-	-	-	-	comptime-api	comptime	stdlib/comptime.tl
 surface:decls	builtin/fixed	-	-	public	unassessed	unassessed	SPEC.md#6.1	-	-	-	-	-	modifier	parse	src/compiler_builtin_ids.tl
 surface:defdispatch	lsp/keyword,parser/declaration,parser/dispatch	-	-	public	unassessed	conditional	SPEC.md#4	-	-	-	-	-	declaration	parse	src/compiler_parse_core.tl
@@ -302,10 +302,10 @@ surface:dyn-array	builtin/ctfe,parser/slot/parse-ast-macro-type-kind-known?	-	-	
 surface:e	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
 surface:else	builtin/fixed	-	-	public	unassessed	unassessed	SPEC.md#6.1	-	-	-	-	-	contextual-name	unassessed	src/compiler_builtin_ids.tl
 surface:enum	builtin/ctfe,parser/slot/parse-ast-macro-type-kind-known?	-	-	public	unassessed	conditional	SPEC.md#5.17	-	-	-	-	-	comptime-kind	parse	src/compiler_parse_core.tl
-surface:enum-variant-count	builtin/ctfe,parser/slot/tc-macro-abstract-reflection-supported?,parser/slot/tc-macro-abstract-required	-	-	public	unassessed	unassessed	SPEC.md#6.1	-	-	-	-	-	contextual-name	unassessed	src/compiler_builtin_ids.tl
-surface:enum-variant-name	builtin/ctfe,parser/slot/tc-macro-abstract-reflection-supported?,parser/slot/tc-macro-abstract-required	-	-	public	unassessed	unassessed	SPEC.md#6.1	-	-	-	-	-	contextual-name	unassessed	src/compiler_builtin_ids.tl
-surface:enum-variant-payload-count	builtin/ctfe,parser/slot/tc-macro-abstract-reflection-supported?,parser/slot/tc-macro-abstract-required	-	-	public	unassessed	unassessed	SPEC.md#6.1	-	-	-	-	-	contextual-name	unassessed	src/compiler_builtin_ids.tl
-surface:enum-variant-payload-type	builtin/ctfe,parser/slot/tc-macro-abstract-reflection-supported?,parser/slot/tc-macro-abstract-required	-	-	public	unassessed	unassessed	SPEC.md#6.1	-	-	-	-	-	contextual-name	unassessed	src/compiler_builtin_ids.tl
+surface:enum-variant-count	builtin/ctfe	-	-	public	unassessed	unassessed	SPEC.md#6.1	-	-	-	-	-	contextual-name	unassessed	src/compiler_builtin_ids.tl
+surface:enum-variant-name	builtin/ctfe	-	-	public	unassessed	unassessed	SPEC.md#6.1	-	-	-	-	-	contextual-name	unassessed	src/compiler_builtin_ids.tl
+surface:enum-variant-payload-count	builtin/ctfe	-	-	public	unassessed	unassessed	SPEC.md#6.1	-	-	-	-	-	contextual-name	unassessed	src/compiler_builtin_ids.tl
+surface:enum-variant-payload-type	builtin/ctfe	-	-	public	unassessed	unassessed	SPEC.md#6.1	-	-	-	-	-	contextual-name	unassessed	src/compiler_builtin_ids.tl
 surface:eq	builtin/fixed	-	-	stdlib	unassessed	unassessed	SPEC.md#6	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
 surface:error	builtin/ctfe	-	-	stdlib	unassessed	unassessed	stdlib/comptime.tl	-	-	-	-	-	comptime-api	comptime	stdlib/comptime.tl
 surface:export	lsp/keyword	-	-	transitional	unassessed	unavailable	docs/public-language-surface.md	-	-	-	#7069	-	completion-only	tooling	src/lsp_frame_core.tl
@@ -353,7 +353,7 @@ surface:expr-mut-call0	builtin/ctfe	-	-	stdlib	unassessed	unassessed	stdlib/comp
 surface:expr-mut-call1	builtin/ctfe	-	-	stdlib	unassessed	unassessed	stdlib/comptime.tl	-	-	-	-	-	comptime-api	comptime	stdlib/comptime.tl
 surface:expr-mut-call2	builtin/ctfe	-	-	stdlib	unassessed	unassessed	stdlib/comptime.tl	-	-	-	-	-	comptime-api	comptime	stdlib/comptime.tl
 surface:expr-not	builtin/ctfe	-	-	stdlib	unassessed	unassessed	stdlib/comptime.tl	-	-	-	-	-	comptime-api	comptime	stdlib/comptime.tl
-surface:expr-replace	builtin/ctfe,parser/slot/macro-expr-uniform-head-id	-	-	stdlib	unassessed	unassessed	stdlib/comptime.tl	-	-	-	-	-	comptime-api	comptime	stdlib/comptime.tl
+surface:expr-replace	builtin/ctfe	-	-	stdlib	unassessed	unassessed	stdlib/comptime.tl	-	-	-	-	-	comptime-api	comptime	stdlib/comptime.tl
 surface:expr-resource-scope	builtin/ctfe	-	-	stdlib	unassessed	unassessed	stdlib/comptime.tl	-	-	-	-	-	comptime-api	comptime	stdlib/comptime.tl
 surface:expr-set-var	builtin/ctfe	-	-	stdlib	unassessed	unassessed	stdlib/comptime.tl	-	-	-	-	-	comptime-api	comptime	stdlib/comptime.tl
 surface:expr-shared-call1	builtin/ctfe	-	-	stdlib	unassessed	unassessed	stdlib/comptime.tl	-	-	-	-	-	comptime-api	comptime	stdlib/comptime.tl
@@ -369,9 +369,9 @@ surface:expr-type	builtin/ctfe	-	-	stdlib	unassessed	unassessed	stdlib/comptime.
 surface:expr-var	builtin/ctfe	-	-	stdlib	unassessed	unassessed	stdlib/comptime.tl	-	-	-	-	-	comptime-api	comptime	stdlib/comptime.tl
 surface:expr-while	builtin/ctfe	-	-	stdlib	unassessed	unassessed	stdlib/comptime.tl	-	-	-	-	-	comptime-api	comptime	stdlib/comptime.tl
 surface:extern	lsp/keyword,parser/declaration,parser/dispatch	-	-	public	unassessed	conditional	SPEC.md#4	-	-	-	-	-	declaration	parse	src/compiler_parse_core.tl
-surface:f32	builtin/ctfe,lsp/type,parser/dispatch,parser/slot/macro-type-to-spanned-sexpr,parser/slot/parse-ast-macro-type-kind-known?,parser/type	-	-	public	unassessed	conditional	SPEC.md#3	-	-	-	-	-	type	parse	src/compiler_parse_core.tl
-surface:f64	builtin/ctfe,lsp/type,parser/dispatch,parser/slot/macro-type-to-spanned-sexpr,parser/slot/parse-ast-macro-type-kind-known?,parser/type	-	-	public	unassessed	conditional	SPEC.md#3	-	-	-	-	-	type	parse	src/compiler_parse_core.tl
-surface:false	builtin/ctfe,parser/dispatch,parser/pattern,parser/slot/macro-literal-to-spanned-sexpr	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	pattern	parse	src/compiler_parse_core.tl
+surface:f32	builtin/ctfe,lsp/type,parser/dispatch,parser/slot/parse-ast-macro-type-kind-known?,parser/type	-	-	public	unassessed	conditional	SPEC.md#3	-	-	-	-	-	type	parse	src/compiler_parse_core.tl
+surface:f64	builtin/ctfe,lsp/type,parser/dispatch,parser/slot/parse-ast-macro-type-kind-known?,parser/type	-	-	public	unassessed	conditional	SPEC.md#3	-	-	-	-	-	type	parse	src/compiler_parse_core.tl
+surface:false	builtin/ctfe,parser/dispatch,parser/pattern	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	pattern	parse	src/compiler_parse_core.tl
 surface:field	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
 surface:fields	builtin/ctfe,lsp/builtin,parser/slot/compiler-parse-semantic-pattern-origins!,parser/slot/parse-ast-pattern	-	-	public	unassessed	unassessed	SPEC.md#6.1	-	-	-	-	-	contextual-name	unassessed	src/compiler_builtin_ids.tl
 surface:first	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
@@ -380,24 +380,24 @@ surface:for	stdlib/core_macros.tl/linux-x86_64,stdlib/core_macros.tl/windows-x86
 surface:foreach	lsp/keyword,parser/dispatch,parser/expression	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	expression	parse	src/compiler_parse_core.tl
 surface:foreach-active	parser/dispatch,parser/expression	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	expression	parse	src/compiler_parse_core.tl
 surface:function	builtin/ctfe,parser/slot/parse-ast-macro-type-kind-known?	-	-	public	unassessed	conditional	SPEC.md#5.17	-	-	-	-	-	comptime-kind	parse	src/compiler_parse_core.tl
-surface:function-param-count	builtin/ctfe,parser/slot/tc-macro-abstract-reflection-supported?,parser/slot/tc-macro-abstract-required	-	-	public	unassessed	unassessed	SPEC.md#6.1	-	-	-	-	-	contextual-name	unassessed	src/compiler_builtin_ids.tl
-surface:function-param-type	builtin/ctfe,parser/slot/tc-macro-abstract-reflection-supported?,parser/slot/tc-macro-abstract-required	-	-	public	unassessed	unassessed	SPEC.md#6.1	-	-	-	-	-	contextual-name	unassessed	src/compiler_builtin_ids.tl
-surface:function-return-type	builtin/ctfe,parser/slot/tc-macro-abstract-reflection-supported?,parser/slot/tc-macro-abstract-required	-	-	public	unassessed	unassessed	SPEC.md#6.1	-	-	-	-	-	contextual-name	unassessed	src/compiler_builtin_ids.tl
+surface:function-param-count	builtin/ctfe	-	-	public	unassessed	unassessed	SPEC.md#6.1	-	-	-	-	-	contextual-name	unassessed	src/compiler_builtin_ids.tl
+surface:function-param-type	builtin/ctfe	-	-	public	unassessed	unassessed	SPEC.md#6.1	-	-	-	-	-	contextual-name	unassessed	src/compiler_builtin_ids.tl
+surface:function-return-type	builtin/ctfe	-	-	public	unassessed	unassessed	SPEC.md#6.1	-	-	-	-	-	contextual-name	unassessed	src/compiler_builtin_ids.tl
 surface:function-shared-borrow-returns-string?	builtin/ctfe	-	-	stdlib	unassessed	unassessed	stdlib/comptime.tl	-	-	-	-	-	comptime-api	comptime	stdlib/comptime.tl
 surface:generic	builtin/ctfe,parser/slot/compiler-parse-policy-form?	-	-	compiler-private	unassessed	unavailable	SPEC.md#3.7	-	-	-	-	-	rejected-form	parse	src/compiler_parse_core.tl
 surface:h	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
 surface:handle	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
 surface:has-type	builtin/fixed	-	-	public	unassessed	unassessed	SPEC.md#6.1	-	-	-	-	-	contextual-name	unassessed	src/compiler_builtin_ids.tl
 surface:helper	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
-surface:i16	builtin/ctfe,lsp/type,parser/dispatch,parser/slot/macro-type-to-spanned-sexpr,parser/slot/parse-ast-macro-type-kind-known?,parser/type	-	-	public	unassessed	conditional	SPEC.md#3	-	-	-	-	-	type	parse	src/compiler_parse_core.tl
-surface:i32	builtin/ctfe,lsp/type,parser/dispatch,parser/slot/macro-type-to-spanned-sexpr,parser/slot/parse-ast-macro-type-kind-known?,parser/type	-	-	public	unassessed	conditional	SPEC.md#3	-	-	-	-	-	type	parse	src/compiler_parse_core.tl
-surface:i64	builtin/ctfe,lsp/type,parser/dispatch,parser/slot/macro-type-to-spanned-sexpr,parser/slot/parse-ast-macro-type-kind-known?,parser/type	-	-	public	unassessed	conditional	SPEC.md#3	-	-	-	-	-	type	parse	src/compiler_parse_core.tl
-surface:i8	builtin/ctfe,lsp/type,parser/dispatch,parser/slot/macro-type-to-spanned-sexpr,parser/slot/parse-ast-macro-type-kind-known?,parser/type	-	-	public	unassessed	conditional	SPEC.md#3	-	-	-	-	-	type	parse	src/compiler_parse_core.tl
+surface:i16	builtin/ctfe,lsp/type,parser/dispatch,parser/slot/parse-ast-macro-type-kind-known?,parser/type	-	-	public	unassessed	conditional	SPEC.md#3	-	-	-	-	-	type	parse	src/compiler_parse_core.tl
+surface:i32	builtin/ctfe,lsp/type,parser/dispatch,parser/slot/parse-ast-macro-type-kind-known?,parser/type	-	-	public	unassessed	conditional	SPEC.md#3	-	-	-	-	-	type	parse	src/compiler_parse_core.tl
+surface:i64	builtin/ctfe,lsp/type,parser/dispatch,parser/slot/parse-ast-macro-type-kind-known?,parser/type	-	-	public	unassessed	conditional	SPEC.md#3	-	-	-	-	-	type	parse	src/compiler_parse_core.tl
+surface:i8	builtin/ctfe,lsp/type,parser/dispatch,parser/slot/parse-ast-macro-type-kind-known?,parser/type	-	-	public	unassessed	conditional	SPEC.md#3	-	-	-	-	-	type	parse	src/compiler_parse_core.tl
 surface:id	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
-surface:if	builtin/ctfe,lsp/keyword,parser/dispatch,parser/expression,parser/slot/macro-expr-uniform-head-id	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	expression	parse	src/compiler_parse_core.tl
+surface:if	builtin/ctfe,lsp/keyword,parser/dispatch,parser/expression	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	expression	parse	src/compiler_parse_core.tl
 surface:impl	builtin/ctfe,parser/slot/compiler-parse-policy-form?	-	-	compiler-private	unassessed	unavailable	SPEC.md#3.7	-	-	-	-	-	rejected-form	parse	src/compiler_parse_core.tl
 surface:import	builtin/fixed,lsp/keyword,parser/declaration,parser/dispatch	-	-	public	unassessed	conditional	SPEC.md#4	-	-	-	-	-	declaration	parse	src/compiler_parse_core.tl
-surface:in	builtin/ctfe,parser/dispatch,parser/slot/macro-type-to-spanned-sexpr,parser/type	-	-	public	unassessed	conditional	SPEC.md#3	-	-	-	-	-	type	parse	src/compiler_parse_core.tl
+surface:in	builtin/ctfe,parser/dispatch,parser/type	-	-	public	unassessed	conditional	SPEC.md#3	-	-	-	-	-	type	parse	src/compiler_parse_core.tl
 surface:in-arena	parser/dispatch,parser/expression	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	expression	parse	src/compiler_parse_core.tl
 surface:include-bin	lsp/keyword,parser/declaration,parser/dispatch	-	-	public	unassessed	conditional	SPEC.md#4	-	-	-	-	-	declaration	parse	src/compiler_parse_core.tl
 surface:include-str	lsp/keyword,parser/declaration,parser/dispatch	-	-	public	unassessed	conditional	SPEC.md#4	-	-	-	-	-	declaration	parse	src/compiler_parse_core.tl
@@ -408,7 +408,7 @@ surface:index-param	builtin/ctfe,parser/slot/parse-ast-spmd-specialization-field
 surface:info	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
 surface:init	builtin/fixed,lsp/keyword,parser/dispatch,parser/expression	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	expression	parse	src/compiler_parse_core.tl
 surface:input	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
-surface:int->ptr	builtin/ctfe,lsp/builtin,parser/dispatch,parser/expression,parser/slot/macro-expr-uniform-head-id	-	-	public	unsafe	conditional	SPEC.md#5.20	UnsafeContext	pointer-representation	Establish provenance, alignment, address validity and access rights before use.	-	-	expression	parse	src/compiler_parse_core.tl
+surface:int->ptr	builtin/ctfe,lsp/builtin,parser/dispatch,parser/expression	-	-	public	unsafe	conditional	SPEC.md#5.20	UnsafeContext	pointer-representation	Establish provenance, alignment, address validity and access rights before use.	-	-	expression	parse	src/compiler_parse_core.tl
 surface:int->string	builtin/ctfe	-	-	stdlib	unassessed	unassessed	stdlib/comptime.tl	-	-	-	-	-	comptime-api	comptime	stdlib/comptime.tl
 surface:int-to-string	builtin/fixed,stdlib/runtime.tl/linux-x86_64,stdlib/runtime.tl/windows-x86_64	-	-	stdlib	unassessed	unassessed	stdlib/runtime.tl	-	-	-	-	-	prelude-declaration	linux-x86_64,windows-x86_64	stdlib/runtime.tl
 surface:interface	builtin/ctfe,parser/slot/compiler-parse-policy-form?	-	-	compiler-private	unassessed	unavailable	SPEC.md#3.7	-	-	-	-	-	rejected-form	parse	src/compiler_parse_core.tl
@@ -423,21 +423,21 @@ surface:left	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compil
 surface:left/same	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
 surface:len	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
 surface:length	builtin/ctfe,builtin/fixed	-	-	public	unassessed	unassessed	SPEC.md#6.1	-	-	-	-	-	contextual-name	unassessed	src/compiler_builtin_ids.tl
-surface:let	builtin/ctfe,lsp/keyword,parser/dispatch,parser/expression,parser/slot/macro-expr-to-spanned-sexpr-with-span	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	expression	parse	src/compiler_parse_core.tl
+surface:let	builtin/ctfe,lsp/keyword,parser/dispatch,parser/expression	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	expression	parse	src/compiler_parse_core.tl
 surface:m	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
 surface:macro-only-helper	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
 surface:main	builtin/fixed	-	-	public	unassessed	unassessed	SPEC.md#6.1	-	-	-	-	-	contextual-name	unassessed	src/compiler_builtin_ids.tl
 surface:make	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
 surface:make-array	builtin/ctfe,parser/dispatch,parser/expression	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	expression	parse	src/compiler_parse_core.tl
 surface:make-atomic	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
-surface:match	builtin/ctfe,lsp/keyword,parser/dispatch,parser/expression,parser/slot/macro-expr-to-spanned-sexpr-with-span	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	expression	parse	src/compiler_parse_core.tl
+surface:match	builtin/ctfe,lsp/keyword,parser/dispatch,parser/expression	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	expression	parse	src/compiler_parse_core.tl
 surface:match-arm	builtin/ctfe	-	-	stdlib	unassessed	unassessed	stdlib/comptime.tl	-	-	-	-	-	comptime-api	comptime	stdlib/comptime.tl
 surface:match-arm-list-cons	builtin/ctfe	-	-	stdlib	unassessed	unassessed	stdlib/comptime.tl	-	-	-	-	-	comptime-api	comptime	stdlib/comptime.tl
 surface:match-arm-list-empty	builtin/ctfe	-	-	stdlib	unassessed	unassessed	stdlib/comptime.tl	-	-	-	-	-	comptime-api	comptime	stdlib/comptime.tl
-surface:max	builtin/ctfe,parser/slot/macro-reduce-op-symbol,parser/slot/parse-ast-spmd-reduce-op	-	-	public	unassessed	unassessed	SPEC.md#5.15	-	-	-	-	-	contextual-keyword	spmd-context	src/compiler_parse_core.tl
+surface:max	builtin/ctfe,parser/slot/parse-ast-spmd-reduce-op	-	-	public	unassessed	unassessed	SPEC.md#5.15	-	-	-	-	-	contextual-keyword	spmd-context	src/compiler_parse_core.tl
 surface:mem-copy-fwd	stdlib/runtime.tl/linux-x86_64/unsafe,stdlib/runtime.tl/windows-x86_64/unsafe	-	-	stdlib	unsafe	unassessed	stdlib/runtime.tl	UnsafeContext	memory-copy	Provide readable and writable live byte ranges and account for forward order if they overlap.	-	-	prelude-declaration	linux-x86_64,windows-x86_64	stdlib/runtime.tl
 surface:mem-fill8	stdlib/runtime.tl/linux-x86_64/unsafe,stdlib/runtime.tl/windows-x86_64/unsafe	-	-	stdlib	unsafe	unassessed	stdlib/runtime.tl	UnsafeContext	memory-write	Provide aligned live writable storage for all count times eight bytes without address overflow.	-	-	prelude-declaration	linux-x86_64,windows-x86_64	stdlib/runtime.tl
-surface:min	builtin/ctfe,parser/slot/macro-reduce-op-symbol,parser/slot/parse-ast-spmd-reduce-op	-	-	public	unassessed	unassessed	SPEC.md#5.15	-	-	-	-	-	contextual-keyword	spmd-context	src/compiler_parse_core.tl
+surface:min	builtin/ctfe,parser/slot/parse-ast-spmd-reduce-op	-	-	public	unassessed	unassessed	SPEC.md#5.15	-	-	-	-	-	contextual-keyword	spmd-context	src/compiler_parse_core.tl
 surface:missing	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
 surface:module	builtin/fixed,lsp/keyword,parser/declaration,parser/dispatch	-	-	public	unassessed	conditional	SPEC.md#4	-	-	-	-	-	declaration	parse	src/compiler_parse_core.tl
 surface:module-export-macro?	builtin/ctfe	-	-	stdlib	unassessed	unassessed	stdlib/comptime.tl	-	-	-	-	-	comptime-api	comptime	stdlib/comptime.tl
@@ -453,16 +453,16 @@ surface:name	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compil
 surface:name_cache_split_alias_3940	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
 surface:name_cache_split_value_3940	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
 surface:neg	parser/dispatch,parser/operator	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	operator	parse	src/compiler_parse_core.tl
-surface:never	builtin/ctfe,lsp/type,parser/dispatch,parser/slot/macro-type-to-spanned-sexpr,parser/slot/parse-ast-macro-type-kind-known?,parser/type	-	-	public	unassessed	conditional	SPEC.md#3	-	-	-	-	-	type	parse	src/compiler_parse_core.tl
+surface:never	builtin/ctfe,lsp/type,parser/dispatch,parser/slot/parse-ast-macro-type-kind-known?,parser/type	-	-	public	unassessed	conditional	SPEC.md#3	-	-	-	-	-	type	parse	src/compiler_parse_core.tl
 surface:non-null	builtin/ctfe	-	-	public	unassessed	unassessed	SPEC.md#6.1	-	-	-	-	-	modifier	parse	src/compiler_builtin_ids.tl
 surface:none	builtin/ctfe,parser/slot/parse-ast-spmd-index-param	-	-	public	unassessed	conditional	SPEC.md#5.17	-	-	-	-	-	specialization-field	parse	src/compiler_parse_core.tl
-surface:not	builtin/ctfe,parser/dispatch,parser/operator,parser/slot/compiler-cfg-eval,parser/slot/macro-unop-symbol-id	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	operator	parse	src/compiler_parse_core.tl
+surface:not	builtin/ctfe,parser/dispatch,parser/operator,parser/slot/compiler-cfg-eval	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	operator	parse	src/compiler_parse_core.tl
 surface:nullable	builtin/ctfe	-	-	public	unassessed	unassessed	SPEC.md#6.1	-	-	-	-	-	modifier	parse	src/compiler_builtin_ids.tl
-surface:offset-of	builtin/ctfe,parser/slot/tc-macro-abstract-reflection-supported?,parser/slot/tc-macro-abstract-required,typechecker/layout-query	-	-	public	unassessed	unassessed	SPEC.md#5.18	-	-	-	-	-	builtin	comptime	src/compiler_typecheck_core.tl
+surface:offset-of	builtin/ctfe,typechecker/layout-query	-	-	public	unassessed	unassessed	SPEC.md#5.18	-	-	-	-	-	builtin	comptime	src/compiler_typecheck_core.tl
 surface:oob-abort	stdlib/runtime.tl/linux-x86_64,stdlib/runtime.tl/windows-x86_64	-	-	stdlib	unassessed	unassessed	stdlib/runtime.tl	-	-	-	-	-	prelude-declaration	linux-x86_64,windows-x86_64	stdlib/runtime.tl
 surface:oob-abort-at	stdlib/runtime.tl/linux-x86_64/unsafe,stdlib/runtime.tl/windows-x86_64/unsafe	-	-	stdlib	unsafe	unassessed	stdlib/runtime.tl	UnsafeContext	runtime-diagnostic	Supply a valid diagnostic site record for the runtime ABI and keep referenced diagnostic data readable.	-	-	prelude-declaration	linux-x86_64,windows-x86_64	stdlib/runtime.tl
 surface:oom-abort	stdlib/runtime.tl/linux-x86_64,stdlib/runtime.tl/windows-x86_64	-	-	stdlib	unassessed	unassessed	stdlib/runtime.tl	-	-	-	-	-	prelude-declaration	linux-x86_64,windows-x86_64	stdlib/runtime.tl
-surface:or	builtin/ctfe,lsp/keyword,parser/slot/compiler-parse-semantic-pattern-origins!,parser/slot/macro-binop-symbol-id,parser/slot/macro-pattern-to-spanned-sexpr,parser/slot/parse-ast-pattern,stdlib/core_macros.tl/linux-x86_64,stdlib/core_macros.tl/windows-x86_64	-	-	stdlib	unassessed	unassessed	stdlib/core_macros.tl	-	-	-	-	-	prelude-declaration	linux-x86_64,windows-x86_64	stdlib/core_macros.tl
+surface:or	builtin/ctfe,lsp/keyword,parser/slot/compiler-parse-semantic-pattern-origins!,parser/slot/parse-ast-pattern,stdlib/core_macros.tl/linux-x86_64,stdlib/core_macros.tl/windows-x86_64	-	-	stdlib	unassessed	unassessed	stdlib/core_macros.tl	-	-	-	-	-	prelude-declaration	linux-x86_64,windows-x86_64	stdlib/core_macros.tl
 surface:os-exit	stdlib/runtime.tl/linux-x86_64,stdlib/runtime.tl/windows-x86_64	-	-	stdlib	unassessed	unassessed	stdlib/runtime.tl	-	-	-	-	-	prelude-declaration	linux-x86_64,windows-x86_64	stdlib/runtime.tl
 surface:os-write	stdlib/runtime.tl/linux-x86_64/unsafe,stdlib/runtime.tl/windows-x86_64/unsafe	-	-	stdlib	unsafe	unassessed	stdlib/runtime.tl	UnsafeContext	host-call	Provide a valid descriptor and a readable buffer for the complete byte count.	-	-	prelude-declaration	linux-x86_64,windows-x86_64	stdlib/runtime.tl
 surface:packed	builtin/ctfe,parser/slot/parse-ast-defstruct-repr-tail	-	-	public	unassessed	unassessed	SPEC.md#6.1	-	-	-	-	-	contextual-name	unassessed	src/compiler_builtin_ids.tl
@@ -479,31 +479,31 @@ surface:pattern-wildcard	builtin/ctfe	-	-	stdlib	unassessed	unassessed	stdlib/co
 surface:payloads	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
 surface:phase	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
 surface:point	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
-surface:program-argc	builtin/ctfe,lsp/builtin,parser/slot/macro-expr-uniform-head-id,parser/slot/tc-process-syscall-spelling-kind,typechecker/process-entry	-	-	public	unassessed	unassessed	SPEC.md#6.1	-	-	-	-	-	builtin	typecheck	src/compiler_typecheck_core.tl
-surface:program-argv	builtin/ctfe,builtin/unsafe-call,lsp/builtin,parser/slot/macro-expr-uniform-head-id,parser/slot/tc-process-syscall-spelling-kind,typechecker/process-entry	unsafe-call	-	public	unsafe	conditional	SPEC.md#6.1	UnsafeContext	process-entry	Respect the target process-entry pointer bounds, lifetime, terminator and mutability.	-	-	builtin	unshadowed-call	src/compiler_typecheck_core.tl
+surface:program-argc	builtin/ctfe,lsp/builtin,typechecker/process-entry	-	-	public	unassessed	unassessed	SPEC.md#6.1	-	-	-	-	-	builtin	typecheck	src/compiler_typecheck_core.tl
+surface:program-argv	builtin/ctfe,builtin/unsafe-call,lsp/builtin,typechecker/process-entry	unsafe-call	-	public	unsafe	conditional	SPEC.md#6.1	UnsafeContext	process-entry	Respect the target process-entry pointer bounds, lifetime, terminator and mutability.	-	-	builtin	unshadowed-call	src/compiler_typecheck_core.tl
 surface:program-count	lsp/keyword,parser/dispatch,parser/expression	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	expression	parse	src/compiler_parse_core.tl
-surface:program-envp	builtin/ctfe,builtin/unsafe-call,lsp/builtin,parser/slot/macro-expr-uniform-head-id,parser/slot/tc-process-syscall-spelling-kind,typechecker/process-entry	unsafe-call	-	public	unsafe	conditional	SPEC.md#6.1	UnsafeContext	process-entry	Respect the target process-entry pointer bounds, lifetime, terminator and mutability.	-	-	builtin	unshadowed-call	src/compiler_typecheck_core.tl
+surface:program-envp	builtin/ctfe,builtin/unsafe-call,lsp/builtin,typechecker/process-entry	unsafe-call	-	public	unsafe	conditional	SPEC.md#6.1	UnsafeContext	process-entry	Respect the target process-entry pointer bounds, lifetime, terminator and mutability.	-	-	builtin	unshadowed-call	src/compiler_typecheck_core.tl
 surface:program-index	lsp/keyword,parser/dispatch,parser/expression	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	expression	parse	src/compiler_parse_core.tl
 surface:ptr	builtin/ctfe,parser/slot/parse-ast-macro-type-kind-known?	-	-	public	unassessed	conditional	SPEC.md#5.17	-	-	-	-	-	comptime-kind	parse	src/compiler_parse_core.tl
-surface:ptr->int	builtin/ctfe,lsp/builtin,parser/dispatch,parser/expression,parser/slot/macro-expr-uniform-head-id	-	-	public	unsafe	conditional	SPEC.md#5.20	UnsafeContext	pointer-representation	Preserve address provenance and lifetime if the integer is converted back.	-	-	expression	parse	src/compiler_parse_core.tl
-surface:ptr-addr-of	builtin/ctfe,lsp/builtin,parser/dispatch,parser/expression,parser/slot/macro-expr-uniform-head-id,typechecker/unsafe-context/tc-ptr-addr-of-expr	-	-	public	unsafe	conditional	SPEC.md#5.20	UnsafeContext	borrow-escape	Keep the addressed place live and enforce its aliasing and mutability constraints.	-	-	expression	parse	src/compiler_parse_core.tl
+surface:ptr->int	builtin/ctfe,lsp/builtin,parser/dispatch,parser/expression	-	-	public	unsafe	conditional	SPEC.md#5.20	UnsafeContext	pointer-representation	Preserve address provenance and lifetime if the integer is converted back.	-	-	expression	parse	src/compiler_parse_core.tl
+surface:ptr-addr-of	builtin/ctfe,lsp/builtin,parser/dispatch,parser/expression,typechecker/unsafe-context/tc-ptr-addr-of-expr	-	-	public	unsafe	conditional	SPEC.md#5.20	UnsafeContext	borrow-escape	Keep the addressed place live and enforce its aliasing and mutability constraints.	-	-	expression	parse	src/compiler_parse_core.tl
 surface:ptr-arg	stdlib/runtime.tl/linux-x86_64/unsafe,stdlib/runtime.tl/windows-x86_64/unsafe	-	-	stdlib	unsafe	unassessed	stdlib/runtime.tl	UnsafeContext	pointer-representation	Keep the passed pointer valid for its native consumer.	-	-	prelude-declaration	linux-x86_64,windows-x86_64	stdlib/runtime.tl
-surface:ptr-cast	builtin/ctfe,lsp/builtin,parser/dispatch,parser/expression,parser/slot/macro-expr-uniform-head-id	-	-	public	unsafe	conditional	SPEC.md#5.20	UnsafeContext	pointer-representation	Preserve provenance and establish alignment, mutability and extent for subsequent uses.	-	-	expression	parse	src/compiler_parse_core.tl
-surface:ptr-null	builtin/ctfe,lsp/builtin,parser/dispatch,parser/expression,parser/slot/macro-expr-to-spanned-sexpr-with-span	-	-	public	safe	conditional	SPEC.md#5.20	typecheck	-	-	-	-	expression	parse	src/compiler_parse_core.tl
-surface:ptr-null?	builtin/ctfe,lsp/builtin,parser/dispatch,parser/expression,parser/slot/macro-expr-uniform-head-id	-	-	public	safe	conditional	SPEC.md#5.20	typecheck	-	-	-	-	expression	parse	src/compiler_parse_core.tl
-surface:ptr-offset	builtin/ctfe,lsp/builtin,parser/dispatch,parser/expression,parser/slot/macro-expr-uniform-head-id,typechecker/unsafe-context/tc-infer-selected-ptr-offset	-	-	public	unsafe	conditional	SPEC.md#5.20	UnsafeContext	pointer-arithmetic	Keep the resulting element address within the intended live allocation before use.	-	-	expression	parse	src/compiler_parse_core.tl
-surface:ptr-read	builtin/ctfe,lsp/builtin,parser/dispatch,parser/expression,parser/slot/macro-expr-uniform-head-id,typechecker/unsafe-context/tc-infer-selected-ptr-read	-	-	public	unsafe	conditional	SPEC.md#5.20	UnsafeContext	memory-read	The pointer must be live, initialized and aligned for the complete pointee.	-	-	expression	parse	src/compiler_parse_core.tl
-surface:ptr-write!	builtin/ctfe,lsp/builtin,parser/dispatch,parser/expression,parser/slot/macro-expr-uniform-head-id,typechecker/unsafe-context/tc-infer-selected-ptr-write	-	-	public	unsafe	conditional	SPEC.md#5.20	UnsafeContext	memory-write	Provide exclusive live writable storage aligned and sized for the pointee.	-	-	expression	parse	src/compiler_parse_core.tl
-surface:quasiquote	builtin/ctfe,lsp/keyword,parser/dispatch,parser/expression,parser/slot/macro-expr-uniform-head-id	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	expression	parse	src/compiler_parse_core.tl
-surface:quote	builtin/ctfe,lsp/keyword,parser/dispatch,parser/expression,parser/slot/macro-expr-uniform-head-id	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	expression	parse	src/compiler_parse_core.tl
+surface:ptr-cast	builtin/ctfe,lsp/builtin,parser/dispatch,parser/expression	-	-	public	unsafe	conditional	SPEC.md#5.20	UnsafeContext	pointer-representation	Preserve provenance and establish alignment, mutability and extent for subsequent uses.	-	-	expression	parse	src/compiler_parse_core.tl
+surface:ptr-null	builtin/ctfe,lsp/builtin,parser/dispatch,parser/expression	-	-	public	safe	conditional	SPEC.md#5.20	typecheck	-	-	-	-	expression	parse	src/compiler_parse_core.tl
+surface:ptr-null?	builtin/ctfe,lsp/builtin,parser/dispatch,parser/expression	-	-	public	safe	conditional	SPEC.md#5.20	typecheck	-	-	-	-	expression	parse	src/compiler_parse_core.tl
+surface:ptr-offset	builtin/ctfe,lsp/builtin,parser/dispatch,parser/expression,typechecker/unsafe-context/tc-infer-selected-ptr-offset	-	-	public	unsafe	conditional	SPEC.md#5.20	UnsafeContext	pointer-arithmetic	Keep the resulting element address within the intended live allocation before use.	-	-	expression	parse	src/compiler_parse_core.tl
+surface:ptr-read	builtin/ctfe,lsp/builtin,parser/dispatch,parser/expression,typechecker/unsafe-context/tc-infer-selected-ptr-read	-	-	public	unsafe	conditional	SPEC.md#5.20	UnsafeContext	memory-read	The pointer must be live, initialized and aligned for the complete pointee.	-	-	expression	parse	src/compiler_parse_core.tl
+surface:ptr-write!	builtin/ctfe,lsp/builtin,parser/dispatch,parser/expression,typechecker/unsafe-context/tc-infer-selected-ptr-write	-	-	public	unsafe	conditional	SPEC.md#5.20	UnsafeContext	memory-write	Provide exclusive live writable storage aligned and sized for the pointee.	-	-	expression	parse	src/compiler_parse_core.tl
+surface:quasiquote	builtin/ctfe,lsp/keyword,parser/dispatch,parser/expression	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	expression	parse	src/compiler_parse_core.tl
+surface:quote	builtin/ctfe,lsp/keyword,parser/dispatch,parser/expression	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	expression	parse	src/compiler_parse_core.tl
 surface:record	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
 surface:ref	builtin/ctfe,parser/slot/parse-ast-macro-type-kind-known?	-	-	public	unassessed	conditional	SPEC.md#5.17	-	-	-	-	-	comptime-kind	parse	src/compiler_parse_core.tl
-surface:reference-element-type	builtin/ctfe,parser/slot/tc-macro-abstract-reflection-supported?,parser/slot/tc-macro-abstract-required	-	-	public	unassessed	unassessed	SPEC.md#6.1	-	-	-	-	-	contextual-name	unassessed	src/compiler_builtin_ids.tl
+surface:reference-element-type	builtin/ctfe	-	-	public	unassessed	unassessed	SPEC.md#6.1	-	-	-	-	-	contextual-name	unassessed	src/compiler_builtin_ids.tl
 surface:region	builtin/ctfe,parser/slot/parse-ast-macro-type-kind-known?	-	-	public	unassessed	conditional	SPEC.md#5.17	-	-	-	-	-	comptime-kind	parse	src/compiler_parse_core.tl
 surface:region-abort	stdlib/runtime.tl/linux-x86_64,stdlib/runtime.tl/windows-x86_64	-	-	stdlib	unassessed	unassessed	stdlib/runtime.tl	-	-	-	-	-	prelude-declaration	linux-x86_64,windows-x86_64	stdlib/runtime.tl
 surface:replace!	parser/dispatch,parser/expression	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	expression	parse	src/compiler_parse_core.tl
 surface:result	builtin/ctfe,parser/slot/parse-ast-spmd-specialization-fields	-	-	public	unassessed	conditional	SPEC.md#5.17	-	-	-	-	-	specialization-field	parse	src/compiler_parse_core.tl
-surface:return	builtin/ctfe,lsp/keyword,parser/dispatch,parser/expression,parser/slot/macro-expr-uniform-head-id	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	expression	parse	src/compiler_parse_core.tl
+surface:return	builtin/ctfe,lsp/keyword,parser/dispatch,parser/expression	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	expression	parse	src/compiler_parse_core.tl
 surface:rewind-safe!	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
 surface:right	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
 surface:right/Some	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
@@ -530,13 +530,13 @@ surface:runtime-windows-write-file	stdlib/runtime.tl/windows-x86_64/unsafe	-	-	s
 surface:same	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
 surface:scalar	builtin/ctfe,parser/slot/parse-ast-dispatch-isa	-	-	public	unassessed	unassessed	SPEC.md#5.15	-	-	-	-	-	contextual-keyword	spmd-context	src/compiler_parse_core.tl
 surface:second	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
-surface:set!	builtin/ctfe,lsp/keyword,parser/dispatch,parser/expression,parser/slot/macro-expr-to-spanned-sexpr-with-span	-	-	public	conditional	conditional	SPEC.md#5.20	UnsafeContext	field-projection	For a raw field store, ensure the projected field is live, writable and correctly aligned.	-	-	expression	parse	src/compiler_parse_core.tl
+surface:set!	builtin/ctfe,lsp/keyword,parser/dispatch,parser/expression	-	-	public	conditional	conditional	SPEC.md#5.20	UnsafeContext	field-projection	For a raw field store, ensure the projected field is live, writable and correctly aligned.	-	-	expression	parse	src/compiler_parse_core.tl
 surface:shift-abort	stdlib/runtime.tl/linux-x86_64,stdlib/runtime.tl/windows-x86_64	-	-	stdlib	unassessed	unassessed	stdlib/runtime.tl	-	-	-	-	-	prelude-declaration	linux-x86_64,windows-x86_64	stdlib/runtime.tl
 surface:shift-abort-at	stdlib/runtime.tl/linux-x86_64/unsafe,stdlib/runtime.tl/windows-x86_64/unsafe	-	-	stdlib	unsafe	unassessed	stdlib/runtime.tl	UnsafeContext	runtime-diagnostic	Supply a valid diagnostic site record for the runtime ABI and keep referenced diagnostic data readable.	-	-	prelude-declaration	linux-x86_64,windows-x86_64	stdlib/runtime.tl
-surface:shl	builtin/ctfe,parser/dispatch,parser/operator,parser/slot/macro-binop-symbol-id	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	operator	parse	src/compiler_parse_core.tl
-surface:shr	builtin/ctfe,parser/dispatch,parser/operator,parser/slot/macro-binop-symbol-id	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	operator	parse	src/compiler_parse_core.tl
+surface:shl	builtin/ctfe,parser/dispatch,parser/operator	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	operator	parse	src/compiler_parse_core.tl
+surface:shr	builtin/ctfe,parser/dispatch,parser/operator	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	operator	parse	src/compiler_parse_core.tl
 surface:size-of	builtin/ctfe,typechecker/layout-query	-	-	public	unassessed	unassessed	SPEC.md#5.18	-	-	-	-	-	builtin	comptime	src/compiler_typecheck_core.tl
-surface:slice	builtin/ctfe,lsp/builtin,parser/slot/compiler-parse-semantic-pattern-origins!,parser/slot/macro-slice-pattern-to-spanned-sexpr,parser/slot/parse-ast-macro-type-kind-known?,parser/slot/parse-ast-pattern	-	-	public	unassessed	unassessed	SPEC.md#6.1	-	-	-	-	-	contextual-name	unassessed	src/compiler_builtin_ids.tl
+surface:slice	builtin/ctfe,lsp/builtin,parser/slot/compiler-parse-semantic-pattern-origins!,parser/slot/parse-ast-macro-type-kind-known?,parser/slot/parse-ast-pattern	-	-	public	unassessed	unassessed	SPEC.md#6.1	-	-	-	-	-	contextual-name	unassessed	src/compiler_builtin_ids.tl
 surface:slice-mut-view	typechecker/slice-view	-	-	public	unassessed	unassessed	SPEC.md#6.1	-	-	-	-	-	builtin	typecheck	src/compiler_typecheck_core.tl
 surface:slice-split-at	typechecker/slice-view	-	-	public	unassessed	unassessed	SPEC.md#6.1	-	-	-	-	-	builtin	typecheck	src/compiler_typecheck_core.tl
 surface:slice-split-at-mut	typechecker/slice-view	-	-	public	unassessed	unassessed	SPEC.md#6.1	-	-	-	-	-	builtin	typecheck	src/compiler_typecheck_core.tl
@@ -572,7 +572,7 @@ surface:stdlib/comptime.error	builtin/fixed	-	-	compiler-private	unassessed	unas
 surface:stdlib/comptime/comptime-error	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
 surface:stdlib/comptime/error	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
 surface:stdlib/string	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
-surface:str	builtin/ctfe,lsp/type,parser/dispatch,parser/slot/macro-type-to-spanned-sexpr,parser/slot/parse-ast-macro-type-kind-known?,parser/type	-	-	public	unassessed	conditional	SPEC.md#3	-	-	-	-	-	type	parse	src/compiler_parse_core.tl
+surface:str	builtin/ctfe,lsp/type,parser/dispatch,parser/slot/parse-ast-macro-type-kind-known?,parser/type	-	-	public	unassessed	conditional	SPEC.md#3	-	-	-	-	-	type	parse	src/compiler_parse_core.tl
 surface:str-view	builtin/fixed,stdlib/runtime.tl/linux-x86_64/unsafe,stdlib/runtime.tl/windows-x86_64/unsafe	-	-	stdlib	unsafe	unassessed	stdlib/runtime.tl	UnsafeContext	borrow-escape	Keep the backing text live and select an in-bounds byte range for the view.	-	-	prelude-declaration	linux-x86_64,windows-x86_64	stdlib/runtime.tl
 surface:str-view-arena-get	stdlib/runtime.tl/linux-x86_64,stdlib/runtime.tl/windows-x86_64	-	-	stdlib	unassessed	unassessed	stdlib/runtime.tl	-	-	-	-	-	prelude-declaration	linux-x86_64,windows-x86_64	stdlib/runtime.tl
 surface:string	builtin/ctfe,builtin/fixed,parser/slot/parse-ast-macro-type-kind-known?	-	-	public	unassessed	conditional	SPEC.md#5.17	-	-	-	-	-	comptime-kind	parse	src/compiler_parse_core.tl
@@ -581,26 +581,26 @@ surface:string-concat	builtin/ctfe,builtin/fixed,stdlib/runtime.tl/linux-x86_64/
 surface:string-concat3	builtin/fixed,stdlib/runtime.tl/linux-x86_64/unsafe,stdlib/runtime.tl/windows-x86_64/unsafe	-	-	stdlib	unsafe	unassessed	stdlib/runtime.tl	UnsafeContext	memory-read	For the raw runtime route, each byte range must be live and initialized and all lengths and sums representable.	-	-	prelude-declaration	linux-x86_64,windows-x86_64	stdlib/runtime.tl
 surface:string-concat4	builtin/fixed,stdlib/runtime.tl/linux-x86_64/unsafe,stdlib/runtime.tl/windows-x86_64/unsafe	-	-	stdlib	unsafe	unassessed	stdlib/runtime.tl	UnsafeContext	memory-read	For the raw runtime route, each byte range must be live and initialized and all lengths and sums representable.	-	-	prelude-declaration	linux-x86_64,windows-x86_64	stdlib/runtime.tl
 surface:string-concat5	builtin/fixed,stdlib/runtime.tl/linux-x86_64/unsafe,stdlib/runtime.tl/windows-x86_64/unsafe	-	-	stdlib	unsafe	unassessed	stdlib/runtime.tl	UnsafeContext	memory-read	For the raw runtime route, each byte range must be live and initialized and all lengths and sums representable.	-	-	prelude-declaration	linux-x86_64,windows-x86_64	stdlib/runtime.tl
-surface:string-data	builtin/ctfe,lsp/builtin,parser/dispatch,parser/expression,parser/slot/macro-expr-uniform-head-id,typechecker/unsafe-context/tc-string-data-type	-	-	public	unsafe	conditional	SPEC.md#5.20	UnsafeContext	borrow-escape	Keep the string backing storage live for every access through the returned pointer.	-	-	expression	parse	src/compiler_parse_core.tl
+surface:string-data	builtin/ctfe,lsp/builtin,parser/dispatch,parser/expression,typechecker/unsafe-context/tc-string-data-type	-	-	public	unsafe	conditional	SPEC.md#5.20	UnsafeContext	borrow-escape	Keep the string backing storage live for every access through the returned pointer.	-	-	expression	parse	src/compiler_parse_core.tl
 surface:string-eq	builtin/ctfe,builtin/fixed	-	-	stdlib	unassessed	unassessed	SPEC.md#6	-	-	-	-	-	interned-name	unassessed	stdlib/string.tl
-surface:string-from-bytes	builtin/ctfe,lsp/builtin,parser/dispatch,parser/expression,parser/slot/macro-expr-uniform-head-id,typechecker/unsafe-context/tc-string-from-bytes-type	-	-	public	unsafe	conditional	SPEC.md#5.20	UnsafeContext	memory-read	Provide a live initialized buffer covering the supplied byte length.	-	-	expression	parse	src/compiler_parse_core.tl
+surface:string-from-bytes	builtin/ctfe,lsp/builtin,parser/dispatch,parser/expression,typechecker/unsafe-context/tc-string-from-bytes-type	-	-	public	unsafe	conditional	SPEC.md#5.20	UnsafeContext	memory-read	Provide a live initialized buffer covering the supplied byte length.	-	-	expression	parse	src/compiler_parse_core.tl
 surface:string-length	builtin/ctfe,builtin/fixed,stdlib/runtime.tl/linux-x86_64,stdlib/runtime.tl/windows-x86_64	-	-	stdlib	unassessed	unassessed	stdlib/runtime.tl	-	-	-	-	-	prelude-declaration	linux-x86_64,windows-x86_64	stdlib/runtime.tl
-surface:string-ref	builtin/ctfe,builtin/fixed,parser/slot/macro-expr-uniform-head-id	-	-	stdlib	unassessed	unassessed	SPEC.md#6	-	-	-	-	-	interned-name	unassessed	stdlib/string.tl
+surface:string-ref	builtin/ctfe,builtin/fixed	-	-	stdlib	unassessed	unassessed	SPEC.md#6	-	-	-	-	-	interned-name	unassessed	stdlib/string.tl
 surface:string-slice	builtin/ctfe	-	-	stdlib	unassessed	unassessed	stdlib/comptime.tl	-	-	-	-	-	comptime-api	comptime	stdlib/comptime.tl
 surface:string=?	builtin/ctfe,builtin/fixed	-	-	stdlib	unassessed	unassessed	SPEC.md#6	-	-	-	-	-	interned-name	unassessed	stdlib/string.tl
 surface:struct	builtin/ctfe,parser/slot/parse-ast-macro-type-kind-known?	-	-	public	unassessed	conditional	SPEC.md#5.17	-	-	-	-	-	comptime-kind	parse	src/compiler_parse_core.tl
-surface:struct-field-count	builtin/ctfe,parser/slot/tc-macro-abstract-reflection-supported?,parser/slot/tc-macro-abstract-required	-	-	public	unassessed	unassessed	SPEC.md#6.1	-	-	-	-	-	contextual-name	unassessed	src/compiler_builtin_ids.tl
-surface:struct-field-declared-align	builtin/ctfe,parser/slot/tc-macro-abstract-reflection-supported?,parser/slot/tc-macro-abstract-required	-	-	public	unassessed	unassessed	SPEC.md#6.1	-	-	-	-	-	contextual-name	unassessed	src/compiler_builtin_ids.tl
-surface:struct-field-name	builtin/ctfe,parser/slot/tc-macro-abstract-reflection-supported?,parser/slot/tc-macro-abstract-required	-	-	public	unassessed	unassessed	SPEC.md#6.1	-	-	-	-	-	contextual-name	unassessed	src/compiler_builtin_ids.tl
-surface:struct-field-type	builtin/ctfe,parser/slot/tc-macro-abstract-reflection-supported?,parser/slot/tc-macro-abstract-required	-	-	public	unassessed	unassessed	SPEC.md#6.1	-	-	-	-	-	contextual-name	unassessed	src/compiler_builtin_ids.tl
+surface:struct-field-count	builtin/ctfe	-	-	public	unassessed	unassessed	SPEC.md#6.1	-	-	-	-	-	contextual-name	unassessed	src/compiler_builtin_ids.tl
+surface:struct-field-declared-align	builtin/ctfe	-	-	public	unassessed	unassessed	SPEC.md#6.1	-	-	-	-	-	contextual-name	unassessed	src/compiler_builtin_ids.tl
+surface:struct-field-name	builtin/ctfe	-	-	public	unassessed	unassessed	SPEC.md#6.1	-	-	-	-	-	contextual-name	unassessed	src/compiler_builtin_ids.tl
+surface:struct-field-type	builtin/ctfe	-	-	public	unassessed	unassessed	SPEC.md#6.1	-	-	-	-	-	contextual-name	unassessed	src/compiler_builtin_ids.tl
 surface:struct-get	builtin/ctfe,parser/dispatch,parser/expression	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	expression	parse	src/compiler_parse_core.tl
 surface:struct-set	parser/dispatch,parser/expression	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	expression	parse	src/compiler_parse_core.tl
 surface:struct-set!	parser/dispatch,parser/expression	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	expression	parse	src/compiler_parse_core.tl
 surface:subject	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
 surface:substring	builtin/fixed,stdlib/runtime.tl/linux-x86_64/unsafe,stdlib/runtime.tl/windows-x86_64/unsafe	-	-	stdlib	unsafe	unassessed	stdlib/runtime.tl	UnsafeContext	memory-read	The source must remain initialized and readable for the full selected byte range.	-	-	prelude-declaration	linux-x86_64,windows-x86_64	stdlib/runtime.tl
-surface:sum	builtin/ctfe,parser/slot/macro-reduce-op-symbol,parser/slot/parse-ast-spmd-reduce-op	-	-	public	unassessed	unassessed	SPEC.md#5.15	-	-	-	-	-	contextual-keyword	spmd-context	src/compiler_parse_core.tl
+surface:sum	builtin/ctfe,parser/slot/parse-ast-spmd-reduce-op	-	-	public	unassessed	unassessed	SPEC.md#5.15	-	-	-	-	-	contextual-keyword	spmd-context	src/compiler_parse_core.tl
 surface:syntax-name-fresh	builtin/ctfe	-	-	stdlib	unassessed	unassessed	stdlib/comptime.tl	-	-	-	-	-	comptime-api	comptime	stdlib/comptime.tl
-surface:syscall	builtin/ctfe,builtin/unsafe-call,lsp/builtin,parser/slot/macro-expr-uniform-head-id,parser/slot/tc-process-syscall-spelling-kind,typechecker/process-entry,typechecker/unsafe-context/tc-builtin-start,typechecker/unsafe-context/tc-syscall-type	unsafe-call	-	public	unsafe	conditional	SPEC.md#5.20	UnsafeContext	host-call	Observe the target syscall ABI and uphold each kernel argument and buffer contract.	-	-	builtin	unshadowed-call	src/compiler_typecheck_core.tl
+surface:syscall	builtin/ctfe,builtin/unsafe-call,lsp/builtin,typechecker/process-entry,typechecker/unsafe-context/tc-builtin-start,typechecker/unsafe-context/tc-syscall-type	unsafe-call	-	public	unsafe	conditional	SPEC.md#5.20	UnsafeContext	host-call	Observe the target syscall ABI and uphold each kernel argument and buffer contract.	-	-	builtin	unshadowed-call	src/compiler_typecheck_core.tl
 surface:t	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
 surface:tag	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
 surface:target	builtin/fixed	-	-	public	unassessed	unassessed	SPEC.md#6.1	-	-	-	-	-	contextual-name	unassessed	src/compiler_builtin_ids.tl
@@ -671,34 +671,34 @@ surface:tl_tls_current_arena_store	builtin/fixed	-	-	compiler-private	unassessed
 surface:tls-current-arena	builtin/fixed	-	-	public	unassessed	unassessed	SPEC.md#6.2	-	-	-	-	-	contextual-name	unassessed	src/compiler_builtin_ids.tl
 surface:tls-current-arena-set!	builtin/fixed,builtin/unsafe-call,typechecker/unsafe-context/tc-builtin-start	unsafe-call	-	public	unsafe	conditional	SPEC.md#6.2	UnsafeContext	arena-lifetime	Install a valid live arena and restore the previous thread-local arena before retirement.	-	-	builtin	unshadowed-call	src/compiler_typecheck_core.tl
 surface:trait	builtin/ctfe,parser/slot/compiler-parse-policy-form?	-	-	compiler-private	unassessed	unavailable	SPEC.md#3.7	-	-	-	-	-	rejected-form	parse	src/compiler_parse_core.tl
-surface:true	builtin/ctfe,parser/dispatch,parser/pattern,parser/slot/macro-literal-to-spanned-sexpr	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	pattern	parse	src/compiler_parse_core.tl
-surface:try	builtin/ctfe,lsp/keyword,parser/dispatch,parser/expression,parser/slot/macro-expr-uniform-head-id	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	expression	parse	src/compiler_parse_core.tl
-surface:tuple	builtin/ctfe,lsp/builtin,parser/dispatch,parser/expression,parser/slot/macro-expr-uniform-head-id,parser/slot/macro-pattern-to-spanned-sexpr,parser/slot/parse-ast-macro-type-kind-known?	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	expression	parse	src/compiler_parse_core.tl
-surface:tuple-element-count	builtin/ctfe,parser/slot/tc-macro-abstract-reflection-supported?,parser/slot/tc-macro-abstract-required	-	-	public	unassessed	unassessed	SPEC.md#6.1	-	-	-	-	-	contextual-name	unassessed	src/compiler_builtin_ids.tl
-surface:tuple-element-type	builtin/ctfe,parser/slot/tc-macro-abstract-reflection-supported?,parser/slot/tc-macro-abstract-required	-	-	public	unassessed	unassessed	SPEC.md#6.1	-	-	-	-	-	contextual-name	unassessed	src/compiler_builtin_ids.tl
-surface:tuple-ref	builtin/ctfe,lsp/builtin,parser/dispatch,parser/expression,parser/slot/macro-expr-to-spanned-sexpr-with-span	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	expression	parse	src/compiler_parse_core.tl
+surface:true	builtin/ctfe,parser/dispatch,parser/pattern	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	pattern	parse	src/compiler_parse_core.tl
+surface:try	builtin/ctfe,lsp/keyword,parser/dispatch,parser/expression	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	expression	parse	src/compiler_parse_core.tl
+surface:tuple	builtin/ctfe,lsp/builtin,parser/dispatch,parser/expression,parser/slot/parse-ast-macro-type-kind-known?	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	expression	parse	src/compiler_parse_core.tl
+surface:tuple-element-count	builtin/ctfe	-	-	public	unassessed	unassessed	SPEC.md#6.1	-	-	-	-	-	contextual-name	unassessed	src/compiler_builtin_ids.tl
+surface:tuple-element-type	builtin/ctfe	-	-	public	unassessed	unassessed	SPEC.md#6.1	-	-	-	-	-	contextual-name	unassessed	src/compiler_builtin_ids.tl
+surface:tuple-ref	builtin/ctfe,lsp/builtin,parser/dispatch,parser/expression	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	expression	parse	src/compiler_parse_core.tl
 surface:ty	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
-surface:type	builtin/ctfe,builtin/fixed,lsp/keyword,parser/dispatch,parser/expression,parser/slot/macro-expr-to-spanned-sexpr-with-span	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	expression	parse	src/compiler_parse_core.tl
-surface:type-cleanup-function	builtin/ctfe,parser/slot/tc-macro-abstract-check-current-call,parser/slot/tc-macro-abstract-reflection-supported?,parser/slot/tc-macro-abstract-required	-	-	public	unassessed	unassessed	SPEC.md#6.1	-	-	-	-	-	contextual-name	unassessed	src/compiler_builtin_ids.tl
-surface:type-cleanup-owning?	builtin/ctfe,parser/slot/tc-macro-abstract-cleanup-owning-call?,parser/slot/tc-macro-abstract-reflection-supported?	-	-	public	unassessed	unassessed	SPEC.md#6.1	-	-	-	-	-	contextual-name	unassessed	src/compiler_builtin_ids.tl
-surface:type-declared-align	builtin/ctfe,parser/slot/tc-macro-abstract-reflection-supported?	-	-	public	unassessed	unassessed	SPEC.md#6.1	-	-	-	-	-	contextual-name	unassessed	src/compiler_builtin_ids.tl
-surface:type-expr	builtin/ctfe,parser/slot/tc-macro-abstract-reflection-supported?	-	-	stdlib	unassessed	unassessed	stdlib/comptime.tl	-	-	-	-	-	comptime-api	comptime	stdlib/comptime.tl
-surface:type-info	builtin/ctfe,parser/slot/tc-macro-abstract-reflection-supported?	-	-	stdlib	unassessed	unassessed	stdlib/comptime.tl	-	-	-	-	-	comptime-api	comptime	stdlib/comptime.tl
-surface:type-key	builtin/ctfe,parser/slot/tc-macro-abstract-reflection-supported?	-	-	public	unassessed	unassessed	SPEC.md#6.1	-	-	-	-	-	contextual-name	unassessed	src/compiler_builtin_ids.tl
-surface:type-kind	builtin/ctfe,parser/slot/tc-macro-abstract-reflection-supported?,parser/slot/tc-macro-abstract-type-kind-param?	-	-	public	unassessed	unassessed	SPEC.md#6.1	-	-	-	-	-	contextual-name	unassessed	src/compiler_builtin_ids.tl
-surface:type-nominal-module	builtin/ctfe,parser/slot/tc-macro-abstract-reflection-supported?,parser/slot/tc-macro-abstract-required	-	-	public	unassessed	unassessed	SPEC.md#6.1	-	-	-	-	-	contextual-name	unassessed	src/compiler_builtin_ids.tl
-surface:type-nominal-name	builtin/ctfe,parser/slot/tc-macro-abstract-reflection-supported?,parser/slot/tc-macro-abstract-required	-	-	public	unassessed	unassessed	SPEC.md#6.1	-	-	-	-	-	contextual-name	unassessed	src/compiler_builtin_ids.tl
+surface:type	builtin/ctfe,builtin/fixed,lsp/keyword,parser/dispatch,parser/expression	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	expression	parse	src/compiler_parse_core.tl
+surface:type-cleanup-function	builtin/ctfe	-	-	public	unassessed	unassessed	SPEC.md#6.1	-	-	-	-	-	contextual-name	unassessed	src/compiler_builtin_ids.tl
+surface:type-cleanup-owning?	builtin/ctfe	-	-	public	unassessed	unassessed	SPEC.md#6.1	-	-	-	-	-	contextual-name	unassessed	src/compiler_builtin_ids.tl
+surface:type-declared-align	builtin/ctfe	-	-	public	unassessed	unassessed	SPEC.md#6.1	-	-	-	-	-	contextual-name	unassessed	src/compiler_builtin_ids.tl
+surface:type-expr	builtin/ctfe	-	-	stdlib	unassessed	unassessed	stdlib/comptime.tl	-	-	-	-	-	comptime-api	comptime	stdlib/comptime.tl
+surface:type-info	builtin/ctfe	-	-	stdlib	unassessed	unassessed	stdlib/comptime.tl	-	-	-	-	-	comptime-api	comptime	stdlib/comptime.tl
+surface:type-key	builtin/ctfe	-	-	public	unassessed	unassessed	SPEC.md#6.1	-	-	-	-	-	contextual-name	unassessed	src/compiler_builtin_ids.tl
+surface:type-kind	builtin/ctfe	-	-	public	unassessed	unassessed	SPEC.md#6.1	-	-	-	-	-	contextual-name	unassessed	src/compiler_builtin_ids.tl
+surface:type-nominal-module	builtin/ctfe	-	-	public	unassessed	unassessed	SPEC.md#6.1	-	-	-	-	-	contextual-name	unassessed	src/compiler_builtin_ids.tl
+surface:type-nominal-name	builtin/ctfe	-	-	public	unassessed	unassessed	SPEC.md#6.1	-	-	-	-	-	contextual-name	unassessed	src/compiler_builtin_ids.tl
 surface:type-var	builtin/ctfe,parser/slot/parse-ast-macro-type-kind-known?	-	-	public	unassessed	conditional	SPEC.md#5.17	-	-	-	-	-	comptime-kind	parse	src/compiler_parse_core.tl
-surface:u16	builtin/ctfe,lsp/type,parser/dispatch,parser/slot/macro-type-to-spanned-sexpr,parser/slot/parse-ast-macro-type-kind-known?,parser/type	-	-	public	unassessed	conditional	SPEC.md#3	-	-	-	-	-	type	parse	src/compiler_parse_core.tl
-surface:u32	builtin/ctfe,lsp/type,parser/dispatch,parser/slot/macro-type-to-spanned-sexpr,parser/slot/parse-ast-macro-type-kind-known?,parser/type	-	-	public	unassessed	conditional	SPEC.md#3	-	-	-	-	-	type	parse	src/compiler_parse_core.tl
-surface:u64	builtin/ctfe,lsp/type,parser/dispatch,parser/slot/macro-type-to-spanned-sexpr,parser/slot/parse-ast-macro-type-kind-known?,parser/type	-	-	public	unassessed	conditional	SPEC.md#3	-	-	-	-	-	type	parse	src/compiler_parse_core.tl
-surface:u8	builtin/ctfe,lsp/type,parser/dispatch,parser/slot/macro-type-to-spanned-sexpr,parser/slot/parse-ast-macro-type-kind-known?,parser/type	-	-	public	unassessed	conditional	SPEC.md#3	-	-	-	-	-	type	parse	src/compiler_parse_core.tl
+surface:u16	builtin/ctfe,lsp/type,parser/dispatch,parser/slot/parse-ast-macro-type-kind-known?,parser/type	-	-	public	unassessed	conditional	SPEC.md#3	-	-	-	-	-	type	parse	src/compiler_parse_core.tl
+surface:u32	builtin/ctfe,lsp/type,parser/dispatch,parser/slot/parse-ast-macro-type-kind-known?,parser/type	-	-	public	unassessed	conditional	SPEC.md#3	-	-	-	-	-	type	parse	src/compiler_parse_core.tl
+surface:u64	builtin/ctfe,lsp/type,parser/dispatch,parser/slot/parse-ast-macro-type-kind-known?,parser/type	-	-	public	unassessed	conditional	SPEC.md#3	-	-	-	-	-	type	parse	src/compiler_parse_core.tl
+surface:u8	builtin/ctfe,lsp/type,parser/dispatch,parser/slot/parse-ast-macro-type-kind-known?,parser/type	-	-	public	unassessed	conditional	SPEC.md#3	-	-	-	-	-	type	parse	src/compiler_parse_core.tl
 surface:uniform	builtin/ctfe,parser/slot/parse-ast-spmd-param-classes,parser/slot/parse-ast-spmd-result-class	-	-	public	unassessed	unassessed	SPEC.md#5.15	-	-	-	-	-	contextual-keyword	spmd-context	src/compiler_parse_core.tl
-surface:unit	builtin/ctfe,lsp/type,parser/dispatch,parser/slot/macro-literal-to-spanned-sexpr,parser/slot/macro-type-to-spanned-sexpr,parser/slot/parse-ast-macro-type-kind-known?,parser/slot/parse-ast-spmd-result-class,parser/type	-	-	public	unassessed	conditional	SPEC.md#3	-	-	-	-	-	type	parse	src/compiler_parse_core.tl
+surface:unit	builtin/ctfe,lsp/type,parser/dispatch,parser/slot/parse-ast-macro-type-kind-known?,parser/slot/parse-ast-spmd-result-class,parser/type	-	-	public	unassessed	conditional	SPEC.md#3	-	-	-	-	-	type	parse	src/compiler_parse_core.tl
 surface:unless	builtin/fixed,lsp/keyword,stdlib/core_macros.tl/linux-x86_64,stdlib/core_macros.tl/windows-x86_64	-	-	stdlib	unassessed	unassessed	stdlib/core_macros.tl	-	-	-	-	-	prelude-declaration	linux-x86_64,windows-x86_64	stdlib/core_macros.tl
-surface:unquote	builtin/ctfe,builtin/fixed,lsp/keyword,parser/dispatch,parser/expression,parser/slot/macro-expr-uniform-head-id	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	expression	parse	src/compiler_parse_core.tl
-surface:unquote-splicing	builtin/ctfe,parser/dispatch,parser/expression,parser/slot/macro-expr-uniform-head-id	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	expression	parse	src/compiler_parse_core.tl
-surface:unsafe	builtin/ctfe,lsp/keyword,parser/dispatch,parser/expression,parser/slot/macro-expr-uniform-head-id	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	expression	parse	src/compiler_parse_core.tl
+surface:unquote	builtin/ctfe,builtin/fixed,lsp/keyword,parser/dispatch,parser/expression	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	expression	parse	src/compiler_parse_core.tl
+surface:unquote-splicing	builtin/ctfe,parser/dispatch,parser/expression	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	expression	parse	src/compiler_parse_core.tl
+surface:unsafe	builtin/ctfe,lsp/keyword,parser/dispatch,parser/expression	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	expression	parse	src/compiler_parse_core.tl
 surface:unsafe-non-null	builtin/ctfe	-	-	public	unassessed	unassessed	SPEC.md#6.1	-	-	-	-	-	modifier	parse	src/compiler_builtin_ids.tl
 surface:unsafe-nullable	builtin/ctfe	-	-	public	unassessed	unassessed	SPEC.md#6.1	-	-	-	-	-	modifier	parse	src/compiler_builtin_ids.tl
 surface:value	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
@@ -707,13 +707,13 @@ surface:volatile-load	builtin/unsafe-call	unsafe-call	-	public	unsafe	conditiona
 surface:volatile-store!	builtin/unsafe-call	unsafe-call	-	public	unsafe	conditional	SPEC.md#6.1	UnsafeContext	volatile-memory	Provide live aligned storage with appropriate access rights. Volatile access supplies no synchronization.	-	-	builtin	unshadowed-call	src/compiler_builtin_ids.tl
 surface:when	builtin/fixed,lsp/keyword,stdlib/core_macros.tl/linux-x86_64,stdlib/core_macros.tl/windows-x86_64	-	-	stdlib	unassessed	unassessed	stdlib/core_macros.tl	-	-	-	-	-	prelude-declaration	linux-x86_64,windows-x86_64	stdlib/core_macros.tl
 surface:where	builtin/ctfe,parser/slot/compiler-parse-policy-form?	-	-	public	unassessed	unassessed	SPEC.md#6.1	-	-	-	-	-	modifier	parse	src/compiler_builtin_ids.tl
-surface:while	builtin/ctfe,lsp/keyword,parser/dispatch,parser/expression,parser/slot/macro-expr-uniform-head-id	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	expression	parse	src/compiler_parse_core.tl
+surface:while	builtin/ctfe,lsp/keyword,parser/dispatch,parser/expression	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	expression	parse	src/compiler_parse_core.tl
 surface:windows-allocation-abort	stdlib/runtime.tl/windows-x86_64	-	-	stdlib	unassessed	unassessed	stdlib/runtime.tl	-	-	-	-	-	prelude-declaration	windows-x86_64	stdlib/runtime.tl
 surface:with	parser/dispatch,parser/expression	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	expression	parse	src/compiler_parse_core.tl
 surface:with-arena	lsp/keyword,parser/dispatch,parser/expression	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	expression	parse	src/compiler_parse_core.tl
 surface:with-escape	lsp/keyword,parser/dispatch,parser/expression	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	expression	parse	src/compiler_parse_core.tl
 surface:with-scratch	lsp/keyword,parser/dispatch,parser/expression	-	-	public	unassessed	conditional	SPEC.md#5	-	-	-	-	-	expression	parse	src/compiler_parse_core.tl
 surface:x	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
-surface:xgetbv	builtin/ctfe,builtin/fixed,lsp/builtin,parser/slot/macro-expr-uniform-head-id,typechecker/cpu-query	-	-	public	unassessed	unassessed	SPEC.md#6.1	-	-	-	-	-	builtin	typecheck	src/compiler_typecheck_core.tl
+surface:xgetbv	builtin/ctfe,builtin/fixed,lsp/builtin,typechecker/cpu-query	-	-	public	unassessed	unassessed	SPEC.md#6.1	-	-	-	-	-	builtin	typecheck	src/compiler_typecheck_core.tl
 surface:xs	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
 surface:y	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl

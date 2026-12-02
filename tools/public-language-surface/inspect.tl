@@ -75,25 +75,31 @@
     (parser.compiler-parse-dispatch-unops (bindings.sym-i64-empty))
     "parser/operator"))
 
-(define (unsafe-call-facts! [facts : (&mut strings.Vec)]) : unit
+;; The lexer returns reused storage. End is the logical boundary for
+;; iteration and for every lookahead, even when a shorter scan follows.
+(define (token-count [tokens : (& (__tl_dyn-array token.SpannedToken))]) : i64
+  (for [i (iterator.range 0 (array-length tokens))]
+    (match (token.spanned-token-token-ref (& (array-ref tokens i)))
+      [(End) (return i)]
+      [_ unit]))
+  (io.panic "missing lexer End"))
+
+(define (unsafe-call-facts! [facts : (&mut strings.Vec)] [source : (& str)]) : unit
   ;; The atomic/volatile fallback accepts ordinary spellings which have no
   ;; fixed slot. Feed literal candidates to the same semantic classifier.
-  (let
-    [source : String
-      (byte_buf.to-string (io.read-file "src/compiler_builtin_ids.tl"))]
-    (match (lex.spanned-result (& source))
-      [(Err error) (io.panic (token.source-error-message error))]
-      [(Ok tokens)
-        (for [i (iterator.range 0 (array-length tokens))]
-          (match (token.spanned-token-token-ref (& (array-ref tokens i)))
-            [(Str payload)
-              (let
-                [id : i64 (ci.intern-id-value payload)]
-                (when
-                  (builtin.compiler-builtin-typecheck-syntactic-unsafe-call-id?
-                    id)
-                  (record! facts id "builtin/unsafe-call")))]
-            [_ unit]))])))
+  (match (lex.spanned-result source)
+    [(Err error) (io.panic (token.source-error-message error))]
+    [(Ok tokens)
+      (for [i (iterator.range 0 (token-count (& tokens)))]
+        (match (token.spanned-token-token-ref (& (array-ref tokens i)))
+          [(Str payload)
+            (let
+              [id : i64 (ci.intern-id-value payload)]
+              (when
+                (builtin.compiler-builtin-typecheck-syntactic-unsafe-call-id?
+                  id)
+                (record! facts id "builtin/unsafe-call")))]
+          [_ unit]))]))
 
 (define (symbol-id [tokens : (& (__tl_dyn-array token.SpannedToken))] [i : i64]) : i64
   (match (token.spanned-token-token-ref (& (array-ref tokens i)))
@@ -102,57 +108,63 @@
 
 (define (literal-call-facts!
   [facts : (&mut strings.Vec)]
-  [path : String]
+  [source : (& str)]
   [callee : String]
   [offset : i64]
   [site : (& str)]) : unit
   ;; Parser slot reads and literal unsafe-context guards have a fixed
   ;; literal argument. Retain the enclosing function as the recognition site.
   (let
-    [source : String (byte_buf.to-string (io.read-file path))]
     [define-id : i64 (ci.intern "define")]
     [callee-id : i64 (ci.intern callee)]
     [owner : i64 -1]
     [owner-depth : i64 0]
     [depth : i64 0]
     [head? : bool false]
-    (match (lex.spanned-result (& source))
+    (match (lex.spanned-result source)
       [(Err error) (io.panic (token.source-error-message error))]
       [(Ok tokens)
-        (for [i (iterator.range 0 (- (array-length tokens) 3))]
-          (match (token.spanned-token-token-ref (& (array-ref tokens i)))
-            [(LParen)
-              (+= depth 1)
-              (set! head? true)]
-            [(RParen)
-              (when (= depth owner-depth) (set! owner -1))
-              (-= depth 1)
-              (set! head? false)]
-            [(Sym payload)
-              (let
-                [id : i64 (ci.intern-id-value payload)]
-                (when
-                  (and head? (< owner 0) (= id define-id))
-                  (match (token.spanned-token-token-ref
-                    (& (array-ref tokens (+ i 1))))
-                    [(LParen)
-                      (set! owner (symbol-id (& tokens) (+ i 2)))
-                      (set! owner-depth depth)]
-                    [_ unit]))
-                (when
-                  (and head? (>= owner 0) (!= owner callee-id) (= id callee-id))
-                  (match (token.spanned-token-token-ref
-                    (& (array-ref tokens (+ i offset))))
-                    [(Str literal)
-                      (unless
-                        (string.contains-char (ci.intern-id-str literal) ' ')
-                        (record!
-                          facts
-                          (ci.intern-id-value literal)
-                          (string.append site (ci.intern-str owner))))]
-                    [_ unit]))
-                (set! head? false))]
-            [_ (set! head? false)]))])))
+        (let
+          [count : i64 (token-count (& tokens))]
+          (for [i (iterator.range 0 count)]
+            (match (token.spanned-token-token-ref (& (array-ref tokens i)))
+              [(LParen)
+                (+= depth 1)
+                (set! head? true)]
+              [(RParen)
+                (when (= depth owner-depth) (set! owner -1))
+                (-= depth 1)
+                (set! head? false)]
+              [(Sym payload)
+                (let
+                  [id : i64 (ci.intern-id-value payload)]
+                  (when
+                    (and head? (< owner 0) (= id define-id) (< (+ i 2) count))
+                    (match (token.spanned-token-token-ref
+                      (& (array-ref tokens (+ i 1))))
+                      [(LParen)
+                        (set! owner (symbol-id (& tokens) (+ i 2)))
+                        (set! owner-depth depth)]
+                      [_ unit]))
+                  (when
+                    (and
+                      head?
+                      (>= owner 0)
+                      (!= owner callee-id)
+                      (= id callee-id)
+                      (< (+ i offset) count))
+                    (match (token.spanned-token-token-ref
+                      (& (array-ref tokens (+ i offset))))
+                      [(Str literal)
+                        (unless
+                          (string.contains-char (ci.intern-id-str literal) ' ')
+                          (record!
+                            facts
+                            (ci.intern-id-value literal)
+                            (string.append site (ci.intern-str owner))))]
+                      [_ unit]))
+                  (set! head? false))]
+              [_ (set! head? false)])))])))
 
 (define (call-facts! [facts : (&mut strings.Vec)]) : unit
   ;; The typechecker source and both builtin tables have been interned.
@@ -234,25 +246,50 @@
         "private-fallback"
         "-"))))
 
+(define (check-scan-order!) : unit
+  (let
+    [facts : strings.Vec (strings.new)]
+    [long : String
+      "(define (owner) (begin (slot xyz 0 \"atomic-load\"))) (define (later) (slot xyz 0 \"atomic-load\"))"]
+    ;; Same prefix through the callee, with the old argument beyond End.
+    [short : String "(define (owner) (begin (slot"]
+    (for [pass (iterator.range 0 2)]
+      (literal-call-facts! (&mut facts) (& long) "slot" 3 "fixture/")
+      (unsafe-call-facts! (&mut facts) (& long))
+      (unless
+        (= (strings.len (& facts)) (* (+ pass 1) 4))
+        (io.panic "missing fixture recognition"))
+      (literal-call-facts! (&mut facts) (& short) "slot" 3 "fixture/")
+      (unsafe-call-facts! (&mut facts) (& short))
+      (unless
+        (= (strings.len (& facts)) (* (+ pass 1) 4))
+        (io.panic "recognition beyond lexer End")))))
+
 (define (main) : i64
   (ci.intern-reset!)
   (builtin.compiler-builtin-initialize-for-parse!)
+  (when
+    (and (= (io.arg-count) 2) (string.eq (io.arg 1) "--check-scan-order"))
+    (check-scan-order!)
+    (return 0))
   (let
     [facts : strings.Vec (strings.new)]
     [key : String ""]
     [sites : String ""]
     [previous : String ""]
     (registry-facts! (&mut facts))
-    (unsafe-call-facts! (&mut facts))
+    (unsafe-call-facts!
+      (&mut facts)
+      (& (byte_buf.to-string (io.read-file "src/compiler_builtin_ids.tl"))))
     (literal-call-facts!
       (&mut facts)
-      "src/compiler_typecheck_core.tl"
+      (& (byte_buf.to-string (io.read-file "src/compiler_typecheck_core.tl")))
       "tc-require-unsafe"
       3
       "typechecker/unsafe-context/")
     (literal-call-facts!
       (&mut facts)
-      "src/compiler_parse_core.tl"
+      (& (byte_buf.to-string (io.read-file "src/compiler_parse_core.tl")))
       "cbi.compiler-builtin-ctfe"
       1
       "parser/slot/")

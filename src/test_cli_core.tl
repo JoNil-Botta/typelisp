@@ -5274,7 +5274,7 @@
             (match (compiler_load.compiler-load-resolve-stdlib-root
               (& suffix)
               roots)
-              [(CompilerLoadSomePath resolved)
+              [(RootFound resolved)
                 (let
                   [res-norm : String
                     (compiler_load.compiler-load-normalize-path (& resolved))]
@@ -5288,7 +5288,7 @@
                     (&mut map)
                     (& res-abs)
                     i))]
-              [(CompilerLoadNoPath) unit])))
+              [_ unit])))
         (when
           (source_text.starts-with? (& norm) "src/")
           (let
@@ -5300,7 +5300,7 @@
             (match (compiler_load.compiler-load-resolve-stdlib-root
               (& suffix)
               roots)
-              [(CompilerLoadSomePath resolved)
+              [(RootFound resolved)
                 (let
                   [res-norm : String
                     (compiler_load.compiler-load-normalize-path (& resolved))]
@@ -5314,7 +5314,7 @@
                     (&mut map)
                     (& res-abs)
                     i))]
-              [(CompilerLoadNoPath) unit])))
+              [_ unit])))
         (for [ridx (iterator.range 0 root-count)]
           (let
             [root : String (cli_svec.get roots ridx "")]

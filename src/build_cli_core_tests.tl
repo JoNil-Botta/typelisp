@@ -1275,6 +1275,69 @@
 
 (cfg
   test
+  (define (build-package-debug-test-rename-interrupted
+    [from : (& str)]
+    [to : (& str)]) : io.ResultIoUnit
+    (if (string.eq (fs.basename from) "r.exe")
+      (ErrIoUnit (IoInterrupted (string.copy to)))
+      (fs.try-rename from to))))
+
+(cfg
+  test
+  (test
+    build-package-debug-pair-rollback
+    (let
+      [root : String (build-package-rollback-test-temp "typelisp debug pair")]
+      [exe : String (fs.path-join (& root) "sample.exe")]
+      [pdb : String (build.build-package-pdb-path (& exe))]
+      [stage : build.BuildPackageStagePaths
+        (match (build.build-package-stage-paths
+          (string.copy (& root))
+          ""
+          ""
+          (& exe)
+          ""
+          "")
+          [(Ok paths) paths]
+          [(Err message) (io.panic message)])]
+      [staged-pdb : String
+        (build.build-package-staged-pdb-path (& stage.artifact))]
+      [plan : build.BuildPackageCommitPlan
+        (build.build-package-commit-plan-add
+          (build.build-package-commit-plan-add
+            (build.build-package-commit-plan-new)
+            (string.copy (& pdb))
+            (string.copy (& staged-pdb)))
+          (string.copy (& exe))
+          (string.copy (& stage.artifact)))]
+      (build-package-rollback-test-write (& exe) "old image")
+      (build-package-rollback-test-write (& pdb) "old symbols")
+      (build-package-rollback-test-write (& stage.artifact) "new image")
+      (build-package-rollback-test-write (& staged-pdb) "new symbols")
+      (match (build.build-package-commit-plan-run-with-rename
+        plan
+        build-package-debug-test-rename-interrupted)
+        [(Ok) (io.panic "interrupted debug pair commit succeeded")]
+        [(Err message rollback)
+          (unless
+            (and
+              (string.contains (& message) "io: interrupted")
+              (= rollback.len 2)
+              (string.eq (& rollback.errors) ""))
+            (io.panic message))
+          (build.build-package-clean-stage-after-rollback (& stage) rollback)])
+      (unless
+        (and
+          (build.build-package-file-text-eq? (string.copy (& exe)) "old image")
+          (build.build-package-file-text-eq?
+            (string.copy (& pdb))
+            "old symbols")
+          (not (build-package-rollback-test-path-exists? (& stage.dir))))
+        (io.panic "debug pair rollback did not restore the previous generation"))
+      (build-package-rollback-test-clean root stage exe pdb))))
+
+(cfg
+  test
   (test
     build-package-commit-rollback-recovery
     (unless

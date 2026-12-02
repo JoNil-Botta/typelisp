@@ -319,19 +319,31 @@
   [manifest-dir : String]
   [name : (& name str)]
   [dry-run : bool]
-  [path : String])
+  [path : String]
+  [pdb? : bool])
   (:cold) : i64
-  (clean-merge-status
-    (clean-remove-package-file
-      (owned_view.compiler-owned-shared-view manifest-dir)
-      name
-      dry-run
-      (owned_view.compiler-owned-shared-view path))
-    (clean-remove-package-file
-      manifest-dir
-      name
-      dry-run
-      (build_cli_core.build-package-runtime-fingerprint-path path))))
+  (let
+    [runtime-status
+      (clean-remove-package-file
+        (string.copy (& manifest-dir))
+        name
+        dry-run
+        (string.copy (& path)))]
+    [symbols-status
+      (if (and pdb? (= runtime-status 0))
+        (clean-remove-package-file
+          (string.copy (& manifest-dir))
+          name
+          dry-run
+          (build_cli_core.build-package-pdb-path (& path)))
+        0)]
+    (clean-merge-status
+      (clean-merge-status runtime-status symbols-status)
+      (clean-remove-package-file
+        manifest-dir
+        name
+        dry-run
+        (build_cli_core.build-package-runtime-fingerprint-path path)))))
 
 (define (clean-remove-package-dir
   [manifest-dir : String]
@@ -404,7 +416,8 @@
             (string.copy (& manifest-dir))
             (string.copy (& name))
             profile
-            (Linux)))))
+            (Linux))
+          false)))
     (set!
       status
       (clean-merge-status
@@ -417,7 +430,8 @@
             (string.copy (& manifest-dir))
             (string.copy (& name))
             profile
-            (Windows)))))
+            (Windows))
+          true)))
     (set!
       status
       (clean-merge-status
@@ -430,7 +444,8 @@
             (string.copy (& manifest-dir))
             (string.copy (& name))
             profile
-            (Linux)))))
+            (Linux))
+          false)))
     (set!
       status
       (clean-merge-status
@@ -443,7 +458,8 @@
             (string.copy (& manifest-dir))
             (string.copy (& name))
             profile
-            (Windows)))))
+            (Windows))
+          false)))
     (set!
       status
       (clean-merge-status

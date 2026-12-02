@@ -3465,6 +3465,25 @@
         obj-path
         artifact-path)]))
 
+(define (build-package-pdb-path [artifact-path : (& str)])
+  (:cold) : String
+  (build_run_core.source-tool-replace-extension
+    (string.copy artifact-path)
+    ".pdb"))
+
+(define (build-package-pdb-link-inputs
+  [inputs : build_run_core.SourceToolLinkInputs]
+  [artifact-path : (& str)]
+  [pdb-path : (& str)])
+  (:cold) : build_run_core.SourceToolLinkInputs
+  (if (string.eq pdb-path "")
+    inputs
+    (build_run_core.source-tool-link-inputs-add-raw-arg
+      (build_run_core.source-tool-link-inputs-add-raw-arg
+        inputs
+        (str_cat.str-cat "/PDB:" (build-package-pdb-path artifact-path)))
+      (str_cat.str-cat "/PDBALTPATH:" (fs.basename pdb-path)))))
+
 (define (build-package-graph-node-artifact-paths
   [node : BuildPackageGraphNode]
   [profile : pkg_profile.PackageProfile]
@@ -4933,13 +4952,23 @@
                         artifact-path
                         command-inputs)]
                     [(Windows)
-                      (try
-                        (build_run_core.source-tool-windows-linker-command
-                          tools
-                          obj-path
-                          artifact-path
-                          command-inputs
-                          debug?))])]
+                      (let
+                        [pdb-path : String
+                          (if debug?
+                            (build-package-pdb-path (& artifact-path))
+                            "")]
+                        [inputs
+                          (build-package-pdb-link-inputs
+                            command-inputs
+                            (& artifact-path)
+                            (& pdb-path))]
+                        (try
+                          (build_run_core.source-tool-windows-linker-command
+                            tools
+                            obj-path
+                            artifact-path
+                            inputs
+                            debug?)))])]
                 (try
                   (build-package-command-transcript
                     "runtime artifact tool"
@@ -5371,7 +5400,8 @@
   [input-transcript : String]
   [asm-path : (& asm-path str)]
   [obj-path : (& obj-path str)]
-  [artifact-path : (& artifact-path str)])
+  [artifact-path : (& artifact-path str)]
+  [pdb-path : (& str)])
   (:cold) : ResultBuildString
   (let
     [asm-digest
@@ -5389,12 +5419,22 @@
         (build-package-file-digest
           artifact-path
           "build: cannot fingerprint package runtime artifact"))]
+    [symbols
+      (if (string.eq pdb-path "")
+        ""
+        (build-package-transcript-field
+          "debug-symbols-output"
+          (try
+            (build-package-file-digest
+              pdb-path
+              "build: cannot fingerprint package debug symbols"))))]
     (Ok
       (str_cat.str-cat
         input-transcript
         (build-package-transcript-field "assembly-output" asm-digest)
         (build-package-transcript-field "object-output" obj-digest)
-        (build-package-transcript-field "runtime-output" artifact-digest)))))
+        (build-package-transcript-field "runtime-output" artifact-digest)
+        symbols))))
 
 (define (build-package-runtime-outputs-regular?
   [asm-path : String]
@@ -5414,8 +5454,14 @@
   [asm-path : String]
   [obj-path : String]
   [artifact-path : String]
-  [fingerprint-path : String])
+  [fingerprint-path : String]
+  [pdb-path : (& str)])
   (:cold) : bool
+  (when
+    (and
+      (not (string.eq pdb-path ""))
+      (not (build-package-file-regular? (string.copy pdb-path))))
+    (return false))
   (if (not
     (build-package-runtime-outputs-regular?
       (owned_view.compiler-owned-shared-view asm-path)
@@ -5427,7 +5473,8 @@
       input-transcript
       asm-path
       obj-path
-      artifact-path)
+      artifact-path
+      pdb-path)
       [(Err _) false]
       [(Ok expected)
         (match (io.try-read-file (& fingerprint-path))
@@ -5459,6 +5506,7 @@
   [obj-path : String]
   [artifact-path : String]
   [fingerprint-path : String]
+  [pdb-path : (& str)]
   [asm : String])
   (:cold) : bool
   (and
@@ -5471,7 +5519,8 @@
       asm-path
       obj-path
       artifact-path
-      fingerprint-path)))
+      fingerprint-path
+      pdb-path)))
 
 (define (build-package-stage-dir-attempt [output-dir : String] [attempt : i64])
   (:cold) : ResultBuildString
@@ -5600,27 +5649,22 @@
                   [_ result])
                 result))))))))
 
-(define (build-package-remove-staged-pdb [artifact : (& str)])
-  (:cold) : i64
-  ;; A Windows debug link writes its private PDB beside the staged executable.
+(define (build-package-staged-pdb-path [artifact : (& str)])
+  (:cold) : String
   (let
     [extension : String (fs.extension artifact)]
     (if (string.eq (& extension) "exe")
-      (let
-        [pdb
-          (build_run_core.source-tool-replace-extension
-            (string.copy artifact)
-            ".pdb")]
-        (build-package-report-stage-cleanup
-          (fs.try-remove-file-if-exists (& pdb))))
-      0)))
+      (build-package-pdb-path artifact)
+      "")))
 
 (define (build-package-clean-stage-checked [paths : BuildPackageStagePaths])
   (:cold) : i64
   (let
     [status : i64
       (+
-        (build-package-remove-staged-pdb (& paths.artifact))
+        (build-package-remove-staged-file
+          (build-package-staged-pdb-path (& paths.artifact))
+          false)
         (build-package-remove-staged-file paths.asm false)
         (build-package-remove-staged-file paths.obj false)
         (build-package-remove-staged-file paths.artifact false)
@@ -5673,7 +5717,9 @@
   (let
     [paths : BuildPackageStagePaths
       (owned_view.compiler-owned-reference-shared-view paths)]
-    (build-package-remove-staged-pdb (& paths.artifact))
+    (build-package-remove-staged-file-after-rollback
+      (build-package-staged-pdb-path (& paths.artifact))
+      rollback)
     (build-package-remove-staged-file-after-rollback paths.asm rollback)
     (build-package-remove-staged-file-after-rollback paths.obj rollback)
     (build-package-remove-staged-file-after-rollback paths.artifact rollback)
@@ -6316,6 +6362,7 @@
   [asm-path : String]
   [obj-path : String]
   [artifact-path : String]
+  [pdb-path : String]
   [fingerprint-path : String]
   [tlci-path : String]
   [tlci-text : String]
@@ -6328,12 +6375,17 @@
     [ok : bool true]
     [error : String ""]
     [plan : BuildPackageCommitPlan (build-package-commit-plan-new)]
+    [staged-pdb : String
+      (if (string.eq (& pdb-path) "")
+        ""
+        (build-package-pdb-path (& stage.artifact)))]
     (if runtime-dirty
       (match (build-package-runtime-output-fingerprint
         input-transcript
         stage.asm
         stage.obj
-        stage.artifact)
+        stage.artifact
+        (& staged-pdb))
         [(Err message)
           (set! ok false)
           (set! error message)]
@@ -6358,6 +6410,14 @@
                   plan
                   (string.copy (& obj-path))
                   (owned_view.compiler-owned-shared-view stage.obj)))
+              (when
+                (not (string.eq (& pdb-path) ""))
+                (set!
+                  plan
+                  (build-package-commit-plan-add
+                    plan
+                    (string.copy (& pdb-path))
+                    staged-pdb)))
               (set!
                 plan
                 (build-package-commit-plan-add
@@ -6403,6 +6463,7 @@
             (& artifact-path)
             (& fingerprint-path)
             runtime-dirty)
+          (build-artifact! identity "debug-symbols" (& pdb-path) runtime-dirty)
           (build-artifact! identity "tlci" (& tlci-path) tlci-dirty)
           (build-package-announce-freshness
             artifact-path
@@ -6439,6 +6500,12 @@
   (let
     [identity : BuildArtifactIdentity
       (build-artifact-identity (& name) target profile)]
+    [pdb-path : String
+      (if (match target
+        [(Windows) debug]
+        [_ false])
+        (build-package-pdb-path (& artifact-path))
+        "")]
     [fingerprint-path : String
       (build-package-runtime-fingerprint-path
         (owned_view.compiler-owned-shared-view artifact-path))]
@@ -6479,6 +6546,7 @@
                 (owned_view.compiler-owned-shared-view obj-path)
                 (owned_view.compiler-owned-shared-view artifact-path)
                 (owned_view.compiler-owned-shared-view fingerprint-path)
+                (& pdb-path)
                 (owned_view.compiler-owned-shared-view augmented-asm)))]
           (events.compiler-cache-lookup!
             "package-runtime-assembly"
@@ -6501,6 +6569,7 @@
                 (& artifact-path)
                 (& fingerprint-path)
                 false)
+              (build-artifact! (& identity) "debug-symbols" (& pdb-path) false)
               (build-artifact! (& identity) "tlci" (& tlci-path) false)
               (build-package-announce-freshness
                 artifact-path
@@ -6539,7 +6608,10 @@
                             (owned_view.compiler-owned-shared-view stage.obj)
                             (owned_view.compiler-owned-shared-view
                               stage.artifact)
-                            link-inputs
+                            (build-package-pdb-link-inputs
+                              link-inputs
+                              (& stage.artifact)
+                              (& pdb-path))
                             (&mut external-fallback))])
                       Ok)]
                   (match runtime-status
@@ -6568,6 +6640,7 @@
                         asm-path
                         obj-path
                         artifact-path
+                        pdb-path
                         fingerprint-path
                         tlci-path
                         tlci-text

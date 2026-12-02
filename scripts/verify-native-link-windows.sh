@@ -877,6 +877,11 @@ if [ -z "$LLD_LINK_COMMAND" ]; then
 fi
 run_windows_link_smoke lld-link "$LLD_LINK_COMMAND"
 
+TYPELISP_WINDOWS_LINK= sh scripts/verify-package-debug-pdb.sh \
+    "$COMPILER" "$ROOT/target/native-link-windows-msvc-auto" link
+TYPELISP_WINDOWS_LINK="$LLD_LINK_COMMAND" sh scripts/verify-package-debug-pdb.sh \
+    "$COMPILER" "$ROOT/target/native-link-windows-lld-link" lld-link
+
 run_windows_archive_smoke msvc "" "" link
 LLVM_AR_OVERRIDE=$(to_windows_path "$LLVM_AR_PATH")
 run_windows_archive_smoke llvm-ar "$LLVM_AR_OVERRIDE" "$LLD_LINK_COMMAND" lld-link

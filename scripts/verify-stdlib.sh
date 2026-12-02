@@ -206,7 +206,9 @@ tls_schedule.tl
 net/url.tl
 net_idna.tl
 net_idna_x509.tl
+net_windows.tl
 net_windows_socket.tl
+net_windows_tcp.tl
 net_windows_udp.tl
 net_windows_winsock.tl
 ssh_known_hosts_parse.tl

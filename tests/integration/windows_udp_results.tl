@@ -2,7 +2,7 @@
 (import stdlib.net.ip)
 (cfg windows (import stdlib.net_windows_winsock as ws))
 (import stdlib.net_windows_socket as core)
-(import stdlib.net_windows_udp as udp)
+(import stdlib.net_windows as udp)
 (import stdlib.test)
 
 (define (check-endpoint [endpoint : net.SocketAddr]) : unit
@@ -110,7 +110,7 @@
       (match e.kind
         [(WouldBlock) unit]
         [_ (test.assert-true false "retry kind")])
-      (match (net.datagram-retry-step (net.Failed e))
+      (match (net.transfer-retry-step (net.Failed e))
         [(Blocked) unit]
         [_ (test.assert-true false "wait control")])]
     [_ (test.assert-true false "would block")])
@@ -120,38 +120,38 @@
       (match e.kind
         [(Interrupted) unit]
         [_ (test.assert-true false "retry kind")])
-      (match (net.datagram-retry-step (net.Failed e))
+      (match (net.transfer-retry-step (net.Failed e))
         [(Interrupt) unit]
         [_ (test.assert-true false "wait control")])]
     [_ (test.assert-true false "interrupted")])
-  (match (udp.option-value (net.Broadcast) -1 4)
+  (match (core.option-value (net.Broadcast) -1 4)
     [(OptionValue 1) unit]
     [_ (test.assert-true false "BOOL true")])
-  (match (udp.option-value (net.UnicastHopLimit) 256 4)
+  (match (core.option-value (net.UnicastHopLimit) 256 4)
     [(Failed _) unit]
     [_ (test.assert-true false "invalid hop count")])
-  (match (udp.option-value (net.TakeError) 10061 3)
+  (match (core.option-value (net.TakeError) 10061 3)
     [(Failed _) unit]
     [_ (test.assert-true false "consumed malformed SO_ERROR")])
-  (match (udp.option-value (net.TakeError) 10061 4)
+  (match (core.option-value (net.TakeError) 10061 4)
     [(PendingError e)
       (test.assert-i64-eq e.code 10061 "pending error provenance")]
     [_ (test.assert-true false "SO_ERROR")])
   (let
     [socket : u64 4294967297]
-    (match (core.ready-result 1 1 socket socket)
+    (match (core.ready-result 1 1 socket 0 0 socket)
       [(Complete) unit]
       [_ (test.assert-true false "ready")])
-    (match (core.ready-result 0 0 0 socket)
+    (match (core.ready-result 0 0 0 0 0 socket)
       [(Blocked) unit]
       [_ (test.assert-true false "timeout")])
-    (match (core.ready-result 1 1 1 socket)
+    (match (core.ready-result 1 1 1 0 0 socket)
       [(Failed _) unit]
       [_ (test.assert-true false "high SOCKET bits")])
-    (match (core.ready-result 1 2 socket socket)
+    (match (core.ready-result 1 2 socket 0 0 socket)
       [(Failed _) unit]
       [_ (test.assert-true false "set count")])
-    (match (core.ready-result 0 1 socket socket)
+    (match (core.ready-result 0 1 socket 0 0 socket)
       [(Failed _) unit]
       [_ (test.assert-true false "sum of sets")]))
   42)

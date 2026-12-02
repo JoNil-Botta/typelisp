@@ -143,7 +143,8 @@ so this section only maps the modules by area. Import a module with
   `net/dns_name`, `net/resolver_config`, `net/resolver_config_linux`,
   `net/resolver_policy`,
   `net/tls_transcript`,
-  `net/url`, `net_windows_udp` (Windows x64 UDP capability),
+  `net/url`, `net_windows` (Windows x64 TCP/UDP adapter), `net_windows_tcp`
+  (stream operations), `net_windows_udp` (UDP entry point),
   `net_windows_socket` (sockaddr and readiness), `net_windows_winsock`, `ssh_known_hosts_parse`, `ssh_wire_core`,
   `crypto_sha1_git`,
   `crypto_sha256`, `crypto_sha512`, `crypto_rsa_core`, `crypto_rsa_verify`,

@@ -698,7 +698,15 @@
                           (if (= calls 0)
                             1
                             calls)))
-                      (match result
+                      (match (if (and
+                        wait?
+                        (not waiting)
+                        (= calls 1)
+                        (match req.operation
+                          [(Accept) true]
+                          [_ false]))
+                        (transfer-retry-step result)
+                        result)
                         [(Interrupt)
                           (if wait?
                             unit
@@ -1101,9 +1109,9 @@
                     (Ok)
                     peer)])]))))))
 
-;: A datagram adapter can report the raw host code for an uncommitted
+;: A socket adapter can report the raw host code for an uncommitted
 ;: transfer. Only a wait-capable caller turns that error into retry control.
-(define (datagram-retry-step [step : NetStep]) : NetStep
+(define (transfer-retry-step [step : NetStep]) : NetStep
   (match step
     [(Failed e)
       (match (checked-error e).domain
@@ -1231,8 +1239,8 @@
                           (unsafe
                             (attempt state req limits false left))]
                         (set! left reply.work-left)
-                        (match (if (and udp? wait?)
-                          (datagram-retry-step reply.step)
+                        (match (if wait?
+                          (transfer-retry-step reply.step)
                           reply.step)
                           [(Interrupt)
                             (if wait?

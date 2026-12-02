@@ -44308,11 +44308,142 @@
     [(Some id) id]
     [(None) (- 0 1)]))
 
+;; --- a join of several phis -------------------------------------------------
+;;
+;; The forms above rebuild a join that opens with ONE phi. A join opening with
+;; up to `opt-join-select-max-phis` phis over the same two empty arms -- the
+;; `(when (> p best) (set! best p) (set! best-j j))` running maximum, whose join
+;; carries both the value and its index -- takes one select per phi, under the
+;; same var/var condition (a compare ahead of the branch that only the branch
+;; reads, folding no single-use load). Each select gets its own copy of the
+;; compare directly ahead of it, so every copy has its select as its only
+;; reader and lowers off its own flags: one `cmp; cmov` per phi, the pair clang
+;; emits. No CSE round runs below this pass (cmp_dup's placement note), so the
+;; copies stay apart. A bit-test compare is refused: the backend materialises
+;; its bool for a select, so each copy would pay `test; setne; movzbl; test`.
+(define (opt-join-select-max-phis) : i64
+  3)
+
+;; How many phis open `instrs`.
+(define (opt-join-select-phi-count [instrs : (& instrs ir.CompilerIrInstrSeq)]) : i64
+  (let
+    [count : i64 0]
+    (while (and
+      (< count instrs.len)
+      (match (ir.compiler-ir-instr-seq-borrow instrs count)
+        [(Phi _ _ _) true]
+        [_ false]))
+      (+= count 1))
+    count))
+
+;; The compare ahead of the branch is not a bit test.
+(define (opt-join-select-copyable-compare?
+  [instrs : (& instrs ir.CompilerIrInstrSeq)]) : bool
+  (match (ir.compiler-ir-instr-seq-borrow instrs (- instrs.len 2))
+    [(BinOp _ op _ _ _)
+      (match op
+        [(or (BitTestEq) (BitTestNe)) false]
+        [_ true])]
+    [_ false]))
+
+;; Every one of the join's `count` opening phis is an integer or float phi
+;; over the two edges with a var on each.
+(define (opt-join-select-phis-ok?
+  [join-instrs : (& join-instrs ir.CompilerIrInstrSeq)]
+  [count : i64]
+  [true-label : i64]
+  [false-label : i64]) : bool
+  (for [index (iterator.range 0 count)]
+    (match (ir.compiler-ir-instr-seq-borrow join-instrs index)
+      [(Phi _ inputs ty)
+        (unless
+          (and
+            (or (opt-integer-type? ty) (opt-float-type? ty))
+            (match (opt-phi-edge-values (& inputs) true-label false-label)
+              [(Some (Var _) (Var _)) true]
+              [_ false]))
+          (return false))]
+      [_ (return false)]))
+  true)
+
+;; Rebuild the join's `phis` opening phis as selects at the end of block `id`,
+;; each behind its own copy of the branch's compare (see the section header).
+(define (opt-join-select-multi!
+  [seq : (&mut ir.CompilerIrBlockSeq)]
+  [frame : (&mut i64)]
+  [id : i64]
+  [join-id : i64]
+  [true-label : i64]
+  [false-label : i64]
+  [phis : i64]) : unit
+  (match (ir.compiler-ir-block-seq-ref seq id)
+    [(Block source instrs)
+      (match (ir.compiler-ir-block-seq-ref seq join-id)
+        [(Block join join-instrs)
+          (let
+            [compare-at : i64 (- instrs.len 2)]
+            [cond-var : i64
+              (match (ir.compiler-ir-instr-seq-borrow instrs compare-at)
+                [(BinOp dst _ _ _ _) dst]
+                [_ (- 0 1)])]
+            [builder : ir.CompilerIrInstrBuilder
+              (ir.compiler-ir-instr-builder-with-capacity
+                (+ instrs.len (* 2 phis)))]
+            [rest : ir.CompilerIrInstrBuilder
+              (ir.compiler-ir-instr-builder-with-capacity join-instrs.len)]
+            (ir.compiler-ir-instr-builder-append-seq-range!
+              (&mut builder)
+              (& instrs)
+              0
+              compare-at)
+            (for [index (iterator.range 0 phis)]
+              (match (ir.compiler-ir-instr-seq-ref join-instrs index)
+                [(Phi dst inputs ty)
+                  (match (opt-phi-edge-values (& inputs) true-label false-label)
+                    [(Some on-true on-false)
+                      (let
+                        [mask : i64
+                          (if (= index 0)
+                            cond-var
+                            (let
+                              [fresh : i64 (deref frame)]
+                              (set! (deref frame) (+ fresh 1))
+                              fresh))]
+                        (ir.compiler-ir-instr-builder-push!
+                          (&mut builder)
+                          (opt-cmp-dup-clone-recipe
+                            (ir.compiler-ir-instr-seq-ref instrs compare-at)
+                            mask))
+                        (ir.compiler-ir-instr-builder-push!
+                          (&mut builder)
+                          (ir.ir-instr-select
+                            dst
+                            (Var mask)
+                            on-true
+                            on-false
+                            0
+                            ty)))]
+                    [(No) unit])]
+                [_ unit]))
+            (ir.compiler-ir-instr-builder-push! (&mut builder) (Jump join))
+            (ir.compiler-ir-instr-builder-append-seq-range!
+              (&mut rest)
+              (& join-instrs)
+              phis
+              join-instrs.len)
+            (set!
+              (array-ref seq.slots id)
+              (Block source (ir.compiler-ir-instr-builder-to-seq builder)))
+            (set!
+              (array-ref seq.slots join-id)
+              (Block join (ir.compiler-ir-instr-builder-to-seq rest))))])]))
+
 ;; Rebuild the join at the end of block `id` when it ends a qualifying branch.
 (define (opt-join-select-try!
   [index : (& index OptCfgIndex)]
   [uses : (& uses (__tl_dyn-array i64))]
   [seq : (&mut ir.CompilerIrBlockSeq)]
+  [frame : (&mut i64)]
   [id : i64]) : bool
   (match (ir.compiler-ir-block-seq-ref seq id)
     [(Block source instrs)
@@ -44335,18 +44466,44 @@
             (match (ir.compiler-ir-block-seq-ref seq join-id)
               [(Block _ join-instrs)
                 (when
-                  (or
-                    (and
-                      (> join-instrs.len 1)
-                      (match (ir.compiler-ir-instr-seq-borrow join-instrs 1)
-                        [(Phi _ _ _) true]
-                        [_ false]))
-                    (match (ir.compiler-ir-instr-seq-borrow
-                      join-instrs
-                      (- join-instrs.len 1))
-                      [(Branch (Var next) _ _) (= next cond-var)]
-                      [_ false]))
+                  (match (ir.compiler-ir-instr-seq-borrow
+                    join-instrs
+                    (- join-instrs.len 1))
+                    [(Branch (Var next) _ _) (= next cond-var)]
+                    [_ false])
                   (return false))
+                (let
+                  [phis : i64 (opt-join-select-phi-count (& join-instrs))]
+                  [true-label : i64
+                    (if (= join yes)
+                      source
+                      yes)]
+                  [false-label : i64
+                    (if (= join no)
+                      source
+                      no)]
+                  (when
+                    (> phis 1)
+                    (return
+                      (and
+                        (<= phis (opt-join-select-max-phis))
+                        (opt-join-select-var-shape? uses (& instrs) cond-var)
+                        (opt-join-select-copyable-compare? (& instrs))
+                        (opt-join-select-phis-ok?
+                          (& join-instrs)
+                          phis
+                          true-label
+                          false-label)
+                        (begin
+                          (opt-join-select-multi!
+                            seq
+                            frame
+                            id
+                            join-id
+                            true-label
+                            false-label
+                            phis)
+                          true)))))
                 (match (ir.compiler-ir-instr-seq-borrow join-instrs 0)
                   [(Phi dst inputs ty)
                     (match (opt-phi-edge-values
@@ -44453,7 +44610,7 @@
 
 (define (opt-join-select-blocks
   [frame : i64]
-  [blocks : (& blocks ir.CompilerIrBlockList)]) : OptBlockListPassResult
+  [blocks : (& blocks ir.CompilerIrBlockList)]) : OptBlockRewriteResult
   (match (opt-bool-branch-clone-blocks blocks)
     [(Array seq)
       (let
@@ -44461,13 +44618,19 @@
         [uses : (__tl_dyn-array i64)
           (opt-collect-blocks-uses-array frame blocks)]
         [changed : bool false]
+        [next-frame : i64 frame]
         (when
           index.labels-unique
           (for [id (iterator.range 0 (ir.compiler-ir-block-seq-count (& seq)))]
             (when
-              (opt-join-select-try! (& index) (& uses) (&mut seq) id)
+              (opt-join-select-try!
+                (& index)
+                (& uses)
+                (&mut seq)
+                (&mut next-frame)
+                id)
               (set! changed true))))
-        (Result (Array seq) changed))]))
+        (Result (Array seq) next-frame changed))]))
 
 (define (opt-join-select-final-pass
   [type-segment-bases : i64]
@@ -44480,12 +44643,12 @@
     (when (not candidate?) (return (Result func false)))
     (let
       [frame : i64 (opt-function-frame (& func))]
-      [rewrite : OptBlockListPassResult
+      [rewrite : OptBlockRewriteResult
         (match (& func)
           [(Function _ _ _ _ blocks _ _)
             (opt-join-select-blocks frame (& blocks))])]
       (match rewrite
-        [(Result next-blocks changed)
+        [(Result next-blocks next-frame changed)
           (if (not changed)
             (Result func false)
             (match (opt-verify-at
@@ -44494,7 +44657,10 @@
                 "join_select"
                 func
                 (&
-                  (Result (opt-cfg-simplify-blocks (& next-blocks)) frame true))))
+                  (Result
+                    (opt-cfg-simplify-blocks (& next-blocks))
+                    next-frame
+                    true))))
               [(Result next next-changed?)
                 (Result
                   (compiler-opt-debug-observe-function

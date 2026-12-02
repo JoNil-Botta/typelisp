@@ -666,10 +666,11 @@ binding's type, interned in lowering order into a job-owned
 in `compiler_ir_types.tl`) are dense and preordered: scalars; structs and
 tuples with field offsets and register-resident words; enums with an i64 tag
 at offset 0 and variants in declaration (tag) order with payload offsets;
-fixed arrays; pointers; `{data, len}` views for borrowed Slices and bytes;
-handles to a `{data, len}` header for String, str, dynamic arrays and borrows
-of str or a dynamic array; function pointers; and forward nodes, so a nominal
-type reached again while its own layout is being built never forms a cycle.
+fixed arrays; pointers; inline `{data, len}` descriptors for `String`, dynamic
+arrays, and borrowed Slices and bytes; function pointers; and forward nodes.
+A forward node prevents cycles when building a recursive nominal type.
+The `String` descriptor records a `Ptr u8` at byte 0 and an `i64` at byte 8.
+A borrow of `str` points to that descriptor layout.
 Every struct and enum layout comes from `tc-inline-aggregate-layout-for-id`,
 and tuple offsets follow lowering's own addressing. `--debug --verify-ir`
 re-checks each node against independent typechecker queries (type size and

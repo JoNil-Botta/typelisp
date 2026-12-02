@@ -326,14 +326,19 @@ cat > "$RUN/strong.s" <<'ASM'
 x: .long 43
 ASM
 as -mx86-used-note=no "$RUN/common.s" -o "$RUN/common.o"
-as -mx86-used-note=no "$RUN/strong.s" -o "$RUN/strong.o"
-ar crs "$RUN/strong.a" "$RUN/strong.o"
+as -mx86-used-note=no "$RUN/strong.s" -o "$RUN/strong-archive-member.o"
+ar crs "$RUN/strong.a" "$RUN/strong-archive-member.o"
 ld -static -e _tl_start --gc-sections "$RUN/common.o" "$RUN/strong.a" -o "$RUN/common.gnu"
 "$RUN/driver" "$RUN/common.o" "$RUN/strong.a" "$RUN/common"
 capture "$RUN/common-gnu" "$RUN/common.gnu"
 capture "$RUN/common-run" "$RUN/common"
 test "$(cat "$RUN/common-run.status")" = 43
 cmp "$RUN/common-gnu.status" "$RUN/common-run.status"
+ar crS "$RUN/unindexed.a" "$RUN/strong-archive-member.o"
+capture "$RUN/unindexed" "$RUN/driver" "$RUN/common.o" "$RUN/unindexed.a" "$RUN/unindexed-image"
+test "$(cat "$RUN/unindexed.status")" = 1
+grep -F "$RUN/unindexed.a at byte 8: runtime archive has no symbol index" "$RUN/unindexed.err"
+test ! -e "$RUN/unindexed-image"
 
 # One rejected member advertises many common names. A function, weak data
 # and another common do not supply initialized data for a tentative root.

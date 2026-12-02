@@ -69,8 +69,22 @@ stderr empty
 stdout match Wrote[ ]
 in file {{dir}}/main.s
 contains main:
+step compile-backend-simd-{{mode}}
+run compile "{{work}}/simd-fill.tl" --backend-mode {{mode}} -o "{{dir}}/simd.s"
+stderr empty
+stdout match Wrote[ ]
+in file {{dir}}/simd.s
+contains fill:
+if-mode scalar
+not-contains %ymm
+not-contains vzeroupper
+end-if
 if-mode avx2
+contains %ymm
 contains vzeroupper
+end-if
+if-mode avx512
+contains %zmm
 end-if
 
 case compile-backend-avx512-shape
@@ -926,7 +940,18 @@ file typelisp.pkg
 end-file
 file src/main.tl
 (import math.src.lib as math)
-(define (main) : i64 (math.add-one 41))
+(define (fill [a : (__tl_dyn-array i64)] [b : (__tl_dyn-array i64)] [out : (__tl_dyn-array i64)] [n : i64]) : unit
+  (foreach
+    ([i : i64 0 n])
+    (set! (array-ref out i) (+ (array-ref a i) (array-ref b i)))))
+(define (main) : i64
+  (let
+    [a : (__tl_dyn-array i64) (__tl_make-array i64 17)]
+    [b : (__tl_dyn-array i64) (__tl_make-array i64 17)]
+    [out : (__tl_dyn-array i64) (__tl_make-array i64 17)]
+    (begin
+      (fill a b out 17)
+      (math.add-one 41))))
 end-file
 file vendor/math/src/lib.tl
 (define (add-one [x : i64]) : i64 (+ x 1))
@@ -976,6 +1001,7 @@ stderr empty
 test -f "{{dir}}/target/dev/selfhost_pkg.s"
 stdout contains Built {{native-dir}}/target/dev/selfhost_pkg{{exe}}
 in file {{dir}}/target/dev/selfhost_pkg.s
+contains %ymm
 contains vzeroupper
 
 case selfhost-build-package-lib

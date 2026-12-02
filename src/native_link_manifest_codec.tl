@@ -9,6 +9,7 @@
 (import native_link_manifest_binary as binary)
 (import native_link_manifest_budget as budget)
 (import stdlib.clone)
+(import stdlib.comptime)
 (import stdlib.serialize)
 (import stdlib.iterator)
 (import stdlib.string)
@@ -91,6 +92,30 @@
     [(n.EhContinuation) "EhContinuation"]
     [(n.StackProtector) "StackProtector"]))
 
+;; The stable key order contains every index exactly once. Transfer the
+;; already owned rows after computing the order, with one live bit per row.
+(defmacro (take-rows-in-order
+  [T : type]
+  [items : comptime.Expr]
+  [order : comptime.Expr]) : comptime.Expr
+  `(let
+    [indices ,order]
+    [count (array-length indices)]
+    [out (__tl_make-array ,T count)]
+    [live (all-rows-live count)]
+    (for [i (iterator.range 0 count)]
+      (set!
+        (array-ref out i)
+        (tuple-ref (__tl_array-take! ,items live (array-ref indices i)) 1)))
+    out))
+
+(define (all-rows-live [count : i64]) : (__tl_dyn-array bool)
+  (let
+    [live (__tl_make-array bool count)]
+    (for [i (iterator.range 0 count)]
+      (set! (array-ref live i) true))
+    live))
+
 ;; Compute keys once and retain the key sorter's stable order for equal keys.
 (define (sort-outputs [items : (__tl_dyn-array n.NativeOutputKind)]) : (__tl_dyn-array
     n.NativeOutputKind)
@@ -99,14 +124,7 @@
     [keys (__tl_make-array String count)]
     (for [i (iterator.range 0 count)]
       (set! (array-ref keys i) (output-key (& (array-ref items i)))))
-    (let
-      [indices (wire.key-order (& keys))]
-      [out (__tl_make-array n.NativeOutputKind count)]
-      (for [i (iterator.range 0 count)]
-        (set!
-          (array-ref out i)
-          (clone.deep (array-ref items (array-ref indices i)))))
-      out)))
+    (take-rows-in-order n.NativeOutputKind items (wire.key-order (& keys)))))
 
 (define (sort-roots [items : (__tl_dyn-array n.LogicalRoot)]) : (__tl_dyn-array
     n.LogicalRoot)
@@ -115,14 +133,7 @@
     [keys (__tl_make-array String count)]
     (for [i (iterator.range 0 count)]
       (set! (array-ref keys i) (string.copy (& (array-ref items i).id))))
-    (let
-      [indices (wire.key-order (& keys))]
-      [out (__tl_make-array n.LogicalRoot count)]
-      (for [i (iterator.range 0 count)]
-        (set!
-          (array-ref out i)
-          (clone.deep (array-ref items (array-ref indices i)))))
-      out)))
+    (take-rows-in-order n.LogicalRoot items (wire.key-order (& keys)))))
 
 (define (sort-files [items : (__tl_dyn-array n.ProfileFile)]) : (__tl_dyn-array
     n.ProfileFile)
@@ -131,26 +142,11 @@
     [keys (__tl_make-array String count)]
     (for [i (iterator.range 0 count)]
       (set! (array-ref keys i) (string.copy (& (array-ref items i).id))))
-    (let
-      [indices (wire.key-order (& keys))]
-      [out (__tl_make-array n.ProfileFile count)]
-      (for [i (iterator.range 0 count)]
-        (set!
-          (array-ref out i)
-          (clone.deep (array-ref items (array-ref indices i)))))
-      out)))
+    (take-rows-in-order n.ProfileFile items (wire.key-order (& keys)))))
 
 (define (sort-identities [items : (__tl_dyn-array String)]) : (__tl_dyn-array
     String)
-  (let
-    [count (array-length items)]
-    [indices (wire.key-order (& items))]
-    [out (__tl_make-array String count)]
-    (for [i (iterator.range 0 count)]
-      (set!
-        (array-ref out i)
-        (string.copy (& (array-ref items (array-ref indices i))))))
-    out))
+  (take-rows-in-order String items (wire.key-order (& items))))
 
 (define (sort-imports [items : (__tl_dyn-array n.SystemImport)]) : (__tl_dyn-array
     n.SystemImport)
@@ -159,14 +155,7 @@
     [keys (__tl_make-array String count)]
     (for [i (iterator.range 0 count)]
       (set! (array-ref keys i) (string.copy (& (array-ref items i).symbol))))
-    (let
-      [indices (wire.key-order (& keys))]
-      [out (__tl_make-array n.SystemImport count)]
-      (for [i (iterator.range 0 count)]
-        (set!
-          (array-ref out i)
-          (clone.deep (array-ref items (array-ref indices i)))))
-      out)))
+    (take-rows-in-order n.SystemImport items (wire.key-order (& keys)))))
 
 (define (sort-capabilities [items : (__tl_dyn-array n.CapabilityRow)]) : (__tl_dyn-array
     n.CapabilityRow)
@@ -175,14 +164,7 @@
     [keys (__tl_make-array String count)]
     (for [i (iterator.range 0 count)]
       (set! (array-ref keys i) (capability-key (& (array-ref items i).kind))))
-    (let
-      [indices (wire.key-order (& keys))]
-      [out (__tl_make-array n.CapabilityRow count)]
-      (for [i (iterator.range 0 count)]
-        (set!
-          (array-ref out i)
-          (clone.deep (array-ref items (array-ref indices i)))))
-      out)))
+    (take-rows-in-order n.CapabilityRow items (wire.key-order (& keys)))))
 
 (define (sort-hardening [items : (__tl_dyn-array n.HardeningRow)]) : (__tl_dyn-array
     n.HardeningRow)
@@ -193,14 +175,7 @@
       (set!
         (array-ref keys i)
         (hardening-feature-key (& (array-ref items i).feature))))
-    (let
-      [indices (wire.key-order (& keys))]
-      [out (__tl_make-array n.HardeningRow count)]
-      (for [i (iterator.range 0 count)]
-        (set!
-          (array-ref out i)
-          (clone.deep (array-ref items (array-ref indices i)))))
-      out)))
+    (take-rows-in-order n.HardeningRow items (wire.key-order (& keys)))))
 
 (define (normalize-profile [value : n.NativeToolchainProfile]) : n.NativeToolchainProfile
   (set! value.outputs (sort-outputs value.outputs))

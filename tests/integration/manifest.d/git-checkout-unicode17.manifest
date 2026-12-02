@@ -1,0 +1,1 @@
+git_checkout_unicode17|all|-|tests/integration/git_checkout_unicode17/verify.tl|42|-|-|emit.tl generate.tl parse.tl pins.tl read_ucd.tl vectors.tl|stage-stdlib

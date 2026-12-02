@@ -5,6 +5,7 @@
 (import linker_pe_layout as layout)
 (import linker_pe_imports as imp)
 (import linker_pe_resolve as resolve)
+(import linker_pe_codeview as cv)
 (import linker_static_graph as graph)
 (import compiler_archive as archives)
 (import linker_archive_core as ar)
@@ -15,6 +16,7 @@
 (import stdlib.string)
 (import stdlib.str_cat)
 (import stdlib.iterator)
+(import stdlib.json)
 
 (define (rejected?
   [out : (&mut (__tl_dyn-array u8))]
@@ -42,7 +44,12 @@
   (let
     [s (imp.new)]
     [verified
-      (try (linker.resolve-image object (& (process.args-empty)) (&mut s)))]
+      (try
+        (linker.resolve-image
+          object
+          (& (process.args-empty))
+          (&mut s)
+          (&mut (resolve.inspection false))))]
     [raw (buf.to-array (buf.from-bytes (buf.as-bytes (& verified.bytes))))]
     [o layout.optional]
     (unless
@@ -214,10 +221,92 @@
                   "/                                               10        `\n"
                   (buf.to-string (buf.from-array (__tl_make-array u8 10))))))))])))
 
+(define (write-image [image : (& linker.VerifiedImage)] [path : (& str)]) : graph.Status
+  (match (io.try-write-file path (buf.as-bytes (& image.bytes)))
+    [(ErrIoUnit e) (Err (io.error-message e))]
+    [(OkIoUnit) (Ok)]))
+
+(define (dump-lines [out : (& out cv.Projection)] [g : (& g graph.Graph)]) : unit
+  (for [i (iterator.range 0 out.files.len)]
+    (io.print
+      "file\t{}\t{}\n"
+      i
+      (json.escape-string (& (array-ref out.files.slots i)))))
+  (for [i (iterator.range 0 out.contributions.len)]
+    (let
+      [c : (& out cv.Contribution) (& (array-ref out.contributions.slots i))]
+      [m : (& out ar.ArchiveMemberId) (& c.origin.member)]
+      (io.print
+        "contribution\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n"
+        i
+        (cast m.archive.input : i64)
+        m.ordinal
+        m.header-offset
+        c.debug-section
+        c.object-byte
+        c.symbol-slot
+        c.owner-section
+        c.owner-offset
+        c.section-number
+        c.section-offset
+        c.size
+        (json.escape-string (& (array-ref g.symbols.slots c.symbol).name)))
+      (for [j (iterator.range c.first-line (+ c.first-line c.line-count))]
+        (let
+          [row : (& out cv.Line) (& (array-ref out.lines.slots j))]
+          (io.print
+            "line\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n"
+            i
+            row.file
+            row.checksum-offset
+            row.start
+            row.end
+            row.line-start
+            row.line-end
+            (if row.statement
+              1
+              0)
+            (if row.columns
+              1
+              0)
+            row.column-start
+            row.column-end))))))
+
+(define (codeview-lines) : graph.Status
+  (when
+    (< (io.arg-count) 4)
+    (return (Err "usage: --codeview-lines OBJECT IMAGE [ARCHIVE ...]")))
+  (let
+    [inspect (resolve.inspection true)]
+    [state (imp.new)]
+    [libs (process.args-empty)]
+    [i (- (io.arg-count) 1)]
+    (while (>= i 4)
+      (set! libs (process.args-cons (string.copy (io.arg i)) libs))
+      (-= i 1))
+    (let
+      [image
+        (try
+          (linker.resolve-image (io.arg 2) (& libs) (&mut state) (&mut inspect)))]
+      (match (& image.selection)
+        [(Selected selected)
+          (let
+            [out
+              (try
+                (cv.project
+                  (& inspect)
+                  (& (deref selected).graph)
+                  (& (deref selected).plan)))]
+            (try (write-image (& image) (io.arg 3)))
+            (dump-lines (& out) (& (deref selected).graph))
+            (Ok))]
+        [(Omitted) (Err "missing PE oracle selection")]))))
+
 (define (main) : i64
   (match (cond
     [(string.eq (io.arg 1) "--mutations") (mutations (io.arg 2))]
     [(string.eq (io.arg 1) "--archive-padding") (archive-padding (io.arg 2))]
+    [(string.eq (io.arg 1) "--codeview-lines") (codeview-lines)]
     [else
       (let
         [libs (process.args-empty)]
@@ -226,10 +315,7 @@
           (set! libs (process.args-cons (string.copy (io.arg 3)) libs)))
         (match (linker.link (io.arg 1) (& libs))
           [(or (Failed e) (NeedsHost e)) (graph.Status.Err e)]
-          [(Linked image)
-            (match (io.try-write-file (io.arg 2) (buf.as-bytes (& image.bytes)))
-              [(ErrIoUnit e) (graph.Status.Err (io.error-message e))]
-              [(OkIoUnit) (graph.Status.Ok)])]))])
+          [(Linked image) (write-image (& image) (io.arg 2))]))])
     [(Ok) 0]
     [(Err e)
       (io.stderr-write-line (buf.str-as-bytes (& e)))

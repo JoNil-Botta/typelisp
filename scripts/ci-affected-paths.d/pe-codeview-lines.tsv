@@ -1,0 +1,2 @@
+path	required	advisory	reason
+scripts/verify-pe-codeview-lines.sh	stage2-static-pe-link	-	Explicit PE oracle projection, LLVM comparison and malformed C13 fixtures.

@@ -226,27 +226,31 @@ clang --target=x86_64-pc-windows-msvc -Wa,-defsym,archive_tls=1 \
 # for Microsoft's second "/" member independently of the TypeLisp reader.
 write_coff_archive() (
     prefix=$1
+    archive=$2
+    shift 2
     cd "$RUN" || return 1
-    rm -f tls.lib
+    rm -f "$archive"
     if "$prefix"llvm-ar --help 2>/dev/null | grep -q '=coff'; then
-        "$prefix"llvm-ar --format=coff rcsD tls.lib tls-archive-member.obj unused-member.obj
+        "$prefix"llvm-ar --format=coff rcsD "$archive" "$@"
     elif command -v "$prefix"llvm-lib >/dev/null 2>&1; then
-        MSYS2_ARG_CONV_EXCL='/out:' "$prefix"llvm-lib /out:tls.lib tls-archive-member.obj unused-member.obj
+        MSYS2_ARG_CONV_EXCL='/out:' "$prefix"llvm-lib "/out:$archive" "$@"
     else
         return 1
     fi || return 1
     # The first member starts at byte 8 with a 60-byte header; the size
     # field is decimal and its payload is padded to an even boundary.
-    size=$(dd if=tls.lib bs=1 skip=56 count=10 2>/dev/null | tr -d ' ')
+    size=$(dd if="$archive" bs=1 skip=56 count=10 2>/dev/null | tr -d ' ')
     case "$size" in ''|*[!0-9]*) return 1 ;; esac
     next=$((68 + size + size % 2))
-    [ "$(dd if=tls.lib bs=1 skip="$next" count=16 2>/dev/null)" = '/               ' ]
+    [ "$(dd if="$archive" bs=1 skip="$next" count=16 2>/dev/null)" = '/               ' ]
 )
 
-if ! write_coff_archive ''; then
+archive_prefix=
+if ! write_coff_archive "$archive_prefix" tls.lib tls-archive-member.obj unused-member.obj; then
     found=0
     for suite in /usr/lib/llvm-*/bin; do
-        if [ -d "$suite" ] && write_coff_archive "$suite/"; then
+        if [ -d "$suite" ] && write_coff_archive "$suite/" tls.lib tls-archive-member.obj unused-member.obj; then
+            archive_prefix="$suite/"
             found=1
             break
         fi
@@ -316,6 +320,19 @@ llvm-readobj --unwind "$RUN/comdat.exe" > "$RUN/comdat.txt"
 grep -F 'ALLOC_SMALL size=8' "$RUN/comdat.txt" >/dev/null
 grep -F 'ALLOC_SMALL size=40' "$RUN/comdat.txt" >/dev/null
 execute "$RUN/comdat.exe"
+
+clang --target=x86_64-pc-windows-msvc -DCODEVIEW -c tools/pe-static-oracle/comdat.S -o "$RUN/cv-root.obj"
+clang --target=x86_64-pc-windows-msvc -DCODEVIEW -DARCHIVE_MEMBER -c tools/pe-static-oracle/comdat.S -o "$RUN/cv-member.obj"
+cat > "$RUN/cv-unselected.s" <<'ASM'
+.text
+.globl unselected_cv
+unselected_cv: retq
+.section .debug$S,"dr"
+.long 0
+ASM
+clang --target=x86_64-pc-windows-msvc -c "$RUN/cv-unselected.s" -o "$RUN/cv-unselected.obj"
+write_coff_archive "$archive_prefix" cv-comdat.lib cv-member.obj cv-unselected.obj
+scripts/verify-pe-codeview-lines.sh "$TL" "$ROOT/$RUN"
 
 # Edges are visited in reverse relocation order. The load first selects a
 # common. The independent call then extracts its strong COMDAT replacement,

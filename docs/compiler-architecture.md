@@ -187,6 +187,15 @@ private staging path before atomic replacement. The
 [PE linker gate](../scripts/verify-static-pe-link.sh) inspects published images
 with LLVM and executes its fixtures on Windows.
 
+The private PE oracle's `--codeview-lines OBJECT IMAGE [ARCHIVE ...]` mode
+retains admitted objects and reports their
+[C13 line records](../src/linker_pe_codeview.tl) as tab-separated file,
+contribution and line records. String and checksum offsets
+are local to each physical object or extracted archive member. The projection
+uses the original code owner's selected section number and offset after layout.
+Rows retain their recorded order and end at the next row or the contribution
+end, so equal PCs can produce empty ranges.
+
 Optimizer, backend, driver/CLI and LSP implementations consume shared IR; its
 supporting import closure must not depend back on them. AST, intern/identity
 and explicit standard-library support remain legitimate dependencies. The

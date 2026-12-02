@@ -1,6 +1,7 @@
 ;; Decode the compiler's ordinary AMD64 COFF profile. Physical symbol slots
 ;; include auxiliary records and must be translated before creating graph edges.
 (import linker_coff_import_reader as coff)
+(import linker_archive_core as ar)
 (import linker_static_graph as graph)
 (import stdlib.byte_le as le)
 (import stdlib.byte_reader as reader)
@@ -8,6 +9,7 @@
 (import stdlib.iterator)
 (import stdlib.string)
 (import stdlib.hashmap)
+(import stdlib.str_cat_runtime as cat)
 (import (hashmap.hashmap String i64) as groups)
 
 (define code : i64
@@ -35,6 +37,55 @@
 (define max-bytes : i64
   536870912)
 
+(define (code-flags? [flags : i64]) : bool
+  (= (bit-and flags 0xe00000e0) 0x60000020))
+
+(defstruct ObjectOrigin
+  (member ar.ArchiveMemberId)
+  (payload-offset i64))
+
+(define (primary) : ObjectOrigin
+  (ObjectOrigin (ar.ArchiveMemberId (ar.ArchiveIdentity 0 0) -1 -1) 0))
+
+(define (debug-error
+  [origin : (& ObjectOrigin)]
+  [section : i64]
+  [at : i64]
+  [message : String]) : String
+  (let
+    [module
+      (if (< origin.member.ordinal 0)
+        "primary object"
+        (cat.str-cat
+          "archive "
+          (string.int->string (cast origin.member.archive.input : i64))
+          " member "
+          (string.int->string origin.member.ordinal)
+          " (header byte "
+          (string.int->string origin.member.header-offset)
+          ", archive byte "
+          (string.int->string (+ origin.payload-offset at))
+          ")"))]
+    (cat.str-cat
+      "CodeView "
+      module
+      " section "
+      (string.int->string section)
+      " object byte "
+      (string.int->string at)
+      ": "
+      message)))
+
+(define (relocation-error
+  [origin : (& ObjectOrigin)]
+  [inspect? : bool]
+  [section : i64]
+  [at : i64]
+  [message : String]) : String
+  (if inspect?
+    (debug-error origin section at message)
+    message))
+
 (define (section-class [name : (& n str)] [flags : i64]) : i64
   (let
     [end (string.index-of-byte name 0 (cast 36 : u8))]
@@ -55,7 +106,7 @@
       (return codeview))
     (when (!= (bit-and flags (bit-not (cast 0xe1f010e0 : i64))) 0) (return -1))
     (cond
-      [(and (= protection 0x60000020) (string.eq base ".text")) code]
+      [(and (code-flags? flags) (string.eq base ".text")) code]
       [(and
           (= protection 0x40000040)
           (or (string.eq base ".rdata") (string.eq base ".rodata")))
@@ -133,7 +184,9 @@
 (define (object!
   [g : (&mut graph.Graph)]
   [keys : (&mut groups.Map)]
-  [raw : (& r (__tl_dyn-array u8))]) : graph.Status
+  [raw : (& r (__tl_dyn-array u8))]
+  [origin : (& ObjectOrigin)]
+  [inspect? : bool]) : graph.Status
   (when
     (or
       (< (array-length raw) 20)
@@ -178,7 +231,14 @@
               (or
                 (< offset (+ 20 (* n 40)))
                 (not (reader.range-present? symtab offset size)))))
-          (return (Err "unsupported COFF section or invalid extent")))
+          (return
+            (Err
+              (relocation-error
+                origin
+                (and inspect? (string.eq (& name) ".debug$S"))
+                (+ i 1)
+                h
+                "unsupported COFF section or invalid extent"))))
         (unless uninitialized (set! payload-budget (- payload-budget size)))
         (let
           [payload
@@ -393,6 +453,10 @@
           [p (le.read-u32 raw (+ h 24))]
           [nr (le.read-u16 raw (+ h 32))]
           [section (+ base j)]
+          [debug?
+            (and
+              inspect?
+              (= (array-ref g.sections.slots section).class codeview))]
           [length (array-length (array-ref g.sections.slots section).bytes)]
           (when
             (!= (bit-and (array-ref sections j).flags 0x01000000) 0)
@@ -402,19 +466,47 @@
                 (reader.range-present? symtab p 10)
                 (= (le.read-u32 raw (+ p 4)) 0)
                 (= (le.read-u16 raw (+ p 8)) 0))
-              (return (Err "bad COFF relocation overflow marker")))
+              (return
+                (Err
+                  (relocation-error
+                    origin
+                    debug?
+                    (+ j 1)
+                    p
+                    "bad COFF relocation overflow marker"))))
             (set! nr (- (le.read-u32 raw p) 1))
             (when
               (< nr 65535)
-              (return (Err "short COFF relocation overflow table")))
+              (return
+                (Err
+                  (relocation-error
+                    origin
+                    debug?
+                    (+ j 1)
+                    p
+                    "short COFF relocation overflow table"))))
             (+= p 10))
           (when
             (> (* nr 10) reloc-budget)
-            (return (Err "COFF relocation budget exceeded")))
+            (return
+              (Err
+                (relocation-error
+                  origin
+                  debug?
+                  (+ j 1)
+                  (+ h 32)
+                  "COFF relocation budget exceeded"))))
           (set! reloc-budget (- reloc-budget (* nr 10)))
           (unless
             (reader.range-present? symtab p (* nr 10))
-            (return (Err "bad COFF relocation extent")))
+            (return
+              (Err
+                (relocation-error
+                  origin
+                  debug?
+                  (+ j 1)
+                  (+ h 24)
+                  "bad COFF relocation extent"))))
           (let
             [used
               (__tl_make-array
@@ -429,20 +521,37 @@
                 [idx (le.read-u32 raw (+ row 4))]
                 [kind (le.read-u16 raw (+ row 8))]
                 [w (width kind)]
-                (unless
-                  (and
-                    (> w 0)
-                    (reader.range-present? length off w)
-                    (< idx count)
-                    (> (array-ref mapping idx) 0))
-                  (return (Err "invalid AMD64 relocation")))
+                [invalid
+                  (cond
+                    [(= w 0) (+ row 8)]
+                    [(not (reader.range-present? length off w)) row]
+                    [(or (>= idx count) (= (array-ref mapping idx) 0))
+                      (+ row 4)]
+                    [else -1])]
+                (when
+                  (>= invalid 0)
+                  (return
+                    (Err
+                      (relocation-error
+                        origin
+                        debug?
+                        (+ j 1)
+                        invalid
+                        "invalid AMD64 relocation"))))
                 (for [k (iterator.range off (+ off w))]
                   (let
                     [byte (/ k 8)]
                     [mask (cast (shl 1 (% k 8)) : u8)]
                     (when
                       (!= (bit-and (array-ref used byte) mask) (cast 0 : u8))
-                      (return (Err "overlapping AMD64 relocation sites")))
+                      (return
+                        (Err
+                          (relocation-error
+                            origin
+                            debug?
+                            (+ j 1)
+                            row
+                            "overlapping AMD64 relocation sites"))))
                     (set!
                       (array-ref used byte)
                       (bit-or (array-ref used byte) mask))))

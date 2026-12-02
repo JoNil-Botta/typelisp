@@ -26,11 +26,20 @@
   (Ok Tls)
   (Err String))
 
+(defstruct SelectedLayout
+  (graph graph.Graph)
+  (plan layout.Plan))
+
+(defenum Selection
+  (Omitted)
+  (Selected (Box SelectedLayout)))
+
 (defstruct VerifiedImage
   (bytes buf.ByteBuf)
   (entry i64)
   (tls layout.TlsClaim)
-  (thunk i64))
+  (thunk i64)
+  (selection Selection))
 
 (defenum ResultImage
   (Ok VerifiedImage)
@@ -101,8 +110,12 @@
         (try (imp.symbol! g "_tls_used" section 0 true))
         (Ok (Tls symbol idx start? true))))))
 
-(define (image! [g : (&mut g graph.Graph)] [s : (& imp.State)]) : ResultImage
+(define (image!
+  [selected-graph : graph.Graph]
+  [s : (& imp.State)]
+  [inspect? : bool]) : ResultImage
   (let
+    [g (&mut selected-graph)]
     [imports (try (imp.layout! g s))]
     [tls (try (prepare-tls! g))]
     [p (try (layout.plan! g))]
@@ -189,12 +202,21 @@
               (array-ref p.sections input.code).rva
               (array-ref g.sections.slots imports.thunks).offset))]
         (try (verify.verify (& out) s entry (& claim) thunk))
-        (Ok (VerifiedImage (buf.from-array out) entry claim thunk))))))
+        (Ok
+          (VerifiedImage
+            (buf.from-array out)
+            entry
+            claim
+            thunk
+            (if inspect?
+              (Selected (box (SelectedLayout selected-graph p)))
+              (Omitted))))))))
 
 (define (resolve-image
   [object : (& str)]
   [libraries : (& process.ProcessStringList)]
-  [s : (&mut imp.State)]) : ResultImage
+  [s : (&mut imp.State)]
+  [inspect : (&mut resolve.Inspection)]) : ResultImage
   (let
     [g (graph.new)]
     [libs (resolve.new)]
@@ -208,7 +230,12 @@
       [(ErrIoBytes error) (return (Err (io.error-message error)))]
       [(OkIoBytes contents)
         (try
-          (input.object! (&mut g) (&mut libs.keys) (& (buf.to-array contents))))])
+          (resolve.admit!
+            (&mut g)
+            (&mut libs.keys)
+            inspect
+            (input.primary)
+            (buf.to-array contents)))])
     (for [i (iterator.range 0 (process.args-count libraries))]
       (let
         [path (process.args-ref libraries i)]
@@ -223,8 +250,8 @@
                 0
                 "COFF archive exceeds input limit"))))
         (try (resolve.open! (&mut libs) (& path)))))
-    (try (resolve.select! (&mut g) (&mut libs) s))
-    (image! (&mut g) s)))
+    (try (resolve.select! (&mut g) (&mut libs) s inspect))
+    (image! g s inspect.enabled)))
 
 (defenum ResultLink
   (Linked VerifiedImage)
@@ -234,7 +261,11 @@
 (define (link [object : (& str)] [libraries : (& process.ProcessStringList)]) : ResultLink
   (let
     [s (imp.new)]
-    (match (resolve-image object libraries (&mut s))
+    (match (resolve-image
+      object
+      libraries
+      (&mut s)
+      (&mut (resolve.inspection false)))
       [(Ok image) (Linked image)]
       [(Err message)
         (if s.needs-host

@@ -263,30 +263,46 @@
       (test.assert-true found "unknown function/DLL reports its original event"))))
 
 (test
-  native-link-windows-file-identity-import-requires-kernel32
+  native-link-windows-file-and-process-imports-require-kernel32
   (let
     [input : n.NativeLinkSemanticInput (support.golden-sample true)]
     [limits : core.NativeLinkLimits (core.default-limits)]
     [ordinal (- (array-length input.manifest.events) 2)]
-    (set!
-      (array-ref input.manifest.events ordinal).payload
-      (n.SystemImportRequest
-        (n.SystemImport "GetFileInformationByHandle" "kernel32.dll")))
-    (test.assert-true
-      (core.validate (& input) (& limits)).ok
-      "file identity import admits the exact kernel32 provider")
-    (set!
-      (array-ref input.manifest.events ordinal).payload
-      (n.SystemImportRequest
-        (n.SystemImport "GetFileInformationByHandle" "ntdll.dll")))
-    (let
-      [checked : core.NativeLinkValidation (core.validate (& input) (& limits))]
+    [symbols : (Array String 10)
+      (array
+        "GetFileInformationByHandle"
+        "CreateJobObjectA"
+        "GetTickCount64"
+        "IsProcessInJob"
+        "OpenProcess"
+        "QueryInformationJobObject"
+        "ReOpenFile"
+        "ResumeThread"
+        "SetInformationJobObject"
+        "TerminateJobObject")]
+    (for [i (iterator.range 0 (array-length symbols))]
+      (set!
+        (array-ref input.manifest.events ordinal).payload
+        (n.SystemImportRequest
+          (n.SystemImport
+            (string.copy (& (array-ref symbols i)))
+            "kernel32.dll")))
       (test.assert-true
-        (and
-          (not checked.ok)
-          (= (array-ref checked.diagnostics 0).reason (core.InvalidImport))
-          (= (array-ref checked.diagnostics 0).event-ordinal ordinal))
-        "file identity import rejects ntdll at the requesting event"))))
+        (core.validate (& input) (& limits)).ok
+        "file or process import admits the exact kernel32 provider")
+      (set!
+        (array-ref input.manifest.events ordinal).payload
+        (n.SystemImportRequest
+          (n.SystemImport (string.copy (& (array-ref symbols i))) "ntdll.dll")))
+      (let
+        [checked : core.NativeLinkValidation
+          (core.validate (& input) (& limits))]
+        (test.assert-true
+          (and
+            (not checked.ok)
+            (= (array-ref checked.diagnostics 0).reason (core.InvalidImport))
+            (= (array-ref checked.diagnostics 0).event-ordinal ordinal))
+          "file or process import rejects ntdll at the requesting event")))))
 
 (test
   native-link-independent-backend-reasons

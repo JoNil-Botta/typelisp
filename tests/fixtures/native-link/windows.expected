@@ -1339,6 +1339,10 @@ native-link-v1 {
       },
       {
         "dll": "kernel32.dll",
+        "symbol": "CreateJobObjectA"
+      },
+      {
+        "dll": "kernel32.dll",
         "symbol": "CreatePipe"
       },
       {
@@ -1479,6 +1483,10 @@ native-link-v1 {
       },
       {
         "dll": "kernel32.dll",
+        "symbol": "GetTickCount64"
+      },
+      {
+        "dll": "kernel32.dll",
         "symbol": "HeapAlloc"
       },
       {
@@ -1488,6 +1496,10 @@ native-link-v1 {
       {
         "dll": "kernel32.dll",
         "symbol": "InitializeProcThreadAttributeList"
+      },
+      {
+        "dll": "kernel32.dll",
+        "symbol": "IsProcessInJob"
       },
       {
         "dll": "kernel32.dll",
@@ -1515,11 +1527,23 @@ native-link-v1 {
       },
       {
         "dll": "kernel32.dll",
+        "symbol": "OpenProcess"
+      },
+      {
+        "dll": "kernel32.dll",
+        "symbol": "QueryInformationJobObject"
+      },
+      {
+        "dll": "kernel32.dll",
         "symbol": "QueryPerformanceCounter"
       },
       {
         "dll": "kernel32.dll",
         "symbol": "QueryPerformanceFrequency"
+      },
+      {
+        "dll": "kernel32.dll",
+        "symbol": "ReOpenFile"
       },
       {
         "dll": "kernel32.dll",
@@ -1532,6 +1556,10 @@ native-link-v1 {
       {
         "dll": "kernel32.dll",
         "symbol": "RemoveDirectoryA"
+      },
+      {
+        "dll": "kernel32.dll",
+        "symbol": "ResumeThread"
       },
       {
         "dll": "kernel32.dll",
@@ -1552,6 +1580,10 @@ native-link-v1 {
       {
         "dll": "kernel32.dll",
         "symbol": "SetHandleInformation"
+      },
+      {
+        "dll": "kernel32.dll",
+        "symbol": "SetInformationJobObject"
       },
       {
         "dll": "kernel32.dll",
@@ -1580,6 +1612,10 @@ native-link-v1 {
       {
         "dll": "kernel32.dll",
         "symbol": "SwitchToThread"
+      },
+      {
+        "dll": "kernel32.dll",
+        "symbol": "TerminateJobObject"
       },
       {
         "dll": "kernel32.dll",

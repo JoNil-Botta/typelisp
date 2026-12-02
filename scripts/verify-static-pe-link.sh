@@ -149,6 +149,40 @@ grep -F 'Total Number of Resources: 1' "$RUN/readobj" >/dev/null
 grep -F 'IMAGE_DLL_CHARACTERISTICS_NX_COMPAT' "$RUN/readobj" >/dev/null
 if grep -E 'DYNAMIC_BASE|HIGH_ENTROPY_VA|GUARD_CF' "$RUN/readobj"; then exit 1; fi
 
+# Root the process runtime through a timed wait on a real contained child.
+cat > "$RUN/process.tl" <<'SRC'
+(import stdlib.io)
+(import stdlib.process)
+(define (main) : i64
+  (when (> (io.arg-count) 1) (return 42))
+  (match (process.start-contained
+    (process.command (io.arg 0) (process.args-single "child")))
+    [(process.OkProcessChild child)
+      (with
+        ([owner child process.cleanup-process-child])
+        (match (process.wait-for (&mut owner) 10000)
+          [(process.ProcessWaitReady output) (process.output-status (& output))]
+          [(process.ProcessWaitErr error) (io.panic (process.error-message error))]
+          [_ (io.panic "contained child timed out")]))]
+    [(process.ErrProcessChild error) (io.panic (process.error-message error))]))
+SRC
+build process "$RUN/process.tl" --no-prebuilt-stdlib --stdlib-root stdlib \
+    --cfg windows --cfg target-windows --cfg os-windows -o "$RUN/process.exe"
+llvm-readobj --coff-imports "$RUN/process.exe" > "$RUN/process.imports"
+awk '
+    BEGIN {
+        n = split("CreateJobObjectA GetTickCount64 IsProcessInJob OpenProcess QueryInformationJobObject ReOpenFile ResumeThread SetInformationJobObject TerminateJobObject", names)
+        for (i = 1; i <= n; i++) required[names[i]] = 1
+    }
+    $1 == "Name:" { dll = tolower($2) }
+    $1 == "Symbol:" && $2 in required { seen[$2]++; if (dll != "kernel32.dll") wrong = 1 }
+    END {
+        for (name in required) if (seen[name] != 1) { print "expected one import for " name; wrong = 1 }
+        exit wrong
+    }
+' "$RUN/process.imports"
+execute "$RUN/process.exe"
+
 # A host-native test access point admits the ordinary COFF wire format. The
 # public compiler still supplies the normal entry and source-route fixtures.
 printf '%s|%s|%s\n' tests/integration/hello.tl "$RUN/main.obj" "$RUN/main.s" > "$RUN/jobs"

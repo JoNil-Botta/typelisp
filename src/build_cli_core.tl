@@ -1699,7 +1699,11 @@
         [(No) (build-package-lock-missing-message (string.copy alias))]
         [(Some entry)
           (when
-            (build-package-lock-entry-matches? (& entry) alias dep)
+            (and
+              (build-package-lock-entry-matches? (& entry) alias dep)
+              (or
+                (not (build-git-dep-rev? dep))
+                (string.eq (& entry.commit) (& dep.pin-value))))
             (return (Ok entry)))
           (build-package-lock-stale-message (string.copy alias))])]
     (Err

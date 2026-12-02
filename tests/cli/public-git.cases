@@ -874,27 +874,28 @@ stderr empty
 
 # A cold, valid first row must wait for the full captured lock under --locked.
 case glp
-each stale missing surplus
+each stale missing surplus rev-mismatch
+sh if [ "{{each}}" = rev-mismatch ]; then CCV_pin='(rev "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")'; else CCV_pin='(branch "main")'; fi
 sh mkdir -p "{{dir}}/bin" && cp -p "{{fixture}}/git{{exe}}" "{{dir}}/bin/git{{exe}}"
-file r/typelisp.pkg
+file -x r/typelisp.pkg
 (package (name "root") (version "1") (kind bin)
   (dependencies
     (first (github "a/b" (branch "main")))
-    (second (github "c/d" (branch "main")))))
+    (second (github "c/d" {{pin}}))))
 end-file
 file r/src/main.tl
 (define (main) : i64 0)
 end-file
-file rows
+file -x rows
 (typelisp-lock (version "v1") (dependencies
   (dependency (alias "first") (url "https://github.com/a/b.git") (pin (branch "main")) (commit "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"))
-  (dependency (alias "second") (url "https://github.com/c/d.git") (pin (branch "main")) (commit "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"))
+  (dependency (alias "second") (url "https://github.com/c/d.git") (pin {{pin}}) (commit "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"))
   (dependency (alias "extra") (url "https://github.com/private/unused.git") (pin (branch "private-pin")) (commit "cccccccccccccccccccccccccccccccccccccccc"))
 ))
 end-file
-sh case "{{each}}" in stale) sed '/"extra"/d; /"second"/s/"main"/"private-pin"/' "{{dir}}/rows" ;; missing) sed '/"extra"/d; /"second"/d' "{{dir}}/rows" ;; surplus) cat "{{dir}}/rows" ;; esac > "{{dir}}/r/typelisp.lock"
+sh case "{{each}}" in rev-mismatch) sed '/"extra"/d' "{{dir}}/rows" ;; stale) sed '/"extra"/d; /"second"/s/"main"/"private-pin"/' "{{dir}}/rows" ;; missing) sed '/"extra"/d; /"second"/d' "{{dir}}/rows" ;; surplus) cat "{{dir}}/rows" ;; esac > "{{dir}}/r/typelisp.lock"
 sh cp "{{dir}}/r/typelisp.lock" "{{dir}}/before"
-sh case "{{each}}" in stale) CCV_expected='entry for remote dependency `second` is stale' ;; missing) CCV_expected='requires typelisp.lock entry for remote dependency `second`' ;; surplus) CCV_expected='package lock is stale' ;; esac
+sh case "{{each}}" in stale|rev-mismatch) CCV_expected='entry for remote dependency `second` is stale' ;; missing) CCV_expected='requires typelisp.lock entry for remote dependency `second`' ;; surplus) CCV_expected='package lock is stale' ;; esac
 exec env PATH="{{dir}}/bin:$PATH" TYPELISP_TEST_GIT_LOG="{{native-dir}}/git.log" TYPELISP_TEST_GIT_FAIL=1 "{{compiler}}" build --locked --message-format json --manifest-path "{{dir}}/r/typelisp.pkg" > "{{dir}}/events"
 exit 1
 stderr empty

@@ -1,6 +1,7 @@
 ;# Black-box payload vectors. Hex literals are independent of the encoders.
 (import stdlib.ssh_wire_core as wire)
 (import stdlib.ssh_codec as ssh)
+(import stdlib.ssh_kex as kex)
 (import stdlib.ssh_key_blob as blob)
 (import stdlib.ssh_channel_bodies as ch)
 (import stdlib.ssh_userauth as auth)
@@ -896,15 +897,30 @@
         (fx.hex "07 00000002 00000001 61 00000002 ff00 00000001 61 00000000")]
       (match (ssh.decode (buf.as-bytes (& ext)) (& ctx) (& lim))
         [(Frame (ExtInfo body))
-          (test.assert-i64-eq (array-length body.entries) 2 "duplicate count")
-          (test.assert-i64-eq
-            (array-ref body.entries 0).value.count
-            2
-            "first value")
-          (test.assert-i64-eq
-            (array-ref body.entries 1).value.count
-            0
-            "present empty value")]
+          (let
+            [cursor body]
+            [source (buf.as-bytes (& ext))]
+            (test.assert-i64-eq cursor.count 2 "duplicate count")
+            (match (kex.next-extension! (&mut cursor) source (& lim))
+              [(Entry first)
+                (test.assert-true
+                  (wire.span-equals? source (& first.name) "a")
+                  "first name")
+                (fx.assert-bytes
+                  (wire.span-bytes source (& first.value))
+                  "ff00"
+                  "first value")]
+              [_ (test.assert-true false "first extension")])
+            (match (kex.next-extension! (&mut cursor) source (& lim))
+              [(Entry second)
+                (test.assert-true
+                  (wire.span-equals? source (& second.name) "a")
+                  "duplicate name")
+                (test.assert-i64-eq second.value.count 0 "present empty value")]
+              [_ (test.assert-true false "second extension")])
+            (match (kex.next-extension! (&mut cursor) source (& lim))
+              [(End) unit]
+              [_ (test.assert-true false "exact extension end")]))]
         [_ (test.assert-true false "extension order")]))
     (let
       [unknown (fx.hex "ff ff0080")]
@@ -946,13 +962,64 @@
           (test.assert-i64-eq e.code f.error-context "sealed bytes")]
         [_ (test.assert-true false "sealed reader")]))))
 
+(define (extension-errors) : unit
+  (let
+    [ctx (ssh.Context true true true false false)]
+    [lim (wire.default-limits)]
+    [empty (fx.hex "07 00000000")]
+    (roundtrip (buf.as-bytes (& empty)) (& ctx) (& lim))
+    (bad "07 ffffffff" (& ctx) (& lim) wire.error-too-many-names)
+    (bad
+      "07 00000002 00000001 61 00000000"
+      (& ctx)
+      (& lim)
+      wire.error-truncated)
+    (bad "07 00000001 00000006 6162636465" (& ctx) (& lim) wire.error-truncated)
+    (bad
+      "07 00000001 00000001 61 00000002 ff"
+      (& ctx)
+      (& lim)
+      wire.error-truncated)
+    (bad "07 00000000 ff" (& ctx) (& lim) wire.error-trailing)
+    (bad
+      "07 00000001 00000001 61 00000000 ff"
+      (& ctx)
+      (& lim)
+      wire.error-trailing)
+    (bad "07 00000001 00000001 2c 00000000" (& ctx) (& lim) f.error-field)
+    (let
+      [spans
+        (array
+          (wire.SshSpan -1 9)
+          (wire.SshSpan 0 -1)
+          (wire.SshSpan 1 9223372036854775807)
+          (wire.SshSpan 6 0))]
+      (for [i (iterator.range 0 4)]
+        (let
+          [cursor (kex.Extensions 1 (array-ref spans i))]
+          [v (buf.as-bytes (& empty))]
+          (match (kex.next-extension! (&mut cursor) v (& lim))
+            [(Invalid e)
+              (test.assert-i64-eq
+                e.code
+                wire.error-length-range
+                "reader source span")]
+            [_ (test.assert-true false "invalid reader source span accepted")])
+          (match (ssh.encode (& (ssh.ExtInfo cursor)) v (& ctx) (& lim))
+            [(EncodeError e)
+              (test.assert-i64-eq
+                e.code
+                wire.error-length-range
+                "encoder source span")]
+            [_ (test.assert-true false "invalid encoder source span accepted")]))))))
+
 (define (extension-count) : unit
   (let
     [ctx (ssh.Context true true true false false)]
     [lim (wire.default-limits)]
-    [ext (fx.hex "07 00000101")]
+    [ext (fx.hex "07 00001000")]
     [entry (fx.hex "00000001 61 00000000")]
-    (for [i (iterator.range 0 257)]
+    (for [i (iterator.range 0 4096)]
       (set! ext (buf.append-bytes ext (buf.as-bytes (& entry)))))
     (let
       [v (buf.as-bytes (& ext))]
@@ -1032,6 +1099,7 @@
   (transcript)
   (boundaries)
   (extension-count)
+  (extension-errors)
   (pty-modes "0000000b 01 ffffffff 9f 01020304 00" 0 0)
   (pty-modes "00000000" wire.error-truncated 41)
   (pty-modes "00000004 9f 112233" wire.error-truncated 42)

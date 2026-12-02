@@ -17,9 +17,16 @@
   (name wire.SshSpan)
   (value wire.SshSpan))
 
-;: RFC 8308 entries in arrival order, including repeated names.
+;: Remaining RFC 8308 pair count and encoded pairs in the original payload.
 (defstruct Extensions
-  (entries (__tl_dyn-array Extension)))
+  (count i64)
+  (pairs wire.SshSpan))
+
+;: One ordered pair, exact end, or an invalid cursor or field.
+(defenum ExtensionStep
+  (Entry Extension)
+  (End)
+  (Invalid wire.SshWireError))
 
 ;: Decode KEXINIT after its message number. Only the two language lists may be empty.
 (define (read-init!
@@ -45,7 +52,43 @@
 (define (max-extension-count [lim : (& wire.SshWireLimits)]) : i64
   (/ (- lim.max-packet-length 5) 9))
 
-;: Bound the entry count by the configured limit and remaining wire bytes before allocation.
+;: Advance a copy of the decoded Extensions over the same source. Every yielded
+;: name and value indexes that source. End requires both count and bytes exhausted.
+(define (next-extension!
+  [cursor : (&mut Extensions)]
+  [v : (& bytes)]
+  [lim : (& wire.SshWireLimits)]) : ExtensionStep
+  (unless
+    (and
+      (f.valid-span? v (& cursor.pairs))
+      (<= cursor.pairs.count (- lim.max-packet-length 5)))
+    (return
+      (Invalid (wire.SshWireError wire.error-length-range cursor.pairs.start))))
+  (when
+    (or (< cursor.count 0) (> cursor.count (max-extension-count lim)))
+    (return
+      (Invalid (wire.SshWireError wire.error-too-many-names cursor.pairs.start))))
+  (let
+    [d (wire.decoder-sub (& cursor.pairs))]
+    (when
+      (> cursor.count (/ cursor.pairs.count 9))
+      (wire.decoder-fail! (&mut d) wire.error-truncated d.pos))
+    (when
+      (= cursor.count 0)
+      (wire.decoder-finish! (&mut d))
+      (unless d.failed (return (End))))
+    (let
+      [entry
+        (Extension
+          (f.name! (&mut d) v lim.max-string-bytes)
+          (wire.decoder-string! (&mut d) v lim.max-string-bytes))]
+      (when (= cursor.count 1) (wire.decoder-finish! (&mut d)))
+      (when d.failed (return (Invalid d.error)))
+      (set! cursor.count (- cursor.count 1))
+      (set! cursor.pairs (wire.SshSpan d.pos (wire.decoder-remaining (& d))))
+      (Entry entry))))
+
+;: Validate the entire sequence without materializing the peer's list.
 (define (read-extensions!
   [d : (&mut wire.SshDecoder)]
   [v : (& bytes)]
@@ -53,28 +96,18 @@
   (let
     [at d.pos]
     [count (wire.decoder-uint32! d v)]
+    [pairs (f.rest! d)]
+    [body (Extensions count pairs)]
+    [cursor body]
     (when
       (> count (max-extension-count lim))
       (wire.decoder-fail! d wire.error-too-many-names at))
-    (when
-      (> count (/ (wire.decoder-remaining d) 9))
-      (wire.decoder-fail! d wire.error-truncated d.pos))
-    (let
-      [entries
-        (__tl_make-array
-          Extension
-          (if d.failed
-            0
-            count))]
-      [i : i64 0]
-      (while (and (not d.failed) (< i count))
-        (set!
-          (array-ref entries i)
-          (Extension
-            (f.name! d v lim.max-string-bytes)
-            (wire.decoder-string! d v lim.max-string-bytes)))
-        (+= i 1))
-      (Extensions entries))))
+    (while (not d.failed)
+      (match (next-extension! (&mut cursor) v lim)
+        [(Entry _) unit]
+        [(End) (return body)]
+        [(Invalid e) (wire.decoder-fail! d e.code e.offset)]))
+    body))
 
 ;: Write KEXINIT from its typed fields. Each list uses its comma-separated data span.
 (define (write-init!
@@ -95,18 +128,8 @@
   [v : (& bytes)]
   [lim : (& wire.SshWireLimits)]
   [body : (& Extensions)]) : unit
-  (let
-    [count (array-length body.entries)]
-    (when
-      (> count (max-extension-count lim))
-      (f.reject! w wire.error-too-many-names))
-    (f.integer! w count 4)
-    (let
-      [i : i64 0]
-      (while (and (not w.failed) (< i count))
-        (let
-          [entry (array-ref body.entries i)]
-          (f.part! w v (& entry.name) true lim.max-string-bytes)
-          (f.part! w v (& entry.value) true lim.max-string-bytes)
-          unit)
-        (+= i 1)))))
+  (when
+    (> body.count (max-extension-count lim))
+    (f.reject! w wire.error-too-many-names))
+  (f.integer! w body.count 4)
+  (f.part! w v (& body.pairs) false lim.max-packet-length))

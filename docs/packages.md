@@ -479,6 +479,11 @@ directory listing and its inspection is skipped rather than failing the scan;
 every other inspection failure still fails it.
 Package `check`/`build` validate the entry's reachable import closure;
 package `lint` checks every discovered source.
+With a file argument, `typelisp check src/other.tl` checks that file and its
+imports using the nearest package manifest above the file. Files outside
+package source discovery are checked standalone. To select a containing
+package explicitly, use `typelisp check FILE --manifest-path MANIFEST`.
+Both command-line paths are relative to the working directory.
 Package `test` validates the same production entry closure before checking or
 running its inline/integration harnesses, including zero-test runs and selectors
 that match no tests. `test --list` skips this production preflight. Disconnected

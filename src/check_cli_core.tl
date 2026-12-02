@@ -5,7 +5,6 @@
 ;; Main-free, so the unified `main.tl` dispatcher runs the command without a
 ;; duplicate `main`.
 (import stdlib.iterator)
-(import compiler_owned_view as owned_view)
 (import stdlib.byte_buf)
 (import stdlib.io)
 (import stdlib.str_cat_runtime as str_cat)
@@ -39,7 +38,7 @@
     String
     compiler_load.ResolvedCompilerConfig
     cli_option.CompilerInvocationPaths)
-  (Package String bool cli_option.CliCompileOptions))
+  (Package String bool String cli_option.CliCompileOptions))
 
 (defenum ResultSelfhostCheckConfig
   (Ok SelfhostCheckConfig)
@@ -105,30 +104,50 @@
         [else
           (set! input-path (string.copy (& args.arg)))
           (set! has-input true)]))
+    ;; Use the same source membership policy as the editor for implicit
+    ;; discovery. A scratch file in a package's target tree stays standalone.
     (when
-      (or has-input has-batch)
+      (and has-input (not has-batch) (not has-manifest) (not args.failed))
+      (let
+        [absolute : String
+          (package_source_core.package-source-absolute-path
+            (& options.paths.cwd)
+            (& input-path))]
+        (match (compiler_load.compiler-load-discover-manifest (& absolute))
+          [(CompilerLoadNoPath) unit]
+          [(CompilerLoadSomePath path)
+            (when
+              (package_source_core.package-source-path-location-eligible-for-root?
+                (&
+                  (package_source_core.package-source-manifest-dir
+                    (string.copy (& path))))
+                (& absolute))
+              (set! manifest-path path)
+              (set! has-manifest true))])))
+    (when
+      (or (and has-input (not has-manifest)) has-batch)
       (cli_option.cli-option-validate-target-cfg! (&mut args) (& options) true))
     (cond
       [args.failed (Err args.error)]
-      [(and options.has-profile (or has-input has-batch))
+      [(and
+          options.has-profile
+          (or (and has-input (not has-manifest)) has-batch))
         (Err (string.copy (& cli_option.cli-package-profile-mode-error)))]
       [(and has-batch has-input)
         (Err "selfhost-check: cannot combine input path with --batch")]
       [(and has-batch has-manifest)
         (Err "selfhost-check: cannot combine --batch with --manifest-path")]
-      [(and has-input has-manifest)
-        (Err "selfhost-check: cannot combine input path with --manifest-path")]
       [has-batch
         (let
           [config : compiler_load.ResolvedCompilerConfig
             (compiler_load.compiler-resolve-source-config (& options))]
           (Ok (Batch batch-path config options.paths)))]
-      [has-input
+      [(and has-input (not has-manifest))
         (let
           [config : compiler_load.ResolvedCompilerConfig
             (compiler_load.compiler-resolve-source-config (& options))]
           (Ok (File input-path config options.paths)))]
-      [else (Ok (Package manifest-path has-manifest options))])))
+      [else (Ok (Package manifest-path has-manifest input-path options))])))
 
 (define (selfhost-check-print-passed)
   (:cold) : i64
@@ -423,13 +442,6 @@
     [(CompilerPkgKindBin) true]
     [(CompilerPkgKindLib) false]))
 
-(define (selfhost-check-package-entry-path
-  [manifest-dir : String]
-  [manifest : compiler_load.CompilerPkgManifest])
-  (:cold) : String
-  (compiler_load.compiler-load-normalize-path
-    (compiler_load.compiler-load-join-root-path manifest-dir manifest.entry)))
-
 (define (selfhost-check-package-has-inline-tests? [sources : (& svec.Vec)])
   (:cold) : bool
   (for [index (iterator.range 0 (svec.len sources))]
@@ -442,6 +454,7 @@
 (define (selfhost-check-package
   [manifest-path : String]
   [has-manifest : bool]
+  [input-path : String]
   [cli-options : cli_option.CliCompileOptions])
   (:cold) : i64
   (match (package_source_core.package-source-resolve-manifest
@@ -458,18 +471,22 @@
           (compiler_load.compiler-package-acquire-local-manifests
             (& source-set.manifest-path)
             (& source-set.manifest)))
-        (selfhost-check-package-sources source-set cli-options))]))
+        (selfhost-check-package-sources source-set input-path cli-options))]))
 
 (define (selfhost-check-package-sources
   [source-set : package_source_core.PackageSourceSet]
+  [input-path : String]
   [cli-options : cli_option.CliCompileOptions]) : i64
   (let
     [manifest : compiler_load.CompilerPkgManifest source-set.manifest]
     [manifest-dir : String source-set.manifest-dir]
     [entry-path : String
-      (selfhost-check-package-entry-path
-        (owned_view.compiler-owned-shared-view manifest-dir)
-        (owned_view.compiler-owned-shared-view manifest))]
+      (if (string.eq input-path "")
+        (compiler_load.compiler-load-normalize-path
+          (compiler_load.compiler-load-join-root-path
+            (string.copy (& manifest-dir))
+            (string.copy (& manifest.entry))))
+        (compiler_load.compiler-load-normalize-path (& input-path)))]
     [emit-entry : bool (selfhost-check-package-kind-entry? manifest.kind)]
     [resolved : compiler_load.ResolvedCompilerConfig
       (compiler_load.compiler-pkg-resolve-root-config
@@ -477,6 +494,23 @@
         (& manifest-dir)
         (& cli-options))]
     [options : compiler_load.ResolvedCompilerConfig resolved]
+    (when
+      (and
+        (not (string.eq input-path ""))
+        (not
+          (compiler_load.compiler-load-path-under-root?
+            (& (compiler_load.compiler-load-canonical-path (& input-path)))
+            (& (compiler_load.compiler-load-canonical-path (& manifest-dir))))))
+      (cdiag.compiler-diagnostic-report-tool-error
+        (ToolUsage)
+        ""
+        (str_cat.str-cat
+          "check: "
+          input-path
+          " is outside the package selected by "
+          (string.copy (& source-set.manifest-path))
+          "\n"))
+      (return 1))
     (unless
       (build_run_core.source-tool-validate-package-target-cfg
         (& source-set.manifest-path)
@@ -653,10 +687,14 @@
           (compiler_load.compiler-command-session-finish
             (compiler_load.compiler-command-session-enter (& paths))
             (selfhost-check-batch batch-path options))]
-        [(Package manifest-path has-manifest options)
+        [(Package manifest-path has-manifest input-path options)
           (compiler_load.compiler-command-session-finish
             (compiler_load.compiler-command-session-enter (& options.paths))
-            (selfhost-check-package manifest-path has-manifest options))])]
+            (selfhost-check-package
+              manifest-path
+              has-manifest
+              input-path
+              options))])]
     [(Err message)
       (events.report-error message)
       1]))

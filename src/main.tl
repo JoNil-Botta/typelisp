@@ -267,11 +267,13 @@ Options:
     typelisp check --batch <inputs.txt> [--target <target>] [--cfg <name>...] [--stdlib-root <dir>...]
 
 Summary:
-    Type check a source file or package.
+    Type check the selected file, or the package entry when no file is given.
+    Package sources use the nearest typelisp.pkg above the file. Other files
+    are checked standalone unless a containing package is selected explicitly.
 
 Options:
     --message-format <human|json|json-telemetry>  Write NDJSON events to stdout in JSON modes
-    --manifest-path <file>         Defaults to nearest typelisp.pkg upward
+    --manifest-path <file>         Select the package for this check
     --profile dev|release          Package dependency profile (default dev)
     --release                      Alias for --profile release
     --batch <file>                 Read newline-separated input paths and emit framed per-entry results

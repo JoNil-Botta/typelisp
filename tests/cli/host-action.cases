@@ -322,11 +322,50 @@ stdout empty
 stderr contains non_entry_bad.tl
 stderr not-contains {{dir}}/pkg/src/non_entry_bad.tl{{dir}}/pkg/src/non_entry_bad.tl
 sh rm "{{dir}}/pkg/src/non_entry_bad.tl"
+file pkg/src/orphan.tl
+(import src.colony)
+(import math.src.macros as macros)
+(define (frames) : i64 (+ macros.stage1-exported-value (colony.frames)))
+end-file
+file pkg/src/colony.tl
+(define (frames) : i64 41)
+end-file
+step check-file-discover
+cwd {{dir}}/pkg/src/nested
+run check ../orphan.tl
+stderr empty
+stdout contains Type checking passed!
+step check-file-explicit
+cwd {{dir}}
+run check pkg/src/orphan.tl --manifest-path pkg/typelisp.pkg
+stderr empty
+stdout contains Type checking passed!
+file pkg/override.pkg
+(package (name "override") (version "1") (kind "bin") (entry "src/main.tl")
+  (cfg "selected-manifest"))
+end-file
+file pkg/src/selected.tl
+(import src.colony)
+(cfg selected-manifest (define count : i64 (colony.frames)))
+(define (read-count) : i64 count)
+end-file
+step check-file-override-manifest
+run check pkg/src/selected.tl --manifest-path pkg/override.pkg
+stderr empty
+stdout contains Type checking passed!
+step check-file-missing-manifest
+run check pkg/src/orphan.tl --manifest-path missing.pkg
+exit 1
+stdout empty
+stderr contains error[E0401]
+stderr contains cannot read package manifest 'missing.pkg'
+cwd -
 step check-file-manifest
 run check "{{work}}/smoke.tl" --manifest-path "{{dir}}/pkg/typelisp.pkg"
 exit nonzero
 stdout empty
-stderr contains cannot combine input path with --manifest-path
+stderr contains error[E0601]: check:
+stderr contains is outside the package selected by
 step build-package
 run build --release --manifest-path "{{dir}}/pkg/typelisp.pkg" --opt-level 0
 test -x "{{dir}}/pkg/target/release/stage1_pkg"

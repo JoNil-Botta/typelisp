@@ -1,0 +1,8 @@
+# Safety corpus cases: a field borrow through a reference to a reference, its reject twins and the boxed-reference reject (#10433), and of an `:invalidate` arena parameter stored in a constructor (#9494).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+borrow_field_through_ref_ref_reject|check-fail|tests/safety/borrow_field_through_ref_ref_reject.tl|tests/safety/borrow_field_through_ref_ref_reject.tl:11:12|error[E0207]: typecheck: cannot mutably borrow borrowed place `x.slot`
+borrow_field_through_ref_ref_escape_reject|check-fail|tests/safety/borrow_field_through_ref_ref_escape_reject.tl|tests/safety/borrow_field_through_ref_ref_escape_reject.tl:9:3|error[E0210]: typecheck: return type mismatch: expected (&mut r i64), found (&mut s i64)
+invalidate_param_store_forward_reject|check-fail|tests/safety/invalidate_param_store_forward_reject.tl|tests/safety/invalidate_param_store_forward_reject.tl:19:12|an :invalidate call cannot pass a value tied to the arena it destroys
+borrow_field_through_ref_ref_ok|check-ok|tests/safety/borrow_field_through_ref_ref_ok.tl|-|-
+borrow_field_through_boxed_ref_reject|check-fail|tests/safety/borrow_field_through_boxed_ref_reject.tl|tests/safety/borrow_field_through_boxed_ref_reject.tl:8:3|error[E0207]: typecheck: field projection borrow requires struct place

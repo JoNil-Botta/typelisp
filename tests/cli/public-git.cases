@@ -20,10 +20,9 @@ file git-stub.tl
         (io.print-error "fatal: https://user:child-secret@example.invalid/repo?token=query-secret\n")
         (io.println "{}" "Authorization: Bearer stdout-secret"))
       (return 91))
-    (when (= (io.arg-count) 6)
+    (when (= (io.arg-count) 9)
       (when (string.eq (io.arg 3) "clone")
-        (let [root : String (io.arg 5)]
-          (when (not (= (fs.mkdir-status (& root)) 0)) (io.panic "fake Git directory creation failed"))
+        (let [root : String (io.arg 8)]
           (when (not (= (fs.mkdir-status (& (fs.path-join-owned-pair (string.copy (& root)) "src"))) 0)) (io.panic "fake Git directory creation failed"))
           (when (not (= (fs.mkdir-status (& (fs.path-join-owned-pair (string.copy (& root)) ".git"))) 0)) (io.panic "fake Git directory creation failed"))
           (write-text (fs.path-join-owned-pair (string.copy (& root)) "typelisp.pkg")
@@ -44,12 +43,14 @@ end-file
 file git-env.tl
 (import stdlib.io)
 (import stdlib.env)
+(import stdlib.string)
 (cfg
   windows
   (extern (raw-environment) : (Ptr u8) (:symbol "GetEnvironmentStringsA")))
 (define (report-exact [name : (& name str)]) : unit
   (when (env.var-exists? name) (io.eprintln "env {}={}" name (env.var-value name))))
 (define (main) : i64
+  (when (or (string.eq (io.arg 3) "clone") (string.eq (io.arg 7) "checkout")) (return 0))
   (let [i : i64 1]
     (while (< i (io.arg-count))
       (io.eprintln "arg {}" (io.arg i))
@@ -237,9 +238,10 @@ file r/src/main.tl
 (import remote.src.lib as remote)
 (define (main) : i64 (remote.answer))
 end-file
-exec env PATH="{{dir}}/bin:$PATH" TYPELISP_TEST_GIT_LOG="{{native-dir}}/git.log" TYPELISP_TEST_GIT_HEAD="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" "{{compiler}}" build --manifest-path "{{dir}}/r/typelisp.pkg" --target {{host-target}} --opt-level 0
+exec env PATH="{{dir}}/bin:$PATH" TYPELISP_TEST_GIT_LOG="{{native-dir}}/git.log" TYPELISP_TEST_GIT_HEAD="  bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb  " "{{compiler}}" build --manifest-path "{{dir}}/r/typelisp.pkg" --target {{host-target}} --opt-level 0
 exit 1
 stdout empty
+stderr contains error[E0410]:
 stderr contains checkout commit mismatch: expected `aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa`, observed `bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb`
 test -f "{{dir}}/git.log"
 test ! -f "{{dir}}/r/typelisp.lock"
@@ -267,6 +269,7 @@ end-file
 exec env PATH="{{dir}}/bin:$PATH" TYPELISP_TEST_GIT_LOG="{{native-dir}}/git.log" TYPELISP_TEST_GIT_HEAD="{{bad}}" "{{compiler}}" build --manifest-path "{{dir}}/r/typelisp.pkg" --target {{host-target}} --opt-level 0
 exit 1
 stdout empty
+stderr contains error[E0410]:
 stderr contains git rev-parse HEAD reported non-canonical commit
 test -f "{{dir}}/git.log"
 test ! -f "{{dir}}/r/typelisp.lock"
@@ -293,6 +296,7 @@ end-file
 exec env PATH="{{dir}}/bin:$PATH" TYPELISP_TEST_GIT_LOG="{{native-dir}}/git.log" TYPELISP_TEST_GIT_HEAD="abc123" "{{compiler}}" build --manifest-path "{{dir}}/r/typelisp.pkg" --target {{host-target}} --opt-level 0
 exit 1
 stdout empty
+stderr contains error[E0410]:
 stderr contains git rev-parse HEAD reported non-canonical commit `abc123`
 test -f "{{dir}}/git.log"
 test ! -f "{{dir}}/r/typelisp.lock"
@@ -301,9 +305,13 @@ test -z "{{published}}"
 
 case gp6
 each tag branch
-sh mkdir -p "{{dir}}/bin"
-exec cp -p "{{fixture}}/git{{exe}}" "{{dir}}/bin/git{{exe}}"
-stderr empty
+sh cp -pR "{{fixture}}/go-{{each}}" "{{dir}}/d"
+sh CCV_rev=$(git -C "{{dir}}/d" rev-parse HEAD)
+file -x gitconfig
+[url "{{dir}}/d"]
+    insteadOf = https://github.com/a/b.git
+end-file
+sh CCV_gitconfig=$(cc_native_path "{{dir}}/gitconfig")
 file -x r/typelisp.pkg
 (package
   (name "canonical_root")
@@ -316,16 +324,31 @@ file r/src/main.tl
 (import remote.src.lib as remote)
 (define (main) : i64 (remote.answer))
 end-file
-exec env PATH="{{dir}}/bin:$PATH" TYPELISP_TEST_GIT_LOG="{{native-dir}}/git.log" TYPELISP_TEST_GIT_HEAD="  bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb  " "{{compiler}}" build --manifest-path "{{dir}}/r/typelisp.pkg" --target {{host-target}} --opt-level 0
+exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --manifest-path "{{dir}}/r/typelisp.pkg" --target {{host-target}} --opt-level 0
 stderr empty
 in file {{dir}}/r/typelisp.lock
 contains (pin ({{each}} "stable"))
-contains (commit "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"))
+contains (commit "{{rev}}"))
 
 case gp7
 each h40 h64
-# Keep the short h64 repository name so the Windows failure occurs at the metadata write.
-sh CCV_project="{{dir}}/r"; CCV_known_host=; case "{{each}}" in h40) CCV_repo=lib_x86; CCV_project="{{work}}/p"; CCV_rev=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ;; h64) CCV_repo=b; CCV_rev=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef; CCV_known_host=windows ;; esac
+sh case "{{each}}" in h40) CCV_format=sha1; CCV_repo=lib_x86 ;; h64) CCV_format=sha256; CCV_repo=b ;; esac
+# Short paths keep the final SHA-256 entry below the Windows path limit.
+sh CCV_project="{{work}}/p-{{each}}"
+file d/typelisp.pkg
+(package (name "pin_dep") (version "1") (kind staticlib))
+end-file
+file d/src/lib.tl
+(define (answer) : i64 42)
+end-file
+sh git -C "{{dir}}/d" init -q --object-format="{{format}}" && git -C "{{dir}}/d" add .
+sh git -C "{{dir}}/d" -c user.email=fixture@example.invalid -c user.name=Fixture commit -q -m "canonical fixture"
+sh CCV_rev=$(git -C "{{dir}}/d" rev-parse HEAD)
+file -x gitconfig
+[url "{{dir}}/d"]
+    insteadOf = https://github.com/a/{{repo}}.git
+end-file
+sh CCV_gitconfig=$(cc_native_path "{{dir}}/gitconfig")
 sh mkdir -p "{{dir}}/bin"
 exec cp -p "{{fixture}}/git{{exe}}" "{{dir}}/bin/git{{exe}}"
 stderr empty
@@ -341,29 +364,18 @@ file {{project}}/src/main.tl
 (import remote.src.lib as remote)
 (define (main) : i64 (remote.answer))
 end-file
-# Known Windows path limitation, tracked in #9516 (Refs #8191).
-# Linux retains h64 positives; h40 retains positives on both hosts.
-if-host {{known-host}}
-step known-windows-metadata-path-9516
-exec env PATH="{{dir}}/bin:$PATH" TYPELISP_TEST_GIT_LOG="{{native-dir}}/git.log" TYPELISP_TEST_GIT_HEAD="  {{rev}}  " "{{compiler}}" build --manifest-path "{{project}}/typelisp.pkg" --target {{host-target}} --opt-level 0
-exit 1
-stdout empty
-stderr contains package cache write marker: io: not found:
-stderr contains typelisp-cache-entry.txt
-test ! -f "{{project}}/typelisp.lock"
-sh CCV_marker=$(find "{{project}}/target/typelisp/cache" -name .typelisp-cache-complete)
-test -z "{{marker}}"
-else
-exec env PATH="{{dir}}/bin:$PATH" TYPELISP_TEST_GIT_LOG="{{native-dir}}/git.log" TYPELISP_TEST_GIT_HEAD="  {{rev}}  " "{{compiler}}" build --manifest-path "{{project}}/typelisp.pkg" --target {{host-target}} --opt-level 0
+exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --manifest-path "{{project}}/typelisp.pkg" --target {{host-target}} --opt-level 0
 stderr empty
 in file {{project}}/typelisp.lock
 contains (commit "{{rev}}"))
 sh CCV_meta=$(find "{{project}}/target/typelisp/cache" -name typelisp-cache-entry.txt)
 test -f "{{meta}}"
+sh CCV_cachekey=$(basename "$(dirname "{{meta}}")")
 in file {{meta}}
 contains commit={{rev}}
 sh CCV_marker=$(find "{{project}}/target/typelisp/cache" -name .typelisp-cache-complete)
 test -f "{{marker}}"
+sh mv "{{dir}}/d" "{{dir}}/offline"
 step offline-complete-hit
 exec env PATH="{{dir}}/bin:$PATH" TYPELISP_TEST_GIT_LOG="{{native-dir}}/git-offline.log" TYPELISP_TEST_GIT_FAIL=1 "{{compiler}}" build --manifest-path "{{project}}/typelisp.pkg" --target {{host-target}} --opt-level 0 --locked
 stderr empty
@@ -375,7 +387,7 @@ stderr empty
 step lock-replay-events
 exec env PATH="{{dir}}/bin:$PATH" TYPELISP_TEST_GIT_LOG="{{native-dir}}/git-offline.log" TYPELISP_TEST_GIT_FAIL=1 "{{compiler}}" build --message-format json --manifest-path "{{project}}/typelisp.pkg" --target {{host-target}} --opt-level 0 --locked > "{{dir}}/events"
 exit 0
-sh jq -e -s --arg cache_path "a_x2f_{{repo}}_x2e_git" 'all(.[]; .schema_version == 1) and ([.[] | select(.kind == "git-cache" or .kind == "package-lock") | [.kind,.dependency,.outcome]] == [["git-cache","remote","hit"],["package-lock","remote","replayed"]]) and all(.[]; .kind != "git-invocation") and any(.[]; .kind == "artifact" and .package == "pin_dep" and .artifact_kind == "tli" and (.path | contains($cache_path))) and ([.[] | select(.kind == "command-status")] == [{"schema_version":1,"kind":"command-status","command":"build","exit_code":0}]) and .[-1].kind == "command-status"' "{{dir}}/events" >/dev/null
+sh jq -e -s --arg cache_path "{{cachekey}}" 'all(.[]; .schema_version == 1) and ([.[] | select(.kind == "git-cache" or .kind == "package-lock") | [.kind,.dependency,.outcome]] == [["git-cache","remote","hit"],["package-lock","remote","replayed"]]) and all(.[]; .kind != "git-invocation") and any(.[]; .kind == "artifact" and .package == "pin_dep" and .artifact_kind == "tli" and (.path | contains($cache_path))) and ([.[] | select(.kind == "command-status")] == [{"schema_version":1,"kind":"command-status","command":"build","exit_code":0}]) and .[-1].kind == "command-status"' "{{dir}}/events" >/dev/null
 sh CCV_artifact=$(jq -er 'select(.kind == "artifact" and .package == "pin_dep" and .artifact_kind == "tli") | .path' "{{dir}}/events"); test -n "$CCV_artifact" && head -c 1 "$CCV_artifact" >/dev/null
 test ! -f "{{dir}}/git-offline.log"
 step unchanged-lock-events
@@ -383,11 +395,61 @@ exec env PATH="{{dir}}/bin:$PATH" TYPELISP_TEST_GIT_LOG="{{native-dir}}/git-offl
 exit 0
 sh jq -e -s '[.[] | select(.kind == "package-lock") | .outcome] == ["replayed","unchanged"] and .[-1].exit_code == 0' "{{dir}}/events" >/dev/null
 test ! -f "{{dir}}/git-offline.log"
-end-if
+
+case fetched-library-doctests
+each pass fail
+sh CCV_project="{{work}}/fd-{{each}}"
+sh case "{{each}}" in pass) CCV_value=42; CCV_status=0; CCV_passed=true ;; fail) CCV_value=true; CCV_status=1; CCV_passed=false ;; esac
+file d/typelisp.pkg
+(package (name "fetched_docs") (version "1") (kind staticlib))
+end-file
+file -x d/src/lib.tl
+;# ```typelisp
+;# (define (example) : i64 {{value}})
+;# ```
+(include-str bundled "stdlib/option.tl")
+(define (answer) : i64 42)
+end-file
+sh git -C "{{dir}}/d" init -q --object-format=sha1 && git -C "{{dir}}/d" add .
+sh git -C "{{dir}}/d" -c user.email=fixture@example.invalid -c user.name=Fixture commit -q -m "doctest fixture"
+sh CCV_rev=$(git -C "{{dir}}/d" rev-parse HEAD)
+file -x gitconfig
+[url "{{dir}}/d"]
+    insteadOf = https://github.com/a/b.git
+end-file
+sh CCV_gitconfig=$(cc_native_path "{{dir}}/gitconfig")
+file -x {{project}}/typelisp.pkg
+(package (name "fetched_docs_root") (version "1") (kind bin)
+  (dependencies (remote (github "a/b" (rev "{{rev}}")))))
+end-file
+file {{project}}/src/main.tl
+(import remote.src.lib as remote)
+(define (main) : i64 (remote.answer))
+end-file
+step checks-fetched-library-example
+exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" sh -c 'status=0; "$1" build --manifest-path "$2" --target "$3" --opt-level 0 --message-format json > "$4" || status=$?; test "$status" = "$5"' fixture "{{compiler}}" "{{project}}/typelisp.pkg" {{host-target}} "{{dir}}/build-events" "{{status}}"
+sh jq -e -s --argjson passed "{{passed}}" 'any(.[]; .kind == "doctest-result" and .passed == $passed and (.path | endswith("src/lib.tl"))) and (any(.[]; .kind == "artifact" and .artifact_kind == "executable") == $passed) and ($passed or any(.[]; .kind == "diagnostic" and (.primary.path | endswith("src/lib.tl.doctest.1"))))' "{{dir}}/build-events" >/dev/null
 
 case ge
 # A short project path keeps the staged path under Windows' limit.
-sh CCV_project="{{work}}/e"; CCV_rev=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+sh CCV_project="{{work}}/e"
+file d/typelisp.pkg
+(package (name "pin_dep") (version "0.1.0") (kind staticlib))
+end-file
+file d/src/lib.tl
+;# ```typelisp
+;# (define (example) : i64 42)
+;# ```
+(define (answer) : i64 42)
+end-file
+sh git -C "{{dir}}/d" init -q --object-format=sha1 && git -C "{{dir}}/d" add .
+sh git -C "{{dir}}/d" -c user.email=fixture@example.invalid -c user.name=Fixture commit -q -m "event fixture"
+sh CCV_rev=$(git -C "{{dir}}/d" rev-parse HEAD)
+file -x gitconfig
+[url "{{dir}}/d"]
+    insteadOf = https://github.com/a/b?t=url-secret
+end-file
+sh CCV_gitconfig=$(cc_native_path "{{dir}}/gitconfig")
 sh mkdir -p "{{dir}}/bin"
 exec cp -p "{{fixture}}/git{{exe}}" "{{dir}}/bin/git{{exe}}"
 file -x {{project}}/typelisp.pkg
@@ -417,7 +479,7 @@ not-contains url-secret
 not-contains stdout-secret
 test ! -e "{{project}}/typelisp.lock"
 step failed-lock-publication
-exec env PATH="{{dir}}/bin:$PATH" TYPELISP_TEST_GIT_LOG="{{native-dir}}/git.log" TYPELISP_TEST_GIT_HEAD="{{rev}}" TYPELISP_PACKAGE_LOCK_TEST_FAULT=before-replace "{{compiler}}" build --message-format json --manifest-path "{{project}}/typelisp.pkg" --target {{host-target}} --opt-level 0 > "{{dir}}/events"
+exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" TYPELISP_PACKAGE_LOCK_TEST_FAULT=before-replace "{{compiler}}" build --message-format json --manifest-path "{{project}}/typelisp.pkg" --target {{host-target}} --opt-level 0 > "{{dir}}/events"
 exit 1
 sh jq -e -s 'map(.kind) == ["git-cache","git-invocation","git-invocation","git-invocation","git-cache","package-lock","diagnostic","command-status"] and .[4].outcome == "published" and .[5].outcome == "failed" and .[-1].exit_code == 1' "{{dir}}/events" >/dev/null
 in file {{dir}}/events
@@ -427,6 +489,7 @@ step cached-publication
 exec env PATH="{{dir}}/bin:$PATH" TYPELISP_TEST_GIT_LOG="{{native-dir}}/git-offline.log" TYPELISP_TEST_GIT_FAIL=1 "{{compiler}}" build --message-format json --manifest-path "{{project}}/typelisp.pkg" --target {{host-target}} --opt-level 0 > "{{dir}}/events"
 exit 0
 sh jq -e -s 'all(.[]; .schema_version == 1) and ([.[] | select(.kind == "git-cache" or .kind == "package-lock") | [.kind,.outcome]] == [["git-cache","hit"],["package-lock","published"]]) and ([.[] | select(.kind == "artifact" and .package == "pin_dep")] | length > 0 and all(.[]; .path | contains("<redacted-remote>"))) and ([.[] | select(.kind == "artifact") | [.package,.path,.artifact_kind]] | length == (unique | length)) and ([.[] | select(.kind == "command-status")] == [{"schema_version":1,"kind":"command-status","command":"build","exit_code":0}]) and .[-1].kind == "command-status"' "{{dir}}/events" >/dev/null
+sh jq -e -s 'any(.[]; .kind == "doctest-result" and .passed and (.path | contains("<redacted-remote>")) and (.virtual_path | contains("<redacted-remote>")))' "{{dir}}/events" >/dev/null
 in file {{dir}}/events
 not-contains url-secret
 test ! -e "{{dir}}/git-offline.log"
@@ -516,7 +579,23 @@ test ! -f "{{dir}}/r/typelisp.lock"
 
 case ga
 each h40 h64
-sh CCV_project="{{dir}}/r"; CCV_known_host=; case "{{each}}" in h40) CCV_project="{{work}}/q"; CCV_rev=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ;; h64) CCV_rev=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef; CCV_known_host=windows ;; esac
+sh case "{{each}}" in h40) CCV_format=sha1 ;; h64) CCV_format=sha256 ;; esac
+# Short paths keep the final SHA-256 entry below the Windows path limit.
+sh CCV_project="{{work}}/q-{{each}}"
+file d/typelisp.pkg
+(package (name "pin_dep") (version "1") (kind staticlib))
+end-file
+file d/src/lib.tl
+(define (answer) : i64 42)
+end-file
+sh git -C "{{dir}}/d" init -q --object-format="{{format}}" && git -C "{{dir}}/d" add .
+sh git -C "{{dir}}/d" -c user.email=fixture@example.invalid -c user.name=Fixture commit -q -m "canonical fixture"
+sh CCV_rev=$(git -C "{{dir}}/d" rev-parse HEAD)
+file -x gitconfig
+[url "{{dir}}/d"]
+    insteadOf = https://github.com/a/b.git
+end-file
+sh CCV_gitconfig=$(cc_native_path "{{dir}}/gitconfig")
 sh mkdir -p "{{dir}}/bin"
 exec cp -p "{{fixture}}/git{{exe}}" "{{dir}}/bin/git{{exe}}"
 stderr empty
@@ -532,20 +611,7 @@ file {{project}}/src/main.tl
 (import remote.src.lib as remote)
 (define (main) : i64 (remote.answer))
 end-file
-# Known Windows path limitation, tracked in #9516 (Refs #8191).
-# Linux retains h64 positives; h40 retains positives on both hosts.
-if-host {{known-host}}
-step known-windows-metadata-path-9516
-exec env PATH="{{dir}}/bin:$PATH" TYPELISP_TEST_GIT_LOG="{{native-dir}}/git.log" TYPELISP_TEST_GIT_HEAD="  {{rev}}  " "{{compiler}}" build --manifest-path "{{project}}/typelisp.pkg" --target {{host-target}} --opt-level 0
-exit 1
-stdout empty
-stderr contains package cache write marker: io: not found:
-stderr contains typelisp-cache-entry.txt
-test ! -f "{{project}}/typelisp.lock"
-sh CCV_marker=$(find "{{project}}/target/typelisp/cache" -name .typelisp-cache-complete)
-test -z "{{marker}}"
-else
-exec env PATH="{{dir}}/bin:$PATH" TYPELISP_TEST_GIT_LOG="{{native-dir}}/git.log" TYPELISP_TEST_GIT_HEAD="  {{rev}}  " "{{compiler}}" build --manifest-path "{{project}}/typelisp.pkg" --target {{host-target}} --opt-level 0
+exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --manifest-path "{{project}}/typelisp.pkg" --target {{host-target}} --opt-level 0
 stderr empty
 in file {{project}}/typelisp.lock
 contains (commit "{{rev}}"))
@@ -555,6 +621,7 @@ in file {{meta}}
 contains commit={{rev}}
 sh CCV_marker=$(find "{{project}}/target/typelisp/cache" -name .typelisp-cache-complete)
 test -f "{{marker}}"
+sh mv "{{dir}}/d" "{{dir}}/offline"
 step offline-complete-hit
 exec env PATH="{{dir}}/bin:$PATH" TYPELISP_TEST_GIT_LOG="{{native-dir}}/git-offline.log" TYPELISP_TEST_GIT_FAIL=1 "{{compiler}}" build --manifest-path "{{project}}/typelisp.pkg" --target {{host-target}} --opt-level 0 --locked
 stderr empty
@@ -563,14 +630,16 @@ exec "{{project}}/target/dev/canonical_root{{exe}}"
 exit 42
 stdout empty
 stderr empty
-end-if
-
 
 case gb
 each tag branch
-sh mkdir -p "{{dir}}/bin"
-exec cp -p "{{fixture}}/git{{exe}}" "{{dir}}/bin/git{{exe}}"
-stderr empty
+sh cp -pR "{{fixture}}/go-{{each}}" "{{dir}}/d"
+sh CCV_rev=$(git -C "{{dir}}/d" rev-parse HEAD)
+file -x gitconfig
+[url "{{dir}}/d"]
+    insteadOf = https://github.com/a/b.git
+end-file
+sh CCV_gitconfig=$(cc_native_path "{{dir}}/gitconfig")
 file -x r/typelisp.pkg
 (package
   (name "canonical_root")
@@ -583,12 +652,11 @@ file r/src/main.tl
 (import remote.src.lib as remote)
 (define (main) : i64 (remote.answer))
 end-file
-exec env PATH="{{dir}}/bin:$PATH" TYPELISP_TEST_GIT_LOG="{{native-dir}}/git.log" TYPELISP_TEST_GIT_HEAD="  bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb  " "{{compiler}}" build --manifest-path "{{dir}}/r/typelisp.pkg" --target {{host-target}} --opt-level 0
+exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --manifest-path "{{dir}}/r/typelisp.pkg" --target {{host-target}} --opt-level 0
 stderr empty
 in file {{dir}}/r/typelisp.lock
 contains (pin ({{each}} "stable"))
-contains (commit "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"))
-
+contains (commit "{{rev}}"))
 
 case gc
 sh mkdir -p "{{dir}}/bin"
@@ -642,7 +710,7 @@ test ! -f "{{dir}}/git.log"
 test ! -d "{{dir}}/r/target"
 
 
-# Dependency HEAD queries must not discover the application repository, Refs #9515.
+# An alias-keyed checkout cannot supply a dependency commit, Refs #9515.
 case gn
 each t b et eb
 sh case "{{each}}" in t|et) CCV_pin=tag ;; b|eb) CCV_pin=branch ;; esac
@@ -653,25 +721,30 @@ end-file
 file r/target/typelisp/git-deps/remote/src/lib.tl
 (define (answer) : i64 42)
 end-file
-# et/eb also supply an enclosing GIT_DIR; the child override must replace it.
-exec sh -c 'case "$1" in et|eb) export GIT_DIR="$2/r/.git" ;; esac; export GIT_TRACE="$2/trace"; exec "$3" build --manifest-path "$4" --target "$5" --opt-level 0' fixture "{{each}}" "{{native-dir}}" "{{compiler}}" "{{dir}}/r/typelisp.pkg" {{host-target}}
+file -x gitconfig
+[url "{{dir}}/missing-remote"]
+    insteadOf = https://github.com/a/b.git
+end-file
+sh CCV_gitconfig=$(cc_native_path "{{dir}}/gitconfig")
+# et/eb supply the enclosing GIT_DIR. The failed clone still leaves the parent untouched.
+exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" sh -c 'case "$1" in et|eb) export GIT_DIR="$2/r/.git" ;; esac; export GIT_TRACE="$2/trace"; exec "$3" build --manifest-path "$4" --target "$5" --opt-level 0' fixture "{{each}}" "{{native-dir}}" "{{compiler}}" "{{dir}}/r/typelisp.pkg" {{host-target}}
 exit 1
 stdout empty
-stderr contains GitHub dependency `remote` git rev-parse
-stderr contains not a git repository
+stderr contains GitHub dependency `remote` git clone
+stderr contains missing-remote
 in file {{dir}}/trace
-contains rev-parse HEAD
-not-contains clone
+contains clone
+not-contains rev-parse HEAD
 test ! -f "{{dir}}/r/typelisp.lock"
 sh CCV_marker=$(find "{{dir}}/r/target" -name .typelisp-cache-complete)
 test -z "{{marker}}"
 step relative-manifest
 cwd {{dir}}/r
-exec sh -c 'case "$1" in et|eb) export GIT_DIR="$2/r/.git" ;; esac; export GIT_TRACE="$2/trace"; exec "$3" build --manifest-path "$4" --target "$5" --opt-level 0' fixture "{{each}}" "{{native-dir}}" "{{compiler}}" typelisp.pkg {{host-target}}
+exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" sh -c 'case "$1" in et|eb) export GIT_DIR="$2/r/.git" ;; esac; export GIT_TRACE="$2/trace"; exec "$3" build --manifest-path "$4" --target "$5" --opt-level 0' fixture "{{each}}" "{{native-dir}}" "{{compiler}}" typelisp.pkg {{host-target}}
 exit 1
 stdout empty
-stderr contains GitHub dependency `remote` git rev-parse
-stderr contains not a git repository
+stderr contains GitHub dependency `remote` git clone
+stderr contains missing-remote
 test ! -f "{{dir}}/r/typelisp.lock"
 
 
@@ -702,21 +775,26 @@ stderr order arg -C || arg --git-dir=.git || arg rev-parse || arg HEAD
 stderr contains env {{spell}}={{native-dir}}/r/.git
 stderr not-contains env GIT_DIR=
 test ! -f "{{dir}}/r/typelisp.lock"
+file -x gitconfig
+[url "{{dir}}/missing-remote"]
+    insteadOf = https://github.com/a/b.git
+end-file
+sh CCV_gitconfig=$(cc_native_path "{{dir}}/gitconfig")
 step real-git
-exec sh -c 'unset GIT_DIR; export "$1=$2/r/.git"; export GIT_TRACE="$2/trace"; exec "$3" build --manifest-path "$4" --target "$5" --opt-level 0' fixture "{{spell}}" "{{native-dir}}" "{{compiler}}" "{{dir}}/r/typelisp.pkg" {{host-target}}
+exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" sh -c 'unset GIT_DIR; export "$1=$2/r/.git"; export GIT_TRACE="$2/trace"; exec "$3" build --manifest-path "$4" --target "$5" --opt-level 0' fixture "{{spell}}" "{{native-dir}}" "{{compiler}}" "{{dir}}/r/typelisp.pkg" {{host-target}}
 exit 1
 stdout empty
-stderr contains GitHub dependency `remote` git rev-parse
-stderr contains not a git repository
+stderr contains GitHub dependency `remote` git clone
+stderr contains missing-remote
 in file {{dir}}/trace
-contains rev-parse HEAD
-not-contains clone
+contains clone
+not-contains rev-parse HEAD
 test ! -f "{{dir}}/r/typelisp.lock"
 sh CCV_marker=$(find "{{dir}}/r/target" -name .typelisp-cache-complete)
 test -z "{{marker}}"
 
 
-# Legacy checkout must neither discover nor redirect into the enclosing repo,
+# Dependency acquisition must neither discover nor redirect into the enclosing repo,
 # Refs #9518. e/h: empty/missing-HEAD metadata; u/l/m: GIT_DIR spellings;
 # w/c: inherited/configured work tree; g/i/o/a: other metadata routing.
 case gx
@@ -733,12 +811,17 @@ sh case "{{each}}" in e-*) mkdir -p "{{dep}}/.git" ;; h-*) git init -q "{{dep}}"
 sh CCV_envname=TYPELISP_TEST_NO_GIT_ENV && CCV_envvalue=control
 sh case "{{each}}" in u-*) CCV_envname=GIT_DIR ;; l-*) CCV_envname=git_dir ;; m-*) CCV_envname=Git_Dir ;; w-*) CCV_envname=GIT_WORK_TREE ;; g-*) CCV_envname=GIT_COMMON_DIR ;; i-*) CCV_envname=GIT_INDEX_FILE ;; o-*) CCV_envname=GIT_OBJECT_DIRECTORY ;; a-*) CCV_envname=GIT_ALTERNATE_OBJECT_DIRECTORIES ;; esac
 sh case "{{each}}" in u-*|l-*|m-*|g-*) CCV_envvalue="{{native-dir}}/r/.git" ;; w-*) CCV_envvalue="{{native-dir}}/r" ;; i-*) CCV_envvalue="{{native-dir}}/r/.git/index" ;; o-*|a-*) CCV_envvalue="{{native-dir}}/r/.git/objects" ;; c-*) git -C "{{dep}}" config core.worktree "{{native-dir}}/r" ;; esac
-# Relative manifest + application cwd also pin --work-tree=. semantics.
+file -x gitconfig
+[url "{{dir}}/d"]
+    insteadOf = https://github.com/a/b.git
+end-file
+sh CCV_gitconfig=$(cc_native_path "{{dir}}/gitconfig")
+# Relative manifest and application cwd still select the detached cache stage.
 cwd {{dir}}/r
-sh case "{{each}}" in e-*|h-*|g-*|i-*|o-*|a-*) CCV_reject=yes && CCV_expect=1 ;; *) CCV_reject=no && CCV_expect=0 ;; esac
-exec sh -c 'env "$1=$2" "$3" build --manifest-path typelisp.pkg --target "$4" --opt-level 0; result=$?; test "$result" = "$5"' fixture "{{envname}}" "{{envvalue}}" "{{compiler}}" {{host-target}} "{{expect}}"
-sh if [ "{{reject}}" = yes ]; then grep -F 'GitHub dependency `remote` git checkout' "{{stderr}}"; else test ! -s "{{stderr}}"; fi
-sh case "{{each}}" in e-*|h-*) grep -F 'not a git repository' "{{stderr}}" ;; g-*|i-*|o-*|a-*) grep -F "{{envname}}" "{{stderr}}" ;; esac
+sh case "{{each}}" in g-*|i-*|o-*|a-*) CCV_reject=yes && CCV_expect=1 ;; *) CCV_reject=no && CCV_expect=0 ;; esac
+exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" sh -c 'env "$1=$2" "$3" build --manifest-path typelisp.pkg --target "$4" --opt-level 0; result=$?; test "$result" = "$5"' fixture "{{envname}}" "{{envvalue}}" "{{compiler}}" {{host-target}} "{{expect}}"
+sh if [ "{{reject}}" = yes ]; then grep -F 'GitHub dependency `remote` git clone' "{{stderr}}"; else test ! -s "{{stderr}}"; fi
+sh case "{{each}}" in g-*|i-*|o-*|a-*) grep -F "{{envname}}" "{{stderr}}" ;; esac
 # The compiler must not move application HEAD, detach it, change its index,
 # overwrite tracked files, or disturb staged/untracked user changes.
 same "{{dir}}/before-head" "{{dir}}/r/.git/HEAD"
@@ -751,7 +834,7 @@ sh if [ "{{reject}}" = yes ]; then test ! -f "{{dir}}/r/typelisp.lock"; else gre
 sh if [ "{{reject}}" = no ]; then CCV_result=0; "{{dir}}/r/target/dev/root{{exe}}" || CCV_result=$?; test "$CCV_result" = 42; fi
 
 
-# d: own .git directory; f: separate metadata gitfile; w: linked worktree.
+# Legacy alias directories are ignored with normal, separate, or linked metadata.
 case go
 each d-t d-b f-t f-b w-t w-b
 sh case "{{each}}" in *-t) CCV_pin=tag ;; *-b) CCV_pin=branch ;; esac
@@ -764,17 +847,22 @@ test "{{commit}}" != "{{parent}}"
 sh case "{{each}}" in w-b) git -C "{{dir}}/d" update-ref refs/remotes/origin/stable "{{commit}}" ;; esac
 sh mkdir -p "{{dir}}/r/target/typelisp/git-deps"
 sh case "{{each}}" in d-*) git -c advice.detachedHead=false clone -q --local --branch stable "{{dir}}/d" "{{dir}}/r/target/typelisp/git-deps/remote" ;; f-*) git -c advice.detachedHead=false clone -q --local --separate-git-dir "{{dir}}/m" --branch stable "{{dir}}/d" "{{dir}}/r/target/typelisp/git-deps/remote" ;; w-*) git -C "{{dir}}/d" worktree add -q --detach "{{dir}}/r/target/typelisp/git-deps/remote" stable ;; esac
-exec env GIT_TRACE="{{native-dir}}/trace" "{{compiler}}" build --manifest-path "{{dir}}/r/typelisp.pkg" --target {{host-target}} --opt-level 0
+file -x gitconfig
+[url "{{dir}}/d"]
+    insteadOf = https://github.com/a/b.git
+end-file
+sh CCV_gitconfig=$(cc_native_path "{{dir}}/gitconfig")
+exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" GIT_TRACE="{{native-dir}}/trace" "{{compiler}}" build --manifest-path "{{dir}}/r/typelisp.pkg" --target {{host-target}} --opt-level 0
 stderr empty
 in file {{dir}}/r/typelisp.lock
 contains (commit "{{commit}}"))
 not-contains (commit "{{parent}}"))
 in file {{dir}}/trace
 contains rev-parse HEAD
-not-contains clone
+contains clone
 step relative-update
 cwd {{dir}}/r
-exec env GIT_TRACE="{{native-dir}}/trace" "{{compiler}}" build --manifest-path typelisp.pkg --target {{host-target}} --opt-level 0 --update-lock
+exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" GIT_TRACE="{{native-dir}}/trace" "{{compiler}}" build --manifest-path typelisp.pkg --target {{host-target}} --opt-level 0 --update-lock
 stderr empty
 in file {{dir}}/r/typelisp.lock
 contains (commit "{{commit}}"))

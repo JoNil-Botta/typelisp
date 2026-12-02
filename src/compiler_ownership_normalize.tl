@@ -5371,12 +5371,37 @@
           ;; An owned `(in r (&mut r T))` handle is no view: reassigned, it is
           ;; still dereferenced as a plain `(&mut r T)` is (a parameter through
           ;; its entry loan).
-          (when
-            (and
-              assign?
-              (try (normalize-view-binder! (& state) store lease dest))
-              (not (normalize-i64-member? (& state.frame-view-places) dest)))
-            (normalize-push! state.frame-view-places dest))
+          (let
+            [view-binder? : bool
+              (and
+                assign?
+                (try (normalize-view-binder! (& state) store lease dest)))]
+            [index : i64 0]
+            ;; Reassigned, a view binder overwrites the parts of it that
+            ;; opaque places stand for (a field of an unshaped view,
+            ;; `normalize-place-route`): a live loan of one conflicts here
+            ;; (Rust E0506, #10400). A reassigned reference leaves its old
+            ;; referent alone.
+            (when
+              view-binder?
+              (while (< index (array-length state.opaque-binders))
+                (when
+                  (= (array-ref state.opaque-binders index) dest)
+                  (try
+                    (normalize-emit!
+                      state
+                      value.block
+                      (own.OwnershipOperation.Assign
+                        (normalize-place-id
+                          (& state)
+                          (array-ref state.opaque-places index)))
+                      (& node.source))))
+                (set! index (+ index 1))))
+            (when
+              (and
+                view-binder?
+                (not (normalize-i64-member? (& state.frame-view-places) dest)))
+              (normalize-push! state.frame-view-places dest)))
           ;; Reassigning an initialized cleanup owner would lose its cleanup.
           (when
             (and assign? (normalize-cleanup-type? (& state) type))
@@ -5567,7 +5592,7 @@
     [_form : unit (set! state.form-block active)]
     [referent : NormalizePlaceRoute
       (if (> referent-type 0)
-        (try (normalize-opaque-referent! state (& route) referent-type))
+        (try (normalize-opaque-referent! state (& route) referent-type false))
         (NormalizePlaceRoute -1 -1 -1 false false))]
     [_formed : unit (set! state.form-block -1)]
     (unless
@@ -6251,17 +6276,21 @@
 ;; exclusive like the reference) where the place is formed. The access also
 ;; reads the reference, which uses every loan it may hold; this loan only
 ;; orders accesses through the reference, and nothing moves out of it.
+;; With PART the place is one part of type `type` of a view's referent
+;; (`normalize-place-route`'s field of an unshaped view).
 (define (normalize-opaque-referent!
   [state : (&mut state NormalizeState)]
   [route : (& route NormalizePlaceRoute)]
-  [type : i64]) : NormalizeRouteResult
+  [type : i64]
+  [part : bool]) : NormalizeRouteResult
   (normalize-opaque-referent-of!
     state
     route
     type
     (if (and (>= route.place 0) (not route.indexed))
       (normalize-reference-kind (& state) route.place)
-      0)))
+      0)
+    part))
 
 ;; The referent of a reference of kind `kind` (1 shared, 2 mutable) held at
 ;; `route`: a reference place, or an unnamed element of the array `route`
@@ -6269,12 +6298,15 @@
 ;; access reads the whole array, using every loan it holds). A mutable
 ;; reference reached through a shared loan grants shared access only (Rust
 ;; E0596/E0594 through `& &mut T`): its referent's loan is shared. A binder
-;; of a match on a view is reached through that view's loan.
+;; of a match on a view is reached through that view's loan. A view's
+;; referent parts (PART) are one synthetic place per type, so reading one part
+;; leaves another of a different type reachable (#10373).
 (define (normalize-opaque-referent-of!
   [state : (&mut state NormalizeState)]
   [route : (& route NormalizePlaceRoute)]
   [type : i64]
-  [reference-kind : i64]) : NormalizeRouteResult
+  [reference-kind : i64]
+  [part : bool]) : NormalizeRouteResult
   (let
     [none : NormalizePlaceRoute (NormalizePlaceRoute -1 -1 -1 false false)]
     ;; A `&` held in a part of a view binder is no view, as a binder of one
@@ -6305,7 +6337,15 @@
           (cond [(>= route.loan 0) route.loan] [(< via 0) -1] [else -2])]
         (while (< index (array-length state.opaque-binders))
           (when
-            (= (array-ref state.opaque-binders index) route.place)
+            (and
+              (= (array-ref state.opaque-binders index) route.place)
+              (or
+                (not part)
+                (=
+                  (array-ref
+                    state.body.places
+                    (array-ref state.opaque-places index)).type.index
+                  type)))
             (set! place (array-ref state.opaque-places index))
             (set! slot index))
           (set! index (+ index 1)))
@@ -6681,7 +6721,13 @@
                     (< step.container (array-length state.classes)))
                     (array-ref state.classes step.container).reference
                     0)]
-                (try (normalize-opaque-referent-of! state (& route) type kind)))]
+                (try
+                  (normalize-opaque-referent-of!
+                    state
+                    (& route)
+                    type
+                    kind
+                    false)))]
             [route.indexed
               (if (= step.ordinal -2)
                 (NormalizePlaceRoute -1 -1 -1 false false)
@@ -6715,7 +6761,8 @@
                       (& state)
                       (& route)
                       step.container)
-                      (try (normalize-opaque-referent! state (& route) type))
+                      (try
+                        (normalize-opaque-referent! state (& route) type true))
                       (NormalizePlaceRoute -1 -1 -1 false false))]
                   [(and
                       (!= (array-ref state.body.places own).type.index type)
@@ -6746,7 +6793,8 @@
                             (normalize-opaque-referent!
                               state
                               (& route)
-                              referent-type)))]
+                              referent-type
+                              false)))]
                       (if (< derefed.place 0)
                         (NormalizePlaceRoute -1 -1 -1 false false)
                         (NormalizePlaceRoute
@@ -6774,7 +6822,8 @@
                   (normalize-deref-route state (& route))]
                 [derefed : NormalizePlaceRoute
                   (if (< found.place 0)
-                    (try (normalize-opaque-referent! state (& route) type))
+                    (try
+                      (normalize-opaque-referent! state (& route) type false))
                     found)]
                 (if (and
                   (>= derefed.place 0)
@@ -6934,7 +6983,18 @@
           (normalize-child-id node 0)
           block
           depth))]
-    [loan : i64 state.formed-loan]
+    ;; A move-only field of a view binder that typing gave field places of
+    ;; its own (a match on a place in it does) is still part of the viewed
+    ;; place: it is taken through the view's loan, as a field of an unshaped
+    ;; view is (#10373).
+    [loan : i64
+      (if (and
+        (< state.formed-loan 0)
+        (not state.formed-indexed)
+        (not (normalize-copy-type? (& state) node.type))
+        (!= (normalize-place-root (& state) formed.place) formed.place))
+        (normalize-place-route (& state) formed.place)
+        state.formed-loan)]
     [binder : i64 state.formed-binder]
     [indexed : bool state.formed-indexed]
     [boxed : bool state.formed-boxed]

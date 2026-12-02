@@ -755,6 +755,7 @@ plan_safety_pool() {
         -v jobs_dir="$JOBS_DIR" \
         -v root_host="$ROOT_HOST" \
         -v run_dir_host="$RUN_DIR_HOST" \
+        -v build_target="$BUILD_TARGET" \
         -v check_chunk_size="$SAFETY_CHECK_CHUNK_SIZE" \
         -v run_chunk_size="$SAFETY_RUN_CHUNK_SIZE" \
         -v cap="$SAFETY_JOB_CAP_MIB" \
@@ -793,7 +794,6 @@ plan_safety_pool() {
                 win_srcs[win_n] = src
             } else if (mode == "run-exit" || mode == "run-trap") {
                 run_n++
-                run_rows[run_n] = $0
                 run_ids[run_n] = cid
                 run_modes[run_n] = mode
                 run_srcs[run_n] = src
@@ -822,8 +822,14 @@ plan_safety_pool() {
                 if (end > run_n) end = run_n
                 for (i = start; i <= end; i++) {
                     sname = safe_name(run_ids[i])
-                    print run_srcs[i] "|" run_dir_host "/" sname ".s" > (jobs_dir "/" cjob ".list")
-                    print run_ids[i] "|" run_modes[i] "|" sname "|" run_codes[i] "|" run_needles[i] > (jobs_dir "/" ejob ".meta")
+                    # Preserve the same native path spelling in both lists.
+                    stem = run_dir_host "/" sname
+                    if (build_target == "windows-x86_64") {
+                        print run_srcs[i] "|" stem ".obj|" stem ".s" > (jobs_dir "/" cjob ".list")
+                    } else {
+                        print run_srcs[i] "|" stem ".s" > (jobs_dir "/" cjob ".list")
+                    }
+                    print run_ids[i] "|" run_modes[i] "|" stem "|" run_codes[i] "|" run_needles[i] > (jobs_dir "/" ejob ".meta")
                 }
                 close(jobs_dir "/" cjob ".list")
                 close(jobs_dir "/" ejob ".meta")
@@ -923,9 +929,15 @@ run_compile_batch_job() {
     _out="$JOBS_DIR/$_job.stdout"
     _err="$JOBS_DIR/$_job.stderr"
     _list_host="$JOBS_DIR_HOST/$_job.list"
+    if [ "$BUILD_TARGET" = windows-x86_64 ]; then
+        set -- --windows-coff-plan "$JOBS_DIR_HOST/$_job.plan"
+    else
+        set --
+    fi
     set +e
     # shellcheck disable=SC2086
     "$COMPILER" compile --batch "$_list_host" \
+        "$@" \
         --target "$BUILD_TARGET" \
         $TARGET_CFG_ARGS \
         --stdlib-root "$ROOT/stdlib" \
@@ -941,12 +953,19 @@ run_compile_batch_job() {
         echo "FAIL: $_job compile --batch failed with exit $_rc" >&2
         return 1
     fi
+    if [ "$BUILD_TARGET" = windows-x86_64 ]; then
+        # Publish one validated artifact row per runtime row for the dependent job.
+        awk -f "$ROOT/scripts/validate-windows-coff-plan.awk" \
+            "$JOBS_DIR/$_job.list" "$JOBS_DIR/$_job.plan" > "$JOBS_DIR/$_job.artifacts" ||
+            fail "$_job produced an invalid Windows COFF batch plan"
+    fi
 }
 
 run_exec_chunk_job() {
     _job=$1
     ci_timing_run "$_job" runtime env MSYS2_ARG_CONV_EXCL='*' "$CI_GATE_RUNNER" safety \
-        "$JOBS_DIR_HOST/$_job.meta" "$RUN_DIR_HOST" "$JOBS_DIR_HOST/$_job.checked" \
+        "$JOBS_DIR_HOST/$_job.meta" "$JOBS_DIR_HOST/$_job.checked" \
+        "$JOBS_DIR_HOST/run-compile-${_job#run-exec-}.artifacts" \
         "$RUNNER_AS" "$RUNNER_LD" "$RUNNER_ARCHIVE" 268435456
 }
 
@@ -1062,5 +1081,15 @@ done < "$POOL_QUEUE"
     fail "infrastructure-resource-failure: Windows source/embedded route count mismatch ($win_src_checked vs $win_emb_checked)"
 [ "$checked" -eq "$expected_cases" ] ||
     fail "infrastructure-resource-failure: executed $checked of $expected_cases cases"
+
+if [ "$BUILD_TARGET" = windows-x86_64 ] && [ -f "$JOBS_DIR/run-compile-01.artifacts" ]; then
+    awk -F '|' '
+        $2 == "coff-object" { direct++ }
+        $2 == "assembly" { fallback++ }
+        END {
+            printf "[safety-corpus] Windows COFF: %d assembler launches avoided, %d assembly fallbacks\n", direct, fallback
+        }
+    ' "$JOBS_DIR"/run-compile-*.artifacts
+fi
 
 echo "safety corpus verification passed for $checked case(s)"

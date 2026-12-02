@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/integration/static_inline_acyclic_loop_blocks.tl	stage2-regalloc-backend-asm-shape-gates	@corpus	Static inliner loop-free callee block cap at loop sites is pinned through opt2 assembly-shape cases.

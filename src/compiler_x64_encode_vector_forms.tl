@@ -27,7 +27,7 @@
   (mask i8))
 
 ;; Fields are the narrowest types that hold their values: the table is static
-;; data, so every byte saved per row is saved 467 times.
+;; data, so every byte saved per row is saved 471 times.
 (defstruct VectorForm
   (name String)
   (signatures String)
@@ -38,14 +38,18 @@
   (opcode u8)
   (fields Fields))
 
-(define vector-forms : (Array VectorForm 467)
+(define vector-forms : (Array VectorForm 471)
   (array
     (VectorForm "addpd" "mx xx" (Legacy) 1 1 0 0x58 (Fields 1 0 -1 -1 0 1 0))
     (VectorForm "addps" "mx xx" (Legacy) 1 0 0 0x58 (Fields 1 0 -1 -1 0 1 0))
     (VectorForm "addsd" "mx xx" (Legacy) 1 3 0 0x58 (Fields 1 0 -1 -1 0 1 0))
     (VectorForm "addss" "mx xx" (Legacy) 1 2 0 0x58 (Fields 1 0 -1 -1 0 1 0))
+    (VectorForm "andpd" "mx xx" (Legacy) 1 1 0 0x54 (Fields 1 0 -1 -1 0 1 0))
+    (VectorForm "andps" "mx xx" (Legacy) 1 0 0 0x54 (Fields 1 0 -1 -1 0 1 0))
     (VectorForm "cmppd" "imx ixx" (Legacy) 1 1 0 0xc2 (Fields 2 1 -1 0 0 1 0))
     (VectorForm "cmpps" "imx ixx" (Legacy) 1 0 0 0xc2 (Fields 2 1 -1 0 0 1 0))
+    (VectorForm "cmpsd" "imx ixx" (Legacy) 1 3 0 0xc2 (Fields 2 1 -1 0 0 1 0))
+    (VectorForm "cmpss" "imx ixx" (Legacy) 1 2 0 0xc2 (Fields 2 1 -1 0 0 1 0))
     (VectorForm "comiss" "mx xx" (Legacy) 1 0 0 0x2f (Fields 1 0 -1 -1 0 1 0))
     (VectorForm "cvtsd2ss" "mx xx" (Legacy) 1 3 0 0x5a (Fields 1 0 -1 -1 0 1 0))
     (VectorForm "cvtsi2sd" "dx mx" (Legacy) 1 3 0 0x2a (Fields 1 0 -1 -1 0 1 0))

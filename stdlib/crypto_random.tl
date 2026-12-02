@@ -176,20 +176,23 @@
 ;: Windows kernel32 dynamic-library loader.
 (cfg
   windows
-  (extern (windows-load-library [name : (Ptr u8)]) : i64 (:symbol "LoadLibraryA")))
+  (unsafe
+    (extern (windows-load-library [name : (Ptr u8)]) : i64 (:symbol "LoadLibraryA"))))
 
 ;: Resolve the typed BCryptGenRandom entry once while its DLL is retained.
 ;: A nullable C pointer preserves lookup failure and the unsafe call effect.
 (cfg
   windows
-  (extern (windows-get-proc-address-function [module : i64] [name : (Ptr u8)]) : (CFunc
-    unsafe-nullable
-    (-> i64 (MutPtr u8) u32 u32 i32)) (:symbol "GetProcAddress")))
+  (unsafe
+    (extern (windows-get-proc-address-function [module : i64] [name : (Ptr u8)]) : (CFunc
+      unsafe-nullable
+      (-> i64 (MutPtr u8) u32 u32 i32)) (:symbol "GetProcAddress"))))
 
 ;: Windows kernel32 module-reference release.
 (cfg
   windows
-  (extern (windows-free-library [module : i64]) : i32 (:symbol "FreeLibrary")))
+  (unsafe
+    (extern (windows-free-library [module : i64]) : i32 (:symbol "FreeLibrary"))))
 
 ;: Windows kernel32 last-error reader for loader failures.
 (cfg windows (extern (windows-get-last-error) : u32 (:symbol "GetLastError")))
@@ -233,16 +236,28 @@
       (cast 'm' : u8)
       (cast '\0' : u8))))
 
+;: Largest request representable by the Windows `BCryptGenRandom` length parameter.
+(cfg
+  windows
+  (define (windows-request-limit) : i64
+    4294967295))
+
 ;: Windows `BCryptGenRandom` adapter with one live DLL reference per call.
+;: A larger view receives at most one request and reports that partial progress.
 (cfg
   windows
   (define (windows-random-step [chunk : (&mut chunk bytes)]) : CryptoRandomHostStep
     (let
-      [requested : i64 (byte_buf.bytes-mut-length chunk)]
+      [length : i64 (byte_buf.bytes-mut-length chunk)]
+      [limit : i64 (windows-request-limit)]
+      [requested : i64
+        (if (> length limit)
+          limit
+          length)]
       [library-name : (Array u8 11) (windows-bcrypt-library-name)]
       [module : i64
-        (windows-load-library
-          (unsafe
+        (unsafe
+          (windows-load-library
             (ptr-cast (__tl_array-data library-name) : (Ptr u8))))]
       [result : CryptoRandomHostStep
         (if (= module 0)
@@ -251,14 +266,16 @@
           (let
             [symbol-name : (Array u8 16) (windows-bcrypt-symbol-name)]
             [entry : (CFunc unsafe-nullable (-> i64 (MutPtr u8) u32 u32 i32))
-              (windows-get-proc-address-function
-                module
-                (unsafe
+              (unsafe
+                (windows-get-proc-address-function
+                  module
                   (ptr-cast (__tl_array-data symbol-name) : (Ptr u8))))]
             (if (ptr-null? entry)
               (let
                 [error : u32 (windows-get-last-error)]
-                [_released : i32 (windows-free-library module)]
+                [_released : i32
+                  (unsafe
+                    (windows-free-library module))]
                 (CryptoRandomHostFailure
                   (CryptoRandomWindowsSymbolUnavailable error)))
               (let
@@ -273,7 +290,9 @@
                       (byte_buf.bytes-mut-data chunk)
                       (cast requested : u32)
                       (cast 2 : u32)))]
-                [released : i32 (windows-free-library module)]
+                [released : i32
+                  (unsafe
+                    (windows-free-library module))]
                 (cond
                   [(!= status (cast 0 : i32))
                     (CryptoRandomHostFailure (CryptoRandomWindowsStatus status))]
@@ -292,7 +311,7 @@
 (define (fill-random! [out : (&mut out bytes)]) : ResultFillRandom
   (cfg
     windows
-    (fill-random-with! out 4294967295 windows-random-step)
+    (fill-random-with! out (windows-request-limit) windows-random-step)
     (fill-random-with! out 256 linux-random-step)))
 
 ;: Inline-test adapter invocation count.

@@ -26,8 +26,8 @@ function immediate(s) {
     return decimal(s)
 }
 function selected(n) {
-    return n ~ /^_tl_stdlib_crypto_/ || n ~ /^_tl___tl_lambda_stdlib_crypto_/ ||
-           n ~ /^\.L_tl_fn_entry___tl_lambda_stdlib_slashcrypto_/ ||
+    return n ~ /^_tl_stdlib_crypto_/ || n ~ /^_tl_(__tl_lambda_)+stdlib_crypto_/ ||
+           n ~ /^\.L_tl_fn_entry_(__tl_lambda_)+stdlib_slashcrypto_/ ||
            n ~ /^(scrub_|aes_audit_|gcm_audit_)/ || n == "main" || has_scrub[n]
 }
 function reclaim(n) { return n ~ /^_tl_stdlib_crypto_stack_scrub_/ }
@@ -192,7 +192,7 @@ function instrument_call(line,n,kind,required,high,  top,d,badphase,after,origin
         if (pending ~ /_probe_phase$/) { phase=pending; phase_count++ }
     }
     # Non-capturing crypto lambdas also have local ABI entry thunks at opt1.
-    if (s ~ /^\.L_tl_fn_entry___tl_lambda_stdlib_slashcrypto_.*:$/)
+    if (s ~ /^\.L_tl_fn_entry_(__tl_lambda_)+stdlib_slashcrypto_.*:$/)
         pending=substr(s,1,length(s)-1)
     if (s==pending ":") { current=pending; defined[current]=1; body_start[current]=NR+1; pending=""; delete zero_xmm; delete zero_gp; next }
     # A lowered Win64 unwind replaces `.seh_endproc` with its end label.
@@ -355,7 +355,7 @@ END {
         if (low[k]>-required[line_number]) fail("under-coverage: " n " " k " needs " required[line_number] " low=" low[k])
         print n "\t" line_number "\t" k "\t" depth "\t" required[line_number] > (output "/coverage.tsv")
     }
-    phases=15
+    phases=17
     for (line_number=1;line_number<=NR;line_number++) {
         line=source[line_number]; s=trim(line)
         if (line_number in call_kind) {

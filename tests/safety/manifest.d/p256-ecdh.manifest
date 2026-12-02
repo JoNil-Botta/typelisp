@@ -1,0 +1,5 @@
+p256_ecdh_key_pair_clone_reject|check-fail|tests/safety/p256_ecdh_key_pair_clone_reject.tl|-|unsupported cleanup-owning type struct_25_stdlibZ2ecrypto_p256_ecdh7_KeyPair
+p256_ecdh_key_pair_extract_reject|check-fail|tests/safety/p256_ecdh_key_pair_extract_reject.tl|-|cannot access a private field
+p256_ecdh_key_pair_forge_reject|check-fail|tests/safety/p256_ecdh_key_pair_forge_reject.tl|-|cannot construct stdlib.crypto_p256_ecdh/KeyPair with an opaque field
+p256_ecdh_key_pair_reuse_reject|check-fail|tests/safety/p256_ecdh_key_pair_reuse_reject.tl|-|use of moved value `pair`
+p256_ecdh_injected_source_reject|check-fail|tests/safety/p256_ecdh_injected_source_reject.tl|-|unbound name ecdh.Injected

@@ -767,7 +767,8 @@
       [(Udp) raw]
       [(Tcp) (frame-question (& raw))])))
 
-;: Encode the question and drive the selected connected transport.
+;: Allocate buffers and a fresh socket cell in exchange scratch. Bind, connect,
+;: I/O and close run in the calling arena for the injected callbacks.
 (define (exchange-with-adapter
   [budget : (&mut QueryBudget)]
   [attempt : Attempt]
@@ -795,69 +796,56 @@
         [(Tcp) 65535])]
     [buffer (in-arena scratch (receive-buffer capacity))]
     [result : Exchange
-      (connected-io
-        budget
-        attempt
-        (& question)
-        identity
-        id
-        edns?
-        transport
-        adapter
-        (&mut request)
-        (&mut buffer))]
+      (let
+        [limits (exchange-limits (& (deref budget)) attempt 1024)]
+        (match transport
+          [(Udp)
+            (with
+              ([socket
+                  (in-arena scratch (net.unopened-datagram adapter))
+                  net.cleanup-udp-socket])
+              (match (net.bind-datagram!
+                (&mut socket)
+                (wildcard attempt.remote)
+                limits)
+                [(Err error) (socket-failure error)]
+                [(Ok)
+                  (let
+                    [outcome
+                      (udp-io
+                        (&mut buffer)
+                        (&mut socket)
+                        budget
+                        attempt
+                        (& question)
+                        identity
+                        id
+                        (& request)
+                        edns?)]
+                    (with-close outcome (net.udp-close! (&mut socket))))]))]
+          [(Tcp)
+            (with
+              ([socket
+                  (in-arena scratch (net.unopened-stream adapter))
+                  net.cleanup-tcp-stream])
+              (match (net.open-stream! (&mut socket) attempt.remote limits)
+                [(Err error) (socket-failure error)]
+                [(Ok)
+                  (let
+                    [outcome
+                      (tcp-io
+                        (&mut buffer)
+                        (&mut socket)
+                        budget
+                        attempt
+                        (& question)
+                        identity
+                        id
+                        (&mut request)
+                        edns?)]
+                    (with-close outcome (net.tcp-stream-close! (&mut socket))))]))]))]
     (arena.destroy-safe! scratch)
     result))
-
-;: Socket ownership and all injected callbacks stay in the caller's arena.
-(define (connected-io
-  [budget : (&mut QueryBudget)]
-  [attempt : Attempt]
-  [question : (& wire.DnsQuestion)]
-  [identity : AnswerIdentity]
-  [id : u16]
-  [edns? : bool]
-  [transport : Transport]
-  [adapter : net.NetAdapter]
-  [request : (&mut byte_buf.ByteBuf)]
-  [buffer : (&mut byte_buf.ByteBuf)]) : Exchange
-  (let
-    [limits : net.NetLimits (exchange-limits (& (deref budget)) attempt 1024)]
-    (match transport
-      [(Udp)
-        (match (net.udp-bind adapter (wildcard attempt.remote) limits)
-          [(UdpError error) (socket-failure error)]
-          [(UdpOk socket)
-            (let
-              [result : Exchange
-                (udp-io
-                  buffer
-                  (&mut socket)
-                  budget
-                  attempt
-                  question
-                  identity
-                  id
-                  request
-                  edns?)]
-              (with-close result (net.udp-close! (&mut socket))))])]
-      [(Tcp)
-        (match (net.tcp-stream-connect adapter attempt.remote limits)
-          [(StreamError error) (socket-failure error)]
-          [(StreamOk socket)
-            (let
-              [result : Exchange
-                (tcp-io
-                  buffer
-                  (&mut socket)
-                  budget
-                  attempt
-                  question
-                  identity
-                  id
-                  request
-                  edns?)]
-              (with-close result (net.tcp-stream-close! (&mut socket))))])])))
 
 ;: Drive the EDNS downgrade and TCP transitions within one server turn.
 (define (attempt-server

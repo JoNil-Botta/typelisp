@@ -85,6 +85,40 @@
             "family before dispatch"))]
       [_ (test.assert-true false "v6 construction")])))
 
+(define (unopened-owner) : unit
+  (let
+    [f (fixture)]
+    (with
+      ([socket (net.unopened-datagram f.adapter) net.cleanup-udp-socket])
+      (with
+        ([stale
+            (unsafe
+              (net.UdpSocket socket.owner))
+            net.cleanup-udp-socket])
+        (test.assert-true
+          (net.status-ok?
+            (net.bind-datagram! (&mut socket) (c.endpoint) (net.default-limits)))
+          "initialize unopened datagram")
+        (c.assert-kind
+          (net.bind-datagram! (&mut stale) (c.endpoint) (net.default-limits))
+          (net.Closed)
+          "stale initializer")
+        (test.assert-true
+          (net.status-ok? (net.udp-close! (&mut socket)))
+          "close initialized datagram")
+        (c.assert-kind
+          (net.bind-datagram! (&mut socket) (c.endpoint) (net.default-limits))
+          (net.Closed)
+          "closed generation cannot reopen")))
+    (test.assert-i64-eq
+      (fake.calls f.adapter.context (net.Create))
+      1
+      "single create")
+    (test.assert-i64-eq
+      (fake.calls f.adapter.context (net.Close))
+      1
+      "single close")))
+
 (define (stale-native-token) : unit
   (let
     [f : c.Fixture (fixture)]
@@ -477,6 +511,7 @@
   (null-owners)
   (cfg compile-profile (allocation-contract))
   (options)
+  (unopened-owner)
   (stale-native-token)
   (duplicate-survives-reuse)
   (let

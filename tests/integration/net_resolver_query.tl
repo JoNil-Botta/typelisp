@@ -1,3 +1,5 @@
+(import stdlib.arena)
+(import stdlib.profile)
 (import stdlib.byte_buf)
 (import stdlib.io)
 (import stdlib.iterator)
@@ -109,13 +111,30 @@
   (set! stream-writes 0)
   (set! stream-reads 0))
 
+(define callback-arena : i64
+  0)
+(define callback-bytes : i64
+  0)
+(define cancel-stream? : bool
+  false)
+
+(define (check-callback-arena) : unit
+  (when
+    (!= callback-arena 0)
+    (expect
+      (= (arena.tl_arena_current) callback-arena)
+      "callback allocation arena")))
+
 (define (now-ms [_context : i64]) : i64
+  (check-callback-arena)
   tick)
 
 (define (canceled) : bool
+  (check-callback-arena)
   canceled?)
 
 (define (fresh-id) : query.QueryId
+  (check-callback-arena)
   (when (= scenario (EntropyError)) (return (EntropyUnavailable)))
   (+= entropy-calls 1)
   (if (= entropy-calls 1)
@@ -893,7 +912,64 @@
       (expect-failure (resolve-one 1000) (Canceled))
       (check-cleanup opens))))
 
+(define (meter-dispatch
+  [ctx : i64]
+  [req : net.NetRequest]
+  [buffer : byte_buf.ByteBuf]) : net.NetReply
+  (check-callback-arena)
+  (let
+    [before (profile.alloc-live)]
+    [reply (dispatch ctx req buffer)]
+    (+= callback-bytes (- (profile.alloc-live) before))
+    (when
+      (and cancel-stream? (= req.operation (Create)) (= req.kind (Stream)))
+      (set! canceled? true)
+      (return (net.NetReply (PendingConnect active) reply.buffer reply.calls)))
+    reply))
+
+(define (tcp-miss-allocations) : unit
+  (match (names.parse "a.test.")
+    [(DnsNameOk name)
+      (match (config.parse-linux
+        (byte_buf.str-as-bytes "")
+        (byte_buf.str-as-bytes "nameserver 192.0.2.53"))
+        [(ResolverConfigOk snapshot)
+          (set! callback-arena (arena.tl_arena_current))
+          (for [pass (iterator.range 0 64)]
+            (reset! (TcpEof))
+            (set! cancel-stream? (= (% pass 2) 1))
+            (set! callback-bytes 0)
+            (let
+              [before (profile.alloc-live)]
+              [answer
+                (query.resolve
+                  (& name)
+                  1
+                  (& snapshot)
+                  1000
+                  (query.Capabilities
+                    (net.NetAdapter 0 now-ms meter-dispatch)
+                    fresh-id
+                    canceled))]
+              (expect-failure
+                answer
+                (if cancel-stream?
+                  (Canceled)
+                  (MalformedResponse)))
+              (check-cleanup
+                (if cancel-stream?
+                  2
+                  4))
+              (expect
+                (= (- (profile.alloc-live) before) callback-bytes)
+                "TCP miss releases all exchange storage")))
+          (set! cancel-stream? false)
+          (set! callback-arena 0)]
+        [_ (io.panic "fixture snapshot")])]
+    [_ (io.panic "fixture name")]))
+
 (define (main) : i64
+  (cfg compile-profile (tcp-miss-allocations))
   (run-basic)
   (run-transport)
   (run-answers)

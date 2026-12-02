@@ -316,9 +316,15 @@
   (adapter NetAdapter)
   (buffer byte_buf.ByteBuf))
 
+;: Allocate state and its atomic generation together as one initialized element.
+(defstruct SocketCell
+  (:opaque)
+  (state SocketState)
+  (generation i64))
+
 ;: Generation lives after the state. Raw state access requires unsafe.
 (define (state-words) : i64
-  (/ (+ (comptime (size-of (type SocketState))) 7) 8))
+  (/ (comptime (offset-of (type SocketCell) generation)) 8))
 
 (unsafe
   (define (generation-ptr [state : (MutPtr SocketState)]) : (MutPtr i64)
@@ -453,24 +459,24 @@
     [family : i64]
     [token : i64]) : SocketOwner
     (let
-      [storage : (__tl_dyn-array u64) (__tl_make-array u64 (+ (state-words) 1))]
-      [state : (MutPtr SocketState)
-        (unsafe
-          (ptr-cast (__tl_array-data storage) : (MutPtr SocketState)))]
       [capacity : i64
         (if (= (kind-code kind) 3)
           datagram-max
           stream-transfer-max)]
-      (unsafe
-        (ptr-write!
-          state
-          (SocketState
-            token
-            kind
-            family
-            adapter
-            (byte_buf.ByteBuf (__tl_make-array u8 capacity) capacity))))
-      (SocketOwner state 0))))
+      [storage
+        (__tl_make-array
+          (SocketCell
+            (SocketState
+              token
+              kind
+              family
+              adapter
+              (byte_buf.ByteBuf (__tl_make-array u8 capacity) capacity))
+            0))]
+      (SocketOwner
+        (unsafe
+          (ptr-cast (__tl_array-data storage) : (MutPtr SocketState)))
+        0))))
 
 ;: Shared stop precedence before every host dispatch: cancel, deadline, work.
 ;: Negative explicit deadlines/work are invalid before any adapter call.
@@ -747,6 +753,10 @@
   (OwnerOk SocketOwner)
   (OwnerError NetError))
 
+;: Create and abandoned-token close have no payload.
+(define (empty-payload) : byte_buf.ByteBuf
+  (byte_buf.from-array (__tl_make-array u8 0)))
+
 ;: Close a construction-owned token once on every abandoned path.
 (define (abandon [adapter : NetAdapter] [kind : SocketKind] [token : i64]) : unit
   (if (>= token 0)
@@ -758,77 +768,164 @@
       unit)
     unit))
 
-;: Construction is atomic publicly. Pending streams remain construction-owned
-;: through finish/wait and are closed on cancellation, timeout or any error.
+;: A successful create transfers one token, even while a connect is pending.
+(defstruct Creation
+  (token i64)
+  (pending? bool)
+  (work-left i64))
+
+;: One validated construction token or an error after rollback.
+(defenum CreateResult
+  (NewToken Creation)
+  (CreateError NetError))
+
+;: Validate the request and adapter reply before transferring its token.
+(define (create-token
+  [adapter : NetAdapter]
+  [kind : SocketKind]
+  [address : SocketAddr]
+  [limits : NetLimits]) : CreateResult
+  (unless (limits-valid? limits) (return (CreateError (error (InvalidRange)))))
+  (unless
+    (status-ok? (validate-address address))
+    (return (CreateError (error (InvalidEndpoint)))))
+  (match (stop-reason adapter limits limits.work)
+    [(Err failure) (CreateError failure)]
+    [(Ok)
+      (let
+        [req : NetRequest (request (Create) kind -1)]
+        (set! req.address address)
+        (set! req.value listener-backlog)
+        (set! req.limits limits)
+        (let
+          [reply (adapter.dispatch adapter.context req (empty-payload))]
+          [valid-calls (and (>= reply.calls 0) (<= reply.calls limits.work))]
+          [created? (and valid-calls (> reply.calls 0))]
+          (match reply.step
+            [(Created token)
+              (if (and created? (>= token 0))
+                (NewToken (Creation token false 0))
+                (begin
+                  (abandon adapter kind token)
+                  (CreateError (error (AdapterCorrupt)))))]
+            [(PendingConnect token)
+              (if (and created? (>= token 0) (= (kind-code kind) 1))
+                (NewToken (Creation token true (- limits.work reply.calls)))
+                (begin
+                  (abandon adapter (Stream) token)
+                  (CreateError (error (AdapterCorrupt)))))]
+            [(Failed failure)
+              (CreateError
+                (if valid-calls
+                  (checked-error failure)
+                  (error (AdapterCorrupt))))]
+            [(Interrupt) (CreateError (error (Interrupted)))]
+            [_
+              (abandon-step adapter kind -1 reply.step)
+              (CreateError (error (AdapterCorrupt)))])))]))
+
+;: The installed token belongs to the cell, including during finish/wait.
+(unsafe
+  (define (finish-create!
+    [state : (MutPtr SocketState)]
+    [created : Creation]
+    [limits : NetLimits]) : NetStatus
+    (unless created.pending? (return (Ok)))
+    (let
+      [finished
+        (unsafe
+          (attempt
+            state
+            (request (FinishConnect) (Stream) created.token)
+            limits
+            true
+            created.work-left))]
+      (match (step-status finished.step)
+        [(Ok) (Ok)]
+        [(Err failure)
+          (unsafe
+            (state-close state))
+          (Err failure)]))))
+
+;: Publish the owner after create and complete a pending connect before return.
 (define (construct
   [adapter : NetAdapter]
   [kind : SocketKind]
   [address : SocketAddr]
   [limits : NetLimits]) : OwnerResult
-  (cond
-    [(not (limits-valid? limits)) (OwnerError (error (InvalidRange)))]
-    [(not (status-ok? (validate-address address)))
-      (OwnerError (error (InvalidEndpoint)))]
-    [else
-      (match (stop-reason adapter limits limits.work)
-        [(Err failure) (OwnerError failure)]
-        [(Ok)
-          (let
-            [req : NetRequest (request (Create) kind -1)]
-            (set! req.address address)
-            (set! req.value listener-backlog)
-            (set! req.limits limits)
-            (let
-              [reply : NetReply
-                (adapter.dispatch adapter.context req (byte_buf.new))]
-              [step : NetStep reply.step]
-              [valid-calls : bool
-                (and (>= reply.calls 0) (<= reply.calls limits.work))]
-              (match step
-                [(Created token)
-                  (if (and valid-calls (> reply.calls 0) (>= token 0))
-                    (OwnerOk
-                      (unsafe
-                        (publish adapter kind (address-family address) token)))
-                    (begin
-                      (abandon adapter kind token)
-                      (OwnerError (error (AdapterCorrupt)))))]
-                [(PendingConnect token)
-                  (if (or
-                    (not valid-calls)
-                    (<= reply.calls 0)
-                    (< token 0)
-                    (!= (kind-code kind) 1))
-                    (begin
-                      (abandon adapter (Stream) token)
-                      (OwnerError (error (AdapterCorrupt))))
-                    (let
-                      [owner : SocketOwner
-                        (unsafe
-                          (publish adapter kind (address-family address) token))]
-                      [finished : NetAttempt
-                        (unsafe
-                          (attempt
-                            owner.state
-                            (request (FinishConnect) kind token)
-                            limits
-                            true
-                            (- limits.work reply.calls)))]
-                      (match (step-status finished.step)
-                        [(Ok) (OwnerOk owner)]
-                        [(Err failure)
-                          (unsafe
-                            (owner-cleanup owner))
-                          (OwnerError failure)])))]
-                [(Failed failure)
-                  (OwnerError
-                    (if valid-calls
-                      (checked-error failure)
-                      (error (AdapterCorrupt))))]
-                [(Interrupt) (OwnerError (error (Interrupted)))]
-                [_
-                  (abandon-step adapter kind -1 step)
-                  (OwnerError (error (AdapterCorrupt)))])))])]))
+  (match (create-token adapter kind address limits)
+    [(CreateError failure) (OwnerError failure)]
+    [(NewToken created)
+      (let
+        [owner
+          (unsafe
+            (publish adapter kind (address-family address) created.token))]
+        (match (unsafe
+          (finish-create! owner.state created limits))
+          [(Ok) (OwnerOk owner)]
+          [(Err failure) (OwnerError failure)]))]))
+
+;: Allocate a closed owner in the active arena. Initialization borrows it
+;: once and runs adapter, clock and cancellation callbacks in its caller.
+(define (unopened-stream [adapter : NetAdapter]) : TcpStream
+  (TcpStream
+    (unsafe
+      (publish adapter (Stream) 0 -1))))
+
+;: Allocate a closed datagram owner for a later one-shot bind.
+(define (unopened-datagram [adapter : NetAdapter]) : UdpSocket
+  (UdpSocket
+    (unsafe
+      (publish adapter (Datagram) 0 -1))))
+
+;: Only an unclaimed, closed cell can adopt a new token.
+(define (open-owner!
+  [owner : (&mut SocketOwner)]
+  [kind : SocketKind]
+  [address : SocketAddr]
+  [limits : NetLimits]) : NetStatus
+  (unless
+    (and
+      (= owner.generation 0)
+      (unsafe
+        (owner-claim (SocketOwner owner.state owner.generation))))
+    (return (Err (error (Closed)))))
+  (set! owner.generation 1)
+  (let
+    [current
+      (unsafe
+        (ptr-read owner.state))]
+    (unless
+      (and (< current.token 0) (= (kind-code current.kind) (kind-code kind)))
+      (return (Err (error (InvalidOption)))))
+    (match (create-token current.adapter kind address limits)
+      [(CreateError failure) (Err failure)]
+      [(NewToken created)
+        (unsafe
+          (ptr-write!
+            owner.state
+            (SocketState
+              created.token
+              kind
+              (address-family address)
+              current.adapter
+              current.buffer)))
+        (unsafe
+          (finish-create! owner.state created limits))])))
+
+;: Connect a fresh unopened stream. Failure leaves it closed.
+(define (open-stream!
+  [stream : (&mut TcpStream)]
+  [address : SocketAddr]
+  [limits : NetLimits]) : NetStatus
+  (open-owner! (&mut stream.owner) (Stream) address limits))
+
+;: Bind a fresh unopened datagram. Failure leaves it closed.
+(define (bind-datagram!
+  [socket : (&mut UdpSocket)]
+  [address : SocketAddr]
+  [limits : NetLimits]) : NetStatus
+  (open-owner! (&mut socket.owner) (Datagram) address limits))
 
 ;: Connected TCP stream or construction error; no half-connected public value.
 (defenum TcpStreamResult

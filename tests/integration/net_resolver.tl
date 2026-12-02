@@ -729,10 +729,11 @@
     (let
       [control : i64 (bare-socket-bytes)]
       ;; The control exercises construction and close without sending a question.
+      (expect (> control 0) "public bind allocates in caller arena")
       (set! size 0)
       (set! opened 0)
       (set! closed 0)
-      (for [pass (iterator.range 0 32)]
+      (for [pass (iterator.range 0 64)]
         (let
           [positive? : bool (= (% pass 2) 0)]
           (turn
@@ -754,8 +755,8 @@
                 (TransportUnavailable
                   (SocketError (net.error (UnsupportedCapability))))))
             (expect
-              (<= (- (profile.alloc-live) before) control)
-              "a DNS miss retains at most one socket construction"))
+              (= (profile.alloc-live) before)
+              "a DNS miss releases all exchange storage"))
           (finish))))))
 
 (define (main) : i64

@@ -6,6 +6,7 @@
 (import stdlib.crypto_secret as secret)
 (import stdlib.test)
 (import stdlib.io)
+(cfg compile-profile (import stdlib.profile))
 
 ;: Explicit test budgets, never a production default.
 (define (limits) : hkdf.HkdfSha256Limits
@@ -841,8 +842,7 @@
     (hkdf.close-prk prk)
     (secret.close-bytes ikm)))
 
-;: Force internal HMAC/accounting and partial-output range failures through the
-;: audited unsafe helpers; borrowed input owners survive every error.
+;: Exercise raw-key boundary failures. Borrowed input owners survive every error.
 (define (internal-failures) : unit
   (let
     [ikm (input-from (buf.str-as-bytes "input"))]
@@ -865,39 +865,64 @@
                     (hkdf.extract-worker key 4 input 5 budget)))
                 7
                 "terminal HMAC failure cleaned"))])])
-    (match (secret.bytes-new 32)
-      [(SecretBytesErr _) (test.assert-true false "partial output")]
-      [(SecretBytesOk partial)
+    (match (unsafe
+      (hkdf.prk-read-pointer (& prk)))
+      [(SecretReadErr _) (test.assert-true false "PRK for raw-key expansion")]
+      [(SecretReadOk key)
         (let
-          [handle : secret.SecretHandle partial.handle]
-          (match (unsafe
-            (hkdf.prk-read-pointer (& prk)))
-            [(SecretReadErr _) (test.assert-true false "PRK for partial")]
-            [(SecretReadOk key)
-              (match (unsafe
-                (hkdf.expand-into!
-                  key
-                  (buf.str-as-bytes "")
-                  64
-                  (hkdf.HkdfSha256Plan 2 34)
-                  (hmac.HmacSha256Limits 32 33)
-                  (&mut partial)))
-                [(HkdfSha256Err (HkdfSha256SecretError _)) unit]
-                [_ (test.assert-true false "second range failure")])])
+          [info (buf.str-as-bytes "x")]
+          [budget : hkdf.HkdfSha256Limits
+            (hkdf.HkdfSha256Limits 0 0 1 32 0 0 (hmac.HmacSha256Limits 32 2))]
+          (cfg
+            compile-profile
+            (let
+              [before : i64 (profile.alloc-total)]
+              (test.assert-i64-eq
+                (expand-error
+                  (unsafe
+                    (hkdf.expand-from-pointer key info 32 budget)))
+                4
+                "zero-block work budget rejects a nonempty output")
+              (test.assert-i64-eq
+                (- (profile.alloc-total) before)
+                0
+                "bad work budget rejects before allocation"))
+            (test.assert-i64-eq
+              (expand-error
+                (unsafe
+                  (hkdf.expand-from-pointer key info 32 budget)))
+              4
+              "zero-block work budget rejects a nonempty output"))
+          (set! budget.max-expand-work 2)
+          (set! budget.max-info-bytes 0)
           (test.assert-i64-eq
-            (secret.bytes-length (& partial))
-            32
-            "failed copy keeps initialized prefix")
-          (secret.close-bytes partial)
-          (assert-wiped handle 32))])
+            (expand-error
+              (unsafe
+                (hkdf.expand-from-pointer key info 32 budget)))
+            2
+            "raw-key expansion checks actual info length")
+          (set! budget.max-info-bytes 1)
+          (set! budget.max-output-bytes 31)
+          (test.assert-i64-eq
+            (expand-error
+              (unsafe
+                (hkdf.expand-from-pointer key info 32 budget)))
+            3
+            "raw-key expansion checks actual output length")
+          (set! budget.max-output-bytes 32)
+          (set! budget.hmac-limits (hmac.HmacSha256Limits 32 1))
+          (test.assert-i64-eq
+            (expand-error
+              (unsafe
+                (hkdf.expand-from-pointer key info 32 budget)))
+            7
+            "raw-key expansion checks the actual HMAC feed"))])
     (test.assert-i64-eq (secret.bytes-length (& ikm)) 5 "failure borrows IKM")
     (test.assert-i64-eq (secret.bytes-length (& salt)) 4 "failure borrows salt")
     (test.assert-true (hkdf.prk-live? (& prk)) "failure borrows PRK")
     (hkdf.close-prk prk)
     (secret.close-bytes salt)
     (secret.close-bytes ikm)))
-
-(cfg compile-profile (import stdlib.profile))
 
 ;: Exact allocation equations witness zero/one/two/254/255 HMAC finalizations.
 ;: Rejection allocates nothing. Counter activity has a positive allocation control.

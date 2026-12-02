@@ -188,6 +188,9 @@ net/http_redirect.tl
 net/http_trailer.tl
 net/http_trailer_policy.tl
 net/http_types.tl
+net/idna_nfc.tl
+net/idna_punycode.tl
+net/idna_rules.tl
 net/ip.tl
 net/dns_name.tl
 net/resolver_config.tl
@@ -195,7 +198,12 @@ net/resolver_config_linux.tl
 net/resolver_policy.tl
 net/tls_transcript.tl
 net/tls_wire.tl
+tls_schedule.tl
 net/url.tl
+net_idna.tl
+net_idna_x509.tl
+net_windows_socket.tl
+net_windows_udp.tl
 net_windows_winsock.tl
 ssh_known_hosts_parse.tl
 ssh_wire_core.tl

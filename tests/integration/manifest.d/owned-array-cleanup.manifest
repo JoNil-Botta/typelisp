@@ -1,0 +1,8 @@
+# Native integration cases: arrays, tuples and boxes of cleanup owners carry their elements' obligations (#10284).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+owned_array_cleanup_moved|all|0,1,2|tests/integration/owned_array_cleanup_moved.tl|123|-|-|-|-
+owned_array_cleanup_drain_break|all|0,1,2|tests/integration/owned_array_cleanup_drain_break.tl|234|-|-|-|-
+owned_array_cleanup_singleton|all|0,1,2|tests/integration/owned_array_cleanup_singleton.tl|1|-|-|-|-
+owned_array_cleanup_tuple|all|0,1,2|tests/integration/owned_array_cleanup_tuple.tl|123|-|-|-|-
+owned_array_cleanup_box|all|0,1,2|tests/integration/owned_array_cleanup_box.tl|123|-|-|-|-

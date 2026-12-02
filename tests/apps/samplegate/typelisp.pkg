@@ -1,0 +1,8 @@
+(package
+  (name "samplegate")
+  (version "0.1.0")
+  (kind "bin")
+  (entry "src/main.tl")
+  (link
+    (linux-args "provider.o")
+    (windows-args "provider.obj")))

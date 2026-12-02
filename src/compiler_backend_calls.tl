@@ -10316,10 +10316,46 @@
       [(Err message)
         (be_state.compiler-backend-instr-error-from instr-diag message)])))
 
+;; Largest fill (in 8-byte slots) emitted as straight-line vector stores
+;; instead of `rep stosq`: 32 slots is 256 bytes of stores.
+(define compiler-backend-fixed-zero-fill-store-max-slots : i64
+  32)
+
+;; `movups %xmm0, <16*index>(<ptr-reg>)` for index 0 .. pairs-1: the 16-byte
+;; store run of a small fixed zero fill. A zero displacement is spelled `0(...)`
+;; like the rest of the emitted straight-line store runs.
+(define (compiler-backend-fixed-zero-fill-store-run-asm
+  [ptr-reg : (& str)]
+  [index : i64]
+  [pairs : i64]) : String
+  (if (>= index pairs)
+    ""
+    (str_cat.str-cat
+      "    movups %xmm0, "
+      (if (= index 0)
+        "0"
+        (string.int->string (* index 16)))
+      "("
+      ptr-reg
+      ")\n"
+      (compiler-backend-fixed-zero-fill-store-run-asm ptr-reg (+ index 1) pairs))))
+
 ;; A positive compile-time count needs no runtime guard. Keep the platform
 ;; call's argument setup and clobber budget, including preserving Win64 RDI.
+;;
+;; `rep stosq` pays a ~30-cycle startup, which a short fill never amortizes, so
+;; a fill of at most `compiler-backend-fixed-zero-fill-store-max-slots` slots is
+;; emitted as `xorps` + one 16-byte `movups` store per pair of slots (+ one
+;; `movq $0` for a trailing odd slot). The stores address the fill's own pointer
+;; argument register and touch nothing else, so this form needs no `%rdi`
+;; shuffle and no Win64 `%rdi` save/restore. `%xmm0` is caller-saved in both
+;; conventions and this sequence replaces a platform call, so it stays inside
+;; that call's clobber budget. Larger fills -- where the startup is amortized --
+;; and size-optimized functions, where one instruction beats many, keep
+;; `rep stosq`.
 (define (compiler-backend-fixed-zero-fill-asm
   [windows? : bool]
+  [size-optimized? : bool]
   [convention : compiler_abi.CompilerCallConvention]
   [name : i64]
   [args : (& args compiler_ir_types.CompilerIrCallArgs)]
@@ -10340,9 +10376,31 @@
               (match (& (array-ref values 2))
                 [(I64 0) true]
                 [_ false]))
-              (if windows?
-                "    movq %rdi, %r11\n    movq %rcx, %rdi\n    movq %rdx, %rcx\n    xorl %eax, %eax\n    rep stosq\n    movq %r11, %rdi\n"
-                "    movq %rsi, %rcx\n    xorl %eax, %eax\n    rep stosq\n")
+              (if (and
+                (<= count compiler-backend-fixed-zero-fill-store-max-slots)
+                (not size-optimized?))
+                (let
+                  [ptr-reg : String
+                    (if windows?
+                      "%rcx"
+                      "%rdi")]
+                  (str_cat.str-cat
+                    "    xorps %xmm0, %xmm0\n"
+                    (compiler-backend-fixed-zero-fill-store-run-asm
+                      (& ptr-reg)
+                      0
+                      (/ count 2))
+                    (if (= (% count 2) 1)
+                      (str_cat.str-cat
+                        "    movq $0, "
+                        (string.int->string (* (- count 1) 8))
+                        "("
+                        ptr-reg
+                        ")\n")
+                      "")))
+                (if windows?
+                  "    movq %rdi, %r11\n    movq %rcx, %rdi\n    movq %rdx, %rcx\n    xorl %eax, %eax\n    rep stosq\n    movq %r11, %rdi\n"
+                  "    movq %rsi, %rcx\n    xorl %eax, %eax\n    rep stosq\n"))
               "")]
           [_ ""])]
       [_ ""])
@@ -10543,6 +10601,7 @@
             (compiler-backend-fixed-zero-fill-asm
               (be_state.compiler-backend-state-emission-target-policy
                 backend-state).windows
+              size-optimized?
               convention
               name
               (& args)

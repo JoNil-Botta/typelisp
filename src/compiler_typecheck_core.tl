@@ -20727,15 +20727,7 @@
       (return (Err (tc-sync-owner-proof-message)))))
   (unless
     (ast.ast-type-list-empty? (& summary.invalidate-types))
-    (try
-      (tc-check-invalidate-call
-        ctx
-        env
-        args
-        declared-params
-        params
-        (& summary.invalidate-types)
-        (ast.clone-ast-type (& ret)))))
+    (try (tc-check-invalidate-call ctx env args params)))
   (if (= key -1)
     (Ok result)
     (let
@@ -39211,7 +39203,7 @@
 ;; id, `a` also its comptime helper aliases), then one type per parameter and
 ;; the result type, each one character of `tc-macro-helper-type-codes`. A table
 ;; instead of one binding call per row keeps this cold, cached setup small.
-(define tc-macro-helper-slots : (Array i64 134)
+(define tc-macro-helper-slots : (Array i64 135)
   (array
     (cbi.compiler-builtin-ctfe-slot "string-append")
     (cbi.compiler-builtin-ctfe-slot "string-append")
@@ -39274,6 +39266,7 @@
     (cbi.compiler-builtin-ctfe-slot "module-hook")
     (cbi.compiler-builtin-ctfe-slot "module-hook")
     (cbi.compiler-builtin-ctfe-slot "module-value?")
+    (cbi.compiler-builtin-ctfe-slot "borrowed-owner-hook")
     (cbi.compiler-builtin-ctfe-slot "module-value-type")
     (cbi.compiler-builtin-ctfe-slot "module-value-expr")
     (cbi.compiler-builtin-ctfe-slot "function-shared-borrow-returns-string?")
@@ -39348,7 +39341,7 @@
     (cbi.compiler-builtin-ctfe-slot "expr-binding-clause-list->expr-list")
     (cbi.compiler-builtin-ctfe-slot "expr-binding-clause-list->expr-list")))
 (define tc-macro-helper-signatures : String
-  "isss|asss|isss|asss|isi|isi|isic|isic|issb|issb|isi|asi|iis|ais|ibe|abe|iie|aie|ase|ise|ase|iese|aese|ieie|aeie|iesee|aesee|iee|aee|iexe|aexe|ieee|ieeee|ieeeee|ix|ax|iexx|aexx|ieeee|aeeee|ip|isp|isPp|iP|ipPP|isiP|ipem|iM|imMM|ieMe|iee|aee|iee|aee|aee|aet|ass|assb|isse|asse|assb|asse|asse|aeeb|aeee|iee|aee|asn|isn|ies|ies|ieb|ies|ies|ies|iei|ieis|ieie|iei|ieii|iei|ieis|ieii|ieiie|iee|iee|aee|iei|ieb|iei|ieie|iei|ieie|iee|ieb|aeb|ieb|aeb|ieb|aeb|iee|aee|iee|aee|iee|aee|ixi|axi|ixie|axie|iCe|aCe|iCe|aCe|iDi|aDi|iDiC|aDiC|iDx|aDx|iBs|aBs|iBb|aBb|iBe|aBe|iBe|aBe|iFi|aFi|iFiB|aFiB|iFx|aFx|")
+  "isss|asss|isss|asss|isi|isi|isic|isic|issb|issb|isi|asi|iis|ais|ibe|abe|iie|aie|ase|ise|ase|iese|aese|ieie|aeie|iesee|aesee|iee|aee|iexe|aexe|ieee|ieeee|ieeeee|ix|ax|iexx|aexx|ieeee|aeeee|ip|isp|isPp|iP|ipPP|isiP|ipem|iM|imMM|ieMe|iee|aee|iee|aee|aee|aet|ass|assb|isse|asse|assb|aesex|asse|asse|aeeb|aeee|iee|aee|asn|isn|ies|ies|ieb|ies|ies|ies|iei|ieis|ieie|iei|ieii|iei|ieis|ieii|ieiie|iee|iee|aee|iei|ieb|iei|ieie|iei|ieie|iee|ieb|aeb|ieb|aeb|ieb|aeb|iee|aee|iee|aee|iee|aee|ixi|axi|ixie|axie|iCe|aCe|iCe|aCe|iDi|aDi|iDiC|aDiC|iDx|aDx|iBs|aBs|iBb|aBb|iBe|aBe|iBe|aBe|iFi|aFi|iFiB|aFiB|iFx|aFx|")
 
 ;; e Expr, x ExprList, s String, i i64, b bool, c char, n Never, C clause,
 ;; D clause list, B binding clause, F binding clause list, p pattern,
@@ -43675,7 +43668,7 @@
         (tc-global-shared-view params)
         Nil)]
     [cursor : TcNameIdList
-      (tc-type-collect-reference-lifetimes (tc-resolve-type ctx ret))]
+      (tc-type-collect-free-reference-lifetimes (tc-resolve-type ctx ret))]
     [found : i64 -1]
     (while (and (< found 0) (not (tc-name-id-list-empty? cursor)))
       (let
@@ -43857,6 +43850,17 @@
       (set! bound (tc-name-id-list-rest bound)))
     out))
 
+;; A callable stored in a returned aggregate or field binds the lifetimes
+;; introduced by its own signature. Only free reference lifetimes need to
+;; satisfy the containing declaration's lifetime policy.
+(define (tc-type-collect-free-reference-lifetimes [ty : ast.AstType]) : TcNameIdList
+  (let
+    [free : TcNameIdList (tc-type-collect-unbound-regions-into (& ty) Nil Nil)]
+    (tc-name-id-list-filter-membership
+      (tc-type-collect-reference-lifetimes ty)
+      free
+      true)))
+
 ;; A returned reference lifetime must be tied to an input parameter or be the
 ;; reserved `program` lifetime (SPEC 3.10, lifetime-parameterized aggregates).
 (define (tc-reference-return-lifetimes-allowed?
@@ -43870,7 +43874,7 @@
     [allowed : TcNameIdList
       (tc-param-list-reference-return-lifetimes-into ctx params Nil)]
     [cursor : TcNameIdList
-      (tc-type-collect-reference-lifetimes (tc-resolve-type ctx ret))]
+      (tc-type-collect-free-reference-lifetimes (tc-resolve-type ctx ret))]
     [ok : bool true]
     (while (and ok (not (tc-name-id-list-empty? cursor)))
       (let
@@ -50997,7 +51001,7 @@
   [ty : ast.AstType]) : ResultTcUnit
   (let
     [lifetimes : TcNameIdList
-      (tc-type-collect-reference-lifetimes (tc-resolve-type ctx ty))]
+      (tc-type-collect-free-reference-lifetimes (tc-resolve-type ctx ty))]
     (if (tc-decl-lifetime-id-list-all-in? lifetimes params)
       Ok
       (Err "typecheck: unknown aggregate lifetime parameter"))))
@@ -57234,7 +57238,8 @@
             (tc-context-ctfe-macro-state ctx)
             module-id
             name
-            (& constructor-ty))
+            (& constructor-ty)
+            false)
           (tc-bind-enum-variants-in-module-id-at
             ctx
             (tc-bind-alias-id-if-free
@@ -57321,7 +57326,8 @@
                 (tc-context-ctfe-macro-state ctx)
                 module-id
                 name
-                (& ty))
+                (& ty)
+                true)
               (Ok
                 (tc-bind-unsafe-id
                   env
@@ -57336,7 +57342,8 @@
                 (tc-context-ctfe-macro-state ctx)
                 module-id
                 name
-                (& ty))
+                (& ty)
+                true)
               (Ok
                 (tc-bind-unsafe-id
                   env
@@ -57355,7 +57362,8 @@
           (tc-context-ctfe-macro-state ctx)
           module-id
           name
-          (& ty))
+          (& ty)
+          false)
         (Ok (tc-bind-id env (tc-module-name-id-by-id module-id name) ty)))]
     [(or (DefFn _ name _ _ _ _) (DefDispatch _ name _))
       (let
@@ -57368,7 +57376,8 @@
           (tc-context-ctfe-macro-state ctx)
           module-id
           name
-          (& ty))
+          (& ty)
+          false)
         (Ok (tc-bind-id env (tc-module-name-id-by-id module-id name) ty)))]
     [(Extern decl-meta name kind _ _)
       (let
@@ -57379,7 +57388,8 @@
           (tc-context-ctfe-macro-state ctx)
           module-id
           name
-          (& ty))
+          (& ty)
+          false)
         (Ok (tc-bind-id env (tc-module-name-id-by-id module-id name) ty)))]
     [(DefEnum decl-meta name cleanup variants)
       (let
@@ -57434,7 +57444,8 @@
           (tc-context-ctfe-macro-state ctx)
           module-id
           name
-          (& constructor-ty))
+          (& constructor-ty)
+          false)
         (Ok
           (tc-bind-struct-cleanup-module-id
             (tc-bind-id
@@ -57460,7 +57471,8 @@
           (tc-context-ctfe-macro-state ctx)
           module-id
           name
-          (& constructor-ty))
+          (& constructor-ty)
+          false)
         (Ok
           (tc-bind-struct-cleanup-module-id
             (tc-bind-id
@@ -66119,9 +66131,9 @@
       [_ unit]))
   false)
 
-;; An `:invalidate` call's argument that would outlive the arena the call
-;; ends: by its type (`tc-check-invalidate-call`), or by the arenas its value
-;; holds, which the ownership graph decides (#9256).
+;; An `:invalidate` call's argument, or its result, holds the arena the call
+;; ends under a lifetime that outlives the call; the ownership graph decides
+;; it by the arenas the value holds (#9256).
 (define (tc-invalidate-call-passed-message)
   (:cold) : String
   (tc-kind-message
@@ -66131,29 +66143,19 @@
 ;; A call through `:invalidate` parameters (#6670). After lifetime
 ;; substitution each invalidated brand must be one the caller may end (a local
 ;; arena's brand, or a lifetime the caller itself invalidates), no two
-;; arguments may invalidate the same brand, the call cannot run inside that
-;; arena, and its result cannot carry the brand. No other argument can carry
-;; it either unless its `declared` formal names the brand's lifetime (#9537):
-;; any other formal outlives the call, which ends the arena.
+;; arguments may invalidate the same brand, and the call cannot run inside that
+;; arena. Whether another argument or the result holds the arena the call ends
+;; is the ownership graph's to decide, by the values they hold (#9256,
+;; `normalize-lender-passed!`).
 (define (tc-check-invalidate-call
   [ctx : TcContext]
   [env : TcTypeEnv]
   [args : (& args ast.AstExprList)]
-  [declared : (& declared ast.AstTypeList)]
-  [params : (& params ast.AstTypeList)]
-  [actuals : (& actuals ast.AstTypeList)]
-  [ret : ast.AstType]) : ResultTcUnit
+  [params : (& params ast.AstTypeList)]) : ResultTcUnit
   (let
     [index : i64 0]
     [seen : TcNameIdList Nil]
-    ;; The declared lifetime of each of `seen`, in the same order.
-    [lifetimes : TcNameIdList Nil]
-    [failure : String ""]
-    [failed? : bool false]
-    (while (and
-      (not failed?)
-      (< index (ast.ast-type-list-len (& params)))
-      (< index args.len))
+    (while (and (< index (ast.ast-type-list-len (& params))) (< index args.len))
       (match (tc-type-invalidate-lifetime
         (ast.ty-node-get
           (ast.ast-type-list-get (& params) index (ast.ast-type-id-fallback))))
@@ -66167,31 +66169,11 @@
                   "typecheck: a call cannot invalidate the same arena through two arguments"]
                 [(tc-active-region-owned-by-arena-id? env brand)
                   "typecheck: an :invalidate call cannot run inside the arena it destroys"]
-                [(tc-type-contains-arena-owner-region?
-                    env
-                    (tc-global-shared-view ret)
-                    brand)
-                  "typecheck: an :invalidate call cannot return a value tied to the arena it destroys"]
                 [else ""])]
             (if (= (string.string-length message) 0)
-              (begin
-                (set! seen (tc-name-id-list-add seen brand))
-                (set!
-                  lifetimes
-                  (tc-name-id-list-add
-                    lifetimes
-                    (match (tc-type-invalidate-lifetime
-                      (ast.ty-node-get
-                        (ast.ast-type-list-get
-                          (& declared)
-                          index
-                          (ast.ast-type-id-fallback))))
-                      [(Some lifetime) lifetime]
-                      [(No) -1]))))
-              (begin
-                (set! failed? true)
-                (set!
-                  failure
+              (set! seen (tc-name-id-list-add seen brand))
+              (return
+                (Err
                   (tc-locate-error-at-expr
                     (tc-context-expr-bases ctx)
                     (tc-context-expr-get
@@ -66200,59 +66182,7 @@
                     (tc-kind-message (ArenaOwnership) message))))))]
         [(No) unit])
       (+= index 1))
-    (set! index 0)
-    (while (and
-      (not failed?)
-      (not (tc-name-id-list-empty? seen))
-      (< index (ast.ast-type-list-len (& params)))
-      (< index args.len))
-      (match (tc-type-invalidate-lifetime
-        (ast.ty-node-get
-          (ast.ast-type-list-get (& params) index (ast.ast-type-id-fallback))))
-        [(Some _) unit]
-        [(No)
-          (let
-            [arg : ast.AstExpr
-              (tc-context-expr-get ctx (ast.ast-expr-list-get (& args) index 0))]
-            [named : TcNameIdList
-              (tc-type-collect-regions
-                (&
-                  (ast.ty-node-get
-                    (ast.ast-type-list-get
-                      (& declared)
-                      index
-                      (ast.ast-type-id-fallback)))))]
-            [actual : ast.AstType
-              (ast.ty-node-get
-                (ast.ast-type-list-get actuals index (ast.ast-type-id-fallback)))]
-            [brand-cursor : TcNameIdList seen]
-            [lifetime-cursor : TcNameIdList lifetimes]
-            (while (and
-              (not failed?)
-              (not (tc-name-id-list-empty? brand-cursor)))
-              (when
-                (and
-                  (tc-type-contains-arena-owner-region?
-                    env
-                    (ast.clone-ast-type (& actual))
-                    (tc-name-id-list-head brand-cursor))
-                  (not
-                    (tc-name-id-list-contains
-                      named
-                      (tc-name-id-list-head lifetime-cursor))))
-                (set! failed? true)
-                (set!
-                  failure
-                  (tc-locate-error-at-expr
-                    (tc-context-expr-bases ctx)
-                    (tc-global-shared-view arg)
-                    (tc-invalidate-call-passed-message))))
-              (set! brand-cursor (tc-name-id-list-rest brand-cursor))
-              (set! lifetime-cursor (tc-name-id-list-rest lifetime-cursor))))])
-      (+= index 1))
-    (if failed?
-      (Err failure)
-      Ok)))
+    Ok))
 
 (define (tc-call-dynamic-c-varargs-abi? [abi : ast.AstExternAbi]) : bool
   (or

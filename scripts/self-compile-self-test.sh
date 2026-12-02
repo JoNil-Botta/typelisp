@@ -631,8 +631,17 @@ st_resolve() {
     st_eq "jobs api error" "$(_st_scenario)" api-error
     printf '<html>502</html>\n' > "$ST_API/$(st_api_file "$_jobs")"
     st_eq "a non-JSON body is an api error" "$(_st_scenario)" api-error
+    printf '{"jobs": []}\n' > "$ST_API/$(st_api_file "$_jobs")"
+    st_eq "completed workflow missing its reference job" "$(_st_scenario)" rejected
+    st_runs_json | jq '(.workflow_runs[] | select(.id == 850) | .status) = "in_progress"' \
+        > "$ST_API/$(st_api_file "$_runs")"
+    st_eq "unlisted reference job in a running workflow" "$(_st_scenario)" queued
+    st_jobs_json "$SC_REFERENCE_JOB_NAME" 1 queued "" > "$ST_API/$(st_api_file "$_jobs")"
+    st_eq "queued reference" "$(_st_scenario)" queued
     st_jobs_json "$SC_REFERENCE_JOB_NAME" 1 in_progress "" > "$ST_API/$(st_api_file "$_jobs")"
-    st_eq "pending reference" "$(_st_scenario)" pending
+    st_eq "running reference" "$(_st_scenario)" in_progress
+    st_eq "queued grace is capped by the overall wait" "$(sc_reference_poll_delay queued 0 2 120 60)" 2
+    st_fails "a zero queued grace disables queued polling" sc_reference_poll_delay queued 0 1800 0 60
     st_jobs_json "$SC_REFERENCE_JOB_NAME" 1 completed failure > "$ST_API/$(st_api_file "$_jobs")"
     printf '{"artifacts": []}\n' > "$ST_API/$(st_api_file "$_arts")"
     st_eq "failed producing job" "$(_st_scenario)" rejected
@@ -1302,8 +1311,9 @@ st_e2e_check_repo() {
 # st_e2e_check NAME HEAD_IR BASE_SOURCE [DECLARATION [MODE]] -> `rc status own`
 # BASE_SOURCE: reference (B's verified reference), fallback (no reference;
 # the in-place measurement is replaced by a fixture record), or badstamp
-# (a fallback record stamped with another commit). In pending mode the
-# producing job is still running. MODE can exercise the cached or resume path.
+# (a fallback record stamped with another commit). In in_progress mode the
+# reference is still running. Queued and starts modes exercise polling.
+# MODE can exercise the cached or resume path.
 st_e2e_check() {
     _sec_dir=$ST_E2E/check-$1
     st_e2e_check_repo "$_sec_dir/repo" "${4:-}"
@@ -1327,8 +1337,10 @@ st_e2e_check() {
             ir_count="$2" run.id=700 run.event=pull_request
         st_record "$_sec_dir/base.tsv" commit="$_sec_b" tree="$(st_tree "$_sec_b")" ir_count=116113939859 run.id=850
         case "$3" in
-            reference | pending) st_reference_api "$_sec_b" 850 "$_sec_dir/base.tsv" ;;
-            fallback)
+            reference | in_progress | queued | starts) st_reference_api "$_sec_b" 850 "$_sec_dir/base.tsv" ;;
+        esac
+        case "$3" in
+            fallback | queued)
                 st_record "$_sec_dir/fallback.tsv" commit="$_sec_b" tree="$(st_tree "$_sec_b")" \
                     ir_count=116113939859 role=base-fallback run.id=700 run.event=pull_request
                 ;;
@@ -1340,9 +1352,11 @@ st_e2e_check() {
         printf '{"total_count": 0, "workflow_runs": []}\n' > "$_sec_dir/no-runs.json"
         case "$3" in
             reference) ;;
-            pending)
-                st_jobs_json "$SC_REFERENCE_JOB_NAME" 1 in_progress "" |
-                    st_api_put "repos/$ST_REPO/actions/runs/850/jobs?filter=all&per_page=100"
+            in_progress | queued | starts)
+                _sec_job_endpoint="repos/$ST_REPO/actions/runs/850/jobs?filter=all&per_page=100"
+                _sec_status=$3
+                [ "$3" != starts ] || _sec_status=queued
+                st_jobs_json "$SC_REFERENCE_JOB_NAME" 1 "$_sec_status" "" | st_api_put "$_sec_job_endpoint"
                 ;;
             *)
                 st_api_put "repos/$ST_REPO/actions/workflows/self-compile-reference.yml/runs?event=push&branch=main&head_sha=$_sec_b&per_page=50" \
@@ -1352,6 +1366,25 @@ st_e2e_check() {
         sc_run_fallback() {
             cp "$_sec_dir/fallback.tsv" "$3"
         }
+        case "$3" in
+            queued | starts)
+                SC_WAIT_SECONDS=60
+                SC_QUEUED_WAIT_SECONDS=2
+                SC_POLL_SECONDS=3
+                _sec_scenario=$3
+                _sec_sleeps=0
+                sleep() {
+                    _sec_sleeps=$((_sec_sleeps + 1))
+                    case "$_sec_scenario/$_sec_sleeps/$1" in
+                        queued/1/2) ;;
+                        starts/1/2) st_jobs_json "$SC_REFERENCE_JOB_NAME" 1 in_progress "" | st_api_put "$_sec_job_endpoint" ;;
+                        starts/2/3) st_jobs_json "$SC_REFERENCE_JOB_NAME" 1 completed success | st_api_put "$_sec_job_endpoint" ;;
+                        *) sc_fail "unexpected reference sleep $_sec_scenario/$_sec_sleeps/$1" ;;
+                    esac
+                    printf '%s\n' "$1" >> "$_sec_dir/sleeps"
+                }
+                ;;
+        esac
         _sec_rc=0
         _sec_out=target/self-compile/pr
         _sec_mode=${5:-full}
@@ -2367,6 +2400,12 @@ st_e2e() {
     ST_E2E=$1
     st_eq "e2e check against a verified reference" "$(st_e2e_check ref 116113940859 reference)" "0 ok 1000"
     st_eq "e2e check through the in-place fallback" "$(st_e2e_check fb 116113940859 fallback)" "0 ok 1000"
+    st_eq "queued reference falls back in place after the grace period" \
+        "$(st_e2e_check queued 116113940859 queued)" "0 ok 1000"
+    st_eq "queued check sleeps only for the remaining grace" "$(cat "$ST_E2E/check-queued/sleeps")" 2
+    st_eq "reference that starts during the grace period can finish after it" \
+        "$(st_e2e_check starts 116113940859 starts)" "0 ok 1000"
+    st_eq "running reference polls beyond the grace period" "$(cat "$ST_E2E/check-starts/sleeps")" "$(printf '2\n3')"
     st_eq "e2e check fails a regression" "$(st_e2e_check reg 116694509559 reference)" "1 REGRESSION 580569700"
     st_eq "e2e check honours the PR's new declaration" \
         "$(st_e2e_check decl 116694509559 reference "$(printf 'self_compile/compile_cli_opt1\t+5000\tacknowledged\n')")" \
@@ -2377,8 +2416,8 @@ st_e2e() {
         "0 ok 1000"
     st_eq "cached check fails a regression" "$(st_e2e_check cached-reg 116694509559 reference '' cached)" \
         "1 REGRESSION 580569700"
-    st_eq "cached check defers a pending reference" "$(st_e2e_check cached-pending 116113940859 pending '' cached)" \
-        "0 deferred pending"
+    st_eq "cached check defers a running reference" "$(st_e2e_check cached-pending 116113940859 in_progress '' cached)" \
+        "0 deferred in_progress"
     st_eq "cached check defers a missing reference" "$(st_e2e_check cached-absent 116113940859 fallback '' cached)" \
         "0 deferred absent"
     st_eq "full check reuses a passing cached result" "$(st_e2e_check resume 116113940859 reference '' resume)" \
@@ -2586,6 +2625,7 @@ st_e2e() {
 sc_self_test() {
     [ -f "$ROOT/scripts/self-compile.sh" ] || sc_fail "self-test root is not the repository: $ROOT"
     command -v jq >/dev/null 2>&1 || sc_fail "the self-test requires jq (scripts/ci-host-tools.tsv)"
+    unset GIT_DIR GIT_WORK_TREE
     mkdir -p "$ROOT/target/exp"
     _st_root=$(mktemp -d "$ROOT/target/exp/self-compile-self-test.XXXXXX")
     case "$_st_root" in

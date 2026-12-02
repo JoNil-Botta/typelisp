@@ -33523,6 +33523,12 @@
 ;; peephole or make two diagnostics share one key. Pinned variables are
 ;; therefore withheld from every sharing mechanism (the scalar walk and its
 ;; phi/mov webs) and land in the private dense slots below, one fresh slot each.
+;;
+;; Sizing and sharing are separate jobs. This layout is the only one that
+;; gives a vector or mask home its full 16/32/64-byte width; the identity
+;; frame has 8 bytes per var id. `share-slots?` false withholds every scalar
+;; and register group from the sharing walks the way a pinned var is, so each
+;; still lands in a private range of its full width.
 (define (compiler-reg-color-stack-slots-with-stack-only
   [type-segment-bases : i64]
   [plan : (& CompilerRegPlan)]
@@ -33534,7 +33540,8 @@
   [identity-pinned : (& live.CompilerLiveI64Set)]
   [direct-stack-params : (& (__tl_dyn-array i64))]
   [expanded-params? : bool]
-  [stack-only? : bool]) : CompilerRegColoring
+  [stack-only? : bool]
+  [share-slots? : bool]) : CompilerRegColoring
   (compiler-reg-with-analysis-scratch
     vars
     (owned_view.compiler-owned-reference-shared-view blocks)
@@ -33551,7 +33558,8 @@
         identity-pinned
         direct-stack-params
         expanded-params?
-        stack-only?))))
+        stack-only?
+        share-slots?))))
 
 ;; Allocate contiguous 16-byte pairs ONLY for addressable group vars, extending
 ;; each addressable group's lifetime through all derived pointers (AddrOf/Gep/
@@ -33671,7 +33679,8 @@
   [identity-pinned : (& live.CompilerLiveI64Set)]
   [direct-stack-params : (& (__tl_dyn-array i64))]
   [expanded-params? : bool]
-  [stack-only? : bool]) : CompilerRegColoring
+  [stack-only? : bool]
+  [share-slots? : bool]) : CompilerRegColoring
   (let
     [intervals : CompilerRegIntervalSeq
       (compiler-reg-plan-intervals
@@ -33835,7 +33844,13 @@
                 (if (live.compiler-live-set-contains? identity-pinned i)
                   (set! (array-ref colorable i) false)
                   unit))
-              unit))]
+              unit)
+            ;; Without sharing every slot-demanding var takes the private,
+            ;; full-width range a pinned var gets below.
+            (when
+              (not share-slots?)
+              (for [i (iterator.range 0 vars)]
+                (set! (array-ref colorable i) false))))]
         [_referenced : unit
           (begin
             (compiler-reg-color-reference-intervals!
@@ -33920,7 +33935,7 @@
               0))]
         [_group-eligible : unit
           (when
-            color-groups?
+            (and color-groups? share-slots?)
             (let
               [limit : i64
                 (if (< slot-candidate-vars vars)

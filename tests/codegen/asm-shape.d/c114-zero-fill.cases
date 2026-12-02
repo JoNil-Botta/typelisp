@@ -1,0 +1,116 @@
+# Fixed-count zero fills (gate stage2-regalloc-backend-asm-shape-gates): a
+# compile-time `tl_mem_fill8(ptr, count, 0)` of at most 32 slots (256 bytes) is
+# emitted as `xorps` plus straight-line `movups` stores instead of `rep stosq`,
+# whose ~30-cycle startup so short a fill never amortizes. A trailing odd slot
+# takes one 8-byte store. Larger fills, and every size-optimized function,
+# keep `rep stosq`. See compiler-backend-fixed-zero-fill-asm in
+# src/compiler_backend_calls.tl.
+
+args --stdlib-root {{root}}/stdlib
+
+file zero_fill.tl
+;; 256 bytes: 32 slots, the largest straight-line fill.
+(define (zeroed-small) : i64
+  (let
+    [buf : (Array i32 64) (make-array i32 64)]
+    [i : i64 0]
+    [sum : i64 0]
+    (while (< i 64)
+      (set! sum (+ sum (cast (array-ref buf i) : i64)))
+      (set! i (+ i 1)))
+    sum))
+
+;; 104 bytes: 13 slots, so the store run ends in one 8-byte store.
+(define (zeroed-odd) : i64
+  (let
+    [buf : (Array i32 26) (make-array i32 26)]
+    [i : i64 0]
+    [sum : i64 0]
+    (while (< i 26)
+      (set! sum (+ sum (cast (array-ref buf i) : i64)))
+      (set! i (+ i 1)))
+    sum))
+
+;; 512 bytes: 64 slots, past the straight-line bound.
+(define (zeroed-large) : i64
+  (let
+    [buf : (Array i32 128) (make-array i32 128)]
+    [i : i64 0]
+    [sum : i64 0]
+    (while (< i 128)
+      (set! sum (+ sum (cast (array-ref buf i) : i64)))
+      (set! i (+ i 1)))
+    sum))
+
+;; One array slot per iteration, dirtied after it is read, so every iteration
+;; but the first reads storage the previous one wrote: a skipped or short fill
+;; shows up in the sum.
+(define (refill-sum) : i64
+  (let
+    [round : i64 0]
+    [sum : i64 0]
+    (while (< round 4)
+      (let
+        [buf : (Array i32 64) (make-array i32 64)]
+        [j : i64 0]
+        (while (< j 64)
+          (set! sum (+ sum (cast (array-ref buf j) : i64)))
+          (set! (array-ref buf j) (cast (+ 1000 round) : i32))
+          (set! j (+ j 1))))
+      (set! round (+ round 1)))
+    sum))
+
+(define (main) : i64
+  (let
+    [sum : i64
+      (+
+        (zeroed-small)
+        (zeroed-odd)
+        (zeroed-large)
+        (refill-sum))]
+    (if (= sum 0)
+      42
+      1)))
+end-file
+
+case zero-fill-small-stores
+source {{work}}/zero_fill.tl
+target linux-x86_64 windows-x86_64
+opt 0 1 2
+in fn _tl_zero_fill_zeroed_small
+count = 16 ^[[:space:]]+movups %xmm0, [0-9]+\(%(rdi|rcx)\)$
+count = 0 ^[[:space:]]+rep stosq$
+
+case zero-fill-odd-tail-store
+source {{work}}/zero_fill.tl
+target linux-x86_64 windows-x86_64
+opt 0 1 2
+in fn _tl_zero_fill_zeroed_odd
+count = 1 ^[[:space:]]+movups %xmm0, 0\(%(rdi|rcx)\)$
+count = 1 ^[[:space:]]+movq [$]0, 96\(%(rdi|rcx)\)$
+count = 0 ^[[:space:]]+rep stosq$
+
+case zero-fill-large-rep
+source {{work}}/zero_fill.tl
+target linux-x86_64 windows-x86_64
+opt 0 1 2
+in fn _tl_zero_fill_zeroed_large
+count = 1 ^[[:space:]]+rep stosq$
+count = 0 ^[[:space:]]+movups %xmm0,
+
+# -Os prices the store run by its bytes, so the fill stays one `rep stosq`.
+case zero-fill-size-optimized-rep
+source {{work}}/zero_fill.tl
+target linux-x86_64 windows-x86_64
+opt s
+in fn _tl_zero_fill_zeroed_small
+count = 1 ^[[:space:]]+rep stosq$
+count = 0 ^[[:space:]]+movups %xmm0,
+
+# The fills write exactly the slots they were asked for.
+case zero-fill-run
+source {{work}}/zero_fill.tl
+target linux-x86_64
+opt 0 1 2 s
+do build-run
+exit 42

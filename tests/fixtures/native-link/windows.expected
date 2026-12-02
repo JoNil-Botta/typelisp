@@ -1435,6 +1435,10 @@ native-link-v1 {
       },
       {
         "dll": "kernel32.dll",
+        "symbol": "GetFileInformationByHandle"
+      },
+      {
+        "dll": "kernel32.dll",
         "symbol": "GetFullPathNameW"
       },
       {

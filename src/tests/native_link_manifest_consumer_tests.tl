@@ -76,10 +76,10 @@
     (test.assert-i64-eq state.rows.len 0 "availability does not emit imports")
     (test.assert-i64-eq state.dlls.len 0 "availability does not emit DLLs")
     (test.assert-true
-      (match (pe.builtin! (&mut g) (&mut state) "GetCurrentProcessId")
+      (match (pe.builtin! (&mut g) (&mut state) "GetFileInformationByHandle")
         [(Ok) true]
         [_ false])
-      "a stdlib-only function resolves from kernel32")
+      "locked checkout verification resolves its file identity import from kernel32")
     (test.assert-true
       (match (pe.builtin! (&mut g) (&mut state) "__imp_NtCreateFile")
         [(Ok) true]

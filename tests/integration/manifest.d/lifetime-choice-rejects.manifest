@@ -1,0 +1,7 @@
+# Native integration cases: lifetimes a constructor or variant does not constrain are chosen by the annotation, by position, or once at an unannotated binding (#10274, #10275, #10280); a Box payload binder's contents borrow (#10362).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+nullary_variant_expected_lifetimes|all|0,1,2|tests/integration/nullary_variant_expected_lifetimes.tl|35|-|-|-|-
+constructor_formal_spelled_like_binding|all|0,1,2|tests/integration/constructor_formal_spelled_like_binding.tl|42|-|-|-|-
+constructor_unchosen_lifetime_innermost|all|0,1,2|tests/integration/constructor_unchosen_lifetime_innermost.tl|42|-|-|-|-
+box_payload_binder_deref_borrow|all|0,1,2|tests/integration/box_payload_binder_deref_borrow.tl|42|-|-|-|-

@@ -297,7 +297,8 @@
                       "stdlib/option.tl"
                       (string.copy resolved)
                       cbi.compiler-builtin-id-fix-x
-                      pools)
+                      pools
+                      -1)
                     (match kind
                       [(LzssString)
                         (embedded.compiler-embedded-stdlib-payload-source

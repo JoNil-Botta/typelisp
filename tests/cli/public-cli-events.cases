@@ -123,6 +123,12 @@ file beta/src/lib.tl
 (define b : i64 2)
 end-file
 sh CCV_prefs=$(cc_native_path "{{dir}}/prefs")
+step blocked-dependency-output
+sh printf 'blocked' > "{{dir}}/beta/target"
+exec env XDG_CONFIG_HOME="{{prefs}}" APPDATA="{{prefs}}" "{{compiler}}" build --message-format json --manifest-path "{{dir}}/typelisp.pkg" > "{{dir}}/blocked"
+exit 1
+sh jq -e -s 'map(.kind) == ["command-error","package-result","command-status"] and (.[0].message | contains("failed to create package output directory")) and .[1].package == "beta" and .[1].exit_code == 1 and .[2].exit_code == 1' "{{dir}}/blocked" >/dev/null
+sh rm "{{dir}}/beta/target"
 step rebuild
 exec env XDG_CONFIG_HOME="{{prefs}}" APPDATA="{{prefs}}" "{{compiler}}" build --message-format json --manifest-path "{{dir}}/typelisp.pkg" > "{{dir}}/rebuilt"
 exit 0

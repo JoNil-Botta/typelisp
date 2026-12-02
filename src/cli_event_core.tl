@@ -154,9 +154,35 @@
 (define (remote-path-separator? [byte : char]) : bool
   (or (= byte '/') (= byte '\\')))
 
+(define (legacy-cache-component-char? [byte : char]) : bool
+  (or
+    (and (>= byte '0') (<= byte '9'))
+    (and (>= byte 'A') (<= byte 'Z'))
+    (and (>= byte 'a') (<= byte 'z'))
+    (= byte '-')
+    (= byte '_')))
+
+(define (private-cache-component-end
+  [value : (& str)]
+  [index : i64]
+  [limit : i64]) : i64
+  (let
+    [end : i64 (+ index 64)]
+    (if (and
+      (not cache-remote.public?)
+      (= (string.string-length (& cache-remote.component)) 64)
+      (< end limit)
+      (or
+        (= index 0)
+        (remote-path-separator? (string.string-ref value (- index 1))))
+      (remote-path-separator? (string.string-ref value end))
+      (string.is-string-prefix-at value (& cache-remote.component) index))
+      end
+      0)))
+
 ;; A slot component may encode any URL recorded in a lock. Also recognize
 ;; encoded scheme URLs when the path ends before the slot's revision suffix.
-(define (private-cache-component-end
+(define (legacy-private-cache-component-end
   [value : (& str)]
   [start : i64]
   [limit : i64]) : i64
@@ -165,8 +191,7 @@
     [encoded-url? : bool false]
     (while (and
       (< end limit)
-      (package_cache.package-cache-safe-code?
-        (cast (string.string-ref value end) : i64)))
+      (legacy-cache-component-char? (string.string-ref value end)))
       (when
         (string.is-string-prefix-at value "_x3a__x2f__x2f_" end)
         (set! encoded-url? true))
@@ -268,8 +293,8 @@
               [remote-end : i64 remote-start]
               (while (and
                 (< remote-end limit)
-                (package_cache.package-cache-safe-code?
-                  (cast (string.string-ref value remote-end) : i64)))
+                (legacy-cache-component-char?
+                  (string.string-ref value remote-end)))
                 (+= remote-end 1))
               (if (if (and
                 cache-path?
@@ -285,13 +310,16 @@
                 (public-github-cache-component? value remote-start remote-end))
                 (set! index (- remote-end 1))
                 (set! end remote-end)))]
-          [(and
-              cache-path?
-              (or
-                (= index 0)
-                (remote-path-separator? (string.string-ref value (- index 1)))))
-            (set! end (private-cache-component-end value index limit))]
-          [else unit])
+          [else
+            (set! end (private-cache-component-end value index limit))
+            (when
+              (and
+                (= end 0)
+                cache-path?
+                (or
+                  (= index 0)
+                  (remote-path-separator? (string.string-ref value (- index 1)))))
+              (set! end (legacy-private-cache-component-end value index limit)))])
         (if (> end index)
           (begin
             (append-json-string-content

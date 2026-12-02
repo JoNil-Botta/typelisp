@@ -134,8 +134,7 @@ outside the module, and reject loose operands for square and 31- or
 The no-entry x86-64 fixture retains individual function bodies even when a
 consumer inlines them. At opt1 and opt2 the checker propagates secret-data
 taint from operand loads and mask arguments through registers, spills and
-control-flow joins. It follows 64-bit GP transfers through XMM4 and XMM5
-and treats both registers as clobbered across calls on both ABIs. If a body forms a stack address, an indirect store or
+control-flow joins. If a body forms a stack address, an indirect store or
 call taints its entire frame. Calls to field helpers that form stack addresses
 require a new audit. The checker verifies memory addresses, conditional branches,
 shift counts and the public parameters of direct calls. Unknown

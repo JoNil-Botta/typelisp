@@ -93,7 +93,7 @@ BEGIN {
     signature("pow22523_bang invert_or_zero_bang","PPP")
     sig["sqrt_ratio_bang"]="PPPP"
     split(target ~ /windows/ ? "rcx rdx r8 r9" : "rdi rsi rdx rcx", abi," ")
-    split("rax rbx rcx rdx rsi rdi rbp r8 r9 r10 r11 r12 r13 r14 r15 xmm4 xmm5",regs," ")
+    split("rax rbx rcx rdx rsi rdi rbp r8 r9 r10 r11 r12 r13 r14 r15",regs," ")
     split(target ~ /windows/ ? "rax rcx rdx r8 r9 r10 r11" : "rax rcx rdx rsi rdi r8 r9 r10 r11",volatile," ")
 }
 function reg(x) {
@@ -102,7 +102,6 @@ function reg(x) {
     if(x ~ /^e(ax|bx|cx|dx|di|si|bp|sp)$/) sub(/^e/,"r",x)
     if(x ~ /^[abcd]l$/) x="r" substr(x,1,1) "x"
     if(x ~ /^(dil|sil|bpl)$/) x="r" substr(x,1,2)
-    if(x=="xmm4" || x=="xmm5") return x
     if(x !~ /^(r(ax|bx|cx|dx|di|si|bp|sp)|r([89]|1[0-5]))$/) fail("unknown register " x)
     return x
 }
@@ -230,13 +229,6 @@ function analyze(    i,k,op,ops,n,a,d,v,ret,t) {
         n=split(saved[pc],a," "); for(k=1;k<=n;k++) state[a[k]]=1
         t=code[pc]; op=t; sub(/ .*/,"",op)
         sub(/^[^ ]+ */, "",t); n=split(t,a,/, /); d=a[n]
-        # The backend can shuttle a whole GP value through the low 64 bits
-        # of XMM4/5. Every accepted transfer is register-to-register. Other
-        # vector instructions, lanes and memory forms need their own model.
-        if(t ~ /%xmm/ && !(op=="movq" && n==2 &&
-                ((a[1] ~ /^%xmm[45]$/ && d ~ /^%r[[:alnum:]]+$/) ||
-                 (d ~ /^%xmm[45]$/ && a[1] ~ /^%r[[:alnum:]]+$/))))
-            fail("unreviewed vector operand")
         if(op=="ret") {
             if(sp!=0) fail("unbalanced frame at return")
             if(publicresult(fun) && state["rax"]) fail("secret pointer or metadata result")
@@ -258,7 +250,6 @@ function analyze(    i,k,op,ops,n,a,d,v,ret,t) {
             # An escaped frame address also permits writes to caller locals.
             invalidate(-frame,frameAlias ? 32 : sp-8)
             for(k in volatile) state[volatile[k]]=1
-            state["xmm4"]=state["xmm5"]=1
             state["rax"]=ret; state["flags"]=1
         } else if(op=="pushq") {
             v=value(d); sp-=8; state["stack" sp]=v
@@ -332,23 +323,6 @@ _tl_crypto_curve25519_field_select_bang:
     jne .Ldone
 .Ldone:
     addq \$136, %rsp
-    ret
-EOF
-    ); then exit 1; fi
-    case "$diagnostic" in *"secret-dependent branch"*) ;; *) echo "$diagnostic" >&2; exit 1 ;; esac
-done
-# An XMM shuttle preserves a secret, and both ABIs clobber these two
-# registers across a call even if they previously held public values.
-for effect in 'movq %rax, %xmm4' 'movq $0, %rax
-    movq %rax, %xmm4
-    call _tl_crypto_secret_stdlib_crypto_secret_mask_u64'; do
-    if diagnostic=$(audit - 2>&1 <<EOF
-_tl_crypto_curve25519_field_select_bang:
-    $effect
-    movq %xmm4, %rax
-    testq %rax, %rax
-    jne .Ldone
-.Ldone:
     ret
 EOF
     ); then exit 1; fi

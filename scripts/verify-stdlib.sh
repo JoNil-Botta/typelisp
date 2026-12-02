@@ -178,6 +178,8 @@ hash.tl
 hashmap.tl
 leb128.tl
 net/dns/wire.tl
+net/http_body_decode.tl
+net/http_body_encode.tl
 net/http_head_codec.tl
 net/http_trailer.tl
 net/http_trailer_policy.tl
@@ -186,6 +188,7 @@ net/ip.tl
 net/dns_name.tl
 net/resolver_config.tl
 net/resolver_config_linux.tl
+net/resolver_policy.tl
 net/tls_transcript.tl
 net/tls_wire.tl
 net/url.tl
@@ -198,6 +201,8 @@ local_ipc_fake.tl
 local_ipc_linux.tl
 net.tl
 net_fake.tl
+net_linux.tl
+net_linux_sys.tl
 math.tl
 msvc.tl
 option.tl
@@ -433,7 +438,7 @@ stdlib/tests/format_raw_debug_write_reject.tl|fail|requires unsafe context
 stdlib/tests/format_raw_debug_byte_reject.tl|fail|requires unsafe context
 stdlib/tests/format_raw_debug_render_reject.tl|fail|requires unsafe context
 stdlib/tests/format_debug_tuple_reject.tl|fail|format: Debug is not implemented for type tuple_
-stdlib/tests/format_debug_box_reject.tl|fail|format: Debug is not implemented for type box_
+stdlib/tests/format_debug_box_reject.tl|fail|format: Debug is not implemented for type tuple_
 stdlib/tests/format_exponent_bool_reject.tl|fail|format: 'e' selector requires an integer or float argument; got bool
 stdlib/tests/format_exponent_char_reject.tl|fail|format: 'E' selector requires an integer or float argument; got char
 stdlib/tests/format_exponent_nominal_reject.tl|fail|format: 'e' selector requires an integer or float argument

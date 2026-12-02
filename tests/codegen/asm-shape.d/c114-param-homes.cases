@@ -1,0 +1,27 @@
+# A read-only slice parameter passed wholly in the caller's stack-argument area
+# (six scalar registers precede it on SysV and Win64) has no prologue copy:
+# the prologue goes straight from the register-parameter homes to the scalar
+# stack parameter, and the slice words are read in place.
+case c114-param-homes-linux
+source tests/integration/stack_group_param_homes.tl
+target linux-x86_64
+in fn _tl_stack_group_param_homes_sum_view
+after ^[[:space:]]+movq %r9, [0-9]+\(%rsp\)$
+next-line ^[[:space:]]+movq [0-9]+\(%rsp\), %r12$
+
+case c114-param-homes-windows
+source tests/integration/stack_group_param_homes.tl
+target windows-x86_64
+in fn _tl_stack_group_param_homes_sum_view
+after ^[[:space:]]+movq %rdi, [0-9]+\(%rsp\)$
+next-line ^[[:space:]]+movq [0-9]+\(%rsp\), %r12$
+
+# The same in a cold function whose frame is anchored at %rbp: the incoming
+# slice words keep their caller-frame home under the %rbp-relative rebasing.
+case c114-param-homes-rbp-frame
+source tests/integration/stack_group_param_homes.tl
+target linux-x86_64 windows-x86_64
+in fn _tl_stack_group_param_homes_sum_view_cold
+match ^[[:space:]]+leaq [0-9]+\(%rsp\), %rbp$
+after ^[[:space:]]+movq %r(9|di), -24\(%rbp\)$
+next-line ^[[:space:]]+movq [0-9]+\(%rbp\), %r12$

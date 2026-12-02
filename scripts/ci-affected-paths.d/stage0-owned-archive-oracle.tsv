@@ -1,0 +1,2 @@
+path	required	advisory	reason
+scripts/verify-stage0-smoke.sh	stage2-owned-archive-oracles	@compiler	The release smoke exercises the same package archive oracle with the stage0 candidate.

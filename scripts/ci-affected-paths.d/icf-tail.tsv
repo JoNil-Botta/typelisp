@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/integration/icf_tail.tl	stage2-regalloc-backend-asm-shape-gates	@corpus	The COFF case checks tail targets and a foldable control.

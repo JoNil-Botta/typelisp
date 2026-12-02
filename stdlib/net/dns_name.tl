@@ -139,16 +139,38 @@
 (define (equal? [left : (& left DnsName)] [right : (& right DnsName)]) : bool
   (and (= left.rooted right.rooted) (string.eq (text left) (text right))))
 
-;: Localhost and every dot-delimited subname are reserved loopback policy.
-;: This predicate does not consult or modify hosts data.
-(define (localhost? [name : (& name DnsName)]) : bool
+;: Match a checked name against a suffix on a label boundary.
+(define (within? [name : (& name DnsName)] [suffix : (& suffix str)]) : bool
   (let
     [canonical : (& name str) (text name)]
     [length : i64 (string.string-length canonical)]
+    [start : i64 (- length (string.string-length suffix))]
     (or
-      (string.eq canonical "localhost")
+      (string.eq canonical suffix)
       (and
-        (> length 10)
+        (> start 0)
+        (= (string-ref canonical (- start 1)) '.')
         (string.eq
-          (string.substring-view canonical (- length 10) 10)
-          ".localhost")))))
+          (string.substring-view canonical start (- length start))
+          suffix)))))
+
+;: Localhost and every dot-delimited subname are reserved loopback policy.
+(define (localhost? [name : (& name DnsName)]) : bool
+  (within? name "localhost"))
+
+;: The invalid domain and all its subnames terminate without DNS.
+(define (invalid? [name : (& name DnsName)]) : bool
+  (within? name "invalid"))
+
+;: Join two checked relative or rooted names, producing one rooted name.
+;: An overflow offset refers to the joined spelling, before the final dot.
+(define (join-rooted
+  [prefix : (& prefix DnsName)]
+  [suffix : (& suffix DnsName)]) : DnsNameResult
+  (if (> (- (+ (wire-length prefix) (wire-length suffix)) 1) 255)
+    (DnsNameErr (DnsNameError (DnsNameTooLong) 253))
+    (DnsNameOk
+      (DnsName
+        (string.concat3-borrowed (text prefix) "." (text suffix))
+        true
+        (+ (label-count prefix) (label-count suffix))))))

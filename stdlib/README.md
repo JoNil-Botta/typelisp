@@ -140,6 +140,7 @@ so this section only maps the modules by area. Import a module with
   `net/http_types`, `net/http_head_codec`,
   `net/http_trailer`, `net/http_trailer_policy`, `net/ip`, `net/tls_wire`,
   `net/dns_name`, `net/resolver_config`, `net/resolver_config_linux`,
+  `net/resolver_policy`,
   `net/tls_transcript`,
   `net/url`, `net_windows_winsock`, `ssh_known_hosts_parse`, `ssh_wire_core`,
   `crypto_sha1_git`,
@@ -268,6 +269,63 @@ hermetic adapters/tests; `read-source-path` permits filesystem fixtures and
 reports the corresponding logical source path. A successful call returns one
 complete replacement; any error leaves the caller's existing state untouched.
 There is no watcher, resolver state swap or DNS exchange in these modules.
+
+`net/resolver_policy.plan` takes a snapshot, borrowed host text and a
+`FamilyPolicy` and returns an owned plan. Strict IP literals take precedence.
+The shared DNS-name parser reports malformed text with zero-based original
+byte offsets. Validated input is at most 254 bytes, including an optional
+final dot. Localhost and its subnames synthesize loopback addresses. The
+`invalid` domain and its subnames return `NotFound`. Both rules apply before
+hosts lookup. Hosts matches are authoritative, even when family filtering
+returns `NoData`. These rules follow [RFC 6761](https://www.rfc-editor.org/rfc/rfc6761.html).
+
+Final-dot names and multi-label names produce one rooted exact candidate.
+An unrooted single label uses the snapshot's search suffixes in order,
+including repeat entries. Suffixes in the localhost or invalid domains and
+expansions that would exceed 255 wire bytes are skipped. With no remaining
+candidate the result is `NotFound`. A bare unrooted label never becomes a
+query. Each plan retains up to six rooted names of at most 253 canonical
+bytes each, with exact or original suffix-index provenance and the requested
+family policy.
+
+`select-addresses` is also available for address slices from DNS or a cache.
+It accepts up to 4096 raw addresses, retains up to 64 distinct selected
+addresses and reports a limit error if either bound is exceeded. Address
+identity includes the family. Order follows `V6ThenV4`, `V4ThenV6`, `OnlyV6`
+or `OnlyV4`, then unsigned network bytes. The planner and address selector
+perform no I/O.
+
+```lisp
+(import stdlib.byte_buf)
+(import stdlib.net.dns_name as names)
+(import stdlib.net.ip)
+(import stdlib.net.resolver_config as config)
+(import stdlib.net.resolver_policy as policy)
+(import stdlib.string)
+
+(define (main) : i64
+  (match (config.parse-linux
+    (byte_buf.str-as-bytes "192.0.2.7 office.local\n")
+    (byte_buf.str-as-bytes "search corp.example. dev.test\n"))
+    [(ResolverConfigErr _) 1]
+    [(ResolverConfigOk snapshot)
+      (match (policy.plan (& snapshot) "Office.LOCAL." (OnlyV4))
+        [(Local addresses)
+          (let
+            [expected : ip.IpAddr (V4 (ip.ipv4 192 0 2 7))]
+            (if (ip.ip-eq? (policy.address-ref (& addresses) 0) (& expected))
+              (match (policy.plan (& snapshot) "printer" (V6ThenV4))
+                [(Queries queries)
+                  (let
+                    [first : (& queries policy.Candidate) (policy.candidate-ref (& queries) 0)]
+                    (if (and (= queries.len 2)
+                             (string.eq (names.text (& first.name)) "printer.corp.example"))
+                      0
+                      1))]
+                [_ 1])
+              1))]
+        [_ 1])]))
+```
 
 `crypto_hkdf_sha256` implements RFC 5869 Extract/Expand over HMAC-SHA-256.
 Callers supply all six HKDF budgets and explicit HMAC key/message limits.
@@ -446,8 +504,9 @@ records the remaining conditional key-recovery exposure and boundary checks.
 | `local_ipc_linux.adapter` | Allocates the closure that carries its pathname policy in the active arena; keep the adapter inside that arena. Every adapter operation (connect attempts and retries, peer query, reads, writes, readiness waits, pauses and close) is non-allocating: native structures live on the stack and connected descriptors in a fixed process-wide table of `slot-capacity` slots. |
 | `int->string` | Allocates fresh active-arena `String` storage, writes decimal bytes directly, and returns the zero, positive, negative, and signed edge-case spelling without calling the legacy runtime helper. Project callers should import the stdlib helper instead of relying on an unimported compiler default. |
 | `format.args` | Parses the same literal plan once and returns a structural, borrow-checked Arguments package containing one capture-free renderer plus shared anchors. Supplied and captured expressions are evaluated exactly once; replay does not move caller-owned lvalues, nested Arguments replay directly, and lifetime checking prevents a package from escaping any borrowed source. Construction allocates only aggregate package storage, never the final rendered text. |
-| `format.format` | Parses a deterministic literal plan and binds every selected value/count once. Display uses the shared decimal/radix/fixed/exponent converters and canonical owner hooks. Primitive `?`/`x?`/`X?` reuse those integer, exact-float, exponent-normalization, pointer, and byte-escape cores; quoted text ignores outer options and retained Arguments replay their stored plan. Nominal Debug remains independent from Display and unsupported until its hook layer lands. Each rendered scalar piece and any changed option-layout piece allocate exact active-arena Strings; finite floats additionally use the documented bignum scratch storage before final layout. Materializing the full result allocates its final String. |
-| `format.write!`, `format.writeln!`, `io.print`, `io.println`, `io.eprint`, `io.eprintln` | Reuse the same literal scanner, selection rules, Display/Debug options, conversions, and canonical nominal Display hooks, but send each plan piece through one `Formatter` callback instead of materializing the final combined String. Stateful writer cells are registered behind generation-checked scalar capabilities; their raw address adapters require `unsafe`, while the safe first-class callback rejects forged, stale, wrong-writer, reentrant, and concurrent tokens. Retained Arguments under any outer Debug mode replay directly and ignore those outer options. Newline variants append exactly one newline after a successful body, and accept no template at all (`(io.println)`, `(io.eprintln)`, `(format.writeln! writer)`) to write exactly one LF through the same sink and error path; writer calls return `FormatOk` or the first `FormatErr status` and skip later pieces after failure. The optional exact `format-write` / `format-write-<NominalName>` owner hook handles default Display only; Debug never reuses it or `to-string`. `print-format` is a migration alias for `print`. |
+| `format.format` | Parses a deterministic literal plan and binds every selected value/count once. Display uses the shared decimal/radix/fixed/exponent converters and canonical owner hooks. Primitive `?`/`x?`/`X?` reuse those integer, exact-float, exponent-normalization, pointer, and byte-escape cores; quoted text ignores outer options and retained Arguments replay their stored plan. Nominal Debug uses the canonical owner's `debug` or `debug-<NominalName>` hook. Each rendered scalar piece and any changed option-layout piece allocate exact active-arena Strings; finite floats additionally use the documented bignum scratch storage before final layout. Materializing the full result allocates its final String. |
+| `format.write!`, `format.writeln!`, `io.print`, `io.println`, `io.eprint`, `io.eprintln` | Reuse the same literal scanner, selection rules, Display/Debug options, conversions, and canonical owner hooks, and send each plan piece through one `Formatter` callback instead of materializing the final combined String. Stateful writer cells are registered behind generation-checked scalar capabilities; their raw address adapters require `unsafe`, while the safe first-class callback rejects forged, stale, wrong-writer, reentrant, and concurrent tokens. Retained Arguments under any outer Debug mode replay directly and ignore those outer options. Newline variants append exactly one newline after a successful body, and accept no template at all (`(io.println)`, `(io.eprintln)`, `(format.writeln! writer)`) to write exactly one LF through the same sink and error path; writer calls return `FormatOk` or the first `FormatErr status` and skip later pieces after failure. The optional exact `format-write` / `format-write-<NominalName>` owner hook handles default Display only; Debug never reuses it or `to-string`. `print-format` is a migration alias for `print`. |
+| `format.debug-child!`, `format.debug-list`, `format.debug-tuple`, `format.debug-variant`, `format.debug-struct`, `format.debug-map`, `format.debug-set` | Compose Debug through the owner hook's `(&mut Formatter)` and supplied `DebugContext`. Builders control separators and pretty indentation, borrow the Formatter exclusively, and consume themselves at finish. Each child shares the options and consumes one unit of the 64-level root budget. |
 | `string.trim-left`, `string.trim-right`, `string.trim` | Borrow the input text and return fresh `String` storage from `substring`, allocated in the active arena. |
 | `string.replace` | Compatibility wrapper: returns fresh `String` storage from `substring`/`string-append` when a replacement is made; returns the caller-provided `s` when `old` is not present. `string_caller_result.tl` exposes the `string-replace-result` caller-result shape that preserves the no-match borrow until explicit materialization. |
 | `read-file`, `try-read-file` | `read-file` returns an active-arena `ByteBuf`. The recoverable form returns `OkIoBytes ByteBuf` when the path is readable, or `ErrIoBytes` for empty paths, expected absence, permission failures, interrupted reads, and target status-code failures. Text consumers call `byte_buf.to-string` explicitly. |

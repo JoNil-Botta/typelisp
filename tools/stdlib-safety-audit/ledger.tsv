@@ -1,0 +1,1622 @@
+schema	stdlib-proof-ledger-v1
+scope	checked-import-closure	tools/stdlib-safety-audit/roots.tl
+configuration	linux-0	linux	none	linux-0
+configuration	linux-1	linux	compiler-backtrace	linux-0
+configuration	linux-2	linux	compile-profile	linux-0
+configuration	linux-3	linux	compiler-backtrace compile-profile	linux-0
+configuration	linux-4	linux	stage0-seed-bootstrap	linux-0
+configuration	linux-5	linux	compiler-backtrace stage0-seed-bootstrap	linux-0
+configuration	linux-6	linux	compile-profile stage0-seed-bootstrap	linux-0
+configuration	linux-7	linux	compiler-backtrace compile-profile stage0-seed-bootstrap	linux-0
+configuration	linux-8	linux	compiler-build-identity	linux-0
+configuration	linux-9	linux	compiler-backtrace compiler-build-identity	linux-0
+configuration	linux-10	linux	compile-profile compiler-build-identity	linux-0
+configuration	linux-11	linux	compiler-backtrace compile-profile compiler-build-identity	linux-0
+configuration	linux-12	linux	stage0-seed-bootstrap compiler-build-identity	linux-0
+configuration	linux-13	linux	compiler-backtrace stage0-seed-bootstrap compiler-build-identity	linux-0
+configuration	linux-14	linux	compile-profile stage0-seed-bootstrap compiler-build-identity	linux-0
+configuration	linux-15	linux	compiler-backtrace compile-profile stage0-seed-bootstrap compiler-build-identity	linux-0
+configuration	linux-16	linux	embedded-stdlib-tlci	linux-0
+configuration	linux-17	linux	compiler-backtrace embedded-stdlib-tlci	linux-0
+configuration	linux-18	linux	compile-profile embedded-stdlib-tlci	linux-0
+configuration	linux-19	linux	compiler-backtrace compile-profile embedded-stdlib-tlci	linux-0
+configuration	linux-20	linux	stage0-seed-bootstrap embedded-stdlib-tlci	linux-0
+configuration	linux-21	linux	compiler-backtrace stage0-seed-bootstrap embedded-stdlib-tlci	linux-0
+configuration	linux-22	linux	compile-profile stage0-seed-bootstrap embedded-stdlib-tlci	linux-0
+configuration	linux-23	linux	compiler-backtrace compile-profile stage0-seed-bootstrap embedded-stdlib-tlci	linux-0
+configuration	linux-24	linux	compiler-build-identity embedded-stdlib-tlci	linux-0
+configuration	linux-25	linux	compiler-backtrace compiler-build-identity embedded-stdlib-tlci	linux-0
+configuration	linux-26	linux	compile-profile compiler-build-identity embedded-stdlib-tlci	linux-0
+configuration	linux-27	linux	compiler-backtrace compile-profile compiler-build-identity embedded-stdlib-tlci	linux-0
+configuration	linux-28	linux	stage0-seed-bootstrap compiler-build-identity embedded-stdlib-tlci	linux-0
+configuration	linux-29	linux	compiler-backtrace stage0-seed-bootstrap compiler-build-identity embedded-stdlib-tlci	linux-0
+configuration	linux-30	linux	compile-profile stage0-seed-bootstrap compiler-build-identity embedded-stdlib-tlci	linux-0
+configuration	linux-31	linux	compiler-backtrace compile-profile stage0-seed-bootstrap compiler-build-identity embedded-stdlib-tlci	linux-0
+configuration	linux-32	linux	compiler-arena-debug	linux-0
+configuration	linux-33	linux	compiler-backtrace compiler-arena-debug	linux-0
+configuration	linux-34	linux	compile-profile compiler-arena-debug	linux-0
+configuration	linux-35	linux	compiler-backtrace compile-profile compiler-arena-debug	linux-0
+configuration	linux-36	linux	stage0-seed-bootstrap compiler-arena-debug	linux-0
+configuration	linux-37	linux	compiler-backtrace stage0-seed-bootstrap compiler-arena-debug	linux-0
+configuration	linux-38	linux	compile-profile stage0-seed-bootstrap compiler-arena-debug	linux-0
+configuration	linux-39	linux	compiler-backtrace compile-profile stage0-seed-bootstrap compiler-arena-debug	linux-0
+configuration	linux-40	linux	compiler-build-identity compiler-arena-debug	linux-0
+configuration	linux-41	linux	compiler-backtrace compiler-build-identity compiler-arena-debug	linux-0
+configuration	linux-42	linux	compile-profile compiler-build-identity compiler-arena-debug	linux-0
+configuration	linux-43	linux	compiler-backtrace compile-profile compiler-build-identity compiler-arena-debug	linux-0
+configuration	linux-44	linux	stage0-seed-bootstrap compiler-build-identity compiler-arena-debug	linux-0
+configuration	linux-45	linux	compiler-backtrace stage0-seed-bootstrap compiler-build-identity compiler-arena-debug	linux-0
+configuration	linux-46	linux	compile-profile stage0-seed-bootstrap compiler-build-identity compiler-arena-debug	linux-0
+configuration	linux-47	linux	compiler-backtrace compile-profile stage0-seed-bootstrap compiler-build-identity compiler-arena-debug	linux-0
+configuration	linux-48	linux	embedded-stdlib-tlci compiler-arena-debug	linux-0
+configuration	linux-49	linux	compiler-backtrace embedded-stdlib-tlci compiler-arena-debug	linux-0
+configuration	linux-50	linux	compile-profile embedded-stdlib-tlci compiler-arena-debug	linux-0
+configuration	linux-51	linux	compiler-backtrace compile-profile embedded-stdlib-tlci compiler-arena-debug	linux-0
+configuration	linux-52	linux	stage0-seed-bootstrap embedded-stdlib-tlci compiler-arena-debug	linux-0
+configuration	linux-53	linux	compiler-backtrace stage0-seed-bootstrap embedded-stdlib-tlci compiler-arena-debug	linux-0
+configuration	linux-54	linux	compile-profile stage0-seed-bootstrap embedded-stdlib-tlci compiler-arena-debug	linux-0
+configuration	linux-55	linux	compiler-backtrace compile-profile stage0-seed-bootstrap embedded-stdlib-tlci compiler-arena-debug	linux-0
+configuration	linux-56	linux	compiler-build-identity embedded-stdlib-tlci compiler-arena-debug	linux-0
+configuration	linux-57	linux	compiler-backtrace compiler-build-identity embedded-stdlib-tlci compiler-arena-debug	linux-0
+configuration	linux-58	linux	compile-profile compiler-build-identity embedded-stdlib-tlci compiler-arena-debug	linux-0
+configuration	linux-59	linux	compiler-backtrace compile-profile compiler-build-identity embedded-stdlib-tlci compiler-arena-debug	linux-0
+configuration	linux-60	linux	stage0-seed-bootstrap compiler-build-identity embedded-stdlib-tlci compiler-arena-debug	linux-0
+configuration	linux-61	linux	compiler-backtrace stage0-seed-bootstrap compiler-build-identity embedded-stdlib-tlci compiler-arena-debug	linux-0
+configuration	linux-62	linux	compile-profile stage0-seed-bootstrap compiler-build-identity embedded-stdlib-tlci compiler-arena-debug	linux-0
+configuration	linux-63	linux	compiler-backtrace compile-profile stage0-seed-bootstrap compiler-build-identity embedded-stdlib-tlci compiler-arena-debug	linux-0
+configuration	windows-0	windows	none	linux-0
+configuration	windows-1	windows	compiler-backtrace	linux-0
+configuration	windows-2	windows	compile-profile	linux-0
+configuration	windows-3	windows	compiler-backtrace compile-profile	linux-0
+configuration	windows-4	windows	stage0-seed-bootstrap	linux-0
+configuration	windows-5	windows	compiler-backtrace stage0-seed-bootstrap	linux-0
+configuration	windows-6	windows	compile-profile stage0-seed-bootstrap	linux-0
+configuration	windows-7	windows	compiler-backtrace compile-profile stage0-seed-bootstrap	linux-0
+configuration	windows-8	windows	compiler-build-identity	linux-0
+configuration	windows-9	windows	compiler-backtrace compiler-build-identity	linux-0
+configuration	windows-10	windows	compile-profile compiler-build-identity	linux-0
+configuration	windows-11	windows	compiler-backtrace compile-profile compiler-build-identity	linux-0
+configuration	windows-12	windows	stage0-seed-bootstrap compiler-build-identity	linux-0
+configuration	windows-13	windows	compiler-backtrace stage0-seed-bootstrap compiler-build-identity	linux-0
+configuration	windows-14	windows	compile-profile stage0-seed-bootstrap compiler-build-identity	linux-0
+configuration	windows-15	windows	compiler-backtrace compile-profile stage0-seed-bootstrap compiler-build-identity	linux-0
+configuration	windows-16	windows	embedded-stdlib-tlci	linux-0
+configuration	windows-17	windows	compiler-backtrace embedded-stdlib-tlci	linux-0
+configuration	windows-18	windows	compile-profile embedded-stdlib-tlci	linux-0
+configuration	windows-19	windows	compiler-backtrace compile-profile embedded-stdlib-tlci	linux-0
+configuration	windows-20	windows	stage0-seed-bootstrap embedded-stdlib-tlci	linux-0
+configuration	windows-21	windows	compiler-backtrace stage0-seed-bootstrap embedded-stdlib-tlci	linux-0
+configuration	windows-22	windows	compile-profile stage0-seed-bootstrap embedded-stdlib-tlci	linux-0
+configuration	windows-23	windows	compiler-backtrace compile-profile stage0-seed-bootstrap embedded-stdlib-tlci	linux-0
+configuration	windows-24	windows	compiler-build-identity embedded-stdlib-tlci	linux-0
+configuration	windows-25	windows	compiler-backtrace compiler-build-identity embedded-stdlib-tlci	linux-0
+configuration	windows-26	windows	compile-profile compiler-build-identity embedded-stdlib-tlci	linux-0
+configuration	windows-27	windows	compiler-backtrace compile-profile compiler-build-identity embedded-stdlib-tlci	linux-0
+configuration	windows-28	windows	stage0-seed-bootstrap compiler-build-identity embedded-stdlib-tlci	linux-0
+configuration	windows-29	windows	compiler-backtrace stage0-seed-bootstrap compiler-build-identity embedded-stdlib-tlci	linux-0
+configuration	windows-30	windows	compile-profile stage0-seed-bootstrap compiler-build-identity embedded-stdlib-tlci	linux-0
+configuration	windows-31	windows	compiler-backtrace compile-profile stage0-seed-bootstrap compiler-build-identity embedded-stdlib-tlci	linux-0
+configuration	windows-32	windows	compiler-arena-debug	linux-0
+configuration	windows-33	windows	compiler-backtrace compiler-arena-debug	linux-0
+configuration	windows-34	windows	compile-profile compiler-arena-debug	linux-0
+configuration	windows-35	windows	compiler-backtrace compile-profile compiler-arena-debug	linux-0
+configuration	windows-36	windows	stage0-seed-bootstrap compiler-arena-debug	linux-0
+configuration	windows-37	windows	compiler-backtrace stage0-seed-bootstrap compiler-arena-debug	linux-0
+configuration	windows-38	windows	compile-profile stage0-seed-bootstrap compiler-arena-debug	linux-0
+configuration	windows-39	windows	compiler-backtrace compile-profile stage0-seed-bootstrap compiler-arena-debug	linux-0
+configuration	windows-40	windows	compiler-build-identity compiler-arena-debug	linux-0
+configuration	windows-41	windows	compiler-backtrace compiler-build-identity compiler-arena-debug	linux-0
+configuration	windows-42	windows	compile-profile compiler-build-identity compiler-arena-debug	linux-0
+configuration	windows-43	windows	compiler-backtrace compile-profile compiler-build-identity compiler-arena-debug	linux-0
+configuration	windows-44	windows	stage0-seed-bootstrap compiler-build-identity compiler-arena-debug	linux-0
+configuration	windows-45	windows	compiler-backtrace stage0-seed-bootstrap compiler-build-identity compiler-arena-debug	linux-0
+configuration	windows-46	windows	compile-profile stage0-seed-bootstrap compiler-build-identity compiler-arena-debug	linux-0
+configuration	windows-47	windows	compiler-backtrace compile-profile stage0-seed-bootstrap compiler-build-identity compiler-arena-debug	linux-0
+configuration	windows-48	windows	embedded-stdlib-tlci compiler-arena-debug	linux-0
+configuration	windows-49	windows	compiler-backtrace embedded-stdlib-tlci compiler-arena-debug	linux-0
+configuration	windows-50	windows	compile-profile embedded-stdlib-tlci compiler-arena-debug	linux-0
+configuration	windows-51	windows	compiler-backtrace compile-profile embedded-stdlib-tlci compiler-arena-debug	linux-0
+configuration	windows-52	windows	stage0-seed-bootstrap embedded-stdlib-tlci compiler-arena-debug	linux-0
+configuration	windows-53	windows	compiler-backtrace stage0-seed-bootstrap embedded-stdlib-tlci compiler-arena-debug	linux-0
+configuration	windows-54	windows	compile-profile stage0-seed-bootstrap embedded-stdlib-tlci compiler-arena-debug	linux-0
+configuration	windows-55	windows	compiler-backtrace compile-profile stage0-seed-bootstrap embedded-stdlib-tlci compiler-arena-debug	linux-0
+configuration	windows-56	windows	compiler-build-identity embedded-stdlib-tlci compiler-arena-debug	linux-0
+configuration	windows-57	windows	compiler-backtrace compiler-build-identity embedded-stdlib-tlci compiler-arena-debug	linux-0
+configuration	windows-58	windows	compile-profile compiler-build-identity embedded-stdlib-tlci compiler-arena-debug	linux-0
+configuration	windows-59	windows	compiler-backtrace compile-profile compiler-build-identity embedded-stdlib-tlci compiler-arena-debug	linux-0
+configuration	windows-60	windows	stage0-seed-bootstrap compiler-build-identity embedded-stdlib-tlci compiler-arena-debug	linux-0
+configuration	windows-61	windows	compiler-backtrace stage0-seed-bootstrap compiler-build-identity embedded-stdlib-tlci compiler-arena-debug	linux-0
+configuration	windows-62	windows	compile-profile stage0-seed-bootstrap compiler-build-identity embedded-stdlib-tlci compiler-arena-debug	linux-0
+configuration	windows-63	windows	compiler-backtrace compile-profile stage0-seed-bootstrap compiler-build-identity embedded-stdlib-tlci compiler-arena-debug	linux-0
+predicate	stdlib/arena.tl	test	evidence
+predicate	stdlib/byte_le.tl	test	evidence
+predicate	stdlib/byte_reader.tl	test	evidence
+predicate	stdlib/concurrency_registry.tl	test	evidence
+predicate	stdlib/core_macros.tl	test	evidence
+predicate	stdlib/crypto_aes128_gcm.tl	test	evidence
+predicate	stdlib/crypto_aes_core.tl	test	evidence
+predicate	stdlib/crypto_curve25519_field.tl	test	evidence
+predicate	stdlib/crypto_ghash_core.tl	test	evidence
+predicate	stdlib/crypto_p256.tl	test	evidence
+predicate	stdlib/crypto_random.tl	test	evidence
+predicate	stdlib/crypto_random.tl	windows	target
+predicate	stdlib/crypto_rsa_core.tl	test	evidence
+predicate	stdlib/crypto_sha256.tl	test	evidence
+predicate	stdlib/crypto_stack_scrub.tl	windows	target
+predicate	stdlib/env.tl	windows	target
+predicate	stdlib/ffi.tl	test	evidence
+predicate	stdlib/fs.tl	test	evidence
+predicate	stdlib/fs.tl	windows	target
+predicate	stdlib/fs_rooted.tl	linux	target
+predicate	stdlib/fs_rooted.tl	test	evidence
+predicate	stdlib/fs_rooted.tl	windows	target
+predicate	stdlib/fs_rooted_linux.tl	fs-rooted-linux-test-hooks	evidence
+predicate	stdlib/fs_rooted_linux.tl	test	evidence
+predicate	stdlib/fs_rooted_linux.tl	windows	target
+predicate	stdlib/fs_rooted_windows.tl	rooted-windows-test	evidence
+predicate	stdlib/fs_rooted_windows.tl	test	evidence
+predicate	stdlib/fs_rooted_windows.tl	windows	target
+predicate	stdlib/hash.tl	test	evidence
+predicate	stdlib/hashmap.tl	test	evidence
+predicate	stdlib/io.tl	test	evidence
+predicate	stdlib/io.tl	windows	target
+predicate	stdlib/io_caller_result.tl	test	evidence
+predicate	stdlib/iterator.tl	test	evidence
+predicate	stdlib/json.tl	test	evidence
+predicate	stdlib/leb128.tl	test	evidence
+predicate	stdlib/local_ipc_linux.tl	test	evidence
+predicate	stdlib/local_ipc_linux.tl	windows	target
+predicate	stdlib/math.tl	test	evidence
+predicate	stdlib/net/http_body_decode.tl	test	evidence
+predicate	stdlib/net/resolver_config_linux.tl	windows	target
+predicate	stdlib/net_windows_socket.tl	windows	target
+predicate	stdlib/net_windows_udp.tl	test	evidence
+predicate	stdlib/net_windows_udp.tl	windows	target
+predicate	stdlib/net_windows_winsock.tl	test	evidence
+predicate	stdlib/net_windows_winsock.tl	windows	target
+predicate	stdlib/option.tl	test	evidence
+predicate	stdlib/process.tl	windows	target
+predicate	stdlib/process_borrowed.tl	test	evidence
+predicate	stdlib/process_runtime.tl	process-linux-test-hooks	evidence
+predicate	stdlib/process_runtime.tl	process-windows-test-hooks	evidence
+predicate	stdlib/process_runtime.tl	windows	target
+predicate	stdlib/profile.tl	compile-profile	production
+predicate	stdlib/profile.tl	windows	target
+predicate	stdlib/queue.tl	test	evidence
+predicate	stdlib/random.tl	windows	target
+predicate	stdlib/runtime.tl	compiler-arena-debug	production
+predicate	stdlib/runtime.tl	compiler-backtrace	production
+predicate	stdlib/runtime.tl	compiler-build-identity	production
+predicate	stdlib/runtime.tl	embedded-stdlib-tlci	production
+predicate	stdlib/runtime.tl	linux	target
+predicate	stdlib/runtime.tl	windows	target
+predicate	stdlib/set.tl	test	evidence
+predicate	stdlib/sort.tl	test	evidence
+predicate	stdlib/str_cat.tl	test	evidence
+predicate	stdlib/string.tl	compiler-build-identity	production
+predicate	stdlib/string.tl	embedded-stdlib-tlci	production
+predicate	stdlib/string.tl	test	evidence
+predicate	stdlib/string_caller_result.tl	test	evidence
+predicate	stdlib/sync.tl	test	evidence
+predicate	stdlib/sync.tl	windows	target
+predicate	stdlib/text_buf.tl	test	evidence
+predicate	stdlib/text_buf_borrowed.tl	test	evidence
+predicate	stdlib/thread.tl	compiler-backtrace	production
+predicate	stdlib/thread.tl	linux	target
+predicate	stdlib/thread.tl	windows	target
+predicate	stdlib/time.tl	windows	target
+predicate	stdlib/tls_schedule.tl	test	evidence
+predicate	stdlib/vector.tl	compiler-reborrow-bound	compiler-implied
+source	stdlib/arena.tl
+source	stdlib/args.tl
+source	stdlib/asn1_der.tl
+source	stdlib/atomic.tl
+source	stdlib/base64.tl
+source	stdlib/byte_buf.tl
+source	stdlib/byte_buf_core.tl
+source	stdlib/byte_le.tl
+source	stdlib/byte_reader.tl
+source	stdlib/checked_size.tl
+source	stdlib/clone.tl
+source	stdlib/compress/adler32.tl
+source	stdlib/compress/deflate.tl
+source	stdlib/compress/zlib.tl
+source	stdlib/comptime.tl
+source	stdlib/concurrency_registry.tl
+source	stdlib/core_macros.tl
+source	stdlib/cpu.tl
+source	stdlib/crypto_aes128_gcm.tl
+source	stdlib/crypto_aes_core.tl
+source	stdlib/crypto_curve25519_field.tl
+source	stdlib/crypto_ghash_core.tl
+source	stdlib/crypto_hkdf_sha256.tl
+source	stdlib/crypto_hmac_sha256.tl
+source	stdlib/crypto_p256.tl
+source	stdlib/crypto_p256_ecdsa.tl
+source	stdlib/crypto_p256_secret.tl
+source	stdlib/crypto_random.tl
+source	stdlib/crypto_rsa_core.tl
+source	stdlib/crypto_rsa_verify.tl
+source	stdlib/crypto_secret.tl
+source	stdlib/crypto_sha1_git.tl
+source	stdlib/crypto_sha256.tl
+source	stdlib/crypto_sha512.tl
+source	stdlib/crypto_stack_scrub.tl
+source	stdlib/dense_list.tl
+source	stdlib/env.tl
+source	stdlib/eq.tl
+source	stdlib/ffi.tl
+source	stdlib/format.tl
+source	stdlib/format_writer_core.tl
+source	stdlib/fs.tl
+source	stdlib/fs_rooted.tl
+source	stdlib/fs_rooted_linux.tl
+source	stdlib/fs_rooted_windows.tl
+source	stdlib/generated/idna_unicode12_data.tl
+source	stdlib/git_checkout_unicode17.tl
+source	stdlib/git_checkout_unicode17_data.tl
+source	stdlib/hash.tl
+source	stdlib/hashmap.tl
+source	stdlib/idna_unicode12.tl
+source	stdlib/io.tl
+source	stdlib/io_caller_result.tl
+source	stdlib/io_core.tl
+source	stdlib/iterator.tl
+source	stdlib/json.tl
+source	stdlib/leb128.tl
+source	stdlib/local_ipc.tl
+source	stdlib/local_ipc_fake.tl
+source	stdlib/local_ipc_linux.tl
+source	stdlib/math.tl
+source	stdlib/msvc.tl
+source	stdlib/net.tl
+source	stdlib/net/dns/wire.tl
+source	stdlib/net/dns_name.tl
+source	stdlib/net/http_auth.tl
+source	stdlib/net/http_body_decode.tl
+source	stdlib/net/http_body_encode.tl
+source	stdlib/net/http_collect.tl
+source	stdlib/net/http_exchange.tl
+source	stdlib/net/http_head_codec.tl
+source	stdlib/net/http_redirect.tl
+source	stdlib/net/http_trailer.tl
+source	stdlib/net/http_trailer_policy.tl
+source	stdlib/net/http_types.tl
+source	stdlib/net/idna_nfc.tl
+source	stdlib/net/idna_punycode.tl
+source	stdlib/net/idna_rules.tl
+source	stdlib/net/ip.tl
+source	stdlib/net/resolver_config.tl
+source	stdlib/net/resolver_config_linux.tl
+source	stdlib/net/resolver_policy.tl
+source	stdlib/net/tls_transcript.tl
+source	stdlib/net/tls_wire.tl
+source	stdlib/net/url.tl
+source	stdlib/net_fake.tl
+source	stdlib/net_idna.tl
+source	stdlib/net_idna_x509.tl
+source	stdlib/net_linux.tl
+source	stdlib/net_linux_sys.tl
+source	stdlib/net_windows_socket.tl
+source	stdlib/net_windows_udp.tl
+source	stdlib/net_windows_winsock.tl
+source	stdlib/option.tl
+source	stdlib/pem.tl
+source	stdlib/process.tl
+source	stdlib/process_borrowed.tl
+source	stdlib/process_runtime.tl
+source	stdlib/profile.tl
+source	stdlib/queue.tl
+source	stdlib/random.tl
+source	stdlib/result.tl
+source	stdlib/runtime.tl
+source	stdlib/serialize.tl
+source	stdlib/set.tl
+source	stdlib/sort.tl
+source	stdlib/ssh_known_hosts_parse.tl
+source	stdlib/ssh_wire_core.tl
+source	stdlib/str_cat.tl
+source	stdlib/str_cat_runtime.tl
+source	stdlib/string.tl
+source	stdlib/string_caller_result.tl
+source	stdlib/string_utf8.tl
+source	stdlib/sync.tl
+source	stdlib/test.tl
+source	stdlib/text_buf.tl
+source	stdlib/text_buf_borrowed.tl
+source	stdlib/text_buf_family.tl
+source	stdlib/thread.tl
+source	stdlib/time.tl
+source	stdlib/tls_schedule.tl
+source	stdlib/vector.tl
+source	stdlib/x509.tl
+source	stdlib/x509_time.tl
+profile	linux-0
+blocked-call-closure	macro:stdlib.clone/clone-borrowed-value	unknown
+blocked-call-closure	macro:stdlib.clone/clone-nominal-value	unknown
+blocked-call-closure	macro:stdlib.clone/clone-tuple	unknown
+blocked-call-closure	macro:stdlib.clone/clone-value	unknown
+blocked-call-closure	macro:stdlib.clone/gen-clone	unknown
+blocked-call-closure	macro:stdlib.core_macros/for	unknown
+blocked-call-closure	macro:stdlib.eq/enum-eq-dispatch	unknown
+blocked-call-closure	macro:stdlib.eq/enum-eq-payloads	unknown
+blocked-call-closure	macro:stdlib.eq/eq	unknown
+blocked-call-closure	macro:stdlib.eq/eq-ref	unknown
+blocked-call-closure	macro:stdlib.eq/eq-value	unknown
+blocked-call-closure	macro:stdlib.eq/gen	unknown
+blocked-call-closure	macro:stdlib.eq/inline-eq	unknown
+blocked-call-closure	macro:stdlib.eq/owner-hook-name	unknown
+blocked-call-closure	macro:stdlib.eq/struct-eq-fields	unknown
+blocked-call-closure	macro:stdlib.eq/tuple-eq-elements	unknown
+blocked-call-closure	macro:stdlib.vector.generated.core.i64/push!	unknown
+blocked-call-closure	macro:stdlib.vector.generated.core.i64/set!	unknown
+blocked-call-closure	macro:stdlib.vector/vector	unknown
+call	function:main	function:stdlib.arena/destroy-safe!
+call	function:main	function:stdlib.arena/make
+call	function:main	function:stdlib.vector.generated.core.i64/len
+call	function:main	function:stdlib.vector.generated.core.i64/new
+call	function:stdlib.arena/current	extern:stdlib.arena/tl_arena_current
+call	function:stdlib.arena/current	function:stdlib.arena/from-raw-handle
+call	function:stdlib.arena/destroy	extern:stdlib.arena/tl_arena_destroy
+call	function:stdlib.arena/destroy	function:stdlib.arena/raw-handle
+call	function:stdlib.arena/destroy-safe!	extern:stdlib.arena/tl_arena_destroy
+call	function:stdlib.arena/destroy-safe!	function:stdlib.arena/raw-handle
+call	function:stdlib.arena/eq?	function:stdlib.arena/raw-handle
+call	function:stdlib.arena/make	extern:stdlib.arena/tl_arena_make
+call	function:stdlib.arena/make	function:stdlib.arena/from-raw-handle
+call	function:stdlib.arena/make-atomic	extern:stdlib.arena/tl_arena_make_atomic
+call	function:stdlib.arena/make-atomic	function:stdlib.arena/from-raw-handle
+call	function:stdlib.arena/mark	extern:stdlib.arena/tl_region_mark
+call	function:stdlib.arena/mark-eq?	function:stdlib.arena/mark-raw-handle
+call	function:stdlib.arena/phase	extern:stdlib.arena/tl_arena_set
+call	function:stdlib.arena/phase	function:stdlib.arena/current
+call	function:stdlib.arena/phase	function:stdlib.arena/mark
+call	function:stdlib.arena/phase	function:stdlib.arena/raw-handle
+call	function:stdlib.arena/rewind	extern:stdlib.arena/tl_region_reset
+call	function:stdlib.arena/rewind	function:stdlib.arena/mark-raw-handle
+call	function:stdlib.arena/rewind-safe!	extern:stdlib.arena/tl_arena_set
+call	function:stdlib.arena/rewind-safe!	extern:stdlib.arena/tl_region_reset
+call	function:stdlib.arena/rewind-safe!	function:stdlib.arena/current
+call	function:stdlib.arena/rewind-safe!	function:stdlib.arena/mark-raw-handle
+call	function:stdlib.arena/rewind-safe!	function:stdlib.arena/raw-handle
+call	function:stdlib.arena/set!	extern:stdlib.arena/tl_arena_set
+call	function:stdlib.arena/set!	function:stdlib.arena/raw-handle
+call	function:stdlib.comptime/borrowed-owner-hook	function:stdlib.comptime/comptime-error
+call	function:stdlib.comptime/comptime-error	function:stdlib.comptime/comptime-error
+call	function:stdlib.comptime/current-module	function:stdlib.comptime/comptime-error
+call	function:stdlib.comptime/error	function:stdlib.comptime/comptime-error
+call	function:stdlib.comptime/expr-array-ref	function:stdlib.comptime/expr-array-ref
+call	function:stdlib.comptime/expr-begin-unit	function:stdlib.comptime/expr-begin-unit
+call	function:stdlib.comptime/expr-binary-data	function:stdlib.comptime/expr-binary-data
+call	function:stdlib.comptime/expr-binding-clause-list->expr-list	function:stdlib.comptime/expr-binding-clause-list->expr-list
+call	function:stdlib.comptime/expr-binding-clause-list-nth	function:stdlib.comptime/expr-binding-clause-list-nth
+call	function:stdlib.comptime/expr-bool	function:stdlib.comptime/expr-bool
+call	function:stdlib.comptime/expr-borrow	function:stdlib.comptime/expr-borrow
+call	function:stdlib.comptime/expr-call	function:stdlib.comptime/expr-call
+call	function:stdlib.comptime/expr-call-args	function:stdlib.comptime/expr-list-empty
+call	function:stdlib.comptime/expr-clause-list->expr-list	function:stdlib.comptime/comptime-error
+call	function:stdlib.comptime/expr-clause-list-fold-if	function:stdlib.comptime/comptime-error
+call	function:stdlib.comptime/expr-clause-list-nth	function:stdlib.comptime/expr-clause-list-nth
+call	function:stdlib.comptime/expr-if	function:stdlib.comptime/expr-if
+call	function:stdlib.comptime/expr-int	function:stdlib.comptime/expr-int
+call	function:stdlib.comptime/expr-list-cons	function:stdlib.comptime/comptime-error
+call	function:stdlib.comptime/expr-list-empty	function:stdlib.comptime/expr-list-empty
+call	function:stdlib.comptime/expr-list-fold-if	function:stdlib.comptime/expr-list-fold-if
+call	function:stdlib.comptime/expr-list-nth	function:stdlib.comptime/expr-list-nth
+call	function:stdlib.comptime/expr-list-type-nth	function:stdlib.comptime/expr-list-nth
+call	function:stdlib.comptime/expr-match	function:stdlib.comptime/expr-match
+call	function:stdlib.comptime/expr-mut-borrow	function:stdlib.comptime/expr-mut-borrow
+call	function:stdlib.comptime/expr-mut-call0	function:stdlib.comptime/expr-mut-call0
+call	function:stdlib.comptime/expr-mut-call1	function:stdlib.comptime/expr-mut-call1
+call	function:stdlib.comptime/expr-mut-call2	function:stdlib.comptime/expr-mut-call2
+call	function:stdlib.comptime/expr-replace	function:stdlib.comptime/expr-replace
+call	function:stdlib.comptime/expr-shared-call1	function:stdlib.comptime/expr-shared-call1
+call	function:stdlib.comptime/expr-splice	function:stdlib.comptime/expr-splice
+call	function:stdlib.comptime/expr-string	function:stdlib.comptime/expr-string
+call	function:stdlib.comptime/expr-struct-get	function:stdlib.comptime/expr-struct-get
+call	function:stdlib.comptime/expr-struct-set	function:stdlib.comptime/expr-struct-set
+call	function:stdlib.comptime/expr-tuple-ref	function:stdlib.comptime/expr-tuple-ref
+call	function:stdlib.comptime/expr-var	function:stdlib.comptime/expr-var
+call	function:stdlib.comptime/match-arm	function:stdlib.comptime/match-arm
+call	function:stdlib.comptime/match-arm-list-cons	function:stdlib.comptime/comptime-error
+call	function:stdlib.comptime/match-arm-list-empty	function:stdlib.comptime/match-arm-list-empty
+call	function:stdlib.comptime/module-hook	function:stdlib.comptime/expr-var
+call	function:stdlib.comptime/module-hook	function:stdlib.comptime/string-concat
+call	function:stdlib.comptime/module-value-expr	function:stdlib.comptime/comptime-error
+call	function:stdlib.comptime/module-value-type	function:stdlib.comptime/comptime-error
+call	function:stdlib.comptime/pattern-binding	function:stdlib.comptime/pattern-binding
+call	function:stdlib.comptime/pattern-binding-typed	function:stdlib.comptime/pattern-binding
+call	function:stdlib.comptime/pattern-list-bindings	function:stdlib.comptime/pattern-list-bindings
+call	function:stdlib.comptime/pattern-list-cons	function:stdlib.comptime/comptime-error
+call	function:stdlib.comptime/pattern-list-empty	function:stdlib.comptime/pattern-list-empty
+call	function:stdlib.comptime/pattern-variant	function:stdlib.comptime/pattern-variant
+call	function:stdlib.comptime/pattern-wildcard	function:stdlib.comptime/pattern-wildcard
+call	function:stdlib.comptime/type-info	function:stdlib.comptime/type-info
+call	function:stdlib.vector.generated.core.i64/capacity	function:stdlib.vector.generated.core.i64/slots
+call	function:stdlib.vector.generated.core.i64/copy-range!	function:stdlib.vector.generated.core.i64/copy-range!
+call	function:stdlib.vector.generated.core.i64/get	function:stdlib.vector.generated.core.i64/len
+call	function:stdlib.vector.generated.core.i64/grow	function:stdlib.vector.generated.core.i64/allocate-slots
+call	function:stdlib.vector.generated.core.i64/grow	function:stdlib.vector.generated.core.i64/copy-range!
+call	function:stdlib.vector.generated.core.i64/new	function:stdlib.vector.generated.core.i64/with-capacity
+call	function:stdlib.vector.generated.core.i64/push-ref!	extern:stdlib.vector/tl_oob_abort
+call	function:stdlib.vector.generated.core.i64/push-ref!	function:stdlib.vector.generated.core.i64/grow
+call	function:stdlib.vector.generated.core.i64/view	function:stdlib.vector.generated.core.i64/len
+call	function:stdlib.vector.generated.core.i64/view	function:stdlib.vector.generated.core.i64/slots
+call	function:stdlib.vector.generated.core.i64/with-capacity	function:stdlib.vector.generated.core.i64/allocate-slots
+call	macro:stdlib.clone/clone-borrowed-value	function:stdlib.comptime/comptime-error
+call	macro:stdlib.clone/clone-borrowed-value	function:stdlib.comptime/expr-call
+call	macro:stdlib.clone/clone-borrowed-value	function:stdlib.comptime/expr-list-cons
+call	macro:stdlib.clone/clone-borrowed-value	function:stdlib.comptime/expr-list-empty
+call	macro:stdlib.clone/clone-borrowed-value	function:stdlib.comptime/string-append
+call	macro:stdlib.clone/clone-enum-root	function:stdlib.comptime/expr-list-cons
+call	macro:stdlib.clone/clone-enum-root	function:stdlib.comptime/expr-match
+call	macro:stdlib.clone/clone-enum-root	function:stdlib.comptime/expr-var
+call	macro:stdlib.clone/clone-enum-root	function:stdlib.comptime/match-arm
+call	macro:stdlib.clone/clone-enum-root	function:stdlib.comptime/match-arm-list-cons
+call	macro:stdlib.clone/clone-fixed-array	function:stdlib.comptime/comptime-error
+call	macro:stdlib.clone/clone-nominal-value	function:stdlib.comptime/comptime-error
+call	macro:stdlib.clone/clone-nominal-value	function:stdlib.comptime/expr-call
+call	macro:stdlib.clone/clone-nominal-value	function:stdlib.comptime/expr-list-cons
+call	macro:stdlib.clone/clone-nominal-value	function:stdlib.comptime/expr-list-empty
+call	macro:stdlib.clone/clone-nominal-value	function:stdlib.comptime/expr-list-nth
+call	macro:stdlib.clone/clone-nominal-value	function:stdlib.comptime/expr-string
+call	macro:stdlib.clone/clone-nominal-value	function:stdlib.comptime/expr-string-value
+call	macro:stdlib.clone/clone-nominal-value	function:stdlib.comptime/module-value-expr
+call	macro:stdlib.clone/clone-nominal-value	function:stdlib.comptime/module-value?
+call	macro:stdlib.clone/clone-nominal-value	function:stdlib.comptime/string-append
+call	macro:stdlib.clone/clone-nominal-value	function:stdlib.comptime/type-expr
+call	macro:stdlib.clone/clone-struct-root	function:stdlib.comptime/expr-call
+call	macro:stdlib.clone/clone-struct-root	function:stdlib.comptime/expr-list-cons
+call	macro:stdlib.clone/clone-tuple	function:stdlib.comptime/comptime-error
+call	macro:stdlib.clone/clone-value	function:stdlib.comptime/box-element-type
+call	macro:stdlib.clone/clone-value	function:stdlib.comptime/reference-element-type
+call	macro:stdlib.clone/deep	function:stdlib.comptime/expr-shared-let-scope
+call	macro:stdlib.clone/gen-clone	function:stdlib.comptime/comptime-error
+call	macro:stdlib.clone/gen-clone	function:stdlib.comptime/string-append
+call	macro:stdlib.clone/gen-clone-named	function:stdlib.comptime/comptime-error
+call	macro:stdlib.clone/gen-clone-named	function:stdlib.comptime/module-value?
+call	macro:stdlib.clone/gen-clone-named	function:stdlib.comptime/string-append
+call	macro:stdlib.clone/nominal-hook-name	function:stdlib.comptime/comptime-error
+call	macro:stdlib.clone/nominal-hook-name	function:stdlib.comptime/expr-string
+call	macro:stdlib.clone/nominal-hook-name	function:stdlib.comptime/expr-string-value
+call	macro:stdlib.clone/nominal-hook-name	function:stdlib.comptime/string-append
+call	macro:stdlib.clone/nominal-hook-name	function:stdlib.comptime/string-slice
+call	macro:stdlib.core_macros/__tl-project-field	function:stdlib.comptime/comptime-error
+call	macro:stdlib.core_macros/__tl-project-field	function:stdlib.comptime/expr-struct-get
+call	macro:stdlib.core_macros/__tl-project-field-name	function:stdlib.comptime/comptime-error
+call	macro:stdlib.core_macros/__tl-project-field-name	function:stdlib.comptime/expr-string-value
+call	macro:stdlib.core_macros/__tl-project-field-name	function:stdlib.comptime/expr-string?
+call	macro:stdlib.core_macros/__tl-project-field-name	function:stdlib.comptime/expr-struct-get
+call	macro:stdlib.core_macros/__tl-project-set-field	function:stdlib.comptime/comptime-error
+call	macro:stdlib.core_macros/__tl-project-set-field	function:stdlib.comptime/expr-struct-set
+call	macro:stdlib.core_macros/__tl-project-set-field-name	function:stdlib.comptime/comptime-error
+call	macro:stdlib.core_macros/__tl-project-set-field-name	function:stdlib.comptime/expr-string-value
+call	macro:stdlib.core_macros/__tl-project-set-field-name	function:stdlib.comptime/expr-string?
+call	macro:stdlib.core_macros/__tl-project-set-field-name	function:stdlib.comptime/expr-struct-set
+call	macro:stdlib.core_macros/all?	function:stdlib.comptime/comptime-error
+call	macro:stdlib.core_macros/all?	function:stdlib.comptime/expr-binding-clause-has-type?
+call	macro:stdlib.core_macros/and	function:stdlib.comptime/expr-bool
+call	macro:stdlib.core_macros/and	function:stdlib.comptime/expr-list-fold-if
+call	macro:stdlib.core_macros/any?	function:stdlib.comptime/comptime-error
+call	macro:stdlib.core_macros/any?	function:stdlib.comptime/expr-binding-clause-has-type?
+call	macro:stdlib.core_macros/cond	function:stdlib.comptime/expr-clause-list-fold-if
+call	macro:stdlib.core_macros/for	function:stdlib.comptime/comptime-error
+call	macro:stdlib.core_macros/for	function:stdlib.comptime/expr-begin-unit
+call	macro:stdlib.core_macros/for	function:stdlib.comptime/expr-binding-clause-has-type?
+call	macro:stdlib.core_macros/for	function:stdlib.comptime/expr-binding-clause-init
+call	macro:stdlib.core_macros/for	function:stdlib.comptime/expr-binding-clause-type
+call	macro:stdlib.core_macros/for	function:stdlib.comptime/expr-bool
+call	macro:stdlib.core_macros/for	function:stdlib.comptime/expr-for-owned-state
+call	macro:stdlib.core_macros/for	function:stdlib.comptime/expr-for-owned-step
+call	macro:stdlib.core_macros/for	function:stdlib.comptime/expr-for-owned-step-typed
+call	macro:stdlib.core_macros/for	function:stdlib.comptime/expr-let-scope
+call	macro:stdlib.core_macros/for	function:stdlib.comptime/expr-list-cons
+call	macro:stdlib.core_macros/for	function:stdlib.comptime/expr-list-empty
+call	macro:stdlib.core_macros/for	function:stdlib.comptime/expr-list-length
+call	macro:stdlib.core_macros/for	function:stdlib.comptime/expr-match
+call	macro:stdlib.core_macros/for	function:stdlib.comptime/expr-resource-scope
+call	macro:stdlib.core_macros/for	function:stdlib.comptime/expr-set-var
+call	macro:stdlib.core_macros/for	function:stdlib.comptime/expr-var
+call	macro:stdlib.core_macros/for	function:stdlib.comptime/expr-while
+call	macro:stdlib.core_macros/for	function:stdlib.comptime/match-arm
+call	macro:stdlib.core_macros/for	function:stdlib.comptime/match-arm-list-cons
+call	macro:stdlib.core_macros/for	function:stdlib.comptime/match-arm-list-empty
+call	macro:stdlib.core_macros/for	function:stdlib.comptime/pattern-binding-typed
+call	macro:stdlib.core_macros/for	function:stdlib.comptime/string-append
+call	macro:stdlib.core_macros/for	function:stdlib.comptime/string-slice
+call	macro:stdlib.core_macros/or	function:stdlib.comptime/expr-bool
+call	macro:stdlib.core_macros/or	function:stdlib.comptime/expr-list-fold-if
+call	macro:stdlib.core_macros/unless	function:stdlib.comptime/expr-list-length
+call	macro:stdlib.core_macros/unless	function:stdlib.comptime/expr-var
+call	macro:stdlib.core_macros/when	function:stdlib.comptime/expr-list-length
+call	macro:stdlib.core_macros/when	function:stdlib.comptime/expr-var
+call	macro:stdlib.eq/enum-eq-dispatch	function:stdlib.comptime/comptime-error
+call	macro:stdlib.eq/enum-eq-dispatch	function:stdlib.comptime/expr-match
+call	macro:stdlib.eq/enum-eq-dispatch	function:stdlib.comptime/match-arm
+call	macro:stdlib.eq/enum-eq-dispatch	function:stdlib.comptime/match-arm-list-cons
+call	macro:stdlib.eq/enum-eq-dispatch	function:stdlib.comptime/match-arm-list-empty
+call	macro:stdlib.eq/enum-eq-dispatch	function:stdlib.comptime/pattern-wildcard
+call	macro:stdlib.eq/enum-eq-payloads	function:stdlib.comptime/comptime-error
+call	macro:stdlib.eq/eq	function:stdlib.comptime/comptime-error
+call	macro:stdlib.eq/eq	function:stdlib.comptime/string-append
+call	macro:stdlib.eq/eq-ref	function:stdlib.comptime/expr-type
+call	macro:stdlib.eq/eq-value	function:stdlib.comptime/expr-type
+call	macro:stdlib.eq/gen	function:stdlib.comptime/comptime-error
+call	macro:stdlib.eq/gen	function:stdlib.comptime/string-append
+call	macro:stdlib.eq/gen-named	function:stdlib.comptime/comptime-error
+call	macro:stdlib.eq/gen-named	function:stdlib.comptime/module-value?
+call	macro:stdlib.eq/gen-named	function:stdlib.comptime/string-append
+call	macro:stdlib.eq/inline-eq	function:stdlib.comptime/comptime-error
+call	macro:stdlib.eq/inline-eq	function:stdlib.comptime/string-append
+call	macro:stdlib.eq/owner-hook-call	function:stdlib.comptime/expr-call
+call	macro:stdlib.eq/owner-hook-call	function:stdlib.comptime/expr-list-cons
+call	macro:stdlib.eq/owner-hook-call	function:stdlib.comptime/expr-list-empty
+call	macro:stdlib.eq/owner-hook-call	function:stdlib.comptime/expr-string-value
+call	macro:stdlib.eq/owner-hook-name	function:stdlib.comptime/comptime-error
+call	macro:stdlib.eq/owner-hook-name	function:stdlib.comptime/expr-string
+call	macro:stdlib.eq/owner-hook-name	function:stdlib.comptime/module-value?
+call	macro:stdlib.eq/owner-hook-name	function:stdlib.comptime/reference-element-type
+call	macro:stdlib.eq/owner-hook-name	function:stdlib.comptime/string-append
+call	macro:stdlib.eq/struct-eq-fields	function:stdlib.comptime/comptime-error
+call	macro:stdlib.eq/struct-eq-fields	function:stdlib.comptime/string-append
+call	macro:stdlib.eq/tuple-eq-elements	function:stdlib.comptime/comptime-error
+call	macro:stdlib.vector/vector	function:stdlib.comptime/expr-list-cons
+call	macro:stdlib.vector/vector	function:stdlib.comptime/expr-list-nth
+call	macro:stdlib.vector/vector	function:stdlib.comptime/expr-string
+call	macro:stdlib.vector/vector	function:stdlib.comptime/expr-string-value
+call	macro:stdlib.vector/vector	function:stdlib.comptime/expr-var
+call	macro:stdlib.vector/vector	function:stdlib.comptime/type-expr
+decl	enum:stdlib.comptime/Expr	enum	stdlib/comptime.tl	15	1	ordinary	-	-	-
+decl	enum:stdlib.comptime/Pattern	enum	stdlib/comptime.tl	58	1	ordinary	-	-	-
+decl	enum:stdlib.comptime/TypeInfo	enum	stdlib/comptime.tl	123	1	ordinary	-	-	-
+decl	extern:stdlib.arena/tl_arena_current	extern	stdlib/arena.tl	134	1	ordinary	-	-	-
+decl	extern:stdlib.arena/tl_arena_destroy	extern	stdlib/arena.tl	145	3	unsafe	-	-	-
+decl	extern:stdlib.arena/tl_arena_make	extern	stdlib/arena.tl	125	1	ordinary	-	-	-
+decl	extern:stdlib.arena/tl_arena_make_atomic	extern	stdlib/arena.tl	131	1	ordinary	-	-	-
+decl	extern:stdlib.arena/tl_arena_make_small	extern	stdlib/arena.tl	128	1	ordinary	-	-	-
+decl	extern:stdlib.arena/tl_arena_set	extern	stdlib/arena.tl	141	3	unsafe	-	-	-
+decl	extern:stdlib.arena/tl_region_mark	extern	stdlib/arena.tl	137	1	ordinary	-	-	-
+decl	extern:stdlib.arena/tl_region_reset	extern	stdlib/arena.tl	149	3	unsafe	-	-	-
+decl	extern:stdlib.vector/tl_oob_abort	extern	stdlib/vector.tl	96	1	ordinary	-	-	-
+decl	function:main	function	tools/stdlib-safety-audit/roots.tl	6	3	ordinary	-	-	-
+decl	function:stdlib.arena/current	function	stdlib/arena.tl	171	3	ordinary	-	-	-
+decl	function:stdlib.arena/destroy	function	stdlib/arena.tl	245	5	unsafe	-	-	-
+decl	function:stdlib.arena/destroy-safe!	function	stdlib/arena.tl	280	3	ordinary	-	-	-
+decl	function:stdlib.arena/eq?	function	stdlib/arena.tl	223	3	ordinary	-	-	-
+decl	function:stdlib.arena/from-raw-handle	function	stdlib/arena.tl	186	5	unsafe	-	-	-
+decl	function:stdlib.arena/make	function	stdlib/arena.tl	158	3	ordinary	-	-	-
+decl	function:stdlib.arena/make-atomic	function	stdlib/arena.tl	165	3	ordinary	-	-	-
+decl	function:stdlib.arena/mark	function	stdlib/arena.tl	178	3	ordinary	-	-	-
+decl	function:stdlib.arena/mark-eq?	function	stdlib/arena.tl	227	3	ordinary	-	-	-
+decl	function:stdlib.arena/mark-from-raw-handle	function	stdlib/arena.tl	194	5	unsafe	-	-	-
+decl	function:stdlib.arena/mark-raw-handle	function	stdlib/arena.tl	219	3	ordinary	-	-	-
+decl	function:stdlib.arena/phase	function	stdlib/arena.tl	203	3	ordinary	-	-	-
+decl	function:stdlib.arena/raw-handle	function	stdlib/arena.tl	215	3	ordinary	-	-	-
+decl	function:stdlib.arena/rewind	function	stdlib/arena.tl	254	5	unsafe	-	-	-
+decl	function:stdlib.arena/rewind-safe!	function	stdlib/arena.tl	263	3	ordinary	-	-	-
+decl	function:stdlib.arena/set!	function	stdlib/arena.tl	235	5	unsafe	-	-	-
+decl	function:stdlib.comptime/borrowed-owner-hook	function	stdlib/comptime.tl	488	3	ordinary	-	-	-
+decl	function:stdlib.comptime/box-element-type	function	stdlib/comptime.tl	461	3	ordinary	-	-	-
+decl	function:stdlib.comptime/comptime-error	function	stdlib/comptime.tl	277	3	ordinary	-	-	-
+decl	function:stdlib.comptime/current-module	function	stdlib/comptime.tl	475	3	ordinary	-	-	-
+decl	function:stdlib.comptime/error	function	stdlib/comptime.tl	281	3	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-array-ref	function	stdlib/comptime.tl	210	3	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-begin-unit	function	stdlib/comptime.tl	430	3	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-binary-data	function	stdlib/comptime.tl	151	3	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-binding-clause-has-type?	function	stdlib/comptime.tl	607	3	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-binding-clause-init	function	stdlib/comptime.tl	615	3	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-binding-clause-init-callee	function	stdlib/comptime.tl	623	3	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-binding-clause-list->expr-list	function	stdlib/comptime.tl	650	3	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-binding-clause-list-length	function	stdlib/comptime.tl	635	3	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-binding-clause-list-nth	function	stdlib/comptime.tl	644	3	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-binding-clause-name	function	stdlib/comptime.tl	603	3	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-binding-clause-type	function	stdlib/comptime.tl	611	3	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-bool	function	stdlib/comptime.tl	136	3	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-bool-value	function	stdlib/comptime.tl	527	3	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-bool?	function	stdlib/comptime.tl	521	3	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-borrow	function	stdlib/comptime.tl	200	3	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-call	function	stdlib/comptime.tl	228	3	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-call-args	function	stdlib/comptime.tl	629	3	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-clause-first	function	stdlib/comptime.tl	575	3	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-clause-list->expr-list	function	stdlib/comptime.tl	598	3	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-clause-list-fold-if	function	stdlib/comptime.tl	316	3	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-clause-list-length	function	stdlib/comptime.tl	585	3	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-clause-list-nth	function	stdlib/comptime.tl	592	3	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-clause-second	function	stdlib/comptime.tl	580	3	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-for-owned-state	function	stdlib/comptime.tl	402	3	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-for-owned-step	function	stdlib/comptime.tl	411	3	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-for-owned-step-typed	function	stdlib/comptime.tl	421	3	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-if	function	stdlib/comptime.tl	289	3	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-if-cond	function	stdlib/comptime.tl	539	3	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-if-else	function	stdlib/comptime.tl	551	3	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-if-then	function	stdlib/comptime.tl	545	3	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-if?	function	stdlib/comptime.tl	533	3	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-int	function	stdlib/comptime.tl	140	3	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-lambda1	function	stdlib/comptime.tl	191	3	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-let-scope	function	stdlib/comptime.tl	383	3	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-list-cons	function	stdlib/comptime.tl	223	3	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-list-empty	function	stdlib/comptime.tl	219	3	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-list-fold-if	function	stdlib/comptime.tl	303	3	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-list-length	function	stdlib/comptime.tl	560	3	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-list-nth	function	stdlib/comptime.tl	567	3	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-list-type-nth	function	stdlib/comptime.tl	571	3	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-match	function	stdlib/comptime.tl	366	3	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-mut-borrow	function	stdlib/comptime.tl	205	3	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-mut-call0	function	stdlib/comptime.tl	240	3	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-mut-call1	function	stdlib/comptime.tl	244	3	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-mut-call2	function	stdlib/comptime.tl	252	3	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-not	function	stdlib/comptime.tl	434	3	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-replace	function	stdlib/comptime.tl	215	3	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-resource-scope	function	stdlib/comptime.tl	379	3	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-set-var	function	stdlib/comptime.tl	425	3	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-shared-call1	function	stdlib/comptime.tl	236	3	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-shared-let-scope	function	stdlib/comptime.tl	392	3	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-splice	function	stdlib/comptime.tl	285	3	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-string	function	stdlib/comptime.tl	144	3	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-string-value	function	stdlib/comptime.tl	167	3	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-string?	function	stdlib/comptime.tl	159	3	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-struct-get	function	stdlib/comptime.tl	175	3	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-struct-set	function	stdlib/comptime.tl	195	3	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-tuple-ref	function	stdlib/comptime.tl	179	3	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-type	function	stdlib/comptime.tl	447	3	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-var	function	stdlib/comptime.tl	171	3	ordinary	-	-	-
+decl	function:stdlib.comptime/expr-while	function	stdlib/comptime.tl	438	3	ordinary	-	-	-
+decl	function:stdlib.comptime/function-shared-borrow-returns-string?	function	stdlib/comptime.tl	504	3	ordinary	-	-	-
+decl	function:stdlib.comptime/int->string	function	stdlib/comptime.tl	272	3	ordinary	-	-	-
+decl	function:stdlib.comptime/match-arm	function	stdlib/comptime.tl	353	3	ordinary	-	-	-
+decl	function:stdlib.comptime/match-arm-list-cons	function	stdlib/comptime.tl	361	3	ordinary	-	-	-
+decl	function:stdlib.comptime/match-arm-list-empty	function	stdlib/comptime.tl	357	3	ordinary	-	-	-
+decl	function:stdlib.comptime/module-export-macro?	function	stdlib/comptime.tl	508	3	ordinary	-	-	-
+decl	function:stdlib.comptime/module-hook	function	stdlib/comptime.tl	514	3	ordinary	-	-	-
+decl	function:stdlib.comptime/module-name	function	stdlib/comptime.tl	470	3	ordinary	-	-	-
+decl	function:stdlib.comptime/module-value-expr	function	stdlib/comptime.tl	498	3	ordinary	-	-	-
+decl	function:stdlib.comptime/module-value-type	function	stdlib/comptime.tl	493	3	ordinary	-	-	-
+decl	function:stdlib.comptime/module-value?	function	stdlib/comptime.tl	479	3	ordinary	-	-	-
+decl	function:stdlib.comptime/pattern-binding	function	stdlib/comptime.tl	325	3	ordinary	-	-	-
+decl	function:stdlib.comptime/pattern-binding-typed	function	stdlib/comptime.tl	332	3	ordinary	-	-	-
+decl	function:stdlib.comptime/pattern-list-bindings	function	stdlib/comptime.tl	349	3	ordinary	-	-	-
+decl	function:stdlib.comptime/pattern-list-cons	function	stdlib/comptime.tl	344	3	ordinary	-	-	-
+decl	function:stdlib.comptime/pattern-list-empty	function	stdlib/comptime.tl	340	3	ordinary	-	-	-
+decl	function:stdlib.comptime/pattern-variant	function	stdlib/comptime.tl	336	3	ordinary	-	-	-
+decl	function:stdlib.comptime/pattern-wildcard	function	stdlib/comptime.tl	321	3	ordinary	-	-	-
+decl	function:stdlib.comptime/reference-element-type	function	stdlib/comptime.tl	466	3	ordinary	-	-	-
+decl	function:stdlib.comptime/string-append	function	stdlib/comptime.tl	262	3	ordinary	-	-	-
+decl	function:stdlib.comptime/string-concat	function	stdlib/comptime.tl	257	3	ordinary	-	-	-
+decl	function:stdlib.comptime/string-slice	function	stdlib/comptime.tl	268	3	ordinary	-	-	-
+decl	function:stdlib.comptime/syntax-name-fresh	function	stdlib/comptime.tl	443	3	ordinary	-	-	-
+decl	function:stdlib.comptime/type-expr	function	stdlib/comptime.tl	452	3	ordinary	-	-	-
+decl	function:stdlib.comptime/type-info	function	stdlib/comptime.tl	456	3	ordinary	-	-	-
+decl	function:stdlib.vector.generated.core.i64/allocate-slots	function	tools/stdlib-safety-audit/roots.tl	3	1	ordinary	stdlib.vector/vector	allocate-slots	stdlib.vector:stdlib.vector/vector(type_i64;syntax:sym:string_4_99_111_114_101)
+decl	function:stdlib.vector.generated.core.i64/capacity	function	tools/stdlib-safety-audit/roots.tl	3	1	ordinary	stdlib.vector/vector	capacity	stdlib.vector:stdlib.vector/vector(type_i64;syntax:sym:string_4_99_111_114_101)
+decl	function:stdlib.vector.generated.core.i64/copy-range!	function	tools/stdlib-safety-audit/roots.tl	3	1	unsafe	stdlib.vector/vector	copy-range!	stdlib.vector:stdlib.vector/vector(type_i64;syntax:sym:string_4_99_111_114_101)
+decl	function:stdlib.vector.generated.core.i64/get	function	tools/stdlib-safety-audit/roots.tl	3	1	ordinary	stdlib.vector/vector	get	stdlib.vector:stdlib.vector/vector(type_i64;syntax:sym:string_4_99_111_114_101)
+decl	function:stdlib.vector.generated.core.i64/grow	function	tools/stdlib-safety-audit/roots.tl	3	1	ordinary	stdlib.vector/vector	grow	stdlib.vector:stdlib.vector/vector(type_i64;syntax:sym:string_4_99_111_114_101)
+decl	function:stdlib.vector.generated.core.i64/len	function	tools/stdlib-safety-audit/roots.tl	3	1	ordinary	stdlib.vector/vector	len	stdlib.vector:stdlib.vector/vector(type_i64;syntax:sym:string_4_99_111_114_101)
+decl	function:stdlib.vector.generated.core.i64/new	function	tools/stdlib-safety-audit/roots.tl	3	1	ordinary	stdlib.vector/vector	new	stdlib.vector:stdlib.vector/vector(type_i64;syntax:sym:string_4_99_111_114_101)
+decl	function:stdlib.vector.generated.core.i64/push-ref!	function	tools/stdlib-safety-audit/roots.tl	3	1	ordinary	stdlib.vector/vector	push-ref!	stdlib.vector:stdlib.vector/vector(type_i64;syntax:sym:string_4_99_111_114_101)
+decl	function:stdlib.vector.generated.core.i64/set-ref!	function	tools/stdlib-safety-audit/roots.tl	3	1	ordinary	stdlib.vector/vector	set-ref!	stdlib.vector:stdlib.vector/vector(type_i64;syntax:sym:string_4_99_111_114_101)
+decl	function:stdlib.vector.generated.core.i64/slots	function	tools/stdlib-safety-audit/roots.tl	3	1	ordinary	stdlib.vector/vector	slots	stdlib.vector:stdlib.vector/vector(type_i64;syntax:sym:string_4_99_111_114_101)
+decl	function:stdlib.vector.generated.core.i64/view	function	tools/stdlib-safety-audit/roots.tl	3	1	ordinary	stdlib.vector/vector	view	stdlib.vector:stdlib.vector/vector(type_i64;syntax:sym:string_4_99_111_114_101)
+decl	function:stdlib.vector.generated.core.i64/view-mut	function	tools/stdlib-safety-audit/roots.tl	3	1	ordinary	stdlib.vector/vector	view-mut	stdlib.vector:stdlib.vector/vector(type_i64;syntax:sym:string_4_99_111_114_101)
+decl	function:stdlib.vector.generated.core.i64/with-capacity	function	tools/stdlib-safety-audit/roots.tl	3	1	ordinary	stdlib.vector/vector	with-capacity	stdlib.vector:stdlib.vector/vector(type_i64;syntax:sym:string_4_99_111_114_101)
+decl	macro:stdlib.clone/clone-borrowed-value	macro	stdlib/clone.tl	614	3	ordinary	-	-	-
+decl	macro:stdlib.clone/clone-enum-root	macro	stdlib/clone.tl	859	3	ordinary	-	-	-
+decl	macro:stdlib.clone/clone-fixed-array	macro	stdlib/clone.tl	20	3	ordinary	-	-	-
+decl	macro:stdlib.clone/clone-nominal-value	macro	stdlib/clone.tl	292	3	ordinary	-	-	-
+decl	macro:stdlib.clone/clone-struct-root	macro	stdlib/clone.tl	827	3	ordinary	-	-	-
+decl	macro:stdlib.clone/clone-tuple	macro	stdlib/clone.tl	86	3	ordinary	-	-	-
+decl	macro:stdlib.clone/clone-value	macro	stdlib/clone.tl	533	3	ordinary	-	-	-
+decl	macro:stdlib.clone/deep	macro	stdlib/clone.tl	777	3	ordinary	-	-	-
+decl	macro:stdlib.clone/gen-clone	macro	stdlib/clone.tl	930	3	ordinary	-	-	-
+decl	macro:stdlib.clone/gen-clone-named	macro	stdlib/clone.tl	972	3	ordinary	-	-	-
+decl	macro:stdlib.clone/nominal-hook-name	macro	stdlib/clone.tl	151	3	ordinary	-	-	-
+decl	macro:stdlib.core_macros/+=	macro	stdlib/core_macros.tl	193	3	ordinary	-	-	-
+decl	macro:stdlib.core_macros/-=	macro	stdlib/core_macros.tl	208	3	ordinary	-	-	-
+decl	macro:stdlib.core_macros/__tl-box-place	macro	stdlib/core_macros.tl	81	3	ordinary	-	-	-
+decl	macro:stdlib.core_macros/__tl-clone-out	macro	stdlib/core_macros.tl	94	3	ordinary	-	-	-
+decl	macro:stdlib.core_macros/__tl-project-field	macro	stdlib/core_macros.tl	38	3	ordinary	-	-	-
+decl	macro:stdlib.core_macros/__tl-project-field-name	macro	stdlib/core_macros.tl	58	3	ordinary	-	-	-
+decl	macro:stdlib.core_macros/__tl-project-set-field	macro	stdlib/core_macros.tl	48	3	ordinary	-	-	-
+decl	macro:stdlib.core_macros/__tl-project-set-field-name	macro	stdlib/core_macros.tl	69	3	ordinary	-	-	-
+decl	macro:stdlib.core_macros/all?	macro	stdlib/core_macros.tl	258	3	ordinary	-	-	-
+decl	macro:stdlib.core_macros/and	macro	stdlib/core_macros.tl	101	3	ordinary	-	-	-
+decl	macro:stdlib.core_macros/any?	macro	stdlib/core_macros.tl	224	3	ordinary	-	-	-
+decl	macro:stdlib.core_macros/cond	macro	stdlib/core_macros.tl	180	3	ordinary	-	-	-
+decl	macro:stdlib.core_macros/for	macro	stdlib/core_macros.tl	312	3	ordinary	-	-	-
+decl	macro:stdlib.core_macros/or	macro	stdlib/core_macros.tl	112	3	ordinary	-	-	-
+decl	macro:stdlib.core_macros/unless	macro	stdlib/core_macros.tl	133	3	ordinary	-	-	-
+decl	macro:stdlib.core_macros/when	macro	stdlib/core_macros.tl	122	3	ordinary	-	-	-
+decl	macro:stdlib.eq/enum-eq-dispatch	macro	stdlib/eq.tl	218	3	ordinary	-	-	-
+decl	macro:stdlib.eq/enum-eq-payloads	macro	stdlib/eq.tl	172	3	ordinary	-	-	-
+decl	macro:stdlib.eq/eq	macro	stdlib/eq.tl	523	3	ordinary	-	-	-
+decl	macro:stdlib.eq/eq-ref	macro	stdlib/eq.tl	34	3	ordinary	-	-	-
+decl	macro:stdlib.eq/eq-value	macro	stdlib/eq.tl	41	3	ordinary	-	-	-
+decl	macro:stdlib.eq/gen	macro	stdlib/eq.tl	457	3	ordinary	-	-	-
+decl	macro:stdlib.eq/gen-named	macro	stdlib/eq.tl	493	3	ordinary	-	-	-
+decl	macro:stdlib.eq/inline-eq	macro	stdlib/eq.tl	128	3	ordinary	-	-	-
+decl	macro:stdlib.eq/inline-fixed-array-eq	macro	stdlib/eq.tl	111	3	ordinary	-	-	-
+decl	macro:stdlib.eq/owner-eq	macro	stdlib/eq.tl	274	3	ordinary	-	-	-
+decl	macro:stdlib.eq/owner-hook-call	macro	stdlib/eq.tl	431	3	ordinary	-	-	-
+decl	macro:stdlib.eq/owner-hook-name	macro	stdlib/eq.tl	291	3	ordinary	-	-	-
+decl	macro:stdlib.eq/struct-eq-fields	macro	stdlib/eq.tl	53	3	ordinary	-	-	-
+decl	macro:stdlib.eq/tuple-eq-elements	macro	stdlib/eq.tl	87	3	ordinary	-	-	-
+decl	macro:stdlib.vector.generated.core.i64/push!	macro	tools/stdlib-safety-audit/roots.tl	3	1	ordinary	stdlib.vector/vector	push!	stdlib.vector:stdlib.vector/vector(type_i64;syntax:sym:string_4_99_111_114_101)
+decl	macro:stdlib.vector.generated.core.i64/set!	macro	tools/stdlib-safety-audit/roots.tl	3	1	ordinary	stdlib.vector/vector	set!	stdlib.vector:stdlib.vector/vector(type_i64;syntax:sym:string_4_99_111_114_101)
+decl	macro:stdlib.vector/vector	macro	stdlib/vector.tl	114	3	ordinary	-	-	-
+decl	struct:stdlib.arena/Arena	struct	stdlib/arena.tl	112	1	ordinary	-	-	-
+decl	struct:stdlib.arena/ArenaMark	struct	stdlib/arena.tl	116	1	ordinary	-	-	-
+decl	struct:stdlib.arena/ArenaPhase	struct	stdlib/arena.tl	120	1	ordinary	-	-	-
+decl	struct:stdlib.comptime/ExprBindingClause	struct	stdlib/comptime.tl	46	1	ordinary	-	-	-
+decl	struct:stdlib.comptime/ExprBindingClauseList	struct	stdlib/comptime.tl	53	1	ordinary	-	-	-
+decl	struct:stdlib.comptime/ExprClause	struct	stdlib/comptime.tl	36	1	ordinary	-	-	-
+decl	struct:stdlib.comptime/ExprClauseList	struct	stdlib/comptime.tl	41	1	ordinary	-	-	-
+decl	struct:stdlib.comptime/ExprList	struct	stdlib/comptime.tl	29	1	ordinary	-	-	-
+decl	struct:stdlib.comptime/MatchArm	struct	stdlib/comptime.tl	69	1	ordinary	-	-	-
+decl	struct:stdlib.comptime/MatchArmList	struct	stdlib/comptime.tl	74	1	ordinary	-	-	-
+decl	struct:stdlib.comptime/PatternList	struct	stdlib/comptime.tl	64	1	ordinary	-	-	-
+decl	struct:stdlib.comptime/TypeField	struct	stdlib/comptime.tl	84	1	ordinary	-	-	-
+decl	struct:stdlib.comptime/TypeFieldList	struct	stdlib/comptime.tl	89	1	ordinary	-	-	-
+decl	struct:stdlib.comptime/TypeInfoList	struct	stdlib/comptime.tl	79	1	ordinary	-	-	-
+decl	struct:stdlib.comptime/TypeParam	struct	stdlib/comptime.tl	113	1	ordinary	-	-	-
+decl	struct:stdlib.comptime/TypeParamList	struct	stdlib/comptime.tl	118	1	ordinary	-	-	-
+decl	struct:stdlib.comptime/TypeVariant	struct	stdlib/comptime.tl	103	1	ordinary	-	-	-
+decl	struct:stdlib.comptime/TypeVariantList	struct	stdlib/comptime.tl	108	1	ordinary	-	-	-
+decl	struct:stdlib.comptime/TypeVariantPayload	struct	stdlib/comptime.tl	94	1	ordinary	-	-	-
+decl	struct:stdlib.comptime/TypeVariantPayloadList	struct	stdlib/comptime.tl	98	1	ordinary	-	-	-
+decl	struct:stdlib.vector.generated.core.i64/Vec	struct	tools/stdlib-safety-audit/roots.tl	0	0	ordinary	stdlib.vector/vector	Vec	stdlib.vector:stdlib.vector/vector(type_i64;syntax:sym:string_4_99_111_114_101)
+extern-link	extern:stdlib.arena/tl_arena_current	tl_arena_current
+extern-link	extern:stdlib.arena/tl_arena_destroy	tl_arena_destroy
+extern-link	extern:stdlib.arena/tl_arena_make	tl_arena_make
+extern-link	extern:stdlib.arena/tl_arena_make_atomic	tl_arena_make_atomic
+extern-link	extern:stdlib.arena/tl_arena_make_small	tl_arena_make_small
+extern-link	extern:stdlib.arena/tl_arena_set	tl_arena_set
+extern-link	extern:stdlib.arena/tl_region_mark	tl_region_mark
+extern-link	extern:stdlib.arena/tl_region_reset	tl_region_reset
+extern-link	extern:stdlib.vector/tl_oob_abort	tl_oob_abort
+operation	function:main	surface:begin
+operation	function:stdlib.arena/current	surface:unsafe
+operation	function:stdlib.arena/destroy	surface:unsafe
+operation	function:stdlib.arena/destroy-safe!	surface:unsafe
+operation	function:stdlib.arena/eq?	surface:=
+operation	function:stdlib.arena/from-raw-handle	surface:unsafe
+operation	function:stdlib.arena/make	surface:unsafe
+operation	function:stdlib.arena/make-atomic	surface:unsafe
+operation	function:stdlib.arena/mark-eq?	surface:=
+operation	function:stdlib.arena/phase	surface:begin
+operation	function:stdlib.arena/phase	surface:unsafe
+operation	function:stdlib.arena/rewind	surface:unsafe
+operation	function:stdlib.arena/rewind-safe!	surface:unsafe
+operation	function:stdlib.arena/set!	surface:unsafe
+operation	function:stdlib.vector.generated.core.i64/allocate-slots	surface:__tl_make-array
+operation	function:stdlib.vector.generated.core.i64/capacity	surface:array-length
+operation	function:stdlib.vector.generated.core.i64/copy-range!	surface:+
+operation	function:stdlib.vector.generated.core.i64/copy-range!	surface:>=
+operation	function:stdlib.vector.generated.core.i64/copy-range!	surface:__tl_array-set!
+operation	function:stdlib.vector.generated.core.i64/copy-range!	surface:begin
+operation	function:stdlib.vector.generated.core.i64/copy-range!	surface:if
+operation	function:stdlib.vector.generated.core.i64/copy-range!	surface:ptr-offset
+operation	function:stdlib.vector.generated.core.i64/copy-range!	surface:ptr-read
+operation	function:stdlib.vector.generated.core.i64/copy-range!	surface:unsafe
+operation	function:stdlib.vector.generated.core.i64/get	surface:<
+operation	function:stdlib.vector.generated.core.i64/get	surface:>=
+operation	function:stdlib.vector.generated.core.i64/get	surface:array-ref
+operation	function:stdlib.vector.generated.core.i64/get	surface:if
+operation	function:stdlib.vector.generated.core.i64/grow	surface:*
+operation	function:stdlib.vector.generated.core.i64/grow	surface:<
+operation	function:stdlib.vector.generated.core.i64/grow	surface:__tl_array-data
+operation	function:stdlib.vector.generated.core.i64/grow	surface:array-length
+operation	function:stdlib.vector.generated.core.i64/grow	surface:begin
+operation	function:stdlib.vector.generated.core.i64/grow	surface:if
+operation	function:stdlib.vector.generated.core.i64/grow	surface:unsafe
+operation	function:stdlib.vector.generated.core.i64/push-ref!	surface:+
+operation	function:stdlib.vector.generated.core.i64/push-ref!	surface:<
+operation	function:stdlib.vector.generated.core.i64/push-ref!	surface:=
+operation	function:stdlib.vector.generated.core.i64/push-ref!	surface:__tl_array-data
+operation	function:stdlib.vector.generated.core.i64/push-ref!	surface:array-length
+operation	function:stdlib.vector.generated.core.i64/push-ref!	surface:begin
+operation	function:stdlib.vector.generated.core.i64/push-ref!	surface:cast
+operation	function:stdlib.vector.generated.core.i64/push-ref!	surface:if
+operation	function:stdlib.vector.generated.core.i64/push-ref!	surface:ptr-offset
+operation	function:stdlib.vector.generated.core.i64/push-ref!	surface:ptr-write!
+operation	function:stdlib.vector.generated.core.i64/push-ref!	surface:unsafe
+operation	function:stdlib.vector.generated.core.i64/set-ref!	surface:<
+operation	function:stdlib.vector.generated.core.i64/set-ref!	surface:>=
+operation	function:stdlib.vector.generated.core.i64/set-ref!	surface:__tl_array-set!
+operation	function:stdlib.vector.generated.core.i64/set-ref!	surface:if
+operation	function:stdlib.vector.generated.core.i64/view	surface:slice-view
+operation	function:stdlib.vector.generated.core.i64/view-mut	surface:slice-mut-view
+operation	function:stdlib.vector.generated.core.i64/with-capacity	surface:<
+operation	function:stdlib.vector.generated.core.i64/with-capacity	surface:if
+operation	macro:stdlib.clone/clone-borrowed-value	surface:begin
+operation	macro:stdlib.clone/clone-borrowed-value	surface:if
+operation	macro:stdlib.clone/clone-borrowed-value	surface:quasiquote
+operation	macro:stdlib.clone/clone-borrowed-value	surface:string-eq
+operation	macro:stdlib.clone/clone-enum-root	surface:-
+operation	macro:stdlib.clone/clone-enum-root	surface:>=
+operation	macro:stdlib.clone/clone-enum-root	surface:begin
+operation	macro:stdlib.clone/clone-enum-root	surface:quasiquote
+operation	macro:stdlib.clone/clone-enum-root	surface:while
+operation	macro:stdlib.clone/clone-fixed-array	surface:>=
+operation	macro:stdlib.clone/clone-fixed-array	surface:array-length
+operation	macro:stdlib.clone/clone-fixed-array	surface:if
+operation	macro:stdlib.clone/clone-fixed-array	surface:quasiquote
+operation	macro:stdlib.clone/clone-nominal-value	surface:+
+operation	macro:stdlib.clone/clone-nominal-value	surface:<
+operation	macro:stdlib.clone/clone-nominal-value	surface:begin
+operation	macro:stdlib.clone/clone-nominal-value	surface:if
+operation	macro:stdlib.clone/clone-nominal-value	surface:quasiquote
+operation	macro:stdlib.clone/clone-nominal-value	surface:string-eq
+operation	macro:stdlib.clone/clone-nominal-value	surface:while
+operation	macro:stdlib.clone/clone-struct-root	surface:-
+operation	macro:stdlib.clone/clone-struct-root	surface:>=
+operation	macro:stdlib.clone/clone-struct-root	surface:begin
+operation	macro:stdlib.clone/clone-struct-root	surface:quasiquote
+operation	macro:stdlib.clone/clone-struct-root	surface:while
+operation	macro:stdlib.clone/clone-tuple	surface:>=
+operation	macro:stdlib.clone/clone-tuple	surface:if
+operation	macro:stdlib.clone/clone-tuple	surface:quasiquote
+operation	macro:stdlib.clone/clone-value	surface:if
+operation	macro:stdlib.clone/clone-value	surface:quasiquote
+operation	macro:stdlib.clone/clone-value	surface:string-eq
+operation	macro:stdlib.clone/deep	surface:if
+operation	macro:stdlib.clone/deep	surface:quasiquote
+operation	macro:stdlib.clone/gen-clone	surface:begin
+operation	macro:stdlib.clone/gen-clone	surface:if
+operation	macro:stdlib.clone/gen-clone	surface:quasiquote
+operation	macro:stdlib.clone/gen-clone	surface:string-eq
+operation	macro:stdlib.clone/gen-clone-named	surface:begin
+operation	macro:stdlib.clone/gen-clone-named	surface:if
+operation	macro:stdlib.clone/gen-clone-named	surface:quasiquote
+operation	macro:stdlib.clone/nominal-hook-name	surface:+
+operation	macro:stdlib.clone/nominal-hook-name	surface:-
+operation	macro:stdlib.clone/nominal-hook-name	surface:<
+operation	macro:stdlib.clone/nominal-hook-name	surface:=
+operation	macro:stdlib.clone/nominal-hook-name	surface:begin
+operation	macro:stdlib.clone/nominal-hook-name	surface:if
+operation	macro:stdlib.clone/nominal-hook-name	surface:while
+operation	macro:stdlib.core_macros/+=	surface:quasiquote
+operation	macro:stdlib.core_macros/-=	surface:quasiquote
+operation	macro:stdlib.core_macros/__tl-box-place	surface:quasiquote
+operation	macro:stdlib.core_macros/__tl-clone-out	surface:quasiquote
+operation	macro:stdlib.core_macros/__tl-project-field-name	surface:if
+operation	macro:stdlib.core_macros/__tl-project-set-field-name	surface:if
+operation	macro:stdlib.core_macros/all?	surface:=
+operation	macro:stdlib.core_macros/all?	surface:if
+operation	macro:stdlib.core_macros/all?	surface:quasiquote
+operation	macro:stdlib.core_macros/any?	surface:=
+operation	macro:stdlib.core_macros/any?	surface:if
+operation	macro:stdlib.core_macros/any?	surface:quasiquote
+operation	macro:stdlib.core_macros/cond	surface:quasiquote
+operation	macro:stdlib.core_macros/for	surface:+
+operation	macro:stdlib.core_macros/for	surface:-
+operation	macro:stdlib.core_macros/for	surface:<
+operation	macro:stdlib.core_macros/for	surface:=
+operation	macro:stdlib.core_macros/for	surface:>=
+operation	macro:stdlib.core_macros/for	surface:begin
+operation	macro:stdlib.core_macros/for	surface:if
+operation	macro:stdlib.core_macros/for	surface:quasiquote
+operation	macro:stdlib.core_macros/for	surface:string-eq
+operation	macro:stdlib.core_macros/for	surface:while
+operation	macro:stdlib.core_macros/unless	surface:=
+operation	macro:stdlib.core_macros/unless	surface:if
+operation	macro:stdlib.core_macros/unless	surface:quasiquote
+operation	macro:stdlib.core_macros/when	surface:=
+operation	macro:stdlib.core_macros/when	surface:if
+operation	macro:stdlib.core_macros/when	surface:quasiquote
+operation	macro:stdlib.eq/enum-eq-dispatch	surface:>=
+operation	macro:stdlib.eq/enum-eq-dispatch	surface:if
+operation	macro:stdlib.eq/enum-eq-dispatch	surface:quasiquote
+operation	macro:stdlib.eq/enum-eq-payloads	surface:>=
+operation	macro:stdlib.eq/enum-eq-payloads	surface:if
+operation	macro:stdlib.eq/enum-eq-payloads	surface:quasiquote
+operation	macro:stdlib.eq/eq	surface:begin
+operation	macro:stdlib.eq/eq	surface:if
+operation	macro:stdlib.eq/eq	surface:quasiquote
+operation	macro:stdlib.eq/eq-ref	surface:quasiquote
+operation	macro:stdlib.eq/eq-value	surface:quasiquote
+operation	macro:stdlib.eq/gen	surface:begin
+operation	macro:stdlib.eq/gen	surface:if
+operation	macro:stdlib.eq/gen	surface:quasiquote
+operation	macro:stdlib.eq/gen	surface:string-eq
+operation	macro:stdlib.eq/gen-named	surface:begin
+operation	macro:stdlib.eq/gen-named	surface:if
+operation	macro:stdlib.eq/gen-named	surface:quasiquote
+operation	macro:stdlib.eq/inline-eq	surface:if
+operation	macro:stdlib.eq/inline-eq	surface:quasiquote
+operation	macro:stdlib.eq/inline-fixed-array-eq	surface:quasiquote
+operation	macro:stdlib.eq/owner-eq	surface:quasiquote
+operation	macro:stdlib.eq/owner-hook-call	surface:if
+operation	macro:stdlib.eq/owner-hook-call	surface:quasiquote
+operation	macro:stdlib.eq/owner-hook-call	surface:string-eq
+operation	macro:stdlib.eq/owner-hook-name	surface:=
+operation	macro:stdlib.eq/owner-hook-name	surface:begin
+operation	macro:stdlib.eq/owner-hook-name	surface:if
+operation	macro:stdlib.eq/owner-hook-name	surface:string-eq
+operation	macro:stdlib.eq/struct-eq-fields	surface:>=
+operation	macro:stdlib.eq/struct-eq-fields	surface:if
+operation	macro:stdlib.eq/struct-eq-fields	surface:quasiquote
+operation	macro:stdlib.eq/struct-eq-fields	surface:string-eq
+operation	macro:stdlib.eq/tuple-eq-elements	surface:>=
+operation	macro:stdlib.eq/tuple-eq-elements	surface:if
+operation	macro:stdlib.eq/tuple-eq-elements	surface:quasiquote
+operation	macro:stdlib.vector/vector	surface:+
+operation	macro:stdlib.vector/vector	surface:<
+operation	macro:stdlib.vector/vector	surface:begin
+operation	macro:stdlib.vector/vector	surface:if
+operation	macro:stdlib.vector/vector	surface:quasiquote
+operation	macro:stdlib.vector/vector	surface:string-eq
+operation	macro:stdlib.vector/vector	surface:while
+reaches-operation	function:main	surface:<
+reaches-operation	function:main	surface:__tl_make-array
+reaches-operation	function:main	surface:begin
+reaches-operation	function:main	surface:if
+reaches-operation	function:main	surface:unsafe
+reaches-operation	function:stdlib.arena/current	surface:unsafe
+reaches-operation	function:stdlib.arena/destroy	surface:unsafe
+reaches-operation	function:stdlib.arena/destroy-safe!	surface:unsafe
+reaches-operation	function:stdlib.arena/eq?	surface:=
+reaches-operation	function:stdlib.arena/from-raw-handle	surface:unsafe
+reaches-operation	function:stdlib.arena/make	surface:unsafe
+reaches-operation	function:stdlib.arena/make-atomic	surface:unsafe
+reaches-operation	function:stdlib.arena/mark-eq?	surface:=
+reaches-operation	function:stdlib.arena/phase	surface:begin
+reaches-operation	function:stdlib.arena/phase	surface:unsafe
+reaches-operation	function:stdlib.arena/rewind	surface:unsafe
+reaches-operation	function:stdlib.arena/rewind-safe!	surface:unsafe
+reaches-operation	function:stdlib.arena/set!	surface:unsafe
+reaches-operation	function:stdlib.vector.generated.core.i64/allocate-slots	surface:__tl_make-array
+reaches-operation	function:stdlib.vector.generated.core.i64/capacity	surface:array-length
+reaches-operation	function:stdlib.vector.generated.core.i64/copy-range!	surface:+
+reaches-operation	function:stdlib.vector.generated.core.i64/copy-range!	surface:>=
+reaches-operation	function:stdlib.vector.generated.core.i64/copy-range!	surface:__tl_array-set!
+reaches-operation	function:stdlib.vector.generated.core.i64/copy-range!	surface:begin
+reaches-operation	function:stdlib.vector.generated.core.i64/copy-range!	surface:if
+reaches-operation	function:stdlib.vector.generated.core.i64/copy-range!	surface:ptr-offset
+reaches-operation	function:stdlib.vector.generated.core.i64/copy-range!	surface:ptr-read
+reaches-operation	function:stdlib.vector.generated.core.i64/copy-range!	surface:unsafe
+reaches-operation	function:stdlib.vector.generated.core.i64/get	surface:<
+reaches-operation	function:stdlib.vector.generated.core.i64/get	surface:>=
+reaches-operation	function:stdlib.vector.generated.core.i64/get	surface:array-ref
+reaches-operation	function:stdlib.vector.generated.core.i64/get	surface:if
+reaches-operation	function:stdlib.vector.generated.core.i64/grow	surface:*
+reaches-operation	function:stdlib.vector.generated.core.i64/grow	surface:+
+reaches-operation	function:stdlib.vector.generated.core.i64/grow	surface:<
+reaches-operation	function:stdlib.vector.generated.core.i64/grow	surface:>=
+reaches-operation	function:stdlib.vector.generated.core.i64/grow	surface:__tl_array-data
+reaches-operation	function:stdlib.vector.generated.core.i64/grow	surface:__tl_array-set!
+reaches-operation	function:stdlib.vector.generated.core.i64/grow	surface:__tl_make-array
+reaches-operation	function:stdlib.vector.generated.core.i64/grow	surface:array-length
+reaches-operation	function:stdlib.vector.generated.core.i64/grow	surface:begin
+reaches-operation	function:stdlib.vector.generated.core.i64/grow	surface:if
+reaches-operation	function:stdlib.vector.generated.core.i64/grow	surface:ptr-offset
+reaches-operation	function:stdlib.vector.generated.core.i64/grow	surface:ptr-read
+reaches-operation	function:stdlib.vector.generated.core.i64/grow	surface:unsafe
+reaches-operation	function:stdlib.vector.generated.core.i64/new	surface:<
+reaches-operation	function:stdlib.vector.generated.core.i64/new	surface:__tl_make-array
+reaches-operation	function:stdlib.vector.generated.core.i64/new	surface:if
+reaches-operation	function:stdlib.vector.generated.core.i64/push-ref!	surface:*
+reaches-operation	function:stdlib.vector.generated.core.i64/push-ref!	surface:+
+reaches-operation	function:stdlib.vector.generated.core.i64/push-ref!	surface:<
+reaches-operation	function:stdlib.vector.generated.core.i64/push-ref!	surface:=
+reaches-operation	function:stdlib.vector.generated.core.i64/push-ref!	surface:>=
+reaches-operation	function:stdlib.vector.generated.core.i64/push-ref!	surface:__tl_array-data
+reaches-operation	function:stdlib.vector.generated.core.i64/push-ref!	surface:__tl_array-set!
+reaches-operation	function:stdlib.vector.generated.core.i64/push-ref!	surface:__tl_make-array
+reaches-operation	function:stdlib.vector.generated.core.i64/push-ref!	surface:array-length
+reaches-operation	function:stdlib.vector.generated.core.i64/push-ref!	surface:begin
+reaches-operation	function:stdlib.vector.generated.core.i64/push-ref!	surface:cast
+reaches-operation	function:stdlib.vector.generated.core.i64/push-ref!	surface:if
+reaches-operation	function:stdlib.vector.generated.core.i64/push-ref!	surface:ptr-offset
+reaches-operation	function:stdlib.vector.generated.core.i64/push-ref!	surface:ptr-read
+reaches-operation	function:stdlib.vector.generated.core.i64/push-ref!	surface:ptr-write!
+reaches-operation	function:stdlib.vector.generated.core.i64/push-ref!	surface:unsafe
+reaches-operation	function:stdlib.vector.generated.core.i64/set-ref!	surface:<
+reaches-operation	function:stdlib.vector.generated.core.i64/set-ref!	surface:>=
+reaches-operation	function:stdlib.vector.generated.core.i64/set-ref!	surface:__tl_array-set!
+reaches-operation	function:stdlib.vector.generated.core.i64/set-ref!	surface:if
+reaches-operation	function:stdlib.vector.generated.core.i64/view	surface:slice-view
+reaches-operation	function:stdlib.vector.generated.core.i64/view-mut	surface:slice-mut-view
+reaches-operation	function:stdlib.vector.generated.core.i64/with-capacity	surface:<
+reaches-operation	function:stdlib.vector.generated.core.i64/with-capacity	surface:__tl_make-array
+reaches-operation	function:stdlib.vector.generated.core.i64/with-capacity	surface:if
+reaches-operation	macro:stdlib.clone/clone-borrowed-value	surface:begin
+reaches-operation	macro:stdlib.clone/clone-borrowed-value	surface:if
+reaches-operation	macro:stdlib.clone/clone-borrowed-value	surface:quasiquote
+reaches-operation	macro:stdlib.clone/clone-borrowed-value	surface:string-eq
+reaches-operation	macro:stdlib.clone/clone-enum-root	surface:-
+reaches-operation	macro:stdlib.clone/clone-enum-root	surface:>=
+reaches-operation	macro:stdlib.clone/clone-enum-root	surface:begin
+reaches-operation	macro:stdlib.clone/clone-enum-root	surface:quasiquote
+reaches-operation	macro:stdlib.clone/clone-enum-root	surface:while
+reaches-operation	macro:stdlib.clone/clone-fixed-array	surface:>=
+reaches-operation	macro:stdlib.clone/clone-fixed-array	surface:array-length
+reaches-operation	macro:stdlib.clone/clone-fixed-array	surface:if
+reaches-operation	macro:stdlib.clone/clone-fixed-array	surface:quasiquote
+reaches-operation	macro:stdlib.clone/clone-nominal-value	surface:+
+reaches-operation	macro:stdlib.clone/clone-nominal-value	surface:<
+reaches-operation	macro:stdlib.clone/clone-nominal-value	surface:begin
+reaches-operation	macro:stdlib.clone/clone-nominal-value	surface:if
+reaches-operation	macro:stdlib.clone/clone-nominal-value	surface:quasiquote
+reaches-operation	macro:stdlib.clone/clone-nominal-value	surface:string-eq
+reaches-operation	macro:stdlib.clone/clone-nominal-value	surface:while
+reaches-operation	macro:stdlib.clone/clone-struct-root	surface:-
+reaches-operation	macro:stdlib.clone/clone-struct-root	surface:>=
+reaches-operation	macro:stdlib.clone/clone-struct-root	surface:begin
+reaches-operation	macro:stdlib.clone/clone-struct-root	surface:quasiquote
+reaches-operation	macro:stdlib.clone/clone-struct-root	surface:while
+reaches-operation	macro:stdlib.clone/clone-tuple	surface:>=
+reaches-operation	macro:stdlib.clone/clone-tuple	surface:if
+reaches-operation	macro:stdlib.clone/clone-tuple	surface:quasiquote
+reaches-operation	macro:stdlib.clone/clone-value	surface:if
+reaches-operation	macro:stdlib.clone/clone-value	surface:quasiquote
+reaches-operation	macro:stdlib.clone/clone-value	surface:string-eq
+reaches-operation	macro:stdlib.clone/deep	surface:if
+reaches-operation	macro:stdlib.clone/deep	surface:quasiquote
+reaches-operation	macro:stdlib.clone/gen-clone	surface:begin
+reaches-operation	macro:stdlib.clone/gen-clone	surface:if
+reaches-operation	macro:stdlib.clone/gen-clone	surface:quasiquote
+reaches-operation	macro:stdlib.clone/gen-clone	surface:string-eq
+reaches-operation	macro:stdlib.clone/gen-clone-named	surface:begin
+reaches-operation	macro:stdlib.clone/gen-clone-named	surface:if
+reaches-operation	macro:stdlib.clone/gen-clone-named	surface:quasiquote
+reaches-operation	macro:stdlib.clone/nominal-hook-name	surface:+
+reaches-operation	macro:stdlib.clone/nominal-hook-name	surface:-
+reaches-operation	macro:stdlib.clone/nominal-hook-name	surface:<
+reaches-operation	macro:stdlib.clone/nominal-hook-name	surface:=
+reaches-operation	macro:stdlib.clone/nominal-hook-name	surface:begin
+reaches-operation	macro:stdlib.clone/nominal-hook-name	surface:if
+reaches-operation	macro:stdlib.clone/nominal-hook-name	surface:while
+reaches-operation	macro:stdlib.core_macros/+=	surface:quasiquote
+reaches-operation	macro:stdlib.core_macros/-=	surface:quasiquote
+reaches-operation	macro:stdlib.core_macros/__tl-box-place	surface:quasiquote
+reaches-operation	macro:stdlib.core_macros/__tl-clone-out	surface:quasiquote
+reaches-operation	macro:stdlib.core_macros/__tl-project-field-name	surface:if
+reaches-operation	macro:stdlib.core_macros/__tl-project-set-field-name	surface:if
+reaches-operation	macro:stdlib.core_macros/all?	surface:=
+reaches-operation	macro:stdlib.core_macros/all?	surface:if
+reaches-operation	macro:stdlib.core_macros/all?	surface:quasiquote
+reaches-operation	macro:stdlib.core_macros/any?	surface:=
+reaches-operation	macro:stdlib.core_macros/any?	surface:if
+reaches-operation	macro:stdlib.core_macros/any?	surface:quasiquote
+reaches-operation	macro:stdlib.core_macros/cond	surface:quasiquote
+reaches-operation	macro:stdlib.core_macros/for	surface:+
+reaches-operation	macro:stdlib.core_macros/for	surface:-
+reaches-operation	macro:stdlib.core_macros/for	surface:<
+reaches-operation	macro:stdlib.core_macros/for	surface:=
+reaches-operation	macro:stdlib.core_macros/for	surface:>=
+reaches-operation	macro:stdlib.core_macros/for	surface:begin
+reaches-operation	macro:stdlib.core_macros/for	surface:if
+reaches-operation	macro:stdlib.core_macros/for	surface:quasiquote
+reaches-operation	macro:stdlib.core_macros/for	surface:string-eq
+reaches-operation	macro:stdlib.core_macros/for	surface:while
+reaches-operation	macro:stdlib.core_macros/unless	surface:=
+reaches-operation	macro:stdlib.core_macros/unless	surface:if
+reaches-operation	macro:stdlib.core_macros/unless	surface:quasiquote
+reaches-operation	macro:stdlib.core_macros/when	surface:=
+reaches-operation	macro:stdlib.core_macros/when	surface:if
+reaches-operation	macro:stdlib.core_macros/when	surface:quasiquote
+reaches-operation	macro:stdlib.eq/enum-eq-dispatch	surface:>=
+reaches-operation	macro:stdlib.eq/enum-eq-dispatch	surface:if
+reaches-operation	macro:stdlib.eq/enum-eq-dispatch	surface:quasiquote
+reaches-operation	macro:stdlib.eq/enum-eq-payloads	surface:>=
+reaches-operation	macro:stdlib.eq/enum-eq-payloads	surface:if
+reaches-operation	macro:stdlib.eq/enum-eq-payloads	surface:quasiquote
+reaches-operation	macro:stdlib.eq/eq	surface:begin
+reaches-operation	macro:stdlib.eq/eq	surface:if
+reaches-operation	macro:stdlib.eq/eq	surface:quasiquote
+reaches-operation	macro:stdlib.eq/eq-ref	surface:quasiquote
+reaches-operation	macro:stdlib.eq/eq-value	surface:quasiquote
+reaches-operation	macro:stdlib.eq/gen	surface:begin
+reaches-operation	macro:stdlib.eq/gen	surface:if
+reaches-operation	macro:stdlib.eq/gen	surface:quasiquote
+reaches-operation	macro:stdlib.eq/gen	surface:string-eq
+reaches-operation	macro:stdlib.eq/gen-named	surface:begin
+reaches-operation	macro:stdlib.eq/gen-named	surface:if
+reaches-operation	macro:stdlib.eq/gen-named	surface:quasiquote
+reaches-operation	macro:stdlib.eq/inline-eq	surface:if
+reaches-operation	macro:stdlib.eq/inline-eq	surface:quasiquote
+reaches-operation	macro:stdlib.eq/inline-fixed-array-eq	surface:quasiquote
+reaches-operation	macro:stdlib.eq/owner-eq	surface:quasiquote
+reaches-operation	macro:stdlib.eq/owner-hook-call	surface:if
+reaches-operation	macro:stdlib.eq/owner-hook-call	surface:quasiquote
+reaches-operation	macro:stdlib.eq/owner-hook-call	surface:string-eq
+reaches-operation	macro:stdlib.eq/owner-hook-name	surface:=
+reaches-operation	macro:stdlib.eq/owner-hook-name	surface:begin
+reaches-operation	macro:stdlib.eq/owner-hook-name	surface:if
+reaches-operation	macro:stdlib.eq/owner-hook-name	surface:string-eq
+reaches-operation	macro:stdlib.eq/struct-eq-fields	surface:>=
+reaches-operation	macro:stdlib.eq/struct-eq-fields	surface:if
+reaches-operation	macro:stdlib.eq/struct-eq-fields	surface:quasiquote
+reaches-operation	macro:stdlib.eq/struct-eq-fields	surface:string-eq
+reaches-operation	macro:stdlib.eq/tuple-eq-elements	surface:>=
+reaches-operation	macro:stdlib.eq/tuple-eq-elements	surface:if
+reaches-operation	macro:stdlib.eq/tuple-eq-elements	surface:quasiquote
+reaches-operation	macro:stdlib.vector/vector	surface:+
+reaches-operation	macro:stdlib.vector/vector	surface:<
+reaches-operation	macro:stdlib.vector/vector	surface:begin
+reaches-operation	macro:stdlib.vector/vector	surface:if
+reaches-operation	macro:stdlib.vector/vector	surface:quasiquote
+reaches-operation	macro:stdlib.vector/vector	surface:string-eq
+reaches-operation	macro:stdlib.vector/vector	surface:while
+scc	enum:stdlib.comptime/Expr	enum:stdlib.comptime/Expr
+scc	enum:stdlib.comptime/Pattern	enum:stdlib.comptime/Pattern
+scc	enum:stdlib.comptime/TypeInfo	enum:stdlib.comptime/TypeInfo
+scc	extern:stdlib.arena/tl_arena_current	extern:stdlib.arena/tl_arena_current
+scc	extern:stdlib.arena/tl_arena_destroy	extern:stdlib.arena/tl_arena_destroy
+scc	extern:stdlib.arena/tl_arena_make	extern:stdlib.arena/tl_arena_make
+scc	extern:stdlib.arena/tl_arena_make_atomic	extern:stdlib.arena/tl_arena_make_atomic
+scc	extern:stdlib.arena/tl_arena_make_small	extern:stdlib.arena/tl_arena_make_small
+scc	extern:stdlib.arena/tl_arena_set	extern:stdlib.arena/tl_arena_set
+scc	extern:stdlib.arena/tl_region_mark	extern:stdlib.arena/tl_region_mark
+scc	extern:stdlib.arena/tl_region_reset	extern:stdlib.arena/tl_region_reset
+scc	extern:stdlib.vector/tl_oob_abort	extern:stdlib.vector/tl_oob_abort
+scc	function:main	function:main
+scc	function:stdlib.arena/current	function:stdlib.arena/current
+scc	function:stdlib.arena/destroy	function:stdlib.arena/destroy
+scc	function:stdlib.arena/destroy-safe!	function:stdlib.arena/destroy-safe!
+scc	function:stdlib.arena/eq?	function:stdlib.arena/eq?
+scc	function:stdlib.arena/from-raw-handle	function:stdlib.arena/from-raw-handle
+scc	function:stdlib.arena/make	function:stdlib.arena/make
+scc	function:stdlib.arena/make-atomic	function:stdlib.arena/make-atomic
+scc	function:stdlib.arena/mark	function:stdlib.arena/mark
+scc	function:stdlib.arena/mark-eq?	function:stdlib.arena/mark-eq?
+scc	function:stdlib.arena/mark-from-raw-handle	function:stdlib.arena/mark-from-raw-handle
+scc	function:stdlib.arena/mark-raw-handle	function:stdlib.arena/mark-raw-handle
+scc	function:stdlib.arena/phase	function:stdlib.arena/phase
+scc	function:stdlib.arena/raw-handle	function:stdlib.arena/raw-handle
+scc	function:stdlib.arena/rewind	function:stdlib.arena/rewind
+scc	function:stdlib.arena/rewind-safe!	function:stdlib.arena/rewind-safe!
+scc	function:stdlib.arena/set!	function:stdlib.arena/set!
+scc	function:stdlib.comptime/borrowed-owner-hook	function:stdlib.comptime/borrowed-owner-hook
+scc	function:stdlib.comptime/box-element-type	function:stdlib.comptime/box-element-type
+scc	function:stdlib.comptime/comptime-error	function:stdlib.comptime/comptime-error
+scc	function:stdlib.comptime/current-module	function:stdlib.comptime/current-module
+scc	function:stdlib.comptime/error	function:stdlib.comptime/error
+scc	function:stdlib.comptime/expr-array-ref	function:stdlib.comptime/expr-array-ref
+scc	function:stdlib.comptime/expr-begin-unit	function:stdlib.comptime/expr-begin-unit
+scc	function:stdlib.comptime/expr-binary-data	function:stdlib.comptime/expr-binary-data
+scc	function:stdlib.comptime/expr-binding-clause-has-type?	function:stdlib.comptime/expr-binding-clause-has-type?
+scc	function:stdlib.comptime/expr-binding-clause-init	function:stdlib.comptime/expr-binding-clause-init
+scc	function:stdlib.comptime/expr-binding-clause-init-callee	function:stdlib.comptime/expr-binding-clause-init-callee
+scc	function:stdlib.comptime/expr-binding-clause-list->expr-list	function:stdlib.comptime/expr-binding-clause-list->expr-list
+scc	function:stdlib.comptime/expr-binding-clause-list-length	function:stdlib.comptime/expr-binding-clause-list-length
+scc	function:stdlib.comptime/expr-binding-clause-list-nth	function:stdlib.comptime/expr-binding-clause-list-nth
+scc	function:stdlib.comptime/expr-binding-clause-name	function:stdlib.comptime/expr-binding-clause-name
+scc	function:stdlib.comptime/expr-binding-clause-type	function:stdlib.comptime/expr-binding-clause-type
+scc	function:stdlib.comptime/expr-bool	function:stdlib.comptime/expr-bool
+scc	function:stdlib.comptime/expr-bool-value	function:stdlib.comptime/expr-bool-value
+scc	function:stdlib.comptime/expr-bool?	function:stdlib.comptime/expr-bool?
+scc	function:stdlib.comptime/expr-borrow	function:stdlib.comptime/expr-borrow
+scc	function:stdlib.comptime/expr-call	function:stdlib.comptime/expr-call
+scc	function:stdlib.comptime/expr-call-args	function:stdlib.comptime/expr-call-args
+scc	function:stdlib.comptime/expr-clause-first	function:stdlib.comptime/expr-clause-first
+scc	function:stdlib.comptime/expr-clause-list->expr-list	function:stdlib.comptime/expr-clause-list->expr-list
+scc	function:stdlib.comptime/expr-clause-list-fold-if	function:stdlib.comptime/expr-clause-list-fold-if
+scc	function:stdlib.comptime/expr-clause-list-length	function:stdlib.comptime/expr-clause-list-length
+scc	function:stdlib.comptime/expr-clause-list-nth	function:stdlib.comptime/expr-clause-list-nth
+scc	function:stdlib.comptime/expr-clause-second	function:stdlib.comptime/expr-clause-second
+scc	function:stdlib.comptime/expr-for-owned-state	function:stdlib.comptime/expr-for-owned-state
+scc	function:stdlib.comptime/expr-for-owned-step	function:stdlib.comptime/expr-for-owned-step
+scc	function:stdlib.comptime/expr-for-owned-step-typed	function:stdlib.comptime/expr-for-owned-step-typed
+scc	function:stdlib.comptime/expr-if	function:stdlib.comptime/expr-if
+scc	function:stdlib.comptime/expr-if-cond	function:stdlib.comptime/expr-if-cond
+scc	function:stdlib.comptime/expr-if-else	function:stdlib.comptime/expr-if-else
+scc	function:stdlib.comptime/expr-if-then	function:stdlib.comptime/expr-if-then
+scc	function:stdlib.comptime/expr-if?	function:stdlib.comptime/expr-if?
+scc	function:stdlib.comptime/expr-int	function:stdlib.comptime/expr-int
+scc	function:stdlib.comptime/expr-lambda1	function:stdlib.comptime/expr-lambda1
+scc	function:stdlib.comptime/expr-let-scope	function:stdlib.comptime/expr-let-scope
+scc	function:stdlib.comptime/expr-list-cons	function:stdlib.comptime/expr-list-cons
+scc	function:stdlib.comptime/expr-list-empty	function:stdlib.comptime/expr-list-empty
+scc	function:stdlib.comptime/expr-list-fold-if	function:stdlib.comptime/expr-list-fold-if
+scc	function:stdlib.comptime/expr-list-length	function:stdlib.comptime/expr-list-length
+scc	function:stdlib.comptime/expr-list-nth	function:stdlib.comptime/expr-list-nth
+scc	function:stdlib.comptime/expr-list-type-nth	function:stdlib.comptime/expr-list-type-nth
+scc	function:stdlib.comptime/expr-match	function:stdlib.comptime/expr-match
+scc	function:stdlib.comptime/expr-mut-borrow	function:stdlib.comptime/expr-mut-borrow
+scc	function:stdlib.comptime/expr-mut-call0	function:stdlib.comptime/expr-mut-call0
+scc	function:stdlib.comptime/expr-mut-call1	function:stdlib.comptime/expr-mut-call1
+scc	function:stdlib.comptime/expr-mut-call2	function:stdlib.comptime/expr-mut-call2
+scc	function:stdlib.comptime/expr-not	function:stdlib.comptime/expr-not
+scc	function:stdlib.comptime/expr-replace	function:stdlib.comptime/expr-replace
+scc	function:stdlib.comptime/expr-resource-scope	function:stdlib.comptime/expr-resource-scope
+scc	function:stdlib.comptime/expr-set-var	function:stdlib.comptime/expr-set-var
+scc	function:stdlib.comptime/expr-shared-call1	function:stdlib.comptime/expr-shared-call1
+scc	function:stdlib.comptime/expr-shared-let-scope	function:stdlib.comptime/expr-shared-let-scope
+scc	function:stdlib.comptime/expr-splice	function:stdlib.comptime/expr-splice
+scc	function:stdlib.comptime/expr-string	function:stdlib.comptime/expr-string
+scc	function:stdlib.comptime/expr-string-value	function:stdlib.comptime/expr-string-value
+scc	function:stdlib.comptime/expr-string?	function:stdlib.comptime/expr-string?
+scc	function:stdlib.comptime/expr-struct-get	function:stdlib.comptime/expr-struct-get
+scc	function:stdlib.comptime/expr-struct-set	function:stdlib.comptime/expr-struct-set
+scc	function:stdlib.comptime/expr-tuple-ref	function:stdlib.comptime/expr-tuple-ref
+scc	function:stdlib.comptime/expr-type	function:stdlib.comptime/expr-type
+scc	function:stdlib.comptime/expr-var	function:stdlib.comptime/expr-var
+scc	function:stdlib.comptime/expr-while	function:stdlib.comptime/expr-while
+scc	function:stdlib.comptime/function-shared-borrow-returns-string?	function:stdlib.comptime/function-shared-borrow-returns-string?
+scc	function:stdlib.comptime/int->string	function:stdlib.comptime/int->string
+scc	function:stdlib.comptime/match-arm	function:stdlib.comptime/match-arm
+scc	function:stdlib.comptime/match-arm-list-cons	function:stdlib.comptime/match-arm-list-cons
+scc	function:stdlib.comptime/match-arm-list-empty	function:stdlib.comptime/match-arm-list-empty
+scc	function:stdlib.comptime/module-export-macro?	function:stdlib.comptime/module-export-macro?
+scc	function:stdlib.comptime/module-hook	function:stdlib.comptime/module-hook
+scc	function:stdlib.comptime/module-name	function:stdlib.comptime/module-name
+scc	function:stdlib.comptime/module-value-expr	function:stdlib.comptime/module-value-expr
+scc	function:stdlib.comptime/module-value-type	function:stdlib.comptime/module-value-type
+scc	function:stdlib.comptime/module-value?	function:stdlib.comptime/module-value?
+scc	function:stdlib.comptime/pattern-binding	function:stdlib.comptime/pattern-binding
+scc	function:stdlib.comptime/pattern-binding-typed	function:stdlib.comptime/pattern-binding-typed
+scc	function:stdlib.comptime/pattern-list-bindings	function:stdlib.comptime/pattern-list-bindings
+scc	function:stdlib.comptime/pattern-list-cons	function:stdlib.comptime/pattern-list-cons
+scc	function:stdlib.comptime/pattern-list-empty	function:stdlib.comptime/pattern-list-empty
+scc	function:stdlib.comptime/pattern-variant	function:stdlib.comptime/pattern-variant
+scc	function:stdlib.comptime/pattern-wildcard	function:stdlib.comptime/pattern-wildcard
+scc	function:stdlib.comptime/reference-element-type	function:stdlib.comptime/reference-element-type
+scc	function:stdlib.comptime/string-append	function:stdlib.comptime/string-append
+scc	function:stdlib.comptime/string-concat	function:stdlib.comptime/string-concat
+scc	function:stdlib.comptime/string-slice	function:stdlib.comptime/string-slice
+scc	function:stdlib.comptime/syntax-name-fresh	function:stdlib.comptime/syntax-name-fresh
+scc	function:stdlib.comptime/type-expr	function:stdlib.comptime/type-expr
+scc	function:stdlib.comptime/type-info	function:stdlib.comptime/type-info
+scc	function:stdlib.vector.generated.core.i64/allocate-slots	function:stdlib.vector.generated.core.i64/allocate-slots
+scc	function:stdlib.vector.generated.core.i64/capacity	function:stdlib.vector.generated.core.i64/capacity
+scc	function:stdlib.vector.generated.core.i64/copy-range!	function:stdlib.vector.generated.core.i64/copy-range!
+scc	function:stdlib.vector.generated.core.i64/get	function:stdlib.vector.generated.core.i64/get
+scc	function:stdlib.vector.generated.core.i64/grow	function:stdlib.vector.generated.core.i64/grow
+scc	function:stdlib.vector.generated.core.i64/len	function:stdlib.vector.generated.core.i64/len
+scc	function:stdlib.vector.generated.core.i64/new	function:stdlib.vector.generated.core.i64/new
+scc	function:stdlib.vector.generated.core.i64/push-ref!	function:stdlib.vector.generated.core.i64/push-ref!
+scc	function:stdlib.vector.generated.core.i64/set-ref!	function:stdlib.vector.generated.core.i64/set-ref!
+scc	function:stdlib.vector.generated.core.i64/slots	function:stdlib.vector.generated.core.i64/slots
+scc	function:stdlib.vector.generated.core.i64/view	function:stdlib.vector.generated.core.i64/view
+scc	function:stdlib.vector.generated.core.i64/view-mut	function:stdlib.vector.generated.core.i64/view-mut
+scc	function:stdlib.vector.generated.core.i64/with-capacity	function:stdlib.vector.generated.core.i64/with-capacity
+scc	macro:stdlib.clone/clone-borrowed-value	macro:stdlib.clone/clone-borrowed-value
+scc	macro:stdlib.clone/clone-enum-root	macro:stdlib.clone/clone-enum-root
+scc	macro:stdlib.clone/clone-fixed-array	macro:stdlib.clone/clone-fixed-array
+scc	macro:stdlib.clone/clone-nominal-value	macro:stdlib.clone/clone-nominal-value
+scc	macro:stdlib.clone/clone-struct-root	macro:stdlib.clone/clone-struct-root
+scc	macro:stdlib.clone/clone-tuple	macro:stdlib.clone/clone-tuple
+scc	macro:stdlib.clone/clone-value	macro:stdlib.clone/clone-value
+scc	macro:stdlib.clone/deep	macro:stdlib.clone/deep
+scc	macro:stdlib.clone/gen-clone	macro:stdlib.clone/gen-clone
+scc	macro:stdlib.clone/gen-clone-named	macro:stdlib.clone/gen-clone-named
+scc	macro:stdlib.clone/nominal-hook-name	macro:stdlib.clone/nominal-hook-name
+scc	macro:stdlib.core_macros/+=	macro:stdlib.core_macros/+=
+scc	macro:stdlib.core_macros/-=	macro:stdlib.core_macros/-=
+scc	macro:stdlib.core_macros/__tl-box-place	macro:stdlib.core_macros/__tl-box-place
+scc	macro:stdlib.core_macros/__tl-clone-out	macro:stdlib.core_macros/__tl-clone-out
+scc	macro:stdlib.core_macros/__tl-project-field	macro:stdlib.core_macros/__tl-project-field
+scc	macro:stdlib.core_macros/__tl-project-field-name	macro:stdlib.core_macros/__tl-project-field-name
+scc	macro:stdlib.core_macros/__tl-project-set-field	macro:stdlib.core_macros/__tl-project-set-field
+scc	macro:stdlib.core_macros/__tl-project-set-field-name	macro:stdlib.core_macros/__tl-project-set-field-name
+scc	macro:stdlib.core_macros/all?	macro:stdlib.core_macros/all?
+scc	macro:stdlib.core_macros/and	macro:stdlib.core_macros/and
+scc	macro:stdlib.core_macros/any?	macro:stdlib.core_macros/any?
+scc	macro:stdlib.core_macros/cond	macro:stdlib.core_macros/cond
+scc	macro:stdlib.core_macros/for	macro:stdlib.core_macros/for
+scc	macro:stdlib.core_macros/or	macro:stdlib.core_macros/or
+scc	macro:stdlib.core_macros/unless	macro:stdlib.core_macros/unless
+scc	macro:stdlib.core_macros/when	macro:stdlib.core_macros/when
+scc	macro:stdlib.eq/enum-eq-dispatch	macro:stdlib.eq/enum-eq-dispatch
+scc	macro:stdlib.eq/enum-eq-payloads	macro:stdlib.eq/enum-eq-payloads
+scc	macro:stdlib.eq/eq	macro:stdlib.eq/eq
+scc	macro:stdlib.eq/eq-ref	macro:stdlib.eq/eq-ref
+scc	macro:stdlib.eq/eq-value	macro:stdlib.eq/eq-value
+scc	macro:stdlib.eq/gen	macro:stdlib.eq/gen
+scc	macro:stdlib.eq/gen-named	macro:stdlib.eq/gen-named
+scc	macro:stdlib.eq/inline-eq	macro:stdlib.eq/inline-eq
+scc	macro:stdlib.eq/inline-fixed-array-eq	macro:stdlib.eq/inline-fixed-array-eq
+scc	macro:stdlib.eq/owner-eq	macro:stdlib.eq/owner-eq
+scc	macro:stdlib.eq/owner-hook-call	macro:stdlib.eq/owner-hook-call
+scc	macro:stdlib.eq/owner-hook-name	macro:stdlib.eq/owner-hook-name
+scc	macro:stdlib.eq/struct-eq-fields	macro:stdlib.eq/struct-eq-fields
+scc	macro:stdlib.eq/tuple-eq-elements	macro:stdlib.eq/tuple-eq-elements
+scc	macro:stdlib.vector.generated.core.i64/push!	macro:stdlib.vector.generated.core.i64/push!
+scc	macro:stdlib.vector.generated.core.i64/set!	macro:stdlib.vector.generated.core.i64/set!
+scc	macro:stdlib.vector/vector	macro:stdlib.vector/vector
+scc	struct:stdlib.arena/Arena	struct:stdlib.arena/Arena
+scc	struct:stdlib.arena/ArenaMark	struct:stdlib.arena/ArenaMark
+scc	struct:stdlib.arena/ArenaPhase	struct:stdlib.arena/ArenaPhase
+scc	struct:stdlib.comptime/ExprBindingClause	struct:stdlib.comptime/ExprBindingClause
+scc	struct:stdlib.comptime/ExprBindingClauseList	struct:stdlib.comptime/ExprBindingClauseList
+scc	struct:stdlib.comptime/ExprClause	struct:stdlib.comptime/ExprClause
+scc	struct:stdlib.comptime/ExprClauseList	struct:stdlib.comptime/ExprClauseList
+scc	struct:stdlib.comptime/ExprList	struct:stdlib.comptime/ExprList
+scc	struct:stdlib.comptime/MatchArm	struct:stdlib.comptime/MatchArm
+scc	struct:stdlib.comptime/MatchArmList	struct:stdlib.comptime/MatchArmList
+scc	struct:stdlib.comptime/PatternList	struct:stdlib.comptime/PatternList
+scc	struct:stdlib.comptime/TypeField	struct:stdlib.comptime/TypeField
+scc	struct:stdlib.comptime/TypeFieldList	struct:stdlib.comptime/TypeFieldList
+scc	struct:stdlib.comptime/TypeInfoList	struct:stdlib.comptime/TypeInfoList
+scc	struct:stdlib.comptime/TypeParam	struct:stdlib.comptime/TypeParam
+scc	struct:stdlib.comptime/TypeParamList	struct:stdlib.comptime/TypeParamList
+scc	struct:stdlib.comptime/TypeVariant	struct:stdlib.comptime/TypeVariant
+scc	struct:stdlib.comptime/TypeVariantList	struct:stdlib.comptime/TypeVariantList
+scc	struct:stdlib.comptime/TypeVariantPayload	struct:stdlib.comptime/TypeVariantPayload
+scc	struct:stdlib.comptime/TypeVariantPayloadList	struct:stdlib.comptime/TypeVariantPayloadList
+scc	struct:stdlib.vector.generated.core.i64/Vec	struct:stdlib.vector.generated.core.i64/Vec
+unresolved-call	macro:stdlib.clone/clone-borrowed-value	unknown@685:14
+unresolved-call	macro:stdlib.clone/clone-borrowed-value	unknown@737:16
+unresolved-call	macro:stdlib.clone/clone-borrowed-value	unknown@768:16
+unresolved-call	macro:stdlib.clone/clone-nominal-value	unknown@355:22
+unresolved-call	macro:stdlib.clone/clone-nominal-value	unknown@360:26
+unresolved-call	macro:stdlib.clone/clone-nominal-value	unknown@364:35
+unresolved-call	macro:stdlib.clone/clone-nominal-value	unknown@365:33
+unresolved-call	macro:stdlib.clone/clone-nominal-value	unknown@489:30
+unresolved-call	macro:stdlib.clone/clone-nominal-value	unknown@498:29
+unresolved-call	macro:stdlib.clone/clone-nominal-value	unknown@511:22
+unresolved-call	macro:stdlib.clone/clone-tuple	unknown@88:22
+unresolved-call	macro:stdlib.clone/clone-value	unknown@536:21
+unresolved-call	macro:stdlib.clone/clone-value	unknown@539:12
+unresolved-call	macro:stdlib.clone/clone-value	unknown@568:25
+unresolved-call	macro:stdlib.clone/gen-clone	unknown@948:16
+unresolved-call	macro:stdlib.clone/gen-clone	unknown@956:10
+unresolved-call	macro:stdlib.clone/gen-clone	unknown@960:12
+unresolved-call	macro:stdlib.core_macros/for	unknown@1229:32
+unresolved-call	macro:stdlib.core_macros/for	unknown@1234:34
+unresolved-call	macro:stdlib.core_macros/for	unknown@682:32
+unresolved-call	macro:stdlib.core_macros/for	unknown@692:32
+unresolved-call	macro:stdlib.core_macros/for	unknown@697:28
+unresolved-call	macro:stdlib.core_macros/for	unknown@718:38
+unresolved-call	macro:stdlib.core_macros/for	unknown@722:40
+unresolved-call	macro:stdlib.core_macros/for	unknown@723:40
+unresolved-call	macro:stdlib.core_macros/for	unknown@833:28
+unresolved-call	macro:stdlib.eq/enum-eq-dispatch	unknown@220:30
+unresolved-call	macro:stdlib.eq/enum-eq-payloads	unknown@176:34
+unresolved-call	macro:stdlib.eq/eq	unknown@526:13
+unresolved-call	macro:stdlib.eq/eq	unknown@528:14
+unresolved-call	macro:stdlib.eq/eq	unknown@530:62
+unresolved-call	macro:stdlib.eq/eq	unknown@533:13
+unresolved-call	macro:stdlib.eq/eq-ref	unknown@34:11
+unresolved-call	macro:stdlib.eq/eq-value	unknown@41:11
+unresolved-call	macro:stdlib.eq/gen	unknown@475:16
+unresolved-call	macro:stdlib.eq/inline-eq	unknown@128:11
+unresolved-call	macro:stdlib.eq/inline-eq	unknown@151:12
+unresolved-call	macro:stdlib.eq/inline-eq	unknown@153:60
+unresolved-call	macro:stdlib.eq/inline-eq	unknown@165:58
+unresolved-call	macro:stdlib.eq/owner-hook-name	unknown@373:25
+unresolved-call	macro:stdlib.eq/owner-hook-name	unknown@378:23
+unresolved-call	macro:stdlib.eq/owner-hook-name	unknown@378:34
+unresolved-call	macro:stdlib.eq/owner-hook-name	unknown@384:23
+unresolved-call	macro:stdlib.eq/owner-hook-name	unknown@384:34
+unresolved-call	macro:stdlib.eq/owner-hook-name	unknown@390:14
+unresolved-call	macro:stdlib.eq/owner-hook-name	unknown@392:18
+unresolved-call	macro:stdlib.eq/owner-hook-name	unknown@399:14
+unresolved-call	macro:stdlib.eq/owner-hook-name	unknown@399:25
+unresolved-call	macro:stdlib.eq/owner-hook-name	unknown@406:14
+unresolved-call	macro:stdlib.eq/owner-hook-name	unknown@408:18
+unresolved-call	macro:stdlib.eq/owner-hook-name	unknown@420:51
+unresolved-call	macro:stdlib.eq/struct-eq-fields	unknown@55:22
+unresolved-call	macro:stdlib.eq/struct-eq-fields	unknown@72:18
+unresolved-call	macro:stdlib.eq/tuple-eq-elements	unknown@89:22
+unresolved-call	macro:stdlib.vector.generated.core.i64/push!	unknown@981:16
+unresolved-call	macro:stdlib.vector.generated.core.i64/push!	unknown@981:32
+unresolved-call	macro:stdlib.vector.generated.core.i64/set!	unknown@979:16
+unresolved-call	macro:stdlib.vector.generated.core.i64/set!	unknown@979:32
+unresolved-call	macro:stdlib.vector/vector	unknown@214:18
+unresolved-call	macro:stdlib.vector/vector	unknown@217:33
+unresolved-call	macro:stdlib.vector/vector	unknown@218:31
+unresolved-call	macro:stdlib.vector/vector	unknown@242:26
+unresolved-call	macro:stdlib.vector/vector	unknown@260:50
+unresolved-call	macro:stdlib.vector/vector	unknown@273:50
+unresolved-call	macro:stdlib.vector/vector	unknown@292:36
+unresolved-call	macro:stdlib.vector/vector	unknown@971:15
+unresolved-call	macro:stdlib.vector/vector	unknown@982:13
+unsafe-declaration-path	extern:stdlib.arena/tl_arena_destroy	present
+unsafe-declaration-path	extern:stdlib.arena/tl_arena_set	present
+unsafe-declaration-path	extern:stdlib.arena/tl_region_reset	present
+unsafe-declaration-path	function:main	present
+unsafe-declaration-path	function:stdlib.arena/current	present
+unsafe-declaration-path	function:stdlib.arena/destroy	present
+unsafe-declaration-path	function:stdlib.arena/destroy-safe!	present
+unsafe-declaration-path	function:stdlib.arena/from-raw-handle	present
+unsafe-declaration-path	function:stdlib.arena/make	present
+unsafe-declaration-path	function:stdlib.arena/make-atomic	present
+unsafe-declaration-path	function:stdlib.arena/mark-from-raw-handle	present
+unsafe-declaration-path	function:stdlib.arena/phase	present
+unsafe-declaration-path	function:stdlib.arena/rewind	present
+unsafe-declaration-path	function:stdlib.arena/rewind-safe!	present
+unsafe-declaration-path	function:stdlib.arena/set!	present
+unsafe-declaration-path	function:stdlib.vector.generated.core.i64/copy-range!	present
+unsafe-declaration-path	function:stdlib.vector.generated.core.i64/grow	present
+unsafe-declaration-path	function:stdlib.vector.generated.core.i64/push-ref!	present
+proofs	partial
+coverage	enum:stdlib.comptime/Expr	unreviewed
+coverage	enum:stdlib.comptime/Pattern	unreviewed
+coverage	enum:stdlib.comptime/TypeInfo	unreviewed
+coverage	extern:stdlib.arena/tl_arena_current	unreviewed
+coverage	extern:stdlib.arena/tl_arena_destroy	unreviewed
+coverage	extern:stdlib.arena/tl_arena_make	unreviewed
+coverage	extern:stdlib.arena/tl_arena_make_atomic	unreviewed
+coverage	extern:stdlib.arena/tl_arena_make_small	unreviewed
+coverage	extern:stdlib.arena/tl_arena_set	unreviewed
+coverage	extern:stdlib.arena/tl_region_mark	unreviewed
+coverage	extern:stdlib.arena/tl_region_reset	unreviewed
+coverage	extern:stdlib.vector/tl_oob_abort	unreviewed
+coverage	function:main	unreviewed
+coverage	function:stdlib.arena/current	unreviewed
+coverage	function:stdlib.arena/destroy	unreviewed
+coverage	function:stdlib.arena/destroy-safe!	unreviewed
+coverage	function:stdlib.arena/eq?	unreviewed
+coverage	function:stdlib.arena/from-raw-handle	unreviewed
+coverage	function:stdlib.arena/make	unreviewed
+coverage	function:stdlib.arena/make-atomic	unreviewed
+coverage	function:stdlib.arena/mark	unreviewed
+coverage	function:stdlib.arena/mark-eq?	unreviewed
+coverage	function:stdlib.arena/mark-from-raw-handle	unreviewed
+coverage	function:stdlib.arena/mark-raw-handle	unreviewed
+coverage	function:stdlib.arena/phase	unreviewed
+coverage	function:stdlib.arena/raw-handle	unreviewed
+coverage	function:stdlib.arena/rewind	unreviewed
+coverage	function:stdlib.arena/rewind-safe!	unreviewed
+coverage	function:stdlib.arena/set!	unreviewed
+coverage	function:stdlib.comptime/borrowed-owner-hook	unreviewed
+coverage	function:stdlib.comptime/box-element-type	unreviewed
+coverage	function:stdlib.comptime/comptime-error	unreviewed
+coverage	function:stdlib.comptime/current-module	unreviewed
+coverage	function:stdlib.comptime/error	unreviewed
+coverage	function:stdlib.comptime/expr-array-ref	unreviewed
+coverage	function:stdlib.comptime/expr-begin-unit	unreviewed
+coverage	function:stdlib.comptime/expr-binary-data	unreviewed
+coverage	function:stdlib.comptime/expr-binding-clause-has-type?	unreviewed
+coverage	function:stdlib.comptime/expr-binding-clause-init	unreviewed
+coverage	function:stdlib.comptime/expr-binding-clause-init-callee	unreviewed
+coverage	function:stdlib.comptime/expr-binding-clause-list->expr-list	unreviewed
+coverage	function:stdlib.comptime/expr-binding-clause-list-length	unreviewed
+coverage	function:stdlib.comptime/expr-binding-clause-list-nth	unreviewed
+coverage	function:stdlib.comptime/expr-binding-clause-name	unreviewed
+coverage	function:stdlib.comptime/expr-binding-clause-type	unreviewed
+coverage	function:stdlib.comptime/expr-bool	unreviewed
+coverage	function:stdlib.comptime/expr-bool-value	unreviewed
+coverage	function:stdlib.comptime/expr-bool?	unreviewed
+coverage	function:stdlib.comptime/expr-borrow	unreviewed
+coverage	function:stdlib.comptime/expr-call	unreviewed
+coverage	function:stdlib.comptime/expr-call-args	unreviewed
+coverage	function:stdlib.comptime/expr-clause-first	unreviewed
+coverage	function:stdlib.comptime/expr-clause-list->expr-list	unreviewed
+coverage	function:stdlib.comptime/expr-clause-list-fold-if	unreviewed
+coverage	function:stdlib.comptime/expr-clause-list-length	unreviewed
+coverage	function:stdlib.comptime/expr-clause-list-nth	unreviewed
+coverage	function:stdlib.comptime/expr-clause-second	unreviewed
+coverage	function:stdlib.comptime/expr-for-owned-state	unreviewed
+coverage	function:stdlib.comptime/expr-for-owned-step	unreviewed
+coverage	function:stdlib.comptime/expr-for-owned-step-typed	unreviewed
+coverage	function:stdlib.comptime/expr-if	unreviewed
+coverage	function:stdlib.comptime/expr-if-cond	unreviewed
+coverage	function:stdlib.comptime/expr-if-else	unreviewed
+coverage	function:stdlib.comptime/expr-if-then	unreviewed
+coverage	function:stdlib.comptime/expr-if?	unreviewed
+coverage	function:stdlib.comptime/expr-int	unreviewed
+coverage	function:stdlib.comptime/expr-lambda1	unreviewed
+coverage	function:stdlib.comptime/expr-let-scope	unreviewed
+coverage	function:stdlib.comptime/expr-list-cons	unreviewed
+coverage	function:stdlib.comptime/expr-list-empty	unreviewed
+coverage	function:stdlib.comptime/expr-list-fold-if	unreviewed
+coverage	function:stdlib.comptime/expr-list-length	unreviewed
+coverage	function:stdlib.comptime/expr-list-nth	unreviewed
+coverage	function:stdlib.comptime/expr-list-type-nth	unreviewed
+coverage	function:stdlib.comptime/expr-match	unreviewed
+coverage	function:stdlib.comptime/expr-mut-borrow	unreviewed
+coverage	function:stdlib.comptime/expr-mut-call0	unreviewed
+coverage	function:stdlib.comptime/expr-mut-call1	unreviewed
+coverage	function:stdlib.comptime/expr-mut-call2	unreviewed
+coverage	function:stdlib.comptime/expr-not	unreviewed
+coverage	function:stdlib.comptime/expr-replace	unreviewed
+coverage	function:stdlib.comptime/expr-resource-scope	unreviewed
+coverage	function:stdlib.comptime/expr-set-var	unreviewed
+coverage	function:stdlib.comptime/expr-shared-call1	unreviewed
+coverage	function:stdlib.comptime/expr-shared-let-scope	unreviewed
+coverage	function:stdlib.comptime/expr-splice	unreviewed
+coverage	function:stdlib.comptime/expr-string	unreviewed
+coverage	function:stdlib.comptime/expr-string-value	unreviewed
+coverage	function:stdlib.comptime/expr-string?	unreviewed
+coverage	function:stdlib.comptime/expr-struct-get	unreviewed
+coverage	function:stdlib.comptime/expr-struct-set	unreviewed
+coverage	function:stdlib.comptime/expr-tuple-ref	unreviewed
+coverage	function:stdlib.comptime/expr-type	unreviewed
+coverage	function:stdlib.comptime/expr-var	unreviewed
+coverage	function:stdlib.comptime/expr-while	unreviewed
+coverage	function:stdlib.comptime/function-shared-borrow-returns-string?	unreviewed
+coverage	function:stdlib.comptime/int->string	unreviewed
+coverage	function:stdlib.comptime/match-arm	unreviewed
+coverage	function:stdlib.comptime/match-arm-list-cons	unreviewed
+coverage	function:stdlib.comptime/match-arm-list-empty	unreviewed
+coverage	function:stdlib.comptime/module-export-macro?	unreviewed
+coverage	function:stdlib.comptime/module-hook	unreviewed
+coverage	function:stdlib.comptime/module-name	unreviewed
+coverage	function:stdlib.comptime/module-value-expr	unreviewed
+coverage	function:stdlib.comptime/module-value-type	unreviewed
+coverage	function:stdlib.comptime/module-value?	unreviewed
+coverage	function:stdlib.comptime/pattern-binding	unreviewed
+coverage	function:stdlib.comptime/pattern-binding-typed	unreviewed
+coverage	function:stdlib.comptime/pattern-list-bindings	unreviewed
+coverage	function:stdlib.comptime/pattern-list-cons	unreviewed
+coverage	function:stdlib.comptime/pattern-list-empty	unreviewed
+coverage	function:stdlib.comptime/pattern-variant	unreviewed
+coverage	function:stdlib.comptime/pattern-wildcard	unreviewed
+coverage	function:stdlib.comptime/reference-element-type	unreviewed
+coverage	function:stdlib.comptime/string-append	unreviewed
+coverage	function:stdlib.comptime/string-concat	unreviewed
+coverage	function:stdlib.comptime/string-slice	unreviewed
+coverage	function:stdlib.comptime/syntax-name-fresh	unreviewed
+coverage	function:stdlib.comptime/type-expr	unreviewed
+coverage	function:stdlib.comptime/type-info	unreviewed
+coverage	function:stdlib.vector.generated.core.i64/allocate-slots	unreviewed
+coverage	function:stdlib.vector.generated.core.i64/capacity	unreviewed
+coverage	function:stdlib.vector.generated.core.i64/copy-range!	unreviewed
+coverage	function:stdlib.vector.generated.core.i64/get	unreviewed
+coverage	function:stdlib.vector.generated.core.i64/grow	unreviewed
+coverage	function:stdlib.vector.generated.core.i64/len	unreviewed
+coverage	function:stdlib.vector.generated.core.i64/new	unreviewed
+coverage	function:stdlib.vector.generated.core.i64/push-ref!	unreviewed
+coverage	function:stdlib.vector.generated.core.i64/set-ref!	unreviewed
+coverage	function:stdlib.vector.generated.core.i64/slots	unreviewed
+coverage	function:stdlib.vector.generated.core.i64/view	unreviewed
+coverage	function:stdlib.vector.generated.core.i64/view-mut	unreviewed
+coverage	function:stdlib.vector.generated.core.i64/with-capacity	unreviewed
+coverage	macro:stdlib.clone/clone-borrowed-value	unreviewed
+coverage	macro:stdlib.clone/clone-enum-root	unreviewed
+coverage	macro:stdlib.clone/clone-fixed-array	unreviewed
+coverage	macro:stdlib.clone/clone-nominal-value	unreviewed
+coverage	macro:stdlib.clone/clone-struct-root	unreviewed
+coverage	macro:stdlib.clone/clone-tuple	unreviewed
+coverage	macro:stdlib.clone/clone-value	unreviewed
+coverage	macro:stdlib.clone/deep	unreviewed
+coverage	macro:stdlib.clone/gen-clone	unreviewed
+coverage	macro:stdlib.clone/gen-clone-named	unreviewed
+coverage	macro:stdlib.clone/nominal-hook-name	unreviewed
+coverage	macro:stdlib.core_macros/+=	unreviewed
+coverage	macro:stdlib.core_macros/-=	unreviewed
+coverage	macro:stdlib.core_macros/__tl-box-place	unreviewed
+coverage	macro:stdlib.core_macros/__tl-clone-out	unreviewed
+coverage	macro:stdlib.core_macros/__tl-project-field	unreviewed
+coverage	macro:stdlib.core_macros/__tl-project-field-name	unreviewed
+coverage	macro:stdlib.core_macros/__tl-project-set-field	unreviewed
+coverage	macro:stdlib.core_macros/__tl-project-set-field-name	unreviewed
+coverage	macro:stdlib.core_macros/all?	unreviewed
+coverage	macro:stdlib.core_macros/and	unreviewed
+coverage	macro:stdlib.core_macros/any?	unreviewed
+coverage	macro:stdlib.core_macros/cond	unreviewed
+coverage	macro:stdlib.core_macros/for	unreviewed
+coverage	macro:stdlib.core_macros/or	unreviewed
+coverage	macro:stdlib.core_macros/unless	unreviewed
+coverage	macro:stdlib.core_macros/when	unreviewed
+coverage	macro:stdlib.eq/enum-eq-dispatch	unreviewed
+coverage	macro:stdlib.eq/enum-eq-payloads	unreviewed
+coverage	macro:stdlib.eq/eq	unreviewed
+coverage	macro:stdlib.eq/eq-ref	unreviewed
+coverage	macro:stdlib.eq/eq-value	unreviewed
+coverage	macro:stdlib.eq/gen	unreviewed
+coverage	macro:stdlib.eq/gen-named	unreviewed
+coverage	macro:stdlib.eq/inline-eq	unreviewed
+coverage	macro:stdlib.eq/inline-fixed-array-eq	unreviewed
+coverage	macro:stdlib.eq/owner-eq	unreviewed
+coverage	macro:stdlib.eq/owner-hook-call	unreviewed
+coverage	macro:stdlib.eq/owner-hook-name	unreviewed
+coverage	macro:stdlib.eq/struct-eq-fields	unreviewed
+coverage	macro:stdlib.eq/tuple-eq-elements	unreviewed
+coverage	macro:stdlib.vector.generated.core.i64/push!	unreviewed
+coverage	macro:stdlib.vector.generated.core.i64/set!	unreviewed
+coverage	macro:stdlib.vector/vector	unreviewed
+coverage	struct:stdlib.arena/Arena	unreviewed
+coverage	struct:stdlib.arena/ArenaMark	unreviewed
+coverage	struct:stdlib.arena/ArenaPhase	unreviewed
+coverage	struct:stdlib.comptime/ExprBindingClause	unreviewed
+coverage	struct:stdlib.comptime/ExprBindingClauseList	unreviewed
+coverage	struct:stdlib.comptime/ExprClause	unreviewed
+coverage	struct:stdlib.comptime/ExprClauseList	unreviewed
+coverage	struct:stdlib.comptime/ExprList	unreviewed
+coverage	struct:stdlib.comptime/MatchArm	unreviewed
+coverage	struct:stdlib.comptime/MatchArmList	unreviewed
+coverage	struct:stdlib.comptime/PatternList	unreviewed
+coverage	struct:stdlib.comptime/TypeField	unreviewed
+coverage	struct:stdlib.comptime/TypeFieldList	unreviewed
+coverage	struct:stdlib.comptime/TypeInfoList	unreviewed
+coverage	struct:stdlib.comptime/TypeParam	unreviewed
+coverage	struct:stdlib.comptime/TypeParamList	unreviewed
+coverage	struct:stdlib.comptime/TypeVariant	unreviewed
+coverage	struct:stdlib.comptime/TypeVariantList	unreviewed
+coverage	struct:stdlib.comptime/TypeVariantPayload	unreviewed
+coverage	struct:stdlib.comptime/TypeVariantPayloadList	unreviewed
+coverage	struct:stdlib.vector.generated.core.i64/Vec	unreviewed

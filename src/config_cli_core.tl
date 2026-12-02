@@ -1,4 +1,5 @@
 ;; Explain a build using the same manifest, profile and compile option resolver.
+(import lint_core)
 (import lint_config_core as lint_config)
 (import lint_config_schema as lint_schema)
 (import lint_policy_core as lint_policy)
@@ -735,7 +736,8 @@
   [key : String]
   [value : json.Json]
   [origin : (& lint_policy.LintPolicyOrigin)]
-  [directory : (& str)]) : unit
+  [directory : (& str)]
+  [shadowed : bool]) : unit
   (let
     [file : String
       (if (string.eq origin.path "")
@@ -750,7 +752,7 @@
       value
       (config-redact (& origin.source) false)
       (config-lint-origin-text (& location))
-      false
+      shadowed
       (if (= origin.start-line 0)
         (json.member-list-empty)
         (json.member-cons
@@ -785,10 +787,19 @@
         ": "
         (config-redact message false)))))
 
+(define (config-lint-level [level : (& lint_core.LintLevel)]) : json.Json
+  (json.JsonString
+    (match level
+      [(Allow) "allow"]
+      [(Warn) "warn"]
+      [(Deny) "deny"]
+      [(Forbid) "forbid"])))
+
 (define (config-show-lint
   [resolved : lint_config.ResolvedLintConfig]
   [context : String]
-  [structured : bool]) : i64
+  [structured : bool]
+  [verbose : bool]) : i64
   (let
     [output : ConfigOutput (ConfigOutput structured (jvec.new) (jvec.new))]
     [directory : String (load.compiler-load-dirname (& resolved.manifest))]
@@ -807,34 +818,79 @@
       structured
       (io.print-format "lint ({})\n" (string.copy (& context))))
     (config-emit-values (&mut output) (& resolved.compiler))
-    (config-emit
-      (&mut output)
-      "package"
-      (config-text-value (& resolved.package) false)
-      (if (string.eq resolved.manifest "")
-        "builtin"
-        "project")
-      (config-redact
-        (&
-          (load.compiler-load-root-relative-path
-            (& directory)
-            (& resolved.manifest)))
+    (if (string.eq (& context) "source")
+      (config-emit
+        (&mut output)
+        "source"
+        (config-text-value (& resolved.source) false)
+        "cli"
+        "explicit source file"
         false)
-      false)
+      (config-emit
+        (&mut output)
+        "package"
+        (config-text-value (& resolved.package) false)
+        "project"
+        (config-redact
+          (&
+            (load.compiler-load-root-relative-path
+              (& directory)
+              (& resolved.manifest)))
+          false)
+        false))
     (for [i (iterator.range 0 resolved.policy.decisions.len)]
       (let
         [decision (& (array-ref resolved.policy.decisions.slots i))]
         (config-emit-lint
           (&mut output)
           (str_cat.str-cat "lint.rule." (string.copy (& decision.rule-id)))
-          (json.JsonString
-            (match decision.level
-              [(Allow) "allow"]
-              [(Warn) "warn"]
-              [(Deny) "deny"]
-              [(Forbid) "forbid"]))
+          (config-lint-level (& decision.level))
           (& decision.origin)
-          (& directory))))
+          (& directory)
+          false)))
+    (when
+      verbose
+      (for [i (iterator.range 0 resolved.policy.trace.len)]
+        (let
+          [entry (& (array-ref resolved.policy.trace.slots i))]
+          [key : String
+            (match entry.outcome
+              [(Inactive)
+                (match (&
+                  (array-ref
+                    resolved.policy.assignments.slots
+                    entry.assignment-index).subject)
+                  [(Rule id) (str_cat.str-cat "lint.rule." (string.copy id))]
+                  [(Group id) (str_cat.str-cat "lint.group." (string.copy id))])]
+              [_ (str_cat.str-cat "lint.rule." (string.copy (& entry.rule-id)))])]
+          [shadowed : bool
+            (match entry.outcome
+              [(Applied)
+                (match (lint_policy.lint-policy-decision-find
+                  (& resolved.policy)
+                  (& entry.rule-id))
+                  [(Found winner)
+                    (!= entry.assignment-index winner.assignment-index)]
+                  [_ false])]
+              [(Rejected) false]
+              [_ true])]
+          (when
+            shadowed
+            (let
+              [origin (lint_policy.clone-lint-policy-origin (& entry.origin))]
+              (set!
+                origin.reason
+                (str_cat.str-cat
+                  origin.reason
+                  ", "
+                  (string.copy (& entry.reason))))
+              (config-emit-lint
+                (&mut output)
+                key
+                (config-lint-level (& entry.requested-level))
+                (& origin)
+                (& directory)
+                true))))))
     (let
       [base (& resolved.baseline)]
       (config-emit-lint
@@ -842,7 +898,8 @@
         "lint.baseline.mode"
         (json.JsonString (lint_schema.baseline-mode-name (& base.mode)))
         (& base.mode-origin)
-        (& directory))
+        (& directory)
+        false)
       (config-emit-lint
         (&mut output)
         "lint.baseline.path"
@@ -853,9 +910,12 @@
               (load.compiler-load-root-relative-path
                 (& directory)
                 (& base.bound-path))))
-          false)
+          (or
+            (config-contains-url? (& base.logical) "")
+            (config-contains-url? (& base.bound-path) "")))
         (& base.origin)
-        (& directory)))
+        (& directory)
+        false))
     (config-emit-lint
       (&mut output)
       "remap-path-prefix"
@@ -863,14 +923,16 @@
         json.JsonNull
         (json.JsonString "<redacted>"))
       (& resolved.remap-origin)
-      (& directory))
+      (& directory)
+      false)
     (config-emit-lint
       (&mut output)
       "lint.check"
       (json.JsonBool resolved.legacy-check)
       (& resolved.check-origin)
-      (& directory))
-    (config-emit-document "lint" output context false)
+      (& directory)
+      false)
+    (config-emit-document "lint" output context verbose)
     0))
 
 (define (config-show
@@ -903,12 +965,16 @@
             (if package
               (string.copy (& location))
               "")
+            (if package
+              ""
+              (string.copy (& location)))
             (& options.paths.cwd)
             (& options.paths.debug-path-remap)
             true
             flags)
           context
-          structured)))
+          structured
+          verbose)))
     (unless
       structured
       (io.print-format "build ({})\n" (string.copy (& context))))
@@ -1024,7 +1090,13 @@
     [format : String ""]
     [lint : bool false]
     [flags : lint_config.LintCompatibility
-      (lint_config.LintCompatibility false false false false false Inherit)]
+      (lint_config.LintCompatibility
+        false
+        false
+        false
+        false
+        false
+        (lint_config.CliBaseline Inherit Unspecified))]
     [verbose : bool false]
     [link : build_run.SourceToolLinkInputs
       (build_run.source-tool-link-inputs-empty)]

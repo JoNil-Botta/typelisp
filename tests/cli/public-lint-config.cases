@@ -46,6 +46,12 @@ end-file
 file duplicate.pkg
 (package (name "bad") (version "1") (lint (baseline generate "a") (baseline disabled)))
 end-file
+file private.pkg
+(package (name "private") (version "1") (lint (baseline generate "s://user:credential-marker@host/debt")))
+end-file
+file alias.pkg
+(package (name "alias") (version "1") (lint (baseline generate "ALIAS.PKG")))
+end-file
 cwd pkg
 step layered-machine
 exec "{{compiler}}" config show --lint --target windows-x86_64 --redundant-begin --check --format json > "{{dir}}/root.json"
@@ -109,3 +115,33 @@ exec env TYPELISP_REMAP_PATH_PREFIX="{{pkg}}/debt.jsonl={{pkg}}/typelisp.pkg" "{
 exit 1
 stderr contains typelisp.pkg:4:
 stderr contains remapped identity
+
+step alias-conflict
+sh if [ "{{host-target}}" = linux-x86_64 ]; then ln -s alias.pkg "{{dir}}/ALIAS.PKG"; fi
+exec "{{compiler}}" config show --lint --manifest-path alias.pkg
+exit 1
+stderr contains lint baseline path conflicts with the manifest
+step private-baseline-human
+exec "{{compiler}}" config show --lint --manifest-path private.pkg
+stdout contains lint.baseline.path = "<redacted>"
+stdout not-contains credential-marker
+step private-baseline-json
+exec "{{compiler}}" config show --lint --manifest-path private.pkg --format json
+stdout contains "key":"lint.baseline.path","value":"<redacted>"
+stdout not-contains credential-marker
+step source
+exec "{{compiler}}" config show --lint src/main.tl
+stdout contains source = "src/main.tl" [cli] (explicit source file)
+stdout not-contains package =
+step private-source
+exec "{{compiler}}" config show --lint s://user:source-marker@host/main.tl --format json
+stdout contains "key":"source","value":"<redacted>","origin":"cli"
+stdout not-contains source-marker
+cwd pkg
+step verbose-human
+exec "{{compiler}}" config show --lint --target windows-x86_64 --redundant-begin --verbose
+stdout contains shadowed lint.rule.nested-let = "deny" [profile dev]
+stdout contains minimum already satisfied
+step verbose-json
+exec "{{compiler}}" config show --lint --target windows-x86_64 --redundant-begin --verbose --format json > "{{dir}}/verbose.json"
+sh jq -e 'any(.shadowed[]; .key == "lint.rule.nested-let" and .value == "deny" and .origin == "profile dev" and .start_line == 5) and any(.shadowed[]; .key == "lint.rule.redundant-begin" and .origin == "cli" and (.reason | contains("minimum already satisfied"))) and all(.shadowed[]; .origin != "target windows-x86_64")' "{{dir}}/verbose.json" > /dev/null

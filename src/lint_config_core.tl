@@ -14,10 +14,18 @@
 
 ;: Parsed invocation overrides. Relative CLI paths bind to the captured invocation
 ;: directory. A ratchet-only request applies to the selected manifest binding.
-(defenum CliBaseline
+(defenum CliBaselineSelection
   (Inherit)
-  (Select schema.BaselineMode String)
-  (SetRatchet bool))
+  (Select schema.BaselineMode String))
+
+(defenum CliRatchet
+  (Unspecified)
+  (Report)
+  (Stale))
+
+(defstruct CliBaseline
+  (selection CliBaselineSelection)
+  (ratchet CliRatchet))
 
 (defstruct LintCompatibility
   (deprecated-string-concat bool)
@@ -53,6 +61,7 @@
   (compiler load.ResolvedCompilerConfig)
   (package String)
   (manifest String)
+  (source String)
   (remap ir.CompilerDebugPathRemap)
   (remap-origin policy.LintPolicyOrigin)
   (policy policy.LintPolicyResolution)
@@ -152,11 +161,23 @@
                 origin))
             (+= assignments.len 1)])))))
 
+(define (same-existing-file? [path : (& str)] [manifest : (& str)]) : bool
+  (and
+    (not (string.eq manifest ""))
+    (match (fs.file-identity path)
+      [(OkFsFileIdentity target)
+        (match (fs.file-identity manifest)
+          [(OkFsFileIdentity owner)
+            (and (= target.device owner.device) (= target.file owner.file))]
+          [_ false])]
+      [_ false])))
+
 (define (resolve-lint-config
   [settings : (& load.CompilerPkgSettings)]
   [compiler : load.ResolvedCompilerConfig]
   [package : String]
   [manifest : String]
+  [source : String]
   [cwd : (& str)]
   [remap-spec : (& str)]
   [root : bool]
@@ -265,7 +286,7 @@
       (+= slots.len 1))
     (when
       root
-      (match (& flags.baseline)
+      (match (& flags.baseline.selection)
         [(Inherit) unit]
         [(Select mode logical)
           (let
@@ -287,8 +308,10 @@
                   InvalidMode
                   (clone.deep origin)
                   "baseline mode and path disagree")))
-            (set! baseline (bind-baseline mode logical cwd (& remap) origin)))]
-        [(SetRatchet strict)
+            (set! baseline (bind-baseline mode logical cwd (& remap) origin)))])
+      (match flags.baseline.ratchet
+        [(Unspecified) unit]
+        [(or (Report) (Stale))
           (let
             [origin : policy.LintPolicyOrigin
               (policy.lint-policy-origin "cli" "--baseline-ratchet")]
@@ -296,9 +319,9 @@
               [(or (Check) (Ratchet))
                 (set!
                   baseline.mode
-                  (if strict
-                    Ratchet
-                    Check))
+                  (match flags.baseline.ratchet
+                    [(Stale) Ratchet]
+                    [_ Check]))
                 (set! baseline.mode-origin origin)]
               [_
                 (errors.push-ref!
@@ -322,6 +345,7 @@
           (when
             (or
               (string.eq baseline.bound-path owner-file)
+              (same-existing-file? (& baseline.bound-path) (& owner-file))
               (string.eq baseline.remapped-path mapped-manifest)
               (string.eq baseline.remapped-path ""))
             (errors.push-ref!
@@ -349,6 +373,7 @@
         compiler
         package
         owner-file
+        source
         remap
         (if (string.eq remap-spec "")
           (policy.lint-policy-origin "builtin" "compiler default")
@@ -372,7 +397,7 @@
         false
         false
         true
-        (Select Generate "root.jsonl"))]
+        (CliBaseline (Select Generate "root.jsonl") Unspecified))]
     [settings : load.CompilerPkgSettings (load.compiler-pkg-settings-empty)]
     [dep : ResolvedLintConfig
       (resolve-lint-config
@@ -380,6 +405,7 @@
         (load.compiler-resolve-source-config (& options))
         "dep"
         "/pkg/dep/typelisp.pkg"
+        ""
         "/invocation"
         ""
         false
@@ -390,6 +416,7 @@
         (load.compiler-resolve-source-config (& options))
         "root"
         "/pkg/typelisp.pkg"
+        ""
         "/invocation"
         "/invocation=/src"
         true
@@ -407,3 +434,45 @@
         (string.eq root.baseline.remapped-path "/src/root.jsonl"))
       (io.panic
         "artifact lint options lost their root ownership or invocation binding"))))
+
+(test
+  baseline-path-and-ratchet-origins
+  (let
+    [options : cli_option.CliCompileOptions (cli_option.cli-compile-options)]
+    (for [i (iterator.range 0 2)]
+      (let
+        [flags : LintCompatibility
+          (LintCompatibility
+            false
+            false
+            false
+            false
+            false
+            (CliBaseline
+              (Select Check "src/lint_config_core.tl")
+              (if (= i 0)
+                Report
+                Stale)))]
+        [resolved
+          (resolve-lint-config
+            (& (load.compiler-pkg-settings-empty))
+            (load.compiler-resolve-source-config (& options))
+            ""
+            ""
+            "src/main.tl"
+            (& options.paths.cwd)
+            ""
+            true
+            (& flags))]
+        (unless
+          (and
+            (= resolved.errors.len 0)
+            (string.eq resolved.baseline.origin.reason "--baseline")
+            (string.eq
+              resolved.baseline.mode-origin.reason
+              "--baseline-ratchet")
+            (match resolved.baseline.mode
+              [(Check) (= i 0)]
+              [(Ratchet) (= i 1)]
+              [_ false]))
+          (io.panic "explicit baseline and ratchet lost their separate origins"))))))

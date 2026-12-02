@@ -408,7 +408,7 @@ exec "{{root}}/target/release/typelisp{{exe}}" build --help
 stdout empty
 in stderr
 contains Summary:
-contains typelisp build [--manifest-path <typelisp.pkg>]
+contains typelisp build [--deps-only] [--manifest-path <typelisp.pkg>]
 contains --locked
 contains --update-lock
 sh rm -rf "{{dir}}/pkg/target"

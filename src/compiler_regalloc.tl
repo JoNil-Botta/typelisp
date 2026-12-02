@@ -17938,7 +17938,8 @@
 ;; requiring the REPLAN to show the gain would decline such a park outright. The
 ;; estimate stays the guard -- a park that buys nothing is still refused -- and a
 ;; set that does not pay for itself is retried without the loops whose residents
-;; the replan left in memory.
+;; the replan left in memory, or, when every loop rescued one, without the loop
+;; parked last.
 ;; ---------------------------------------------------------------------------
 ;; Parked values per function. Each one costs a store at its loop's entry
 ;; frequency plus one reload per live exit, and the mask that tracks them is one
@@ -18871,6 +18872,13 @@
 ;; one register per resident, and stop as soon as a resident no longer pays for
 ;; the value that would free a register for it. Returns how many pairs were
 ;; taken; the pairs themselves are in `pick-*`.
+;;
+;; "Pays" means the resident's references in L outweigh the park's boundary
+;; (preheader store plus reloads) TWICE over, the same caution S3 applies to a
+;; split: the estimate prices references only, the replan reshuffles the whole
+;; function, and a park that merely breaks even on paper -- typically an inner
+;; loop whose boundary sits at nearly its own weight -- still passes the
+;; set-level test and keeps the set's better parks from being tried without it.
 (define (compiler-reg-loop-park-pair!
   [ctx : CompilerRegLoopParkContext]
   [sc : CompilerRegLoopParkScratch]
@@ -18922,7 +18930,7 @@
                   pre-weight
                   through
                   (&mut sc.tmp))]
-              (if (<= (array-ref sc.resident-refs resident) cost)
+              (if (<= (array-ref sc.resident-refs resident) (* 2 cost))
                 (set! done true)
                 (begin
                   (set! (array-ref sc.pick-var picks) through)
@@ -19492,9 +19500,27 @@
         (compiler-reg-loop-park-clear-marks! sc picks resident-count)
         picks))))
 
-;; Loop headers innermost-first: a header depth is the number of loops that
-;; contain it, so ordering by it descending hands the registers to the innermost
-;; loop first. Ties are sibling loops, which do not interact.
+;; Loop headers, hottest loop nest first and OUTER before inner within a nest.
+;;
+;; A loop's heat is its PEAK: the deepest block it contains. Sibling and
+;; unrelated loops are taken peak-first because a through value is parked at
+;; most once per function (`taken`), so the first loop to claim it keeps it,
+;; and that should be the loop whose residents run most often.
+;;
+;; Within one nest every enclosing loop shares its inner loop's peak, and the
+;; tie goes to the OUTER loop (smaller header depth). A value that is a through
+;; value of an inner loop L and also of the loop P around it is better parked
+;; at P: P's preheader runs no more often than L's, and the park frees the
+;; register in ALL of P -- L included -- where parking at L would mark the
+;; value taken and keep it holding its register across the rest of P. The
+;; residents the freed register serves are decided by the replan's own weights,
+;; so the inner loop's hotter residents still win it inside L. Values that P
+;; mentions but L does not stay available for L, which comes later.
+;;
+;; Peaks are measured by a member walk per header on generations
+;; headers + 1 .. 2 * headers: `compiler-reg-loop-nest-depths!` has issued
+;; 1 .. headers, and a walk that met its own generation already stamped would
+;; see no members. The round's generations start above 2 * headers.
 (define (compiler-reg-loop-park-order-headers!
   [nest : (& nest CompilerRegLoopNest)]
   [depths : (& (__tl_dyn-array i64))]
@@ -19502,32 +19528,54 @@
   [used : (__tl_dyn-array bool)]) : i64
   (let
     [headers : i64 nest.header-count]
+    [peaks : (__tl_dyn-array i64) (__tl_make-array i64 headers)]
     [cap : i64
       (if (< headers (compiler-reg-loop-park-max-headers))
         headers
         (compiler-reg-loop-park-max-headers))]
     [out : i64 0]
+    (for [index (iterator.range 0 headers)]
+      (let
+        [header : i64 (array-ref nest.headers index)]
+        [total : i64
+          (compiler-reg-loop-nest-header-members!
+            nest
+            header
+            (+ headers (+ index 1)))]
+        [members : (__tl_dyn-array i64) nest.members]
+        [peak : i64 (array-ref depths header)]
+        (for [member (iterator.range 0 total)]
+          (let
+            [depth : i64 (array-ref depths (array-ref members member))]
+            (when (> depth peak) (set! peak depth))))
+        (set! (array-ref peaks index) peak)))
     (while (< out cap)
       (let
         [best : i64 (- 0 1)]
+        [best-peak : i64 0]
         [best-depth : i64 0]
         (for [index (iterator.range 0 headers)]
           (unless
             (array-ref used index)
             (let
-              [h : i64 (array-ref nest.headers index)]
+              [peak : i64 (array-ref peaks index)]
+              [depth : i64 (array-ref depths (array-ref nest.headers index))]
               (when
-                (or (< best 0) (> (array-ref depths h) best-depth))
+                (or
+                  (< best 0)
+                  (> peak best-peak)
+                  (and (= peak best-peak) (< depth best-depth)))
                 (set! best index)
-                (set! best-depth (array-ref depths h))))))
+                (set! best-peak peak)
+                (set! best-depth depth)))))
         (when (< best 0) (return out))
         (set! (array-ref used best) true)
         (set! (array-ref order out) (array-ref nest.headers best))
         (+= out 1)))
     out))
 
-;; Every loop decision for one round, innermost-first. Returns how many values
-;; were parked in total.
+;; Every loop decision for one round, in `compiler-reg-loop-park-order-headers!`
+;; order. Returns how many values were parked in total.
 (define (compiler-reg-loop-park-analyze!
   [ctx : CompilerRegLoopParkContext]
   [sc : CompilerRegLoopParkScratch]
@@ -20131,6 +20179,19 @@
         (+= failed 1)))
     failed))
 
+;; Drop the loop committed last when the set holds more than one; reports
+;; whether it dropped one.
+(define (compiler-reg-loop-park-drop-last!
+  [pk : (& pk CompilerRegLoopParkPlan)]
+  [dropped : (&mut dropped (__tl_dyn-array bool))]) : i64
+  (let
+    [loops : i64 (compiler-reg-loop-park-loop-count pk)]
+    (if (< loops 2)
+      0
+      (begin
+        (set! (array-ref dropped (array-ref pk.loop-header (- loops 1))) true)
+        1))))
+
 ;; Is `var` homed in a register other than `piece`'s? Their split copy is then a
 ;; real mov; with the same register (the copy hint) it folds away.
 (define (compiler-reg-loop-split-distinct-registers?
@@ -20245,7 +20306,7 @@
             order
             order-count
             dropped
-            (+ rd.headers (+ 1 (* round (+ order-count 1)))))]
+            (+ (* 2 rd.headers) (+ 1 (* round (+ order-count 1)))))]
         (if (= parked 0)
           none
           (match (compiler-reg-global-shared-view rd.func)
@@ -20321,15 +20382,24 @@
                   ;; The set did not pay for itself. Drop the loops whose
                   ;; previously spilled residents the replan left in memory --
                   ;; those are the parks with nothing to show for the boundary
-                  ;; movs -- and try the smaller set. With none to drop there is
-                  ;; no smaller set and the round declines.
+                  ;; movs -- and try the smaller set. When every loop rescued
+                  ;; something, drop the loop parked LAST instead: the order
+                  ;; is hottest nest first, so that is the park the set needed
+                  ;; least, and one losing park must not veto the rest. With
+                  ;; a single loop left there is no smaller set and the round
+                  ;; declines.
                   (let
                     [failed : i64
-                      (compiler-reg-loop-park-drop-failed!
-                        pk
-                        (& park-plan)
-                        rd.vars
-                        (&mut dropped))]
+                      (let
+                        [failed-loops : i64
+                          (compiler-reg-loop-park-drop-failed!
+                            pk
+                            (& park-plan)
+                            rd.vars
+                            (&mut dropped))]
+                        (if (> failed-loops 0)
+                          failed-loops
+                          (compiler-reg-loop-park-drop-last! pk (&mut dropped))))]
                     (if (> failed 0)
                       (compiler-reg-loop-park-round
                         (compiler-reg-global-shared-view rd)

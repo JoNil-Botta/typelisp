@@ -615,6 +615,25 @@
       event
       "reserve must cover commit")))
 
+(define (pdb-path!
+  [v : (&mut v NativeLinkValidation)]
+  [m : (& m n.NativeLinkManifest)]
+  [p : (& p n.NativeToolchainProfile)]
+  [path : (& path n.NativePathRef)]
+  [event : i64]) : unit
+  (path! v m p path "debug.pdb" event)
+  (when
+    (not
+      (match path.kind
+        [(n.DebugFile) true]
+        [_ false]))
+    (diagnose!
+      v
+      (InvalidControl)
+      "debug.pdb.kind"
+      event
+      "PDB path requires DebugFile kind")))
+
 (define (debug!
   [v : (&mut v NativeLinkValidation)]
   [m : (& m n.NativeLinkManifest)]
@@ -648,18 +667,7 @@
     [_ unit])
   (match debug.pdb
     [(n.LogicalPdb path)
-      (path! v m p (& path) "debug.pdb" event)
-      (when
-        (not
-          (match path.kind
-            [(n.DebugFile) true]
-            [_ false]))
-        (diagnose!
-          v
-          (InvalidControl)
-          "debug.pdb.kind"
-          event
-          "PDB path requires DebugFile kind"))
+      (pdb-path! v m p (& path) event)
       (when
         (or
           (!= (target-index (& m.target)) 1)

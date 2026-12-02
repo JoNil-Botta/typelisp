@@ -123,6 +123,7 @@
   (HttpExchangeTooManyInformational)
   (HttpExchangeSwitchingProtocols)
   (HttpExchangeInvalidCodecProgress)
+  (HttpExchangeBodyCapExceeded)
   (HttpExchangeUnexpectedSuffix HttpExchangeReceive))
 
 ;: Every exchange failure consumes and closes the poisoned connection.
@@ -177,6 +178,23 @@
 (defstruct HttpExchangeBody
   (:cleanup exchange-abandon-body)
   (cursor HttpExchangeBodyCursor (:opaque) (:owned)))
+
+;: Progress and the decoder's authoritative remaining-length information.
+(defstruct HttpExchangeBodySnapshot
+  (counts HttpExchangeCounts)
+  (decoded i64)
+  (remaining body.HttpBodyRemaining))
+
+;: Inspect a body without advancing the exchange or calling the transport.
+(define (exchange-body-snapshot [stream : (& HttpExchangeBody)]) : HttpExchangeBodySnapshot
+  (HttpExchangeBodySnapshot
+    (HttpExchangeCounts
+      stream.cursor.counts.request-head-accepted
+      stream.cursor.counts.request-body-accepted
+      stream.cursor.counts.response-head-consumed
+      stream.cursor.counts.response-body-consumed)
+    (body.body-decoder-decoded (& stream.cursor.decoder))
+    (body.body-decoder-remaining (& stream.cursor.decoder))))
 
 ;: Return an active exchange or a setup error with the original idle connection.
 (defenum HttpExchangeStart
@@ -790,6 +808,13 @@
                 stream.connection
                 (HttpExchangeInvalidCodecProgress)
                 stream.counts)))
+          (when
+            (> length (byte_buf.bytes-mut-length output))
+            (return
+              (fail-body
+                stream.connection
+                (HttpExchangeBodyCapExceeded)
+                stream.counts)))
           (for [index (iterator.range 0 length)]
             (byte_buf.bytes-set! output index (byte_buf.bytes-ref view index)))
           (set! stream.decoder (body.body-data-resume data))
@@ -817,7 +842,8 @@
 (define (drive-body
   [stream : HttpExchangeBodyCursor]
   [control : HttpExchangeControl]
-  [output : (&mut bytes)]) : HttpExchangeBodyStep
+  [output : (&mut bytes)]
+  [bounded? : bool]) : HttpExchangeBodyStep
   (match (body.body-decoder-disposition (& stream.decoder))
     [(HttpBodyOpen) unit]
     [(HttpBodyPoisonedIncomplete error)
@@ -837,7 +863,7 @@
   (let
     [output-capacity : i64 (byte_buf.bytes-mut-length output)]
     (when
-      (= output-capacity 0)
+      (and (= output-capacity 0) (not bounded?))
       (return
         (HttpExchangeBodyPending (HttpExchangeOutput) (HttpExchangeBody stream))))
     (when
@@ -865,7 +891,11 @@
             (set! stream.receive.end count)])))
     (let
       [available : i64 (- stream.receive.end stream.receive.start)]
-      (feed-body stream output (math.i64-min available output-capacity)))))
+      [offered : i64
+        (if (= output-capacity 0)
+          1
+          (math.i64-min available output-capacity))]
+      (feed-body stream output offered))))
 
 ;: Fill caller storage with the next representation bytes, or advance framing.
 ;: Interruption after framing completion closes the transport and preserves
@@ -874,4 +904,11 @@
   [stream : HttpExchangeBody]
   [control : HttpExchangeControl]
   [output : (&mut bytes)]) : HttpExchangeBodyStep
-  (drive-body stream.cursor control output))
+  (drive-body stream.cursor control output false))
+
+;: Like exchange-body-step, but an empty output advances framing or EOF and
+;: closes on the first additional payload byte, before copying it.
+(define (exchange-body-step-bounded
+  [stream : HttpExchangeBody]
+  [output : (&mut bytes)]) : HttpExchangeBodyStep
+  (drive-body stream.cursor (HttpExchangeContinue) output true))

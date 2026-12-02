@@ -43,12 +43,12 @@ belong to the caller's later transaction.
 
 ## Integration coverage
 
-The fixture uses two checked-in pack byte strings generated with
-`git pack-objects --compression=6 --revs --stdout` in SHA-1 and SHA-256
-repositories. Each pack contains the same tree. Directory `a` contains an
+The fixture supplies raw Git commit, tree and blob records from SHA-1 and
+SHA-256 repositories through the bounded lookup callback. Each repository
+contains the same tree. Directory `a` contains an
 empty directory `e` and an executable `run` with bytes `run\n`. Root file
 `z` has bytes `hello`, one zero byte, and `world\n`. The native fixture
-reads and verifies the packs, resolves their commits, preflights their trees,
+resolves the commits, preflights their trees,
 and checks the staged bytes, mode, and inventory. It also checks exclusive
 creation of existing files and directories, concurrent attempts, malformed
 lookup results, cancellation, and a sentinel outside the stage.

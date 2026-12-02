@@ -1192,6 +1192,7 @@
       (child-ok-public info.authority)
       (child-error-public (error-from-runtime-kind info.kind info.message)))))
 
+;: Capture command output, optionally masking group and other writes in the Linux child.
 (define (output-with-creation-mask
   [command : ProcessCommand]
   [mask-shared-writes : bool]) : ResultProcessOutput

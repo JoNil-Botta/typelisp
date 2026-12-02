@@ -201,3 +201,21 @@
                   (io.error-message error)
                   "\n"))
               2)])))))
+
+(cfg test (import stdlib.test))
+
+(test
+  column-equality
+  (let
+    [base : Column (Column "score" true 0 0 0 0)]
+    [left : Column (add-cell base "7")]
+    [same : Column (add-cell (Column (string.copy "score") true 0 0 0 0) "7")]
+    [different-name : Column (add-cell (Column "other" true 0 0 0 0) "7")]
+    [different-value : Column (add-cell (Column "score" true 0 0 0 0) "8")]
+    (test.assert-true (eq-column (& left) (& same)) "equal columns")
+    (test.assert-false
+      (eq-column (& left) (& different-name))
+      "different names")
+    (test.assert-false
+      (eq-column (& left) (& different-value))
+      "different totals")))

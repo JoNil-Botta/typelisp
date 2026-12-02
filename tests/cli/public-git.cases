@@ -871,3 +871,67 @@ exec "{{dir}}/r/target/dev/root{{exe}}"
 exit 42
 stdout empty
 stderr empty
+
+# A cold, valid first row must wait for the full captured lock under --locked.
+case glp
+each stale missing surplus
+sh mkdir -p "{{dir}}/bin" && cp -p "{{fixture}}/git{{exe}}" "{{dir}}/bin/git{{exe}}"
+file r/typelisp.pkg
+(package (name "root") (version "1") (kind bin)
+  (dependencies
+    (first (github "a/b" (branch "main")))
+    (second (github "c/d" (branch "main")))))
+end-file
+file r/src/main.tl
+(define (main) : i64 0)
+end-file
+file rows
+(typelisp-lock (version "v1") (dependencies
+  (dependency (alias "first") (url "https://github.com/a/b.git") (pin (branch "main")) (commit "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"))
+  (dependency (alias "second") (url "https://github.com/c/d.git") (pin (branch "main")) (commit "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"))
+  (dependency (alias "extra") (url "https://github.com/private/unused.git") (pin (branch "private-pin")) (commit "cccccccccccccccccccccccccccccccccccccccc"))
+))
+end-file
+sh case "{{each}}" in stale) sed '/"extra"/d; /"second"/s/"main"/"private-pin"/' "{{dir}}/rows" ;; missing) sed '/"extra"/d; /"second"/d' "{{dir}}/rows" ;; surplus) cat "{{dir}}/rows" ;; esac > "{{dir}}/r/typelisp.lock"
+sh cp "{{dir}}/r/typelisp.lock" "{{dir}}/before"
+sh case "{{each}}" in stale) CCV_expected='entry for remote dependency `second` is stale' ;; missing) CCV_expected='requires typelisp.lock entry for remote dependency `second`' ;; surplus) CCV_expected='package lock is stale' ;; esac
+exec env PATH="{{dir}}/bin:$PATH" TYPELISP_TEST_GIT_LOG="{{native-dir}}/git.log" TYPELISP_TEST_GIT_FAIL=1 "{{compiler}}" build --locked --message-format json --manifest-path "{{dir}}/r/typelisp.pkg" > "{{dir}}/events"
+exit 1
+stderr empty
+sh jq -es --arg expected "{{expected}}" 'map(.kind) == ["diagnostic","command-status"] and .[0].code == "E0407" and (.[0].message | contains($expected)) and .[-1].exit_code == 1' "{{dir}}/events" >/dev/null
+test ! -f "{{dir}}/git.log"
+test ! -d "{{dir}}/r/target"
+same "{{dir}}/before" "{{dir}}/r/typelisp.lock"
+in file {{dir}}/events
+not-contains private-pin
+not-contains github.com
+
+# main has advanced in the fixture. A cold locked build must use the older
+# recorded commit (answer 42), then replay it offline.
+case glc
+sh CCV_rev=$(cat "{{fixture}}/gx-commit")
+file -x gitconfig
+[url "{{fixture}}/gx-dep"]
+    insteadOf = https://github.com/a/b.git
+end-file
+sh CCV_gitconfig=$(cc_native_path "{{dir}}/gitconfig")
+file r/typelisp.pkg
+(package (name "root") (version "1") (kind bin) (dependencies (remote (github "a/b" (branch "main")))))
+end-file
+file r/src/main.tl
+(import remote.src.lib as remote)
+(define (main) : i64 (remote.answer))
+end-file
+file -x r/typelisp.lock
+(typelisp-lock (version "v1") (dependencies (dependency (alias "remote") (url "https://github.com/a/b.git") (pin (branch "main")) (commit "{{rev}}"))))
+end-file
+sh cp "{{dir}}/r/typelisp.lock" "{{dir}}/before"
+exec env GIT_CONFIG_GLOBAL="{{gitconfig}}" "{{compiler}}" build --locked --manifest-path "{{dir}}/r/typelisp.pkg" --target {{host-target}} --opt-level 0
+stderr empty
+exec "{{dir}}/r/target/dev/root{{exe}}"
+exit 42
+sh mkdir -p "{{dir}}/bin" && cp -p "{{fixture}}/git{{exe}}" "{{dir}}/bin/git{{exe}}"
+exec env PATH="{{dir}}/bin:$PATH" TYPELISP_TEST_GIT_LOG="{{native-dir}}/git.log" TYPELISP_TEST_GIT_FAIL=1 "{{compiler}}" build --locked --manifest-path "{{dir}}/r/typelisp.pkg" --target {{host-target}} --opt-level 0
+stderr empty
+test ! -f "{{dir}}/git.log"
+same "{{dir}}/before" "{{dir}}/r/typelisp.lock"

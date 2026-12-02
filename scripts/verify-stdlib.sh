@@ -198,6 +198,7 @@ net/resolver_config_linux.tl
 net/resolver_policy.tl
 net/tls_transcript.tl
 net/tls_wire.tl
+tls_record.tl
 tls_schedule.tl
 net/url.tl
 net_idna.tl

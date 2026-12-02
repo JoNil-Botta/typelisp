@@ -142,7 +142,7 @@ so this section only maps the modules by area. Import a module with
   `net/http_trailer`, `net/http_trailer_policy`, `net/ip`, `net/tls_wire`,
   `net/dns_name`, `net/resolver_config`, `net/resolver_config_linux`,
   `net/resolver_policy`,
-  `net/tls_transcript`,
+  `net/tls_transcript`, `tls_schedule`, `tls_record`,
   `net/url`, `net_windows_udp` (Windows x64 UDP capability),
   `net_windows_socket` (sockaddr and readiness), `net_windows_winsock`, `ssh_known_hosts_parse`, `ssh_wire_core`,
   `crypto_sha1_git`,
@@ -626,6 +626,45 @@ prefer `with-arena` for scoped reclamation. Source-level `arena.set!`,
 `arena.destroy`, and `arena.rewind` require `(unsafe ...)`. `str` is specified as
 an immutable borrowed text referent, not a mutable buffer type; those policies
 should remain explicit when borrowed strings and mutable buffers are added.
+
+### TLS 1.3 protected records
+
+`stdlib.tls_record` protects complete `TLS_AES_128_GCM_SHA256` records. For the
+handshake, take each direction's one-time handoff from `tls_schedule` with
+`take-client-handshake-keys!` or `take-server-handshake-keys!`. Pass the handoff
+to `write-handshake` or `read-handshake`. For application traffic,
+`write-application` and `read-application` each consume one direction's
+`TlsApplicationTraffic` owner. The limit argument counts content, the type byte,
+and zero padding. The maximum is 16,385 plaintext bytes and 16,401 encrypted
+bytes, including the 16-byte tag.
+
+`protect!` returns a complete frame and advances the write sequence.
+`protect-into!` writes it to a reusable caller-owned buffer. Local validation
+failures preserve the buffer and sequence. `unprotect` takes one complete
+frame, including the header, and moves the read epoch into an authenticated
+event. Borrow its content with `event-content`, then use `continue-read` to
+recover the epoch for the next frame. A fatal receive alert consumes the epoch.
+Content is public after authentication and inner-plaintext validation.
+
+Keep one of the remaining write slots available for KeyUpdate. The sender
+budget includes the KeyUpdate itself. Pass an encoded KeyUpdate to
+`begin-key-update`, send `pending-bytes`, and advance it with `acknowledge!`
+after each successful transport write. `commit-key-update` yields the next
+writer after the final acknowledgement. Closing a pending update retires both
+epochs. A requested response is ignored at the local sending generation cap.
+
+The handshake driver checks legal message order and reassembles frames. For
+peer KeyUpdate it passes the final authenticated event and
+`net.tls_wire.decode-key-update` result to `accept-key-update` after confirming
+the message ends at that record boundary. Success installs the next read epoch
+at sequence zero. The sender's usage and generation limits apply only to the
+write epoch.
+
+`protect!` allocates its returned ciphertext in the active arena. A read owner
+allocates one plaintext buffer at installation and reuses it across records
+and updates. Both paths reclaim their temporary AES-GCM workspace on return.
+Epoch owners wipe the expanded AES key, GHASH key, static IV, and application
+traffic secret on retirement or structured cleanup.
 
 ### File handles
 

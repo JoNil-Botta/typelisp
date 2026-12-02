@@ -1424,6 +1424,8 @@
         (arena.from-raw-handle (arena.raw-handle state.owner)))]
     [resolutions
       (baseline.resolutions facts (& state.path) (!= state.baseline-file 0))]
+    [candidates
+      (baseline.binding-candidates state.baseline-file facts (& state.path))]
     [findings : lint_core.LintFindings state.findings]
     (in-arena
       owner
@@ -1443,7 +1445,8 @@
                       state.baseline-file
                       facts
                       (& fact)
-                      (& resolutions)))
+                      (& resolutions)
+                      (& candidates)))
                   (set!
                     findings
                     (lint_core.lint-findings-add
@@ -3866,44 +3869,47 @@
               decl.span.end-line
               decl.span.end-col)))))))
 
-(define (selfhost-lint-package-dead-print-for-source-from
-  [path : String]
-  [source : (& source cdiag.CompilerDiagnosticSource)]
-  [items : SelfhostLintDeadDecls]
-  [printed : i64]
-  [invocation : (& SelfhostLintInvocation)]) : i64
-  (for [index (iterator.range 0 (selfhost-lint-dead-decls-count items))]
-    (let
-      [decl : SelfhostLintDeadDecl (selfhost-lint-dead-decls-ref items index)]
-      [next-printed : i64
-        (if (and
-          (string.eq decl.path path)
-          (selfhost-lint-package-dead-finding-active? (& source.text) (& decl)))
-          (begin
-            (selfhost-lint-report-finding
-              (owned_view.compiler-owned-shared-view path)
-              source
-              (lint_core.lint-dead-code-finding decl.name decl.span)
-              invocation)
-            (+ printed 1))
-          printed)]
-      (set! printed next-printed)))
-  printed)
-
 (define (selfhost-lint-package-dead-print-for-source
   [path : String]
   [source : String]
   [items : SelfhostLintDeadDecls]
-  [invocation : (& SelfhostLintInvocation)]) : i64
+  [invocation : (& SelfhostLintInvocation)]
+  [files : (&mut (__tl_dyn-array baseline.File))]) : i64
   (let
-    [indexed : cdiag.CompilerDiagnosticSource
-      (cdiag.compiler-diagnostic-source-index source)]
-    (selfhost-lint-package-dead-print-for-source-from
-      path
-      (& indexed)
-      items
-      0
-      invocation)))
+    [indexed (cdiag.compiler-diagnostic-source-index source)]
+    [dead (lint_core.lint-findings-empty)]
+    [printed : i64 0]
+    (for [index (iterator.range 0 items.len)]
+      (let
+        [decl (selfhost-lint-dead-decls-ref items index)]
+        (when
+          (and
+            (string.eq (& decl.path) (& path))
+            (selfhost-lint-package-dead-finding-active?
+              (& indexed.text)
+              (& decl)))
+          (let
+            [finding (lint_core.lint-dead-code-finding decl.name decl.span)]
+            (when
+              (!= invocation.baseline 0)
+              (set!
+                dead
+                (lint_core.lint-findings-add
+                  (lint_core.clone-lint-finding (& finding))
+                  dead)))
+            (selfhost-lint-report-finding
+              (string.copy (& path))
+              (& indexed)
+              finding
+              invocation)
+            (+= printed 1)))))
+    (when
+      (!= invocation.baseline 0)
+      (baseline.collect-findings!
+        invocation.baseline
+        (&mut (array-ref files 0))
+        (& dead)))
+    printed))
 
 ;; Lint a file on disk: print its findings + a summary; return 0 (warn-only), or
 ;; 1 when the file could not be loaded.
@@ -4204,26 +4210,6 @@
               file)]
           (when
             (!= file 0)
-            (let
-              [dead (lint_core.lint-findings-empty)]
-              (for [i (iterator.range 0 dead-decls.len)]
-                (let
-                  [decl (selfhost-lint-dead-decls-ref dead-decls i)]
-                  (when
-                    (and
-                      (string.eq (& decl.path) (& input-path))
-                      (selfhost-lint-package-dead-finding-active?
-                        (& source)
-                        decl))
-                    (set!
-                      dead
-                      (lint_core.lint-findings-add
-                        (lint_core.lint-dead-code-finding decl.name decl.span)
-                        dead)))))
-              (baseline.collect-findings!
-                invocation.baseline
-                (&mut (array-ref files 0))
-                (& dead)))
             (baseline.collect-findings!
               invocation.baseline
               (&mut (array-ref files 0))
@@ -4241,7 +4227,8 @@
                   input-path
                   source
                   dead-decls
-                  invocation)]
+                  invocation
+                  (&mut files))]
               [total-count : i64 (+ ordinary-count dead-count)]
               (cli_option.cli-tool-write-report
                 (str_cat.str-cat

@@ -10,7 +10,7 @@ gate_require_compiler
 work=target/lint-baseline-cli
 mkdir -p "$work"
 case_dir=$(mktemp -d "$work/case.XXXXXX")
-trap 'rm -rf "$case_dir"' EXIT
+trap 'if test "$?" -ne 0 && test -f "$case_dir/log"; then tail -n 25 "$case_dir/log" >&2; fi; rm -rf "$case_dir"' EXIT
 left="$case_dir/root A"
 right="$case_dir/root B"
 mkdir -p "$left/src" "$right/src"
@@ -26,11 +26,21 @@ expect_status() {
     shift
     actual=0
     lint "$@" || actual=$?
-    test "$actual" -eq "$expected"
+    test "$actual" -eq "$expected" || {
+        echo "expected lint status $expected, got $actual for $*" >&2
+        exit 1
+    }
 }
 
 dir=$left
 echo '(define (main [unused : i64]) : i64 0)' > "$dir/src/input.tl"
+for option in --baseline --generate-baseline; do
+    actual=0
+    "$COMPILER" lint "$dir/src/input.tl" "$option" "" >"$log" 2>&1 || actual=$?
+    test "$actual" -eq 2
+    has 'baseline path must be nonempty'
+done
+
 lint --generate-baseline "$base"
 cmp tests/fixtures/lint-baseline/golden.jsonl "$base"
 lint --generate-baseline "$base"
@@ -83,6 +93,38 @@ lint --baseline "$base" --baseline-ratchet report
 has 'stale=1 '
 lint --cfg selected --generate-baseline "$base" --baseline-generated src/input.tl
 grep -F '"provenance":"checked-generated"' "$base" >/dev/null
+
+# Moving a discarded use between identical binders in opposite arms creates
+# new debt. Moving the original code down the file preserves its identity.
+cat > "$dir/src/input.tl" <<'TL'
+(defstruct Marked (:must-use) (value i64))
+(define (main [flag : bool]) : i64
+  (if flag
+    (let [x : Marked (Marked 1)] x x.value)
+    (let [x : Marked (Marked 1)] x.value)))
+TL
+lint --generate-baseline "$base"
+sed '1i\
+;; unrelated line
+' "$dir/src/input.tl" > "$dir/src/moved"
+mv "$dir/src/moved" "$dir/src/input.tl"
+lint --baseline "$base" --baseline-ratchet stale
+has 'new=0 matched-debt=2 stale=0'
+sed -e 's/] x x.value)$/] x.value)/' -e 's/] x.value)))/] x x.value)))/' "$dir/src/input.tl" > "$dir/src/moved"
+mv "$dir/src/moved" "$dir/src/input.tl"
+lint --baseline "$base"
+has 'new=2 matched-debt=0 stale=2'
+
+# A competing publisher owns the destination lock. A failed writer must
+# preserve both its artifact and lock, and clean up its own staging directory.
+cp "$base" "$case_dir/before"
+mkdir "$base.lint-baseline.lock"
+expect_status 2 --generate-baseline "$base"
+cmp "$case_dir/before" "$base"
+test -z "$(find "$case_dir" -name '.lint-baseline-*' -print)"
+rmdir "$base.lint-baseline.lock"
+lint --generate-baseline "$base"
+test ! -e "$base.lint-baseline.lock"
 
 # An imported member includes the module, package-relative declaration path
 # and nominal owner. Both physical checkouts must encode the same bytes.
@@ -147,10 +189,31 @@ lint --baseline "$base"
 has 'ambiguous-or-unbaselineable=2'
 expect_status 1 --generate-baseline "$base"
 
+sed 's/] x 0))$/] x.value))/' "$dir/src/input.tl" > "$dir/src/moved"
+mv "$dir/src/moved" "$dir/src/input.tl"
+lint --baseline "$base"
+has 'ambiguous-or-unbaselineable=1'
+expect_status 1 --generate-baseline "$base"
+
 echo '(package (name "fixture") (version "0.1.0") (kind "bin"))' > "$dir/typelisp.pkg"
 echo '(define (main) : i64 0)' > "$dir/src/input.tl"
 mv "$dir/src/input.tl" "$dir/src/main.tl"
 "$COMPILER" lint --manifest-path "$dir/typelisp.pkg" --generate-baseline "$case_dir/package.jsonl" > "$log"
 "$COMPILER" lint --manifest-path "$dir/typelisp.pkg" --baseline "$case_dir/package.jsonl" --baseline-ratchet stale > "$log"
 has 'new=0 matched-debt=0 stale=0'
+cat >> "$dir/src/main.tl" <<'TL'
+(define (orphan) : i64 1)
+;; lint-allow: dead-code
+(define (suppressed) : i64 2)
+TL
+actual=0
+"$COMPILER" lint --manifest-path "$dir/typelisp.pkg" --format flat --check > "$case_dir/plain" || actual=$?
+test "$actual" -eq 1
+"$COMPILER" lint --manifest-path "$dir/typelisp.pkg" --format flat --generate-baseline "$case_dir/package.jsonl" > "$log"
+sed '/^lint baseline:/,$d' "$log" > "$case_dir/generated-diagnostics"
+cmp "$case_dir/plain" "$case_dir/generated-diagnostics"
+has 'lint: 1 finding(s)'
+test "$(grep -c '"rule":"dead-code"' "$case_dir/package.jsonl")" -eq 1
+"$COMPILER" lint --manifest-path "$dir/typelisp.pkg" --baseline "$case_dir/package.jsonl" --baseline-ratchet stale > "$log"
+has 'new=0 matched-debt=1 stale=0'
 echo 'Lint baseline public CLI passed.'

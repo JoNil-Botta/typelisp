@@ -41,7 +41,10 @@
         (string.eq (& config.path) "")
         (cli.cli-args-fail! args "lint: specify one baseline mode"))
       (set! config.generate (string.eq (& args.name) "--generate-baseline"))
-      (set! config.path (cli.cli-args-value args))]
+      (set! config.path (cli.cli-args-value args))
+      (when
+        (string.eq (& config.path) "")
+        (cli.cli-args-fail! args "lint: baseline path must be nonempty"))]
     [(string.eq (& args.name) "--baseline-root")
       (set! config.root (cli.cli-args-value args))]
     [(string.eq (& args.name) "--baseline-package")
@@ -288,8 +291,59 @@
           (hints.insert-ref! map (string.copy key) ""))]
       [_ (hints.insert-ref! map (string.copy key) id)])))
 
-(define (resolved-key!
-  [map : (&mut hints.Map)]
+(define (local-form
+  [source : (& identity.Source)]
+  [value : (& facts.CompilerSemanticFactIdentity)]) : String
+  (let
+    [i
+      (identity.offset-token source value.span.start-line value.span.start-col)]
+    (if (< i 0)
+      ""
+      (identity.binding-form source i))))
+
+;; Snapshot-local function and binding indices only witness uniqueness.
+;; Include every declaration, even when only one of two binders is discarded.
+(define (binding-slot
+  [value : (& facts.CompilerSemanticFactIdentity)]
+  [form : (& str)]) : String
+  (cat.str-cat
+    (string.int->string value.function)
+    "/"
+    (identity.frame (& value.name))
+    (string.copy form)))
+
+(define (binding-candidates
+  [address : i64]
+  [snapshot : (& facts.CompilerSemanticFacts)]
+  [path : (& str)]) : hints.Map
+  (let
+    [map (hints.new)]
+    (when
+      (!= address 0)
+      (let
+        [file
+          (unsafe
+            (ptr-read (int->ptr (cast address : u64) : (Ptr File))))]
+        (match (& file.source)
+          [(Ok source)
+            (for [i
+              (iterator.range
+                0
+                (facts.compiler-semantic-facts-binding-count snapshot))]
+              (match (facts.compiler-semantic-facts-binding-at snapshot i)
+                [(Found value)
+                  (when
+                    (string.eq (& value.path) path)
+                    (witness!
+                      (&mut map)
+                      (binding-slot (& value) (local-form source (& value)))
+                      (string.int->string value.local)))]
+                [_ unit]))]
+          [_ unit])))
+    map))
+
+(define (resolved-key
+  [candidates : (& hints.Map)]
   [source : (& identity.Source)]
   [rule : (& str)]
   [fact : (& facts.CompilerSemanticExpressionFact)]
@@ -297,25 +351,28 @@
   [root : (& str)]
   [value : (& facts.CompilerSemanticFactIdentity)]) : String
   (let
-    [key (identity.semantic-key source rule fact owner root value)]
+    [form : String ""]
     (when
       (match (& value.kind)
         [(or (Local) (Parameter)) true]
         [_ false])
-      (witness!
-        map
-        (& key)
-        (cat.str-cat
-          (string.int->string value.function)
-          "/"
-          (string.int->string value.local))))
-    key))
+      (unless (string.eq (& value.path) (& fact.path)) (return ""))
+      (set! form (local-form source value))
+      (when (string.eq (& form) "") (return ""))
+      (unless
+        (match (hints.get-borrowed candidates (binding-slot value (& form)))
+          [(LookupFound witness)
+            (string.eq (& witness) (string.int->string value.local))]
+          [_ false])
+        (return "")))
+    (identity.semantic-key source rule fact owner root value (& form))))
 
 (define (semantic!
   [file : (&mut File)]
   [snapshot : (& facts.CompilerSemanticFacts)]
   [fact : (& facts.CompilerSemanticExpressionFact)]
-  [resolutions : (& ids.Map)]) : unit
+  [resolutions : (& ids.Map)]
+  [candidates : (& hints.Map)]) : unit
   (match (& file.source)
     [(Ok source)
       (let
@@ -340,8 +397,8 @@
                         snapshot
                         index)
                         [(Found operand)
-                          (resolved-key!
-                            (&mut file.witnesses)
+                          (resolved-key
+                            candidates
                             source
                             (& rule)
                             fact
@@ -349,8 +406,8 @@
                             (& file.root)
                             (& operand.resolved-value))]
                         [_
-                          (resolved-key!
-                            (&mut file.witnesses)
+                          (resolved-key
+                            candidates
                             source
                             (& rule)
                             fact
@@ -488,6 +545,21 @@
       (> end 0)
       (string.eq (string.substring stamp 0 end) (string.int->string size)))))
 
+(define (publish-staged [run : (& Run)] [path : (& str)]) : bool
+  (let
+    [lock (cat.str-cat (string.copy (& run.config.path)) ".lint-baseline.lock")]
+    (match (fs.try-mkdir (& lock))
+      [(ErrIoUnit _) false]
+      [(OkIoUnit)
+        (let
+          [ok
+            (and
+              (unchanged? (& run.initial) (& run.config.path))
+              (= (fs.rename-status path (& run.config.path)) 0))]
+          (match (fs.try-remove-dir (& lock))
+            [(OkIoUnit) ok]
+            [_ false]))])))
+
 (define (publish [run : (& Run)] [artifact : String]) : bool
   (let
     [dir (load.compiler-load-dirname (& run.config.path))]
@@ -504,8 +576,7 @@
           [ok
             (and
               (= (io.write-file-status (& path) (byte_buf.as-bytes (& buf))) 0)
-              (unchanged? (& run.initial) (& run.config.path))
-              (= (fs.rename-status (& path) (& run.config.path)) 0))]
+              (publish-staged run (& path)))]
           (fs.try-remove-file-if-exists (& path))
           (fs.try-remove-dir (& stage))
           ok)])))
@@ -564,7 +635,8 @@
   [address : i64]
   [snapshot : (& facts.CompilerSemanticFacts)]
   [fact : (& facts.CompilerSemanticExpressionFact)]
-  [resolutions : (& ids.Map)]) : unit
+  [resolutions : (& ids.Map)]
+  [candidates : (& hints.Map)]) : unit
   (let
     [ptr
       (unsafe
@@ -572,10 +644,9 @@
     [state
       (unsafe
         (ptr-read (ptr-cast ptr : (Ptr File))))]
-    (semantic! (&mut state) snapshot fact resolutions)
+    (semantic! (&mut state) snapshot fact resolutions candidates)
     (unsafe
-      (set! (deref ptr).semantic state.semantic)
-      (set! (deref ptr).witnesses state.witnesses))))
+      (set! (deref ptr).semantic state.semantic))))
 
 (define (collect-findings!
   [address : i64]

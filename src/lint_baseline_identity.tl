@@ -182,6 +182,8 @@
   (let
     [site i]
     [depth : i64 0]
+    [branches (text_buf.empty)]
+    [child i]
     [parent (array-ref source.parents i)]
     (when
       (and
@@ -198,14 +200,30 @@
         (let
           [head (symbol source (next-code source (+ parent 1)))]
           (when
+            (string.eq (& head) "if")
+            (let
+              [condition
+                (next-code source (+ (next-code source (+ parent 1)) 1))]
+              [then (next-code source (+ (array-ref source.ends condition) 1))]
+              (set!
+                branches
+                (text_buf.append
+                  branches
+                  (cond [(< child then) "C"] [(= child then) "T"] [else "E"])))))
+          (when
             (or (string.eq (& head) "let") (string.eq (& head) "lambda"))
             (+= depth 1))))
+      (set! child parent)
       (set! parent (array-ref source.parents parent)))
     (let
       [form (token-form source site)]
       (if (string.eq (& form) "")
         ""
-        (cat.str-cat (string.int->string depth) "/" form)))))
+        (cat.str-cat
+          (string.int->string depth)
+          (text_buf.render branches)
+          "/"
+          form)))))
 
 (define (parameter-token [source : (& Source)] [i : i64] [name : (& str)]) : i64
   (let
@@ -342,7 +360,8 @@
   [fact : (& facts.CompilerSemanticExpressionFact)]
   [function-name : (& str)]
   [root : (& str)]
-  [value : (& facts.CompilerSemanticFactIdentity)]) : String
+  [value : (& facts.CompilerSemanticFactIdentity)]
+  [local-form : (& str)]) : String
   (unless (facts.compiler-semantic-fact-editable? fact) (return ""))
   (let
     [origin (provenance (& fact.provenance))]
@@ -362,16 +381,7 @@
             (frame function-name))]
         [binding
           (match (& value.kind)
-            [(or (Local) (Parameter))
-              (let
-                [binder
-                  (offset-token
-                    source
-                    value.span.start-line
-                    value.span.start-col)]
-                (if (and (string.eq (& value.path) (& fact.path)) (>= binder 0))
-                  (binding-form source binder)
-                  ""))]
+            [(or (Local) (Parameter)) (string.copy local-form)]
             [_ (declaration-key root value)])]
         [macro-call
           (if (string.eq (& origin) "macro-argument")

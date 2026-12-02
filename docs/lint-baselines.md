@@ -30,6 +30,8 @@ An allowed finding is outside the baseline set. A warning remains visible and pe
 
 Exit **0** means generation succeeded or the check passed its ratchet. Exit **1** means lint analysis, finding policy or the stale ratchet failed. Exit **2** reports a baseline usage, validation, limit, read or publication failure.
 
+Generators stage output in the destination directory. A generator acquires the sibling directory `FILE.lint-baseline.lock`, checks the destination against the bytes read at startup, and renames the staged file while holding the lock. A busy lock or changed destination yields status 2. If the process is killed during publication, confirm that it has exited before removing its leftover lock directory and retrying.
+
 ## Format version 1
 
 The artifact is UTF-8 JSON Lines with LF line endings and a final newline. The header has the fields `version` and `package`. Each subsequent object has these fields in order.
@@ -44,6 +46,6 @@ The artifact is UTF-8 JSON Lines with LF line endings and a final newline. The h
 | `provenance` | `editable-source`, `macro-argument` or `checked-generated`. Synthetic or unreliable semantic origins without exact physical provenance cannot match. |
 | `occurrence` | Zero-based ordinal within an identical group. Adding one indistinguishable occurrence produces one new finding. |
 
-Rows sort by the unsigned UTF-8 bytes of path, owner, rule ID, anchor kind, anchor and provenance, followed by numeric occurrence. Coordinates, checker handles, and diagnostic wording can change independently of the artifact. Moving a form within its owner can preserve its key. Renaming its owner changes it.
+Rows sort by the unsigned UTF-8 bytes of path, owner, rule ID, anchor kind, anchor and provenance, followed by numeric occurrence. Coordinates, checker handles, and diagnostic wording can change independently of the artifact. Moving a form within its owner can preserve its key. Renaming its owner changes it. Local binding anchors distinguish the arms of enclosing `if` forms. When several declarations in the same function have the same local anchor, a discarded must-use value from any of them is ambiguous, including when only one declaration has a discarded use.
 
 The decoder requires canonical bytes, known rule IDs, dense ordinals and in-root paths. Duplicate rows, alternate escaping, malformed UTF-8, unknown fields, unsupported versions and mismatched package names are errors. Version 1 limits an artifact to 16 MiB and 65,536 rows. Fields are bounded to 8,192 bytes and a physical anchor to 256 tokens. An oversized source anchor is reported as unbaselineable.

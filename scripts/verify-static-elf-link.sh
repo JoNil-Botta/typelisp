@@ -163,6 +163,187 @@ for binary in "$RUN/argv.bin" "$RUN/hydrated"; do
     "$RUN/driver" --verify-id "$binary"
 done
 
+# Full compiler ET_REL input. Only the explicit -S route drops DWARF.
+bt_source=tests/integration/fatal_backtrace.tl
+"$TL" compile "$bt_source" --no-prebuilt-stdlib --stdlib-root stdlib --debug --opt-level 0 -o "$RUN/bt.s"
+"$TL" assemble "$RUN/bt.s" -o "$RUN/bt.o"
+ld -static -e _tl_start --gc-sections -z start-stop-gc "$RUN/bt.o" -o "$RUN/bt.gnu"
+"$TL" build tools/linker-bench/driver.tl --stdlib-root src --stdlib-root stdlib -o "$RUN/static-elf"
+denied "$RUN/static-elf" "$RUN/bt.o" -o "$RUN/bt.full"
+denied "$RUN/static-elf" --phase-profile "$RUN/bt.o" -o "$RUN/bt.full-profiled" 2>"$RUN/bt.full-phases"
+cmp "$RUN/bt.full" "$RUN/bt.full-profiled"
+llvm-dwarfdump --verify "$RUN/bt.full"
+sh scripts/verify-static-elf-dwarf.sh "$TL" "$RUN/static-elf" "$RUN" "$RUN/driver"
+denied "$RUN/static-elf" -S "$RUN/bt.o" -o "$RUN/bt.internal"
+denied "$RUN/static-elf" --phase-profile --strip-debug "$RUN/bt.o" -o "$RUN/bt.profiled" 2>"$RUN/bt.phases"
+cmp "$RUN/bt.internal" "$RUN/bt.profiled"
+# Keep the scoped backtrace-only route as a separate regression.
+sed -E '/^[[:space:]]*\.(cfi_|tl_dwarf_|loc[[:space:]])/d' "$RUN/bt.s" > "$RUN/bt.tables.s"
+"$TL" assemble "$RUN/bt.tables.s" -o "$RUN/bt.tables.o"
+if readelf -WS "$RUN/bt.tables.o" | grep -Eq ' \.(debug_|eh_frame )'; then exit 1; fi
+denied "$RUN/driver" "$RUN/bt.tables.o" '' "$RUN/bt.tables"
+capture "$RUN/table-only" env TYPELISP_BACKTRACE=full "$RUN/bt.tables"
+test "$(cat "$RUN/table-only.status")" = 134
+for backend in gnu internal full; do
+    capture "$RUN/bt-$backend" env TYPELISP_BACKTRACE=full "$RUN/bt.$backend"
+    test "$(cat "$RUN/bt-$backend.status")" = 134
+    # The final frame is unnamed. Its address depends on segment layout.
+    sed -E 's/<unknown> \(0x[0-9a-f]+\)/<unknown> (address)/' "$RUN/bt-$backend.err" > "$RUN/$backend.frames"
+done
+cmp "$RUN/gnu.frames" "$RUN/internal.frames"
+cmp "$RUN/gnu.frames" "$RUN/full.frames"
+grep -Fq 'fatal_backtrace.tl::backtrace-leaf at tests/integration/fatal_backtrace.tl:7:3' "$RUN/internal.frames"
+grep -Fq '[repeated 3 frames]' "$RUN/internal.frames"
+grep -Fq 'main at tests/integration/fatal_backtrace.tl:28:3' "$RUN/internal.frames"
+for binary in "$RUN/bt.internal" "$RUN/bt.full" "$RUN/dwarf/0.elf" "$RUN/dwarf/2.elf"; do
+    verify_note "$binary"
+    "$RUN/driver" --verify-id "$binary"
+done
+# The runtime bounds each displayed name. Other frames remain available.
+awk 'BEGIN { for (i=0;i<4100;i++) name=name "a" } { gsub(/backtrace-middle/,name); print }' "$bt_source" > "$RUN/long.tl"
+"$TL" compile --debug --opt-level 0 --no-prebuilt-stdlib --stdlib-root stdlib "$RUN/long.tl" -o "$RUN/long.s"
+"$TL" assemble "$RUN/long.s" -o "$RUN/long.o"
+denied "$RUN/static-elf" "$RUN/long.o" -o "$RUN/long"
+capture "$RUN/long-run" env TYPELISP_BACKTRACE=full "$RUN/long"
+test "$(cat "$RUN/long-run.status")" = 134
+for frame in backtrace-recurse backtrace-outer; do
+    grep -Fq "::$frame at " "$RUN/long-run.err"
+done
+# Independently check the changed image against the stored whole-file digest.
+changed="$RUN/dwarf/changed.elf"
+descriptor=$(note_descriptor "$changed")
+test "$(zero_descriptor "$changed" "$descriptor" | sha256sum | cut -d' ' -f1)" != \
+    "$(readelf -n "$changed" | awk '/Build ID:/ {print $NF}')"
+cp "$RUN/bt.internal" "$RUN/bt.previous"
+reject_backtrace() {
+    capture "$RUN/bt-rejected" denied "$RUN/driver" "$1" '' "$RUN/bt.previous"
+    test "$(cat "$RUN/bt-rejected.status")" = 1
+    grep -Fq "$2" "$RUN/bt-rejected.err"
+    cmp "$RUN/bt.previous" "$RUN/bt.internal"
+}
+objcopy --rename-section .debug_info=.debug_unsupported "$RUN/bt.o" "$RUN/bt.unsupported.o"
+reject_backtrace "$RUN/bt.unsupported.o" 'unsupported ELF section: .debug_unsupported'
+sed -E 's/<unknown> \(0x[0-9a-f]+\)/<unknown> (address)/' "$RUN/table-only.err" > "$RUN/table-only.frames"
+cmp "$RUN/table-only.frames" "$RUN/internal.frames"
+
+frame_rows() {
+    text_addr=$(readelf -WS "$1" | awk '/ \.text +PROGBITS / {sub(/^.* \.text +PROGBITS +/, ""); print $1}')
+    readelf -wF "$1" > "$RUN/readelf.frames"
+    grep -q ' FDE ' "$RUN/readelf.frames"
+    awk -v base="$((0x$text_addr))" '
+        # Compare readelf's interpreted register rules in text-relative coordinates.
+        # Record padding and section addresses depend on the linker's layout.
+        function hex(s,    i,n) {
+            for (i=1; i<=length(s); i++) n=16*n+index("0123456789abcdef",substr(s,i,1))-1
+            return n
+        }
+        $4 == "CIE" { in_fde=0; print $4, $5, $6, $7, $8 }
+        $4 == "FDE" {
+            in_fde=1
+            split(substr($6,4),pc,/[.][.]/)
+            print "FDE",hex(pc[1])-base,hex(pc[2])-base
+            next
+        }
+        $1 == "LOC" { $1=$1; print }
+        $1 ~ /^[[:xdigit:]]+$/ && $2 ~ /^[a-z]/ {
+            $1=hex($1)-(in_fde ? base : 0)
+            print
+        }
+    ' "$RUN/readelf.frames"
+}
+
+for level in 0 2; do
+    obj="$RUN/params-$level.o"
+    exe="$RUN/params-$level"
+    "$TL" compile tests/fixtures/dwarf-parameters/main.tl --no-prebuilt-stdlib --stdlib-root stdlib --debug --opt-level "$level" -o "$exe.s"
+    "$TL" assemble "$exe.s" -o "$obj"
+    ld -static -e _tl_start --gc-sections -z start-stop-gc "$obj" -o "$exe.gnu"
+    denied "$RUN/static-elf" -S "$obj" -o "$exe"
+    "$exe"
+    frame_rows "$exe.gnu" > "$exe.gnu.rows"
+    frame_rows "$exe" > "$exe.rows"
+    cmp "$exe.gnu.rows" "$exe.rows"
+    readelf -WS "$exe" > "$exe.sections"
+    grep -Eq '\.eh_frame +PROGBITS .* A +0 +0 +8$' "$exe.sections"
+    if grep -q ' \.debug_' "$exe.sections"; then exit 1; fi
+done
+# Inspect both optimized and unoptimized full images against GNU frame rows.
+for level in 0 2; do
+    frame_rows "$RUN/dwarf/$level.elf" > "$RUN/params-$level.full.rows"
+    cmp "$RUN/params-$level.gnu.rows" "$RUN/params-$level.full.rows"
+done
+for binary in "$RUN/params-0" "$RUN/params-0.gnu"; do
+    DEBUGINFOD_URLS='' gdb -nx -q -batch -ex 'break *_tl_helper_helper_probe' -ex run -ex bt \
+        "$binary" > "$binary.gdb"
+    case $binary in
+        *.gnu) grep -Eq '^#0 .*helper.tl::helper/probe' "$binary.gdb" ;;
+        *) grep -Eq '^#0 .*_tl_helper_helper_probe' "$binary.gdb" ;;
+    esac
+    grep -Eq '^#1 .*main' "$binary.gdb"
+done
+
+owners=tools/elf-static-oracle/backtrace-owners.s.in
+as -mx86-used-note=no "$owners" -o "$RUN/owners.o"
+denied "$RUN/driver" "$RUN/owners.o" '' "$RUN/owners"
+readelf -p tl_backtrace_string_data "$RUN/owners" | grep -Eq '^  \[ *0\] +live-namelive.tl$'
+readelf -WS "$RUN/owners" | grep -Eq 'tl_backtrace_string_data +PROGBITS +[[:xdigit:]]+ +[[:xdigit:]]+ +000010 '
+readelf -WS "$RUN/owners" | grep -Eq 'tl_backtrace_map_data +PROGBITS +[[:xdigit:]]+ +[[:xdigit:]]+ +000040 '
+readelf -Ws "$RUN/owners" | awk '/__(start|stop)_tl_backtrace_(map|string)_data$/ {if ($6 != "HIDDEN") exit 1; n++} END {if (n != 4) exit 1}'
+# The dead row is the sole reference to an otherwise extractable archive
+# member. Extracting it would introduce a duplicate entry point.
+printf '.globl _tl_start,metadata_only\n.text\n_tl_start: ret\nmetadata_only: ret\n' > "$RUN/bt-member.s"
+as -mx86-used-note=no "$RUN/bt-member.s" -o "$RUN/bt-member.o"
+ar crs "$RUN/bt.a" "$RUN/bt-member.o"
+sed -e 's/\.quad .Ldead, .Ldead_end/.quad metadata_only, .Ldead_end/' \
+    -e 's/discarded-name/discarded-name-now-longer/' "$owners" > "$RUN/bt-dead.s"
+as -mx86-used-note=no "$RUN/bt-dead.s" -o "$RUN/bt-dead.o"
+denied "$RUN/driver" "$RUN/bt-dead.o" "$RUN/bt.a" "$RUN/bt-dead"
+cmp "$RUN/owners" "$RUN/bt-dead"
+
+record=tools/elf-static-oracle/unwind-record.s.in
+as -mx86-used-note=no "$record" -o "$RUN/record.o"
+as -mx86-used-note=no tools/elf-static-oracle/unwind-owners.s.in -o "$RUN/unwind-owners.o"
+denied "$RUN/static-elf" -S "$RUN/unwind-owners.o" "$RUN/record.o" "$RUN/bt.a" -o "$RUN/combined"
+"$RUN/combined"
+readelf -wf "$RUN/combined" > "$RUN/combined.frames"
+test "$(grep -c ' FDE ' "$RUN/combined.frames")" = 2
+test "$(grep -c ' CIE$' "$RUN/combined.frames")" = 1
+readelf -Ws "$RUN/combined" > "$RUN/combined.syms"
+if grep -Eq ' (unused|metadata_only)$' "$RUN/combined.syms"; then exit 1; fi
+for name in _tl_start live_leaf; do
+    pc=$(awk -v name="$name" '$NF == name {print $2}' "$RUN/combined.syms")
+    grep -Fq "pc=$pc.." "$RUN/combined.frames"
+done
+
+bad_frame() {
+    sed "$1" "$record" > "$RUN/bad-frame.s"
+    as -mx86-used-note=no "$RUN/bad-frame.s" -o "$RUN/bad-frame.o"
+    capture "$RUN/bad-frame" denied "$RUN/static-elf" -S "$RUN/unwind-owners.o" "$RUN/bad-frame.o" -o "$RUN/bt.previous"
+    test "$(cat "$RUN/bad-frame.status")" = 1
+    grep -Fq "$2" "$RUN/bad-frame.err"
+    cmp "$RUN/bt.previous" "$RUN/bt.internal"
+}
+bad_frame 's/0x1b/0x03/' 'eh_frame:'
+bad_frame 's/^\.long \.-\.Lcie$/.long 1/' 'eh_frame:'
+bad_frame 's/^\.long live_leaf-\.$/.long 0/' 'missing FDE relocation'
+bad_frame 's/^\.long live_leaf-\.$/.long live_leaf/' 'expected PC32'
+bad_frame 's/^\.long live_leaf-\.$/.long live_leaf+0x7fffffffffffffff-./' 'outside code owner'
+bad_frame 's/^\.long live_leaf-\.$/.reloc ., R_X86_64_PC32, live_leaf\n.long live_leaf-./' 'duplicate FDE relocation'
+
+bad_row() {
+    sed "$1" "$owners" > "$RUN/bt-invalid.s"
+    as -mx86-used-note=no "$RUN/bt-invalid.s" -o "$RUN/bt-invalid.o"
+    reject_backtrace "$RUN/bt-invalid.o" "$2"
+}
+bad_row 's/^\.quad _tl_start$/.quad .Ldead/' 'backtrace code endpoint outside owner'
+bad_row 's/^\.quad .Llive_end$/.quad .Llive_end+1/' 'backtrace address outside target section'
+bad_row 's/^\.quad .Llive_end$/.quad _tl_start/' 'empty or reversed backtrace code range'
+bad_row 's/^\.quad .Lname, 9$/.quad .Lname, -1/' 'invalid backtrace string span'
+bad_row 's/^\.quad .Lpath, 7$/.quad .Lpath+1, 7/' 'invalid backtrace string span'
+bad_row 's/^\.quad .Llive_end$/.quad 0/' 'missing backtrace map relocation'
+bad_row 's/^\.quad _tl_start$/.long _tl_start, 0/' 'invalid backtrace map relocation'
+test ! -e "$ELF_DENIED"
+
 binary="$RUN/argv.bin"
 descriptor=$(note_descriptor "$binary")
 

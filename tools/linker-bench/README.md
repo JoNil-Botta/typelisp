@@ -13,7 +13,7 @@ multi-threaded).
   `--gc-sections`, `-z start-stop-gc`, `-z noexecstack`, `-S`/`--strip-debug`,
   `--build-id=sha256`, `-o <out>`, `@response.rsp`, and ordered `.o`/`.a`
   inputs, failing closed on any unknown or unsupported flag. Normal mode calls
-  `linker.link` (for 1 `.o` + 0/1 `.a`) or direct multi-input graph assembly
+  `linker.link-graph` for one object and an optional archive, or uses multi-input graph assembly
   with zero instrumentation overhead. `--phase-profile` emits a per-phase
   monotonic millisecond TSV to stderr (`io_read_objs`, `elf_parse_objs`,
   `graph_consume_objs`, `io_read_archives`, `extract_archives`, `gc_select`,
@@ -56,13 +56,17 @@ multi-threaded).
   the timer and checked byte-for-byte against `expected.stdout` and
   `expected.exit` (and empty stderr). Any mismatch fails closed.
 - **Apples-to-apples debug & build-id accounting:**
-  - `typelisp-static-elf-v1` strips non-allocatable sections (`.debug_*`) and
-    always writes and verifies a SHA-256 GNU build-id note.
-  - On `synth_debug_large`, the harness runs both `strip-debug` (`-S` on host
-    linkers, apples-to-apples with `typelisp-static-elf-v1`) and `full-dwarf`
-    (no `-S` on host linkers; `typelisp-static-elf-v1` recorded as unsupported).
-  - On `stage0_debug_hydrated`, `typelisp-static-elf-v1` is verified to reject
-    `tl_backtrace_map_data` and recorded as `unsupported` rather than omitted.
+  - `typelisp-static-elf-v1` keeps runtime backtrace and x86-64 unwind records
+    for live code. It preserves one compiler DWARF compilation unit by
+    default and strips non-allocated debug sections with `-S`. Each
+    supported link writes and verifies a SHA-256 GNU build-id note.
+  - On `synth_debug_large`, the harness runs both `strip-debug` (`-S` on all
+    linkers) and `full-dwarf` (host linkers). The synthetic DWARF payload is
+    outside the TypeLisp compiler profile.
+  - On `stage0_debug_hydrated`, the harness checks and times the full compiler
+    link. Use a sysroot with a matching `compiler-backtrace` configuration to
+    measure archive extraction. The staged workload records whether it used
+    an archive.
   - `--build-id-sensitivity` isolates GNU build-id hashing overhead across
     supported styles (`none` and `sha1` across `ld.bfd`/`ld.lld`/`ld.gold`,
     plus `fast` on `ld.lld`, alongside `typelisp-static-elf-v1`'s built-in
@@ -80,7 +84,7 @@ multi-threaded).
 | `synth_debug_large` | `gen.tl debug_large` | 256 `.o`, 2 `.a` (512 members / 384 live) + >60% uncompressed DWARF + `.rela.debug_*` |
 | `stage0_opt1_hydrated` | `src/main.tl` (`--opt-level 1`) + `libstdlib.a` | Real hydrated compiler object |
 | `stage0_opt2_hydrated` | `src/main.tl` (`--opt-level 2`) + `libstdlib.a` | Real hydrated compiler object |
-| `stage0_debug_hydrated` | `src/main.tl` (`--opt-level 1 --debug`) + `libstdlib.a` | Real hydrated debug compiler object (`typelisp-static-elf-v1` unsupported on `tl_backtrace_map_data`) |
+| `stage0_debug_hydrated` | `src/main.tl` (`--opt-level 1 --debug`) + `libstdlib.a` | Real debug compiler object with its DWARF and unwind records |
 
 ## Usage
 

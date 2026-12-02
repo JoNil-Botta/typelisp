@@ -138,6 +138,35 @@ the environment, credential-bearing URLs and raw linker arguments with
 `<redacted>`. Unrelated environment variables are outside the configuration
 input set.
 
+### Explain lint configuration
+
+Run `typelisp config show --lint` to see effective rule levels in registry order,
+the baseline binding, and legacy `--check` enforcement. Use `--format json` for
+the versioned lint settings document. A manifest-origin row includes the
+declaring path relative to the owning package and a 1-based, end-exclusive span.
+
+```lisp
+(package
+  (name "sample")
+  (version "1")
+  (lint (group style warn) (rule redundant-begin forbid)
+        (baseline check "lint-debt.jsonl"))
+  (profile release (lint (rule nested-let deny)))
+  (target-settings windows-x86_64 (lint (rule nested-let warn))))
+```
+
+Project assignments apply first, then the selected profile, then the selected
+target. Within each layer, a rule overrides its groups. Levels are `allow`,
+`warn`, `deny`, and `forbid`. Lowering a forbidden rule is an error. The legacy
+staged lint flags set a warning floor in the CLI layer. Package declarations
+belong to the package that owns the source.
+
+Use `(baseline disabled)` or `(baseline MODE "path")`, with mode `check`,
+`ratchet`, or `generate`. Check reports stale entries and ratchet fails on
+them. Both require an existing baseline. Generate selects canonical baseline
+output. Relative paths bind to the directory of the declaring manifest.
+`config show` leaves the baseline file untouched.
+
 ### Machine-local preferences
 
 On Linux, use `$XDG_CONFIG_HOME/typelisp/config.json`. When

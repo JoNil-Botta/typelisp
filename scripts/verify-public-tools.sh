@@ -106,6 +106,7 @@ cli_transcripts_files() {
                 tests/cli/public-extra-tli-generated.cases \
                 tests/cli/public-extra-tli-replay-owner.cases \
                 tests/cli/public-lsp.cases \
+                tests/cli/public-lint-config.cases \
                 tests/cli/public-config-show.cases \
                 tests/cli/public-cache-query.cases \
                 tests/cli/public-resolved-config.cases \

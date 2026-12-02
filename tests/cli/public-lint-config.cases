@@ -1,0 +1,111 @@
+do none
+target -
+opt -
+
+case lint-config
+file pkg/typelisp.pkg
+(package
+  (name "root") (version "1")
+  (lint (group style warn) (rule redundant-begin forbid)
+        (baseline check "data/../debt.jsonl"))
+  (profile dev (lint (rule nested-let deny)))
+  (target-settings windows-x86_64 (lint (rule nested-let allow))))
+end-file
+file pkg/debt.jsonl
+placeholder
+end-file
+file pkg/src/main.tl
+(define (main) : i64 0)
+end-file
+file pkg/dep/typelisp.pkg
+(package (name "dep") (version "1") (lint (rule redundant-begin deny) (baseline generate "own.jsonl")))
+end-file
+file pkg/dep/src/main.tl
+(define (main) : i64 0)
+end-file
+file src/main.tl
+(define (main) : i64 0)
+end-file
+file bad.pkg
+(package (name "bad") (version "1")
+  (lint (group style forbid))
+  (profile dev (lint (rule nested-let warn))))
+end-file
+file repeat.pkg
+(package (name "bad") (version "1") (lint (rule nested-let deny) (rule nested-let warn)))
+end-file
+file level.pkg
+(package (name "bad") (version "1") (lint (group style error)))
+end-file
+file unknown.pkg
+(package (name "bad") (version "1") (lint (rule unknown-rule warn) (group unknown-group warn)))
+end-file
+file missing.pkg
+(package (name "bad") (version "1") (lint (baseline ratchet "missing.jsonl")))
+end-file
+file duplicate.pkg
+(package (name "bad") (version "1") (lint (baseline generate "a") (baseline disabled)))
+end-file
+cwd pkg
+step layered-machine
+exec "{{compiler}}" config show --lint --target windows-x86_64 --redundant-begin --check --format json > "{{dir}}/root.json"
+stderr empty
+sh jq -e '.command == "lint" and .schema_version == 1 and any(.settings[]; .key == "lint.rule.nested-let" and .value == "allow" and .origin == "target windows-x86_64" and .path == "typelisp.pkg" and .start_line == 6 and .end_column > .start_column) and any(.settings[]; .key == "lint.rule.redundant-begin" and .value == "forbid" and .origin == "project") and any(.settings[]; .key == "lint.baseline.path" and .value == "debt.jsonl" and .start_line == 4) and any(.settings[]; .key == "lint.check" and .value == true)' "{{dir}}/root.json" > /dev/null
+cwd pkg/src
+step descendant-cwd
+exec "{{compiler}}" config show --lint --target windows-x86_64 --redundant-begin --check --format json > "{{dir}}/sub.json"
+sh cmp "{{dir}}/root.json" "{{dir}}/sub.json"
+step linux-profile-human
+exec "{{compiler}}" config show --lint --target linux-x86_64
+stdout contains lint.rule.nested-let = "deny" [profile dev] (typelisp.pkg:5:
+stdout contains lint.baseline.mode = "check" [project] (typelisp.pkg:4:
+cwd pkg/dep
+step dependency-ownership
+exec "{{compiler}}" config show --lint
+stdout contains package = "dep"
+stdout contains lint.rule.redundant-begin = "deny"
+stdout contains lint.baseline.mode = "generate"
+stdout contains lint.baseline.path = "own.jsonl"
+sh test ! -f "{{dir}}/pkg/dep/own.jsonl"
+cwd .
+step forbid
+exec "{{compiler}}" config show --lint --manifest-path bad.pkg
+exit 1
+stderr contains bad.pkg:3:
+stderr contains forbid cannot be lowered
+step contradictory
+exec "{{compiler}}" config show --lint --manifest-path repeat.pkg
+exit 1
+stderr contains repeat.pkg:1:
+stderr contains contradictory lint assignments
+step invalid-level
+exec "{{compiler}}" config show --lint --manifest-path level.pkg
+exit 1
+stderr contains level.pkg:1:
+stderr contains lint level must be allow, warn, deny or forbid
+step unknown-names
+exec "{{compiler}}" config show --lint --manifest-path unknown.pkg
+exit 1
+stderr contains unknown-rule
+stderr contains unknown-group
+step missing
+exec "{{compiler}}" config show --lint --manifest-path missing.pkg
+exit 1
+stderr contains missing.pkg:1:
+stderr contains configured lint baseline is missing
+step duplicate-baseline
+exec "{{compiler}}" config show --lint --manifest-path duplicate.pkg
+exit 1
+stderr contains duplicate lint baseline declaration
+step malformed-remap
+exec env TYPELISP_REMAP_PATH_PREFIX=private-sentinel "{{compiler}}" config show --lint --manifest-path pkg/typelisp.pkg
+exit 1
+stderr contains TYPELISP_REMAP_PATH_PREFIX
+stderr not-contains private-sentinel
+
+step remap-conflict
+sh CCV_pkg=$(cc_native_path "{{dir}}/pkg")
+exec env TYPELISP_REMAP_PATH_PREFIX="{{pkg}}/debt.jsonl={{pkg}}/typelisp.pkg" "{{compiler}}" config show --lint --manifest-path pkg/typelisp.pkg
+exit 1
+stderr contains typelisp.pkg:4:
+stderr contains remapped identity

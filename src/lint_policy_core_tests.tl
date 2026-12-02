@@ -259,7 +259,7 @@
             (lint-policy-test-rule-assignment
               "nested-let"
               (Deny)
-              (TargetProfile)
+              (Profile)
               true
               "selected-target")
             (lint-policy-test-rule-assignment

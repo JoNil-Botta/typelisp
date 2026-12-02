@@ -101,12 +101,12 @@ for witnessed boundary reachability and retain `conditional` and `unassessed`
 as separate outcomes. Source-call admission and compiler-private disposition
 still depend on the authority's other columns.
 
-When `tools/public-language-surface/policy.tsv` lands, run `--regenerate` to
-pin its observed projection in `policy.snapshot.tsv`. Until that first pin,
-the verifier reports the pending integration when it finds the manifest.
-After adoption it diffs the projection and requires the authority file.
-Reclassification, disappearance of a joined ID, and changes to its metadata
-then surface in the diff.
+Include `policy.snapshot.tsv` in the integration that first brings in
+`tools/public-language-surface/policy.tsv`. Run `--regenerate` with both
+trees present, inspect the profile-keyed direct, transitive, missing and
+authority rows, then run `--verify`. Standalone verification works while
+both inputs are absent. When either is present, verification requires both
+and compares the complete projection byte for byte.
 
 ## Family shards
 

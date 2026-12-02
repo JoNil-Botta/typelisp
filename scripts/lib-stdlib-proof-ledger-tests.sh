@@ -130,24 +130,39 @@ expect_failure 'missing checked declaration' "$w/graph$suffix" "$w/fixture.event
 
 # A benign mocked policy row tests the real authority join, not a local safety list.
 printf 'id\tsites\tunsafe_call\tprivate_fallback\tclass\tsafety\tordinary_source\tspec\tdiagnostic\trisk\tobligation\tissue\tdecision\tcategory\tavailability\towner\n' > "$w/policy-header"
-printf 'surface:+\tfixture\t-\t-\tfixture\tsafe\treachable\t-\t-\t-\t-\t-\tfixture\ttest\tlinux\tfixture.tl\n' > "$w/policy-row"
-cat "$w/policy-header" "$w/policy-row" > "$w/mock-policy"
-"$w/policy$suffix" "$w/union" "$w/mock-policy" > "$w/join-before"
-sed "s/	safe	/	conditional	/" "$w/mock-policy" > "$w/reclassified"
-"$w/policy$suffix" "$w/union" "$w/reclassified" > "$w/join-after"
-if cmp -s "$w/join-before" "$w/join-after"; then die 'policy reclassification lost'; fi
-for kind in operation reaches-operation; do
-    witness=$(awk -F '\t' -v kind="$kind" '$1==kind && $3=="surface:+" { print; exit }' "$w/union")
-    [ -n "$witness" ] || die "missing $kind arithmetic witness"
-    expect_row "$w/join-before" "$witness	safe"
-    expect_row "$w/join-after" "$witness	conditional"
+# Use checked direct and caller observations. Compare the complete result,
+# including the disposition when an authority row disappears.
+fixture_graph "$surface_fixture" linux
+awk -F '\t' '
+    $1=="operation" && $2=="function:swap" && $3=="surface:replace!" ||
+    $1=="reaches-operation" && $2=="function:main" && $3=="surface:replace!" ||
+    $1=="operation" && $2=="function:main" && $3=="surface:neg" ||
+    $1=="reaches-operation" && $2=="function:main" && $3=="surface:neg"
+' "$w/fixture.graph" > "$w/operators"
+[ "$(wc -l < "$w/operators")" -eq 4 ] || die 'missing checked operator witnesses'
+for safety in safe unsafe conditional unassessed absent; do
+    cp "$w/policy-header" "$w/mock-policy"
+    : > "$w/expected-join"
+    printf 'authority-columns\t%s\n' "$(cat "$w/policy-header")" >> "$w/expected-join"
+    for id in surface:replace! surface:neg; do
+        if [ "$safety" != absent ]; then
+            printf '%s\tfixture\t-\t-\tfixture\t%s\treachable\t-\t-\t-\t-\t-\tfixture\ttest\tlinux\tfixture.tl\n' "$id" "$safety" > "$w/policy-row"
+            cat "$w/policy-row" >> "$w/mock-policy"
+            printf 'authority\t%s\n' "$(cat "$w/policy-row")" >> "$w/expected-join"
+        fi
+    done
+    while IFS= read -r observation; do
+        if [ "$safety" = absent ]; then
+            printf 'missing-policy\t%s\n' "$observation"
+        else
+            printf '%s\t%s\n' "$observation" "$safety"
+        fi
+    done < "$w/operators" >> "$w/expected-join"
+    "$w/policy$suffix" "$w/operators" "$w/mock-policy" > "$w/join"
+    sort -u "$w/expected-join" > "$w/expected"
+    sort -u "$w/join" > "$w/actual"
+    diff -u "$w/expected" "$w/actual" || die "wrong operator join: $safety"
 done
-# The mock keeps ordinary_source reachable even with no safety assessment.
-sed 's/	safe	/	unassessed	/' "$w/mock-policy" > "$w/unassessed-policy"
-printf 'operation\tfunction:scalar\tsurface:+\noperation\tfunction:scalar\tsurface:neg\n' > "$w/scalar-graph"
-"$w/policy$suffix" "$w/scalar-graph" "$w/unassessed-policy" > "$w/scalar-join"
-expect_row "$w/scalar-join" "operation	function:scalar	surface:+	unassessed"
-expect_row "$w/scalar-join" "missing-policy	operation	function:scalar	surface:neg"
 mkdir "$w/mock-bin"
 printf '#!/bin/sh\necho CLOSED\n' > "$w/mock-bin/gh"
 chmod +x "$w/mock-bin/gh"

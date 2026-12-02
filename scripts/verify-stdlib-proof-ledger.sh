@@ -167,27 +167,19 @@ sort -u "$w/all" > "$w/union"
     sort -u "$w/proofs"
 } > "$w/ledger"
 if [ -f "$policy" ]; then
-    : > "$w/authority"
     for profile in "$w/profiles"/*.graph; do
-        "$w/policy$suffix" "$profile" "$policy" > "$w/join"
-        # A compact pin of authority metadata suffices: checked graph bytes
-        # already pin the owner, edge, configuration and observed ID relations.
-        grep -E '^(authority|authority-columns|missing-policy)[[:space:]]' "$w/join" >> "$w/authority"
-        if [ "$mode" = --policy ]; then
-            group=${profile##*/}; printf 'profile\t%s\n' "${group%.graph}"
-            sort -u "$w/join"
-        fi
-    done
-    sort -u "$w/authority" > "$w/policy.snapshot.tsv"
-    if [ "$mode" = --regenerate ]; then
-        mv "$w/policy.snapshot.tsv" "$tool/policy.snapshot.tsv"
-    elif [ "$mode" = --verify ]; then
-        if [ -f "$tool/policy.snapshot.tsv" ]; then
-            diff -u "$tool/policy.snapshot.tsv" "$w/policy.snapshot.tsv" || die "boundary authority drift"
-        else
-            echo 'proof-ledger: authority present, awaiting first reviewed projection' >&2
-        fi
-    fi
+        group=${profile##*/}
+        printf 'profile\t%s\n' "${group%.graph}"
+        "$w/policy$suffix" "$profile" "$policy" > "$w/join" || exit 1
+        sort -u "$w/join"
+    done > "$w/policy.snapshot.tsv"
+    case "$mode" in
+        --policy) cat "$w/policy.snapshot.tsv" ;;
+        --regenerate) mv "$w/policy.snapshot.tsv" "$tool/policy.snapshot.tsv" ;;
+        --verify)
+            diff -u "$tool/policy.snapshot.tsv" "$w/policy.snapshot.tsv" || die "boundary projection drift"
+            ;;
+    esac
 elif [ -f "$tool/policy.snapshot.tsv" ]; then
     die "missing pinned public language policy"
 else

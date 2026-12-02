@@ -1,0 +1,1 @@
+self_compile/compile_cli_opt1	+45338.881	The compiler now builds the native-link manifest, its bounded input checks and the canonical profile encoder. Hosted run 46802626039 measured 120,266,323,021 instructions against 115,050,081,134 on main.

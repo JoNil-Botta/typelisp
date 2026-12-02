@@ -149,6 +149,7 @@ crypto_hkdf_sha256.tl
 crypto_hmac_sha256.tl
 crypto_p256.tl
 crypto_p256_ecdsa.tl
+crypto_p256_secret.tl
 crypto_rsa_core.tl
 crypto_rsa_verify.tl
 crypto_random.tl

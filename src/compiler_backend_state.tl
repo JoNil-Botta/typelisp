@@ -2867,8 +2867,20 @@
 ;; frame needs no returning call either, and frame > 0 pays the alignment pad).
 (define compiler-backend-function-bool-has-returning-call : i64
   17)
-(define compiler-backend-function-bool-count : i64
+
+;; AVX2 upper-state duty (set before `compiler-backend-emit-blocks` runs). A
+;; function that may write a 256-bit register leaves the upper halves dirty, and
+;; legacy-SSE code run in that state (the scalar float backend, C code) carries
+;; a false dependency on them. Such a function therefore clears them with
+;; `vzeroupper` before each returning call and tail transfer (calls bit), and
+;; before each `ret` unless %ymm0 carries its varying result (ret bit). Every
+;; call boundary is then clean, so no function needs a `vzeroupper` at entry.
+(define compiler-backend-function-bool-vzeroupper-calls : i64
   18)
+(define compiler-backend-function-bool-vzeroupper-ret : i64
+  19)
+(define compiler-backend-function-bool-count : i64
+  20)
 (define compiler-backend-function-string-shrinkwrap-bare-label : i64
   0)
 (define compiler-backend-function-string-abort-site-path-asm : i64
@@ -2931,8 +2943,14 @@
 ;; Per var: dense index into the function's constant-Pack seq, or -1.
 (define compiler-backend-function-i64-array-const-pack-index : i64
   12)
-(define compiler-backend-function-i64-array-count : i64
+
+;; Per var: 1 when its only definition is `bit_and c, 31|63` and every read is
+;; the count of a shift whose own width masks the count the same way
+;; (compiler-backend-shift-count-mask-free), so the `and` emits as a move.
+(define compiler-backend-function-i64-array-shift-count-mask-free : i64
   13)
+(define compiler-backend-function-i64-array-count : i64
+  14)
 (define compiler-backend-function-live-set-group-vars : i64
   0)
 (define compiler-backend-function-live-set-addressable-group-vars : i64

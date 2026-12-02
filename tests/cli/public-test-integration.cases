@@ -1,0 +1,173 @@
+do none
+target -
+opt -
+
+# Only the package-root fixture directory is reserved.
+case package-integration-fixture-discovery
+file typelisp.pkg
+(package (name "integration_discovery") (version "0.1.0") (kind "bin"))
+end-file
+file src/main.tl
+(define (main) : i64 0)
+end-file
+file tests/fixtures/direct-object-compare/lib.tl
+(define (fixture-value) : i64 42)
+end-file
+file tests/fixtures_extra/it.tl
+(define (main) : i64 0)
+end-file
+file tests/nested/fixtures/it.tl
+(define (main) : i64 0)
+end-file
+cwd {{dir}}
+step list
+run test --list --target {{host-target}}
+stdout contains fixtures_extra/it.tl
+stdout contains nested/fixtures/it.tl
+stdout not-contains direct-object-compare
+step check
+run test --check --target {{host-target}}
+stdout contains TypeLisp package test typecheck passed: 2 test(s) in 2 file(s)
+stdout not-contains direct-object-compare
+stderr empty
+step run
+run test --target {{host-target}}
+stdout contains TypeLisp package tests passed: 2 test(s) in 2 file(s)
+stdout not-contains direct-object-compare
+stderr empty
+
+file tests/diagnostics/it.tl
+(define (main) : i64 1)
+end-file
+file tests/custom-corpus/.typelisp-test-fixture
+marker
+end-file
+file tests/custom-corpus/nested/lib.tl
+(define (fixture-value) : i64 42)
+end-file
+step ordinary-diagnostics-suite-list
+run test --list --target {{host-target}}
+stdout contains diagnostics/it.tl
+stdout not-contains custom-corpus
+step ordinary-diagnostics-suite-run
+run test --target {{host-target}}
+exit 1
+stderr contains test executable exited with exit status: 1
+
+# Readable files named by the display paths must not supply the snippets.
+case package-integration-physical-source
+file pkg/typelisp.pkg
+(package (name "snippet_pkg") (version "0.1.0") (kind "bin"))
+end-file
+file pkg/src/main.tl
+(define (main) : i64 0)
+end-file
+file pkg/tests/it.tl
+(define (g) : i64 (+ 1 true))
+(define (main) : i64 (g))
+end-file
+file snippet_pkg/tests/it.tl
+;; READABLE_DECOY_SOURCE
+;; READABLE_DECOY_SOURCE
+;; READABLE_DECOY_SOURCE
+end-file
+file snippet_pkg/helper.tl
+;; READABLE_DECOY_SOURCE
+;; READABLE_DECOY_SOURCE
+end-file
+cwd {{dir}}
+step flat-run
+run test --manifest-path pkg/typelisp.pkg --target {{host-target}}
+exit 1
+stderr contains error[E0206]
+stderr contains --> snippet_pkg/tests/it.tl:1:24
+stderr contains 1 | (define (g) : i64 (+ 1 true))
+stderr not-contains READABLE_DECOY_SOURCE
+step flat-check
+run test --check --manifest-path pkg/typelisp.pkg --target {{host-target}}
+exit 1
+stderr contains error[E0206]
+stderr contains --> snippet_pkg/tests/it.tl:1:24
+stderr contains 1 | (define (g) : i64 (+ 1 true))
+stderr not-contains READABLE_DECOY_SOURCE
+file pkg/tests/it.tl
+(module nested
+  (define (g) : i64 (+ 1 true))
+  (define (main) : i64 (g)))
+end-file
+step body-run
+run test --manifest-path pkg/typelisp.pkg --target {{host-target}}
+exit 1
+stderr contains error[E0206]
+stderr contains --> snippet_pkg/tests/it.tl:2:26
+stderr contains 2 |   (define (g) : i64 (+ 1 true))
+stderr not-contains READABLE_DECOY_SOURCE
+step body-check
+run test --check --manifest-path pkg/typelisp.pkg --target {{host-target}}
+exit 1
+stderr contains error[E0206]
+stderr contains --> snippet_pkg/tests/it.tl:2:26
+stderr contains 2 |   (define (g) : i64 (+ 1 true))
+stderr not-contains READABLE_DECOY_SOURCE
+file pkg/tests/it.tl
+(module nested
+  (import helper)
+  (define (g) : i64 (+ 1 true))
+  (define (main) : i64 (- (helper.g) (g))))
+end-file
+file pkg/helper.tl
+(module helper
+  (define (g) : i64 (+ 2 false)))
+end-file
+step imported-body-run
+run test --manifest-path pkg/typelisp.pkg --target {{host-target}}
+exit 1
+stderr contains error[E0206]
+stderr contains --> snippet_pkg/helper.tl:2:26
+stderr contains 2 |   (define (g) : i64 (+ 2 false)))
+stderr not-contains READABLE_DECOY_SOURCE
+step imported-body-check
+run test --check --manifest-path pkg/typelisp.pkg --target {{host-target}}
+exit 1
+stderr contains error[E0206]
+stderr contains --> snippet_pkg/helper.tl:2:26
+stderr contains 2 |   (define (g) : i64 (+ 2 false)))
+stderr not-contains READABLE_DECOY_SOURCE
+file pkg/helper.tl
+(module helper
+  (define (g) : i64 42))
+end-file
+step restored-body-run
+run test --manifest-path pkg/typelisp.pkg --target {{host-target}}
+exit 1
+stderr contains error[E0206]
+stderr contains --> snippet_pkg/tests/it.tl:3:26
+stderr contains 3 |   (define (g) : i64 (+ 1 true))
+stderr not-contains READABLE_DECOY_SOURCE
+step restored-body-check
+run test --check --manifest-path pkg/typelisp.pkg --target {{host-target}}
+exit 1
+stderr contains error[E0206]
+stderr contains --> snippet_pkg/tests/it.tl:3:26
+stderr contains 3 |   (define (g) : i64 (+ 1 true))
+stderr not-contains READABLE_DECOY_SOURCE
+file pkg/tests/it.tl
+(module nested
+  (import helper)
+  (define (main) : i64 (- (helper.g) 42)))
+end-file
+step valid-file-check
+run check pkg/tests/it.tl --target {{host-target}} --stdlib-root pkg
+stderr empty
+step valid-file-build
+run build pkg/tests/it.tl --target {{host-target}} --stdlib-root pkg -o integration{{exe}}
+exec "{{dir}}/integration{{exe}}"
+stderr empty
+step valid-integration-check
+run test --check --manifest-path pkg/typelisp.pkg --target {{host-target}}
+stdout contains TypeLisp package test typecheck passed: 1 test(s) in 1 file(s)
+stderr empty
+step valid-integration-run
+run test --manifest-path pkg/typelisp.pkg --target {{host-target}}
+stdout contains TypeLisp package tests passed: 1 test(s) in 1 file(s)
+stderr empty

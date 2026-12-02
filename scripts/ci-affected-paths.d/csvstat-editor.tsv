@@ -1,0 +1,2 @@
+path	required	advisory	reason
+scripts/csvstat-editor-transcript.sh	stage2-app-workflow-corpus	@corpus	The csvstat editor scenario stages and applies the public LSP transcript with this adapter.

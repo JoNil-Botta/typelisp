@@ -880,22 +880,14 @@
 
 ;; The x64 unwind format records a prologue of at most 255 bytes. Upper bounds
 ;; per instruction: pushq %rbp 1, movq %rsp, %rbp 3, the allocation 13 (the
-;; `__chkstk` probe sequence), each XMM `movdqu` save 10, the mode prologue 4,
-;; each GP `movq` save 8.
+;; `__chkstk` probe sequence), each XMM `movdqu` save 10, each GP `movq` save 8.
 (define compiler-backend-windows-prologue-limit : i64
   255)
 
 (define (compiler-backend-windows-framed-prologue-bound
   [xmm-count : i64]
-  [mode-prologue? : bool]
   [gp-count : i64]) : i64
-  (+
-    17
-    (* 10 xmm-count)
-    (if mode-prologue?
-      4
-      0)
-    (* 8 gp-count)))
+  (+ 17 (* 10 xmm-count) (* 8 gp-count)))
 
 (define (compiler-backend-windows-framed-save-error
   [symbol : (& symbol str)]
@@ -928,7 +920,6 @@
 (define (compiler-backend-windows-framed-save-splice
   [body : (& body str)]
   [base : i64]
-  [mode-prologue : (& mode-prologue str)]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [vars : i64]
   [frame : i64]
@@ -999,20 +990,11 @@
           " is missing from its shrink-wrapped body"))
       unit)
     (let
-      [start : i64
-        (if (and
-          (> gp-count 0)
-          (> (string.string-length mode-prologue) 0)
-          (string.is-string-prefix-at body mode-prologue base))
-          (+ base (string.string-length mode-prologue))
-          base)]
+      [start : i64 base]
       [pos : i64 start]
       [rows : String ""]
       [bound : i64
-        (compiler-backend-windows-framed-prologue-bound
-          xmm-count
-          (> start 0)
-          gp-count)]
+        (compiler-backend-windows-framed-prologue-bound xmm-count gp-count)]
       (if (and
         (string.eq error "")
         (> bound compiler-backend-windows-prologue-limit))
@@ -2323,6 +2305,21 @@
 (define (compiler-backend-emergency-text-park-allowed? [text : (& text str)]) : bool
   (not (be_operand.compiler-backend-string-contains? text "call")))
 
+;; The spelling an AVX2 emergency park saves and restores XMM-family REG under.
+;; Only a function with the upper-state duty
+;; (compiler-backend-function-bool-vzeroupper-calls) can hold a 256-bit value,
+;; so only it parks the whole %ymm register; anywhere else the VEX-encoded
+;; 128-bit form keeps the upper halves clean, and the function owes no
+;; `vzeroupper`.
+(define (compiler-backend-emergency-avx2-park-reg
+  [backend-state : be_state.CompilerBackendState]
+  [reg : i64]) : String
+  (if (be_state.compiler-backend-function-state-bool?
+    (be_state.compiler-backend-state-function-state backend-state)
+    be_state.compiler-backend-function-bool-vzeroupper-calls)
+    (be_operand.compiler-backend-vector-home-to-reg reg "ymm")
+    (compiler_abi.compiler-abi-register-spelling reg)))
+
 (define (compiler-backend-emergency-reg-save-asm
   [reg : i64]
   [offset : i64]
@@ -2341,7 +2338,7 @@
         [(Avx2)
           (str_cat.str-cat
             "    vmovdqu "
-            (be_operand.compiler-backend-vector-home-to-reg reg "ymm")
+            (compiler-backend-emergency-avx2-park-reg backend-state reg)
             ", "
             slot
             "\n")]
@@ -2374,7 +2371,7 @@
             "    vmovdqu "
             slot
             ", "
-            (be_operand.compiler-backend-vector-home-to-reg reg "ymm")
+            (compiler-backend-emergency-avx2-park-reg backend-state reg)
             "\n")]
         [(Avx512)
           (str_cat.str-cat
@@ -2924,6 +2921,19 @@
       source-function)
     (compiler_ir_types.compiler-ir-label "return")))
 
+;; `vzeroupper` when the function being emitted carries the AVX2 upper-state
+;; duty FLAG (compiler-backend-function-bool-vzeroupper-calls / -ret), else "".
+;; At a return or tail transfer it leads the epilogue, so the Win64 epilogue
+;; that follows keeps the shape its unwinder recognizes.
+(define (compiler-backend-vzeroupper-for
+  [backend-state : be_state.CompilerBackendState]
+  [flag : i64]) : String
+  (if (be_state.compiler-backend-function-state-bool?
+    (be_state.compiler-backend-state-function-state backend-state)
+    flag)
+    "    vzeroupper\n"
+    ""))
+
 (define (compiler-backend-inline-return-tail
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [vars : i64]
@@ -2938,6 +2948,9 @@
   [target : String]
   [backend-state : be_state.CompilerBackendState]) : String
   (str_cat.str-cat
+    (compiler-backend-vzeroupper-for
+      backend-state
+      be_state.compiler-backend-function-bool-vzeroupper-calls)
     (compiler-backend-emit-restore-callee-regs assignments vars backend-state)
     (str_cat.str-cat "    leave\n    jmp " target "\n" "")))
 
@@ -9936,6 +9949,104 @@
         [(Block _ instrs)
           (compiler-backend-shift-count-bounds-instr-seq! (&mut bounds) instrs)]))
     bounds))
+
+;; x86 masks a 32-bit shift's `%cl` count by 31 and a 64-bit one's by 63, so a
+;; count defined as `bit_and c, 31` (`63`) and read ONLY by shifts of that width
+;; computes the same result from `c` itself: the `and` emits as a move. An 8- or
+;; 16-bit shift also masks by 31, not by its width minus one, so its `and` stays.
+;; The table keeps the count's bound (compiler-backend-shift-count-bounds), so
+;; the shift guard stays elided. Per var id over the emitted blocks: 1 when its
+;; single definition is that `bit_and` over a var (not one a load or gep just
+;; before defines, which the fusion cluster may leave without a home) and every
+;; use counted in `use-counts` is such a shift count; 0 otherwise.
+(define (compiler-backend-shift-count-mask-width
+  [ty : (& ty compiler_ast_types.AstType)]) : i64
+  (match ty
+    [(or (I64) (U64)) 64]
+    [(or (I32) (U32)) 32]
+    [_ 0]))
+
+(define (compiler-backend-shift-count-mask-free
+  [vars : i64]
+  [blocks : (& blocks compiler_ir_types.CompilerIrBlockList)]
+  [use-counts : (& use-counts (__tl_dyn-array i64))]) : (__tl_dyn-array i64)
+  (let
+    [n : i64
+      (if (< vars 0)
+        0
+        vars)]
+    [defs : (__tl_dyn-array i64) (__tl_make-array i64 n)]
+    [masks : (__tl_dyn-array i64) (__tl_make-array i64 n)]
+    [reads : (__tl_dyn-array i64) (__tl_make-array i64 n)]
+    [out : (__tl_dyn-array i64) (__tl_make-array i64 n)]
+    [seq : compiler_ir_types.CompilerIrBlockSeq
+      (compiler_liveness.compiler-live-ir-block-list-to-seq blocks)]
+    ;; Pass 0 records definitions, pass 1 the shift reads: block order need
+    ;; not put a definition first.
+    (for [pass (iterator.range 0 2)]
+      (for [b
+        (iterator.range 0 (compiler_ir_types.compiler-ir-block-seq-count seq))]
+        (match (compiler_ir_types.compiler-ir-block-seq-borrow seq b)
+          [(Block _ instrs)
+            (for [index
+              (iterator.range
+                0
+                (compiler_ir_types.compiler-ir-instr-seq-count instrs))]
+              (let
+                [instr
+                  (compiler_ir_types.compiler-ir-instr-seq-borrow instrs index)]
+                [dst : i64 (compiler_ir_types.compiler-ir-instr-dst instr)]
+                (if (= pass 0)
+                  (begin
+                    (when
+                      (and (>= dst 0) (< dst n))
+                      (set! (array-ref defs dst) (+ (array-ref defs dst) 1)))
+                    (match instr
+                      [(BinOp d (BitAnd) (Var src) (I64 m) _)
+                        (when
+                          (and
+                            (>= d 0)
+                            (< d n)
+                            (or (= m 31) (= m 63))
+                            ;; A load or gep right before may be pinned to fold
+                            ;; into the `and` (no home of its own); keep it.
+                            (not
+                              (and
+                                (> index 0)
+                                (match (compiler_ir_types.compiler-ir-instr-seq-borrow
+                                  instrs
+                                  (- index 1))
+                                  [(or (Load prev _ _) (Gep prev _ _ _))
+                                    (= prev src)]
+                                  [_ false]))))
+                          (set! (array-ref masks d) (+ m 1)))]
+                      [_ unit]))
+                  (match instr
+                    [(BinOp _ op _ (Var count) ty)
+                      (when
+                        (and
+                          (compiler-backend-binop-shift-op? op)
+                          (>= count 0)
+                          (< count n))
+                        ;; A width mismatch poisons the count for good.
+                        (if (=
+                          (array-ref masks count)
+                          (compiler-backend-shift-count-mask-width ty))
+                          (set!
+                            (array-ref reads count)
+                            (+ (array-ref reads count) 1))
+                          (set! (array-ref reads count) -1099511627776)))]
+                    [_ unit]))))])))
+    (for [v (iterator.range 0 n)]
+      (when
+        (and
+          (= (array-ref defs v) 1)
+          (> (array-ref masks v) 0)
+          (> (array-ref reads v) 0)
+          (< v (array-length use-counts))
+          (= (array-ref use-counts v) (array-ref reads v)))
+        (set! (array-ref out v) 1)))
+    out))
 
 ;; The bound (plus one) of `instr`'s shift count, or 0: only a scalar shift whose
 ;; count is a var the table bounds has one.
@@ -20948,32 +21059,40 @@
       (be_state.compiler-backend-function-state-string
         function-state
         be_state.compiler-backend-function-string-shrinkwrap-bare-label)]
-    (if (or
-      (and
-        (not (string.eq bare-label ""))
-        (be_operand.compiler-backend-string-prefix-at?
-          (compiler_ir_types.compiler-ir-label-text
-            (be_state.compiler-backend-function-state-i64
-              function-state
-              be_state.compiler-backend-function-i64-current-block-label))
-          bare-label
-          0))
-      (compiler-backend-swb-bare-label?
+    ;; Every return site leads with the upper-state duty, ahead of a shared
+    ;; return's `jmp` too: shrink-wrap tail duplication copies a site's body
+    ;; and gives it a bare `ret`.
+    (str_cat.str-cat
+      (compiler-backend-vzeroupper-for
         backend-state
-        (be_state.compiler-backend-function-state-i64
-          function-state
-          be_state.compiler-backend-function-i64-current-block-label)))
-      "    ret\n"
-      (if (compiler-backend-use-shared-return-count?
-        backend-state
-        assignments
-        return-count)
-        (str_cat.str-cat
-          "    jmp "
-          (compiler-backend-return-label backend-state source-function)
-          "\n"
-          "")
-        (compiler-backend-inline-return-tail assignments vars backend-state)))))
+        be_state.compiler-backend-function-bool-vzeroupper-ret)
+      (if (or
+        (and
+          (not (string.eq bare-label ""))
+          (be_operand.compiler-backend-string-prefix-at?
+            (compiler_ir_types.compiler-ir-label-text
+              (be_state.compiler-backend-function-state-i64
+                function-state
+                be_state.compiler-backend-function-i64-current-block-label))
+            bare-label
+            0))
+        (compiler-backend-swb-bare-label?
+          backend-state
+          (be_state.compiler-backend-function-state-i64
+            function-state
+            be_state.compiler-backend-function-i64-current-block-label)))
+        "    ret\n"
+        (if (compiler-backend-use-shared-return-count?
+          backend-state
+          assignments
+          return-count)
+          (str_cat.str-cat
+            "    jmp "
+            (compiler-backend-return-label backend-state source-function)
+            "\n"
+            "")
+          (compiler-backend-inline-return-tail assignments vars backend-state)))
+      "")))
 
 (define (compiler-backend-return-tail
   [backend-state : be_state.CompilerBackendState]

@@ -10275,7 +10275,9 @@
           [(or (Call _ _ _ _) (CallIndirect _) (CallIndirectC _)
                (CallCAbiStoreResult _) (CallIndirectCAbiStoreResult _)
                (SpmdCall _) (TailCall _ _ _) (TailCallIndirect _ _ _))
-            (live.compiler-live-set-insert out p)]
+            (if (compiler-reg-noreturn-call-instr? (& (array-ref slots index)))
+              out
+              (live.compiler-live-set-insert out p))]
           [_ out]))
       (+= p 2))
     (Scan p out)))
@@ -10365,6 +10367,26 @@
   (and
     (compiler-reg-call-instr? instr)
     (not (compiler-reg-tail-call-instr? instr))))
+
+;; A resuming-form call that never returns: a direct call to a runtime abort,
+;; the IR effect model's ControlFlow builtins (tl_oob_abort, tl_div_abort,
+;; tl_shift_abort, the abort label; compiler-ir-runtime-control-flow-id?). An
+;; abort is lowered as `call; jump ok`, so values used after the guard are live
+;; across it in the CFG, but the jump and everything after it are unreachable:
+;; the call's clobbers can never be observed. Its arguments are read by the
+;; marshalling before the call, exactly as for a tail call. So, like the
+;; tail-call family, it constrains no allocation as a clobber point (scalar and
+;; xmm clobber masks, call crossings, kind 6); kind 0 and the call-region
+;; boundaries keep counting it, and the cold-call split never targets it.
+;;
+;; `never`-typed calls are equally unable to return but are deliberately left
+;; out for now: unconstraining them reshapes whole plans (regex_pikevm
+;; rx-add-thread), and the loop-park round then parks callee-saved through
+;; values around a short-trip inner loop for no gain.
+(define (compiler-reg-noreturn-call-instr? [instr : (& ir.CompilerIrInstr)]) : bool
+  (match instr
+    [(Call _ name _ _) (ir.compiler-ir-runtime-control-flow-id? name)]
+    [_ false]))
 
 ;; Clobber-POINT predicate for the register-search restriction + same-value
 ;; coalescing exclusion. Identical to caller-clobber-instr? EXCEPT bounds checks
@@ -10545,10 +10567,13 @@
         ;; something OTHER than survival across the point (call-region
         ;; boundaries, the caller-saved rescue), and
         ;; compiler-reg-backend-caller-clobber-instr? still counts tail calls.
+        ;; Noreturn calls (compiler-reg-noreturn-call-instr?) leave kind 6 for
+        ;; the same reason: nothing after them is reachable.
         [(= kind 6)
           (and
             (compiler-reg-backend-clobber-point-instr? type-segment-bases instr)
-            (not (compiler-reg-tail-call-instr? instr)))]
+            (not (compiler-reg-tail-call-instr? instr))
+            (not (compiler-reg-noreturn-call-instr? instr)))]
         [else false])]))
 
 (define (compiler-reg-clobber-kind-points-blocks
@@ -14327,7 +14352,9 @@
 ;; first shrink-wrap form.  Instead, recognize one deliberately narrow CFG
 ;; shape and make the call clobber disappear from GP allocation:
 ;;
-;;   * exactly one kind-0 clobber in the function;
+;;   * exactly one kind-0 clobber in the function, and it is not a noreturn
+;;     call (compiler-reg-noreturn-call-instr? -- it constrains no allocation,
+;;     so there is nothing to split);
 ;;   * that clobber is the sole instruction before a jump in a side block;
 ;;   * the jump has a bypass predecessor and leads toward a real loop;
 ;;   * two to twelve ordinary GP values are live through the call.
@@ -14367,7 +14394,11 @@
             (compiler-reg-cold-call-clobber-count-seq
               type-segment-bases
               (& instrs)))
-          (if (= (ir.compiler-ir-instr-seq-count instrs) 2)
+          (if (and
+            (= (ir.compiler-ir-instr-seq-count instrs) 2)
+            (not
+              (compiler-reg-noreturn-call-instr?
+                (ir.compiler-ir-instr-seq-borrow instrs 0))))
             (match (ir.compiler-ir-instr-seq-borrow instrs 0)
               [(Call _ _ _ _)
                 (match (ir.compiler-ir-instr-seq-borrow instrs 1)
@@ -28630,16 +28661,20 @@
                             [(or (Call _ _ _ _) (CallIndirect _)
                                  (CallIndirectC _) (CallCAbiStoreResult _)
                                  (CallIndirectCAbiStoreResult _))
-                              (compiler-reg-bit-builder-set!
-                                (&mut xmm-buf)
-                                pt-words
-                                p)
+                              ;; A noreturn call clobbers nothing observable
+                              ;; (compiler-reg-noreturn-call-instr?).
                               (unless
-                                ignore-single-cold-call?
+                                (compiler-reg-noreturn-call-instr? instr)
                                 (compiler-reg-bit-builder-set!
-                                  (&mut clobber-buf)
+                                  (&mut xmm-buf)
                                   pt-words
-                                  p))]
+                                  p)
+                                (unless
+                                  ignore-single-cold-call?
+                                  (compiler-reg-bit-builder-set!
+                                    (&mut clobber-buf)
+                                    pt-words
+                                    p)))]
                             [(SpmdCall _)
                               (set! has-vm? true)
                               (compiler-reg-bit-builder-set!

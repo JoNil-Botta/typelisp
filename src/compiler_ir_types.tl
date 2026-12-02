@@ -8013,12 +8013,7 @@
     (ast.AstExternLinkInputList slots items.len)))
 
 (define (clone-compiler-ir-un-op [op : (& CompilerIrUnOp)]) : CompilerIrUnOp
-  (match op
-    [(Neg) (Neg)]
-    [(Not) (Not)]
-    [(BitNot) (BitNot)]
-    [(Sqrt) (Sqrt)]
-    [(BitLength) (BitLength)]))
+  (deref op))
 
 (define (clone-compiler-ir-bin-op [op : (& CompilerIrBinOp)]) : CompilerIrBinOp
   (deref op))

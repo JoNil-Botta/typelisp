@@ -1,1 +1,2 @@
 tests/spmd/c114_spmd_sqrt.tl
+tests/spmd/c114_spmd_sqrt_shadow.tl

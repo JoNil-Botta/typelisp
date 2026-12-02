@@ -26,3 +26,15 @@ contains vsqrtpd
 in fn _tl_c114_spmd_sqrt_hypot32_map
 contains vmulps
 contains vsqrtps
+
+# A parameter or local shadowing a sqrt helper's name stays an ordinary call.
+case c114-spmd-sqrt-shadow-sse2-shape
+source tests/spmd/c114_spmd_sqrt_shadow.tl
+mode sse2
+opt 2
+in fn _tl_c114_spmd_sqrt_shadow_param_shadow_map
+not-contains sqrtps
+in fn _tl_c114_spmd_sqrt_shadow_local_shadow_map
+not-contains sqrtps
+in fn _tl_c114_spmd_sqrt_shadow_import_shadow_map
+not-contains sqrtps

@@ -9063,11 +9063,19 @@
   [env : sym_i64_env.SymI64Env]
   [type-env : tc_core.TcTypeEnv]
   [func : (& func ast.AstExpr)]) : bool
-  (or
-    (>= (lower-spmd-float-sqrt-call-id ctx env type-env func 1) 0)
-    (match (lower-spmd-float-sqrt-helper ctx type-env func)
-      [(Some _ _ _ _) true]
-      [_ false])))
+  ;; A parameter or local that shadows a sqrt name is an ordinary call.
+  (match (ast.ast-expr-unspan-with-segment-bases
+    (tc_core.tc-context-expr-bases ctx)
+    func)
+    [(Var name)
+      (and
+        (not (lower-spmd-name-locally-bound? env type-env name))
+        (or
+          (>= (lower-spmd-float-sqrt-call-id ctx env type-env func 1) 0)
+          (match (lower-spmd-float-sqrt-helper ctx type-env func)
+            [(Some _ _ _ _) true]
+            [_ false])))]
+    [_ false]))
 
 (define (lower-spmd-float-sqrt-of-var?
   [ctx : tc_core.TcContext]
@@ -47533,6 +47541,7 @@
             (lower-context-expr-get scope.ctx body)
             (lower-context-expr-get scope.ctx rewritten)
             true
+            false
             (& view-vars)))
           [(Expr row-state _ _) (set! s row-state)]))
       (for [g (iterator.range 0 group-count)]
@@ -63459,7 +63468,25 @@
   [index-ty : ast.AstType]
   [diagnostic-body : ast.AstExpr]
   [body : ast.AstExpr]
-  [row? : bool]) : LowerForeachPlan
+  [row? : bool]
+  [packed-sqrt? : bool]) : LowerForeachPlan
+  ;; Only the direct map packs float sqrt; any other shape keeps the
+  ;; scalar-reference foreach.
+  (when
+    (and
+      packed-sqrt?
+      (lower-mode-simd? (lower-state-mode state))
+      (lower-type-i64? (ast.clone-ast-type (& index-ty))))
+    (return
+      (match (lower-simple-vector-map
+        binding.scope.ctx
+        (lower-state-mode state)
+        binding.scope.env
+        binding.scope.type-env
+        (string.copy index)
+        (lower-clone-ast-expr (& body)))
+        [(Some stores elem-ty lanes) (NativeMap stores elem-ty lanes)]
+        [(No first-reason) (Scalar first-reason)])))
   (if (and
     (lower-mode-simd? (lower-state-mode state))
     (lower-type-i64? (ast.clone-ast-type (& index-ty))))
@@ -63472,189 +63499,169 @@
       (lower-clone-ast-expr (& body)))
       [(Some stores elem-ty lanes) (NativeMap stores elem-ty lanes)]
       [(No first-reason)
-        (let
-          [scan : LowerSpmdFloatScan
-            (lower-spmd-float-scan-body
-              binding.scope.ctx
-              (lower-state-function-state state)
-              (lower-state-mode state)
-              binding.scope.env
-              binding.scope.type-env
-              binding.index-id
-              (ast.clone-ast-type (& index-ty))
-              (lower-clone-ast-expr (& body)))]
-          (cond
-            ;; Only the direct map packs float sqrt; any other shape keeps the
-            ;; scalar-reference foreach.
-            [scan.packed-sqrt (Scalar first-reason)]
-            [else
-              (if (lower-spmd-expr-has-call?
-                binding.scope.ctx
+        (if (lower-spmd-expr-has-call?
+          binding.scope.ctx
+          (lower-state-function-state state)
+          binding.scope.env
+          binding.scope.type-env
+          (Atomic)
+          (lower-clone-ast-expr (& body)))
+          (Scalar (ExplicitAtomic))
+          (let
+            [facts : LowerMaskedVectorFacts
+              (lower-masked-vector-facts
+                (LowerSpmdAnalysis
+                  binding.scope
+                  (lower-state-function-state state)
+                  (lower-state-mode state))
+                (string.copy index)
+                (lower-clone-ast-expr (& body)))]
+            (match (lower-masked-vector-map
+              (LowerSpmdAnalysis
+                binding.scope
                 (lower-state-function-state state)
-                binding.scope.env
-                binding.scope.type-env
-                (Atomic)
-                (lower-clone-ast-expr (& body)))
-                (Scalar (ExplicitAtomic))
-                (let
-                  [facts : LowerMaskedVectorFacts
-                    (lower-masked-vector-facts
-                      (LowerSpmdAnalysis
-                        binding.scope
-                        (lower-state-function-state state)
-                        (lower-state-mode state))
-                      (string.copy index)
-                      (lower-clone-ast-expr (& body)))]
-                  (match (lower-masked-vector-map
-                    (LowerSpmdAnalysis
-                      binding.scope
+                (lower-state-mode state))
+              (string.copy index)
+              (lower-clone-ast-expr (& body))
+              facts)
+              [(Some lanes)
+                (if (and
+                  (lower-mode-sse2? (lower-state-mode state))
+                  (or
+                    (lower-sse2-body-has-unsupported-enum-match?
+                      binding.scope.ctx
+                      state
+                      binding.scope.env
+                      (tc_core.tc-bind-id
+                        binding.scope.type-env
+                        binding.index-id
+                        (ast.clone-ast-type (& index-ty)))
+                      index
+                      (lower-clone-ast-expr (& body)))
+                    (match (lower-spmd-numeric-failure
+                      binding.scope.ctx
                       (lower-state-function-state state)
-                      (lower-state-mode state))
-                    (string.copy index)
-                    (lower-clone-ast-expr (& body))
-                    facts)
-                    [(Some lanes)
-                      (if (and
-                        (lower-mode-sse2? (lower-state-mode state))
-                        (or
-                          (lower-sse2-body-has-unsupported-enum-match?
+                      (lower-state-mode state)
+                      binding.scope.env
+                      (tc_core.tc-bind-id
+                        binding.scope.type-env
+                        binding.index-id
+                        (ast.clone-ast-type (& index-ty)))
+                      (MaskedControl)
+                      (lower-clone-ast-expr (& diagnostic-body)))
+                      [(Some _ _) true]
+                      [(No) false])))
+                  (Scalar (NumericPolicy))
+                  (NativeMasked lanes))]
+              [(No _)
+                (if (or row? (lower-mode-sse2? (lower-state-mode state)))
+                  (Scalar first-reason)
+                  (match (lower-spmd-numeric-failure
+                    binding.scope.ctx
+                    (lower-state-function-state state)
+                    (lower-state-mode state)
+                    binding.scope.env
+                    (tc_core.tc-bind-id
+                      binding.scope.type-env
+                      binding.index-id
+                      (ast.clone-ast-type (& index-ty)))
+                    (DirectMap)
+                    diagnostic-body)
+                    [(Some origin decision)
+                      (lower-foreach-plan-rejected
+                        binding.scope.ctx
+                        origin
+                        (NumericPolicy)
+                        (lower-spmd-numeric-failure-message decision))]
+                    [(No)
+                      (cond
+                        [facts.varying-while
+                          (lower-foreach-plan-rejected
                             binding.scope.ctx
-                            state
-                            binding.scope.env
-                            (tc_core.tc-bind-id
-                              binding.scope.type-env
-                              binding.index-id
-                              (ast.clone-ast-type (& index-ty)))
-                            index
+                            (lower-clone-ast-expr (& body))
+                            (VaryingWhile)
+                            (if (lower-mode-avx2? (lower-state-mode state))
+                              (lower-avx2-varying-while-diagnostic)
+                              "lower: SPMD varying while AVX-512 lowering is not available for this backend mode or loop shape"))]
+                        [facts.varying-if
+                          (lower-foreach-plan-rejected
+                            binding.scope.ctx
+                            (lower-clone-ast-expr (& body))
+                            (VaryingIf)
+                            (if (lower-mode-avx2? (lower-state-mode state))
+                              (lower-avx2-masked-if-diagnostic)
+                              "lower: SPMD masked if AVX-512 lowering is not available for this backend mode or branch shape"))]
+                        [facts.varying-enum-match
+                          (lower-foreach-plan-rejected
+                            binding.scope.ctx
+                            (lower-clone-ast-expr (& body))
+                            (VaryingEnumMatch)
+                            (if (lower-mode-avx2? (lower-state-mode state))
+                              "lower: AVX2 varying enum match requires a contiguous dynamic-array lane source and supported payload bindings"
+                              "lower: AVX-512 varying enum match requires a contiguous dynamic-array lane source and supported payload bindings"))]
+                        [facts.varying-match
+                          (lower-foreach-plan-rejected
+                            binding.scope.ctx
+                            (lower-clone-ast-expr (& body))
+                            (VaryingMatch)
+                            (if (lower-mode-avx2? (lower-state-mode state))
+                              "lower: SPMD varying match AVX2 lowering is not available for this match shape"
+                              "lower: SPMD varying match AVX-512 lowering is not available for this backend mode or match shape"))]
+                        [(lower-vector-body-has?
+                            binding.scope.ctx
+                            (Shuffle)
                             (lower-clone-ast-expr (& body)))
-                          (match (lower-spmd-numeric-failure
+                          (lower-foreach-plan-rejected
                             binding.scope.ctx
-                            (lower-state-function-state state)
+                            (lower-clone-ast-expr (& body))
+                            (ShuffleShape)
+                            (lower-spmd-shuffle-diagnostic))]
+                        [(lower-vector-body-has?
+                            binding.scope.ctx
+                            (ArrayRead)
+                            (lower-clone-ast-expr (& body)))
+                          (match (lower-simple-vector-map-unsupported-shift-lane
+                            binding.scope.ctx
                             (lower-state-mode state)
                             binding.scope.env
-                            (tc_core.tc-bind-id
-                              binding.scope.type-env
-                              binding.index-id
-                              (ast.clone-ast-type (& index-ty)))
-                            (MaskedControl)
-                            (lower-clone-ast-expr (& diagnostic-body)))
-                            [(Some _ _) true]
-                            [(No) false])))
-                        (Scalar (NumericPolicy))
-                        (NativeMasked lanes))]
-                    [(No _)
-                      (if (or row? (lower-mode-sse2? (lower-state-mode state)))
-                        (Scalar first-reason)
-                        (match (lower-spmd-numeric-failure
-                          binding.scope.ctx
-                          (lower-state-function-state state)
-                          (lower-state-mode state)
-                          binding.scope.env
-                          (tc_core.tc-bind-id
                             binding.scope.type-env
-                            binding.index-id
-                            (ast.clone-ast-type (& index-ty)))
-                          (DirectMap)
-                          diagnostic-body)
-                          [(Some origin decision)
-                            (lower-foreach-plan-rejected
-                              binding.scope.ctx
-                              origin
-                              (NumericPolicy)
-                              (lower-spmd-numeric-failure-message decision))]
-                          [(No)
-                            (cond
-                              [facts.varying-while
-                                (lower-foreach-plan-rejected
-                                  binding.scope.ctx
-                                  (lower-clone-ast-expr (& body))
-                                  (VaryingWhile)
-                                  (if (lower-mode-avx2?
-                                    (lower-state-mode state))
-                                    (lower-avx2-varying-while-diagnostic)
-                                    "lower: SPMD varying while AVX-512 lowering is not available for this backend mode or loop shape"))]
-                              [facts.varying-if
-                                (lower-foreach-plan-rejected
-                                  binding.scope.ctx
-                                  (lower-clone-ast-expr (& body))
-                                  (VaryingIf)
-                                  (if (lower-mode-avx2?
-                                    (lower-state-mode state))
-                                    (lower-avx2-masked-if-diagnostic)
-                                    "lower: SPMD masked if AVX-512 lowering is not available for this backend mode or branch shape"))]
-                              [facts.varying-enum-match
-                                (lower-foreach-plan-rejected
-                                  binding.scope.ctx
-                                  (lower-clone-ast-expr (& body))
-                                  (VaryingEnumMatch)
-                                  (if (lower-mode-avx2?
-                                    (lower-state-mode state))
-                                    "lower: AVX2 varying enum match requires a contiguous dynamic-array lane source and supported payload bindings"
-                                    "lower: AVX-512 varying enum match requires a contiguous dynamic-array lane source and supported payload bindings"))]
-                              [facts.varying-match
-                                (lower-foreach-plan-rejected
-                                  binding.scope.ctx
-                                  (lower-clone-ast-expr (& body))
-                                  (VaryingMatch)
-                                  (if (lower-mode-avx2?
-                                    (lower-state-mode state))
-                                    "lower: SPMD varying match AVX2 lowering is not available for this match shape"
-                                    "lower: SPMD varying match AVX-512 lowering is not available for this backend mode or match shape"))]
-                              [(lower-vector-body-has?
-                                  binding.scope.ctx
-                                  (Shuffle)
-                                  (lower-clone-ast-expr (& body)))
-                                (lower-foreach-plan-rejected
-                                  binding.scope.ctx
-                                  (lower-clone-ast-expr (& body))
-                                  (ShuffleShape)
-                                  (lower-spmd-shuffle-diagnostic))]
-                              [(lower-vector-body-has?
-                                  binding.scope.ctx
-                                  (ArrayRead)
-                                  (lower-clone-ast-expr (& body)))
-                                (match (lower-simple-vector-map-unsupported-shift-lane
-                                  binding.scope.ctx
-                                  (lower-state-mode state)
-                                  binding.scope.env
-                                  binding.scope.type-env
-                                  (string.copy index)
-                                  true
-                                  (lower-clone-ast-expr (& body)))
-                                  [(Some lane-ty)
-                                    (lower-foreach-plan-rejected
-                                      binding.scope.ctx
-                                      (lower-clone-ast-expr (& body))
-                                      (UnsupportedShift)
-                                      (lower-spmd-map-shift-diagnostic
-                                        "shl"
-                                        lane-ty
-                                        (lower-state-mode state)))]
-                                  [(No)
-                                    (match (lower-simple-vector-map-unsupported-shift-lane
-                                      binding.scope.ctx
-                                      (lower-state-mode state)
-                                      binding.scope.env
-                                      binding.scope.type-env
-                                      index
-                                      false
-                                      (lower-clone-ast-expr (& body)))
-                                      [(Some lane-ty)
-                                        (lower-foreach-plan-rejected
-                                          binding.scope.ctx
-                                          body
-                                          (UnsupportedShift)
-                                          (lower-spmd-map-shift-diagnostic
-                                            "shr"
-                                            lane-ty
-                                            (lower-state-mode state)))]
-                                      [(No)
-                                        (lower-foreach-plan-rejected
-                                          binding.scope.ctx
-                                          body
-                                          (UnsupportedMap)
-                                          (lower-simd-foreach-fallback-diagnostic))])])]
-                              [else (Scalar first-reason)])]))])))]))])
+                            (string.copy index)
+                            true
+                            (lower-clone-ast-expr (& body)))
+                            [(Some lane-ty)
+                              (lower-foreach-plan-rejected
+                                binding.scope.ctx
+                                (lower-clone-ast-expr (& body))
+                                (UnsupportedShift)
+                                (lower-spmd-map-shift-diagnostic
+                                  "shl"
+                                  lane-ty
+                                  (lower-state-mode state)))]
+                            [(No)
+                              (match (lower-simple-vector-map-unsupported-shift-lane
+                                binding.scope.ctx
+                                (lower-state-mode state)
+                                binding.scope.env
+                                binding.scope.type-env
+                                index
+                                false
+                                (lower-clone-ast-expr (& body)))
+                                [(Some lane-ty)
+                                  (lower-foreach-plan-rejected
+                                    binding.scope.ctx
+                                    body
+                                    (UnsupportedShift)
+                                    (lower-spmd-map-shift-diagnostic
+                                      "shr"
+                                      lane-ty
+                                      (lower-state-mode state)))]
+                                [(No)
+                                  (lower-foreach-plan-rejected
+                                    binding.scope.ctx
+                                    body
+                                    (UnsupportedMap)
+                                    (lower-simd-foreach-fallback-diagnostic))])])]
+                        [else (Scalar first-reason)])]))])))])
     (Scalar
       (if (lower-mode-simd? (lower-state-mode state))
         (IndexType)
@@ -63670,6 +63677,7 @@
   [diagnostic-body : ast.AstExpr]
   [body : ast.AstExpr]
   [row? : bool]
+  [packed-sqrt? : bool]
   [proven-views : (& proven-views (__tl_dyn-array i64))]) : ResultLowerExpr
   (when
     (lower-mode-simd? (lower-state-mode state))
@@ -63726,7 +63734,8 @@
     (ast.clone-ast-type (& index-ty))
     diagnostic-body
     (lower-clone-ast-expr (& body))
-    row?)
+    row?
+    packed-sqrt?)
     [(NativeMap stores elem-ty lanes)
       (lower-avx2-foreach-lowered
         binding
@@ -64847,7 +64856,8 @@
   [end-value : ir.CompilerIrValue]
   [body : ast.AstExpr]
   [inlined-body : ast.AstExpr]
-  [plan : LowerRowOriginPlan]) : ResultLowerExpr
+  [plan : LowerRowOriginPlan]
+  [packed-sqrt? : bool]) : ResultLowerExpr
   (let
     [pools : ast.AstNodePoolContext
       (tc_core.tc-context-pools binding.scope.ctx)]
@@ -65020,6 +65030,7 @@
             body
             (lower-context-expr-get binding.scope.ctx rewritten)
             true
+            packed-sqrt?
             (& empty-proven)))
           [(Expr native-state _ _)
             (lower-row-origin-close native-state (Jump join-label) scalar-label)
@@ -65045,7 +65056,8 @@
   [start-value : ir.CompilerIrValue]
   [end-value : ir.CompilerIrValue]
   [body : ast.AstExpr]
-  [row? : bool]) : ResultLowerExpr
+  [row? : bool]
+  [packed-sqrt? : bool]) : ResultLowerExpr
   (let
     [inlined-body
       (try
@@ -65093,7 +65105,8 @@
               end-value
               body
               inlined-body
-              plan)
+              plan
+              packed-sqrt?)
             (let
               [empty-proven : (__tl_dyn-array i64) (__tl_make-array i64 0)]
               (lower-foreach-lowered-inlined
@@ -65108,6 +65121,7 @@
                 body
                 inlined-body
                 row?
+                packed-sqrt?
                 (& empty-proven)))))])))
 
 ;; The foreach contract gives lane-independent bodies scalar reference
@@ -65151,6 +65165,15 @@
       body)
     scan))
 
+;; A call target name bound by a parameter or local, not a global function.
+(define (lower-spmd-name-locally-bound?
+  [env : sym_i64_env.SymI64Env]
+  [type-env : tc_core.TcTypeEnv]
+  [name : i64]) : bool
+  (or
+    (sym_i64_env.sym-i64-contains-id env name)
+    (tc_core.tc-name-lexically-bound-id? type-env name)))
+
 ;; The builtin id of a call to a float sqrt intrinsic, or -1.
 (define (lower-spmd-float-sqrt-call-id
   [ctx : tc_core.TcContext]
@@ -65162,9 +65185,7 @@
     (tc_core.tc-context-expr-bases ctx)
     func)
     [(Var name)
-      (if (or
-        (sym_i64_env.sym-i64-contains-id env name)
-        (tc_core.tc-name-lexically-bound-id? type-env name))
+      (if (lower-spmd-name-locally-bound? env type-env name)
         -1
         (let
           [id : i64
@@ -65186,11 +65207,7 @@
     (tc_core.tc-context-expr-bases ctx)
     (& func))
     [(Var name)
-      (when
-        (or
-          (sym_i64_env.sym-i64-contains-id env name)
-          (tc_core.tc-name-lexically-bound-id? type-env name))
-        (return unit))
+      (when (lower-spmd-name-locally-bound? env type-env name) (return unit))
       (when
         (>= (tc_core.tc-spmd-float-intrinsic-id ctx type-env name arg-count) 0)
         (if (and
@@ -65392,85 +65409,88 @@
           index-ty
           start-value
           end-value
-          body))))
-  (if (and
-    (lower-mode-simd? (lower-state-mode state))
-    (lower-type-i64? (ast.clone-ast-type (& index-ty)))
-    (lower-spmd-expr-has-call?
-      binding.scope.ctx
-      (lower-state-function-state state)
-      binding.scope.env
-      binding.scope.type-env
-      (OutOfLine)
-      (lower-clone-ast-expr (& body))))
-    (match (lower-spmd-numeric-failure
-      binding.scope.ctx
-      (lower-state-function-state state)
-      (lower-state-mode state)
-      binding.scope.env
-      (tc_core.tc-bind-id
+          body)))
+    (if (and
+      (lower-mode-simd? (lower-state-mode state))
+      (lower-type-i64? (ast.clone-ast-type (& index-ty)))
+      (lower-spmd-expr-has-call?
+        binding.scope.ctx
+        (lower-state-function-state state)
+        binding.scope.env
         binding.scope.type-env
-        binding.index-id
-        (ast.clone-ast-type (& index-ty)))
-      (DirectMap)
-      (lower-clone-ast-expr (& body)))
-      [(Some origin decision)
-        (match decision.context
-          [(PrivateHelper)
-            (let
-              [fallback? : bool
-                (or row? (lower-mode-sse2? (lower-state-mode state)))]
-              (lower-spmd-select!
-                state
-                (if fallback?
-                  (CompilerFallback)
-                  (Rejected))
-                (PrivateHelper)
-                1)
-              (if fallback?
-                (lower-scalar-foreach-lowered
-                  binding
+        (OutOfLine)
+        (lower-clone-ast-expr (& body))))
+      (match (lower-spmd-numeric-failure
+        binding.scope.ctx
+        (lower-state-function-state state)
+        (lower-state-mode state)
+        binding.scope.env
+        (tc_core.tc-bind-id
+          binding.scope.type-env
+          binding.index-id
+          (ast.clone-ast-type (& index-ty)))
+        (DirectMap)
+        (lower-clone-ast-expr (& body)))
+        [(Some origin decision)
+          (match decision.context
+            [(PrivateHelper)
+              (let
+                [fallback? : bool
+                  (or row? (lower-mode-sse2? (lower-state-mode state)))]
+                (lower-spmd-select!
                   state
-                  index
-                  index-ty
-                  start-value
-                  end-value
-                  body)
-                (Err
-                  (box
-                    (lower-diagnostic-at-expr
-                      binding.scope.ctx
-                      origin
-                      (lower-spmd-numeric-failure-message decision))))))]
-          [_
-            (lower-foreach-lowered-after-numeric-admission
-              binding
-              state
-              index
-              index-ty
-              start-value
-              end-value
-              body
-              row?)])]
-      [(No)
-        (lower-foreach-lowered-after-numeric-admission
-          binding
-          state
-          index
-          index-ty
-          start-value
-          end-value
-          body
-          row?)])
-    (lower-foreach-lowered-after-numeric-admission
-      binding
-      state
-      index
-      index-ty
-      start-value
-      end-value
-      body
-      row?)))
+                  (if fallback?
+                    (CompilerFallback)
+                    (Rejected))
+                  (PrivateHelper)
+                  1)
+                (if fallback?
+                  (lower-scalar-foreach-lowered
+                    binding
+                    state
+                    index
+                    index-ty
+                    start-value
+                    end-value
+                    body)
+                  (Err
+                    (box
+                      (lower-diagnostic-at-expr
+                        binding.scope.ctx
+                        origin
+                        (lower-spmd-numeric-failure-message decision))))))]
+            [_
+              (lower-foreach-lowered-after-numeric-admission
+                binding
+                state
+                index
+                index-ty
+                start-value
+                end-value
+                body
+                row?
+                scan.packed-sqrt)])]
+        [(No)
+          (lower-foreach-lowered-after-numeric-admission
+            binding
+            state
+            index
+            index-ty
+            start-value
+            end-value
+            body
+            row?
+            scan.packed-sqrt)])
+      (lower-foreach-lowered-after-numeric-admission
+        binding
+        state
+        index
+        index-ty
+        start-value
+        end-value
+        body
+        row?
+        scan.packed-sqrt))))
 
 ;; LowerState is the function's mutable instruction builder. These projections
 ;; keep scalar CFG construction linear even as expressions allocate temporaries.

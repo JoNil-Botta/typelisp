@@ -26,7 +26,7 @@ src/tests/doc_test_smoke.tl	stage2-compile-profile-verifier,stage2-native-integr
 src/tests/scan_storage_growth.tl	stage2-compile-profile-verifier	@compiler	Direct fixture input in verify-compile-profile.sh.
 src/build_run_core.tl	stage2-selfhost-compile-manifest,stage2-static-elf-link,stage2-static-pe-link	@compiler	Direct tracked input named by its owning verifier or compile manifest.
 src/compiler_ast_types.tl	stage2-selfhost-compile-manifest	@compiler	Direct tracked input named by its owning verifier or compile manifest.
-src/compiler_backend.tl	stage2-selfhost-compile-manifest,stage2-cli-build-run-and-chooser-smoke	@compiler	Direct tracked input named by its owning verifier or compile manifest.
+src/compiler_backend.tl	stage2-selfhost-compile-manifest,stage2-cli-build-run-and-chooser-smoke,stage2-dwarf-parameters	@compiler	Direct tracked input named by its owning verifier or compile manifest.
 src/compiler_check_core.tl	stage2-selfhost-compile-manifest	@compiler	Direct tracked input named by its owning verifier or compile manifest.
 src/compiler_ctfe.tl	stage2-selfhost-compile-manifest	@compiler	Direct tracked input named by its owning verifier or compile manifest.
 src/compiler_dependency_trace.tl	stage2-selfhost-compile-manifest	@compiler	Direct tracked input named by its owning verifier or compile manifest.

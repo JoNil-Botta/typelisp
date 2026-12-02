@@ -16604,7 +16604,7 @@ f:
           [_ false])
         (=
           (be_state.compiler-backend-debug-file-number
-            (owned_view.compiler-owned-shared-view disabled-index)
+            (& disabled-index)
             path-a)
           0)
         (match (be_state.compiler-backend-source-span-index-lookup
@@ -16621,18 +16621,14 @@ f:
           [(Files _ _ count) (= count 2)]
           [(No) false])
         (=
-          (be_state.compiler-backend-debug-file-number
-            (owned_view.compiler-owned-shared-view enabled-index)
-            path-a)
+          (be_state.compiler-backend-debug-file-number (& enabled-index) path-a)
           1)
         (=
-          (be_state.compiler-backend-debug-file-number
-            (owned_view.compiler-owned-shared-view enabled-index)
-            path-b)
+          (be_state.compiler-backend-debug-file-number (& enabled-index) path-b)
           2)
         (=
           (be_state.compiler-backend-debug-file-number
-            (owned_view.compiler-owned-shared-view enabled-index)
+            (& enabled-index)
             (- 0 99))
           0)
         (match (be_state.compiler-backend-source-span-index-lookup
@@ -16899,11 +16895,11 @@ f:
           [(Files _ _ count) (= count 2)]
           [(No) false])
         (=
-          (be_state.compiler-backend-debug-file-number
-            (owned_view.compiler-owned-shared-view enabled-index)
-            path-a)
+          (be_state.compiler-backend-debug-file-number (& enabled-index) path-a)
           1)
-        (= (be_state.compiler-backend-debug-file-number enabled-index path-b) 2))]
+        (=
+          (be_state.compiler-backend-debug-file-number (& enabled-index) path-b)
+          2))]
     [_clear-emission : unit
       (be_state.compiler-backend-state-clear-emission-arena! backend-state)]
     [owner-mark-after : arena.ArenaMark (arena.mark)]

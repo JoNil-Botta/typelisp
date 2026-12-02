@@ -1,0 +1,4 @@
+# Byte Debug accepts checked byte views only.
+format_debug_bare_bytes_reject|check-fail|tests/safety/format_debug_bare_bytes_reject.tl|-|bytes is a borrowed byte-slice referent
+format_debug_byte_retained_escape_reject|check-fail|tests/safety/format_debug_byte_retained_escape_reject.tl|-|reference value would escape lexical scope
+format_debug_byte_metadata_reject|check-fail|tests/safety/format_debug_byte_metadata_reject.tl|-|format: Debug is not implemented for type tuple_1_28_ptr_2_u83_i64

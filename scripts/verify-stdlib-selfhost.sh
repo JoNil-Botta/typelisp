@@ -157,7 +157,7 @@ reject_diag() {
         stdlib/tests/format_debug_tuple_reject.tl)
             printf 'format: Debug is not implemented for type tuple_' ;;
         stdlib/tests/format_debug_box_reject.tl)
-            printf 'format: Debug is not implemented for type box_' ;;
+            printf 'format: Debug is not implemented for type tuple_' ;;
         stdlib/tests/format_exponent_bool_reject.tl)
             printf "format: 'e' selector requires an integer or float argument; got bool" ;;
         stdlib/tests/format_exponent_char_reject.tl)

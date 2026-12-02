@@ -92,6 +92,8 @@ TOOL_SOURCE_HASH=$(printf '%s\n' "$TOOL_SOURCE_HASHES" | LC_ALL=C sort | ci_comp
 COMPILER_HASH=$(ci_compiler_artifact_sha256_stdin < "$COMPILER")
 TOOL_KEY=$(printf '%s\n' "$COMPILER_HASH" "$TOOL_SOURCE_HASH" "$HOST_TARGET" "$SURFACE_CFG" |
     ci_compiler_artifact_sha256_stdin)
+BUILD_SCRIPT_SHA256=$(sha256sum -b < "$ROOT/scripts/build-embedded-stdlib-tlci.sh")
+BUILDER_KEY="$TOOL_KEY|${BUILD_SCRIPT_SHA256%% *}"
 TOOL_CACHE="$ROOT/target/embedded-stdlib-tlci/tools/$TOOL_KEY"
 BIN_EXT=
 [ "$HOST_TARGET" != windows ] || BIN_EXT=.exe
@@ -166,7 +168,7 @@ if [ ! -x "$BUILDER_TOOL" ]; then
 fi
 
 if [ "$ENSURE_TOOLS_ONLY" -eq 1 ]; then
-    printf 'BUILDER_TOOL=%s\n' "$BUILDER_TOOL"
+    printf 'BUILDER_TOOL=%s\nBUILDER_KEY=%s\n' "$BUILDER_TOOL" "$BUILDER_KEY"
     exit 0
 fi
 
@@ -262,3 +264,4 @@ ENVELOPE="$OUTPUT.tlch"
     echo "embedded stdlib tlci encoder emitted no envelope: $ENVELOPE" >&2
     exit 1
 }
+printf '%s\n' "$BUILDER_KEY" > "$WORKDIR/builder-key.txt"

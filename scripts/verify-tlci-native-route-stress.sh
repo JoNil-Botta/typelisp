@@ -451,12 +451,13 @@ assert_macro_profile_counts \
 # disjunction, in imported stdlib source. The text-buffer family's file write
 # path contributes three conjunctions. The formatter's public-options
 # validation (negative width or precision) adds one conjunction and one
-# disjunction, and the fixed-float shape check one more disjunction.
-CORE_AND_CALLS=85
+# disjunction, and the fixed-float shape check one more disjunction. Debug
+# builders add three conjunctions for indentation and closing punctuation.
+CORE_AND_CALLS=88
 if [ "$NL_HOST_OS" = windows ]; then
     # stdlib.io adds one conjunction for the first-writer TLS slot CAS
     # and one for the TlsGetValue error check in every batch entry.
-    CORE_AND_CALLS=87
+    CORE_AND_CALLS=90
 fi
 assert_macro_profile_counts \
     "$NATIVE_STDERR" stdlib.core_macros/and 2 \
@@ -470,8 +471,10 @@ fi
 assert_macro_profile_counts \
     "$NATIVE_STDERR" stdlib.core_macros/or 2 \
     "$CORE_OR_CALLS" "$CORE_OR_CALLS" "$ROW_COUNT"
+# Debug adds two `unless` calls for the default pointer width and the compact
+# entry separator, alongside the explicit `unless` in the fixture.
 assert_macro_profile_counts \
-    "$NATIVE_STDERR" stdlib.core_macros/unless 2 1 1 "$ROW_COUNT"
+    "$NATIVE_STDERR" stdlib.core_macros/unless 2 3 3 "$ROW_COUNT"
 assert_macro_profile_counts \
     "$NATIVE_STDERR" stdlib.hash/hash 1 1 1 "$ROW_COUNT"
 assert_macro_profile_counts \

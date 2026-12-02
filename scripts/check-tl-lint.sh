@@ -273,49 +273,59 @@ emit_src_core_tli() {
 LINT_CHUNK_DIR="$WORKDIR/chunks"
 rm -rf "$LINT_CHUNK_DIR"
 mkdir -p "$LINT_CHUNK_DIR"
+LINT_INLINE_TEST_FILES="$WORKDIR/inline-test-files.txt"
+: > "$LINT_INLINE_TEST_FILES"
+if [ -n "$SRC_CORE_TLI" ]; then
+    # Lint enables test cfg when the parsed file declares an inline test.
+    # Include any test token, even in comments or strings, so unusual
+    # whitespace before or after a declaration head cannot miss the bundle.
+    grep_status=0
+    git grep -l -w -e test -- '*.tl' > "$LINT_INLINE_TEST_FILES" || grep_status=$?
+    [ "$grep_status" -le 1 ] || exit "$grep_status"
+fi
 awk -v outdir="$LINT_CHUNK_DIR" -v size="$LINT_BATCH_SIZE" -v tli="$SRC_CORE_TLI" -v test_files="$GATE_STDLIB_TEST_CFG_FILES" '
     BEGIN {
         n = split(test_files, paths, " ")
         for (i = 1; i <= n; i++) test_cfg_files[paths[i]] = 1
     }
+    FILENAME == ARGV[1] { inline_tests[$0] = 1; next }
     {
         source_rules = ($0 ~ /^src\//)
         compiler_consumer = ($0 == "tools/embedded-stdlib-tli/roundtrip.tl" || $0 == "tools/build-stdlib-sysroot/main.tl" || $0 == "tests/integration/compiler_arena_debug.tl")
         test_cfg = ($0 in test_cfg_files)
+        test_tli = (tli != "" && (source_rules || compiler_consumer) &&
+                    (test_cfg || $0 in inline_tests))
         # These compiler integration tests load larger test-only dependency
         # graphs in addition to the compiler interfaces.
         large = (tli != "" && ($0 ~ /^src\/tests\/(backend_|compiler_(codegen_|copy_env_|ctfe_|driver_|package_|semantic_|spmd_))/ ||
                                $0 ~ /^src\/test_cli_core/))
-        if (large) {
-            if (large_count == 0 || large_count == size) {
-                if (large_count != 0) close(large_path)
-                large_count = 0
-                large_path = sprintf("%s/lint.%04d.txt", outdir, ++chunk)
-                print "" > (large_path ".large")
-                close(large_path ".large")
-            }
-            print $0 >> large_path
-            large_count++
-            next
-        }
-        if (count == 0 || count == size || source_rules != previous_rules ||
-            compiler_consumer != previous_consumer || test_cfg != previous_test_cfg) {
-            if (count != 0) close(path)
-            chunk++
-            count = 0
-            path = sprintf("%s/lint.%04d.txt", outdir, chunk)
+        group = 2 * large + test_tli
+        if (count[group] == 0 || count[group] == size || source_rules != previous_rules[group] ||
+            compiler_consumer != previous_consumer[group] || test_cfg != previous_test_cfg[group]) {
+            if (count[group] != 0) close(paths_by_group[group])
+            count[group] = 0
+            paths_by_group[group] = sprintf("%s/lint.%04d.txt", outdir, ++chunk)
+            path = paths_by_group[group]
             if (compiler_consumer) {
                 print "" > (path ".compiler")
                 close(path ".compiler")
             }
+            if (large) {
+                print "" > (path ".large")
+                close(path ".large")
+            }
+            if (test_tli) {
+                print "" > (path ".test-tli")
+                close(path ".test-tli")
+            }
         }
-        print $0 >> path
-        count++
-        previous_rules = source_rules
-        previous_consumer = compiler_consumer
-        previous_test_cfg = test_cfg
+        print $0 >> paths_by_group[group]
+        count[group]++
+        previous_rules[group] = source_rules
+        previous_consumer[group] = compiler_consumer
+        previous_test_cfg[group] = test_cfg
     }
-' "$FILES"
+' "$LINT_INLINE_TEST_FILES" "$FILES"
 
 : > "$STDOUT"
 : > "$STDERR"
@@ -324,15 +334,17 @@ LINT_POOL_DIR="$WORKDIR/pool"
 LINT_POOL_QUEUE="$WORKDIR/pool.queue"
 LINT_POOL_SRC_QUEUE="$WORKDIR/pool-src.queue"
 LINT_POOL_LARGE_QUEUE="$WORKDIR/pool-large.queue"
+LINT_POOL_TEST_QUEUE="$WORKDIR/pool-test.queue"
 LINT_POOL_OTHER_QUEUE="$WORKDIR/pool-other.queue"
 : > "$LINT_POOL_SRC_QUEUE"
 : > "$LINT_POOL_LARGE_QUEUE"
+: > "$LINT_POOL_TEST_QUEUE"
 : > "$LINT_POOL_OTHER_QUEUE"
 
 # Schedule src/ chunks first (LPT) so heavier compiler-source chunks start
 # immediately while lighter stdlib/test/tool chunks pack around them. On
 # Linux the default allows three source chunks to fit within the 3840 MiB
-# gate reservation. The two interface emits still share one serial job.
+# gate reservation.
 LINT_POOL_BUDGET_MIB=${TYPELISP_LINT_BUDGET_MIB:-$LINT_POOL_DEFAULT_BUDGET_MIB}
 case "$LINT_POOL_BUDGET_MIB" in
     '' | *[!0-9]* | 0*)
@@ -355,7 +367,7 @@ fi
 LINT_TLI_NEED=-
 : > "$LINT_POOL_QUEUE"
 if [ -n "$SRC_CORE_TLI" ]; then
-    LINT_TLI_NEED=compiler-interfaces
+    LINT_TLI_NEED=compiler-interface
     # The two emits run sequentially and leave room for one independent
     # stdlib or fixture job in the default pool.
     LINT_EMIT_CAP_MIB=$LINT_POOL_BUDGET_MIB
@@ -378,26 +390,48 @@ for lint_chunk in "$LINT_CHUNK_DIR"/lint.*.txt; do
             src/*) chunk_is_src=1; break ;;
         esac
     done < "$lint_chunk"
-    if [ "$chunk_is_src" -eq 1 ]; then
-        src_concat_chunk_index=$((src_concat_chunk_index + 1))
-        if [ -f "$lint_chunk.large" ]; then
-            printf '%s|%s|%s\n' "$chunk_id" "$LINT_LARGE_CAP_MIB" "$LINT_TLI_NEED" >> "$LINT_POOL_LARGE_QUEUE"
-        else
-            printf '%s|%s|%s\n' "$chunk_id" "$LINT_SRC_CAP_MIB" "$LINT_TLI_NEED" >> "$LINT_POOL_SRC_QUEUE"
+    if [ "$chunk_is_src" -eq 1 ] ||
+        { [ -f "$lint_chunk.compiler" ] && [ -n "$SRC_CORE_TLI" ]; }; then
+        if [ "$chunk_is_src" -eq 1 ]; then
+            src_concat_chunk_index=$((src_concat_chunk_index + 1))
         fi
-    elif [ -f "$lint_chunk.compiler" ] && [ -n "$SRC_CORE_TLI" ]; then
-        printf '%s|%s|%s\n' "$chunk_id" "$LINT_SRC_CAP_MIB" "$LINT_TLI_NEED" >> "$LINT_POOL_SRC_QUEUE"
+        chunk_cap=$LINT_SRC_CAP_MIB
+        chunk_queue=$LINT_POOL_SRC_QUEUE
+        chunk_need=$LINT_TLI_NEED
+        if [ -f "$lint_chunk.large" ]; then
+            chunk_cap=$LINT_LARGE_CAP_MIB
+            chunk_queue=$LINT_POOL_LARGE_QUEUE
+        fi
+        if [ -f "$lint_chunk.test-tli" ]; then
+            chunk_queue=$LINT_POOL_TEST_QUEUE
+            chunk_need=compiler-interface-test
+        fi
+        printf '%s|%s|%s\n' "$chunk_id" "$chunk_cap" "$chunk_need" >> "$chunk_queue"
     else
         printf '%s|%s\n' "$chunk_id" "$LINT_OTHER_CAP_MIB" >> "$LINT_POOL_OTHER_QUEUE"
     fi
 done
-cat "$LINT_POOL_LARGE_QUEUE" "$LINT_POOL_SRC_QUEUE" "$LINT_POOL_OTHER_QUEUE" >> "$LINT_POOL_QUEUE"
+cat "$LINT_POOL_LARGE_QUEUE" "$LINT_POOL_SRC_QUEUE" >> "$LINT_POOL_QUEUE"
+if [ -n "$SRC_CORE_TLI" ]; then
+    # Test extraction is serialized after ordinary extraction. Ordinary
+    # chunks can start as soon as their own interface is ready.
+    printf 'compiler-interface-test|%s|%s\n' "$LINT_EMIT_CAP_MIB" "$LINT_TLI_NEED" >> "$LINT_POOL_QUEUE"
+fi
+LC_ALL=C sort -t '|' -k2,2nr -k1,1 "$LINT_POOL_TEST_QUEUE" >> "$LINT_POOL_QUEUE"
+cat "$LINT_POOL_OTHER_QUEUE" >> "$LINT_POOL_QUEUE"
 
 bounded_pool_run_job() {
     _chunk_id=$1
-    if [ "$_chunk_id" = compiler-interfaces ]; then
-        echo "Preparing compiler interfaces for lint."
-        emit_src_core_tli "$SRC_CORE_TLI" || return "$?"
+    if [ "$_chunk_id" = compiler-interface ]; then
+        . "$ROOT/scripts/lib-src-core-tli.sh"
+        if src_core_tli_restore "$COMPILER" "$SRC_CORE_TLI" 2>/dev/null; then
+            echo "Reusing build-invariance src_core.tli for lint."
+            return 0
+        fi
+        emit_src_core_tli "$SRC_CORE_TLI"
+        return "$?"
+    fi
+    if [ "$_chunk_id" = compiler-interface-test ]; then
         emit_src_core_tli "$SRC_CORE_TEST_TLI" --cfg test
         return "$?"
     fi
@@ -425,7 +459,10 @@ bounded_pool_run_job() {
     fi
     if [ -n "$SRC_CORE_TLI" ] &&
         { [ "$_src_rules" -eq 1 ] || [ -f "$_lint_chunk.compiler" ]; }; then
-        set -- --extra-tli "$SRC_CORE_TLI" --extra-tli "$SRC_CORE_TEST_TLI" "$@"
+        if [ -f "$_lint_chunk.test-tli" ]; then
+            set -- --extra-tli "$SRC_CORE_TEST_TLI" "$@"
+        fi
+        set -- --extra-tli "$SRC_CORE_TLI" "$@"
     fi
     if [ "$NAME_CASE_CURRENT" -eq 1 ]; then
         set -- --name-case "$@"

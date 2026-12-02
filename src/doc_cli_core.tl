@@ -1034,13 +1034,20 @@
           status))))
   status)
 
+(defenum ResultDocTestPackageInputs
+  (Ok
+    build_run_core.SourceToolLinkInputs
+    compiler_load.CompilerPkgDeps
+    (__tl_dyn-array compiler_load.CompilerPackageManifestInput))
+  (Err build_cli_core.BuildPackageFailure))
+
 (define (doc-test-package-link-inputs
-  [paths : (& cli_option.CompilerInvocationPaths)]
+  [paths : (&mut cli_option.CompilerInvocationPaths)]
   [manifest-path : (& str)]
   [manifest : compiler_load.CompilerPkgManifest]
   [profile : pkg_profile.PackageProfile]
   [target : be_state.CompilerBackendTarget])
-  (:cold) : build_cli_core.ResultBuildPackageLinkInputs
+  (:cold) : ResultDocTestPackageInputs
   (let
     [path : String
       (build_cli_core.build-package-normalize-manifest-path
@@ -1057,7 +1064,7 @@
       (compiler_load.clone-compiler-pkg-deps (& manifest.deps))]
     [resolved
       (match (build_cli_core.build-package-resolve-manifest-deps
-        (& paths.lock-controls)
+        paths
         (string.copy (& path))
         manifest
         (build_cli_core.BuildPackageLockPolicy.Default))
@@ -1065,11 +1072,17 @@
         [(Err failure) (return (Err failure))])]
     [graph
       (match (build_cli_core.build-package-dependency-graph
-        path
+        paths
+        (string.copy (& path))
         (& declared-deps)
         (& resolved.deps))
         [(Ok value) value]
         [(Err failure) (return (Err failure))])]
+    [inputs
+      (build_cli_core.build-package-graph-manifest-inputs
+        (& path)
+        (& resolved)
+        (& graph.order))]
     [dep-inputs
       (match (build_cli_core.build-package-graph-link-inputs
         paths.force-dependency-source
@@ -1082,7 +1095,9 @@
       (build_run_core.source-tool-link-inputs-merge-with
         manifest-inputs
         dep-inputs
-        false))))
+        false)
+      resolved.deps
+      inputs)))
 
 (define (doc-test-package
   [manifest-path : String]
@@ -1119,8 +1134,6 @@
   [source-set : package_source_core.PackageSourceSet]
   [cli-options : cli_option.CliCompileOptions]
   [resolved : compiler_load.ResolvedCompilerConfig]) : i64
-  (compiler_load.compiler-load-session-cache-enable!)
-  (compiler_load.compiler-load-session-program-cache-disable!)
   (let
     [options : compiler_load.ResolvedCompilerValues resolved.values]
     (match (build_run_core.source-tool-build-package-deps-only!
@@ -1131,18 +1144,13 @@
       [(Err failure)
         (build_run_core.source-tool-report-dependency-worker-failure failure)]
       [(Ok)
-        (compiler_load.compiler-load-session-set-package-profile!
-          (compiler_load.compiler-load-serial-test-session-state)
-          (pkg_profile.clone-package-profile (& options.profile)))
         (let
           [name : String (string.copy (& source-set.manifest.name))]
-          [deps : compiler_load.CompilerPkgDeps
-            (compiler_load.clone-compiler-pkg-deps (& source-set.manifest.deps))]
           [backend-target : be_state.CompilerBackendTarget
             (build_run_core.source-tool-backend-target
               (target_cfg.clone-compiler-target-cfg (& options.target)))]
           (match (doc-test-package-link-inputs
-            (& cli-options.paths)
+            (&mut cli-options.paths)
             (& source-set.manifest-path)
             source-set.manifest
             (pkg_profile.clone-package-profile (& options.profile))
@@ -1156,34 +1164,44 @@
                       message))]
                 [_ (build_cli_core.build-package-print-failure failure)])
               1]
-            [(Ok link-inputs)
-              (doc-test-package-files-from
-                source-set.sources
-                resolved.stdlib-bindings
-                (&
-                  (doc_test.DocTestExecution.Package
-                    (doc_test.DocTestPackageRun
-                      name
-                      source-set.manifest-dir
-                      deps
-                      options.profile
-                      backend-target
-                      options.opt-level
-                      (build_run_core.source-tool-backend-mode
-                        options.backend-mode)
-                      (compiler_check_core.compiler-check-package-config
-                        (compiler_load.compiler-pkg-graph-cfgs
-                          (target_cfg.clone-compiler-target-cfg
-                            (& options.target))
-                          (& options.cfgs)
-                          options.debug)
-                        (compiler_load.compiler-pkg-graph-cfgs
-                          options.target
-                          (& cli-options.cfgs)
-                          cli-options.debug)
-                        cli-options.stdlib-roots)
-                      link-inputs)))
-                0)]))])))
+            [(Ok link-inputs deps manifests)
+              (compiler_load.compiler-command-session-finish
+                (compiler_load.compiler-command-session-enter-with-manifests
+                  (& cli-options.paths)
+                  manifests)
+                (begin
+                  (compiler_load.compiler-load-session-cache-enable!)
+                  (compiler_load.compiler-load-session-program-cache-disable!)
+                  (compiler_load.compiler-load-session-set-package-profile!
+                    (compiler_load.compiler-load-serial-test-session-state)
+                    (pkg_profile.clone-package-profile (& options.profile)))
+                  (doc-test-package-files-from
+                    source-set.sources
+                    resolved.stdlib-bindings
+                    (&
+                      (doc_test.DocTestExecution.Package
+                        (doc_test.DocTestPackageRun
+                          name
+                          source-set.manifest-dir
+                          deps
+                          options.profile
+                          backend-target
+                          options.opt-level
+                          (build_run_core.source-tool-backend-mode
+                            options.backend-mode)
+                          (compiler_check_core.compiler-check-package-config
+                            (compiler_load.compiler-pkg-graph-cfgs
+                              (target_cfg.clone-compiler-target-cfg
+                                (& options.target))
+                              (& options.cfgs)
+                              options.debug)
+                            (compiler_load.compiler-pkg-graph-cfgs
+                              options.target
+                              (& cli-options.cfgs)
+                              cli-options.debug)
+                            cli-options.stdlib-roots)
+                          link-inputs)))
+                    0)))]))])))
 
 (define (doc-default-config-finish
   [input-paths : doc_svec.Vec]

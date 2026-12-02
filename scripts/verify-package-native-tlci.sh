@@ -565,3 +565,65 @@ cmp "$OLD_IMAGE" "$TRANSITION_TLCI" >/dev/null ||
 } > "$TRANSITION_EVIDENCE"
 
 echo "[package-native-tlci] Expr/Module/Decls parity and stale/rebuild lifecycle passed"
+
+echo "[package-native-tlci] locked remote catalog and source verification"
+cache_fixture="$WORKDIR/r"
+cache_remote="$cache_fixture/d"
+cache_app="$cache_fixture/a"
+mkdir -p "$cache_remote/src" "$cache_app/src"
+cp "$TRANSITION_MANIFEST" "$cache_remote/typelisp.pkg"
+cp "$OLD_SOURCE" "$cache_remote/src/lib.tl"
+cp "$TRANSITION_CONSUMER/src/main.tl" "$cache_app/src/main.tl"
+git -C "$cache_remote" init -q
+git -C "$cache_remote" add typelisp.pkg src/lib.tl
+git -C "$cache_remote" -c user.name=Fixture -c user.email=fixture@example.invalid commit -q -m 'cached macro fixture'
+cache_rev=$(git -C "$cache_remote" rev-parse HEAD)
+cache_remote_native=$(git -C "$cache_remote" rev-parse --show-toplevel)
+cache_gitconfig="$(dirname "$cache_remote_native")/gitconfig"
+git config --file "$cache_gitconfig" "url.$cache_remote_native.insteadOf" https://github.com/t/l.git
+cat > "$cache_app/typelisp.pkg" <<EOF_MANIFEST
+(package
+  (name "rebuild_consumer")
+  (version "1.0.0")
+  (kind "bin")
+  (dependencies
+    (fixture (github "t/l" (rev "$cache_rev")))))
+EOF_MANIFEST
+
+cache_build() {
+    GIT_CONFIG_GLOBAL="$cache_gitconfig" "$COMPILER" build \
+        --manifest-path "$cache_app/typelisp.pkg" \
+        --target "$NL_BOOTSTRAP_TARGET" --backend-mode scalar --opt-level 0 "$@"
+}
+
+cache_build > "$cache_fixture/first.out" 2> "$cache_fixture/first.err" ||
+    { cat "$cache_fixture/first.err" >&2; fail "remote fixture population failed"; }
+cache_manifest=$(find "$cache_app/target/typelisp/cache/packages/v2/git" -name typelisp.pkg -print -quit)
+[ -f "$cache_manifest" ] || fail "verified cache entry is missing"
+cache_entry=$(dirname "$cache_manifest")
+cache_tlci="$cache_entry/target/dev/rebuild_fixture.tlci"
+[ -s "$cache_tlci" ] || fail "cached dependency image is missing"
+cp "$cache_tlci" "$cache_fixture/before.tlci"
+mv "$cache_remote" "$cache_fixture/offline"
+rm -rf "$cache_app/target/dev"
+cache_build --locked > "$cache_fixture/offline.out" 2> "$cache_fixture/offline.err" ||
+    { cat "$cache_fixture/offline.err" >&2; fail "offline cache hit failed"; }
+grep -F "dependency-tlci-verification|phase=prepared|requests=1|entries=1" \
+    "$cache_fixture/offline.err" | grep -F "|unavailable=0|metadata=0|code=1|" >/dev/null ||
+    fail "offline cache hit did not admit the code-bearing catalog"
+assert_profile_eq dependency_tlci_native_dispatches 1 "$cache_fixture/offline.err"
+cmp "$cache_tlci" "$cache_fixture/before.tlci" >/dev/null ||
+    fail "offline hit changed the dependency image"
+
+cp "$NEW_SOURCE" "$cache_entry/src/lib.tl"
+if cache_build --locked > "$cache_fixture/changed.out" 2> "$cache_fixture/changed.err"; then
+    fail "changed checkout admitted a replacement dependency image while offline"
+fi
+grep -F 'checkout inventory: changed file at `src/lib.tl`' "$cache_fixture/changed.err" >/dev/null ||
+    { cat "$cache_fixture/changed.err" >&2; fail "changed checkout did not report its source mismatch"; }
+[ ! -s "$cache_fixture/changed.out" ] || fail "changed checkout reached dependency build status"
+if grep -F 'dependency-tlci-verification|phase=prepared|' "$cache_fixture/changed.err" >/dev/null; then
+    fail "changed checkout reached TLCI admission"
+fi
+cmp "$cache_tlci" "$cache_fixture/before.tlci" >/dev/null ||
+    fail "corruption changed the retained dependency image"

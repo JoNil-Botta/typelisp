@@ -25,7 +25,11 @@ function immediate(s) {
     sub(/, %[a-z0-9]+$/, "", s)
     return decimal(s)
 }
-function selected(n) { return n ~ /^_tl_stdlib_crypto_/ || n ~ /^(scrub_|aes_audit_|gcm_audit_)/ || n == "main" || has_scrub[n] }
+function selected(n) {
+    return n ~ /^_tl_stdlib_crypto_/ || n ~ /^_tl___tl_lambda_stdlib_crypto_/ ||
+           n ~ /^\.L_tl_fn_entry___tl_lambda_stdlib_slashcrypto_/ ||
+           n ~ /^(scrub_|aes_audit_|gcm_audit_)/ || n == "main" || has_scrub[n]
+}
 function reclaim(n) { return n ~ /^_tl_stdlib_crypto_stack_scrub_/ }
 function gp(r) { return r ~ /^%r(ax|bx|cx|dx|si|di|bp|[89]|1[0-5])$/ }
 function qword_reg(r) {
@@ -187,6 +191,9 @@ function instrument_call(line,n,kind,required,high,  top,d,badphase,after,origin
         split(s,a,/ +/); pending=a[2]; current=""
         if (pending ~ /_probe_phase$/) { phase=pending; phase_count++ }
     }
+    # Non-capturing crypto lambdas also have local ABI entry thunks at opt1.
+    if (s ~ /^\.L_tl_fn_entry___tl_lambda_stdlib_slashcrypto_.*:$/)
+        pending=substr(s,1,length(s)-1)
     if (s==pending ":") { current=pending; defined[current]=1; body_start[current]=NR+1; pending=""; delete zero_xmm; delete zero_gp; next }
     # A lowered Win64 unwind replaces `.seh_endproc` with its end label.
     if (s ~ /^\.(size|section|seh_endproc)( |$)/ || s ~ /^\.L_tl_seh_end_[0-9]+:$/) { current=""; delete zero_xmm; delete zero_gp; next }
@@ -348,6 +355,7 @@ END {
         if (low[k]>-required[line_number]) fail("under-coverage: " n " " k " needs " required[line_number] " low=" low[k])
         print n "\t" line_number "\t" k "\t" depth "\t" required[line_number] > (output "/coverage.tsv")
     }
+    phases=15
     for (line_number=1;line_number<=NR;line_number++) {
         line=source[line_number]; s=trim(line)
         if (line_number in call_kind) {
@@ -358,7 +366,7 @@ END {
         if (owner[line_number]=="main" && s=="ret") {
             bad=".Lscrub_probe_bad_" line_number; good=bad "_done"
             out("    cmpq $0, _tl_scrub_probe_failures(%rip)"); out("    jne " bad)
-            for (i=1;i<=8;i++) { out("    cmpq $1, _tl_scrub_probe_hits+" (8*i) "(%rip)"); out("    jne " bad) }
+            for (i=1;i<=phases;i++) { out("    cmpq $1, _tl_scrub_probe_hits+" (8*i) "(%rip)"); out("    jne " bad) }
             out("    jmp " good); out(bad ":"); out("    movq $1, %rax"); out(good ":")
             main_exits++
         }
@@ -366,7 +374,7 @@ END {
     }
     if (!site || !main_exits) fail("missing live call sites or main exit")
     out(".data"); out(".p2align 3"); out("_tl_scrub_probe_failures:"); out("    .quad 0")
-    out("_tl_scrub_probe_hits:"); out("    .zero 72")
+    out("_tl_scrub_probe_hits:"); out("    .zero " (8*(phases+1)))
     print "crypto-stack-scrub: target=" target " opt=" opt " sites=" site " mutant=" mutant " block-path=" cost
 }
 ' "$assembly"

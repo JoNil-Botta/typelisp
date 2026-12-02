@@ -408,10 +408,13 @@
       [used : i64 (hydrate.tli-catalog-owned-bytes (& catalog))]
       [symbols : (__tl_dyn-array i64)
         (hydrate.tli-catalog-startup-symbols (& catalog))]
+      [archive-symbols : (__tl_dyn-array String)
+        (hydrate.tli-catalog-startup-archive-symbols (& catalog))]
       (test.assert-i64-eq
         (hydrate.tli-catalog-ready-count (& catalog))
         2
         "only the required closure is hydrated")
+      (test.assert-i64-eq (array-length symbols) 2 "two startup wrappers")
       (test.assert-owned-string-eq
         (intern.intern-str (array-ref symbols 0))
         "__tl_mod_init_dep"
@@ -420,6 +423,16 @@
         (intern.intern-str (array-ref symbols 1))
         "__tl_mod_init_root"
         "root initializes second")
+      (test.assert-i64-eq
+        (array-length archive-symbols)
+        2
+        "two archive startup symbols")
+      (test.assert-true
+        (string.eq (& (array-ref archive-symbols 0)) "_tl___tl_mod_init_dep")
+        "dependency archive initializes first")
+      (test.assert-true
+        (string.eq (& (array-ref archive-symbols 1)) "_tl___tl_mod_init_root")
+        "root archive initializes second")
       (test.assert-i64-eq
         (tli-hydrate-root! (&mut catalog))
         root
@@ -1015,16 +1028,12 @@
         (hydrate.tli-catalog-startup-symbols (& catalog))]
       (test.assert-i64-eq
         (array-length symbols)
-        2
-        "two startup wrappers in this closure")
+        1
+        "only format_writer_core requires runtime initialization")
       (test.assert-owned-string-eq
         (intern.intern-str (array-ref symbols 0))
         "__tl_mod_init_stdlib.format_writer_core"
-        "initialize writer before formatter")
-      (test.assert-owned-string-eq
-        (intern.intern-str (array-ref symbols 1))
-        "__tl_mod_init_stdlib.format"
-        "initialize formatter next"))))
+        "initialize the writer registry"))))
 
 (test
   tli-hydrates-stdlib-io-transitive-closure
@@ -1055,18 +1064,13 @@
         (hydrate.tli-catalog-startup-archive-symbols (& catalog))]
       (test.assert-i64-eq
         (array-length archive-inits)
-        2
-        "two archive startup init symbols")
+        1
+        "one archive startup init symbol")
       (test.assert-true
         (string.eq
           (& (array-ref archive-inits 0))
           "_tl___tl_mod_init_stdlib_format_writer_core")
-        "archive startup init symbol 0")
-      (test.assert-true
-        (string.eq
-          (& (array-ref archive-inits 1))
-          "_tl___tl_mod_init_stdlib_format")
-        "archive startup init symbol 1"))))
+        "writer registry archive startup symbol"))))
 
 (test
   tli-lazy-open-and-archive-startup-symbols
@@ -1168,16 +1172,12 @@
                 (hydrate.tli-multi-startup-archive-symbols (& holder.multi))]
               (test.assert-i64-eq
                 (array-length inits)
-                2
-                "startup wrappers in the closure")
+                1
+                "one startup wrapper in the attached closure")
               (test.assert-owned-string-eq
                 (string.copy (& (array-ref inits 0)))
                 "_tl___tl_mod_init_stdlib_format_writer_core"
-                "dependency starts first")
-              (test.assert-owned-string-eq
-                (string.copy (& (array-ref inits 1)))
-                "_tl___tl_mod_init_stdlib_format"
-                "importer starts second"))])))
+                "attached writer registry startup symbol"))])))
     (load.compiler-load-session-state-tli-release! (& state))))
 
 ;; Find where `text` starts in the encoded string pool (count, then u32 length

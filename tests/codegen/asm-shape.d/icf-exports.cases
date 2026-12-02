@@ -1,0 +1,56 @@
+args --stdlib-root {{root}}/stdlib --cfg closed-executable-image --no-prebuilt-stdlib
+
+file exports.tl
+(extern (observe) : i64)
+(define (left [n : i64]) (:export-symbol "_tl_icf_left") : i64 (+ n 5))
+(define (right [n : i64]) (:export-symbol "_tl_icf_right") : i64 (+ n 5))
+(defstruct First (x i64))
+(defstruct Second (x i64))
+(define (first [n : First]) (:cold) : i64 (+ n.x 5))
+(define (second [n : Second]) (:cold) : i64 (+ n.x 5))
+(define (main) : i64 (+ (observe) (+ (first (First 1)) (second (Second 2)))))
+end-file
+
+# Load the addresses through volatile slots so the C compiler leaves the
+# equality decision to the linked executable.
+file observer.c
+typedef long long (*entry)(long long);
+extern long long _tl_icf_left(long long), _tl_icf_right(long long);
+static entry volatile left = _tl_icf_left, right = _tl_icf_right;
+long long observe(void) { return left != right && left(1) == 6 && right(2) == 7; }
+end-file
+
+case icf-export-addresses
+source {{work}}/exports.tl
+target linux-x86_64 windows-x86_64
+opt 2
+assemble
+after ^_tl_exports_first:$
+next-line ^_tl_exports_second:$
+after ^_tl_icf_left:$
+next-line ^([.]Lf[0-9]+_entry:|[[:space:]]+[a-z])
+after ^_tl_icf_right:$
+next-line ^([.]Lf[0-9]+_entry:|[[:space:]]+[a-z])
+
+case icf-win64-export-bridges
+source {{work}}/exports.tl
+target windows-x86_64
+opt 2
+after ^_tl_icf_left:$
+next-line ^    leaq _tl_icf_left[$]typelisp[(]%rip[)], %r11$
+after ^_tl_icf_right:$
+next-line ^    leaq _tl_icf_right[$]typelisp[(]%rip[)], %r11$
+after ^_tl_icf_left[$]typelisp:$
+next-line ^[.]Lf[0-9]+_entry:$
+after ^_tl_icf_right[$]typelisp:$
+next-line ^[.]Lf[0-9]+_entry:$
+
+case icf-export-observer
+hosts linux
+do none
+sh cc -O2 -ffreestanding -fno-pie -c "{{work}}/observer.c" -o "{{dir}}/observer.o"
+run compile "{{work}}/exports.tl" --target linux-x86_64 --opt-level 2 --stdlib-root "{{root}}/stdlib" --cfg closed-executable-image --no-prebuilt-stdlib -o "{{dir}}/exports.s"
+run assemble "{{dir}}/exports.s" -o "{{dir}}/exports.o"
+sh ld -e _tl_start "{{dir}}/exports.o" "{{dir}}/observer.o" -o "{{dir}}/check"
+exec "{{dir}}/check"
+exit 14

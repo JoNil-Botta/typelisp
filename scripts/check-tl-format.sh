@@ -57,12 +57,11 @@ case "$(uname -s)" in
         ;;
 esac
 
-# Each file's CST/render scratch is reclaimed by the formatter core. Keep the
-# remaining argument/config state in smaller Windows batches because hosted
-# runners have less system commit headroom after the bootstrap gates.
+# Each file's CST/render scratch is reclaimed by the formatter core. Smaller
+# Windows batches leave room for argument/config state across all four workers.
 FORMAT_BATCH_SIZE_DEFAULT=32
 if [ "$HOST_OS" = windows ]; then
-    FORMAT_BATCH_SIZE_DEFAULT=4
+    FORMAT_BATCH_SIZE_DEFAULT=16
 fi
 FORMAT_BATCH_SIZE=${TYPELISP_FORMAT_BATCH_SIZE:-$FORMAT_BATCH_SIZE_DEFAULT}
 case "$FORMAT_BATCH_SIZE" in

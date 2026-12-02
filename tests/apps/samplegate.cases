@@ -1,0 +1,36 @@
+# The shared runner gives each case a clean, out-of-tree package copy.
+do none
+target -
+opt -
+
+case samplegate-native-batch
+sh cp -R "{{root}}/tests/apps/samplegate" "{{dir}}/samplegate"
+sh rm -rf "{{dir}}/samplegate/target"
+sh cp "{{root}}/benchmarks/c_abi_slice_ptr_len/baseline.c" "{{dir}}/samplegate/provider.c"
+cwd samplegate
+if-host linux
+step elf-provider
+exec cc -std=c99 -Wall -Wextra -c provider.c -o provider.o
+stderr empty
+end-if
+if-host windows
+step coff-provider
+exec clang --target=x86_64-pc-windows-msvc -std=c99 -Wall -Wextra -c provider.c -o provider.obj
+stderr empty
+end-if
+step build
+run build --opt-level 2 --backend-mode sse2
+stderr empty
+stdout match ^Built .*samplegate
+step empty
+exec "{{dir}}/samplegate/target/dev/samplegate{{exe}}"
+stderr empty
+same "{{stdout}}" "{{dir}}/samplegate/expected/empty.stdout"
+step full-width
+exec "{{dir}}/samplegate/target/dev/samplegate{{exe}}" -7 9
+stderr empty
+same "{{stdout}}" "{{dir}}/samplegate/expected/full.stdout"
+step partial-tail
+run run --opt-level 2 --backend-mode sse2 -- -11 0 -7 -1 3
+stderr empty
+same "{{stdout}}" "{{dir}}/samplegate/expected/tail.stdout"

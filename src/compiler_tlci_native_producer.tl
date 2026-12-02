@@ -3347,6 +3347,20 @@
                   ops-count)]
               [(and
                   (or
+                    (string.eq head "comptime.borrowed-owner-hook")
+                    (string.eq head "borrowed-owner-hook"))
+                  (= argc 3))
+                (embedded-native-computed-ternary-ops
+                  context
+                  params
+                  (compiler_ast_types.ast-expr-list-get (& args) 0 0)
+                  (compiler_ast_types.ast-expr-list-get (& args) 1 0)
+                  (compiler_ast_types.ast-expr-list-get (& args) 2 0)
+                  (tlci_core.tlci-host-callback-name borrowed-owner-hook)
+                  ops
+                  ops-count)]
+              [(and
+                  (or
                     (string.eq head "comptime.expr-shared-let-scope")
                     (string.eq head "expr-shared-let-scope"))
                   (= argc 3))

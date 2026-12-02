@@ -1,0 +1,3 @@
+path	required	advisory	reason
+benchmarks/olap_filter_agg/*	linux-instruction-count-baseline,stage2-benchmark-comparison-correctness,stage2-optimization-corpus-correctness,stage2-optimization-corpus-opt2-runtime-correctness	-	C111 Wave 3 realistic-kernel benchmark pair in instruction-main.
+benchmarks/fp_spmv_cg/*	linux-instruction-count-baseline,stage2-benchmark-comparison-correctness,stage2-optimization-corpus-correctness,stage2-optimization-corpus-opt2-runtime-correctness	-	C111 Wave 3 realistic-kernel benchmark pair in instruction-main.

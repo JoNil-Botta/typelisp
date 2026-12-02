@@ -19,6 +19,20 @@
 (import (hashmap.hashmap String i64) as ir_label_map)
 (import (hashmap.hashmap i64 i64) as ir_i64_i64_map)
 
+(defstruct CompilerDebugFormalKinds
+  (items (__tl_dyn-array i8)))
+
+(define (clone-compiler-debug-formal-kinds
+  [kinds : (& CompilerDebugFormalKinds)]) : CompilerDebugFormalKinds
+  (let
+    [count : i64 (array-length kinds.items)]
+    [items : (__tl_dyn-array i8) (__tl_make-array i8 count)]
+    (for [i (iterator.range 0 count)]
+      (set! (array-ref items i) (array-ref kinds.items i)))
+    (CompilerDebugFormalKinds items)))
+
+(import (hashmap.hashmap i64 CompilerDebugFormalKinds) as ir_debug_formal_map)
+
 (defmacro (compiler-ir-global-shared-view [place : Expr]) : Expr
   `(owned_view.compiler-owned-shared-view ,place))
 
@@ -13258,6 +13272,38 @@
   9)
 (define compiler-debug-type-opaque : i64
   10)
+
+;; A function's physical parameter order, recorded before ABI lowering
+;; erases source types. Hidden parameters have kind -1 and unsupported
+;; source types have kind 0. Positive kinds match .tl_dwarf_parameter.
+(defenum CompilerDebugFormals
+  (None)
+  (Table ir_debug_formal_map.Map))
+
+(define (compiler-debug-formals-add
+  [formals : CompilerDebugFormals]
+  [function : i64]
+  [kinds : (__tl_dyn-array i8)]) : CompilerDebugFormals
+  (let
+    [map
+      (match formals
+        [(None) (ir_debug_formal_map.new)]
+        [(Table map) map])]
+    (ir_debug_formal_map.insert-ref!
+      (&mut map)
+      function
+      (CompilerDebugFormalKinds kinds))
+    (Table map)))
+
+(define (compiler-debug-formals-lookup
+  [formals : (& CompilerDebugFormals)]
+  [function : i64]) : (__tl_dyn-array i8)
+  (match formals
+    [(Table map)
+      (match (ir_debug_formal_map.get map function)
+        [(LookupFound kinds) kinds.items]
+        [(LookupMissing) (__tl_make-array i8 0)])]
+    [(None) (__tl_make-array i8 0)]))
 
 (defstruct CompilerDebugTypeNode
   (kind i64)

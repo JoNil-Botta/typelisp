@@ -4618,10 +4618,12 @@ Example:
   member and export order. COFF includes that directory and a second,
   little-endian linker member sorted by raw symbol bytes with stable ties.
   Long names share a first-use name table. GNU represents zero members by
-  the archive signature, while COFF emits both empty linker members. Archive
-  production uses the same resolved external definitions as object emission,
-  including COFF COMDAT keys. The profile version is a package runtime
-  freshness input. Foreign archives remain final-link inputs. Library packages
+  the archive signature, while COFF emits both empty linker members. A package
+  with no emitted module objects uses one logical placeholder object with an
+  empty export inventory. The in-process assemblers supply the resolved
+  external definitions, including COFF COMDAT keys. Package runtime freshness
+  includes the target, archive profile and route, and a digest of the archive
+  bytes. Foreign archives pass through as final-link inputs. Library packages
   (`kind "lib"`) also produce a host comptime image named
   `<package-name>.tlci` in the same profile directory. Executable packages
   (`kind "bin"`) produce only runtime artifacts. Direct dependency
@@ -7234,6 +7236,33 @@ whether or not it is used afterwards:
   or an `(in q T)` parameter tied to the region is admitted under §3.9's
   confinement rule; any other exemption in the checker is not a guarantee.
 
+**Ends and types, the division of the checks:** Every arena end except a phase
+rewind (`arena.rewind-safe!`, which ends by brand, above) is decided by
+identity, by the values a use holds: the exit of a scoped arena, an owner's
+`arena.destroy-safe!`, an `:invalidate` call and a `with` cleanup's destroy
+(E0205 for a later use, E0212 for an `:invalidate` call's argument or result
+that holds the arena). The typechecker keeps the rules about types: a type
+that names an arena or brand cannot flow into a place, result or capture typed
+with a wider region (the list above, which rejects an escape even when it is
+never read), signatures, the callee-store summaries (a callee that stores an
+argument under a scoped arena, which a check of one body cannot see), and the
+name rule below. Each is kept because the identity rule does not decide it:
+
+- the `with-arena` result carries the arena: a type that names the arena
+  leaves the form, though nothing allocated in it may be held;
+- an early exit (`return`, `break`, `try`) crossing an arena: leaving a
+  function does not end a first-class owner made in it, so a value of the
+  function's own atomic owner returned is caught only here;
+- stores into an outer place, and constructor fields: an escape that is never
+  read, a bare arena parameter (#8173), a scratch body's store into a global;
+- lambda captures and lambda results, and by-value plain parameters: the type
+  of the closure or argument outlives the region whatever is later called;
+- the clone-out result of a scratch form: a type-level rule on the result;
+- the declared-result flow at every exit (#9442): an arena brand activated or
+  left untied in the body cannot reach the declared result type;
+- callee stores (#8681): the identity rule is decided per body;
+- the name rule: types compare arenas by name.
+
 **Nested regions:** Inner and outer regions are distinct arenas. A value
 allocated in an inner region may not escape to the outer region, and a value
 from an outer region may be used inside an inner region (it does not gain the
@@ -7523,12 +7552,16 @@ At a call, the checker substitutes `r` from the argument's type and applies the
 same checks as a direct `arena.destroy-safe!` of that brand: it must be a local
 arena's brand or a lifetime the caller itself invalidates, two arguments cannot
 invalidate the same brand, the call cannot run inside that arena through
-`in-arena`, and the call's result type cannot contain the brand. No other
-argument can carry the brand either, unless its declared formal type names
-`r`: any other formal lifetime outlives the call, which ends the arena. The same
-holds by identity (section 5.16): an argument whose value depends on the arena
-the call ends is rejected (E0212) when it is passed under such a lifetime,
-whatever brand its type carries. After the
+`in-arena`. What the other arguments and the result hold is decided by
+identity (section 5.16), not by their types: an argument whose value depends on
+the arena the call ends is rejected (E0212) when it is passed under a formal
+lifetime other than `r` and those the signature places over it, since any such
+lifetime outlives the call, which ends the arena. The same applies to the
+invalidated argument's own positions under such lifetimes (a field `val` of
+`[st : (Store r q) (:invalidate r)]` holding a value of the arena). A result
+can depend on the arena only through such an argument, because a signature
+cannot name `r` in its result, so the call's result needs no check of its own.
+After the
 arguments move, every caller local, reference, borrow, closure capture, and
 aggregate or container value carrying the brand becomes unusable; atomic users
 must already be joined or released and no live `with` cleanup owner may carry
@@ -8947,10 +8980,51 @@ ordinary, alternate, lower-hex, or upper-hex Debug. Outer Debug options never
 rewrite or enter that plan, and writer/stdout/stderr replay remains direct
 without a final combined String.
 
-Nominal structs/enums and other structural aggregates currently receive a
-focused Debug-specific unsupported-type diagnostic. They never fall through to
-`to-string` or `format-write`; the later owner-Debug/builder and aggregate
-layers extend this central dispatch independently from Display.
+A nominal struct or enum can provide Debug in its canonical owner module with
+`debug` or `debug-<NominalName>`. The hook has signature
+`(-> (& T) (&mut stdlib.format.Formatter) stdlib.format.DebugContext stdlib.format.FormatResult)`.
+A matching plain hook and matching qualified hook are ambiguous. A qualified
+hook takes precedence over a plain hook intended for another nominal in the
+same module, and must itself have the expected shape. A missing or wrong-shaped
+hook is diagnosed at the formatting site. Debug is independent from the
+`to-string` and `format-write` Display protocols. An unsafe Debug declaration
+requires an explicit unsafe context wherever its generated direct call appears.
+The check applies even when runtime control flow skips the call. Raw-pointer
+leaves retain their own call-site safety check.
+
+An owner hook receives a shared borrow of its value, the exclusive Formatter
+borrow for its destination, and the current context. Owned operands are
+evaluated once, and borrowed temporaries live through the direct call.
+`debug-child!` writes one child through the same dispatch. `debug-list`,
+`debug-tuple`, `debug-variant`, `debug-struct`, `debug-map`, and `debug-set`
+create lifetime-tied builders. Entry and field operations take a mutable
+borrow of the builder. The corresponding `*-finish` consumes it and reports
+the Formatter result. The exclusive Formatter loan stays live while the builder
+is in use.
+
+Compact builders use comma-space separators. A singleton tuple has a trailing
+comma, and a singleton tuple variant does not. Named structs use
+`Name { field: value }` and maps use `{key: value}`. Empty named structs and
+variants render their name. In pretty mode (`#`), each nonempty aggregate
+puts each entry on its own line, indented by four ASCII spaces per aggregate
+level and followed by a comma. The closing delimiter aligns with the opening
+line. Child integer leaves use the original `?`, `x?`, or `X?` mode.
+A write failure preserves the first status and prevents later writes and
+Debug hook calls in the same plan. String, stdout, stderr and caller writers
+use the same renderer.
+
+Top-level Debug starts with 64 remaining child descents. A builder entry,
+checked reference or Box descent spends one unit. At zero, a child writes
+ASCII `...` without evaluating the child expression, dereferencing it or
+calling its hook. A primitive at the current level still renders. Checked
+references and Box are transparent in the output. A conforming hook forwards
+the supplied context. Public constructors and the public formatting macro
+allow arbitrary hooks to start a separate Debug root, so this protocol does
+not bound recursion across deliberately restarted roots.
+
+Structural aggregates without an implemented Debug route receive a focused
+unsupported-type diagnostic. In particular arrays, slices and arbitrary
+tuples do not implicitly derive Debug.
 
 The `p` selector accepts direct `(Ptr T)` and `(MutPtr T)` values, plus a shared
 borrow whose referent has either raw-pointer type. It never dereferences the raw
@@ -9061,12 +9135,15 @@ nonzero value is a destination failure.
 first failure and skips every later plan piece and newline. `ByteBuf`, `TextBuf`,
 and `FileHandle` provide canonical adapters; `ByteBuf` and `TextBuf` use cells,
 while `FileHandle` uses its validated table ID as a direct context. Internal
-retained-Arguments String sinks use the same checked cell capability protocol;
-the raw formatter-cell write/result/status helpers are unsafe. So are the raw
-range helpers behind Debug quoting and padding (`format-debug-*`,
-`format-write-fill!`, `format-copy-rendered-range!`) and the retained-Arguments
-renderer call `arguments-renderer-call-at`: their safe callers establish the
-exact source and destination ranges first. Stdout and stderr
+retained-Arguments String sinks use the same checked cell capability protocol.
+Debug entry points take an exclusive Formatter reference, and child dispatch
+evaluates it once before testing status or depth. A retained Arguments tuple
+pairs a renderer with its exact anchor tuple type. Replay passes a shared
+borrow of that tuple and returns the updated Formatter state to the caller's
+exclusive reference. The raw formatter-cell and scalar renderer helpers are
+unsafe, as are the raw range helpers behind Debug quoting and padding
+(`format-debug-*`, `format-write-fill!`, `format-copy-rendered-range!`).
+Stdout and stderr
 use the same bounded callback contract without a writer cell. Direct sinks and
 retained Arguments construction do not allocate the final combined String,
 although Arguments aggregate storage, scalar conversion, option rendering,

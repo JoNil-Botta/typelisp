@@ -1894,6 +1894,35 @@
     session
     (compiler-comptime-host-module-value-query! 0)))
 
+(define (compiler-comptime-host-callback-borrowed-owner-hook
+  [session : i64]
+  [_arg-a : i64]
+  [_arg-b : i64]
+  [_arg-c : i64]) : i64
+  (compiler-comptime-host-status-callback
+    session
+    (if (< compiler-comptime-host-stack-len 3)
+      tlci.tlci-host-callback-status-bad-request
+      (match (compiler-comptime-host-stack-value 3)
+        [(Type receiver)
+          (match (compiler-comptime-host-stack-value 2)
+            [(or (String name _) (Name name _))
+              (match (compiler-comptime-host-stack-value 1)
+                [(Type tail)
+                  (match compiler-comptime-host-reflection-env
+                    [(Some env)
+                      (compiler-comptime-host-replace-built!
+                        3
+                        (ctfe_support.ctfe-borrowed-owner-hook
+                          env
+                          (& receiver)
+                          name
+                          (& tail)))]
+                    [(None) tlci.tlci-host-callback-status-bad-request])]
+                [_ tlci.tlci-host-callback-status-bad-request])]
+            [_ tlci.tlci-host-callback-status-bad-request])]
+        [_ tlci.tlci-host-callback-status-bad-request]))))
+
 (define (compiler-comptime-host-callback-module-value-type
   [session : i64]
   [_arg-a : i64]

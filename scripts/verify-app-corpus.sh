@@ -12,9 +12,9 @@ set -eu
 # for this host must report exactly one PASS. Results, the compiler and
 # toolchain identity, each scenario's wall time and process-tree peak memory
 # go to $APP_CORPUS_OUT (default target/app-corpus) and are printed at the end,
-# so the gate log publishes them. A failing scenario keeps
-# its work directory, copies it there as <scenario>.work, and prints the
-# command that replays it.
+# so the gate log publishes them. Each scenario gets a replay command in its
+# log and the transcript runner's captured streams in <scenario>.io. A
+# failing scenario also keeps its work directory and copies it as <scenario>.work.
 #
 # A release smoke runs the same corpus against a published compiler:
 #   scripts/fetch-stage0.sh <tag> target/release-smoke
@@ -103,8 +103,12 @@ toolchain_identity() {
     echo "compiler-version	$("$COMPILER" --version 2>&1 | head -n 1)"
     echo "corpus-commit	$(git rev-parse HEAD 2>/dev/null || echo unknown)"
     echo "host	$HOST"
+    echo "target	$HOST-x86_64"
     toolchain_identity | sed 's/^/toolchain	/'
 } > "$OUT/identity.tsv"
+
+# Single-quote the compiler path so the replay works from a checkout with spaces.
+REPLAY_COMPILER=$(printf '%s' "$COMPILER" | sed "s/'/'\\\\''/g")
 
 report_field() {
     sed -n "s/^$1=//p" "$2" 2>/dev/null | head -n 1
@@ -119,11 +123,13 @@ manifest_rows | while IFS='	' read -r scenario app hosts _workflows _owners; do
     fi
     log="$OUT/$scenario.log"
     report="$OUT/$scenario.memory"
+    replay="env -u TYPELISP_STDLIB_ROOT TYPELISP_BIN='$REPLAY_COMPILER' sh scripts/verify-codegen-cases.sh --only '$scenario' 'tests/apps/$app.cases'"
+    printf 'replay: %s\n' "$replay" > "$log"
     status=0
     scripts/run-memory-bounded.sh --limit-mib "$SCENARIO_MEMORY_MIB" --report "$report" -- \
         env CODEGEN_CASES_WORKDIR="$WORK/$scenario" \
         sh scripts/verify-codegen-cases.sh --only "$scenario" "tests/apps/$app.cases" \
-        > "$log" 2>&1 < /dev/null || status=$?
+        >> "$log" 2>&1 < /dev/null || status=$?
     passes=$(grep -c "^\[codegen-cases\] PASS $scenario \[" "$log" || true)
     if [ "$status" -eq 0 ] && [ "$passes" -eq 1 ] \
         && ! grep -q "^\[codegen-cases\] skip $scenario " "$log"; then
@@ -141,7 +147,22 @@ manifest_rows | while IFS='	' read -r scenario app hosts _workflows _owners; do
         cp -R "$WORK/$scenario" "$OUT/$scenario.work" 2>/dev/null || true
         echo "[app-corpus] FAIL $scenario (exit $status); log: $log; files: $OUT/$scenario.work" >&2
         sed 's/^/    /' "$log" | tail -n 40 >&2
-        echo "    replay: TYPELISP_BIN=$COMPILER CODEGEN_CASES_WORKDIR=$WORK/$scenario sh scripts/verify-codegen-cases.sh --only $scenario tests/apps/$app.cases" >&2
+        echo "    replay: $replay" >&2
+    fi
+
+    # The runner keeps command stdout/stderr in the variant directory.
+    # Retain those streams when the scratch project is removed.
+    set --
+    for case_dir in "$WORK/$scenario/$app".only-*/"$scenario"; do
+        for stream in "$case_dir"/step*.stdout "$case_dir"/step*.stderr \
+            "$case_dir"/*/step*.stdout "$case_dir"/*/step*.stderr; do
+            [ -f "$stream" ] || continue
+            set -- "$@" "$stream"
+        done
+    done
+    if [ "$#" -gt 0 ]; then
+        mkdir -p "$OUT/$scenario.io"
+        cp "$@" "$OUT/$scenario.io/"
     fi
 done
 

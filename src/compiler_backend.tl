@@ -24433,6 +24433,90 @@
               words))))]
     [_ func]))
 
+;; Exclude formals whose incoming slots can be overwritten or exposed by
+;; address. Copying a scalar value out of its slot leaves the home intact.
+(define (compiler-backend-dwarf-uncertain-formals!
+  [blocks : (& blocks compiler_ir_types.CompilerIrBlockList)]
+  [uncertain : (&mut (__tl_dyn-array bool))]) : unit
+  (match blocks
+    [(Array seq)
+      (for [b (iterator.range 0 seq.len)]
+        (match (compiler_ir_types.compiler-ir-block-seq-borrow seq b)
+          [(Block _ instrs)
+            (for [i (iterator.range 0 instrs.len)]
+              (let
+                [ins : (& blocks compiler_ir_types.CompilerIrInstr)
+                  (compiler_ir_types.compiler-ir-instr-seq-borrow instrs i)]
+                [var : i64
+                  (match ins
+                    [(AddrOf _ src _) src]
+                    [_ (compiler_ir_types.compiler-ir-instr-dst-or ins -1)])]
+                (when
+                  (and (>= var 0) (< var (array-length uncertain)))
+                  (set! (array-ref uncertain var) true))))]))]))
+
+(define (compiler-backend-dwarf-parameter-directives
+  [params : (& compiler_ir_types.CompilerIrParamSeq)]
+  [blocks : (& blocks compiler_ir_types.CompilerIrBlockList)]
+  [assignments : compiler_regalloc.CompilerRegAssignmentTable]
+  [vars : i64]
+  [function : i64]
+  [backend-state : be_state.CompilerBackendState]) : String
+  (let
+    [out (text_buf.empty)]
+    [extent : i64 0]
+    [kinds
+      (be_state.compiler-backend-state-debug-formals backend-state function)]
+    (for [i (iterator.range 0 params.len)]
+      (match (compiler_ir_types.compiler-ir-param-seq-borrow params i)
+        [(Param _ _ var)
+          (when (and (>= var extent) (< var vars)) (set! extent (+ var 1)))]))
+    (let
+      [uncertain : (__tl_dyn-array bool) (__tl_make-array bool extent)]
+      (when
+        (> extent 0)
+        (compiler-backend-dwarf-uncertain-formals! blocks (&mut uncertain)))
+      (for [i (iterator.range 0 params.len)]
+        (match (compiler_ir_types.compiler-ir-param-seq-borrow params i)
+          [(Param name _ var)
+            (let
+              [kind : i64
+                (cond
+                  [(< i (array-length kinds)) (cast (array-ref kinds i) : i64)]
+                  [(string.is-string-prefix-at name "$" 0) -1]
+                  [else 0])]
+              [offset
+                (if (and
+                  (> kind 0)
+                  (>= var 0)
+                  (< var extent)
+                  (not (array-ref uncertain var)))
+                  (match (be_operand.compiler-backend-emit-assignment-lookup
+                    backend-state
+                    assignments
+                    var)
+                    [(Some (Spill offset)) offset]
+                    [(No)
+                      (compiler_regalloc.compiler-reg-stack-slot-offset var)]
+                    [_ 0])
+                  0)]
+              (set!
+                out
+                (text_buf.append
+                  out
+                  (str_cat.str-cat
+                    "    .tl_dwarf_parameter "
+                    (string.int->string
+                      (if (and (> kind 0) (= offset 0))
+                        0
+                        kind))
+                    ", "
+                    (string.int->string offset)
+                    ", \""
+                    (be_facts.compiler-backend-escape-string (string.copy name))
+                    "\"\n"))))]))
+      (text_buf.render (text_buf.append out "    .tl_dwarf_home\n")))))
+
 (define (compiler-backend-emit-function
   [type-segment-bases : i64]
   [target : be_state.CompilerBackendTarget]
@@ -25571,8 +25655,8 @@
                   (be_scalar.compiler-backend-debug-function-location
                     target
                     program-index
-                    span-index
-                    spans
+                    (& span-index)
+                    (& spans)
                     name)
                   "")
                 (be_calls.compiler-backend-emit-inline-memory-helper-function
@@ -25709,6 +25793,19 @@
                   function-state
                   be_state.compiler-backend-function-i64-frame-may-escape
                   frame-may-escape-known))]
+            [debug-position
+              (be_scalar.compiler-backend-debug-function-position
+                program-index
+                (& span-index)
+                (& spans)
+                name)]
+            [dwarf-function
+              (be_scalar.compiler-backend-dwarf-function-directive
+                target
+                program-index
+                (& span-index)
+                (& debug-position)
+                name)]
             [spills
               (try
                 (if identity-tail-forwarder?
@@ -25735,6 +25832,18 @@
                       program-index
                       slot-vars
                       program-index.backend-state))))]
+            [dwarf-parameters
+              (cond
+                [(string.eq (& dwarf-function) "") ""]
+                [(and scalar-pipeline? (not identity-tail-forwarder?))
+                  (compiler-backend-dwarf-parameter-directives
+                    (& emit-params)
+                    (& emit-blocks-list)
+                    assignments
+                    slot-vars
+                    name
+                    backend-state)]
+                [else "    .tl_dwarf_home\n"])]
             [_addr-forward : unit
               (compiler-backend-addr-of-forwarding-enable!
                 program-index.backend-state
@@ -25945,7 +26054,7 @@
                             program-index)
                           "")
                         spills
-                        "")]
+                        dwarf-parameters)]
                     ;; SW-1: the saving prologue runs at the placement's
                     ;; saving edge, so a bypass block emitted ahead of it
                     ;; may neither read a parameter home it has not
@@ -26802,13 +26911,12 @@
                                   ".globl "
                                   symbol
                                   "\n"
-                                  (be_scalar.compiler-backend-debug-function-location
+                                  (be_scalar.compiler-backend-debug-location-directive
                                     target
                                     program-index
-                                    span-index
-                                    (be_state.compiler-backend-global-shared-view
-                                      spans)
-                                    name)
+                                    name
+                                    (& debug-position))
+                                  dwarf-function
                                   ;; Immediately before the entry label:
                                   ;; the shrinkwrap and ordinary prologues
                                   ;; both open with `symbol:`.
@@ -28330,6 +28438,10 @@ tl_shared_object_init:
                 program-index
                 (be_state.compiler-backend-global-shared-view span-index)))
             (str_cat.str-cat
+              (be_scalar.compiler-backend-dwarf-unit-directive
+                target
+                (& span-index)
+                (& spans))
               (be_scalar.compiler-backend-backtrace-map-prefix
                 target
                 (be_state.compiler-backend-state-library-object?
@@ -28551,6 +28663,35 @@ tl_shared_object_init:
                     program-index.profile-state))
                 (Err message))]))))))
 
+;; Capture only the link identities while the program index is live. The final
+;; pass runs after the index's emission scratch has been retired.
+(define (compiler-backend-fold-export-hashes
+  [index : be_state.CompilerBackendProgramIndex]
+  [externs : (& compiler_ir_types.CompilerIrExternSeq)]) : (__tl_dyn-array i64)
+  (let
+    [hashes : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+    (for [slot (iterator.range 0 externs.len)]
+      (match (compiler_ir_types.compiler-ir-extern-seq-borrow externs slot)
+        [(Extern name _ _ _ _ _ _ provided _ _ _ _)
+          (when
+            provided
+            (let
+              [entry : String
+                (be_operand.compiler-backend-index-extern-link-symbol
+                  index
+                  name)]
+              [body : String
+                (be_operand.compiler-backend-function-symbol-index index name)]
+              (__tl_array-push!
+                hashes
+                (runtime_prune.fold-symbol-hash (& entry)))
+              (unless
+                (string.eq entry body)
+                (__tl_array-push!
+                  hashes
+                  (runtime_prune.fold-symbol-hash (& body))))))]))
+    hashes))
+
 (define (compiler-backend-emit-program-target-with-mode-buffer-with-type-segment-bases-and-crt-and-profile-state-prepared-backend-state
   [backend-state : be_state.CompilerBackendState]
   [type-segment-bases : i64]
@@ -28561,6 +28702,7 @@ tl_shared_object_init:
   [emit-entry : bool]
   [crt-entry : bool]
   [pic-emit? : bool]
+  [export-hashes : (&mut (__tl_dyn-array i64))]
   [profile-state : profile_state.CompilerProfileState]) : be_state.ResultCompilerBackendBuffer
   (begin
     (be_state.compiler-backend-state-set-debug-info!
@@ -28666,6 +28808,22 @@ tl_shared_object_init:
                       (be_state.compiler-backend-global-shared-view externs)
                       profile-state)]
                   (begin
+                    (when
+                      (and
+                        (not pic-emit?)
+                        (be_state.compiler-backend-state-closed-executable?
+                          backend-state)
+                        (not
+                          (be_state.compiler-backend-state-debug-info?
+                            backend-state)))
+                      (set!
+                        (deref export-hashes)
+                        (in-arena
+                          (be_state.compiler-backend-state-ensure-emission-arena!
+                            backend-state)
+                          (compiler-backend-fold-export-hashes
+                            program-index
+                            (& externs)))))
                     (cfg
                       compile-profile
                       (be_state.compiler-backend-profile-finish
@@ -28754,6 +28912,7 @@ tl_shared_object_init:
   [emit-entry : bool]
   [crt-entry : bool]
   [pic-emit? : bool]
+  [export-hashes : (&mut (__tl_dyn-array i64))]
   [profile-state : profile_state.CompilerProfileState]) : be_state.ResultCompilerBackendBuffer
   (let
     [_emission-arena : arena.Arena
@@ -28769,6 +28928,7 @@ tl_shared_object_init:
         emit-entry
         crt-entry
         pic-emit?
+        export-hashes
         profile-state)]
     (be_facts.compiler-backend-clear-function-owned-state! backend-state)
     (be_state.compiler-backend-state-retire-function-state! backend-state)
@@ -29311,6 +29471,7 @@ tl_shared_object_init:
   ;; Each function's raw arena is rewound as soon as its final output chunk is
   ;; copied home, so the backend never retains the program's raw function text.
   (let
+    [export-hashes : (__tl_dyn-array i64) (__tl_make-array i64 0)]
     [home-arena : arena.Arena (arena.current)]
     [stream : be_state.CompilerBackendStreamState
       (be_state.compiler-backend-state-stream-state backend-state)]
@@ -29351,6 +29512,7 @@ tl_shared_object_init:
                 emit-entry
                 crt-entry
                 false
+                (&mut export-hashes)
                 profile-state)
               (compiler-backend-emit-program-target-with-mode-buffer-with-type-segment-bases-and-crt-and-profile-state-backend-state
                 backend-state
@@ -29362,6 +29524,7 @@ tl_shared_object_init:
                 emit-entry
                 false
                 false
+                (&mut export-hashes)
                 profile-state))]
           [stream-data : (MutPtr be_state.CompilerBackendStreamStateData)
             (be_state.compiler-backend-stream-state-ptr stream)]
@@ -29434,11 +29597,15 @@ tl_shared_object_init:
                     (Ok
                       (text_buf.append
                         (text_buf.empty)
-                        (compiler-backend-closed-executable-finish
+                        (compiler-backend-fold-closed-image
                           backend-state
                           target
-                          emit-entry
-                          (text_buf.render final))))]
+                          (& export-hashes)
+                          (compiler-backend-closed-executable-finish
+                            backend-state
+                            target
+                            emit-entry
+                            (text_buf.render final)))))]
                   [(and
                     emit-entry
                     (be_state.compiler-backend-state-tail-merging-enabled?
@@ -29455,10 +29622,14 @@ tl_shared_object_init:
                     (Ok
                       (text_buf.append
                         (text_buf.empty)
-                        (be_peephole.compiler-backend-machine-outline
-                          (text_buf.render final)
-                          true
-                          false)))]
+                        (compiler-backend-fold-closed-image
+                          backend-state
+                          target
+                          (& export-hashes)
+                          (be_peephole.compiler-backend-machine-outline
+                            (text_buf.render final)
+                            true
+                            false))))]
                   [else
                     (compiler-backend-cold-outline-reset!)
                     (Ok final)]))]
@@ -29562,6 +29733,22 @@ tl_shared_object_init:
           crt-entry
           profile-state))]
     (Ok (text_buf.render buf))))
+
+;; Last, over the final bodies of a closed image: identical functions share
+;; one body (runtime_prune.fold-identical-functions).
+(define (compiler-backend-fold-closed-image
+  [backend-state : be_state.CompilerBackendState]
+  [target : be_state.CompilerBackendTarget]
+  [export-hashes : (& (__tl_dyn-array i64))]
+  [asm : String]) : String
+  (if (and
+    (be_state.compiler-backend-state-closed-executable? backend-state)
+    (not (be_state.compiler-backend-state-debug-info? backend-state)))
+    (runtime_prune.fold-identical-functions
+      asm
+      export-hashes
+      (be_state.compiler-backend-target-coff? target))
+    asm))
 
 ;; The closed program is the whole text, so only now are helper fragments
 ;; known dead and every surviving return tail known. Size-mode epilogue
@@ -30100,6 +30287,7 @@ tl_shared_object_init:
           emit-entry
           crt-entry
           true
+          (&mut (__tl_make-array i64 0))
           profile-state))]
     [final-text
       (compiler-backend-peephole-asm-drop-fallthrough-target

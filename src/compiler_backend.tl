@@ -21334,7 +21334,10 @@
 ;;     other arm is the member after it. That branch then falls into its
 ;;     in-loop arm; the group's own exits were already explicit jumps (a group
 ;;     block has no successor in the loop, and the member after it is one); so
-;;     no path executes one more instruction than before;
+;;     no path executes one more instruction than before -- unless that arm is
+;;     a bare jump (`compiler-backend-placement-bare-jump-at?`), which the
+;;     branch jumped past straight to its target: `jb H` over a trap would
+;;     become `jae trap; jmp H`, so such a group stays;
 ;;   * it is not a one-block arm ending in a jump whose exit test an
 ;;     unconditional jump enters: #block-layout's tail duplication already
 ;;     copies such a test and arm into the jumping block, which under a latch
@@ -21402,6 +21405,24 @@
         (and
           (= (array-ref st.succ-buf off) next)
           (= (array-ref st.succ-buf (+ off 1)) into))))))
+
+;; Is the block at position `k` a jump-only block that must emit its `jmp` --
+;; one whose target is not the block laid out right after it? A two-arm branch
+;; that jumps to such a block is threaded straight to its target, so making
+;; the branch fall into it instead costs one more instruction on that arm.
+(define (compiler-backend-placement-bare-jump-at?
+  [st : (& st CompilerBackendPlacement)]
+  [k : i64]) : bool
+  (let
+    [b : i64 (array-ref st.order k)]
+    (and
+      (= (array-ref st.term-kind b) 5)
+      (or
+        (>= (+ k 1) st.count)
+        (not
+          (=
+            (array-ref st.succ-buf (array-ref st.succ-off b))
+            (array-ref st.order (+ k 1))))))))
 
 ;; The first position in [k, limit) that block `x` names as a successor with
 ;; only jump-only blocks before it -- where `x`, emitted right before position
@@ -21616,7 +21637,8 @@
               st
               before
               first
-              (array-ref st.order stop))))))))
+              (array-ref st.order stop))
+            (not (compiler-backend-placement-bare-jump-at? st stop))))))))
 
 ;; Exit sinking, innermost loops first, so an outer loop sees its inner loops'
 ;; exits already gone.
@@ -22208,6 +22230,32 @@
 ;; Stably sink cold blocks in positions [start, n) to the tail while keeping
 ;; entry (0), the shrink-wrap prefix [0, pinned), and the relative order of
 ;; both warm and cold blocks intact.
+;;
+;; A cold block that sits between a two-arm branch and the branch's other arm,
+;; when that arm is a bare jump (`compiler-backend-placement-bare-jump-at?`),
+;; stays: the branch already jumps past it (`jb .header` over a trap), and
+;; sinking it would only make the hot arm a fall-through into the bare jump --
+;; `jae .cold; jmp .header`, one more instruction on the hot path and no taken
+;; branch less.
+(define (compiler-backend-placement-sink-cold-at?
+  [st : (& st CompilerBackendPlacement)]
+  [is-cold : (& is-cold (__tl_dyn-array bool))]
+  [p : i64]) : bool
+  (let
+    [b : i64 (array-ref st.order p)]
+    (and
+      (array-ref is-cold b)
+      (not
+        (and
+          (> p 0)
+          (< (+ p 1) st.count)
+          (compiler-backend-placement-bare-jump-at? st (+ p 1))
+          (compiler-backend-placement-arms?
+            st
+            (array-ref st.order (- p 1))
+            b
+            (array-ref st.order (+ p 1))))))))
+
 (define (compiler-backend-placement-sink-cold!
   [st : (&mut st CompilerBackendPlacement)]
   [is-cold : (& is-cold (__tl_dyn-array bool))]
@@ -22215,20 +22263,17 @@
   (let
     [n : i64 st.count]
     [write : i64 start]
+    ;; Both passes read the order as it stands; only the scratch is written.
     (for [p (iterator.range start n)]
-      (let
-        [b : i64 (array-ref st.order p)]
-        (when
-          (not (array-ref is-cold b))
-          (set! (array-ref st.scratch write) b)
-          (+= write 1))))
+      (when
+        (not (compiler-backend-placement-sink-cold-at? st is-cold p))
+        (set! (array-ref st.scratch write) (array-ref st.order p))
+        (+= write 1)))
     (for [p (iterator.range start n)]
-      (let
-        [b : i64 (array-ref st.order p)]
-        (when
-          (array-ref is-cold b)
-          (set! (array-ref st.scratch write) b)
-          (+= write 1))))
+      (when
+        (compiler-backend-placement-sink-cold-at? st is-cold p)
+        (set! (array-ref st.scratch write) (array-ref st.order p))
+        (+= write 1)))
     (for [p (iterator.range start n)]
       (let
         [b : i64 (array-ref st.scratch p)]

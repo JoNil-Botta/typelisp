@@ -104,8 +104,8 @@ fi
 # complete backend-tests build keeps the 8 GiB cap. The chunks' classes
 # are in build_invariance_chunk_class. The four-worker pool budget of
 # 14336 MiB fits one 8 GiB job with two 3072 MiB jobs or three 2048 MiB
-# jobs. The outer CI scheduler reserves the measured gate peak with headroom
-# separately from these hard per-process caps.
+# jobs. The outer CI scheduler reserves the full lane budget separately so
+# these four workers have exclusive use of the hosted runner's four vCPUs.
 POOL_WORKERS_MAX=4
 POOL_WORKERS=${TYPELISP_BUILD_INVARIANCE_WORKERS:-2}
 case "$POOL_WORKERS" in

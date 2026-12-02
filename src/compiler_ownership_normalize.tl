@@ -1713,7 +1713,8 @@
   (name i64)
   ;; 1 a `let` cleanup owner, 2 a `with` owner, 3 an affine handle (an arena
   ;; owner or phase token held as a Copy value), 6 a move-aware `with` owner,
-  ;; 7 a temporary, 8 a lambda's capture, 0 none of these.
+  ;; 7 a temporary, 8 a lambda's capture, 10 a `let` owner of a box, array or
+  ;; tuple holding owners (no cleanup function of its own), 0 none of these.
   (owner i64)
   ;; An `:invalidate` parameter's lifetime, or -1.
   (lifetime i64))
@@ -2739,7 +2740,7 @@
           (match (& binder.kind)
             [(typed.TypedBinderKind.Parameter) true]
             [(typed.TypedBinderKind.Local) false]
-            [(typed.TypedBinderKind.Owner) false]
+            [(typed.TypedBinderKind.Owner _) false]
             [(typed.TypedBinderKind.WithOwner _) false]
             [(typed.TypedBinderKind.MoveAwareOwner _) false]
             [(typed.TypedBinderKind.Affine) false]
@@ -2761,7 +2762,10 @@
             global?
             binder.name
             (match (& binder.kind)
-              [(typed.TypedBinderKind.Owner) 1]
+              [(typed.TypedBinderKind.Owner declared?)
+                (if declared?
+                  1
+                  10)]
               [(typed.TypedBinderKind.WithOwner _) 2]
               [(typed.TypedBinderKind.Affine) 3]
               ;; Cleanup effects only (`normalize-owner-cleanup-writes!`).
@@ -3787,7 +3791,12 @@
       -1)))
 
 (define (normalize-cleanup-owner? [kind : i64]) : bool
-  (or (= kind 1) (= kind 2)))
+  (or (normalize-let-owner? kind) (= kind 2)))
+
+;; A `let` owner: one with a cleanup function of its own (1) or a box, array
+;; or tuple holding owners (10).
+(define (normalize-let-owner? [kind : i64]) : bool
+  (or (= kind 1) (= kind 10)))
 
 (define (normalize-binder-owner
   [state : (& state NormalizeState)]
@@ -3809,7 +3818,7 @@
   [source : (& source own.OwnershipSource)]) : NormalizeUnit
   (let
     [marker : i64
-      (if (= kind 1)
+      (if (normalize-let-owner? kind)
         (try (normalize-local! state 1 false source))
         -1)]
     (when
@@ -4052,13 +4061,7 @@
   [dest : i64]
   [source : (& source own.OwnershipSource)]) : NormalizeUnit
   (let
-    [index : i64 (- state.owner-count 1)]
-    [marker : i64 -1]
-    (while (and (< marker 0) (>= index 0))
-      (when
-        (= (array-ref state.owner-places index) place)
-        (set! marker (array-ref state.owner-markers index)))
-      (set! index (- index 1)))
+    [marker : i64 (normalize-owner-marker (& state) place)]
     (if (< marker 0)
       (NormalizeUnit.Ok unit)
       (begin
@@ -4069,15 +4072,54 @@
             (own.OwnershipOperation.Invalidate
               (normalize-place-id (& state) marker))
             source))
-        (try (normalize-charge! state 0 3 0))
-        (let
-          [name : i64 (normalize-binder-name (& state) place)]
-          [moved : own.OwnershipSource
-            (try (normalize-source-copy! state source))]
-          (normalize-push! state.obligation-values dest)
-          (normalize-push! state.obligation-names name)
-          (normalize-push-source! (&mut state.obligation-sources) moved))
-        (NormalizeUnit.Ok unit)))))
+        (normalize-obligation-carried! state place dest source)))))
+
+;; The marker of the innermost live owner entry for `place`, or -1.
+(define (normalize-owner-marker
+  [state : (& state NormalizeState)]
+  [place : i64]) : i64
+  (let
+    [index : i64 (- state.owner-count 1)]
+    [marker : i64 -1]
+    (while (and (< marker 0) (>= index 0))
+      (when
+        (= (array-ref state.owner-places index) place)
+        (set! marker (array-ref state.owner-markers index)))
+      (set! index (- index 1)))
+    marker))
+
+;; A part of a box, array or tuple owner moved from `place` into `dest`: when
+;; its type carries a cleanup obligation, it takes its share of the owner's
+;; obligation along.
+(define (normalize-part-moved!
+  [state : (&mut state NormalizeState)]
+  [place : i64]
+  [type : i64]
+  [dest : i64]
+  [source : (& source own.OwnershipSource)]) : NormalizeUnit
+  (let
+    [root : i64 (normalize-place-root (& state) place)]
+    (if (and
+      (= (normalize-binder-owner (& state) root) 10)
+      (normalize-cleanup-type? (& state) type))
+      (normalize-obligation-carried! state root dest source)
+      (NormalizeUnit.Ok unit))))
+
+;; The value moved out of owner `place` into `dest` carries the owner's
+;; obligation on to its consumer (`normalize-obligation-consume!`).
+(define (normalize-obligation-carried!
+  [state : (&mut state NormalizeState)]
+  [place : i64]
+  [dest : i64]
+  [source : (& source own.OwnershipSource)]) : NormalizeUnit
+  (try (normalize-charge! state 0 3 0))
+  (let
+    [name : i64 (normalize-binder-name (& state) place)]
+    [moved : own.OwnershipSource (try (normalize-source-copy! state source))]
+    (normalize-push! state.obligation-values dest)
+    (normalize-push! state.obligation-names name)
+    (normalize-push-source! (&mut state.obligation-sources) moved))
+  (NormalizeUnit.Ok unit))
 
 (define (normalize-obligation-index
   [state : (& state NormalizeState)]
@@ -4284,6 +4326,13 @@
                 (array-ref state.instruction-counts block)
                 place))
             (try (normalize-cleanup-arena-end! state block place source))]
+          ;; A box, array or tuple owner has no cleanup function of its own:
+          ;; each part that moved out took its share, so it is discharged
+          ;; once its owning parts are empty, whether it moved whole or part
+          ;; by part.
+          [(= (array-ref state.owner-kinds index) 10)
+            (try
+              (normalize-exit-owning-parts! state block place place exit source))]
           ;; An `:invalidate` brand must have ended.
           [(= (array-ref state.owner-kinds index) 5)
             (try
@@ -4322,6 +4371,49 @@
                 source))])
         (set! index (- index 1))))
     (NormalizeUnit.Ok unit)))
+
+;; At an exit of kind `exit` leaving box, array or tuple owner `owner`, the
+;; parts of `place` (within it) that carry a cleanup obligation must have
+;; moved out; a part without one, such as a Copy tuple slot, may stay.
+(define (normalize-exit-owning-parts!
+  [state : (&mut state NormalizeState)]
+  [block : i64]
+  [owner : i64]
+  [place : i64]
+  [exit : i64]
+  [source : (& source own.OwnershipSource)]) : NormalizeUnit
+  (if (normalize-expanded? (& state) place)
+    (let
+      [count : i64
+        (match (&
+          (array-ref
+            state.body.types
+            (array-ref state.body.places place).type.index).kind)
+          [(own.OwnershipTypeKind.Product items) (array-length items.items)]
+          [_ 0])]
+      [ordinal : i64 0]
+      (while (< ordinal count)
+        (let
+          [field : i64 (normalize-field-place (& state) place ordinal)]
+          (when
+            (and
+              (>= field 0)
+              (normalize-cleanup-type?
+                (& state)
+                (array-ref state.body.places field).type.index))
+            (try
+              (normalize-exit-owning-parts! state block owner field exit source))))
+        (set! ordinal (+ ordinal 1)))
+      (NormalizeUnit.Ok unit))
+    (normalize-exit-check!
+      state
+      block
+      owner
+      place
+      0
+      exit
+      (own.OwnershipOperation.RequireEmpty (normalize-place-id (& state) place))
+      source)))
 
 ;; Where an edge leaves the scope of binder `place`, its storage ends. The
 ;; retirement is recorded among the loan uses (`normalize-record-use!`) and
@@ -5279,12 +5371,37 @@
           ;; An owned `(in r (&mut r T))` handle is no view: reassigned, it is
           ;; still dereferenced as a plain `(&mut r T)` is (a parameter through
           ;; its entry loan).
-          (when
-            (and
-              assign?
-              (try (normalize-view-binder! (& state) store lease dest))
-              (not (normalize-i64-member? (& state.frame-view-places) dest)))
-            (normalize-push! state.frame-view-places dest))
+          (let
+            [view-binder? : bool
+              (and
+                assign?
+                (try (normalize-view-binder! (& state) store lease dest)))]
+            [index : i64 0]
+            ;; Reassigned, a view binder overwrites the parts of it that
+            ;; opaque places stand for (a field of an unshaped view,
+            ;; `normalize-place-route`): a live loan of one conflicts here
+            ;; (Rust E0506, #10400). A reassigned reference leaves its old
+            ;; referent alone.
+            (when
+              view-binder?
+              (while (< index (array-length state.opaque-binders))
+                (when
+                  (= (array-ref state.opaque-binders index) dest)
+                  (try
+                    (normalize-emit!
+                      state
+                      value.block
+                      (own.OwnershipOperation.Assign
+                        (normalize-place-id
+                          (& state)
+                          (array-ref state.opaque-places index)))
+                      (& node.source))))
+                (set! index (+ index 1))))
+            (when
+              (and
+                view-binder?
+                (not (normalize-i64-member? (& state.frame-view-places) dest)))
+              (normalize-push! state.frame-view-places dest)))
           ;; Reassigning an initialized cleanup owner would lose its cleanup.
           (when
             (and assign? (normalize-cleanup-type? (& state) type))
@@ -5294,13 +5411,17 @@
                 value.block
                 dest
                 (& node.source))))
-          ;; Moving an owner's value into another owner transfers its
+          ;; Moving an owner's value into another owner, or into a move-aware
+          ;; owner whose exits clean what it still holds, transfers its
           ;; obligation; into any other binder loses it.
           (try
             (normalize-obligation-consume!
               state
               value.place
-              (normalize-cleanup-owner? (normalize-binder-owner (& state) dest))
+              (or
+                (normalize-cleanup-owner?
+                  (normalize-binder-owner (& state) dest))
+                (= (normalize-binder-owner (& state) dest) 6))
               (& node.source)))
           (try
             (normalize-transfer!
@@ -5471,7 +5592,7 @@
     [_form : unit (set! state.form-block active)]
     [referent : NormalizePlaceRoute
       (if (> referent-type 0)
-        (try (normalize-opaque-referent! state (& route) referent-type))
+        (try (normalize-opaque-referent! state (& route) referent-type false))
         (NormalizePlaceRoute -1 -1 -1 false false))]
     [_formed : unit (set! state.form-block -1)]
     (unless
@@ -6155,17 +6276,21 @@
 ;; exclusive like the reference) where the place is formed. The access also
 ;; reads the reference, which uses every loan it may hold; this loan only
 ;; orders accesses through the reference, and nothing moves out of it.
+;; With PART the place is one part of type `type` of a view's referent
+;; (`normalize-place-route`'s field of an unshaped view).
 (define (normalize-opaque-referent!
   [state : (&mut state NormalizeState)]
   [route : (& route NormalizePlaceRoute)]
-  [type : i64]) : NormalizeRouteResult
+  [type : i64]
+  [part : bool]) : NormalizeRouteResult
   (normalize-opaque-referent-of!
     state
     route
     type
     (if (and (>= route.place 0) (not route.indexed))
       (normalize-reference-kind (& state) route.place)
-      0)))
+      0)
+    part))
 
 ;; The referent of a reference of kind `kind` (1 shared, 2 mutable) held at
 ;; `route`: a reference place, or an unnamed element of the array `route`
@@ -6173,12 +6298,15 @@
 ;; access reads the whole array, using every loan it holds). A mutable
 ;; reference reached through a shared loan grants shared access only (Rust
 ;; E0596/E0594 through `& &mut T`): its referent's loan is shared. A binder
-;; of a match on a view is reached through that view's loan.
+;; of a match on a view is reached through that view's loan. A view's
+;; referent parts (PART) are one synthetic place per type, so reading one part
+;; leaves another of a different type reachable (#10373).
 (define (normalize-opaque-referent-of!
   [state : (&mut state NormalizeState)]
   [route : (& route NormalizePlaceRoute)]
   [type : i64]
-  [reference-kind : i64]) : NormalizeRouteResult
+  [reference-kind : i64]
+  [part : bool]) : NormalizeRouteResult
   (let
     [none : NormalizePlaceRoute (NormalizePlaceRoute -1 -1 -1 false false)]
     ;; A `&` held in a part of a view binder is no view, as a binder of one
@@ -6209,7 +6337,15 @@
           (cond [(>= route.loan 0) route.loan] [(< via 0) -1] [else -2])]
         (while (< index (array-length state.opaque-binders))
           (when
-            (= (array-ref state.opaque-binders index) route.place)
+            (and
+              (= (array-ref state.opaque-binders index) route.place)
+              (or
+                (not part)
+                (=
+                  (array-ref
+                    state.body.places
+                    (array-ref state.opaque-places index)).type.index
+                  type)))
             (set! place (array-ref state.opaque-places index))
             (set! slot index))
           (set! index (+ index 1)))
@@ -6585,7 +6721,13 @@
                     (< step.container (array-length state.classes)))
                     (array-ref state.classes step.container).reference
                     0)]
-                (try (normalize-opaque-referent-of! state (& route) type kind)))]
+                (try
+                  (normalize-opaque-referent-of!
+                    state
+                    (& route)
+                    type
+                    kind
+                    false)))]
             [route.indexed
               (if (= step.ordinal -2)
                 (NormalizePlaceRoute -1 -1 -1 false false)
@@ -6619,7 +6761,8 @@
                       (& state)
                       (& route)
                       step.container)
-                      (try (normalize-opaque-referent! state (& route) type))
+                      (try
+                        (normalize-opaque-referent! state (& route) type true))
                       (NormalizePlaceRoute -1 -1 -1 false false))]
                   [(and
                       (!= (array-ref state.body.places own).type.index type)
@@ -6650,7 +6793,8 @@
                             (normalize-opaque-referent!
                               state
                               (& route)
-                              referent-type)))]
+                              referent-type
+                              false)))]
                       (if (< derefed.place 0)
                         (NormalizePlaceRoute -1 -1 -1 false false)
                         (NormalizePlaceRoute
@@ -6678,7 +6822,8 @@
                   (normalize-deref-route state (& route))]
                 [derefed : NormalizePlaceRoute
                   (if (< found.place 0)
-                    (try (normalize-opaque-referent! state (& route) type))
+                    (try
+                      (normalize-opaque-referent! state (& route) type false))
                     found)]
                 (if (and
                   (>= derefed.place 0)
@@ -6838,7 +6983,18 @@
           (normalize-child-id node 0)
           block
           depth))]
-    [loan : i64 state.formed-loan]
+    ;; A move-only field of a view binder that typing gave field places of
+    ;; its own (a match on a place in it does) is still part of the viewed
+    ;; place: it is taken through the view's loan, as a field of an unshaped
+    ;; view is (#10373).
+    [loan : i64
+      (if (and
+        (< state.formed-loan 0)
+        (not state.formed-indexed)
+        (not (normalize-copy-type? (& state) node.type))
+        (!= (normalize-place-root (& state) formed.place) formed.place))
+        (normalize-place-route (& state) formed.place)
+        state.formed-loan)]
     [binder : i64 state.formed-binder]
     [indexed : bool state.formed-indexed]
     [boxed : bool state.formed-boxed]
@@ -6885,6 +7041,13 @@
             (try
               (normalize-value! state formed.block node.type (& node.source)))]
           (try (normalize-note-flow! state formed.place moved.place))
+          (try
+            (normalize-part-moved!
+              state
+              formed.place
+              node.type
+              moved.place
+              (& node.source)))
           (return (normalize-value-ok (& moved))))))
     (if (and (< loan 0) (not indexed))
       (let
@@ -6936,17 +7099,26 @@
           dest
           node.type
           node.expression)
-        (when
-          (and
-            (= (normalize-binder-owner (& state) formed.place) 1)
-            (not (normalize-copy-type? (& state) node.type)))
-          (try
-            (normalize-owner-moved!
-              state
-              formed.block
-              formed.place
-              dest
-              (& node.source))))
+        (cond
+          [(and
+              (normalize-let-owner?
+                (normalize-binder-owner (& state) formed.place))
+              (not (normalize-copy-type? (& state) node.type)))
+            (try
+              (normalize-owner-moved!
+                state
+                formed.block
+                formed.place
+                dest
+                (& node.source)))]
+          [else
+            (try
+              (normalize-part-moved!
+                state
+                formed.place
+                node.type
+                dest
+                (& node.source)))])
         (NormalizeValueResult.Ok (NormalizeValue node.type dest formed.block)))
       ;; Behind a reference or at an unnamed element, a Copy value is read
       ;; from the place that holds it; nothing moves out. A move-only value
@@ -8012,6 +8184,19 @@
         "ownership normalization: store receiver outside its store")]
     [else (normalize-call! state store lease node block depth)]))
 
+;; A box, fixed-array, dynamic-array or tuple literal whose value carries a
+;; cleanup obligation (SPEC 4.7.1): it owns its operands' obligations.
+(define (normalize-owning-literal?
+  [state : (& state NormalizeState)]
+  [node : (& node NormalizeNode)]) : bool
+  (and
+    (or
+      (normalize-builtin-code? node 109)
+      (normalize-builtin-code? node 114)
+      (normalize-builtin-code? node 115)
+      (normalize-builtin-code? node 129))
+    (normalize-cleanup-type? state node.type)))
+
 (define (normalize-builtin-code? [node : (& node NormalizeNode)] [code : i64]) : bool
   (match (& node.operation)
     [(NormalizeOperation.Primitive (typed.TypedPrimitive.Builtin found _))
@@ -8835,14 +9020,15 @@
     (while (< index (array-length operands))
       (begin
         ;; An owner's value passed on is discharged only by its declared
-        ;; cleanup function or a cleanup-owning aggregate's constructor.
+        ;; cleanup function, a cleanup-owning aggregate's constructor or an
+        ;; aggregate literal whose value then carries its cleanup.
         (try
           (normalize-obligation-consume!
             state
             (array-ref operands index)
             (match (& node.operation)
               [(NormalizeOperation.Call _ _ discharge? _ _ _) discharge?]
-              [_ false])
+              [_ (normalize-owning-literal? (& state) node)])
             (& node.source)))
         (try
           (normalize-emit!
@@ -9503,7 +9689,7 @@
               node.expression)
             (when
               (and
-                (= (normalize-binder-owner (& state) source) 1)
+                (normalize-let-owner? (normalize-binder-owner (& state) source))
                 (not (normalize-copy-type? (& state) type)))
               (try
                 (normalize-owner-moved! state block source dest (& node.source))))
@@ -10083,6 +10269,30 @@
                   (array-ref state.pattern-sources index)
                   place)))
             (try (normalize-transfer! state block position place source))))
+        ;; A binder that takes a value carrying a cleanup obligation owns it
+        ;; in the arm, as a `let` owner does (SPEC 4.7.1); a later candidate
+        ;; of a binding or-pattern sets the first's marker on its own path.
+        (when
+          (normalize-let-owner? (normalize-binder-owner (& state) place))
+          (if declare?
+            (try
+              (normalize-owner-bind!
+                state
+                block
+                place
+                (normalize-binder-owner (& state) place)
+                source))
+            (let
+              [marker : i64 (normalize-owner-marker (& state) place)]
+              (when
+                (>= marker 0)
+                (try
+                  (normalize-emit!
+                    state
+                    block
+                    (own.OwnershipOperation.Assign
+                      (normalize-place-id (& state) marker))
+                    source))))))
         (set! index (+ index 1))))
     (NormalizeUnit.Ok unit)))
 

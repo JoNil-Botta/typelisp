@@ -1,0 +1,4 @@
+c105_tls_application_construct_reject|check-fail|tests/safety/c105_tls_application_construct_reject.tl|-|cannot construct stdlib.tls_schedule/TlsApplication with an opaque field outside its module family
+c105_tls_application_pattern_reject|check-fail|tests/safety/c105_tls_application_pattern_reject.tl|-|cannot match stdlib.tls_schedule/TlsApplication with an opaque field outside its module family
+c105_tls_application_reconstruct_reject|check-fail|tests/safety/c105_tls_application_reconstruct_reject.tl|-|cannot construct stdlib.tls_schedule/TlsApplication with an opaque field outside its module family
+c105_tls_application_reuse_reject|check-fail|tests/safety/c105_tls_application_reuse_reject.tl|-|use of moved value `state`

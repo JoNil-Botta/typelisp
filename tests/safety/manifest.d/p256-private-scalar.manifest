@@ -1,0 +1,3 @@
+p256_private_scalar_clone_reject|check-fail|tests/safety/p256_private_scalar_clone_reject.tl|tests/safety/p256_private_scalar_clone_reject.tl:1:1|unsupported cleanup-owning type struct_27_stdlibZ2ecrypto_p256_secret13_PrivateScalar
+p256_private_scalar_extract_reject|check-fail|tests/safety/p256_private_scalar_extract_reject.tl|tests/safety/p256_private_scalar_extract_reject.tl:5:3|cannot access a private field
+p256_private_scalar_reuse_reject|check-fail|tests/safety/p256_private_scalar_reuse_reject.tl|tests/safety/p256_private_scalar_reuse_reject.tl:8:26|use of moved value `raw`

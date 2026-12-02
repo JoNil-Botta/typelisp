@@ -55673,7 +55673,7 @@
   [params : (& ir.CompilerIrParamSeq)]
   [frame : i64]
   [nonneg : (& opt_i64_i64_map.Map)]
-  [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrBlockList
+  [blocks : ir.CompilerIrBlockList]) : opt_range.OptRangeResult
   (let
     [_addr-taken : unit (opt-addr-taken-refresh! frame (& blocks))]
     [_refresh : unit
@@ -55682,7 +55682,7 @@
       (match (opt-cfg-index-id (& context.index) context.entry-label)
         [(Some id) id]
         [(None) -1])]
-    (match (opt_range.opt-range-cvp-blocks
+    (opt_range.opt-range-cvp-blocks
       type-segment-bases
       params
       frame
@@ -55700,8 +55700,7 @@
       (& context.index.preds.edges)
       (& opt-function-addr-taken.marks)
       nonneg
-      blocks)
-      [(Result rewritten _) rewritten])))
+      blocks)))
 
 ;; The value sources every bounds_dom rule reads. `opt-gvn-sources-blocks`
 ;; counts each `addr_of` source twice, so an address-taken var's count is never
@@ -62531,7 +62530,11 @@
   (inext i64)
   (cond-var i64)
   (ity ast.AstType)
-  (bound ir.CompilerIrValue))
+  (bound ir.CompilerIrValue)
+  ;; Steps of induction variables opt-copy-call-fold-derived-ivs folded onto
+  ;; the counter: their `add <invariant>, inext` is an exit value the copy
+  ;; keeps (opt-loop-call-derived-exit?). Empty for every other loop.
+  (derived (__tl_dyn-array i64)))
 
 (defenum OptLoopCallMaybeShape
   (No)
@@ -62696,7 +62699,8 @@
                   inext
                   cond-var
                   counter.ity
-                  bound))
+                  bound
+                  (__tl_make-array i64 0)))
               (OptLoopCallMaybeShape.No))]
           [(OptSelfLoopMaybePhi.No) (OptLoopCallMaybeShape.No)])
         (OptLoopCallMaybeShape.No))]
@@ -63124,7 +63128,16 @@
         (match (ir.compiler-ir-instr-seq-ref instrs index)
           [(ir.CompilerIrInstr.Mov _ _ _) unit]
           [(ir.CompilerIrInstr.BinOp dst _ _ _ _)
-            (unless (= dst shape.cond-var) (return false))]
+            (unless
+              (or
+                (= dst shape.cond-var)
+                (opt-loop-call-derived-exit?
+                  instrs
+                  index
+                  last
+                  shape.inext
+                  (& shape.derived)))
+              (return false))]
           [_ (return false)])
         (set! index (+ index 1))))
     true))
@@ -63205,7 +63218,16 @@
         (match (ir.compiler-ir-instr-seq-ref instrs index)
           [(ir.CompilerIrInstr.Mov _ _ _) unit]
           [(ir.CompilerIrInstr.BinOp dst _ _ _ _)
-            (unless (= dst shape.cond-var) (set! ok? false))]
+            (unless
+              (or
+                (= dst shape.cond-var)
+                (opt-loop-call-derived-exit?
+                  instrs
+                  index
+                  last
+                  shape.inext
+                  (& shape.derived)))
+              (set! ok? false))]
           [_ (set! ok? false)])
         (set! index (+ index 1)))
       ok?)))
@@ -63668,7 +63690,8 @@
   [outside : (& outside opt_i64_i64_map.Map)]
   [inext : i64]
   [cond-var : i64]
-  [copy? : bool]) : bool
+  [copy? : bool]
+  [derived : (& derived (__tl_dyn-array i64))]) : bool
   (for [index (iterator.range 0 last)]
     (let
       [dst : i64
@@ -63684,7 +63707,18 @@
           (>= dst 0)
           (opt-used-contains outside dst)
           (not (= dst cond-var))
-          (not (= (opt-unroll-resolve-copy instrs phi-count last dst 16) inext)))
+          (not (= (opt-unroll-resolve-copy instrs phi-count last dst 16) inext))
+          (not
+            (opt-loop-call-derived-exit?
+              instrs
+              (opt-unroll-def-index
+                (& instrs.slots)
+                phi-count
+                last
+                (opt-unroll-resolve-copy instrs phi-count last dst 16))
+              last
+              inext
+              derived)))
         (return false))))
   true)
 
@@ -63867,66 +63901,350 @@
   [entry-label : i64]
   [block : ir.CompilerIrBlock]
   [state : (&mut state OptLoopCallRewriteState)]) : ir.CompilerIrBlock
-  (match (opt-loop-call-admitted-shape blocks entry-label (& block) state)
-    [(No) block]
+  (let
+    [prior? : bool state.changed?]
+    [_reset : unit (set! state.changed? false)]
+    [first : ir.CompilerIrBlock
+      (opt-loop-call-try-rewrite-once
+        copy?
+        blocks
+        entry-label
+        block
+        (__tl_make-array i64 0)
+        state)]
+    [result : ir.CompilerIrBlock
+      (if (or (not copy?) state.changed?)
+        first
+        ;; A second induction variable stepping with the counter keeps the
+        ;; copy from matching. The fold onto the counter is kept only when the
+        ;; copy then fires, so no other loop changes shape.
+        (match (opt-copy-call-fold-derived-ivs entry-label (& first))
+          [(Some folded derived)
+            (let
+              [second : ir.CompilerIrBlock
+                (opt-loop-call-try-rewrite-once
+                  copy?
+                  blocks
+                  entry-label
+                  folded
+                  derived
+                  state)]
+              (if state.changed?
+                second
+                first))]
+          [(No) first]))]
+    (set! state.changed? (or prior? state.changed?))
+    result))
+
+;; --- derived induction variables (copy_call) ---------------------------------
+;;
+;; `dst[p] = src[i]; p++; i++` keeps a second induction variable `p` beside the
+;; counter, so the copy's destination gep is indexed by a phi rather than by
+;; `invariant + counter` and the copy does not match. In a counted self-loop
+;; whose counter `i` is seeded 0 and stepped by 1 (opt-loop-call-shape), a phi
+;; `p = phi [p0, pre], [pnext, B]` whose back value is (a copy of)
+;; `s = p + 1` (or `1 + p`), all i64, holds `p0 + i` on every trip: both start
+;; `p0` apart and advance together, and wrapping i64 arithmetic keeps the
+;; identity exact. The fold drops the phi, defines `p = add p0, i` after the
+;; phis, and redefines `s` in place as `add p0, inext` -- the same value, which
+;; is why every read of `p` or `s` stays as it is.
+;;
+;; Refused: another step or type, `p0` defined in the block, `p` or `s` defined
+;; more than once in the block, and `s` defined before `inext` (its new operand
+;; would not exist yet). The caller keeps the fold only when the copy then
+;; fires, so no other loop changes shape; the copy's exit-value checks admit
+;; `s` as `add <invariant>, inext` (opt-loop-call-derived-exit?).
+(defenum OptCopyCallFolded
+  (No)
+  ;; The folded block and the steps it redefined.
+  (Some ir.CompilerIrBlock (__tl_dyn-array i64)))
+
+(define (opt-copy-call-fold-derived-ivs
+  [entry-label : i64]
+  [block : (& block ir.CompilerIrBlock)]) : OptCopyCallFolded
+  (match (opt-loop-call-shape entry-label block)
+    [(No) (OptCopyCallFolded.No)]
     [(Some shape)
-      (match (& block)
+      (match block
         [(Block label instrs)
           (let
-            [last : i64 (- (ir.compiler-ir-instr-seq-count instrs) 1)]
-            [prefix : String (opt-loop-call-versioned-prefix label)]
-            ;; The copy-width tests would admit an unsupported width if all
-            ;; the width queries returned zero.
-            [width : i64
-              (if copy?
-                (opt-copy-call-body-width instrs shape.phi-count last)
-                1)]
-            (when
-              (or
-                (< width 1)
-                (not
-                  (opt-loop-call-pred-in-version-namespace?
-                    blocks
-                    prefix
-                    shape.pred-label)))
-              (return block))
-            (let
-              [site : OptLoopMemoryCallSite
-                (opt-loop-call-site copy? instrs (& shape) width last)]
-              [store-index : i64
-                (match (& site)
-                  [(Fill fill) fill.store-index]
-                  [(Copy copy) copy.store-index]
-                  [(No) -1])]
-              (if (and
-                (>= store-index 0)
-                (opt-loop-call-entry-positive? blocks label shape state)
-                (if copy?
-                  (opt-copy-call-exit-ok? instrs shape store-index last)
-                  (opt-loop-call-exit-suffix? instrs shape store-index last))
-                (opt-loop-call-escape-ok?
+            [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
+            [last : i64 (- count 1)]
+            [defs : opt_i64_i64_map.Map
+              (opt-unroll-block-defs
+                (& instrs.slots)
+                0
+                count
+                (opt_i64_i64_map.with-capacity 32))]
+            [inext-index : i64
+              (opt-unroll-def-index
+                (& instrs.slots)
+                shape.phi-count
+                last
+                shape.inext)]
+            ;; Per phi index: the index of its step `s`, or -1.
+            [step-at : (__tl_dyn-array i64)
+              (__tl_make-array i64 shape.phi-count)]
+            [folds : i64 0]
+            (for [pi (iterator.range 0 shape.phi-count)]
+              (set!
+                (array-ref step-at pi)
+                (opt-copy-call-derived-step-index
                   instrs
                   shape.phi-count
                   last
-                  (&
-                    (opt-loop-call-outside-uses
-                      (ir.compiler-ir-block-list-view blocks)
-                      label
-                      (opt_i64_i64_map.with-capacity 64)))
-                  shape.inext
-                  shape.cond-var
-                  copy?))
-                (begin
-                  (set! state.changed? true)
-                  (opt-loop-call-rewrite-block
-                    label
+                  label
+                  pi
+                  shape.iphi
+                  inext-index
+                  (& defs)))
+              (when (>= (array-ref step-at pi) 0) (+= folds 1)))
+            (if (= folds 0)
+              (OptCopyCallFolded.No)
+              (let
+                [builder : ir.CompilerIrInstrBuilder
+                  (ir.compiler-ir-instr-builder-with-capacity count)]
+                [derived : (__tl_dyn-array i64) (__tl_make-array i64 folds)]
+                [derived-count : i64 0]
+                ;; Per instruction index: the seed of the phi whose step it is.
+                [step-seed : (__tl_dyn-array ir.CompilerIrValue)
+                  (__tl_make-array ir.CompilerIrValue count)]
+                [is-step : (__tl_dyn-array bool) (__tl_make-array bool count)]
+                (for [pi (iterator.range 0 shape.phi-count)]
+                  (when
+                    (< (array-ref step-at pi) 0)
+                    (ir.compiler-ir-instr-builder-push!
+                      (&mut builder)
+                      (ir.compiler-ir-instr-seq-ref instrs pi))))
+                (for [pi (iterator.range 0 shape.phi-count)]
+                  (when
+                    (>= (array-ref step-at pi) 0)
+                    (match (ir.compiler-ir-instr-seq-borrow instrs pi)
+                      [(Phi p inputs _)
+                        (match (opt-unroll-split-phi-inputs (& inputs) label)
+                          [(Split seed _ _)
+                            (set!
+                              (array-ref step-seed (array-ref step-at pi))
+                              (ir.compiler-ir-clone-value (& seed)))
+                            (set!
+                              (array-ref is-step (array-ref step-at pi))
+                              true)
+                            (set!
+                              (array-ref derived derived-count)
+                              (ir.compiler-ir-instr-array-loop-dst-or
+                                (& instrs.slots)
+                                (array-ref step-at pi)
+                                -1))
+                            (+= derived-count 1)
+                            (ir.compiler-ir-instr-builder-push!
+                              (&mut builder)
+                              (BinOp p (Add) seed (Var shape.iphi) (I64)))]
+                          [(No) unit])]
+                      [_ unit])))
+                (for [index (iterator.range shape.phi-count count)]
+                  (ir.compiler-ir-instr-builder-push!
+                    (&mut builder)
+                    (if (array-ref is-step index)
+                      (BinOp
+                        (ir.compiler-ir-instr-array-loop-dst-or
+                          (& instrs.slots)
+                          index
+                          -1)
+                        (Add)
+                        (ir.compiler-ir-clone-value
+                          (& (array-ref step-seed index)))
+                        (Var shape.inext)
+                        (I64))
+                      (ir.compiler-ir-instr-seq-ref instrs index))))
+                (OptCopyCallFolded.Some
+                  (Block label (ir.compiler-ir-instr-builder-to-seq builder))
+                  derived))))])]))
+
+;; For the phi at `pi`, the index of the step `s = p + 1` that makes it a
+;; derived induction variable of the counter `iphi` (see
+;; opt-copy-call-fold-derived-ivs), or -1.
+(define (opt-copy-call-derived-step-index
+  [instrs : (& instrs ir.CompilerIrInstrSeq)]
+  [phi-count : i64]
+  [last : i64]
+  [label : i64]
+  [pi : i64]
+  [iphi : i64]
+  [inext-index : i64]
+  [defs : (& defs opt_i64_i64_map.Map)]) : i64
+  (match (ir.compiler-ir-instr-seq-borrow instrs pi)
+    [(Phi p inputs (I64))
+      (if (= p iphi)
+        -1
+        (match (opt-unroll-split-phi-inputs (& inputs) label)
+          [(Split seed (Var pnext) _)
+            (let
+              [step : i64
+                (opt-unroll-resolve-copy instrs phi-count last pnext 16)]
+              [step-index : i64
+                (opt-unroll-def-index (& instrs.slots) phi-count last step)]
+              (if (and
+                (>= inext-index 0)
+                (> step-index inext-index)
+                (not
+                  (opt-used-contains defs (opt-loop-call-value-var (& seed))))
+                (= (opt-copy-call-def-count instrs last p) 1)
+                (= (opt-copy-call-def-count instrs last step) 1)
+                (opt-copy-call-unit-step? instrs step-index p))
+                step-index
+                -1))]
+          [_ -1]))]
+    [_ -1]))
+
+(define (opt-copy-call-def-count
+  [instrs : (& instrs ir.CompilerIrInstrSeq)]
+  [last : i64]
+  [var : i64]) : i64
+  (let
+    [n : i64 0]
+    (for [index (iterator.range 0 (+ last 1))]
+      (when
+        (=
+          (ir.compiler-ir-instr-array-loop-dst-or (& instrs.slots) index -1)
+          var)
+        (+= n 1)))
+    n))
+
+;; `add p, 1` or `add 1, p` at i64.
+(define (opt-copy-call-unit-step?
+  [instrs : (& instrs ir.CompilerIrInstrSeq)]
+  [index : i64]
+  [p : i64]) : bool
+  (match (ir.compiler-ir-instr-seq-borrow instrs index)
+    [(BinOp _ (Add) lhs rhs (I64))
+      (or
+        (and
+          (opt-value-is-var? (& lhs) p)
+          (match (& rhs)
+            [(I64 k) (= k 1)]
+            [_ false]))
+        (and
+          (opt-value-is-var? (& rhs) p)
+          (match (& lhs)
+            [(I64 k) (= k 1)]
+            [_ false])))]
+    [_ false]))
+
+;; `dst = add <invariant>, inext` (either order) at i64: the exit value of a
+;; derived induction variable. Rewriting `inext` to the bound in place makes it
+;; `invariant + bound`, the value the loop leaves, so the exit suffix and the
+;; escape check admit it like `inext` itself.
+(define (opt-loop-call-derived-exit?
+  [instrs : (& instrs ir.CompilerIrInstrSeq)]
+  [index : i64]
+  [last : i64]
+  [inext : i64]
+  [derived : (& derived (__tl_dyn-array i64))]) : bool
+  (match (if (< index 0)
+    (ir.CompilerIrInstr.Jump -1)
+    (ir.compiler-ir-instr-seq-ref instrs index))
+    [(BinOp dst (Add) lhs rhs (I64))
+      (let
+        [_listed : unit
+          (unless
+            (any? [d derived]
+              (= (deref d) dst))
+            (return false))]
+        [defs : opt_i64_i64_map.Map
+          (opt-unroll-block-defs
+            (& instrs.slots)
+            0
+            (+ last 1)
+            (opt_i64_i64_map.with-capacity 32))]
+        (or
+          (and
+            (opt-value-is-var? (& lhs) inext)
+            (not (opt-used-contains (& defs) (opt-loop-call-value-var (& rhs)))))
+          (and
+            (opt-value-is-var? (& rhs) inext)
+            (not (opt-used-contains (& defs) (opt-loop-call-value-var (& lhs)))))))]
+    [_ false]))
+
+(define (opt-loop-call-try-rewrite-once
+  [copy? : bool]
+  [blocks : (& ir.CompilerIrBlockList)]
+  [entry-label : i64]
+  [block : ir.CompilerIrBlock]
+  [derived : (__tl_dyn-array i64)]
+  [state : (&mut state OptLoopCallRewriteState)]) : ir.CompilerIrBlock
+  (match (opt-loop-call-admitted-shape blocks entry-label (& block) state)
+    [(No) block]
+    [(Some admitted)
+      (let
+        [shape : OptLoopCallShape
+          (OptLoopCallShape
+            admitted.pred-label
+            admitted.exit-label
+            admitted.phi-count
+            admitted.iphi
+            admitted.inext
+            admitted.cond-var
+            admitted.ity
+            admitted.bound
+            derived)]
+        (match (& block)
+          [(Block label instrs)
+            (let
+              [last : i64 (- (ir.compiler-ir-instr-seq-count instrs) 1)]
+              [prefix : String (opt-loop-call-versioned-prefix label)]
+              ;; The copy-width tests would admit an unsupported width if all
+              ;; the width queries returned zero.
+              [width : i64
+                (if copy?
+                  (opt-copy-call-body-width instrs shape.phi-count last)
+                  1)]
+              (when
+                (or
+                  (< width 1)
+                  (not
+                    (opt-loop-call-pred-in-version-namespace?
+                      blocks
+                      prefix
+                      shape.pred-label)))
+                (return block))
+              (let
+                [site : OptLoopMemoryCallSite
+                  (opt-loop-call-site copy? instrs (& shape) width last)]
+                [store-index : i64
+                  (match (& site)
+                    [(Fill fill) fill.store-index]
+                    [(Copy copy) copy.store-index]
+                    [(No) -1])]
+                (if (and
+                  (>= store-index 0)
+                  (opt-loop-call-entry-positive? blocks label shape state)
+                  (if copy?
+                    (opt-copy-call-exit-ok? instrs shape store-index last)
+                    (opt-loop-call-exit-suffix? instrs shape store-index last))
+                  (opt-loop-call-escape-ok?
                     instrs
-                    (& shape)
-                    (& site)
-                    store-index
+                    shape.phi-count
                     last
-                    state))
-                block)))])]))
+                    (&
+                      (opt-loop-call-outside-uses
+                        (ir.compiler-ir-block-list-view blocks)
+                        label
+                        (opt_i64_i64_map.with-capacity 64)))
+                    shape.inext
+                    shape.cond-var
+                    copy?
+                    (& shape.derived)))
+                  (begin
+                    (set! state.changed? true)
+                    (opt-loop-call-rewrite-block
+                      label
+                      instrs
+                      (& shape)
+                      (& site)
+                      store-index
+                      last
+                      state))
+                  block)))]))]))
 
 (define (opt-fill-call-try-rewrite
   [blocks : ir.CompilerIrBlockList]
@@ -94160,15 +94478,15 @@
         (opt-live-only
           s
           (if dom-verified?
-            (opt-pass-with-blocks
-              (opt-cvp-range-blocks-with-context
-                type-segment-bases
-                (& (opt-pass-ctx (& s)))
-                (& (opt-pass-params s))
-                (opt-pass-frame s)
-                (& summaries.global-cell.nonneg)
-                (opt-pass-blocks s))
-              s)
+            (match (opt-cvp-range-blocks-with-context
+              type-segment-bases
+              (& (opt-pass-ctx (& s)))
+              (& (opt-pass-params s))
+              (opt-pass-frame s)
+              (& summaries.global-cell.nonneg)
+              (opt-pass-blocks s))
+              [(Result rewritten frame)
+                (opt-pass-with-frame-blocks frame rewritten s)])
             s)))]
     [s
       (opt-stage
@@ -94902,24 +95220,31 @@
         (let
           [context : OptCfgContext (opt-cfg-context-build-borrowed (& blocks))]
           (if (opt-verify-entry? "cvp_range_final" (& func) (& context))
-            (let
-              [out : ir.CompilerIrBlockList
-                (opt-cvp-range-blocks-with-context
-                  type-segment-bases
-                  (& context)
-                  (& params)
-                  frame
-                  (& summaries.global-cell.nonneg)
-                  blocks)]
-              [_refresh : unit
-                (opt-cfg-index-refresh-blocks! (& context.index) (& out))]
-              (match (opt-cell-read-sink-blocks
-                (& summaries.global-cell.mod-ref)
-                (& context)
-                frame
-                out)
-                [(Result sunk _)
-                  (Function name params ret-ty frame sunk function-abi cold?)]))
+            (match (opt-cvp-range-blocks-with-context
+              type-segment-bases
+              (& context)
+              (& params)
+              frame
+              (& summaries.global-cell.nonneg)
+              blocks)
+              [(Result out out-frame)
+                (let
+                  [_refresh : unit
+                    (opt-cfg-index-refresh-blocks! (& context.index) (& out))]
+                  (match (opt-cell-read-sink-blocks
+                    (& summaries.global-cell.mod-ref)
+                    (& context)
+                    out-frame
+                    out)
+                    [(Result sunk _)
+                      (Function
+                        name
+                        params
+                        ret-ty
+                        out-frame
+                        sunk
+                        function-abi
+                        cold?)]))])
             func)))]))
 
 (define (opt-instr-var-branch? [instr : (& ir.CompilerIrInstr)]) : bool
@@ -105593,7 +105918,12 @@
       (let
         [cand : OptInlineStaticCandidate (array-ref cands i)]
         [specializing? : bool (> cand.lit-count 0)]
-        [max-blocks : i64 (opt-inline-static-max-caller-blocks specializing?)]
+        ;; A loop-free callee at a loop site takes the larger block cap: its
+        ;; raw block count (band-inlined diamonds) outruns its instruction
+        ;; count, and the instruction, live and var caps still bound it.
+        [max-blocks : i64
+          (opt-inline-static-max-caller-blocks
+            (or specializing? (and cand.acyclic? (>= cand.site-depth 1))))]
         [max-instrs : i64 (opt-inline-static-max-caller-instrs specializing?)]
         [max-live : i64
           (opt-inline-static-live-pressure-cap cand.site-depth cand.acyclic?)]
@@ -106407,9 +106737,17 @@
                   single-site-absorb?))]
             [_literals : unit
               (when band-admits? (opt-inline-checked-record-literals! cargs))]
+            ;; The band owns a site only when it also clones it. A site the
+            ;; band admits but its own copy-size check refuses is one the
+            ;; static planner saw as unplanned and may have selected, so the
+            ;; checked tier must take it here or the selection is dropped.
+            [band-inline? : bool
+              (and
+                band-admits?
+                (opt-inline-band-copy-size-ok? index census (& admit)))]
             [checked? : bool
               (and
-                (not band-admits?)
+                (not band-inline?)
                 (not converted-callee?)
                 opt-inline-checked-active?
                 (opt-inline-static-selected?
@@ -106419,11 +106757,7 @@
             [inline? : bool
               (and
                 (or (not converted-callee?) converted-leaf-ok?)
-                (or
-                  checked?
-                  (and
-                    band-admits?
-                    (opt-inline-band-copy-size-ok? index census (& admit)))))]
+                (or checked? band-inline?))]
             [hot-import? : bool
               (and (not tail-site?) hot-loop-leaf? (not legacy-cost-ok?))]
             [chain-import? : bool
@@ -106459,7 +106793,7 @@
                   absorb-class
                   refs
                   accessor-import?
-                  band-admits?
+                  band-inline?
                   checked?
                   hot-import?
                   chain-import?

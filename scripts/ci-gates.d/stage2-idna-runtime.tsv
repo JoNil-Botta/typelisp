@@ -1,0 +1,2 @@
+id	priority	hosts	label	needs	compiler	memory	locks	command	linux_lane	windows_lane	input_classes	input_reason
+stage2-idna-runtime	521	all	stage2 strict IDNA lookup	bootstrap-compiler,stage2-idna-unicode12-data	stage2	256	-	scripts/verify-idna.sh	linux-2	windows-1	compiler,stdlib,corpus	Consumes the pinned Unicode 12 stdlib profile and native O0/O2 network identity fixtures.

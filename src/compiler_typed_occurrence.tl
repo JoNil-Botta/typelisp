@@ -163,9 +163,11 @@
   ;; `(array-ref (f) i)`: a place rooted here takes, as FormPlace child 0, the
   ;; Initialize of this binder from the value, before any index.
   (Temporary)
-  ;; A `let` binding of a cleanup-owning aggregate (SPEC 4.7.1): every exit of
-  ;; its scope must find it discharged.
-  (Owner)
+  ;; A `let` binding of a value that carries a cleanup obligation (SPEC
+  ;; 4.7.1): every exit of its scope must find it discharged. True when its
+  ;; own type declares the cleanup function that discharges it whole; a box,
+  ;; array or tuple holding owners is discharged once each part has moved out.
+  (Owner bool)
   ;; A `with` binding (SPEC 5.19): its cleanup runs on every exit of its
   ;; scope, so no exit may find it moved. The expression id of its cleanup
   ;; function (-1 when none; -2 for a locally bound callable), whose effects

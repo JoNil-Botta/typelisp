@@ -6165,6 +6165,8 @@
   [type-segment-bases : i64]
   [optimized : compiler_ir_types.CompilerIrProgram]
   [dump-pass : String]
+  [opt-level : i64]
+  [lower-state : compiler_lower.CompilerLowerState]
   [advisories : compiler_diagnostic.CompilerAdvisoryList])
   (:cold) : ResultCompilerDriver
   (let
@@ -6194,7 +6196,16 @@
                 ""
                 (str_cat.str-cat "optimizer pass '" dump-pass "' did not run")))
             advisories)
-          (Ok text advisories))))))
+          (Ok
+            (if (compiler_lower.compiler-lower-state-debug-info lower-state)
+              (str_cat.str-cat
+                text
+                (compiler_lower.compiler-lower-debug-bindings-render
+                  lower-state
+                  (& optimized)
+                  (and (= opt-level 0) (= (string.string-length dump-pass) 0))))
+              text)
+            advisories))))))
 
 (define (compiler-driver-emit-ir-text-lowered-with-level
   [pools : compiler_ast_types.AstNodePoolContext]
@@ -6234,6 +6245,8 @@
             (compiler_ast_types.ast-node-pool-context-type-segment-bases pools)
             optimized
             dump-pass
+            opt-level
+            lower-state
             (compiler-driver-advisories-for-job typecheck-state)))])))
 
 (define (compiler-driver-emit-ir-text-lowered-result-with-level
@@ -6376,6 +6389,29 @@
   [sources : (&mut sources compiler_diagnostic.CompilerDiagnosticSources)]
   [diag : compiler_diagnostic.CompilerDiagnostic])
   (:cold) : String
+  (compiler-driver-render-source-diagnostic-resolving
+    sources
+    diag
+    (& (sym_i64_env.sym-i64-empty))))
+
+(define (compiler-driver-diagnostic-physical-path
+  [path : String]
+  [provenance : (& sym_i64_env.SymI64Env)]) : String
+  (match (ci.intern-lookup (string.copy (& path)))
+    [(InternLookupFound path-id)
+      (let
+        [physical-id : i64
+          (sym_i64_env.sym-i64-lookup-id-or provenance path-id -1)]
+        (if (>= physical-id 0)
+          (compiler_typecheck_core.tc-provenance-display-path physical-id)
+          path))]
+    [(InternLookupMissing) path]))
+
+(define (compiler-driver-render-source-diagnostic-resolving
+  [sources : (&mut sources compiler_diagnostic.CompilerDiagnosticSources)]
+  [diag : compiler_diagnostic.CompilerDiagnostic]
+  [provenance : (& sym_i64_env.SymI64Env)])
+  (:cold) : String
   (when
     (compiler_diagnostic.compiler-diagnostic-source-read-failure? (& diag))
     (return
@@ -6408,7 +6444,10 @@
           (compiler_diagnostic.compiler-diagnostic-sources-slot
             sources
             (compiler_load.compiler-load-prelude-diagnostic-source-path
-              (& source-path)
+              (&
+                (compiler-driver-diagnostic-physical-path
+                  (string.copy (& source-path))
+                  provenance))
               load-failure?
               (not (string.eq source-path path)))
             compiler-driver-diagnostic-human-source-read)]
@@ -6424,7 +6463,7 @@
         (compiler_diagnostic.compiler-diagnostic-sources-slot
           sources
           (compiler_load.compiler-load-prelude-source-path
-            (& path)
+            (& (compiler-driver-diagnostic-physical-path path provenance))
             load-failure?)
           compiler-driver-diagnostic-human-source-read)]
       (compiler_diagnostic.compiler-diagnostic-render-indexed-source-with-labels

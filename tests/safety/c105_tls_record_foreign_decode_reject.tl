@@ -1,8 +1,9 @@
 (import stdlib.tls_record as record)
+(import stdlib.net.tls_wire as wire)
 
 (define (rotate
-  [event : record.TlsRecordEvent]
-  [other : (& record.TlsRecordEvent)]) : record.TlsAcceptUpdateResult
+  [event : record.TlsPeerKeyUpdate]
+  [other : (& record.TlsPeerKeyUpdate)]) : record.TlsAcceptUpdateResult
   (record.accept-key-update-input
-    (record.EventInput event)
-    (record.event-key-update other)))
+    (record.PeerUpdateInput event)
+    (wire.TlsCodeOk (record.update-request other))))

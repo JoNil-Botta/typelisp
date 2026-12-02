@@ -298,17 +298,25 @@
       (hex-bytes "170303001235bd84847853245be28b2061320112abcf7b")]
     [part : record.TlsRecordEvent
       (require-event (record.unprotect reader (buf.as-bytes (& first))))]
-    (match (record.event-key-update (& part))
-      [(TlsCodeErr _) unit]
-      [_ (io.panic "partial KeyUpdate completed early")])
     (let
-      [event : record.TlsRecordEvent
-        (require-event
-          (record.unprotect (record.continue-read part) (buf.as-bytes (& last))))]
-      (match (record.event-key-update (& event))
-        [(TlsCodeOk code)
-          (test.assert-i64-eq code wire.key-update-requested "framed request")]
-        [_ (io.panic "missing fragmented request")])
+      [event : record.TlsPeerKeyUpdate
+        (match (record.unprotect
+          (record.continue-read part)
+          (buf.as-bytes (& last)))
+          [(AuthenticatedKeyUpdate update) update]
+          [_ (io.panic "missing fragmented request")])]
+      (test.assert-i64-eq
+        (record.update-request (& event))
+        wire.key-update-requested
+        "framed request")
+      (test.assert-i64-eq
+        (cast (record.update-generation (& event)) : i64)
+        0
+        "old generation")
+      (test.assert-i64-eq
+        (cast (record.update-sequence (& event)) : i64)
+        1
+        "final record sequence")
       (match (record.accept-key-update event)
         [(PeerUpdated next)
           (with

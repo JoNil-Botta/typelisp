@@ -1,0 +1,4 @@
+c105_tls_record_update_continue_reject|check-fail|tests/safety/c105_tls_record_update_continue_reject.tl|-|expected stdlib.tls_record/TlsRecordEvent, found stdlib.tls_record/TlsPeerKeyUpdate
+c105_tls_record_ordinary_rotate_reject|check-fail|tests/safety/c105_tls_record_ordinary_rotate_reject.tl|-|expected stdlib.tls_record/TlsPeerKeyUpdate, found stdlib.tls_record/TlsRecordEvent
+c105_tls_record_update_forge_reject|check-fail|tests/safety/c105_tls_record_update_forge_reject.tl|-|cannot construct stdlib.tls_record/TlsPeerKeyUpdate with an opaque field outside its module family
+c105_tls_record_update_unwrap_reject|check-fail|tests/safety/c105_tls_record_update_unwrap_reject.tl|-|cannot access a private field of stdlib.tls_record/TlsPeerKeyUpdate with an opaque field outside its module family

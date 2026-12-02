@@ -653,18 +653,21 @@ after each successful transport write. `commit-key-update` yields the next
 writer after the final acknowledgement. Closing a pending update retires both
 epochs. A requested response is ignored at the local sending generation cap.
 
-The read epoch feeds authenticated handshake content to its own
-`net.tls_wire` reader with the default wire limits. It carries a partial
-message across records and checks that a framed KeyUpdate ends its record.
-The handshake driver checks message order and decides whether to respond.
-It can inspect the completed request with `event-key-update` and pass that
-same event to `accept-key-update` to install the next read epoch at sequence
-zero. The sender's usage and generation limits apply only to the
-write epoch.
+The read epoch tracks the four-byte handshake header and the remaining body
+length across authenticated records. Ordinary messages and partial frames
+yield an `Authenticated` event. A complete KeyUpdate must end its record
+and pass the wire request decoder. It yields an `AuthenticatedKeyUpdate`
+owner that the driver can rotate with `accept-key-update` or retire with
+`close-peer-key-update`. A malformed update retires the reader with an alert.
+The driver can borrow the final record with `update-content` and inspect
+`update-request`, `update-generation` and `update-sequence` when checking
+message order and deciding whether to respond. Rotation starts the next
+read epoch at sequence zero. Sender usage and generation limits apply only
+to the write epoch.
 
 `protect!` allocates its returned ciphertext in the active arena. A read owner
 allocates one plaintext buffer at installation and reuses it across records
-and updates. Its wire reader grows a reusable buffer for handshake fragments.
+and updates. Handshake framing uses three integer fields regardless of body size.
 Both paths reclaim their temporary AES-GCM workspace on return.
 Epoch owners wipe the expanded AES key, GHASH key, static IV, and application
 traffic secret on retirement or structured cleanup.

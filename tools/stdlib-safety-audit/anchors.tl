@@ -85,6 +85,8 @@
                   (string.eq (& name) "!=")
                   (string.eq (& name) "string.eq")
                   (string.is-string-prefix-at (& name) "test.assert-" 0)
+                  (string.is-string-prefix-at (& name) "assert-" 0)
+                  (string.is-string-prefix-at (& name) "check-" 0)
                   (string.contains (& name) "-assert-")))
               (set! anchor line)]
             [else unit]))]

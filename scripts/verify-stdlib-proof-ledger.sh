@@ -87,10 +87,15 @@ END
         # --exact filters names; also require the declaration's owning path.
         matched=0
         while IFS= read -r listed; do
-            case "$listed" in "$selector $path:"*) matched=$((matched+1));; esac
+            case "$listed" in "$selector $path:"*)
+                matched=$((matched+1))
+                # The same public test name may refer to two cfg-specific
+                # declarations. Retain the listed path and declaration line.
+                witness=${listed%%" ["*}
+                ;;
+            esac
         done < "$w/list"
         [ "$matched" -eq 1 ] || die "unresolved inline evidence: $value"
-        witness="inline|$path|$selector"
         ;;
       fixture:tests/integration/*.tl|fixture:tests/safety/*.tl|gate:scripts/*.sh)
         [ "$value" = "$kind|$path|$selector" ] || die "invalid evidence ID: $value"

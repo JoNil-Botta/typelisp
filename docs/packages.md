@@ -10,6 +10,44 @@ prints `Hello, TypeLisp!`; `typelisp test --manifest-path
 hello-app/typelisp.pkg` runs its included `answer-is-42` inline test. The
 generated `.gitignore` keeps package build output out of version control.
 
+Use `new [options] <destination>` to create a project in a new or empty
+directory. Its parent must exist. The last path component supplies the package
+name. Pass `--name <name>` to choose a different name, for example when the
+destination contains spaces. Names accept ASCII letters, digits, hyphens and
+underscores. The first character cannot be a hyphen, and Windows device names
+such as `NUL` and `COM1` are reserved on both hosts.
+
+```sh
+typelisp new "projects/math tools" --name math-tools --lib --layout flat --readme --license 0BSD --ci github --dry-run
+```
+
+Remove `--dry-run` to create the files. Use `init [options] <name>` or
+`init [options] --name <name>` to add a project in the current directory.
+Existing unrelated files and a regular `.gitignore` are preserved.
+
+| Option | Generated project |
+| --- | --- |
+| `--lib` | Static library with a `lib.tl` entry. The default executable uses `main.tl`. |
+| `--layout src\|flat` | Put the entry in `src/` (default) or beside `typelisp.pkg`. |
+| `--no-tests` | Omit the sample inline test. |
+| `--readme` | Write a README with the entry path and local project commands. |
+| `--license 0BSD` | Add the Zero-Clause BSD license. Omit the option to leave licensing to the author. |
+| `--ci github` | Add a GitHub Actions workflow for Linux and Windows. Each job installs the published compiler and runs check, test, fmt --check, lint --check and build. |
+| `--dry-run` | Check for conflicts and list each file that would be written, in publication order. |
+| `--message-format json` | Emit one NDJSON record per planned or published file and a final command status. |
+
+Project creation works offline. Generated manifests inherit the usual build
+settings, and the sample source uses the standard formatter and lint defaults.
+
+Both commands check all planned paths before writing and create files
+exclusively. The manifest is written last. If creation stops partway, change
+into the destination and run `typelisp init <name> --resume` with the original
+template options. Add `--dry-run` first to inspect the missing files. Resume
+reuses byte-identical template files and an existing regular `.gitignore`.
+Check a preserved `.gitignore` if creation stopped while writing it.
+If another file differs, inspect it and move it aside before retrying. This also
+covers an interruption while a single file is being written.
+
 ## Package manifests
 
 Local packages are described by a std-only S-expression manifest named

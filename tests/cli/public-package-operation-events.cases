@@ -9,7 +9,7 @@ step new-package
 exec "{{compiler}}" new --message-format json --lib sample > "{{dir}}/events"
 exit 0
 stderr contains scaffold: created staticlib package sample
-sh jq -e -s 'map(.kind) == ["artifact","artifact","artifact","command-status"] and all(.[]; .schema_version == 1) and [.[0:3][] | .artifact_kind] == ["package-manifest","package-source","scaffold-ignore"] and all(.[0:3][]; .package == "sample" and .target == null and .profile == null and .state == "rebuilt") and .[-1].command == "new" and .[-1].exit_code == 0' "{{dir}}/events" >/dev/null
+sh jq -e -s 'map(.kind) == ["artifact","artifact","artifact","command-status"] and all(.[]; .schema_version == 1) and [.[0:3][] | .artifact_kind] == ["package-source","scaffold-ignore","package-manifest"] and all(.[0:3][]; .package == "sample" and .target == null and .profile == null and .state == "rebuilt") and .[-1].command == "new" and .[-1].exit_code == 0' "{{dir}}/events" >/dev/null
 test -f "{{dir}}/sample/typelisp.pkg"
 test -f "{{dir}}/sample/src/lib.tl"
 test -f "{{dir}}/sample/.gitignore"
@@ -20,7 +20,7 @@ end-file
 cwd init
 exec "{{compiler}}" init sample --message-format json > "{{dir}}/events"
 exit 0
-sh jq -e -s 'map(.kind) == ["artifact","artifact","command-status"] and .[0].path == "./typelisp.pkg" and .[1].path == "./src/main.tl" and .[-1].command == "init" and .[-1].exit_code == 0' "{{dir}}/events" >/dev/null
+sh jq -e -s 'map(.kind) == ["artifact","artifact","command-status"] and .[0].path == "./src/main.tl" and .[1].path == "./typelisp.pkg" and .[-1].command == "init" and .[-1].exit_code == 0' "{{dir}}/events" >/dev/null
 in file {{dir}}/init/.gitignore
 contains /custom/
 not-contains /target/
@@ -62,8 +62,8 @@ end-file
 cwd .
 exec "{{compiler}}" init partial --message-format json > "{{dir}}/events"
 exit 1
-sh jq -e -s 'map(.kind) == ["artifact","command-error","command-status"] and .[0].artifact_kind == "package-manifest" and .[0].path == "./typelisp.pkg" and (.[1].message | contains("refusing to overwrite")) and .[-1].command == "init" and .[-1].exit_code == 1' "{{dir}}/events" >/dev/null
-test -f "{{dir}}/typelisp.pkg"
+sh jq -e -s 'map(.kind) == ["command-error","command-status"] and (.[0].message | contains("refusing to overwrite") and contains("./src/main.tl")) and .[-1].command == "init" and .[-1].exit_code == 1' "{{dir}}/events" >/dev/null
+test ! -e "{{dir}}/typelisp.pkg"
 test ! -e "{{dir}}/.gitignore"
 in file {{dir}}/src/main.tl
 contains (define (main) : i64 9)
@@ -74,7 +74,7 @@ cwd ignore-loop
 exec "{{compiler}}" init partial --message-format json > "{{dir}}/events"
 exit 1
 stderr empty
-sh jq -e -s 'map(.kind) == ["artifact","artifact","command-error","command-status"] and (.[2].message | contains("could not inspect file") and contains(".gitignore")) and .[-1].command == "init" and .[-1].exit_code == 1' "{{dir}}/events" >/dev/null
+sh jq -e -s 'map(.kind) == ["command-error","command-status"] and (.[0].message | contains("refusing to overwrite") and contains(".gitignore")) and .[-1].command == "init" and .[-1].exit_code == 1' "{{dir}}/events" >/dev/null
 test -L "{{dir}}/ignore-loop/.gitignore"
 end-if
 
@@ -213,3 +213,116 @@ stderr empty
 sh jq -e -s 'map(.kind) == ["command-error","command-status"] and (.[0].message | contains("failed to inspect") and contains("target/exp")) and .[-1].command == "clean" and .[-1].exit_code == 1' "{{dir}}/events" >/dev/null
 test -L "{{dir}}/target/exp"
 end-if
+
+case scaffold-projects
+cwd .
+sh mkdir "{{dir}}/parent"
+step preview-flat-library
+exec "{{compiler}}" new --lib --name math --layout flat --readme --license 0BSD --ci github --dry-run "parent/with spaces" --message-format json > "{{dir}}/preview"
+sh jq -es 'map(.kind) == ([range(6) | "scaffold-plan"] + ["command-status"]) and all(.[:-1][]; .package == "math") and map(select(.kind=="scaffold-plan").path) == ["parent/with spaces/lib.tl","parent/with spaces/.gitignore","parent/with spaces/README.md","parent/with spaces/LICENSE","parent/with spaces/.github/workflows/typelisp.yml","parent/with spaces/typelisp.pkg"]' "{{dir}}/preview" >/dev/null
+test ! -e "{{dir}}/parent/with spaces"
+step create-flat-library
+exec "{{compiler}}" new --lib --name math --layout flat --readme --license 0BSD --ci github "parent/with spaces" --message-format json > "{{dir}}/created"
+sh jq -sc 'map(select(.kind=="scaffold-plan")|[.artifact_kind,.path])' "{{dir}}/preview" > "{{dir}}/paths"
+sh jq -sc 'map(select(.kind=="artifact")|[.artifact_kind,.path])' "{{dir}}/created" > "{{dir}}/actual"
+sh cmp "{{dir}}/paths" "{{dir}}/actual"
+test ! -d "{{dir}}/parent/with spaces/src"
+in file {{dir}}/parent/with spaces/typelisp.pkg
+contains (name "math")
+contains (entry "lib.tl")
+in file {{dir}}/parent/with spaces/.github/workflows/typelisp.yml
+contains [ubuntu-latest, windows-latest]
+contains typelisp lint --check
+in file {{dir}}/parent/with spaces/LICENSE
+contains SPDX-License-Identifier: 0BSD
+step reproduce
+run new second --lib --name math --layout flat --readme --license 0BSD --ci github
+sh diff -r "{{dir}}/parent/with spaces" "{{dir}}/second"
+step refuse-nonempty
+run new second --name other
+exit 1
+stderr contains destination is not empty
+sh diff -r "{{dir}}/parent/with spaces" "{{dir}}/second"
+step incomplete
+cwd second
+sh rm "{{dir}}/second/README.md" "{{dir}}/second/typelisp.pkg"
+run init math --resume --lib --layout flat --readme --license 0BSD --ci github --dry-run
+stdout contains would create ./README.md
+stdout contains would create ./typelisp.pkg
+test ! -e "{{dir}}/second/README.md"
+step recover
+run init math --resume --lib --layout flat --readme --license 0BSD --ci github
+sh diff -r "{{dir}}/parent/with spaces" "{{dir}}/second"
+step protect-edit
+sh printf edited > "{{dir}}/second/lib.tl" && rm "{{dir}}/second/typelisp.pkg"
+run init math --resume --lib --layout flat --readme --license 0BSD --ci github
+exit 1
+stderr contains refusing to overwrite
+in file {{dir}}/second/lib.tl
+contains edited
+test ! -e "{{dir}}/second/typelisp.pkg"
+step invalid-name
+cwd .
+run new parent/bad.name
+exit 2
+test ! -e "{{dir}}/parent/bad.name"
+step invalid-override
+run new parent/safe --name ../unsafe
+exit 2
+test ! -e "{{dir}}/parent/safe"
+step reserved-name
+run new parent/safe --name cOm3
+exit 2
+test ! -e "{{dir}}/parent/safe"
+step missing-parent
+run new missing/parent/project --dry-run
+exit 1
+test ! -e "{{dir}}/missing"
+if-host linux
+step source-directory-link
+sh mkdir "{{dir}}/existing" "{{dir}}/outside" && ln -s ../outside "{{dir}}/existing/src"
+cwd existing
+run init demo
+exit 1
+stderr contains refusing to overwrite
+test ! -e "{{dir}}/existing/typelisp.pkg"
+test ! -e "{{dir}}/outside/main.tl"
+cwd .
+end-if
+step infer-name
+run new parent/hello/
+in file {{dir}}/parent/hello/typelisp.pkg
+contains (name "hello")
+test ! -e "{{dir}}/parent/hello/README.md"
+test ! -e "{{dir}}/parent/hello/LICENSE"
+test ! -e "{{dir}}/parent/hello/.github"
+step no-tests
+run new parent/bare --no-tests
+in file {{dir}}/parent/bare/src/main.tl
+not-contains (test
+step check-application
+cwd parent/hello
+run check
+step test-application
+run test
+stdout contains 1 test(s)
+step fmt-application
+run fmt --check
+step lint-application
+run lint --check
+step build-application
+run build
+test -s "{{dir}}/parent/hello/target/dev/hello{{exe}}"
+step check-library
+cwd parent/with spaces
+run check
+step test-library
+run test
+stdout contains 1 test(s)
+step fmt-library
+run fmt --check
+step lint-library
+run lint --check
+step build-library
+run build
+test -s "{{dir}}/parent/with spaces/target/dev/{{lib-prefix}}math{{lib-suffix}}"

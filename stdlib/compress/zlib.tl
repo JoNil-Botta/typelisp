@@ -437,6 +437,62 @@
 (define (decode-range-valid? [range : (& range DecodeRange)] [length : i64]) : bool
   (and (>= range.start 0) (<= range.start range.end) (<= range.end length)))
 
+;: Checked outcomes of a single pull-side staging read.
+(defenum StagedRead
+  (StagedInput i64)
+  (StagedEof)
+  (StagedReadBlocked)
+  (StagedReadFailed i64)
+  (StagedReadInvalid i64))
+
+;: Refill exhausted staging and advance its cursor only on a valid read.
+(define (read-staged!
+  [staging : (&mut staging bytes)]
+  [source : (&mut source DecodeInput)]
+  [reader-input : (& reader-input bytes)]
+  [read-once : (-> (& reader-input bytes) (&mut chunk bytes) DecodeRead)]) : StagedRead
+  (let
+    [length (byte_buf.bytes-mut-length staging)]
+    (match (read-once reader-input staging)
+      [(ReadProgress count)
+        (if (and (> count 0) (<= count length))
+          (begin
+            (set! source.range (DecodeRange 0 count))
+            (StagedInput count))
+          (StagedReadInvalid count))]
+      [(ReadEof)
+        (set! source.eof true)
+        StagedEof]
+      [(ReadWouldBlock) StagedReadBlocked]
+      [(ReadError code) (StagedReadFailed code)])))
+
+;: Checked outcomes of a single push-side staging write.
+(defenum StagedWrite
+  (StagedOutput i64)
+  (StagedWriteBlocked)
+  (StagedWriteFailed i64)
+  (StagedWriteInvalid i64))
+
+;: Offer pending bytes and advance their cursor only on a valid write.
+(define (write-staged!
+  [staging : (& staging bytes)]
+  [pending : (&mut pending DecodeRange)]
+  [destination : (&mut destination bytes)]
+  [write-once : (-> (&mut destination bytes) (& chunk bytes) DecodeWrite)]) : StagedWrite
+  (let
+    [count (- pending.end pending.start)]
+    (match (write-once
+      destination
+      (byte_buf.bytes-slice-view staging pending.start count))
+      [(WriteProgress accepted)
+        (if (and (> accepted 0) (<= accepted count))
+          (begin
+            (set! pending.start (+ pending.start accepted))
+            (StagedOutput accepted))
+          (StagedWriteInvalid accepted))]
+      [(WriteWouldBlock) StagedWriteBlocked]
+      [(WriteError code) (StagedWriteFailed code)])))
+
 ;: Translate the selected engine's per-call outcome into adapter status.
 (define (decode-member-step!
   [member : (DecodeMember state)]
@@ -490,22 +546,16 @@
     (unless
       (and (> length 0) (decode-range-valid? pending length))
       (return (DecodeAdapterStep 0 0 0 InvalidStaging)))
-    (let
-      [count (- pending.end pending.start)]
-      (when
-        (> count 0)
-        (return
-          (match (write-once
-            destination
-            (byte_buf.bytes-slice-view staging pending.start count))
-            [(WriteProgress accepted)
-              (if (and (> accepted 0) (<= accepted count))
-                (begin
-                  (set! pending.start (+ pending.start accepted))
-                  (DecodeAdapterStep 0 0 accepted Advanced))
-                (DecodeAdapterStep 0 0 0 (InvalidWriteCount accepted)))]
-            [(WriteWouldBlock) (DecodeAdapterStep 0 0 0 WriterBlocked)]
-            [(WriteError code) (DecodeAdapterStep 0 0 0 (WriterFailed code))]))))
+    (when
+      (< pending.start pending.end)
+      (return
+        (match (write-staged! staging pending destination write-once)
+          [(StagedOutput count) (DecodeAdapterStep 0 0 count Advanced)]
+          [(StagedWriteBlocked) (DecodeAdapterStep 0 0 0 WriterBlocked)]
+          [(StagedWriteFailed code)
+            (DecodeAdapterStep 0 0 0 (WriterFailed code))]
+          [(StagedWriteInvalid count)
+            (DecodeAdapterStep 0 0 0 (InvalidWriteCount count))])))
     (let
       [step (decode-member-step! member input staging eof)]
       (match (& step.status)
@@ -554,29 +604,25 @@
       (set! source.range.start (+ source.range.start step.consumed))
       (match (& step.status)
         [(InputNeeded)
-          (match (read-once reader-input staging)
-            [(ReadProgress count)
-              (if (and (> count 0) (<= count length))
-                (begin
-                  (set! source.range.start 0)
-                  (set! source.range.end count)
-                  (DecodeAdapterStep step.consumed step.produced count Advanced))
-                (DecodeAdapterStep
-                  step.consumed
-                  step.produced
-                  0
-                  (InvalidReadCount count)))]
-            [(ReadEof)
-              (set! source.eof true)
+          (match (read-staged! staging source reader-input read-once)
+            [(StagedInput count)
+              (DecodeAdapterStep step.consumed step.produced count Advanced)]
+            [(StagedEof)
               (DecodeAdapterStep step.consumed step.produced 0 SourceEof)]
-            [(ReadWouldBlock)
+            [(StagedReadBlocked)
               (DecodeAdapterStep step.consumed step.produced 0 ReaderBlocked)]
-            [(ReadError code)
+            [(StagedReadFailed code)
               (DecodeAdapterStep
                 step.consumed
                 step.produced
                 0
-                (ReaderFailed code))])]
+                (ReaderFailed code))]
+            [(StagedReadInvalid count)
+              (DecodeAdapterStep
+                step.consumed
+                step.produced
+                0
+                (InvalidReadCount count))])]
         [_ step]))))
 
 ;: Decode one member with the shared engine. Without a supplied dictionary,
@@ -887,3 +933,160 @@
   [limits : (& limits deflate.EncodeLimits)]
   [dictionary : (& dictionary bytes)]) : deflate.EncodeResult
   (zlib-encode input options limits true dictionary))
+
+;: Borrow a raw or zlib encoder for one adapter call. The caller owns its arena.
+(defenum EncodeMember
+  (:lifetimes state)
+  (RawEncodeMember (&mut state deflate.Encoder))
+  (ZlibEncodeMember (&mut state Encoder)))
+
+;: A short-I/O checkpoint, completion of one member, or a typed failure.
+(defenum EncodeAdapterStatus
+  (EncodeAdvanced)
+  (EncodeInputNeeded)
+  (EncodeOutputNeeded)
+  (EncodeMemberDone)
+  (EncodeSourceEof)
+  (EncodeReaderBlocked)
+  (EncodeWriterBlocked)
+  (EncodeCanceled)
+  (EncodeInvalidStaging)
+  (EncodeInvalidReadCount i64)
+  (EncodeInvalidWriteCount i64)
+  (EncodeReaderFailed i64)
+  (EncodeWriterFailed i64)
+  (EncodeCodecFailed deflate.EncodeError))
+
+;: Per-call encoder counts and bytes moved by the one optional I/O attempt.
+;: Push transfers compressed bytes to the writer, pull fetches source bytes.
+(defstruct EncodeAdapterStep
+  (consumed i64)
+  (produced i64)
+  (transferred i64)
+  (status EncodeAdapterStatus))
+
+;: Dispatch to the selected encoder and preserve its counts and error offsets.
+(define (encode-member-step!
+  [member : (EncodeMember state)]
+  [input : (& input bytes)]
+  [output : (&mut output bytes)]
+  [finish? : bool]) : EncodeAdapterStep
+  (let
+    [step
+      (match member
+        [(RawEncodeMember raw) (deflate.encoder-step! raw input output finish?)]
+        [(ZlibEncodeMember framed) (encoder-step! framed input output finish?)])]
+    (EncodeAdapterStep
+      step.consumed
+      step.produced
+      0
+      (match step.status
+        [(deflate.EncodeNeedInput) EncodeInputNeeded]
+        [(deflate.EncodeNeedOutput) EncodeOutputNeeded]
+        [(deflate.EncodeDone) EncodeMemberDone]
+        [(deflate.EncodeFailed error) (EncodeCodecFailed error)]))))
+
+;: Push input into a short writer with one caller-owned output staging buffer.
+;: Initialize pending to (DecodeRange 0 0). Retry the unconsumed input suffix
+;: with the same finish flag. Drain pending bytes before stepping again.
+;: Completion requires acceptance of the entire member by the writer.
+;: A codec error leaves its produced prefix inspectable in staging.
+(define (encode-push!
+  [member : (EncodeMember state)]
+  [input : (& input bytes)]
+  [finish? : bool]
+  [staging : (&mut staging bytes)]
+  [pending : (&mut pending DecodeRange)]
+  [destination : (&mut destination bytes)]
+  [write-once : (-> (&mut destination bytes) (& chunk bytes) DecodeWrite)]
+  [canceled : bool]) : EncodeAdapterStep
+  (let
+    [length (byte_buf.bytes-mut-length staging)]
+    (when canceled (return (EncodeAdapterStep 0 0 0 EncodeCanceled)))
+    (unless
+      (and (> length 0) (decode-range-valid? pending length))
+      (return (EncodeAdapterStep 0 0 0 EncodeInvalidStaging)))
+    (when
+      (< pending.start pending.end)
+      (return
+        (match (write-staged! staging pending destination write-once)
+          [(StagedOutput count) (EncodeAdapterStep 0 0 count EncodeAdvanced)]
+          [(StagedWriteBlocked) (EncodeAdapterStep 0 0 0 EncodeWriterBlocked)]
+          [(StagedWriteFailed code)
+            (EncodeAdapterStep 0 0 0 (EncodeWriterFailed code))]
+          [(StagedWriteInvalid count)
+            (EncodeAdapterStep 0 0 0 (EncodeInvalidWriteCount count))])))
+    (let
+      [step (encode-member-step! member input staging finish?)]
+      (match (& step.status)
+        [(EncodeCodecFailed _) step]
+        [_
+          (if (> step.produced 0)
+            (begin
+              (set! pending.start 0)
+              (set! pending.end step.produced)
+              (EncodeAdapterStep step.consumed step.produced 0 EncodeAdvanced))
+            step)]))))
+
+;: Pull compressed output from a short reader with one caller-owned input
+;: staging buffer. Start with (DecodeInput (DecodeRange 0 0) false).
+;: EOF is latched at the end of staged input and makes subsequent steps
+;: finish the member. Take the produced prefix before the next call.
+(define (encode-pull!
+  [member : (EncodeMember state)]
+  [staging : (&mut staging bytes)]
+  [source : (&mut source DecodeInput)]
+  [output : (&mut output bytes)]
+  [reader-input : (& reader-input bytes)]
+  [read-once : (-> (& reader-input bytes) (&mut chunk bytes) DecodeRead)]
+  [canceled : bool]) : EncodeAdapterStep
+  (let
+    [length (byte_buf.bytes-mut-length staging)]
+    (when canceled (return (EncodeAdapterStep 0 0 0 EncodeCanceled)))
+    (unless
+      (and (> length 0) (decode-range-valid? (& source.range) length))
+      (return (EncodeAdapterStep 0 0 0 EncodeInvalidStaging)))
+    (when
+      (= (byte_buf.bytes-mut-length output) 0)
+      (return (EncodeAdapterStep 0 0 0 EncodeOutputNeeded)))
+    (let
+      [step
+        (encode-member-step!
+          member
+          (byte_buf.bytes-slice-view
+            staging
+            source.range.start
+            (- source.range.end source.range.start))
+          output
+          source.eof)]
+      (set! source.range.start (+ source.range.start step.consumed))
+      (match (& step.status)
+        [(EncodeInputNeeded)
+          (match (read-staged! staging source reader-input read-once)
+            [(StagedInput count)
+              (EncodeAdapterStep
+                step.consumed
+                step.produced
+                count
+                EncodeAdvanced)]
+            [(StagedEof)
+              (EncodeAdapterStep step.consumed step.produced 0 EncodeSourceEof)]
+            [(StagedReadBlocked)
+              (EncodeAdapterStep
+                step.consumed
+                step.produced
+                0
+                EncodeReaderBlocked)]
+            [(StagedReadFailed code)
+              (EncodeAdapterStep
+                step.consumed
+                step.produced
+                0
+                (EncodeReaderFailed code))]
+            [(StagedReadInvalid count)
+              (EncodeAdapterStep
+                step.consumed
+                step.produced
+                0
+                (EncodeInvalidReadCount count))])]
+        [_ step]))))

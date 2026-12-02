@@ -1,0 +1,2 @@
+c105_tls_schedule_handshake_digest_reject|check-fail|tests/safety/c105_tls_schedule_handshake_digest_reject.tl|-|typecheck: unbound name schedule.handshake-traffic
+c105_tls_schedule_application_digest_reject|check-fail|tests/safety/c105_tls_schedule_application_digest_reject.tl|-|typecheck: unbound name schedule.application-traffic

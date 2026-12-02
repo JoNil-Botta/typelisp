@@ -1,0 +1,2 @@
+# The bigint corpus is generated offline by curve25519_vectors.py.
+curve25519_field|all|0,1,2|tests/integration/curve25519_field.tl|42|-|-|curve25519_vectors.bin|stage-stdlib

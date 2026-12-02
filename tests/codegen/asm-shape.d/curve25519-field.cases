@@ -1,0 +1,31 @@
+# The no-entry module preserves standalone entry points even when an ordinary
+# executable inlines them. Audit both ABIs and both release optimization levels.
+case curve25519-field-fixed-work
+source stdlib/crypto_curve25519_field.tl
+args --no-entry --stdlib-root {{root}}/stdlib
+target linux-x86_64 windows-x86_64
+opt 1 2
+count = 0 ^_tl_crypto_curve25519_field_slot:$
+in fn _tl_crypto_curve25519_field_multiply_bang
+match ^[[:space:]]+imulq
+in fn _tl_crypto_curve25519_field_pow22523_bang
+match ^[[:space:]]+call .*multiply_bang
+in fn _tl_crypto_curve25519_field_sqrt_ratio_bang
+match ^[[:space:]]+call .*pow22523_bang
+in fn _tl_crypto_curve25519_field_with_field_storage_bang
+order $40, || call * || $130, || crypto_stack_scrub_tree_bang
+after ^[[:space:]]+movl [$]40, %e(si|dx)$
+next-line ^[[:space:]]+call .*crypto_secret_wipe_words_bang$
+after ^[[:space:]]+movl [$]130, %e(si|dx)$
+next-line ^[[:space:]]+call .*crypto_secret_wipe_words_bang$
+sh sh "$ROOT/tests/public-tools/check-curve25519-field.sh" "$ROOT" "$CV_TARGET" "$CV_ASM"
+
+# Recompute the checked Python corpus with the independent byte-radix oracle.
+case curve25519-field-oracle-replay
+hosts linux
+do none
+target -
+opt -
+run build tests/fixtures/curve25519/generate.tl --stdlib-root "{{root}}/stdlib" --opt-level 2 -o "{{dir}}/generate"
+exec "{{dir}}/generate" "{{dir}}/replay.bin"
+exec cmp "{{dir}}/replay.bin" "{{root}}/tests/integration/curve25519_vectors.bin"

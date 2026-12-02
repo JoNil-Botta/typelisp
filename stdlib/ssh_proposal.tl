@@ -99,19 +99,93 @@
   (Candidate Intersection)
   (NoMatch))
 
-;: Check name uniqueness after wire validation.
-(define (duplicates? [raw : (& bytes)] [list : (& wire.SshNameList)]) : bool
-  (for [j (iterator.range 0 (array-length list.names))]
-    (for [k (iterator.range 0 j)]
-      (when
-        (=
-          (compare-names
-            raw
-            (& (array-ref list.names j))
-            (& (array-ref list.names k)))
-          0)
-        (return true))))
-  false)
+;: Keys reference validated names without moving the peer's ordered lists.
+(defenum NameSource
+  (:lifetimes a)
+  (ListNames (& a wire.SshNameList))
+  (ExtensionOffsets))
+
+;: A KEX key indexes the decoder's spans. An extension key is a payload offset.
+;: Validated SSH names are at most 64 bytes, so their length fits in the final
+;: octet of the uint32 immediately preceding the name.
+(define (indexed-name
+  [source : (& (NameSource a))]
+  [raw : (& bytes)]
+  [key : u32]) : wire.SshSpan
+  (let
+    [i (cast key : i64)]
+    (match source
+      [(ListNames list) (array-ref list.names i)]
+      [(ExtensionOffsets)
+        (wire.SshSpan i (cast (buf.bytes-ref raw (- i 1)) : i64))])))
+
+;: Restore the max-heap property along one descending path.
+(define (sift!
+  [source : (& (NameSource a))]
+  [raw : (& bytes)]
+  [keys : (&mut (Slice u32))]
+  [root : i64]
+  [end : i64]) : unit
+  (let
+    [key (array-ref keys root)]
+    [name (indexed-name source raw key)]
+    (while (< (+ (* 2 root) 1) end)
+      (let
+        [child (+ (* 2 root) 1)]
+        [largest (indexed-name source raw (array-ref keys child))]
+        (when
+          (< (+ child 1) end)
+          (let
+            [right (indexed-name source raw (array-ref keys (+ child 1)))]
+            (when
+              (< (compare-names raw (& largest) (& right)) 0)
+              (+= child 1)
+              (set! largest right))))
+        (when (>= (compare-names raw (& name) (& largest)) 0) (break))
+        (set! (array-ref keys root) (array-ref keys child))
+        (set! root child)))
+    (set! (array-ref keys root) key)))
+
+;: Heapify once, then check adjacent names as they leave the heap in order.
+(define (duplicate-keys?
+  [source : (& (NameSource a))]
+  [raw : (& bytes)]
+  [keys : (&mut (Slice u32))]) : bool
+  (let
+    [end (length keys)]
+    [root (/ end 2)]
+    (while (> root 0)
+      (-= root 1)
+      (sift! source raw keys root end))
+    (while (> end 1)
+      (let
+        [last (indexed-name source raw (array-ref keys 0))]
+        (-= end 1)
+        (set! (array-ref keys 0) (array-ref keys end))
+        (sift! source raw keys 0 end)
+        (when
+          (=
+            (compare-names
+              raw
+              (& last)
+              (& (indexed-name source raw (array-ref keys 0))))
+            0)
+          (return true))))
+    false))
+
+;: Check each list independently, releasing its index before the next list.
+(define (duplicates? [raw : (& bytes)] [list : (& a wire.SshNameList)]) : bool
+  (let
+    [n (array-length list.names)]
+    (when (< n 2) (return false))
+    (with-arena
+      scratch
+      (let
+        [keys (__tl_make-array u32 n)]
+        [source : (NameSource a) (ListNames list)]
+        (for [i (iterator.range 0 n)]
+          (set! (array-ref keys i) (cast i : u32)))
+        (duplicate-keys? (& source) raw (slice-mut-view keys 0 n))))))
 
 ;: Select the fixed Curve25519/AES128-GCM/no-compression suite in both directions.
 ;: AEAD provides integrity intrinsically, so neither MAC field has a negotiated value.

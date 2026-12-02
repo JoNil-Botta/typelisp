@@ -13,10 +13,9 @@
 (define (cookie) : buf.ByteBuf
   (fx.hex "29e84a7d0153b6cd90ff18a336758d42"))
 
-(define (start [cookie-bytes : (& bytes)]) : policy.Start
+(define (start [cookie-bytes : (& bytes)] [lim : wire.SshWireLimits]) : policy.Start
   (let
-    [lim (wire.default-limits)]
-    [r (wire.ident-reader-new (wire.default-limits) true)]
+    [r (wire.ident-reader-new lim true)]
     [banner "maintenance\r\n"]
     [id "SSH-2.0-OpenSSH_9.9p2 build  7\r\n"]
     (match (wire.ident-reader-next! (&mut r) (buf.str-as-bytes (& banner)))
@@ -30,7 +29,7 @@
 (define (client) : policy.Client
   (let
     [c (cookie)]
-    (match (start (buf.as-bytes (& c)))
+    (match (start (buf.as-bytes (& c)) (wire.default-limits))
       [(Ready s) s]
       [_ (io.panic "start")])))
 
@@ -196,7 +195,7 @@
       (= i 16)
       (let
         [b (buf.from-array (__tl_make-array u8 i))]
-        (match (start (buf.as-bytes (& b)))
+        (match (start (buf.as-bytes (& b)) (wire.default-limits))
           [(InvalidStart) unit]
           [_ (io.panic "cookie width")])))))
 
@@ -685,8 +684,140 @@
       (is-rejected? (send-hex (&mut s) "15"))
       "duplicate sent NEWKEYS")))
 
-; Construct more distinct entries than fit in the duplicate-check scratch.
-; Rotation and reverse order exercise insertion at both ends of each batch.
+(define (check-crossing-extensions) : unit
+  (for [mode (iterator.range 0 5)]
+    (let
+      [s (client)]
+      [c (cookie)]
+      [k (ordinary false)]
+      (establish! (&mut s) true)
+      (when
+        (>= mode 2)
+        (match (recv-hex (&mut s) "0700000000")
+          [(SnapshotChanged _) unit]
+          [_ (io.panic "first generation")])
+        (request! (&mut s)))
+      (test.assert-true
+        (policy.begin-rekey! (&mut s) (buf.as-bytes (& c)))
+        "local KEXINIT")
+      (when
+        (= mode 1)
+        (match (recv-hex (&mut s) "0200000000")
+          [(Continue) unit]
+          [_ (io.panic "consume first slot")]))
+      (when
+        (>= mode 3)
+        (test.assert-true
+          (selected-ed? (recv (&mut s) (buf.as-bytes (& k)) 9 false))
+          "peer KEXINIT")
+        (when
+          (= mode 4)
+          (send-init! (&mut s))
+          (verify-reply! (&mut s))
+          (receive-keys! (&mut s))))
+      (let
+        [eligible (and (!= mode 1) (!= mode 3))]
+        [ctx (policy.context (& s) false)]
+        (test.assert-true (= ctx.ext-info eligible) "directional decode slot")
+        ;; Exercise dispatch independently, including a frame decoded with a
+        ;; more permissive context than the current connection permits.
+        (set! ctx.ext-info true)
+        (let
+          [b (fx.hex "0700000000")]
+          [raw (buf.as-bytes (& b))]
+          (match (policy.received!
+            (&mut s)
+            (codec.decode raw (& ctx) (& (wire.default-limits)))
+            raw
+            10
+            false)
+            [(SnapshotChanged g)
+              (test.assert-true
+                (and
+                  eligible
+                  (=
+                    g
+                    (if (= mode 0)
+                      1
+                      2)))
+                "crossing generation")]
+            [(Rejected) (test.assert-true (not eligible) "closed receive slot")]
+            [_ (io.panic "crossing EXT_INFO")]))))))
+
+(define (check-unknown-rekey) : unit
+  (let
+    [s (client)]
+    [c (cookie)]
+    [k (ordinary false)]
+    (test.assert-true
+      (is-rejected? (recv-hex (&mut s) "13"))
+      "strict initial unknown")
+    (set! s (client))
+    (establish! (&mut s) false)
+    (test.assert-true
+      (policy.begin-rekey! (&mut s) (buf.as-bytes (& c)))
+      "start rekey")
+    (test.assert-true
+      (selected-ed? (recv (&mut s) (buf.as-bytes (& k)) 10 false))
+      "peer rekey")
+    (for [i (iterator.range 0 6)]
+      (let
+        [number (array 8 19 22 29 32 49)]
+        [b (wire.push-byte (buf.new) (cast (array-ref number i) : i64))]
+        [seq (+ 4294967290 i)]
+        (match (recv (&mut s) (buf.as-bytes (& b)) seq false)
+          [(SendUnimplemented received)
+            (test.assert-i64-eq received seq "original uint32 sequence")]
+          [_ (io.panic "unrecognized permitted rekey packet")])))
+    (test.assert-true
+      (is-rejected? (recv-hex (&mut s) "7f"))
+      "higher layer during peer rekey")))
+
+; Exercise the wire decoder and policy with an explicitly raised KEX entry cap.
+(define (check-large-kex-list) : unit
+  (for [duplicate (iterator.range 0 2)]
+    (let
+      [peer (ordinary false)]
+      [names (buf.new)]
+      [n : i64 2049]
+      [lim (wire.default-limits)]
+      [c (cookie)]
+      (for [i (iterator.range 0 n)]
+        (let
+          [id
+            (if (and (= duplicate 1) (= i (- n 1)))
+              0
+              i)]
+          (when (> i 0) (set! names (wire.push-byte names 44)))
+          (for [j (iterator.range 0 3)]
+            (set!
+              names
+              (wire.push-byte names (+ 65 (bit-and 15 (shr id (* j 4)))))))))
+      ;; Replace the empty final language list and reappend the trailing fields.
+      (-= peer.len 9)
+      (set! peer (wire.push-string peer (buf.as-bytes (& names))))
+      (set! peer (wire.push-uint32 (wire.push-byte peer 0) 0))
+      (set! lim.max-name-list-entries n)
+      (let
+        [raw (buf.as-bytes (& peer))]
+        [s
+          (match (start (buf.as-bytes (& c)) lim)
+            [(Ready client) client]
+            [_ (io.panic "raised limits")])]
+        (match (codec.decode raw (& (policy.context (& s) false)) (& lim))
+          [(Frame m)
+            (let
+              [a (policy.received! (&mut s) (codec.Frame m) raw 0 false)]
+              (if (= duplicate 1)
+                (test.assert-true
+                  (is-rejected? a)
+                  "late duplicate in raised KEX list")
+                (test.assert-true
+                  (and (selected-ed? a) (fx.bytes-eq? (server-bytes (& s)) raw))
+                  "large KEX list preserves transcript")))]
+          [_ (io.panic "raised KEX list did not decode")])))))
+
+; Rotate the order of distinct names and optionally repeat the first name last.
 (define (many-extensions [duplicate : bool]) : buf.ByteBuf
   (let
     [n : i64 2049]
@@ -725,9 +856,7 @@
             (and (= mode 0) (= g 1))
             "large valid streamed EXT_INFO")]
         [(Rejected)
-          (test.assert-true
-            (!= mode 0)
-            "late invalid or duplicate across batches")]
+          (test.assert-true (!= mode 0) "late invalid or duplicate name")]
         [_ (io.panic "large EXT_INFO result")])
       (let
         [snap (policy.extensions (& s))]
@@ -753,4 +882,7 @@
   (check-splits)
   (check-snapshots)
   (check-rekey)
+  (check-crossing-extensions)
+  (check-unknown-rekey)
+  (check-large-kex-list)
   42)

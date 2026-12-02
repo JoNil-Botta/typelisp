@@ -111,6 +111,7 @@
   (& s.extensions))
 
 ;: Transition result. Apply each reset immediately in its own packet direction.
+;: SendUnimplemented carries the received sequence for the outgoing UNIMPLEMENTED.
 ;: ResetSendAndSendClientExtension requires take-client-extension! as the next outbound payload.
 (defenum Action
   (Continue)
@@ -120,6 +121,7 @@
   (ResetSendAndSendClientExtension)
   (ResetReceive)
   (DiscardedGuess)
+  (SendUnimplemented i64)
   (NeedMore)
   (Truncated)
   (Timeout)
@@ -163,18 +165,25 @@
       (set! s.transcript.server-kex (buf.new))
       (set! s.initial false)
       (set! s.phase (AwaitOffer))
-      (set! s.first-slot false)
       (set! s.send-keys false)
       (set! s.recv-keys false)
       true]))
 
+;: The two server EXT_INFO slots follow the peer's packet direction.
+(define (extension-eligible? [s : (& Client)]) : bool
+  (and
+    (peer-traffic? s)
+    (not
+      (match s.phase
+        [(Stopped) true]
+        [_ false]))
+    (not s.authenticated)
+    (or s.first-slot (and s.auth-request (not s.late-used)))))
+
 ;: Context for the wire decoder. The authentication layer provides its outstanding probe fact.
 (define (context [s : (& Client)] [public-key-probe : bool]) : codec.Context
   (codec.Context
-    (and
-      s.recv-keys
-      (not s.authenticated)
-      (or s.first-slot (and s.auth-request (not s.late-used))))
+    (extension-eligible? s)
     (match s.phase
       [(AwaitInit) true]
       [(AwaitReply) true]
@@ -291,6 +300,7 @@
   (when s.discard (return (discard-guessed! s wrapped)))
   (let
     [first-slot s.first-slot]
+    [extension-ok (extension-eligible? s)]
     (set! s.first-slot false)
     (match m
       [(Malformed _) (reject! s)]
@@ -299,10 +309,18 @@
         (Disconnected)]
       [(UnknownMessage number _)
         (if (and
-          (peer-traffic? s)
           (not s.await-success)
-          (or (< number 30) (> number 49)))
-          (Continue)
+          (if (peer-traffic? s)
+            (or (< number 30) (> number 49))
+            ;; RFC 4253 section 7.1 permits generic, negotiation and method
+            ;; messages here. 30/31 are known Curve25519 packets out of phase.
+            (and
+              (not s.initial)
+              (or
+                (and (>= number 8) (<= number 19))
+                (and (>= number 22) (<= number 29))
+                (and (>= number 32) (<= number 49))))))
+          (SendUnimplemented sequence)
           (reject! s))]
       [(Frame msg)
         (when
@@ -352,14 +370,7 @@
             (set! s.first-slot s.initial)
             (ResetReceive)]
           [(ExtInfo entries)
-            (unless
-              (and
-                s.recv-keys
-                (not s.authenticated)
-                (or
-                  first-slot
-                  (and (established? s) s.auth-request (not s.late-used))))
-              (return (reject! s)))
+            (unless extension-ok (return (reject! s)))
             (match (ext.snapshot
               entries
               raw

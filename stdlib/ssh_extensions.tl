@@ -25,33 +25,37 @@
     (* 2 lim.max-packet-length)
     -1))
 
-;: Return the sorted insertion point, or -1 for an exact match.
-(define (insertion-point
-  [raw : (& bytes)]
-  [batch : (& (Array wire.SshSpan 256))]
-  [used : i64]
-  [name : (& wire.SshSpan)]) : i64
-  (let
-    [lo : i64 0]
-    [hi used]
-    (while (< lo hi)
-      (let
-        [mid (+ lo (/ (- hi lo) 2))]
-        [diff (proposal.compare-names raw name (& (array-ref batch mid)))]
-        (cond
-          [(= diff 0) (return -1)]
-          [(< diff 0) (set! hi mid)]
-          [else (set! lo (+ mid 1))])))
-    lo))
-
 ;: A complete replacement or a malformed extension list.
 (defenum Read
   (SnapshotReady Snapshot)
   (InvalidExtensions))
 
-;: Keep a fixed-size sorted batch of names and replay the remaining cursor to
-;: check cross-batch duplicates. Additional batches reuse the same storage.
-;: Values stay in the original packet until all entries have been validated.
+;: Build one compact offset index from a previously exhausted cursor. Its size
+;: is the number of entries actually visited, each backed by at least nine wire
+;: bytes. A single value of any length needs no index.
+(define (unique-names?
+  [body : kex.Extensions]
+  [raw : (& bytes)]
+  [lim : (& wire.SshWireLimits)]
+  [visited : i64]) : bool
+  (when (< visited 2) (return true))
+  (with-arena
+    scratch
+    (let
+      [keys (__tl_make-array u32 visited)]
+      [source : (proposal.NameSource program) (proposal.ExtensionOffsets)]
+      (for [i (iterator.range 0 visited)]
+        (match (kex.next-extension! (&mut body) raw lim)
+          [(Entry entry)
+            (set! (array-ref keys i) (cast entry.name.start : u32))]
+          [_ (return false)]))
+      (not
+        (proposal.duplicate-keys?
+          (& source)
+          raw
+          (slice-mut-view keys 0 visited))))))
+
+;: Validate the complete cursor before allocating scratch or retaining any value.
 (define (snapshot
   [body : kex.Extensions]
   [raw : (& bytes)]
@@ -59,54 +63,28 @@
   [lim : (& wire.SshWireLimits)]) : Read
   (let
     [size (buf.bytes-length raw)]
-    [count body.count]
-    [batch (make-array wire.SshSpan 256)]
+    [cursor body]
+    [visited : i64 0]
     [value (wire.SshSpan 0 0)]
     [present false]
     (unless
       (and
         (>= size 5)
         (<= size lim.max-packet-length)
-        (<= count (/ (- size 5) 8))
         (>= generation 1)
         (<= generation 2))
       (return (InvalidExtensions)))
-    (let
-      [done false]
-      (while (not done)
-        (let
-          [used : i64 0]
-          (while (and (not done) (< used (array-length batch)))
-            (match (kex.next-extension! (&mut body) raw lim)
-              [(Invalid _) (return (InvalidExtensions))]
-              [(End) (set! done true)]
-              [(Entry entry)
-                (let
-                  [at (insertion-point raw (& batch) used (& entry.name))]
-                  [i used]
-                  (when (< at 0) (return (InvalidExtensions)))
-                  (while (> i at)
-                    (set! (array-ref batch i) (array-ref batch (- i 1)))
-                    (-= i 1))
-                  (set! (array-ref batch at) entry.name)
-                  (+= used 1))
-                (when
-                  (wire.span-equals? raw (& entry.name) "server-sig-algs")
-                  (set! present true)
-                  (set! value entry.value))]))
-          (unless
-            done
-            (let
-              [tail body]
-              [more true]
-              (while more
-                (match (kex.next-extension! (&mut tail) raw lim)
-                  [(End) (set! more false)]
-                  [(Invalid _) (return (InvalidExtensions))]
-                  [(Entry entry)
-                    (when
-                      (< (insertion-point raw (& batch) used (& entry.name)) 0)
-                      (return (InvalidExtensions)))])))))))
+    (while true
+      (match (kex.next-extension! (&mut cursor) raw lim)
+        [(Invalid _) (return (InvalidExtensions))]
+        [(End) (break)]
+        [(Entry entry)
+          (+= visited 1)
+          (when
+            (wire.span-equals? raw (& entry.name) "server-sig-algs")
+            (set! present true)
+            (set! value entry.value))]))
+    (unless (unique-names? body raw lim visited) (return (InvalidExtensions)))
     (let
       [d (wire.decoder-sub (& value))]
       [n

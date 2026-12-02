@@ -84901,6 +84901,10 @@
           (tc-struct-get-selected-id ctx env receiver-ty field-id))]
       [(Err message) (Err message)])))
 
+;; A value tagged with a reference's lifetime (a view binder, not an arena
+;; value: `tc-selected-view-binder-type?`) is reached through that reference,
+;; so a `&mut` stored in it reborrows for at most the tag's lifetime
+;; (`tc-borrow-place-projected-type`, #10394).
 (define (tc-borrow-place-var-by-value
   [env : TcTypeEnv]
   [name : i64]
@@ -84909,11 +84913,12 @@
     [(Some region)
       (let
         [referent : ast.AstType (tc-borrow-referent-type ty)]
+        [view? : bool (not (tc-selected-arena-region? env region))]
         ;; Borrowing an arena-tagged `Box` binder itself borrows its frame
         ;; slot (not the arena-allocated contents reached through `deref`).
         [local-box-slot? : bool
           (and
-            (tc-selected-arena-region? env region)
+            (not view?)
             (match (& referent)
               [(ast.AstType.Box _) true]
               [_ false]))]
@@ -84924,7 +84929,7 @@
               region)
             referent
             false
-            false)))]
+            view?)))]
     [(No) (Ok (TcBorrowPlace name (tc-borrow-referent-type ty) false false))]))
 
 (define (tc-reference-containing-place-borrow-ok? [ty : ast.AstType]) : bool
@@ -124614,7 +124619,7 @@
         [path : String
           (tli_hydrate.tli-hydrate-strip-stdlib-provenance-prefix
             (& (array-ref source-names.pool-slots provenance-id)))]
-        (match (cload.compiler-load-session-try-read-input-text (& path))
+        (match (cload.compiler-load-session-try-read-input-text (& path) true)
           [(ErrIoString _) (Unavailable unavailable)]
           [(OkIoString text)
             (if (not

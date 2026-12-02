@@ -2444,6 +2444,30 @@
 (cfg
   test
   (test
+    compiler-driver-diagnostic-source-read-failure
+    (let
+      [sources (driver.compiler-driver-diagnostic-sources-new)]
+      [diag
+        (cdiag.compiler-diagnostic-load
+          SourceRead
+          (cdiag.compiler-diagnostic-at-start "example.tl" "source unavailable"))]
+      [rendered
+        (driver.compiler-driver-render-source-diagnostic-from
+          (&mut sources)
+          diag)]
+      (test.assert-i64-eq
+        sources.count
+        0
+        "a rejected source is never requested for display")
+      (unless
+        (and
+          (string.contains (& rendered) "example.tl")
+          (string.contains (& rendered) "source unavailable"))
+        (io.panic "missing source read failure location or message")))))
+
+(cfg
+  test
+  (test
     compiler-driver-diagnostic-sources-interleaved-files
     (let
       [path-a : String

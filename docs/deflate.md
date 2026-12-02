@@ -1,8 +1,8 @@
-# Bounded raw DEFLATE decoding
+# Bounded raw DEFLATE
 
-For short reads, short writes, and backpressure, see the [bounded I/O adapters](decode-adapters.md).
+`(import stdlib.compress.deflate)` provides the raw format in [RFC 1951](https://www.rfc-editor.org/rfc/rfc1951.html). It supports stored, fixed-Huffman and dynamic-Huffman blocks, overlapping matches and history across blocks. Use the [zlib module](zlib.md) for RFC 1950 framing.
 
-`(import stdlib.compress.deflate)` provides the raw format in [RFC 1951](https://www.rfc-editor.org/rfc/rfc1951.html). It supports stored, fixed-Huffman and dynamic-Huffman blocks, overlapping matches and history across blocks. It does not parse zlib or gzip framing, encode data, or supply generic reader/writer adapters.
+For incremental decoding over short reads and writes, see the [bounded I/O adapters](decode-adapters.md).
 
 [`examples/deflate_decode.tl`](../examples/deflate_decode.tl) decodes a stored member and preserves its trailing `TAIL` bytes. Both it and the conformance corpus run natively on Linux and Windows at optimization levels 0, 1 and 2.
 
@@ -100,3 +100,95 @@ Tables reject oversubscription, missing end-of-block codes and invalid incomplet
 Public state fields are implementation state, not a serialization format. Do not edit them. Safe calls nevertheless validate shapes/scalars and check table-derived indices before use. Forged state cannot introduce unchecked decoder memory access; detected inconsistencies return `InvalidState`. No unsafe decoder helper is exposed through a safe wrapper.
 
 The incremental and one-shot entry-point signatures are unchanged. The implementation state now records whether the active alphabet is fixed and whether its preparation was charged; callers should continue to construct it through `decoder-new`. Functions prefixed `deflate-` are implementation helpers, including the storage-only run helpers, rather than independent decoding entry points.
+
+## Encoding
+
+`deflate.encode input (& options) (& limits)` returns `EncodeOk Encoded` or
+`EncodeErr EncodeError`. The success value owns its compressed `ByteBuf` and
+reports the number of uncompressed bytes consumed. The one-shot function drives
+the same streaming engine as `encoder-step!`.
+
+`default-encode-options` selects `Fixed` with 32768-byte blocks and a
+32768-byte history window. Construct `EncodeOptions mode block-bytes
+window-bytes` to select `Stored`, `Fixed` or `Dynamic`, set a block size from
+1 through 32768, or set a history window from 0 through 32768. A zero window
+disables matching. Stored blocks never need history.
+
+- Stored copies the payload and adds five bytes per block.
+- Fixed emits the RFC's canonical literal/length and distance codes. It uses
+  matches and needs a smaller workspace than dynamic.
+- Dynamic counts literal/length and distance symbols and builds canonical
+  Huffman codes for each block. Equal weights are ordered by symbol number,
+  followed by new nodes in the order they were merged. If a tree exceeds its
+  RFC depth limit, the encoder repeatedly halves and rounds up its nonzero
+  frequencies until it fits. Code lengths use the RFC's repeat symbols;
+  the tree descriptions incur an overhead on short or nearly random blocks.
+
+Fixed and dynamic use greedy longest matches of length 3 through 258. A
+three-byte hash chain visits at most 16 positions per token, newest first.
+For equal match lengths the nearest position wins. Positions from the
+preceding window are searched alongside the current block. The encoder rebuilds
+a fixed-size hash table per block. Larger blocks amortize this cost, while
+smaller blocks reduce input buffering and the time before output is available.
+
+### Streaming and finish
+
+`encoder-new (& options) (& limits)` constructs an `Encoder` or returns an
+`EncoderNewErr EncodeError`. To supply preset history, call
+`encoder-new-with-dictionary` with a borrowed dictionary as the last argument.
+The encoder copies at most the last `window-bytes` bytes before returning.
+Raw DEFLATE carries no dictionary identifier. To decode a raw member that
+uses that history, call `decoder-prime!` with prefix zero and the same dictionary
+before the first decode step. `encode-with-dictionary` is the one-shot version.
+
+`encoder-step! (&mut encoder) input output finish?` takes a borrowed input
+slice and mutable output slice. No call borrows either slice beyond its return
+or allocates additional encoder workspace. Read only the first `produced` bytes
+of output and resubmit input starting at `consumed`. Use `finish? = true` only
+when the supplied chunk ends the stream. On a retry, pass its unconsumed suffix
+and keep the same flag, even if the suffix is empty.
+
+- `EncodeNeedInput` means the encoder consumed the offered chunk and can
+  accept another chunk or an explicit finish with empty input.
+- `EncodeNeedOutput` means compressed bytes are pending. Drain the produced
+  prefix and provide output space. A zero-length output slice is allowed.
+- `EncodeDone` means the final block and its byte padding were emitted.
+- `EncodeFailed error` includes the first error kind and cumulative accepted
+  input and emitted output offsets. The emitted prefix is an incomplete member.
+
+Every full block is nonfinal. Finish emits one final block, which is empty if
+the input ended on a block boundary or supplied no bytes. This rule makes the
+bytes independent of input and output splits. The library treats the encoder
+fields as implementation state. Call `encoder-cancel!` to end an active stream
+with `EncodeCancelled`. Done and errors are terminal with zero additional
+progress on subsequent calls. Drop the owning arena to reclaim workspace.
+
+### Encoder budgets
+
+`EncodeLimits` sets `max-input`, `max-output`, `max-work` and
+`max-memory`. Defaults are 64 MiB input, 128 MiB plus 4096 bytes of output,
+17179869184 work units and 1 MiB of workspace. All fields must be nonnegative.
+`InvalidEncodeOptions` covers invalid limits and block or window sizes.
+
+- Input and output limits count accepted and emitted bytes, respectively.
+  The corresponding errors are `EncodeInputLimit` and `EncodeOutputLimit`.
+  Dictionary bytes do not count as input.
+- Work includes constructor initialization and dictionary copying, byte
+  transfers, per-block tokenizing and serialization, hash-table rebuilding,
+  checked candidate comparisons and each Huffman tree construction pass.
+  Exhaustion produces `EncodeWorkLimit`. Charges count logical operations
+  and reserve work for bounded passes. Input and output splitting do not
+  add work charges.
+- Workspace is checked before allocation and includes the staged block,
+  retained history, compressed block, search tables, dynamic token buffer and
+  a fixed reserve for scratch and state. For default block and window sizes,
+  the budget charge is 69637 bytes in stored mode, 283648 bytes in fixed mode
+  and 459776 bytes in dynamic mode. Exhaustion produces `EncodeMemoryLimit`.
+
+The one-shot wrappers also grow their result buffers under `max-output`.
+Their retained backing arrays total less than three times that limit as
+described for decoding. A stream uses caller-provided output space. For low
+memory, keep using a reusable output chunk and drain each produced prefix.
+
+See [encoder fixtures and measurements](deflate-encode-fixtures.md) for the
+independent reference vectors and the measured compression and work tradeoffs.

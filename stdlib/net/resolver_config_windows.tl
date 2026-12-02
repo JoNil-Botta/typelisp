@@ -1,6 +1,6 @@
 ;# Windows system resolver snapshot factory. Explicit callers use
 ;# resolver_config.from-explicit, which has no host dependencies.
-(import stdlib.net.resolver_adapters_windows as adapters)
+(import stdlib.net.resolver_config.adapters_windows as adapters)
 (import stdlib.net.resolver_config as config)
 (cfg windows (import stdlib.net.resolver_hosts_windows as hosts))
 (cfg windows (import stdlib.net.resolver_iphelper_windows as helper))

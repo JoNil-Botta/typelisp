@@ -179,7 +179,7 @@
   (if (= fault 21)
     (ResolverConfigErr
       (config.ConfigError (ConfigResolv) 0 0 (ConfigUnavailable) 232))
-    (ResolverConfigOk (config.finish-config (config.empty-config data)))))
+    (ResolverConfigOk (config.from-hosts data))))
 
 (define (job [scenario : i64]) : i64
   (set! fault scenario)

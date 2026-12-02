@@ -142,7 +142,7 @@ so this section only maps the modules by area. Import a module with
   `net/http_trailer`, `net/http_trailer_policy`, `net/ip`, `net/tls_wire`,
   `net/dns_name`, `net/resolver_config`, `net/resolver_config_linux`,
   `net/resolver_config_windows`, `net/resolver_hosts_windows`,
-  `net/resolver_adapters_windows`, `net/resolver_iphelper_windows`,
+  `net/resolver_config/adapters_windows`, `net/resolver_iphelper_windows`,
   `net/resolver_policy`,
   `net/tls_transcript`,
   `net/url`, `net_windows_udp` (Windows x64 UDP capability),

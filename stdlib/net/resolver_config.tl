@@ -572,6 +572,10 @@
     builder.diagnostic-len
     builder.ignored-directives))
 
+;: Build a local-only snapshot from already parsed, owned hosts.
+(define (from-hosts [hosts : HostsSnapshot]) : ResolverConfig
+  (finish-config (empty-config hosts)))
+
 ;: Validate a server even if its public record was built without the constructor.
 ;: Only the unpublished local builder is mutated.
 (define (add-server!

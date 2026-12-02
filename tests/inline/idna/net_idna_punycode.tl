@@ -46,4 +46,59 @@
         (string.copy name)))))
 
 (define (main) : i64
+  (vector
+    "ليهمابتكلموشعربي؟"
+    "egbpdaj6bu4bxfgehfvwxn"
+    "RFC 3492 A")
+  (vector "他们为什么不说中文" "ihqwcrb4cv8a8dqg056pqjye" "RFC 3492 B")
+  (vector
+    "他們爲什麽不說中文"
+    "ihqwctvzc91f659drss3x8bo0yb"
+    "RFC 3492 C")
+  (vector
+    "Pročprostěnemluvíčesky"
+    "Proprostnemluvesky-uyb24dma41a"
+    "RFC 3492 D")
+  (vector
+    "למההםפשוטלאמדבריםעברית"
+    "4dbcagdahymbxekheh6e0a7fei0b"
+    "RFC 3492 E")
+  (vector
+    "यहलोगहिन्दीक्योंनहींबोलसकतेहैं"
+    "i1baa7eci9glrd9b2ae1bj0hfcgg6iyaf8o0a1dig0cd"
+    "RFC 3492 F")
+  (vector
+    "なぜみんな日本語を話してくれないのか"
+    "n8jok5ay5dzabd5bym9f0cm5685rrjetr6pdxa"
+    "RFC 3492 G")
+  (vector
+    "세계의모든사람들이한국어를이해한다면얼마나좋을까"
+    "989aomsvi5e83db1d2a355cv1e0vak1dwrv93d5xbh15a0dt30a5jpsd879ccm6fea98c"
+    "RFC 3492 H")
+  (vector
+    "почемужеонинеговорятпорусски"
+    "b1abfaaepdrnnbgefbadotcwatmq2g4l"
+    "RFC 3492 I")
+  (vector
+    "PorquénopuedensimplementehablarenEspañol"
+    "PorqunopuedensimplementehablarenEspaol-fmd56a"
+    "RFC 3492 J")
+  (vector
+    "TạisaohọkhôngthểchỉnóitiếngViệt"
+    "TisaohkhngthchnitingVit-kjcr8268qyxafd2f1b9g"
+    "RFC 3492 K")
+  (vector "3年B組金八先生" "3B-ww4c5e180e575a65lsy2b" "RFC 3492 L")
+  (vector
+    "安室奈美恵-with-SUPER-MONKEYS"
+    "-with-SUPER-MONKEYS-pc58ag80a8qai00g7n9n"
+    "RFC 3492 M")
+  (vector
+    "Hello-Another-Way-それぞれの場所"
+    "Hello-Another-Way--fc4qua05auwb3674vfr0b"
+    "RFC 3492 N")
+  (vector "ひとつ屋根の下2" "2-u9tlzr9756bt3uc0v" "RFC 3492 O")
+  (vector "MajiでKoiする5秒前" "MajiKoi5-783gue6qz075azm5e" "RFC 3492 P")
+  (vector "パフィーdeルンバ" "de-jg4avhby1noc0d" "RFC 3492 Q")
+  (vector "そのスピードで" "d9juau41awczczp" "RFC 3492 R")
+  (vector "-> $1.00 <-" "-> $1.00 <--" "RFC 3492 S")
   0)

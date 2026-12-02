@@ -140,6 +140,8 @@ so this section only maps the modules by area. Import a module with
   `net/http_types`, `net/http_head_codec`,
   `net/http_trailer`, `net/http_trailer_policy`, `net/ip`, `net/tls_wire`,
   `net/dns_name`, `net/resolver_config`, `net/resolver_config_linux`,
+  `net/resolver_config_windows`, `net/resolver_hosts_windows`,
+  `net/resolver_adapters_windows`, `net/resolver_iphelper_windows`,
   `net/resolver_policy`,
   `net/tls_transcript`,
   `net/url`, `net_windows_winsock`, `ssh_known_hosts_parse`, `ssh_wire_core`,
@@ -269,6 +271,13 @@ hermetic adapters/tests; `read-source-path` permits filesystem fixtures and
 reports the corresponding logical source path. A successful call returns one
 complete replacement; any error leaves the caller's existing state untouched.
 There is no watcher, resolver state swap or DNS exchange in these modules.
+
+On Windows x64, `net/resolver_config_windows.load-system` returns the same
+`ResolverConfigResult`. It reads the System32 hosts file through a UTF-16
+path, then queries a process-lifetime System32 IP Helper capability. Eligible
+adapters contribute DNS servers and suffixes in encounter order, including
+IPv6 scope IDs. The factory copies a complete snapshot out of temporary
+storage. Explicit callers use `resolver_config.from-explicit` on either host.
 
 `net/resolver_policy.plan` takes a snapshot, borrowed host text and a
 `FamilyPolicy` and returns an owned plan. Strict IP literals take precedence.

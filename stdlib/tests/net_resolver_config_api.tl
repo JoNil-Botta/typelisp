@@ -124,7 +124,13 @@
     [(ConfigInvalidPort) 12]
     [(ConfigInvalidScope) 13]
     [(ConfigInvalidTimeout) 14]
-    [(ConfigUnavailable) 15]))
+    [(ConfigUnavailable) 15]
+    [(ConfigAdapterNoData) 16]
+    [(ConfigAdapterUnassociated) 17]
+    [(ConfigAdapterInvalidParameter) 18]
+    [(ConfigAdapterOutOfMemory) 19]
+    [(ConfigAdapterLimit) 20]
+    [(ConfigMalformedAdapter) 21]))
 
 (define (expect-host-error [source : String] [kind : i64] [line : i64]) : unit
   (match (config.parse-hosts (byte_buf.str-as-bytes (& source)))
@@ -416,7 +422,9 @@
         (byte_buf.append-string
           (byte_buf.new)
           "nameserver ::1\nsearch injected.example"))]
-    [(ConfigExplicit) (ConfigBytesErr (linux.unavailable source 22))]))
+    [(ConfigExplicit) (ConfigBytesErr (linux.unavailable source 22))]
+    [(ConfigWindowsHosts) (ConfigBytesErr (linux.unavailable source 22))]
+    [(ConfigAdapters) (ConfigBytesErr (linux.unavailable source 22))]))
 
 (define (failed-source [source : config.ConfigSource]) : linux.ConfigBytesResult
   (match source

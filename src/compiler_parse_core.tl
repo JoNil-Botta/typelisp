@@ -4,6 +4,7 @@
 ;; compile_smoke AST. It stays parser-only: the later selfhost passes consume
 ;; the parsed `AstProgram` for typechecking/lowering.
 (import stdlib.iterator)
+(import stdlib.comptime)
 (import compiler_owned_view as owned_view)
 (import stdlib.str_cat_runtime as str_cat)
 (import compiler_intern as ci)
@@ -999,14 +1000,15 @@
     compiler-parse-semantic-origin-lookup-order))
 
 ;; The head slot of KEY: its occupied slot, or the free slot where it belongs.
-(define (compiler-parse-origin-alias-head-slot [key : i64]) : i64
+(define (compiler-parse-origin-alias-head-slot-in
+  [heads : (& (__tl_dyn-array CompilerParseOriginAliasHead))]
+  [key : i64]) : i64
   (let
-    [capacity : i64 (array-length compiler-parse-origin-alias-heads)]
+    [capacity : i64 (array-length heads)]
     [cursor : i64 (compiler-parse-semantic-origin-lookup-hash 3 key 0 capacity)]
     (for [probes (iterator.range 0 capacity)]
       (let
-        [head : CompilerParseOriginAliasHead
-          (array-ref compiler-parse-origin-alias-heads cursor)]
+        [head : CompilerParseOriginAliasHead (array-ref heads cursor)]
         (if (or
           (!= head.generation compiler-parse-semantic-origin-lookup-generation)
           (= head.key key))
@@ -1014,50 +1016,52 @@
           (set! cursor (bit-and (+ cursor 1) (- capacity 1))))))
     cursor))
 
+(define (compiler-parse-origin-alias-head-slot [key : i64]) : i64
+  (compiler-parse-origin-alias-head-slot-in
+    (& compiler-parse-origin-alias-heads)
+    key))
+
 (define (compiler-parse-origin-alias-heads-grow!) : unit
   (let
-    [old : (__tl_dyn-array CompilerParseOriginAliasHead)
-      (owned_view.compiler-owned-shared-view compiler-parse-origin-alias-heads)]
-    [old-capacity : i64 (array-length old)]
+    [old-capacity : i64 (array-length compiler-parse-origin-alias-heads)]
     [next-capacity : i64
       (if (< old-capacity 1)
         64
         (* old-capacity 2))]
-    (set!
-      compiler-parse-origin-alias-heads
+    [next
       (in-arena
         (unsafe
           (arena.from-raw-handle compiler-parse-semantic-origin-lookup-arena))
-        (__tl_make-array CompilerParseOriginAliasHead next-capacity)))
+        (__tl_make-array CompilerParseOriginAliasHead next-capacity))]
     (for [old-index (iterator.range 0 old-capacity)]
       (let
-        [head : CompilerParseOriginAliasHead (array-ref old old-index)]
+        [head : CompilerParseOriginAliasHead
+          (array-ref compiler-parse-origin-alias-heads old-index)]
         (when
           (= head.generation compiler-parse-semantic-origin-lookup-generation)
           (set!
             (array-ref
-              compiler-parse-origin-alias-heads
-              (compiler-parse-origin-alias-head-slot head.key))
-            head))))))
+              next
+              (compiler-parse-origin-alias-head-slot-in (& next) head.key))
+            head))))
+    (set! compiler-parse-origin-alias-heads next)))
 
 (define (compiler-parse-origin-alias-runs-grow!) : unit
   (let
-    [old : (__tl_dyn-array CompilerParseOriginAliasRun)
-      (owned_view.compiler-owned-shared-view compiler-parse-origin-alias-runs)]
     [next-capacity : i64
-      (if (< (array-length old) 1)
+      (if (< (array-length compiler-parse-origin-alias-runs) 1)
         64
-        (* (array-length old) 2))]
-    (set!
-      compiler-parse-origin-alias-runs
+        (* (array-length compiler-parse-origin-alias-runs) 2))]
+    [next
       (in-arena
         (unsafe
           (arena.from-raw-handle compiler-parse-semantic-origin-lookup-arena))
-        (__tl_make-array CompilerParseOriginAliasRun next-capacity)))
+        (__tl_make-array CompilerParseOriginAliasRun next-capacity))]
     (for [index (iterator.range 0 compiler-parse-origin-alias-run-len)]
       (set!
-        (array-ref compiler-parse-origin-alias-runs index)
-        (array-ref old index)))))
+        (array-ref next index)
+        (array-ref compiler-parse-origin-alias-runs index)))
+    (set! compiler-parse-origin-alias-runs next)))
 
 ;; Record one alias run as the newest run of KEY.
 (define (compiler-parse-origin-alias-insert!
@@ -1143,24 +1147,24 @@
   (when
     (> count (array-length compiler-parse-origin-segments))
     (let
-      [old : (__tl_dyn-array CompilerParseOriginSegment)
-        (owned_view.compiler-owned-shared-view compiler-parse-origin-segments)]
       [capacity : i64
-        (if (< (array-length old) 1)
+        (if (< (array-length compiler-parse-origin-segments) 1)
           64
-          (array-length old))]
+          (array-length compiler-parse-origin-segments))]
       (while (< capacity count)
         (set! capacity (* capacity 2)))
-      (set!
-        compiler-parse-origin-segments
-        (in-arena
-          (unsafe
-            (arena.from-raw-handle compiler-parse-semantic-origin-lookup-arena))
-          (__tl_make-array CompilerParseOriginSegment capacity)))
-      (for [index (iterator.range 0 compiler-parse-origin-segment-len)]
-        (set!
-          (array-ref compiler-parse-origin-segments index)
-          (array-ref old index))))))
+      (let
+        [next
+          (in-arena
+            (unsafe
+              (arena.from-raw-handle
+                compiler-parse-semantic-origin-lookup-arena))
+            (__tl_make-array CompilerParseOriginSegment capacity))]
+        (for [index (iterator.range 0 compiler-parse-origin-segment-len)]
+          (set!
+            (array-ref next index)
+            (array-ref compiler-parse-origin-segments index)))
+        (set! compiler-parse-origin-segments next)))))
 
 (define (compiler-parse-origin-segments-push!
   [start : i64]
@@ -2268,14 +2272,6 @@
   (Ok i64)
   (Err String))
 
-(defstruct AstExprPair
-  (first i64)
-  (second i64))
-
-(defenum ResultAstExprPair
-  (Ok AstExprPair)
-  (Err String))
-
 (defenum ResultAstExprList
   (Ok ast.AstExprList)
   (Err String))
@@ -3001,440 +2997,219 @@
       result]
     [_ result]))
 
+;; Emit one scalar tag accessor per primary spelling and straight-line
+;; bindings in registration order. Alias rows reuse an existing accessor.
+(defmacro (define-parse-dispatch [function : Expr] [rows : Expr ...]) : Decls
+  (let
+    [decls : ExprList (comptime.expr-list-empty)]
+    [bindings : ExprList (comptime.expr-list-empty)]
+    [index : i64 (comptime.expr-list-length rows)]
+    (while (> index 0)
+      (set! index (- index 1))
+      (match (comptime.expr-list-nth rows index)
+        [(Expr.Call tag fields)
+          (let
+            [spelling : Expr (comptime.expr-list-nth fields 0)]
+            (when
+              (= (comptime.expr-list-length fields) 2)
+              (let
+                [value : Expr (comptime.expr-list-nth fields 1)]
+                (set!
+                  decls
+                  (comptime.expr-list-cons
+                    `(define (,tag) : i64
+                      ,value)
+                    decls))))
+            (set!
+              bindings
+              (comptime.expr-list-cons
+                `(set! out (compiler-parse-dispatch-bind out ,spelling (,tag)))
+                bindings)))]
+        [_ (comptime-error "expected (tag spelling [value])")]))
+    `(begin
+      ,@decls
+      (define (,function [out : sym_i64_env.SymI64Env]) : sym_i64_env.SymI64Env
+        ,@bindings
+        out))))
+
+(define-parse-dispatch
+  compiler-parse-dispatch-binops
+  (compiler-parse-tag-bin-add "+" 10)
+  (compiler-parse-tag-bin-sub "-" 11)
+  (compiler-parse-tag-bin-mul "*" 12)
+  (compiler-parse-tag-bin-div "/" 13)
+  (compiler-parse-tag-bin-mod "%" 14)
+  (compiler-parse-tag-bin-eq "=" 15)
+  (compiler-parse-tag-bin-ne "!=" 16)
+  (compiler-parse-tag-bin-lt "<" 17)
+  (compiler-parse-tag-bin-le "<=" 18)
+  (compiler-parse-tag-bin-gt ">" 19)
+  (compiler-parse-tag-bin-ge ">=" 20)
+  (compiler-parse-tag-bin-bit-and "bit-and" 23)
+  (compiler-parse-tag-bin-bit-or "bit-or" 24)
+  (compiler-parse-tag-bin-bit-xor "bit-xor" 25)
+  (compiler-parse-tag-bin-shl "shl" 26)
+  (compiler-parse-tag-bin-shr "shr" 27))
+
+(define-parse-dispatch
+  compiler-parse-dispatch-unops
+  (compiler-parse-tag-un-not "not" 40)
+  (compiler-parse-tag-un-neg "neg" 41)
+  (compiler-parse-tag-un-bit-not "bit-not" 42))
+
+(define-parse-dispatch
+  compiler-parse-dispatch-types
+  (compiler-parse-tag-ty-i64 "i64" 100)
+  (compiler-parse-tag-ty-i32 "i32" 101)
+  (compiler-parse-tag-ty-i16 "i16" 102)
+  (compiler-parse-tag-ty-i8 "i8" 103)
+  (compiler-parse-tag-ty-u64 "u64" 104)
+  (compiler-parse-tag-ty-u32 "u32" 105)
+  (compiler-parse-tag-ty-u16 "u16" 106)
+  (compiler-parse-tag-ty-u8 "u8" 107)
+  (compiler-parse-tag-ty-f64 "f64" 108)
+  (compiler-parse-tag-ty-f32 "f32" 109)
+  (compiler-parse-tag-ty-bool "bool" 110)
+  (compiler-parse-tag-ty-char "char" 111)
+  (compiler-parse-tag-ty-string "String" 112)
+  (compiler-parse-tag-ty-str "str" 116)
+  (compiler-parse-tag-ty-bytes "bytes" 117)
+  (compiler-parse-tag-unit "unit" 113)
+  (compiler-parse-tag-ty-never "never" 114)
+  (compiler-parse-tag-ty-func "->" 130)
+  (compiler-parse-tag-ty-c-func "CFunc" 141)
+  (compiler-parse-tag-ty-tuple "Tuple" 131)
+  (compiler-parse-tag-ty-array "Array" 132)
+  (compiler-parse-tag-ty-region "in" 133)
+  (compiler-parse-tag-ty-ptr "Ptr" 134)
+  (compiler-parse-tag-ty-mut-ptr "MutPtr" 135)
+  (compiler-parse-tag-ty-ref "&" 136)
+  (compiler-parse-tag-ty-mut-ref "&mut" 137)
+  (compiler-parse-tag-ty-box "Box" 138)
+  (compiler-parse-tag-ty-dyn-array "__tl_dyn-array" 139)
+  ;; Borrowed slices are deliberately assigned a fresh parser tag so the
+  ;; existing type tags remain stable for macro/serialized AST consumers.
+  (compiler-parse-tag-ty-slice "Slice" 140))
+
+(define-parse-dispatch
+  compiler-parse-dispatch-exprs
+  (compiler-parse-tag-expr-if "if" 200)
+  (compiler-parse-tag-expr-let "let" 201)
+  (compiler-parse-tag-expr-lambda "lambda" 202)
+  (compiler-parse-tag-expr-while "while" 203)
+  (compiler-parse-tag-expr-begin "begin" 204)
+  (compiler-parse-tag-expr-unsafe "unsafe" 254)
+  (compiler-parse-tag-expr-set "set!" 205)
+  (compiler-parse-tag-expr-replace "replace!" 314)
+  (compiler-parse-tag-expr-ann "ann" 206)
+  (compiler-parse-tag-expr-cast "cast" 207)
+  (compiler-parse-tag-expr-tuple "tuple" 220)
+  (compiler-parse-tag-expr-tuple-ref "tuple-ref" 221)
+  (compiler-parse-tag-expr-array "array" 222)
+  (compiler-parse-tag-expr-fixed-make-array "make-array" 315)
+  (compiler-parse-tag-expr-make-array "__tl_make-array" 223)
+  (compiler-parse-tag-expr-array-ref "array-ref" 240)
+  (compiler-parse-tag-expr-array-ref "__tl_array-ref")
+  ;; Removed public place spellings retain parser tags solely to produce focused
+  ;; migration diagnostics. Private/internal aliases keep their existing tags.
+  (compiler-parse-tag-expr-retired-array-set "array-set!" 310)
+  (compiler-parse-tag-expr-array-set "__tl_array-set!" 241)
+  (compiler-parse-tag-expr-retired-array-push "array-push!" 316)
+  (compiler-parse-tag-expr-array-push "__tl_array-push!" 262)
+  (compiler-parse-tag-expr-retired-array-take "array-take!" 305)
+  (compiler-parse-tag-expr-array-take "__tl_array-take!" 303)
+  (compiler-parse-tag-expr-for-owned-state "__tl_for-owned-state" 306)
+  (compiler-parse-tag-expr-for-owned-step "__tl_for-owned-step" 307)
+  (compiler-parse-tag-expr-for-owned-step-typed "__tl_for-owned-step-typed" 308)
+  (compiler-parse-tag-expr-match "match" 244)
+  (compiler-parse-tag-expr-foreach "foreach" 245)
+  (compiler-parse-tag-expr-spmd-reduce "spmd-reduce" 250)
+  (compiler-parse-tag-expr-spmd-scan "spmd-scan" 294)
+  (compiler-parse-tag-expr-spmd-compact "spmd-compact" 318)
+  (compiler-parse-tag-expr-spmd-broadcast "spmd-broadcast" 290)
+  (compiler-parse-tag-expr-spmd-shuffle "spmd-shuffle" 297)
+  (compiler-parse-tag-expr-spmd-program-index "program-index" 295)
+  (compiler-parse-tag-expr-spmd-program-count "program-count" 296)
+  (compiler-parse-tag-expr-foreach-active "foreach-active" 319)
+  (compiler-parse-tag-expr-lane-value "lane-value" 320)
+  (compiler-parse-tag-expr-retired-struct-get "struct-get" 309)
+  (compiler-parse-tag-expr-struct-get "__tl_struct-get" 246)
+  (compiler-parse-tag-expr-retired-struct-set "struct-set" 313)
+  (compiler-parse-tag-expr-retired-struct-set "struct-set!")
+  (compiler-parse-tag-expr-comptime "comptime" 247)
+  (compiler-parse-tag-expr-with-region "with-arena" 248)
+  (compiler-parse-tag-expr-with-escape "with-escape" 269)
+  (compiler-parse-tag-expr-with-scratch "with-scratch" 293)
+  (compiler-parse-tag-expr-in-arena "in-arena" 291)
+  (compiler-parse-tag-expr-type-literal "type" 249)
+  ;; `init` was removed as a form; the tag only classifies `(init)` and
+  ;; `(init : T)` so the parser can name their replacement. `(init arg ...)`
+  ;; remains an ordinary call.
+  (compiler-parse-tag-expr-retired-init "init" 288)
+  (compiler-parse-tag-expr-try "try" 251)
+  (compiler-parse-tag-expr-return "return" 270)
+  (compiler-parse-tag-expr-break "break" 298)
+  (compiler-parse-tag-expr-continue "continue" 299)
+  (compiler-parse-tag-expr-ptr-null "ptr-null" 252)
+  (compiler-parse-tag-expr-ptr-null-check "ptr-null?" 253)
+  (compiler-parse-tag-expr-ptr-read "ptr-read" 256)
+  (compiler-parse-tag-expr-ptr-write "ptr-write!" 257)
+  (compiler-parse-tag-expr-ptr-offset "ptr-offset" 258)
+  (compiler-parse-tag-expr-ptr-cast "ptr-cast" 259)
+  (compiler-parse-tag-expr-ptr-to-int "ptr->int" 260)
+  (compiler-parse-tag-expr-int-to-ptr "int->ptr" 261)
+  (compiler-parse-tag-expr-ptr-addr-of "ptr-addr-of" 289)
+  (compiler-parse-tag-expr-box "box" 263)
+  (compiler-parse-tag-expr-retired-box-get "box-get" 311)
+  (compiler-parse-tag-expr-box-get "__tl_box-get" 264)
+  (compiler-parse-tag-expr-retired-box-take "box-take" 312)
+  (compiler-parse-tag-expr-box-take "__tl_box-take" 292)
+  (compiler-parse-tag-expr-deref "deref" 304)
+  (compiler-parse-tag-expr-string-data "string-data" 276)
+  (compiler-parse-tag-expr-string-from-bytes "string-from-bytes" 277)
+  (compiler-parse-tag-expr-retired-array-data "array-data" 317)
+  (compiler-parse-tag-expr-array-data "__tl_array-data" 278)
+  (compiler-parse-tag-expr-with-resource "with" 255)
+  (compiler-parse-tag-expr-quote "quote" 265)
+  (compiler-parse-tag-expr-quasiquote "quasiquote" 266)
+  (compiler-parse-tag-expr-unquote "unquote" 267)
+  (compiler-parse-tag-expr-unquote-splicing "unquote-splicing" 268))
+
+(define-parse-dispatch
+  compiler-parse-dispatch-patterns
+  (compiler-parse-tag-lit-true "true" 300)
+  (compiler-parse-tag-lit-false "false" 301)
+  (compiler-parse-tag-pattern-wildcard "_" 302))
+
+(define-parse-dispatch
+  compiler-parse-dispatch-decls
+  (compiler-parse-tag-decl-define "define" 400)
+  (compiler-parse-tag-decl-extern "extern" 401)
+  (compiler-parse-tag-decl-defenum "defenum" 402)
+  (compiler-parse-tag-decl-defstruct "defstruct" 403)
+  (compiler-parse-tag-decl-import "import" 404)
+  (compiler-parse-tag-decl-module "module" 406)
+  (compiler-parse-tag-decl-test "test" 407)
+  (compiler-parse-tag-decl-defmacro "defmacro" 408)
+  (compiler-parse-tag-decl-include-str "include-str" 410)
+  (compiler-parse-tag-decl-include-str-comptime "include-str-comptime" 414)
+  (compiler-parse-tag-decl-include-str-lzss "include-str-lzss" 415)
+  (compiler-parse-tag-decl-removed-compressed-include
+    (& (compiler-parse-removed-compressed-include-name))
+    416)
+  (compiler-parse-tag-decl-include-bin "include-bin" 413)
+  (compiler-parse-tag-decl-defdispatch "defdispatch" 411))
+
 (define (compiler-parse-tag-unknown) : i64
   0)
 
-(define (compiler-parse-tag-bin-add) : i64
-  10)
-
-(define (compiler-parse-tag-bin-sub) : i64
-  11)
-
-(define (compiler-parse-tag-bin-mul) : i64
-  12)
-
-(define (compiler-parse-tag-bin-div) : i64
-  13)
-
-(define (compiler-parse-tag-bin-mod) : i64
-  14)
-
-(define (compiler-parse-tag-bin-eq) : i64
-  15)
-
-(define (compiler-parse-tag-bin-ne) : i64
-  16)
-
-(define (compiler-parse-tag-bin-lt) : i64
-  17)
-
-(define (compiler-parse-tag-bin-le) : i64
-  18)
-
-(define (compiler-parse-tag-bin-gt) : i64
-  19)
-
-(define (compiler-parse-tag-bin-ge) : i64
-  20)
-
-(define (compiler-parse-tag-bin-bit-and) : i64
-  23)
-
-(define (compiler-parse-tag-bin-bit-or) : i64
-  24)
-
-(define (compiler-parse-tag-bin-bit-xor) : i64
-  25)
-
-(define (compiler-parse-tag-bin-shl) : i64
-  26)
-
-(define (compiler-parse-tag-bin-shr) : i64
-  27)
-
-(define (compiler-parse-tag-un-not) : i64
-  40)
-
-(define (compiler-parse-tag-un-neg) : i64
-  41)
-
-(define (compiler-parse-tag-un-bit-not) : i64
-  42)
-
-(define (compiler-parse-tag-ty-i64) : i64
-  100)
-
-(define (compiler-parse-tag-ty-i32) : i64
-  101)
-
-(define (compiler-parse-tag-ty-i16) : i64
-  102)
-
-(define (compiler-parse-tag-ty-i8) : i64
-  103)
-
-(define (compiler-parse-tag-ty-u64) : i64
-  104)
-
-(define (compiler-parse-tag-ty-u32) : i64
-  105)
-
-(define (compiler-parse-tag-ty-u16) : i64
-  106)
-
-(define (compiler-parse-tag-ty-u8) : i64
-  107)
-
-(define (compiler-parse-tag-ty-f64) : i64
-  108)
-
-(define (compiler-parse-tag-ty-f32) : i64
-  109)
-
-(define (compiler-parse-tag-ty-bool) : i64
-  110)
-
-(define (compiler-parse-tag-ty-char) : i64
-  111)
-
-(define (compiler-parse-tag-ty-string) : i64
-  112)
-
-(define (compiler-parse-tag-ty-str) : i64
-  116)
-
-(define (compiler-parse-tag-ty-bytes) : i64
-  117)
-
-(define (compiler-parse-tag-unit) : i64
-  113)
-
-(define (compiler-parse-tag-ty-never) : i64
-  114)
-
 (define (compiler-parse-tag-ty-expr) : i64
   115)
-
-(define (compiler-parse-tag-ty-func) : i64
-  130)
-
-(define (compiler-parse-tag-ty-tuple) : i64
-  131)
-
-(define (compiler-parse-tag-ty-array) : i64
-  132)
-
-(define (compiler-parse-tag-ty-region) : i64
-  133)
-
-(define (compiler-parse-tag-ty-ptr) : i64
-  134)
-
-(define (compiler-parse-tag-ty-mut-ptr) : i64
-  135)
-
-(define (compiler-parse-tag-ty-ref) : i64
-  136)
-
-(define (compiler-parse-tag-ty-mut-ref) : i64
-  137)
-
-(define (compiler-parse-tag-ty-box) : i64
-  138)
-
-(define (compiler-parse-tag-ty-dyn-array) : i64
-  139)
-
-;; Borrowed slices are deliberately assigned a fresh parser tag so the
-;; existing type tags remain stable for macro/serialized AST consumers.
-(define (compiler-parse-tag-ty-slice) : i64
-  140)
-
-(define (compiler-parse-tag-ty-c-func) : i64
-  141)
-
-(define (compiler-parse-tag-expr-if) : i64
-  200)
-
-(define (compiler-parse-tag-expr-let) : i64
-  201)
-
-(define (compiler-parse-tag-expr-lambda) : i64
-  202)
-
-(define (compiler-parse-tag-expr-while) : i64
-  203)
-
-(define (compiler-parse-tag-expr-begin) : i64
-  204)
-
-(define (compiler-parse-tag-expr-unsafe) : i64
-  254)
-
-(define (compiler-parse-tag-expr-set) : i64
-  205)
-
-(define (compiler-parse-tag-expr-ann) : i64
-  206)
-
-(define (compiler-parse-tag-expr-cast) : i64
-  207)
-
-(define (compiler-parse-tag-expr-tuple) : i64
-  220)
-
-(define (compiler-parse-tag-expr-tuple-ref) : i64
-  221)
-
-(define (compiler-parse-tag-expr-array) : i64
-  222)
-
-(define (compiler-parse-tag-expr-make-array) : i64
-  223)
-
-(define (compiler-parse-tag-expr-array-ref) : i64
-  240)
-
-(define (compiler-parse-tag-expr-array-set) : i64
-  241)
-
-(define (compiler-parse-tag-expr-array-push) : i64
-  262)
-
-(define (compiler-parse-tag-expr-array-take) : i64
-  303)
-
-(define (compiler-parse-tag-expr-replace) : i64
-  314)
-
-(define (compiler-parse-tag-expr-for-owned-state) : i64
-  306)
-
-(define (compiler-parse-tag-expr-for-owned-step) : i64
-  307)
-
-(define (compiler-parse-tag-expr-for-owned-step-typed) : i64
-  308)
-
-;; Removed public place spellings retain parser tags solely to produce focused
-;; migration diagnostics. Private/internal aliases keep their existing tags.
-(define (compiler-parse-tag-expr-retired-struct-get) : i64
-  309)
-
-(define (compiler-parse-tag-expr-retired-array-set) : i64
-  310)
-
-(define (compiler-parse-tag-expr-retired-box-get) : i64
-  311)
-
-(define (compiler-parse-tag-expr-retired-box-take) : i64
-  312)
-
-(define (compiler-parse-tag-expr-retired-struct-set) : i64
-  313)
-
-(define (compiler-parse-tag-expr-fixed-make-array) : i64
-  315)
-
-(define (compiler-parse-tag-expr-retired-array-push) : i64
-  316)
-
-(define (compiler-parse-tag-expr-retired-array-data) : i64
-  317)
-
-(define (compiler-parse-tag-expr-retired-array-take) : i64
-  305)
 
 ;; Quote templates retain syntax that is not an ordinary expression at depth
 ;; zero, including legacy nodes and body-splice list positions.
 (define compiler-parse-quote-depth : i64
   0)
-
-(define (compiler-parse-tag-expr-match) : i64
-  244)
-
-(define (compiler-parse-tag-expr-foreach) : i64
-  245)
-
-(define (compiler-parse-tag-expr-struct-get) : i64
-  246)
-
-(define (compiler-parse-tag-expr-comptime) : i64
-  247)
-
-(define (compiler-parse-tag-expr-with-region) : i64
-  248)
-
-(define (compiler-parse-tag-expr-type-literal) : i64
-  249)
-
-;; `init` was removed as a form; the tag only classifies `(init)` and
-;; `(init : T)` so the parser can name their replacement. `(init arg ...)`
-;; remains an ordinary call.
-(define (compiler-parse-tag-expr-retired-init) : i64
-  288)
-
-(define (compiler-parse-tag-expr-spmd-reduce) : i64
-  250)
-
-(define (compiler-parse-tag-expr-spmd-scan) : i64
-  294)
-
-(define (compiler-parse-tag-expr-spmd-compact) : i64
-  318)
-
-(define (compiler-parse-tag-expr-spmd-broadcast) : i64
-  290)
-
-(define (compiler-parse-tag-expr-spmd-shuffle) : i64
-  297)
-
-(define (compiler-parse-tag-expr-spmd-program-index) : i64
-  295)
-
-(define (compiler-parse-tag-expr-spmd-program-count) : i64
-  296)
-
-(define (compiler-parse-tag-expr-foreach-active) : i64
-  319)
-
-(define (compiler-parse-tag-expr-lane-value) : i64
-  320)
-
-(define (compiler-parse-tag-expr-try) : i64
-  251)
-
-(define (compiler-parse-tag-expr-return) : i64
-  270)
-
-(define (compiler-parse-tag-expr-break) : i64
-  298)
-
-(define (compiler-parse-tag-expr-continue) : i64
-  299)
-
-(define (compiler-parse-tag-expr-ptr-null) : i64
-  252)
-
-(define (compiler-parse-tag-expr-ptr-null-check) : i64
-  253)
-
-(define (compiler-parse-tag-expr-with-resource) : i64
-  255)
-
-(define (compiler-parse-tag-expr-ptr-read) : i64
-  256)
-
-(define (compiler-parse-tag-expr-ptr-write) : i64
-  257)
-
-(define (compiler-parse-tag-expr-ptr-offset) : i64
-  258)
-
-(define (compiler-parse-tag-expr-ptr-cast) : i64
-  259)
-
-(define (compiler-parse-tag-expr-ptr-to-int) : i64
-  260)
-
-(define (compiler-parse-tag-expr-int-to-ptr) : i64
-  261)
-
-(define (compiler-parse-tag-expr-ptr-addr-of) : i64
-  289)
-
-(define (compiler-parse-tag-expr-box) : i64
-  263)
-
-(define (compiler-parse-tag-expr-box-get) : i64
-  264)
-
-(define (compiler-parse-tag-expr-box-take) : i64
-  292)
-
-(define (compiler-parse-tag-expr-deref) : i64
-  304)
-
-(define (compiler-parse-tag-expr-string-data) : i64
-  276)
-
-(define (compiler-parse-tag-expr-string-from-bytes) : i64
-  277)
-
-(define (compiler-parse-tag-expr-array-data) : i64
-  278)
-
-(define (compiler-parse-tag-expr-quote) : i64
-  265)
-
-(define (compiler-parse-tag-expr-quasiquote) : i64
-  266)
-
-(define (compiler-parse-tag-expr-unquote) : i64
-  267)
-
-(define (compiler-parse-tag-expr-unquote-splicing) : i64
-  268)
-
-(define (compiler-parse-tag-expr-with-escape) : i64
-  269)
-
-(define (compiler-parse-tag-expr-with-scratch) : i64
-  293)
-
-(define (compiler-parse-tag-expr-in-arena) : i64
-  291)
-
-(define (compiler-parse-tag-lit-true) : i64
-  300)
-
-(define (compiler-parse-tag-lit-false) : i64
-  301)
-
-(define (compiler-parse-tag-pattern-wildcard) : i64
-  302)
-
-(define (compiler-parse-tag-decl-define) : i64
-  400)
-
-(define (compiler-parse-tag-decl-extern) : i64
-  401)
-
-(define (compiler-parse-tag-decl-defenum) : i64
-  402)
-
-(define (compiler-parse-tag-decl-defstruct) : i64
-  403)
-
-(define (compiler-parse-tag-decl-import) : i64
-  404)
-
-(define (compiler-parse-tag-decl-module) : i64
-  406)
-
-(define (compiler-parse-tag-decl-test) : i64
-  407)
-
-(define (compiler-parse-tag-decl-defmacro) : i64
-  408)
-
-(define (compiler-parse-tag-decl-include-str) : i64
-  410)
-
-(define (compiler-parse-tag-decl-include-str-comptime) : i64
-  414)
-
-(define (compiler-parse-tag-decl-include-str-lzss) : i64
-  415)
-
-(define (compiler-parse-tag-decl-removed-compressed-include) : i64
-  416)
-
-(define (compiler-parse-tag-decl-include-bin) : i64
-  413)
-
-(define (compiler-parse-tag-decl-defdispatch) : i64
-  411)
 
 ;; Parser syntax is a closed set, but the scoped symbol environment stores it
 ;; as an immutable list. Keep that environment as the source of truth for cfg
@@ -3673,646 +3448,6 @@
           (ci.intern-compat-state-intern (&mut owner) name)))]
     (sym_i64_env.sym-i64-bind-id env name-id tag)))
 
-(define (compiler-parse-dispatch-binops [e : sym_i64_env.SymI64Env]) : sym_i64_env.SymI64Env
-  (let
-    [e1 : sym_i64_env.SymI64Env
-      (compiler-parse-dispatch-bind e "+" (compiler-parse-tag-bin-add))]
-    [e2 : sym_i64_env.SymI64Env
-      (compiler-parse-dispatch-bind e1 "-" (compiler-parse-tag-bin-sub))]
-    [e3 : sym_i64_env.SymI64Env
-      (compiler-parse-dispatch-bind e2 "*" (compiler-parse-tag-bin-mul))]
-    [e4 : sym_i64_env.SymI64Env
-      (compiler-parse-dispatch-bind e3 "/" (compiler-parse-tag-bin-div))]
-    [e5 : sym_i64_env.SymI64Env
-      (compiler-parse-dispatch-bind e4 "%" (compiler-parse-tag-bin-mod))]
-    [e6 : sym_i64_env.SymI64Env
-      (compiler-parse-dispatch-bind e5 "=" (compiler-parse-tag-bin-eq))]
-    [e7 : sym_i64_env.SymI64Env
-      (compiler-parse-dispatch-bind e6 "!=" (compiler-parse-tag-bin-ne))]
-    [e8 : sym_i64_env.SymI64Env
-      (compiler-parse-dispatch-bind e7 "<" (compiler-parse-tag-bin-lt))]
-    [e9 : sym_i64_env.SymI64Env
-      (compiler-parse-dispatch-bind e8 "<=" (compiler-parse-tag-bin-le))]
-    [e10 : sym_i64_env.SymI64Env
-      (compiler-parse-dispatch-bind e9 ">" (compiler-parse-tag-bin-gt))]
-    [e11 : sym_i64_env.SymI64Env
-      (compiler-parse-dispatch-bind e10 ">=" (compiler-parse-tag-bin-ge))]
-    [e12 : sym_i64_env.SymI64Env
-      (compiler-parse-dispatch-bind
-        e11
-        "bit-and"
-        (compiler-parse-tag-bin-bit-and))]
-    [e13 : sym_i64_env.SymI64Env
-      (compiler-parse-dispatch-bind
-        e12
-        "bit-or"
-        (compiler-parse-tag-bin-bit-or))]
-    [e14 : sym_i64_env.SymI64Env
-      (compiler-parse-dispatch-bind
-        e13
-        "bit-xor"
-        (compiler-parse-tag-bin-bit-xor))]
-    [e15 : sym_i64_env.SymI64Env
-      (compiler-parse-dispatch-bind e14 "shl" (compiler-parse-tag-bin-shl))]
-    (compiler-parse-dispatch-bind e15 "shr" (compiler-parse-tag-bin-shr))))
-
-(define (compiler-parse-dispatch-unops [e : sym_i64_env.SymI64Env]) : sym_i64_env.SymI64Env
-  (let
-    [e1 : sym_i64_env.SymI64Env
-      (compiler-parse-dispatch-bind e "not" (compiler-parse-tag-un-not))]
-    [e2 : sym_i64_env.SymI64Env
-      (compiler-parse-dispatch-bind e1 "neg" (compiler-parse-tag-un-neg))]
-    (compiler-parse-dispatch-bind e2 "bit-not" (compiler-parse-tag-un-bit-not))))
-
-(define (compiler-parse-dispatch-types [e : sym_i64_env.SymI64Env]) : sym_i64_env.SymI64Env
-  (let
-    [out : sym_i64_env.SymI64Env e]
-    (set!
-      out
-      (compiler-parse-dispatch-bind out "i64" (compiler-parse-tag-ty-i64)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind out "i32" (compiler-parse-tag-ty-i32)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind out "i16" (compiler-parse-tag-ty-i16)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind out "i8" (compiler-parse-tag-ty-i8)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind out "u64" (compiler-parse-tag-ty-u64)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind out "u32" (compiler-parse-tag-ty-u32)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind out "u16" (compiler-parse-tag-ty-u16)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind out "u8" (compiler-parse-tag-ty-u8)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind out "f64" (compiler-parse-tag-ty-f64)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind out "f32" (compiler-parse-tag-ty-f32)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind out "bool" (compiler-parse-tag-ty-bool)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind out "char" (compiler-parse-tag-ty-char)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind out "String" (compiler-parse-tag-ty-string)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind out "str" (compiler-parse-tag-ty-str)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind out "bytes" (compiler-parse-tag-ty-bytes)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind out "unit" (compiler-parse-tag-unit)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind out "never" (compiler-parse-tag-ty-never)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind out "->" (compiler-parse-tag-ty-func)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind out "CFunc" (compiler-parse-tag-ty-c-func)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind out "Tuple" (compiler-parse-tag-ty-tuple)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind out "Array" (compiler-parse-tag-ty-array)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind out "in" (compiler-parse-tag-ty-region)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind out "Ptr" (compiler-parse-tag-ty-ptr)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind
-        out
-        "MutPtr"
-        (compiler-parse-tag-ty-mut-ptr)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind out "&" (compiler-parse-tag-ty-ref)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind out "&mut" (compiler-parse-tag-ty-mut-ref)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind out "Box" (compiler-parse-tag-ty-box)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind
-        out
-        "__tl_dyn-array"
-        (compiler-parse-tag-ty-dyn-array)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind out "Slice" (compiler-parse-tag-ty-slice)))
-    out))
-
-(define (compiler-parse-dispatch-exprs [e : sym_i64_env.SymI64Env]) : sym_i64_env.SymI64Env
-  (let
-    [out : sym_i64_env.SymI64Env e]
-    (set!
-      out
-      (compiler-parse-dispatch-bind out "if" (compiler-parse-tag-expr-if)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind out "let" (compiler-parse-tag-expr-let)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind
-        out
-        "lambda"
-        (compiler-parse-tag-expr-lambda)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind out "while" (compiler-parse-tag-expr-while)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind out "begin" (compiler-parse-tag-expr-begin)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind
-        out
-        "unsafe"
-        (compiler-parse-tag-expr-unsafe)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind out "set!" (compiler-parse-tag-expr-set)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind
-        out
-        "replace!"
-        (compiler-parse-tag-expr-replace)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind out "ann" (compiler-parse-tag-expr-ann)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind out "cast" (compiler-parse-tag-expr-cast)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind out "tuple" (compiler-parse-tag-expr-tuple)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind
-        out
-        "tuple-ref"
-        (compiler-parse-tag-expr-tuple-ref)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind out "array" (compiler-parse-tag-expr-array)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind
-        out
-        "make-array"
-        (compiler-parse-tag-expr-fixed-make-array)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind
-        out
-        "__tl_make-array"
-        (compiler-parse-tag-expr-make-array)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind
-        out
-        "array-ref"
-        (compiler-parse-tag-expr-array-ref)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind
-        out
-        "__tl_array-ref"
-        (compiler-parse-tag-expr-array-ref)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind
-        out
-        "array-set!"
-        (compiler-parse-tag-expr-retired-array-set)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind
-        out
-        "__tl_array-set!"
-        (compiler-parse-tag-expr-array-set)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind
-        out
-        "array-push!"
-        (compiler-parse-tag-expr-retired-array-push)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind
-        out
-        "__tl_array-push!"
-        (compiler-parse-tag-expr-array-push)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind
-        out
-        "array-take!"
-        (compiler-parse-tag-expr-retired-array-take)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind
-        out
-        "__tl_array-take!"
-        (compiler-parse-tag-expr-array-take)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind
-        out
-        "__tl_for-owned-state"
-        (compiler-parse-tag-expr-for-owned-state)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind
-        out
-        "__tl_for-owned-step"
-        (compiler-parse-tag-expr-for-owned-step)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind
-        out
-        "__tl_for-owned-step-typed"
-        (compiler-parse-tag-expr-for-owned-step-typed)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind out "match" (compiler-parse-tag-expr-match)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind
-        out
-        "foreach"
-        (compiler-parse-tag-expr-foreach)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind
-        out
-        "spmd-reduce"
-        (compiler-parse-tag-expr-spmd-reduce)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind
-        out
-        "spmd-scan"
-        (compiler-parse-tag-expr-spmd-scan)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind
-        out
-        "spmd-compact"
-        (compiler-parse-tag-expr-spmd-compact)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind
-        out
-        "spmd-broadcast"
-        (compiler-parse-tag-expr-spmd-broadcast)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind
-        out
-        "spmd-shuffle"
-        (compiler-parse-tag-expr-spmd-shuffle)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind
-        out
-        "program-index"
-        (compiler-parse-tag-expr-spmd-program-index)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind
-        out
-        "program-count"
-        (compiler-parse-tag-expr-spmd-program-count)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind
-        out
-        "foreach-active"
-        (compiler-parse-tag-expr-foreach-active)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind
-        out
-        "lane-value"
-        (compiler-parse-tag-expr-lane-value)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind
-        out
-        "struct-get"
-        (compiler-parse-tag-expr-retired-struct-get)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind
-        out
-        "__tl_struct-get"
-        (compiler-parse-tag-expr-struct-get)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind
-        out
-        "struct-set"
-        (compiler-parse-tag-expr-retired-struct-set)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind
-        out
-        "struct-set!"
-        (compiler-parse-tag-expr-retired-struct-set)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind
-        out
-        "comptime"
-        (compiler-parse-tag-expr-comptime)))
-    ;; `with-arena` is the canonical scoped-arena spelling.
-    (set!
-      out
-      (compiler-parse-dispatch-bind
-        out
-        "with-arena"
-        (compiler-parse-tag-expr-with-region)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind
-        out
-        "with-escape"
-        (compiler-parse-tag-expr-with-escape)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind
-        out
-        "with-scratch"
-        (compiler-parse-tag-expr-with-scratch)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind
-        out
-        "in-arena"
-        (compiler-parse-tag-expr-in-arena)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind
-        out
-        "type"
-        (compiler-parse-tag-expr-type-literal)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind
-        out
-        "init"
-        (compiler-parse-tag-expr-retired-init)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind out "try" (compiler-parse-tag-expr-try)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind
-        out
-        "return"
-        (compiler-parse-tag-expr-return)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind out "break" (compiler-parse-tag-expr-break)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind
-        out
-        "continue"
-        (compiler-parse-tag-expr-continue)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind
-        out
-        "ptr-null"
-        (compiler-parse-tag-expr-ptr-null)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind
-        out
-        "ptr-null?"
-        (compiler-parse-tag-expr-ptr-null-check)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind
-        out
-        "ptr-read"
-        (compiler-parse-tag-expr-ptr-read)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind
-        out
-        "ptr-write!"
-        (compiler-parse-tag-expr-ptr-write)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind
-        out
-        "ptr-offset"
-        (compiler-parse-tag-expr-ptr-offset)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind
-        out
-        "ptr-cast"
-        (compiler-parse-tag-expr-ptr-cast)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind
-        out
-        "ptr->int"
-        (compiler-parse-tag-expr-ptr-to-int)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind
-        out
-        "int->ptr"
-        (compiler-parse-tag-expr-int-to-ptr)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind
-        out
-        "ptr-addr-of"
-        (compiler-parse-tag-expr-ptr-addr-of)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind out "box" (compiler-parse-tag-expr-box)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind
-        out
-        "box-get"
-        (compiler-parse-tag-expr-retired-box-get)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind
-        out
-        "__tl_box-get"
-        (compiler-parse-tag-expr-box-get)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind
-        out
-        "box-take"
-        (compiler-parse-tag-expr-retired-box-take)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind
-        out
-        "__tl_box-take"
-        (compiler-parse-tag-expr-box-take)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind out "deref" (compiler-parse-tag-expr-deref)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind
-        out
-        "string-data"
-        (compiler-parse-tag-expr-string-data)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind
-        out
-        "string-from-bytes"
-        (compiler-parse-tag-expr-string-from-bytes)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind
-        out
-        "array-data"
-        (compiler-parse-tag-expr-retired-array-data)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind
-        out
-        "__tl_array-data"
-        (compiler-parse-tag-expr-array-data)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind
-        out
-        "with"
-        (compiler-parse-tag-expr-with-resource)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind out "quote" (compiler-parse-tag-expr-quote)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind
-        out
-        "quasiquote"
-        (compiler-parse-tag-expr-quasiquote)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind
-        out
-        "unquote"
-        (compiler-parse-tag-expr-unquote)))
-    (set!
-      out
-      (compiler-parse-dispatch-bind
-        out
-        "unquote-splicing"
-        (compiler-parse-tag-expr-unquote-splicing)))
-    out))
-
-(define (compiler-parse-dispatch-patterns [e : sym_i64_env.SymI64Env]) : sym_i64_env.SymI64Env
-  (let
-    [e1 : sym_i64_env.SymI64Env
-      (compiler-parse-dispatch-bind e "true" (compiler-parse-tag-lit-true))]
-    [e2 : sym_i64_env.SymI64Env
-      (compiler-parse-dispatch-bind e1 "false" (compiler-parse-tag-lit-false))]
-    (compiler-parse-dispatch-bind e2 "_" (compiler-parse-tag-pattern-wildcard))))
-
-(define (compiler-parse-dispatch-decls [e : sym_i64_env.SymI64Env]) : sym_i64_env.SymI64Env
-  (let
-    [e1 : sym_i64_env.SymI64Env
-      (compiler-parse-dispatch-bind e "define" (compiler-parse-tag-decl-define))]
-    [e2 : sym_i64_env.SymI64Env
-      (compiler-parse-dispatch-bind
-        e1
-        "extern"
-        (compiler-parse-tag-decl-extern))]
-    [e3 : sym_i64_env.SymI64Env
-      (compiler-parse-dispatch-bind
-        e2
-        "defenum"
-        (compiler-parse-tag-decl-defenum))]
-    [e4 : sym_i64_env.SymI64Env
-      (compiler-parse-dispatch-bind
-        e3
-        "defstruct"
-        (compiler-parse-tag-decl-defstruct))]
-    [e5 : sym_i64_env.SymI64Env
-      (compiler-parse-dispatch-bind
-        e4
-        "import"
-        (compiler-parse-tag-decl-import))]
-    [e8 : sym_i64_env.SymI64Env
-      (compiler-parse-dispatch-bind
-        e5
-        "module"
-        (compiler-parse-tag-decl-module))]
-    [e9 : sym_i64_env.SymI64Env
-      (compiler-parse-dispatch-bind e8 "test" (compiler-parse-tag-decl-test))]
-    [e10 : sym_i64_env.SymI64Env
-      (compiler-parse-dispatch-bind
-        e9
-        "defmacro"
-        (compiler-parse-tag-decl-defmacro))]
-    [e12 : sym_i64_env.SymI64Env
-      (compiler-parse-dispatch-bind
-        e10
-        "include-str"
-        (compiler-parse-tag-decl-include-str))]
-    [e13 : sym_i64_env.SymI64Env
-      (compiler-parse-dispatch-bind
-        e12
-        "include-str-comptime"
-        (compiler-parse-tag-decl-include-str-comptime))]
-    [e14 : sym_i64_env.SymI64Env
-      (compiler-parse-dispatch-bind
-        e13
-        "include-str-lzss"
-        (compiler-parse-tag-decl-include-str-lzss))]
-    [e15 : sym_i64_env.SymI64Env
-      (compiler-parse-dispatch-bind
-        e14
-        (& (compiler-parse-removed-compressed-include-name))
-        (compiler-parse-tag-decl-removed-compressed-include))]
-    [e16 : sym_i64_env.SymI64Env
-      (compiler-parse-dispatch-bind
-        e15
-        "include-bin"
-        (compiler-parse-tag-decl-include-bin))]
-    (compiler-parse-dispatch-bind
-      e16
-      "defdispatch"
-      (compiler-parse-tag-decl-defdispatch))))
-
 (define (compiler-parse-dispatch-cache-ref [control : i64]) : sym_i64_env.SymI64Env
   (unsafe
     (ptr-read
@@ -4426,7 +3561,7 @@
         (compiler-parse-env-marker-value cfgs compiler-parse-state-marker-id)
         0)
         (compiler-parse-state-cfgs
-          (& (compiler-parse-default-state-shared-view))
+          (& (array-ref compiler-parse-default-state 0))
           cfgs)
         cfgs)]
     [control : i64
@@ -4447,7 +3582,7 @@
   (let
     [control : i64
       (compiler-parse-state-control-addr
-        (& (compiler-parse-default-state-shared-view)))]
+        (& (array-ref compiler-parse-default-state 0)))]
     [base : sym_i64_env.SymI64Env
       (compiler-parse-dispatch-env-for-control control)]
     (if (and
@@ -7409,11 +6544,9 @@
     (string.eq message (parse-ast-if-missing-else-message))
     (string.eq message (parse-ast-if-arity-message))))
 
-(define (parse-ast-if-diagnostic-notes [diag : (& cdiag.CompilerDiagnostic)]) : cdiag.CompilerDiagnostic
+(define (parse-ast-if-diagnostic-notes [diag : cdiag.CompilerDiagnostic]) : cdiag.CompilerDiagnostic
   (cdiag.compiler-diagnostic-with-note
-    (cdiag.compiler-diagnostic-with-note
-      (owned_view.compiler-owned-reference-shared-view diag)
-      (parse-ast-if-one-sided-note))
+    (cdiag.compiler-diagnostic-with-note diag (parse-ast-if-one-sided-note))
     (parse-ast-if-example-note)))
 
 (define (parse-ast-if
@@ -7884,19 +7017,26 @@
             parsed-value)))]
     [_ (Err (parse-kind-message (MalformedForm) "parse: malformed array-set!"))]))
 
-(define (parse-ast-array-push
-  [dispatch : sym_i64_env.SymI64Env]
-  [pools : ast.AstNodePoolContext]
-  [rest : reader.SpannedSexpr]) : ResultAstExpr
-  (match (reader.spanned-sexpr-view rest)
-    [(List (slice expr value) _)
-      (let
-        [parsed-expr (try (parse-ast-expr-with-pools dispatch pools expr))]
-        [parsed-value (try (parse-ast-expr-with-pools dispatch pools value))]
-        (Ok (ast.ast-expr-array-push-with-pools pools parsed-expr parsed-value)))]
-    [_
-      (Err
-        (parse-kind-message (MalformedForm) "parse: malformed __tl_array-push!"))]))
+(defmacro (define-two-operand-parser
+  [function : Expr]
+  [build : Expr]
+  [error : Expr]) : Decls
+  `(define (,function
+    [dispatch : sym_i64_env.SymI64Env]
+    [pools : ast.AstNodePoolContext]
+    [rest : reader.SpannedSexpr]) : ResultAstExpr
+    (match (reader.spanned-sexpr-view rest)
+      [(List (slice a b) _)
+        (let
+          [first (try (parse-ast-expr-with-pools dispatch pools a))]
+          [second (try (parse-ast-expr-with-pools dispatch pools b))]
+          (Ok (,build pools first second)))]
+      [_ (Err ,error)])))
+
+(define-two-operand-parser
+  parse-ast-array-push
+  ast.ast-expr-array-push-with-pools
+  (parse-kind-message (MalformedForm) "parse: malformed __tl_array-push!"))
 
 (define (parse-ast-private-array-take
   [dispatch : sym_i64_env.SymI64Env]
@@ -8037,20 +7177,27 @@
 
 ;; `(comptime expr)` wraps exactly one inner expression for compile-time
 ;; evaluation; evaluation itself happens in CTFE, not the parser.
-(define (parse-ast-comptime
-  [dispatch : sym_i64_env.SymI64Env]
-  [pools : ast.AstNodePoolContext]
-  [rest : reader.SpannedSexpr]) : ResultAstExpr
-  (match (reader.spanned-sexpr-view rest)
-    [(List (slice expr) _)
-      (let
-        [parsed-expr (try (parse-ast-expr-with-pools dispatch pools expr))]
-        (Ok (ast.ast-expr-comptime-with-pools pools parsed-expr)))]
-    [_
-      (Err
-        (parse-kind-message
-          (MalformedForm)
-          "parse: comptime expects exactly one expression"))]))
+(defmacro (define-one-operand-parser
+  [function : Expr]
+  [build : Expr]
+  [error : Expr]) : Decls
+  `(define (,function
+    [dispatch : sym_i64_env.SymI64Env]
+    [pools : ast.AstNodePoolContext]
+    [rest : reader.SpannedSexpr]) : ResultAstExpr
+    (match (reader.spanned-sexpr-view rest)
+      [(List (slice a) _)
+        (let
+          [first (try (parse-ast-expr-with-pools dispatch pools a))]
+          (Ok (,build pools first)))]
+      [_ (Err ,error)])))
+
+(define-one-operand-parser
+  parse-ast-comptime
+  ast.ast-expr-comptime-with-pools
+  (parse-kind-message
+    (MalformedForm)
+    "parse: comptime expects exactly one expression"))
 
 ;; Qualified type literals in `defmacro` bodies (#9633). Bit 1: the
 ;; `defmacro` body being parsed has a `(type T)` literal naming a type through
@@ -8113,129 +7260,90 @@
 ;; Parse only the shared binding grammar and type here. Expression parsing
 ;; stays in each form-specific caller so start/end/init/value/body retain their
 ;; established left-to-right error order and original spanned syntax nodes.
-(define (parse-ast-spmd-typed-range-binding
-  [dispatch : sym_i64_env.SymI64Env]
-  [pools : ast.AstNodePoolContext]
-  [binding : reader.SpannedSexpr]
-  [expected-colon-message : String]
-  [malformed-message : String]) : ResultParseAstSpmdTypedRangeBinding
-  (match (reader.spanned-sexpr-view binding)
-    [(BracketList _ _)
-      (let
-        [items (reader.spanned-sexpr-drop binding 0)]
-        (parse-ast-spmd-typed-range-binding
-          dispatch
-          pools
-          items
-          expected-colon-message
-          malformed-message))]
-    [(List (slice name-node & colon-tail) _)
-      (let
-        [_origin : unit
-          (compiler-parse-semantic-token-origin!
-            dispatch
-            name-node
-            CompilerParseSemanticOriginKind.BindingDefinition)]
-        (match (reader.spanned-sexpr-view name-node)
-          [(Sym name _)
-            (match colon-tail
-              [(slice colon ty start end)
-                (if (sexpr-colon? colon)
-                  (let
-                    [parsed-ty (try (parse-ast-type-spanned dispatch pools ty))]
-                    (Ok
-                      (ParseAstSpmdTypedRangeBinding
-                        (ci.intern-syntax-id-value name)
-                        parsed-ty
-                        start
-                        end)))
-                  (Err
-                    (parse-kind-message (MalformedForm) expected-colon-message)))]
-              [_ (Err (parse-kind-message (MalformedForm) malformed-message))])]
-          [_ (Err (parse-kind-message (MalformedForm) malformed-message))]))]
-    [_ (Err (parse-kind-message (MalformedForm) malformed-message))]))
+(defmacro (define-spmd-binding-parser
+  [function : Expr]
+  [result : Expr]
+  [constructor : Expr]
+  [extra-count : Expr]) : Decls
+  (let
+    [extra : ExprList (comptime.expr-list-empty)]
+    [index : i64
+      (match extra-count
+        [(Expr.Int count) count]
+        [_ (comptime-error "expected a binding arity")])]
+    (while (> index 0)
+      (set! index (- index 1))
+      (set!
+        extra
+        (comptime.expr-list-cons
+          `(array-ref values ,(comptime.expr-int index))
+          extra)))
+    `(define (,function
+      [dispatch : sym_i64_env.SymI64Env]
+      [pools : ast.AstNodePoolContext]
+      [binding : reader.SpannedSexpr]
+      [expected-colon-message : String]
+      [malformed-message : String]) : ,result
+      (match (reader.spanned-sexpr-view binding)
+        [(BracketList _ _)
+          (let
+            [items (reader.spanned-sexpr-drop binding 0)]
+            (,function
+              dispatch
+              pools
+              items
+              expected-colon-message
+              malformed-message))]
+        [(List (slice name-node & colon-tail) _)
+          (let
+            [_origin : unit
+              (compiler-parse-semantic-token-origin!
+                dispatch
+                name-node
+                CompilerParseSemanticOriginKind.BindingDefinition)]
+            (match (reader.spanned-sexpr-view name-node)
+              [(Sym name _)
+                (match colon-tail
+                  [(slice colon ty & values)
+                    (if (!= (length values) ,extra-count)
+                      (Err
+                        (parse-kind-message (MalformedForm) malformed-message))
+                      (if (sexpr-colon? colon)
+                        (let
+                          [parsed-ty
+                            (try (parse-ast-type-spanned dispatch pools ty))]
+                          (Ok
+                            (,constructor
+                              (ci.intern-syntax-id-value name)
+                              parsed-ty
+                              ,@extra)))
+                        (Err
+                          (parse-kind-message
+                            (MalformedForm)
+                            expected-colon-message))))]
+                  [_
+                    (Err (parse-kind-message (MalformedForm) malformed-message))])]
+              [_ (Err (parse-kind-message (MalformedForm) malformed-message))]))]
+        [_ (Err (parse-kind-message (MalformedForm) malformed-message))]))))
 
-(define (parse-ast-spmd-state-binding
-  [dispatch : sym_i64_env.SymI64Env]
-  [pools : ast.AstNodePoolContext]
-  [binding : reader.SpannedSexpr]
-  [expected-colon-message : String]
-  [malformed-message : String]) : ResultParseAstSpmdStateBinding
-  (match (reader.spanned-sexpr-view binding)
-    [(BracketList _ _)
-      (let
-        [items (reader.spanned-sexpr-drop binding 0)]
-        (parse-ast-spmd-state-binding
-          dispatch
-          pools
-          items
-          expected-colon-message
-          malformed-message))]
-    [(List (slice name-node & colon-tail) _)
-      (let
-        [_origin : unit
-          (compiler-parse-semantic-token-origin!
-            dispatch
-            name-node
-            CompilerParseSemanticOriginKind.BindingDefinition)]
-        (match (reader.spanned-sexpr-view name-node)
-          [(Sym name _)
-            (match colon-tail
-              [(slice colon ty init)
-                (if (sexpr-colon? colon)
-                  (let
-                    [parsed-ty (try (parse-ast-type-spanned dispatch pools ty))]
-                    (Ok
-                      (ParseAstSpmdStateBinding
-                        (ci.intern-syntax-id-value name)
-                        parsed-ty
-                        init)))
-                  (Err
-                    (parse-kind-message (MalformedForm) expected-colon-message)))]
-              [_ (Err (parse-kind-message (MalformedForm) malformed-message))])]
-          [_ (Err (parse-kind-message (MalformedForm) malformed-message))]))]
-    [_ (Err (parse-kind-message (MalformedForm) malformed-message))]))
+(define-spmd-binding-parser
+  parse-ast-spmd-typed-range-binding
+  ResultParseAstSpmdTypedRangeBinding
+  ParseAstSpmdTypedRangeBinding
+  2)
+
+(define-spmd-binding-parser
+  parse-ast-spmd-state-binding
+  ResultParseAstSpmdStateBinding
+  ParseAstSpmdStateBinding
+  1)
 
 ;; `[name : T]`, the binding shape with no range or initializer.
-(define (parse-ast-spmd-typed-binding
-  [dispatch : sym_i64_env.SymI64Env]
-  [pools : ast.AstNodePoolContext]
-  [binding : reader.SpannedSexpr]
-  [expected-colon-message : String]
-  [malformed-message : String]) : ResultParseAstSpmdTypedBinding
-  (match (reader.spanned-sexpr-view binding)
-    [(BracketList _ _)
-      (let
-        [items (reader.spanned-sexpr-drop binding 0)]
-        (parse-ast-spmd-typed-binding
-          dispatch
-          pools
-          items
-          expected-colon-message
-          malformed-message))]
-    [(List (slice name-node & colon-tail) _)
-      (let
-        [_origin : unit
-          (compiler-parse-semantic-token-origin!
-            dispatch
-            name-node
-            CompilerParseSemanticOriginKind.BindingDefinition)]
-        (match (reader.spanned-sexpr-view name-node)
-          [(Sym name _)
-            (match colon-tail
-              [(slice colon ty)
-                (if (sexpr-colon? colon)
-                  (let
-                    [parsed-ty (try (parse-ast-type-spanned dispatch pools ty))]
-                    (Ok
-                      (ParseAstSpmdTypedBinding
-                        (ci.intern-syntax-id-value name)
-                        parsed-ty)))
-                  (Err
-                    (parse-kind-message (MalformedForm) expected-colon-message)))]
-              [_ (Err (parse-kind-message (MalformedForm) malformed-message))])]
-          [_ (Err (parse-kind-message (MalformedForm) malformed-message))]))]
-    [_ (Err (parse-kind-message (MalformedForm) malformed-message))]))
+(define-spmd-binding-parser
+  parse-ast-spmd-typed-binding
+  ResultParseAstSpmdTypedBinding
+  ParseAstSpmdTypedBinding
+  0)
 
 (define (parse-ast-spmd-reduce-binding
   [dispatch : sym_i64_env.SymI64Env]
@@ -8427,32 +7535,15 @@
         parsed-keep
         parsed-body))))
 
-(define (parse-ast-spmd-broadcast
-  [dispatch : sym_i64_env.SymI64Env]
-  [pools : ast.AstNodePoolContext]
-  [rest : reader.SpannedSexpr]) : ResultAstExpr
-  (match (reader.spanned-sexpr-view rest)
-    [(List (slice value-node lane-node) _)
-      (let
-        [value (try (parse-ast-expr-with-pools dispatch pools value-node))]
-        [lane (try (parse-ast-expr-with-pools dispatch pools lane-node))]
-        (Ok (ast.ast-expr-spmd-broadcast-with-pools pools value lane)))]
-    [_
-      (Err
-        (parse-kind-message (MalformedForm) "parse: malformed spmd-broadcast"))]))
+(define-two-operand-parser
+  parse-ast-spmd-broadcast
+  ast.ast-expr-spmd-broadcast-with-pools
+  (parse-kind-message (MalformedForm) "parse: malformed spmd-broadcast"))
 
-(define (parse-ast-spmd-shuffle
-  [dispatch : sym_i64_env.SymI64Env]
-  [pools : ast.AstNodePoolContext]
-  [rest : reader.SpannedSexpr]) : ResultAstExpr
-  (match (reader.spanned-sexpr-view rest)
-    [(List (slice value-node lane-node) _)
-      (let
-        [value (try (parse-ast-expr-with-pools dispatch pools value-node))]
-        [lane (try (parse-ast-expr-with-pools dispatch pools lane-node))]
-        (Ok (ast.ast-expr-spmd-shuffle-with-pools pools value lane)))]
-    [_
-      (Err (parse-kind-message (MalformedForm) "parse: malformed spmd-shuffle"))]))
+(define-two-operand-parser
+  parse-ast-spmd-shuffle
+  ast.ast-expr-spmd-shuffle-with-pools
+  (parse-kind-message (MalformedForm) "parse: malformed spmd-shuffle"))
 
 ;; `(foreach-active [lane : i64] body...)`. Like a `let` body, several body
 ;; forms become one `begin`, so the node keeps a single body expression.
@@ -8494,50 +7585,26 @@
           (MalformedForm)
           "parse: malformed foreach-active; expected (foreach-active [lane : i64] body...)"))]))
 
-(define (parse-ast-lane-value
-  [dispatch : sym_i64_env.SymI64Env]
-  [pools : ast.AstNodePoolContext]
-  [rest : reader.SpannedSexpr]) : ResultAstExpr
-  (match (reader.spanned-sexpr-view rest)
-    [(List (slice value-node) _)
-      (let
-        [value (try (parse-ast-expr-with-pools dispatch pools value-node))]
-        (Ok (ast.ast-expr-lane-value-with-pools pools value)))]
-    [_
-      (Err
-        (parse-kind-message
-          (MalformedForm)
-          "parse: lane-value takes exactly one expression"))]))
+(define-one-operand-parser
+  parse-ast-lane-value
+  ast.ast-expr-lane-value-with-pools
+  (parse-kind-message
+    (MalformedForm)
+    "parse: lane-value takes exactly one expression"))
 
-(define (parse-ast-try
-  [dispatch : sym_i64_env.SymI64Env]
-  [pools : ast.AstNodePoolContext]
-  [rest : reader.SpannedSexpr]) : ResultAstExpr
-  (match (reader.spanned-sexpr-view rest)
-    [(List (slice expr) _)
-      (let
-        [parsed-expr (try (parse-ast-expr-with-pools dispatch pools expr))]
-        (Ok (ast.ast-expr-try-with-pools pools parsed-expr)))]
-    [_
-      (Err
-        (parse-kind-message
-          (MalformedForm)
-          "parse: try expects exactly one expression"))]))
+(define-one-operand-parser
+  parse-ast-try
+  ast.ast-expr-try-with-pools
+  (parse-kind-message
+    (MalformedForm)
+    "parse: try expects exactly one expression"))
 
-(define (parse-ast-return
-  [dispatch : sym_i64_env.SymI64Env]
-  [pools : ast.AstNodePoolContext]
-  [rest : reader.SpannedSexpr]) : ResultAstExpr
-  (match (reader.spanned-sexpr-view rest)
-    [(List (slice expr) _)
-      (let
-        [parsed-expr (try (parse-ast-expr-with-pools dispatch pools expr))]
-        (Ok (ast.ast-expr-return-with-pools pools parsed-expr)))]
-    [_
-      (Err
-        (parse-kind-message
-          (MalformedForm)
-          "parse: return expects exactly one expression"))]))
+(define-one-operand-parser
+  parse-ast-return
+  ast.ast-expr-return-with-pools
+  (parse-kind-message
+    (MalformedForm)
+    "parse: return expects exactly one expression"))
 
 (define (parse-ast-box-like
   [dispatch : sym_i64_env.SymI64Env]
@@ -8568,20 +7635,12 @@
               (MalformedForm)
               "parse: box expects exactly one expression"))))]))
 
-(define (parse-ast-deref
-  [dispatch : sym_i64_env.SymI64Env]
-  [pools : ast.AstNodePoolContext]
-  [rest : reader.SpannedSexpr]) : ResultAstExpr
-  (match (reader.spanned-sexpr-view rest)
-    [(List (slice expr) _)
-      (let
-        [parsed-expr (try (parse-ast-expr-with-pools dispatch pools expr))]
-        (Ok (ast.ast-expr-box-take-with-pools pools parsed-expr)))]
-    [_
-      (Err
-        (parse-kind-message
-          (MalformedForm)
-          "parse: deref expects exactly one expression"))]))
+(define-one-operand-parser
+  parse-ast-deref
+  ast.ast-expr-box-take-with-pools
+  (parse-kind-message
+    (MalformedForm)
+    "parse: deref expects exactly one expression"))
 
 ;; `(ptr-null : T)` - a colon followed by a pointer type, no leading expression.
 ;; The parser accepts any type here; the typechecker rejects non-pointer `T`.
@@ -8613,82 +7672,40 @@
     "parse: init was removed; use (T ...), (make-array T n), (__tl_make-array), or pass a T in"))
 
 ;; `(ptr-null? p)` - a single pointer operand.
-(define (parse-ast-ptr-null-check
-  [dispatch : sym_i64_env.SymI64Env]
-  [pools : ast.AstNodePoolContext]
-  [rest : reader.SpannedSexpr]) : ResultAstExpr
-  (match (reader.spanned-sexpr-view rest)
-    [(List (slice expr) _)
-      (let
-        [parsed-expr (try (parse-ast-expr-with-pools dispatch pools expr))]
-        (Ok (ast.ast-expr-ptr-null-check-with-pools pools parsed-expr)))]
-    [_
-      (Err
-        (parse-kind-message
-          (MalformedForm)
-          "parse: ptr-null? expects exactly one expression"))]))
+(define-one-operand-parser
+  parse-ast-ptr-null-check
+  ast.ast-expr-ptr-null-check-with-pools
+  (parse-kind-message
+    (MalformedForm)
+    "parse: ptr-null? expects exactly one expression"))
 
-(define (parse-ast-ptr-read
-  [dispatch : sym_i64_env.SymI64Env]
-  [pools : ast.AstNodePoolContext]
-  [rest : reader.SpannedSexpr]) : ResultAstExpr
-  (match (reader.spanned-sexpr-view rest)
-    [(List (slice expr) _)
-      (let
-        [parsed-expr (try (parse-ast-expr-with-pools dispatch pools expr))]
-        (Ok (ast.ast-expr-ptr-read-with-pools pools parsed-expr)))]
-    [_
-      (Err
-        (parse-kind-message
-          (MalformedForm)
-          "parse: ptr-read expects exactly one expression"))]))
+(define-one-operand-parser
+  parse-ast-ptr-read
+  ast.ast-expr-ptr-read-with-pools
+  (parse-kind-message
+    (MalformedForm)
+    "parse: ptr-read expects exactly one expression"))
 
-(define (parse-ast-ptr-addr-of
-  [dispatch : sym_i64_env.SymI64Env]
-  [pools : ast.AstNodePoolContext]
-  [rest : reader.SpannedSexpr]) : ResultAstExpr
-  (match (reader.spanned-sexpr-view rest)
-    [(List (slice place) _)
-      (let
-        [parsed-place (try (parse-ast-expr-with-pools dispatch pools place))]
-        (Ok (ast.ast-expr-ptr-addr-of-id-with-pools pools parsed-place)))]
-    [_
-      (Err
-        (parse-kind-message
-          (MalformedForm)
-          "parse: ptr-addr-of expects exactly one addressable place"))]))
+(define-one-operand-parser
+  parse-ast-ptr-addr-of
+  ast.ast-expr-ptr-addr-of-id-with-pools
+  (parse-kind-message
+    (MalformedForm)
+    "parse: ptr-addr-of expects exactly one addressable place"))
 
-(define (parse-ast-ptr-write
-  [dispatch : sym_i64_env.SymI64Env]
-  [pools : ast.AstNodePoolContext]
-  [rest : reader.SpannedSexpr]) : ResultAstExpr
-  (match (reader.spanned-sexpr-view rest)
-    [(List (slice ptr value) _)
-      (let
-        [parsed-ptr (try (parse-ast-expr-with-pools dispatch pools ptr))]
-        [parsed-value (try (parse-ast-expr-with-pools dispatch pools value))]
-        (Ok (ast.ast-expr-ptr-write-with-pools pools parsed-ptr parsed-value)))]
-    [_
-      (Err
-        (parse-kind-message
-          (MalformedForm)
-          "parse: ptr-write! expects exactly two expressions"))]))
+(define-two-operand-parser
+  parse-ast-ptr-write
+  ast.ast-expr-ptr-write-with-pools
+  (parse-kind-message
+    (MalformedForm)
+    "parse: ptr-write! expects exactly two expressions"))
 
-(define (parse-ast-ptr-offset
-  [dispatch : sym_i64_env.SymI64Env]
-  [pools : ast.AstNodePoolContext]
-  [rest : reader.SpannedSexpr]) : ResultAstExpr
-  (match (reader.spanned-sexpr-view rest)
-    [(List (slice ptr offset) _)
-      (let
-        [parsed-ptr (try (parse-ast-expr-with-pools dispatch pools ptr))]
-        [parsed-offset (try (parse-ast-expr-with-pools dispatch pools offset))]
-        (Ok (ast.ast-expr-ptr-offset-with-pools pools parsed-ptr parsed-offset)))]
-    [_
-      (Err
-        (parse-kind-message
-          (MalformedForm)
-          "parse: ptr-offset expects exactly two expressions"))]))
+(define-two-operand-parser
+  parse-ast-ptr-offset
+  ast.ast-expr-ptr-offset-with-pools
+  (parse-kind-message
+    (MalformedForm)
+    "parse: ptr-offset expects exactly two expressions"))
 
 (define (parse-ast-ptr-cast-like
   [dispatch : sym_i64_env.SymI64Env]
@@ -8719,68 +7736,27 @@
           (MalformedForm)
           "parse: pointer cast expects (form expr : pointer-type)"))]))
 
-(define (parse-ast-ptr-to-int
-  [dispatch : sym_i64_env.SymI64Env]
-  [pools : ast.AstNodePoolContext]
-  [rest : reader.SpannedSexpr]) : ResultAstExpr
-  (match (reader.spanned-sexpr-view rest)
-    [(List (slice expr) _)
-      (let
-        [parsed-expr (try (parse-ast-expr-with-pools dispatch pools expr))]
-        (Ok (ast.ast-expr-ptr-to-int-with-pools pools parsed-expr)))]
-    [_
-      (Err
-        (parse-kind-message
-          (MalformedForm)
-          "parse: ptr->int expects exactly one expression"))]))
+(define-one-operand-parser
+  parse-ast-ptr-to-int
+  ast.ast-expr-ptr-to-int-with-pools
+  (parse-kind-message
+    (MalformedForm)
+    "parse: ptr->int expects exactly one expression"))
 
-(define (parse-ast-one-expr
-  [dispatch : sym_i64_env.SymI64Env]
-  [pools : ast.AstNodePoolContext]
-  [rest : reader.SpannedSexpr]
-  [name : String]) : ResultAstExpr
-  (match (reader.spanned-sexpr-view rest)
-    [(List (slice expr) _) (parse-ast-expr-with-pools dispatch pools expr)]
-    [_ (Err (str_cat.str-cat "parse: " name " expects exactly one expression"))]))
+(define-one-operand-parser
+  parse-ast-string-data
+  ast.ast-expr-string-data-with-pools
+  "parse: string-data expects exactly one expression")
 
-(define (parse-ast-two-exprs
-  [dispatch : sym_i64_env.SymI64Env]
-  [pools : ast.AstNodePoolContext]
-  [rest : reader.SpannedSexpr]
-  [name : String]) : ResultAstExprPair
-  (match (reader.spanned-sexpr-view rest)
-    [(List (slice first second) _)
-      (let
-        [parsed-first (try (parse-ast-expr-with-pools dispatch pools first))]
-        [parsed-second (try (parse-ast-expr-with-pools dispatch pools second))]
-        (Ok (AstExprPair parsed-first parsed-second)))]
-    [_
-      (Err (str_cat.str-cat "parse: " name " expects exactly two expressions"))]))
+(define-two-operand-parser
+  parse-ast-string-from-bytes
+  ast.ast-expr-string-from-bytes-with-pools
+  "parse: string-from-bytes expects exactly two expressions")
 
-(define (parse-ast-string-data
-  [dispatch : sym_i64_env.SymI64Env]
-  [pools : ast.AstNodePoolContext]
-  [rest : reader.SpannedSexpr]) : ResultAstExpr
-  (let
-    [expr (try (parse-ast-one-expr dispatch pools rest "string-data"))]
-    (Ok (ast.ast-expr-string-data-with-pools pools expr))))
-
-(define (parse-ast-string-from-bytes
-  [dispatch : sym_i64_env.SymI64Env]
-  [pools : ast.AstNodePoolContext]
-  [rest : reader.SpannedSexpr]) : ResultAstExpr
-  (let
-    [pair (try (parse-ast-two-exprs dispatch pools rest "string-from-bytes"))]
-    (Ok
-      (ast.ast-expr-string-from-bytes-with-pools pools pair.first pair.second))))
-
-(define (parse-ast-array-data
-  [dispatch : sym_i64_env.SymI64Env]
-  [pools : ast.AstNodePoolContext]
-  [rest : reader.SpannedSexpr]) : ResultAstExpr
-  (let
-    [expr (try (parse-ast-one-expr dispatch pools rest "__tl_array-data"))]
-    (Ok (ast.ast-expr-array-data-with-pools pools expr))))
+(define-one-operand-parser
+  parse-ast-array-data
+  ast.ast-expr-array-data-with-pools
+  "parse: __tl_array-data expects exactly one expression")
 
 (define (parse-ast-no-arg-low-level
   [rest : reader.SpannedSexpr]
@@ -9417,168 +8393,158 @@
           (MalformedForm)
           "parse: quote form expects exactly one expression"))]))
 
+(defmacro (parse-ast-tag-case
+  [tag : Expr]
+  [dispatch : Expr]
+  [pools : Expr]
+  [rest : Expr]
+  [fallback : Expr]
+  [cases : ExprClause ...]) : ResultAstExpr
+  (let
+    [out : Expr fallback]
+    [index : i64 (comptime.expr-clause-list-length cases)]
+    (while (> index 0)
+      (set! index (- index 1))
+      (match (comptime.expr-clause-list-nth cases index)
+        [(ExprClause key handler)
+          (let
+            [body : Expr
+              (match handler
+                [(Expr.Var _) `(,handler ,dispatch ,pools ,rest)]
+                [_ handler])]
+            (set!
+              out
+              `(if (= ,tag (,key))
+                ,body
+                ,out)))]))
+    out))
+
 (define (parse-ast-list-expr-tag
   [dispatch : sym_i64_env.SymI64Env]
   [pools : ast.AstNodePoolContext]
   [tag : i64]
   [head : reader.SpannedSexpr]
   [rest : reader.SpannedSexpr]) : ResultAstExpr
-  (cond
-    [(= tag (compiler-parse-tag-expr-if)) (parse-ast-if dispatch pools rest)]
-    [(= tag (compiler-parse-tag-expr-let)) (parse-ast-let dispatch pools rest)]
-    [(= tag (compiler-parse-tag-expr-lambda))
-      (parse-ast-lambda dispatch pools rest)]
-    [(= tag (compiler-parse-tag-expr-while))
-      (parse-ast-while dispatch pools rest)]
-    [(= tag (compiler-parse-tag-expr-begin))
-      (parse-ast-begin dispatch pools rest)]
-    [(= tag (compiler-parse-tag-expr-unsafe))
-      (parse-ast-unsafe dispatch pools rest)]
-    [(= tag (compiler-parse-tag-expr-set)) (parse-ast-set dispatch pools rest)]
-    [(= tag (compiler-parse-tag-expr-replace))
-      (parse-ast-replace dispatch pools rest)]
-    [(= tag (compiler-parse-tag-expr-ann))
-      (parse-ast-ann-like dispatch pools false rest)]
-    [(= tag (compiler-parse-tag-expr-cast))
-      (parse-ast-ann-like dispatch pools true rest)]
-    [(= tag (compiler-parse-tag-expr-tuple))
-      (parse-ast-tuple dispatch pools rest)]
-    [(= tag (compiler-parse-tag-expr-tuple-ref))
-      (parse-ast-tuple-ref dispatch pools rest)]
-    [(= tag (compiler-parse-tag-expr-array))
-      (parse-ast-array dispatch pools rest)]
-    [(= tag (compiler-parse-tag-expr-make-array))
-      (parse-ast-make-array dispatch pools rest)]
-    [(= tag (compiler-parse-tag-expr-fixed-make-array))
-      (parse-ast-fixed-make-array dispatch pools rest)]
-    [(= tag (compiler-parse-tag-expr-array-ref))
+  (parse-ast-tag-case
+    tag
+    dispatch
+    pools
+    rest
+    (parse-ast-call dispatch pools head rest)
+    [compiler-parse-tag-expr-if parse-ast-if]
+    [compiler-parse-tag-expr-let parse-ast-let]
+    [compiler-parse-tag-expr-lambda parse-ast-lambda]
+    [compiler-parse-tag-expr-while parse-ast-while]
+    [compiler-parse-tag-expr-begin parse-ast-begin]
+    [compiler-parse-tag-expr-unsafe parse-ast-unsafe]
+    [compiler-parse-tag-expr-set parse-ast-set]
+    [compiler-parse-tag-expr-replace parse-ast-replace]
+    [compiler-parse-tag-expr-ann (parse-ast-ann-like dispatch pools false rest)]
+    [compiler-parse-tag-expr-cast (parse-ast-ann-like dispatch pools true rest)]
+    [compiler-parse-tag-expr-tuple parse-ast-tuple]
+    [compiler-parse-tag-expr-tuple-ref parse-ast-tuple-ref]
+    [compiler-parse-tag-expr-array parse-ast-array]
+    [compiler-parse-tag-expr-make-array parse-ast-make-array]
+    [compiler-parse-tag-expr-fixed-make-array parse-ast-fixed-make-array]
+    [compiler-parse-tag-expr-array-ref
       (parse-ast-array-ref-like dispatch pools false rest)]
-    [(= tag (compiler-parse-tag-expr-array-set))
-      (parse-ast-array-set dispatch pools rest)]
-    [(= tag (compiler-parse-tag-expr-array-push))
-      (parse-ast-array-push dispatch pools rest)]
-    [(= tag (compiler-parse-tag-expr-array-take))
-      (parse-ast-private-array-take dispatch pools rest)]
-    [(= tag (compiler-parse-tag-expr-for-owned-state))
-      (parse-ast-for-owned-state dispatch pools rest)]
-    [(= tag (compiler-parse-tag-expr-for-owned-step))
+    [compiler-parse-tag-expr-array-set parse-ast-array-set]
+    [compiler-parse-tag-expr-array-push parse-ast-array-push]
+    [compiler-parse-tag-expr-array-take parse-ast-private-array-take]
+    [compiler-parse-tag-expr-for-owned-state parse-ast-for-owned-state]
+    [compiler-parse-tag-expr-for-owned-step
       (parse-ast-for-owned-step dispatch pools false rest)]
-    [(= tag (compiler-parse-tag-expr-for-owned-step-typed))
+    [compiler-parse-tag-expr-for-owned-step-typed
       (parse-ast-for-owned-step dispatch pools true rest)]
-    [(= tag (compiler-parse-tag-expr-match))
-      (parse-ast-match dispatch pools rest)]
-    [(= tag (compiler-parse-tag-expr-foreach))
-      (parse-ast-foreach dispatch pools rest)]
-    [(= tag (compiler-parse-tag-expr-spmd-reduce))
-      (parse-ast-spmd-reduce dispatch pools rest)]
-    [(= tag (compiler-parse-tag-expr-spmd-scan))
-      (parse-ast-spmd-scan dispatch pools rest)]
-    [(= tag (compiler-parse-tag-expr-spmd-compact))
-      (parse-ast-spmd-compact dispatch pools rest)]
-    [(= tag (compiler-parse-tag-expr-spmd-broadcast))
-      (parse-ast-spmd-broadcast dispatch pools rest)]
-    [(= tag (compiler-parse-tag-expr-spmd-shuffle))
-      (parse-ast-spmd-shuffle dispatch pools rest)]
-    [(= tag (compiler-parse-tag-expr-foreach-active))
-      (parse-ast-foreach-active dispatch pools rest)]
-    [(= tag (compiler-parse-tag-expr-lane-value))
-      (parse-ast-lane-value dispatch pools rest)]
-    [(= tag (compiler-parse-tag-expr-spmd-program-index))
+    [compiler-parse-tag-expr-match parse-ast-match]
+    [compiler-parse-tag-expr-foreach parse-ast-foreach]
+    [compiler-parse-tag-expr-spmd-reduce parse-ast-spmd-reduce]
+    [compiler-parse-tag-expr-spmd-scan parse-ast-spmd-scan]
+    [compiler-parse-tag-expr-spmd-compact parse-ast-spmd-compact]
+    [compiler-parse-tag-expr-spmd-broadcast parse-ast-spmd-broadcast]
+    [compiler-parse-tag-expr-spmd-shuffle parse-ast-spmd-shuffle]
+    [compiler-parse-tag-expr-foreach-active parse-ast-foreach-active]
+    [compiler-parse-tag-expr-lane-value parse-ast-lane-value]
+    [compiler-parse-tag-expr-spmd-program-index
       (parse-ast-no-arg-low-level
         rest
         "program-index"
         (ast.ast-expr-spmd-program-index-with-pools pools))]
-    [(= tag (compiler-parse-tag-expr-spmd-program-count))
+    [compiler-parse-tag-expr-spmd-program-count
       (parse-ast-no-arg-low-level
         rest
         "program-count"
         (ast.ast-expr-spmd-program-count-with-pools pools))]
-    [(= tag (compiler-parse-tag-expr-retired-struct-get))
+    [compiler-parse-tag-expr-retired-struct-get
       (if (> compiler-parse-quote-depth 0)
         (parse-ast-struct-get dispatch pools rest)
         (Err
           "parse: struct-get was removed; use dotted field projection value.field"))]
-    [(= tag (compiler-parse-tag-expr-retired-array-set))
+    [compiler-parse-tag-expr-retired-array-set
       (if (> compiler-parse-quote-depth 0)
         (parse-ast-array-set dispatch pools rest)
         (Err
           "parse: array-set! was removed; use (set! (array-ref array index) value)"))]
-    [(= tag (compiler-parse-tag-expr-retired-box-get))
+    [compiler-parse-tag-expr-retired-box-get
       (if (> compiler-parse-quote-depth 0)
         (parse-ast-box-like dispatch pools rest true false)
         (Err "parse: box-get was removed; use (deref box)"))]
-    [(= tag (compiler-parse-tag-expr-retired-box-take))
+    [compiler-parse-tag-expr-retired-box-take
       (if (> compiler-parse-quote-depth 0)
         (parse-ast-box-like dispatch pools rest false true)
         (Err "parse: box-take was removed; use (deref box)"))]
-    [(= tag (compiler-parse-tag-expr-retired-struct-set))
+    [compiler-parse-tag-expr-retired-struct-set
       (Err
         "parse: struct-set/struct-set! was removed; use (set! value.field replacement)")]
-    [(= tag (compiler-parse-tag-expr-retired-array-push))
+    [compiler-parse-tag-expr-retired-array-push
       (Err
         "parse: bare array-push! was removed; use a generated vector mutator")]
-    [(= tag (compiler-parse-tag-expr-retired-array-data))
+    [compiler-parse-tag-expr-retired-array-data
       (Err
         "parse: array-data was removed; raw dynamic-buffer storage is compiler-private")]
-    [(= tag (compiler-parse-tag-expr-retired-array-take))
+    [compiler-parse-tag-expr-retired-array-take
       (Err
         "parse: array-take! was removed; use (replace! (array-ref array index) replacement)")]
-    [(= tag (compiler-parse-tag-expr-struct-get))
-      (parse-ast-struct-get dispatch pools rest)]
-    [(= tag (compiler-parse-tag-expr-comptime))
-      (parse-ast-comptime dispatch pools rest)]
-    [(= tag (compiler-parse-tag-expr-type-literal))
-      (parse-ast-type-literal dispatch pools rest)]
-    [(= tag (compiler-parse-tag-expr-with-region))
-      (parse-ast-with-region dispatch pools rest)]
-    [(= tag (compiler-parse-tag-expr-with-escape))
-      (parse-ast-with-escape dispatch pools rest)]
-    [(= tag (compiler-parse-tag-expr-with-scratch))
-      (parse-ast-with-scratch dispatch pools rest)]
-    [(= tag (compiler-parse-tag-expr-in-arena))
-      (parse-ast-in-arena dispatch pools rest)]
-    [(= tag (compiler-parse-tag-expr-with-resource))
-      (parse-ast-with-resource dispatch pools rest)]
-    [(= tag (compiler-parse-tag-expr-quote))
+    [compiler-parse-tag-expr-struct-get parse-ast-struct-get]
+    [compiler-parse-tag-expr-comptime parse-ast-comptime]
+    [compiler-parse-tag-expr-type-literal parse-ast-type-literal]
+    [compiler-parse-tag-expr-with-region parse-ast-with-region]
+    [compiler-parse-tag-expr-with-escape parse-ast-with-escape]
+    [compiler-parse-tag-expr-with-scratch parse-ast-with-scratch]
+    [compiler-parse-tag-expr-in-arena parse-ast-in-arena]
+    [compiler-parse-tag-expr-with-resource parse-ast-with-resource]
+    [compiler-parse-tag-expr-quote
       (parse-ast-quote-like dispatch pools tag rest)]
-    [(= tag (compiler-parse-tag-expr-quasiquote))
+    [compiler-parse-tag-expr-quasiquote
       (parse-ast-quote-like dispatch pools tag rest)]
-    [(= tag (compiler-parse-tag-expr-unquote))
+    [compiler-parse-tag-expr-unquote
       (parse-ast-quote-like dispatch pools tag rest)]
-    [(= tag (compiler-parse-tag-expr-unquote-splicing))
+    [compiler-parse-tag-expr-unquote-splicing
       (parse-ast-quote-like dispatch pools tag rest)]
-    [(= tag (compiler-parse-tag-expr-try)) (parse-ast-try dispatch pools rest)]
-    [(= tag (compiler-parse-tag-expr-return))
-      (parse-ast-return dispatch pools rest)]
-    [(= tag (compiler-parse-tag-expr-break))
+    [compiler-parse-tag-expr-try parse-ast-try]
+    [compiler-parse-tag-expr-return parse-ast-return]
+    [compiler-parse-tag-expr-break
       (parse-ast-no-arg-low-level
         rest
         "break"
         (ast.ast-expr-break-with-pools pools))]
-    [(= tag (compiler-parse-tag-expr-continue))
+    [compiler-parse-tag-expr-continue
       (parse-ast-no-arg-low-level
         rest
         "continue"
         (ast.ast-expr-continue-with-pools pools))]
-    [(= tag (compiler-parse-tag-expr-box))
+    [compiler-parse-tag-expr-box
       (parse-ast-box-like dispatch pools rest false false)]
-    [(= tag (compiler-parse-tag-expr-box-get))
+    [compiler-parse-tag-expr-box-get
       (parse-ast-box-like dispatch pools rest true false)]
-    [(= tag (compiler-parse-tag-expr-box-take))
+    [compiler-parse-tag-expr-box-take
       (parse-ast-box-like dispatch pools rest false true)]
-    [(= tag (compiler-parse-tag-expr-deref))
-      (parse-ast-deref dispatch pools rest)]
-    [(= tag (compiler-parse-tag-expr-string-data))
-      (parse-ast-string-data dispatch pools rest)]
-    [(= tag (compiler-parse-tag-expr-string-from-bytes))
-      (parse-ast-string-from-bytes dispatch pools rest)]
-    [(= tag (compiler-parse-tag-expr-array-data))
-      (parse-ast-array-data dispatch pools rest)]
-    [(= tag (compiler-parse-tag-expr-ptr-null))
-      (parse-ast-ptr-null dispatch pools rest)]
-    [(= tag (compiler-parse-tag-expr-ptr-null-check))
-      (parse-ast-ptr-null-check dispatch pools rest)]
-    [else (parse-ast-call dispatch pools head rest)]))
+    [compiler-parse-tag-expr-deref parse-ast-deref]
+    [compiler-parse-tag-expr-string-data parse-ast-string-data]
+    [compiler-parse-tag-expr-string-from-bytes parse-ast-string-from-bytes]
+    [compiler-parse-tag-expr-array-data parse-ast-array-data]
+    [compiler-parse-tag-expr-ptr-null parse-ast-ptr-null]
+    [compiler-parse-tag-expr-ptr-null-check parse-ast-ptr-null-check]))
 
 (define (parse-ast-list-expr
   [dispatch : sym_i64_env.SymI64Env]
@@ -10690,485 +9656,150 @@
           key
           " metadata"))]))
 
-(define (parse-ast-extern-symbol-tail
-  [dispatch : sym_i64_env.SymI64Env]
-  [tail : (& program (Slice reader.SpannedSexpr))]) : ResultAstExternSymbol
-  (parse-ast-extern-string-tail dispatch ":symbol" tail))
+(defstruct ParseExternMetadata
+  (abi ast.AstExternAbi)
+  (symbol ci.InternId)
+  (seen-abi bool)
+  (seen-symbol bool))
 
-(define (parse-ast-extern-abi-combine
-  [base : ast.AstExternAbi]
-  [parsed : ast.AstExternAbi]) : ResultAstExternAbi
-  (if (ast.ast-extern-abi-c-varargs? (& base))
-    (match parsed
-      [(C) (Ok base)]
-      [_ (Err "parse: extern varargs tail cannot be combined with another ABI")])
-    (Ok parsed)))
+(defenum ResultParseExternMetadata
+  (Ok ParseExternMetadata)
+  (Err String))
+
+(define (parse-ast-extern-metadata
+  [dispatch : sym_i64_env.SymI64Env]
+  [head : reader.SpannedSexpr]
+  [state : ParseExternMetadata]
+  [links : (&mut ast.AstExternLinkInputList)]
+  [malformed : String]) : ResultParseExternMetadata
+  (match (reader.sexpr-view head)
+    [(List (slice (Sym key _) & tail))
+      (let
+        [id : i64 (ci.intern-syntax-id-value key)]
+        (cond
+          [(= id (cbi.compiler-builtin-ctfe ":abi"))
+            (when
+              state.seen-abi
+              (return (Err "parse: duplicate extern :abi metadata")))
+            (let
+              [parsed (try (parse-ast-extern-abi-tail dispatch tail))]
+              (if (ast.ast-extern-abi-c-varargs? (& state.abi))
+                (match parsed
+                  [(C) unit]
+                  [_
+                    (return
+                      (Err
+                        "parse: extern varargs tail cannot be combined with another ABI"))])
+                (set! state.abi parsed))
+              (set! state.seen-abi true)
+              (Ok state))]
+          [(= id (cbi.compiler-builtin-ctfe ":symbol"))
+            (if state.seen-symbol
+              (Err "parse: duplicate extern :symbol metadata")
+              (match (parse-ast-extern-string-tail dispatch ":symbol" tail)
+                [(Ok _ symbol)
+                  (set! state.symbol symbol)
+                  (set! state.seen-symbol true)
+                  (Ok state)]
+                [(Err message) (Err message)]))]
+          [(or
+              (= id (cbi.compiler-builtin-ctfe ":link-lib"))
+              (= id (cbi.compiler-builtin-ctfe ":link-search"))
+              (= id (cbi.compiler-builtin-ctfe ":link-arg")))
+            (let
+              [lib? (= id (cbi.compiler-builtin-ctfe ":link-lib"))]
+              [search? (= id (cbi.compiler-builtin-ctfe ":link-search"))]
+              [spelling
+                (if lib?
+                  ":link-lib"
+                  (if search?
+                    ":link-search"
+                    ":link-arg"))]
+              (match (parse-ast-extern-string-tail dispatch spelling tail)
+                [(Ok value _)
+                  (ast.ast-extern-link-input-list-push
+                    links
+                    (cond
+                      [lib? (ast.AstExternLinkInput.Lib value)]
+                      [search? (ast.AstExternLinkInput.Search value)]
+                      [else (ast.AstExternLinkInput.Arg value)]))
+                  (Ok state)]
+                [(Err message) (Err message)]))]
+          [(compiler-parse-metadata-key? dispatch key)
+            (Err
+              (str_cat.str-cat
+                "parse: unknown extern metadata "
+                (compiler-parse-dispatch-syntax-id-text dispatch key)))]
+          [else (Err (parse-kind-message (MalformedForm) malformed))]))]
+    [_ (Err (parse-kind-message (MalformedForm) malformed))]))
+
+(define (parse-ast-extern-after-return
+  [dispatch : sym_i64_env.SymI64Env]
+  [items : (& program (Slice reader.SpannedSexpr))]
+  [state : ParseExternMetadata]
+  [links : (&mut ast.AstExternLinkInputList)]) : ResultParseExternMetadata
+  (match items
+    [(slice) (Ok state)]
+    [(slice head & tail)
+      (let
+        [next
+          (try
+            (parse-ast-extern-metadata
+              dispatch
+              head
+              state
+              links
+              "parse: malformed extern"))]
+        (parse-ast-extern-after-return dispatch tail next links))]))
 
 (define (parse-ast-extern-items
   [dispatch : sym_i64_env.SymI64Env]
   [pools : ast.AstNodePoolContext]
   [items : (& program (Slice reader.SpannedSexpr))]
-  [abi : ast.AstExternAbi]
-  [symbol-id : ci.InternId]
-  [link-inputs : (&mut link-inputs ast.AstExternLinkInputList)]
-  [seen-abi : bool]
-  [seen-symbol : bool]) : ResultAstExternParts
+  [state : ParseExternMetadata]
+  [links : (&mut ast.AstExternLinkInputList)]
+  [function? : bool]
+  [params : ast.AstTypeList]) : ResultAstExternParts
   (match items
     [(slice head & tail)
       (if (sexpr-colon? head)
         (match tail
-          [(slice ty)
+          [(slice ty & end)
+            (when
+              (and (not function?) (!= (length end) 0))
+              (return
+                (Err
+                  (parse-kind-message (MalformedForm) "parse: malformed extern"))))
             (let
-              [parsed-ty (try (parse-ast-type-spanned dispatch pools ty))]
-              (Ok abi symbol-id seen-abi parsed-ty))]
+              [ret (try (parse-ast-type-spanned dispatch pools ty))]
+              [final
+                (try (parse-ast-extern-after-return dispatch end state links))]
+              (Ok
+                final.abi
+                final.symbol
+                final.seen-abi
+                (if function?
+                  (ast.ast-ty-func-with-pools pools params (& ret))
+                  ret)))]
           [_
             (Err (parse-kind-message (MalformedForm) "parse: malformed extern"))])
-        (match (reader.sexpr-view head)
-          [(List (slice (Sym key _) & after-key))
-            (cond
-              [(=
-                  (ci.intern-syntax-id-value key)
-                  (cbi.compiler-builtin-ctfe ":abi"))
-                (if seen-abi
-                  (Err "parse: duplicate extern :abi metadata")
-                  (let
-                    [parsed-abi
-                      (try (parse-ast-extern-abi-tail dispatch after-key))]
-                    (parse-ast-extern-items
-                      dispatch
-                      pools
-                      tail
-                      parsed-abi
-                      symbol-id
-                      link-inputs
-                      true
-                      seen-symbol)))]
-              [(=
-                  (ci.intern-syntax-id-value key)
-                  (cbi.compiler-builtin-ctfe ":symbol"))
-                (if seen-symbol
-                  (Err "parse: duplicate extern :symbol metadata")
-                  (match (parse-ast-extern-symbol-tail dispatch after-key)
-                    [(Ok _ parsed-symbol-id)
-                      (parse-ast-extern-items
-                        dispatch
-                        pools
-                        tail
-                        abi
-                        parsed-symbol-id
-                        link-inputs
-                        seen-abi
-                        true)]
-                    [(Err message) (Err message)]))]
-              [(=
-                  (ci.intern-syntax-id-value key)
-                  (cbi.compiler-builtin-ctfe ":link-lib"))
-                (match (parse-ast-extern-string-tail
-                  dispatch
-                  ":link-lib"
-                  after-key)
-                  [(Ok value _)
-                    (ast.ast-extern-link-input-list-push
-                      link-inputs
-                      (ast.AstExternLinkInput.Lib value))
-                    (parse-ast-extern-items
-                      dispatch
-                      pools
-                      tail
-                      abi
-                      symbol-id
-                      link-inputs
-                      seen-abi
-                      seen-symbol)]
-                  [(Err message) (Err message)])]
-              [(=
-                  (ci.intern-syntax-id-value key)
-                  (cbi.compiler-builtin-ctfe ":link-search"))
-                (match (parse-ast-extern-string-tail
-                  dispatch
-                  ":link-search"
-                  after-key)
-                  [(Ok value _)
-                    (ast.ast-extern-link-input-list-push
-                      link-inputs
-                      (ast.AstExternLinkInput.Search value))
-                    (parse-ast-extern-items
-                      dispatch
-                      pools
-                      tail
-                      abi
-                      symbol-id
-                      link-inputs
-                      seen-abi
-                      seen-symbol)]
-                  [(Err message) (Err message)])]
-              [(=
-                  (ci.intern-syntax-id-value key)
-                  (cbi.compiler-builtin-ctfe ":link-arg"))
-                (match (parse-ast-extern-string-tail
-                  dispatch
-                  ":link-arg"
-                  after-key)
-                  [(Ok value _)
-                    (ast.ast-extern-link-input-list-push
-                      link-inputs
-                      (ast.AstExternLinkInput.Arg value))
-                    (parse-ast-extern-items
-                      dispatch
-                      pools
-                      tail
-                      abi
-                      symbol-id
-                      link-inputs
-                      seen-abi
-                      seen-symbol)]
-                  [(Err message) (Err message)])]
-              [(compiler-parse-metadata-key? dispatch key)
-                (Err
-                  (str_cat.str-cat
-                    "parse: unknown extern metadata "
-                    (compiler-parse-dispatch-syntax-id-text dispatch key)))]
-              [else
-                (Err
-                  (parse-kind-message
-                    (MalformedForm)
-                    "parse: expected ':' in extern"))])]
-          [_
-            (Err
-              (parse-kind-message
-                (MalformedForm)
-                "parse: expected ':' in extern"))]))]
-    [_ (Err (parse-kind-message (MalformedForm) "parse: malformed extern"))]))
-
-(define (parse-ast-extern-head-finish
-  [pools : ast.AstNodePoolContext]
-  [abi : ast.AstExternAbi]
-  [symbol-id : ci.InternId]
-  [seen-abi : bool]
-  [param-types : (& ast.AstTypeList)]
-  [ret : (& ast.AstType)]) : ResultAstExternParts
-  (Ok
-    abi
-    symbol-id
-    seen-abi
-    (ast.ast-ty-func-with-pools
-      pools
-      (owned_view.compiler-owned-reference-shared-view param-types)
-      ret)))
-
-(define (parse-ast-extern-head-post-ret
-  [dispatch : sym_i64_env.SymI64Env]
-  [pools : ast.AstNodePoolContext]
-  [items : (& program (Slice reader.SpannedSexpr))]
-  [abi : (& ast.AstExternAbi)]
-  [symbol-id : ci.InternId]
-  [link-inputs : (&mut link-inputs ast.AstExternLinkInputList)]
-  [seen-abi : bool]
-  [seen-symbol : bool]
-  [param-types : (& ast.AstTypeList)]
-  [ret : (& ast.AstType)]) : ResultAstExternParts
-  (match items
-    [(slice)
-      (parse-ast-extern-head-finish
-        pools
-        (owned_view.compiler-owned-reference-shared-view abi)
-        symbol-id
-        seen-abi
-        param-types
-        ret)]
-    [(slice head & tail)
-      (match (reader.sexpr-view head)
-        [(List (slice (Sym key _) & after-key))
-          (cond
-            [(=
-                (ci.intern-syntax-id-value key)
-                (cbi.compiler-builtin-ctfe ":abi"))
-              (if seen-abi
-                (Err "parse: duplicate extern :abi metadata")
-                (let
-                  [parsed-abi
-                    (try (parse-ast-extern-abi-tail dispatch after-key))]
-                  [combined-abi
-                    (try
-                      (parse-ast-extern-abi-combine
-                        (owned_view.compiler-owned-reference-shared-view abi)
-                        parsed-abi))]
-                  (parse-ast-extern-head-post-ret
-                    dispatch
-                    pools
-                    tail
-                    (& combined-abi)
-                    symbol-id
-                    link-inputs
-                    true
-                    seen-symbol
-                    param-types
-                    ret)))]
-            [(=
-                (ci.intern-syntax-id-value key)
-                (cbi.compiler-builtin-ctfe ":symbol"))
-              (if seen-symbol
-                (Err "parse: duplicate extern :symbol metadata")
-                (match (parse-ast-extern-symbol-tail dispatch after-key)
-                  [(Ok _ parsed-symbol-id)
-                    (parse-ast-extern-head-post-ret
-                      dispatch
-                      pools
-                      tail
-                      abi
-                      parsed-symbol-id
-                      link-inputs
-                      seen-abi
-                      true
-                      param-types
-                      ret)]
-                  [(Err message) (Err message)]))]
-            [(=
-                (ci.intern-syntax-id-value key)
-                (cbi.compiler-builtin-ctfe ":link-lib"))
-              (match (parse-ast-extern-string-tail
+        (let
+          [next
+            (try
+              (parse-ast-extern-metadata
                 dispatch
-                ":link-lib"
-                after-key)
-                [(Ok value _)
-                  (ast.ast-extern-link-input-list-push
-                    link-inputs
-                    (ast.AstExternLinkInput.Lib value))
-                  (parse-ast-extern-head-post-ret
-                    dispatch
-                    pools
-                    tail
-                    abi
-                    symbol-id
-                    link-inputs
-                    seen-abi
-                    seen-symbol
-                    param-types
-                    ret)]
-                [(Err message) (Err message)])]
-            [(=
-                (ci.intern-syntax-id-value key)
-                (cbi.compiler-builtin-ctfe ":link-search"))
-              (match (parse-ast-extern-string-tail
-                dispatch
-                ":link-search"
-                after-key)
-                [(Ok value _)
-                  (ast.ast-extern-link-input-list-push
-                    link-inputs
-                    (ast.AstExternLinkInput.Search value))
-                  (parse-ast-extern-head-post-ret
-                    dispatch
-                    pools
-                    tail
-                    abi
-                    symbol-id
-                    link-inputs
-                    seen-abi
-                    seen-symbol
-                    param-types
-                    ret)]
-                [(Err message) (Err message)])]
-            [(=
-                (ci.intern-syntax-id-value key)
-                (cbi.compiler-builtin-ctfe ":link-arg"))
-              (match (parse-ast-extern-string-tail
-                dispatch
-                ":link-arg"
-                after-key)
-                [(Ok value _)
-                  (ast.ast-extern-link-input-list-push
-                    link-inputs
-                    (ast.AstExternLinkInput.Arg value))
-                  (parse-ast-extern-head-post-ret
-                    dispatch
-                    pools
-                    tail
-                    abi
-                    symbol-id
-                    link-inputs
-                    seen-abi
-                    seen-symbol
-                    param-types
-                    ret)]
-                [(Err message) (Err message)])]
-            [(compiler-parse-metadata-key? dispatch key)
-              (Err
-                (str_cat.str-cat
-                  "parse: unknown extern metadata "
-                  (compiler-parse-dispatch-syntax-id-text dispatch key)))]
-            [else
-              (Err
-                (parse-kind-message (MalformedForm) "parse: malformed extern"))])]
-        [_ (Err (parse-kind-message (MalformedForm) "parse: malformed extern"))])]))
-
-(define (parse-ast-extern-head-rest
-  [dispatch : sym_i64_env.SymI64Env]
-  [pools : ast.AstNodePoolContext]
-  [items : (& program (Slice reader.SpannedSexpr))]
-  [abi : (& ast.AstExternAbi)]
-  [symbol-id : ci.InternId]
-  [link-inputs : (&mut link-inputs ast.AstExternLinkInputList)]
-  [seen-abi : bool]
-  [seen-symbol : bool]
-  [param-types : (& ast.AstTypeList)]) : ResultAstExternParts
-  (match items
-    [(slice head & tail)
-      (if (sexpr-colon? head)
-        (match tail
-          [(slice ret & end)
-            (match end
-              [(slice)
-                (let
-                  [parsed-ret (try (parse-ast-type-spanned dispatch pools ret))]
-                  (parse-ast-extern-head-finish
-                    pools
-                    (owned_view.compiler-owned-reference-shared-view abi)
-                    symbol-id
-                    seen-abi
-                    param-types
-                    (& parsed-ret)))]
-              [_
-                (let
-                  [parsed-ret (try (parse-ast-type-spanned dispatch pools ret))]
-                  (parse-ast-extern-head-post-ret
-                    dispatch
-                    pools
-                    end
-                    abi
-                    symbol-id
-                    link-inputs
-                    seen-abi
-                    seen-symbol
-                    param-types
-                    (& parsed-ret)))])]
-          [_
-            (Err (parse-kind-message (MalformedForm) "parse: malformed extern"))])
-        (match (reader.sexpr-view head)
-          [(List (slice (Sym key _) & after-key))
-            (cond
-              [(=
-                  (ci.intern-syntax-id-value key)
-                  (cbi.compiler-builtin-ctfe ":abi"))
-                (if seen-abi
-                  (Err "parse: duplicate extern :abi metadata")
-                  (let
-                    [parsed-abi
-                      (try (parse-ast-extern-abi-tail dispatch after-key))]
-                    [combined-abi
-                      (try
-                        (parse-ast-extern-abi-combine
-                          (owned_view.compiler-owned-reference-shared-view abi)
-                          parsed-abi))]
-                    (parse-ast-extern-head-rest
-                      dispatch
-                      pools
-                      tail
-                      (& combined-abi)
-                      symbol-id
-                      link-inputs
-                      true
-                      seen-symbol
-                      param-types)))]
-              [(=
-                  (ci.intern-syntax-id-value key)
-                  (cbi.compiler-builtin-ctfe ":symbol"))
-                (if seen-symbol
-                  (Err "parse: duplicate extern :symbol metadata")
-                  (match (parse-ast-extern-symbol-tail dispatch after-key)
-                    [(Ok _ parsed-symbol-id)
-                      (parse-ast-extern-head-rest
-                        dispatch
-                        pools
-                        tail
-                        abi
-                        parsed-symbol-id
-                        link-inputs
-                        seen-abi
-                        true
-                        param-types)]
-                    [(Err message) (Err message)]))]
-              [(=
-                  (ci.intern-syntax-id-value key)
-                  (cbi.compiler-builtin-ctfe ":link-lib"))
-                (match (parse-ast-extern-string-tail
-                  dispatch
-                  ":link-lib"
-                  after-key)
-                  [(Ok value _)
-                    (ast.ast-extern-link-input-list-push
-                      link-inputs
-                      (ast.AstExternLinkInput.Lib value))
-                    (parse-ast-extern-head-rest
-                      dispatch
-                      pools
-                      tail
-                      abi
-                      symbol-id
-                      link-inputs
-                      seen-abi
-                      seen-symbol
-                      param-types)]
-                  [(Err message) (Err message)])]
-              [(=
-                  (ci.intern-syntax-id-value key)
-                  (cbi.compiler-builtin-ctfe ":link-search"))
-                (match (parse-ast-extern-string-tail
-                  dispatch
-                  ":link-search"
-                  after-key)
-                  [(Ok value _)
-                    (ast.ast-extern-link-input-list-push
-                      link-inputs
-                      (ast.AstExternLinkInput.Search value))
-                    (parse-ast-extern-head-rest
-                      dispatch
-                      pools
-                      tail
-                      abi
-                      symbol-id
-                      link-inputs
-                      seen-abi
-                      seen-symbol
-                      param-types)]
-                  [(Err message) (Err message)])]
-              [(=
-                  (ci.intern-syntax-id-value key)
-                  (cbi.compiler-builtin-ctfe ":link-arg"))
-                (match (parse-ast-extern-string-tail
-                  dispatch
-                  ":link-arg"
-                  after-key)
-                  [(Ok value _)
-                    (ast.ast-extern-link-input-list-push
-                      link-inputs
-                      (ast.AstExternLinkInput.Arg value))
-                    (parse-ast-extern-head-rest
-                      dispatch
-                      pools
-                      tail
-                      abi
-                      symbol-id
-                      link-inputs
-                      seen-abi
-                      seen-symbol
-                      param-types)]
-                  [(Err message) (Err message)])]
-              [(compiler-parse-metadata-key? dispatch key)
-                (Err
-                  (str_cat.str-cat
-                    "parse: unknown extern metadata "
-                    (compiler-parse-dispatch-syntax-id-text dispatch key)))]
-              [else
-                (Err
-                  (parse-kind-message
-                    (MalformedForm)
-                    "parse: expected ':' in extern"))])]
-          [_
-            (Err
-              (parse-kind-message
-                (MalformedForm)
-                "parse: expected ':' in extern"))]))]
+                head
+                state
+                links
+                "parse: expected ':' in extern"))]
+          (parse-ast-extern-items
+            dispatch
+            pools
+            tail
+            next
+            links
+            function?
+            params)))]
     [_ (Err (parse-kind-message (MalformedForm) "parse: malformed extern"))]))
 
 (define (parse-ast-extern-function-head
@@ -11183,16 +9814,14 @@
           (ast.ast-extern-link-input-list-new)]
         [source-symbol : ci.InternId
           (ci.intern-syntax-id-renderable (ci.intern-syntax-id-from-raw name))]
-        (match (parse-ast-extern-head-rest
+        (match (parse-ast-extern-items
           dispatch
           pools
           rest
-          (& abi)
-          source-symbol
+          (ParseExternMetadata abi source-symbol false false)
           (&mut link-inputs)
-          false
-          false
-          (& param-types))
+          true
+          param-types)
           [(Ok parsed-abi parsed-symbol-id explicit-abi ty)
             (Ok
               (ast.ast-decl-extern-id
@@ -11227,11 +9856,10 @@
               dispatch
               pools
               after-name
-              (C)
-              source-symbol
+              (ParseExternMetadata (C) source-symbol false false)
               (&mut link-inputs)
               false
-              false)
+              (ast.ast-type-list-new))
               [(Ok parsed-abi parsed-symbol-id explicit-abi parsed-ty)
                 (Ok
                   (ast.ast-decl-extern-id
@@ -12559,6 +11187,55 @@
             [else fallback]))]
       [_ fallback])))
 
+(define (parse-ast-record-program-form!
+  [dispatch : sym_i64_env.SymI64Env]
+  [pools : ast.AstNodePoolContext]
+  [form : reader.SpannedSexpr]
+  [mark : i64]
+  [origin-mark : CompilerParseOriginCheckpoint]
+  [semantic-origins : (MutPtr ParseSemanticOriginVec)]
+  [out : (&mut out ParseAstDeclVec)]) : ResultParseAstDeclVec
+  (let
+    [records-start : i64 (reader.sp-node-pool-len)]
+    [semantic-start : i64 out.semantic-origins.len]
+    (compiler-parse-semantic-origin-capture-begin!
+      (ci.intern-compat-state-semantic-name-view
+        (compiler-parse-dispatch-intern-state dispatch))
+      semantic-origins
+      out.len
+      (compiler-parse-binding-origins-enabled dispatch))
+    (match (parse-ast-decl-maybe-with-pools dispatch pools form)
+      [(SomeDecl decl)
+        (parse-ast-decl-vec-push-with-span
+          out
+          decl
+          (compiler-parse-decl-origin-syntax-span dispatch form))
+        (compiler-parse-semantic-origin-capture-end!)
+        (compiler-parse-member-records-compact!
+          out.origin-storage
+          mark
+          records-start)
+        (Ok)]
+      [(Decls decls)
+        (set! out.semantic-origins.len semantic-start)
+        (compiler-parse-semantic-origin-capture-end!)
+        (compiler-parse-member-records-compact!
+          out.origin-storage
+          mark
+          records-start)
+        (parse-ast-decl-vec-push-list! out (& decls))
+        (Ok)]
+      [(NoDecl)
+        (compiler-parse-origin-rollback! out.origin-storage origin-mark)
+        (set! out.semantic-origins.len semantic-start)
+        (compiler-parse-semantic-origin-capture-end!)
+        (compiler-parse-member-records-compact!
+          out.origin-storage
+          mark
+          records-start)
+        (Ok)]
+      [(Err message) (Err message)])))
+
 (define (parse-ast-program-forms-into-vec
   [dispatch : sym_i64_env.SymI64Env]
   [pools : ast.AstNodePoolContext]
@@ -12579,55 +11256,16 @@
       (match (reader.form-spanned-result toks (&mut cur))
         [(Ok form)
           (let
-            [records-start : i64 (reader.sp-node-pool-len)]
             [semantic-start : i64 out.semantic-origins.len]
-            (compiler-parse-semantic-origin-capture-begin!
-              (ci.intern-compat-state-semantic-name-view
-                (compiler-parse-dispatch-intern-state dispatch))
+            (match (parse-ast-record-program-form!
+              dispatch
+              pools
+              form
+              mark
+              origin-mark
               semantic-origins
-              out.len
-              (compiler-parse-binding-origins-enabled dispatch))
-            (match (parse-ast-decl-maybe-with-pools dispatch pools form)
-              [(SomeDecl decl)
-                (parse-ast-decl-vec-push-with-span
-                  out
-                  decl
-                  (compiler-parse-decl-origin-syntax-span dispatch form))
-                (compiler-parse-semantic-origin-capture-end!)
-                (compiler-parse-member-records-compact!
-                  out.origin-storage
-                  mark
-                  records-start)
-                (parse-ast-program-forms-into-vec
-                  dispatch
-                  pools
-                  toks
-                  cur
-                  semantic-origins
-                  out)]
-              [(Decls decls)
-                (set! out.semantic-origins.len semantic-start)
-                (compiler-parse-semantic-origin-capture-end!)
-                (compiler-parse-member-records-compact!
-                  out.origin-storage
-                  mark
-                  records-start)
-                (parse-ast-decl-vec-push-list! out (& decls))
-                (parse-ast-program-forms-into-vec
-                  dispatch
-                  pools
-                  toks
-                  cur
-                  semantic-origins
-                  out)]
-              [(NoDecl)
-                (compiler-parse-origin-rollback! out.origin-storage origin-mark)
-                (set! out.semantic-origins.len semantic-start)
-                (compiler-parse-semantic-origin-capture-end!)
-                (compiler-parse-member-records-compact!
-                  out.origin-storage
-                  mark
-                  records-start)
+              out)
+              [(Ok)
                 (parse-ast-program-forms-into-vec
                   dispatch
                   pools
@@ -12849,7 +11487,7 @@
         (& (cdiag.compiler-diagnostic-with-code diag code))
         "parse")]
     (if (parse-ast-if-message? (cdiag.compiler-diagnostic-message canonical))
-      (parse-ast-if-diagnostic-notes (& canonical))
+      (parse-ast-if-diagnostic-notes canonical)
       canonical)))
 
 (define (parse-ast-recovery-prefix-tag? [tag : i64]) : bool
@@ -12917,60 +11555,17 @@
       (match (reader.form-spanned-result toks (&mut cur))
         [(Ok spanned-form)
           (let
-            [records-start : i64 (reader.sp-node-pool-len)]
             [semantic-start : i64 out.semantic-origins.len]
             (parse-ast-error-span-clear! dispatch)
-            (compiler-parse-semantic-origin-capture-begin!
-              (ci.intern-compat-state-semantic-name-view
-                (compiler-parse-dispatch-intern-state dispatch))
+            (match (parse-ast-record-program-form!
+              dispatch
+              pools
+              spanned-form
+              mark
+              origin-mark
               semantic-origins
-              out.len
-              (compiler-parse-binding-origins-enabled dispatch))
-            (match (parse-ast-decl-maybe-with-pools dispatch pools spanned-form)
-              [(SomeDecl decl)
-                (parse-ast-decl-vec-push-with-span
-                  out
-                  decl
-                  (compiler-parse-decl-origin-syntax-span dispatch spanned-form))
-                (compiler-parse-semantic-origin-capture-end!)
-                (compiler-parse-member-records-compact!
-                  out.origin-storage
-                  mark
-                  records-start)
-                (parse-ast-program-forms-recovery-into-vec
-                  path
-                  dispatch
-                  pools
-                  toks
-                  cur
-                  semantic-origins
-                  out
-                  diagnostics)]
-              [(Decls decls)
-                (set! out.semantic-origins.len semantic-start)
-                (compiler-parse-semantic-origin-capture-end!)
-                (compiler-parse-member-records-compact!
-                  out.origin-storage
-                  mark
-                  records-start)
-                (parse-ast-decl-vec-push-list! out (& decls))
-                (parse-ast-program-forms-recovery-into-vec
-                  path
-                  dispatch
-                  pools
-                  toks
-                  cur
-                  semantic-origins
-                  out
-                  diagnostics)]
-              [(NoDecl)
-                (compiler-parse-origin-rollback! out.origin-storage origin-mark)
-                (set! out.semantic-origins.len semantic-start)
-                (compiler-parse-semantic-origin-capture-end!)
-                (compiler-parse-member-records-compact!
-                  out.origin-storage
-                  mark
-                  records-start)
+              out)
+              [(Ok)
                 (parse-ast-program-forms-recovery-into-vec
                   path
                   dispatch
@@ -13140,58 +11735,17 @@
       (match (reader.form-spanned-result toks (&mut cur))
         [(Ok spanned-form)
           (let
-            [records-start : i64 (reader.sp-node-pool-len)]
             [semantic-start : i64 out.semantic-origins.len]
             (parse-ast-error-span-clear! dispatch)
-            (compiler-parse-semantic-origin-capture-begin!
-              (ci.intern-compat-state-semantic-name-view
-                (compiler-parse-dispatch-intern-state dispatch))
+            (match (parse-ast-record-program-form!
+              dispatch
+              pools
+              spanned-form
+              mark
+              origin-mark
               semantic-origins
-              out.len
-              (compiler-parse-binding-origins-enabled dispatch))
-            (match (parse-ast-decl-maybe-with-pools dispatch pools spanned-form)
-              [(SomeDecl decl)
-                (parse-ast-decl-vec-push-with-span
-                  out
-                  decl
-                  (compiler-parse-decl-origin-syntax-span dispatch spanned-form))
-                (compiler-parse-semantic-origin-capture-end!)
-                (compiler-parse-member-records-compact!
-                  out.origin-storage
-                  mark
-                  records-start)
-                (parse-ast-program-forms-diagnostic-into-vec
-                  path
-                  dispatch
-                  pools
-                  toks
-                  cur
-                  semantic-origins
-                  out)]
-              [(Decls decls)
-                (set! out.semantic-origins.len semantic-start)
-                (compiler-parse-semantic-origin-capture-end!)
-                (compiler-parse-member-records-compact!
-                  out.origin-storage
-                  mark
-                  records-start)
-                (parse-ast-decl-vec-push-list! out (& decls))
-                (parse-ast-program-forms-diagnostic-into-vec
-                  path
-                  dispatch
-                  pools
-                  toks
-                  cur
-                  semantic-origins
-                  out)]
-              [(NoDecl)
-                (compiler-parse-origin-rollback! out.origin-storage origin-mark)
-                (set! out.semantic-origins.len semantic-start)
-                (compiler-parse-semantic-origin-capture-end!)
-                (compiler-parse-member-records-compact!
-                  out.origin-storage
-                  mark
-                  records-start)
+              out)
+              [(Ok)
                 (parse-ast-program-forms-diagnostic-into-vec
                   path
                   dispatch

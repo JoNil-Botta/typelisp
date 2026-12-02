@@ -3,6 +3,7 @@
 ;; see docs/compiler-state-and-facts.md before changing shared accessors.
 ;; Parser/typechecker registries and inferred/lowered facts live elsewhere.
 (import stdlib.iterator)
+(import stdlib.comptime)
 (import stdlib.str_cat_runtime as str_cat)
 (import compiler_intern as ci)
 (import compiler_builtin_ids as cbi)
@@ -2072,9 +2073,7 @@
     [bases : (__tl_dyn-array i64) (ast-expr-node-pool-segment-base-table-new 1)]
     (set!
       (array-ref bases 0)
-      (ast-expr-node-pool-biased-segment-base
-        (& (ast-global-shared-view ast-node-pool-first-segment))
-        0))
+      (ast-expr-node-pool-biased-segment-base (& ast-node-pool-first-segment) 0))
     (cast
       (unsafe
         (ptr->int (ptr-cast (__tl_array-data bases) : (Ptr u8))))
@@ -2093,7 +2092,7 @@
     (set!
       (array-ref bases 0)
       (ast-expr-span-slot-biased-segment-base
-        (& (ast-global-shared-view ast-node-span-slot-first-segment))
+        (& ast-node-span-slot-first-segment)
         0))
     (cast
       (unsafe
@@ -2217,9 +2216,7 @@
 
 (define (ast-node-protected-journal-grow!) : unit
   (let
-    [old : (__tl_dyn-array i64)
-      (ast-global-shared-view ast-node-protected-journal)]
-    [old-capacity : i64 (array-length old)]
+    [old-capacity : i64 (array-length ast-node-protected-journal)]
     [new-capacity : i64
       (if (< old-capacity ast-node-protected-journal-stride)
         (* 64 ast-node-protected-journal-stride)
@@ -2232,7 +2229,7 @@
     [used : i64
       (* ast-node-protected-journal-len ast-node-protected-journal-stride)]
     (for [i (iterator.range 0 used)]
-      (set! (array-ref next i) (array-ref old i)))
+      (set! (array-ref next i) (array-ref ast-node-protected-journal i)))
     (set! ast-node-protected-journal next)))
 
 ;; Record node `id`, stored at address `dest` with its span slot in
@@ -2295,12 +2292,6 @@
           (array-ref ast-node-protected-journal (+ at (+ words 2)))
           (array-ref ast-node-protected-journal (+ at (+ words 3))))))))
 
-(define (ast-node-respan-records-grow!) : unit
-  (ast-expr-span-table-ensure!
-    ast-node-respan-records
-    node-pool-base-arena
-    (ast-expr-span-table-count ast-node-respan-records)))
-
 (define (ast-expr-semantic-node-from-span-slot
   [slot : i64]
   [canonical-records : i64]
@@ -2339,127 +2330,122 @@
       id
       (+ index 1))))
 
-(define (ast-expr-span-note-active! [id : i64] [node : (& AstExpr)]) : unit
+(define (ast-expr-span-note!
+  [seg-bases : i64]
+  [base-arena : i64]
+  [span-slots : i64]
+  [canonical-records : i64]
+  [respan-records : i64]
+  [pool-len : i64]
+  [id : i64]
+  [node : (& AstExpr)]) : unit
   (match node
     [(Spanned inner span)
       (let
         [inner-slot : i64
-          (if (or (< inner 0) (>= inner (ast-node-pool-len)))
+          (if (or (< inner 0) (>= inner pool-len))
             0
-            (ast-expr-span-slot-get-from-bases
-              ast-node-span-slot-segment-bases
-              inner))]
+            (ast-expr-span-slot-get-from-bases span-slots inner))]
         [stored-semantic : i64
           (ast-expr-semantic-node-from-span-slot
             inner-slot
-            ast-node-canonical-span-records
-            (ast-expr-span-table-count ast-node-canonical-span-records)
-            ast-node-respan-records
-            (ast-expr-span-table-count ast-node-respan-records))]
+            canonical-records
+            (ast-expr-span-table-count canonical-records)
+            respan-records
+            (ast-expr-span-table-count respan-records))]
         [semantic : i64
           (if (>= stored-semantic 0)
             stored-semantic
-            (ast-expr-semantic-node-from-bases
-              ast-node-pool-segment-bases
-              (ast-node-pool-len)
-              inner))]
+            (ast-expr-semantic-node-from-bases seg-bases pool-len inner))]
         (if (< semantic 0)
           unit
           (let
-            [slot : i64
-              (ast-expr-span-slot-get-from-bases
-                ast-node-span-slot-segment-bases
-                semantic)]
-            ;; A malformed slot outside the shared record extent has no
-            ;; provenance. Establish a canonical record instead of reading it.
+            [slot : i64 (ast-expr-span-slot-get-from-bases span-slots semantic)]
+            ;; Invalid slots cannot address a record outside the shared extent.
             (if (or
               (<= slot 0)
-              (>
-                slot
-                (ast-expr-span-table-count ast-node-canonical-span-records)))
-              (begin
-                (if (>=
-                  (ast-expr-span-table-count ast-node-canonical-span-records)
-                  (ast-expr-span-table-capacity ast-node-canonical-span-records))
-                  (ast-node-canonical-span-records-grow!)
-                  unit)
-                (let
-                  [index : i64
-                    (ast-expr-span-table-count ast-node-canonical-span-records)]
-                  (ast-expr-canonical-record-set!
-                    ast-node-canonical-span-records
-                    index
-                    (AstExprCanonicalSpanRecord
-                      (cast semantic : i32)
-                      (cast id : i32)
-                      span))
-                  (ast-expr-span-table-set-count!
-                    ast-node-canonical-span-records
-                    (+ index 1))
-                  (ast-expr-span-slot-set-in-bases!
-                    ast-node-span-slot-segment-bases
-                    semantic
-                    (+ index 1))
-                  (ast-expr-span-slot-set-in-bases!
-                    ast-node-span-slot-segment-bases
-                    id
-                    (+ index 1))))
+              (> slot (ast-expr-span-table-count canonical-records)))
+              (let
+                [index : i64 (ast-expr-span-table-count canonical-records)]
+                (when
+                  (>= index (ast-expr-span-table-capacity canonical-records))
+                  (ast-expr-span-table-ensure!
+                    canonical-records
+                    base-arena
+                    index))
+                (ast-expr-canonical-record-set!
+                  canonical-records
+                  index
+                  (AstExprCanonicalSpanRecord
+                    (cast semantic : i32)
+                    (cast id : i32)
+                    span))
+                (ast-expr-span-table-set-count! canonical-records (+ index 1))
+                (ast-expr-span-slot-set-in-bases!
+                  span-slots
+                  semantic
+                  (+ index 1))
+                (ast-expr-span-slot-set-in-bases! span-slots id (+ index 1)))
               (let
                 [canonical-index : i64 (- slot 1)]
                 [canonical : AstExprCanonicalSpanRecord
                   (ast-expr-canonical-record-get
-                    ast-node-canonical-span-records
+                    canonical-records
                     canonical-index)]
-                (if (ast-source-span-eq? canonical.span span)
-                  (ast-expr-span-slot-set-in-bases!
-                    ast-node-span-slot-segment-bases
-                    id
-                    slot)
-                  (begin
-                    (if (>=
-                      (ast-expr-span-table-count ast-node-respan-records)
-                      (ast-expr-span-table-capacity ast-node-respan-records))
-                      (ast-node-respan-records-grow!)
-                      unit)
-                    (let
-                      [index : i64
-                        (ast-expr-span-table-count ast-node-respan-records)]
-                      (ast-expr-respan-record-set!
-                        ast-node-respan-records
-                        index
-                        (AstExprReSpan
-                          (cast id : i32)
-                          (cast semantic : i32)
-                          span))
-                      (ast-expr-span-table-set-count!
-                        ast-node-respan-records
-                        (+ index 1))
-                      (ast-expr-span-slot-set-in-bases!
-                        ast-node-span-slot-segment-bases
-                        id
-                        (- 0 (+ index 1)))))))))))]
+                (if (and
+                  (= canonical.span.start-line span.start-line)
+                  (= canonical.span.start-col span.start-col)
+                  (= canonical.span.end-line span.end-line)
+                  (= canonical.span.end-col span.end-col))
+                  (ast-expr-span-slot-set-in-bases! span-slots id slot)
+                  (let
+                    [index : i64 (ast-expr-span-table-count respan-records)]
+                    (when
+                      (>= index (ast-expr-span-table-capacity respan-records))
+                      (ast-expr-span-table-ensure!
+                        respan-records
+                        base-arena
+                        index))
+                    (ast-expr-respan-record-set!
+                      respan-records
+                      index
+                      (AstExprReSpan (cast id : i32) (cast semantic : i32) span))
+                    (ast-expr-span-table-set-count! respan-records (+ index 1))
+                    (ast-expr-span-slot-set-in-bases!
+                      span-slots
+                      id
+                      (- 0 (+ index 1))))))))))]
     [(MacroExpansion inner _ _)
       (let
         [inner-slot : i64
-          (if (or (< inner 0) (>= inner (ast-node-pool-len)))
+          (if (or (< inner 0) (>= inner pool-len))
             0
-            (ast-expr-span-slot-get-from-bases
-              ast-node-span-slot-segment-bases
-              inner))]
+            (ast-expr-span-slot-get-from-bases span-slots inner))]
         [semantic : i64
           (ast-expr-semantic-node-from-span-slot
             inner-slot
-            ast-node-canonical-span-records
-            (ast-expr-span-table-count ast-node-canonical-span-records)
-            ast-node-respan-records
-            (ast-expr-span-table-count ast-node-respan-records))]
+            canonical-records
+            (ast-expr-span-table-count canonical-records)
+            respan-records
+            (ast-expr-span-table-count respan-records))]
         (ast-expr-span-slot-set-in-bases!
-          ast-node-span-slot-segment-bases
+          span-slots
           id
           (if (< semantic 0)
             0
             inner-slot)))]
     [_ unit]))
+
+(define (ast-expr-span-note-active! [id : i64] [node : (& AstExpr)]) : unit
+  (ast-expr-span-note!
+    ast-node-pool-segment-bases
+    node-pool-base-arena
+    ast-node-span-slot-segment-bases
+    ast-node-canonical-span-records
+    ast-node-respan-records
+    (ast-node-pool-len)
+    id
+    node))
 
 ;: Append `node` to the active pool and return its AstNodeId.
 (define (ast-node-push-active [node : AstExpr]) : i64
@@ -2641,33 +2627,34 @@
 
 ;: Truncate the pool back to `mark` nodes (used to discard nodes from a failed
 ;: parse). Reset to 0 between compiles so a fresh compile reuses its segments.
-(define (ast-expr-span-reset-active-to! [mark : i64]) : unit
+(define (ast-expr-span-reset-to!
+  [span-slots : i64]
+  [canonical-records : i64]
+  [respan-records : i64]
+  [live-count : i64]
+  [mark : i64]) : unit
   (if (= mark 0)
     (begin
       ;; Reused ids clear their own slots on push, so the common whole-compile
       ;; reset is O(1) even for a million-node pool.
-      (ast-expr-span-table-set-count! ast-node-canonical-span-records 0)
-      (ast-expr-span-table-set-count! ast-node-respan-records 0)
-      (ast-expr-span-table-set-monotonic! ast-node-canonical-span-records true))
-    (if (ast-expr-span-table-monotonic? ast-node-canonical-span-records)
+      (ast-expr-span-table-set-count! canonical-records 0)
+      (ast-expr-span-table-set-count! respan-records 0)
+      (ast-expr-span-table-set-monotonic! canonical-records true))
+    (if (ast-expr-span-table-monotonic? canonical-records)
       (let
-        [canonical-count : i64
-          (ast-expr-span-table-count ast-node-canonical-span-records)]
-        [respan-count : i64 (ast-expr-span-table-count ast-node-respan-records)]
+        [canonical-count : i64 (ast-expr-span-table-count canonical-records)]
+        [respan-count : i64 (ast-expr-span-table-count respan-records)]
         ;; The common transactional rollback touches only the discarded
         ;; suffix and the records whose owner/view lies in that suffix.
-        (for [id (iterator.range mark (ast-node-pool-len))]
-          (ast-expr-span-slot-set-in-bases!
-            ast-node-span-slot-segment-bases
-            id
-            0))
+        (for [id (iterator.range mark live-count)]
+          (ast-expr-span-slot-set-in-bases! span-slots id 0))
         (while (and
           (> canonical-count 0)
           (>=
             (cast
               (__tl-project-field
                 (ast-expr-canonical-record-get
-                  ast-node-canonical-span-records
+                  canonical-records
                   (- canonical-count 1))
                 owner-node)
               : i64)
@@ -2675,20 +2662,15 @@
           (let
             [record : AstExprCanonicalSpanRecord
               (ast-expr-canonical-record-get
-                ast-node-canonical-span-records
+                canonical-records
                 (- canonical-count 1))]
             [semantic : i64 (cast record.semantic-node : i64)]
             (if (and
               (< semantic mark)
               (=
-                (ast-expr-span-slot-get-from-bases
-                  ast-node-span-slot-segment-bases
-                  semantic)
+                (ast-expr-span-slot-get-from-bases span-slots semantic)
                 canonical-count))
-              (ast-expr-span-slot-set-in-bases!
-                ast-node-span-slot-segment-bases
-                semantic
-                0)
+              (ast-expr-span-slot-set-in-bases! span-slots semantic 0)
               unit)
             (-= canonical-count 1)))
         (while (and
@@ -2696,52 +2678,39 @@
           (>=
             (cast
               (__tl-project-field
-                (ast-expr-respan-record-get
-                  ast-node-respan-records
-                  (- respan-count 1))
+                (ast-expr-respan-record-get respan-records (- respan-count 1))
                 view-node)
               : i64)
             mark))
           (-= respan-count 1))
-        (ast-expr-span-table-set-count!
-          ast-node-canonical-span-records
-          canonical-count)
-        (ast-expr-span-table-set-count! ast-node-respan-records respan-count))
-      (for [id (iterator.range mark (ast-node-pool-len))]
+        (ast-expr-span-table-set-count! canonical-records canonical-count)
+        (ast-expr-span-table-set-count! respan-records respan-count))
+      (for [id (iterator.range mark live-count)]
         (let
-          [slot : i64
-            (ast-expr-span-slot-get-from-bases
-              ast-node-span-slot-segment-bases
-              id)]
+          [slot : i64 (ast-expr-span-slot-get-from-bases span-slots id)]
           (if (and
             (> slot 0)
-            (<=
-              slot
-              (ast-expr-span-table-count ast-node-canonical-span-records)))
+            (<= slot (ast-expr-span-table-count canonical-records)))
             (let
               [record : AstExprCanonicalSpanRecord
-                (ast-expr-canonical-record-get
-                  ast-node-canonical-span-records
-                  (- slot 1))]
+                (ast-expr-canonical-record-get canonical-records (- slot 1))]
               [semantic : i64 (cast record.semantic-node : i64)]
               (if (and
                 (= (cast record.owner-node : i64) id)
                 (< semantic mark)
-                (=
-                  (ast-expr-span-slot-get-from-bases
-                    ast-node-span-slot-segment-bases
-                    semantic)
-                  slot))
-                (ast-expr-span-slot-set-in-bases!
-                  ast-node-span-slot-segment-bases
-                  semantic
-                  0)
+                (= (ast-expr-span-slot-get-from-bases span-slots semantic) slot))
+                (ast-expr-span-slot-set-in-bases! span-slots semantic 0)
                 unit))
             unit)
-          (ast-expr-span-slot-set-in-bases!
-            ast-node-span-slot-segment-bases
-            id
-            0))))))
+          (ast-expr-span-slot-set-in-bases! span-slots id 0))))))
+
+(define (ast-expr-span-reset-active-to! [mark : i64]) : unit
+  (ast-expr-span-reset-to!
+    ast-node-span-slot-segment-bases
+    ast-node-canonical-span-records
+    ast-node-respan-records
+    (ast-node-pool-len)
+    mark))
 
 (define (ast-node-pool-truncate! [mark : i64]) : unit
   (ast-expr-span-reset-active-to! mark)
@@ -2855,137 +2824,14 @@
 (define (ast-expr-node-pool-state-span-reset-to
   [pool : AstExprNodePoolState]
   [mark : i64]) : AstExprNodePoolState
-  (let
-    [live-count : i64 (ast-expr-node-pool-state-len pool)]
-    (if (= mark 0)
-      (begin
-        (ast-expr-span-table-set-count! pool.canonical-span-records 0)
-        (ast-expr-span-table-set-count! pool.respan-records 0)
-        (ast-expr-span-table-set-monotonic! pool.canonical-span-records true)
-        (AstExprNodePoolState
-          pool.segment-bases
-          mark
-          pool.base-arena
-          pool.storage-arena
-          pool.segment-count
-          pool.span-slot-segment-bases
-          pool.canonical-span-records
-          pool.respan-records))
-      (if (ast-expr-span-table-monotonic? pool.canonical-span-records)
-        (let
-          [id : i64 mark]
-          [canonical-count : i64
-            (ast-expr-span-table-count pool.canonical-span-records)]
-          [respan-count : i64 (ast-expr-span-table-count pool.respan-records)]
-          (while (< id live-count)
-            (ast-expr-span-slot-set-in-bases! pool.span-slot-segment-bases id 0)
-            (+= id 1))
-          (while (and
-            (> canonical-count 0)
-            (>=
-              (cast
-                (__tl-project-field
-                  (ast-expr-canonical-record-get
-                    pool.canonical-span-records
-                    (- canonical-count 1))
-                  owner-node)
-                : i64)
-              mark))
-            (let
-              [record : AstExprCanonicalSpanRecord
-                (ast-expr-canonical-record-get
-                  pool.canonical-span-records
-                  (- canonical-count 1))]
-              [semantic : i64 (cast record.semantic-node : i64)]
-              (if (and
-                (< semantic mark)
-                (=
-                  (ast-expr-span-slot-get-from-bases
-                    pool.span-slot-segment-bases
-                    semantic)
-                  canonical-count))
-                (ast-expr-span-slot-set-in-bases!
-                  pool.span-slot-segment-bases
-                  semantic
-                  0)
-                unit)
-              (-= canonical-count 1)))
-          (while (and
-            (> respan-count 0)
-            (>=
-              (cast
-                (__tl-project-field
-                  (ast-expr-respan-record-get
-                    pool.respan-records
-                    (- respan-count 1))
-                  view-node)
-                : i64)
-              mark))
-            (-= respan-count 1))
-          (ast-expr-span-table-set-count!
-            pool.canonical-span-records
-            canonical-count)
-          (ast-expr-span-table-set-count! pool.respan-records respan-count)
-          (AstExprNodePoolState
-            pool.segment-bases
-            mark
-            pool.base-arena
-            pool.storage-arena
-            pool.segment-count
-            pool.span-slot-segment-bases
-            pool.canonical-span-records
-            pool.respan-records))
-        (let
-          [id : i64 mark]
-          ;; A rare in-place rewrite can append an older record after newer
-          ;; suffix records. Retire the suffix by its dense owner slots instead
-          ;; of replaying every retained AST node. Sparse record storage may
-          ;; keep unreachable entries until the next whole-generation reset.
-          (while (< id live-count)
-            (let
-              [slot : i64
-                (ast-expr-span-slot-get-from-bases
-                  pool.span-slot-segment-bases
-                  id)]
-              (if (and
-                (> slot 0)
-                (<=
-                  slot
-                  (ast-expr-span-table-count pool.canonical-span-records)))
-                (let
-                  [record : AstExprCanonicalSpanRecord
-                    (ast-expr-canonical-record-get
-                      pool.canonical-span-records
-                      (- slot 1))]
-                  [semantic : i64 (cast record.semantic-node : i64)]
-                  (if (and
-                    (= (cast record.owner-node : i64) id)
-                    (< semantic mark)
-                    (=
-                      (ast-expr-span-slot-get-from-bases
-                        pool.span-slot-segment-bases
-                        semantic)
-                      slot))
-                    (ast-expr-span-slot-set-in-bases!
-                      pool.span-slot-segment-bases
-                      semantic
-                      0)
-                    unit))
-                unit)
-              (ast-expr-span-slot-set-in-bases!
-                pool.span-slot-segment-bases
-                id
-                0)
-              (+= id 1)))
-          (AstExprNodePoolState
-            pool.segment-bases
-            mark
-            pool.base-arena
-            pool.storage-arena
-            pool.segment-count
-            pool.span-slot-segment-bases
-            pool.canonical-span-records
-            pool.respan-records))))))
+  (ast-expr-span-reset-to!
+    pool.span-slot-segment-bases
+    pool.canonical-span-records
+    pool.respan-records
+    (ast-expr-node-pool-state-len pool)
+    mark)
+  (set! pool.count mark)
+  pool)
 
 (define (ast-expr-node-pool-state-reset-to
   [pool : AstExprNodePoolState]
@@ -3034,108 +2880,15 @@
       (unsafe
         (deref cell).respan-records)]
     [pool-len : i64 (ast-expr-pool-cursor-count seg-bases)]
-    (match node
-      [(Spanned inner span)
-        (let
-          [inner-slot : i64
-            (if (or (< inner 0) (>= inner pool-len))
-              0
-              (ast-expr-span-slot-get-from-bases span-slots inner))]
-          [stored-semantic : i64
-            (ast-expr-semantic-node-from-span-slot
-              inner-slot
-              canonical-records
-              (ast-expr-span-table-count canonical-records)
-              respan-records
-              (ast-expr-span-table-count respan-records))]
-          [semantic : i64
-            (if (>= stored-semantic 0)
-              stored-semantic
-              (ast-expr-semantic-node-from-bases seg-bases pool-len inner))]
-          (if (< semantic 0)
-            unit
-            (let
-              [slot : i64
-                (ast-expr-span-slot-get-from-bases span-slots semantic)]
-              ;; Invalid slots cannot address a record outside the shared extent.
-              (if (or
-                (<= slot 0)
-                (> slot (ast-expr-span-table-count canonical-records)))
-                (let
-                  [index : i64 (ast-expr-span-table-count canonical-records)]
-                  (when
-                    (>= index (ast-expr-span-table-capacity canonical-records))
-                    (ast-expr-span-table-ensure!
-                      canonical-records
-                      base-arena
-                      index))
-                  (ast-expr-canonical-record-set!
-                    canonical-records
-                    index
-                    (AstExprCanonicalSpanRecord
-                      (cast semantic : i32)
-                      (cast id : i32)
-                      span))
-                  (ast-expr-span-table-set-count! canonical-records (+ index 1))
-                  (ast-expr-span-slot-set-in-bases!
-                    span-slots
-                    semantic
-                    (+ index 1))
-                  (ast-expr-span-slot-set-in-bases! span-slots id (+ index 1)))
-                (let
-                  [canonical-index : i64 (- slot 1)]
-                  [canonical : AstExprCanonicalSpanRecord
-                    (ast-expr-canonical-record-get
-                      canonical-records
-                      canonical-index)]
-                  (if (and
-                    (= canonical.span.start-line span.start-line)
-                    (= canonical.span.start-col span.start-col)
-                    (= canonical.span.end-line span.end-line)
-                    (= canonical.span.end-col span.end-col))
-                    (ast-expr-span-slot-set-in-bases! span-slots id slot)
-                    (let
-                      [index : i64 (ast-expr-span-table-count respan-records)]
-                      (when
-                        (>= index (ast-expr-span-table-capacity respan-records))
-                        (ast-expr-span-table-ensure!
-                          respan-records
-                          base-arena
-                          index))
-                      (ast-expr-respan-record-set!
-                        respan-records
-                        index
-                        (AstExprReSpan
-                          (cast id : i32)
-                          (cast semantic : i32)
-                          span))
-                      (ast-expr-span-table-set-count!
-                        respan-records
-                        (+ index 1))
-                      (ast-expr-span-slot-set-in-bases!
-                        span-slots
-                        id
-                        (- 0 (+ index 1))))))))))]
-      [(MacroExpansion inner _ _)
-        (let
-          [inner-slot : i64
-            (if (or (< inner 0) (>= inner pool-len))
-              0
-              (ast-expr-span-slot-get-from-bases span-slots inner))]
-          [semantic : i64
-            (ast-expr-semantic-node-from-span-slot
-              inner-slot
-              canonical-records
-              (ast-expr-span-table-count canonical-records)
-              respan-records
-              (ast-expr-span-table-count respan-records))]
-          (ast-expr-span-slot-set-in-bases!
-            span-slots
-            id
-            (if (< semantic 0)
-              0
-              inner-slot)))]
-      [_ unit])))
+    (ast-expr-span-note!
+      seg-bases
+      base-arena
+      span-slots
+      canonical-records
+      respan-records
+      pool-len
+      id
+      node)))
 
 (define (ast-expr-node-pool-state-push-in-place!
   [pool : (&mut pool AstExprNodePoolState)]
@@ -3486,9 +3239,7 @@
     [bases : (__tl_dyn-array i64) (ast-node-pool-segment-base-table-new)]
     (set!
       (array-ref bases 0)
-      (ast-type-node-pool-biased-segment-base
-        (& (ast-global-shared-view ty-node-pool-first-segment))
-        0))
+      (ast-type-node-pool-biased-segment-base (& ty-node-pool-first-segment) 0))
     (cast
       (unsafe
         (ptr->int (ptr-cast (__tl_array-data bases) : (Ptr u8))))
@@ -6571,75 +6322,46 @@
   [pools : AstNodePoolContext]
   [head : (& AstType)]
   [rest : (& AstTypeList)]) : AstTypeList
-  (ast-type-list-cons-id
-    (ast-node-pool-context-type-push
-      pools
-      (owned_view.compiler-owned-reference-shared-view head))
-    rest))
+  (ast-type-list-cons-id (ast-type-pool-cell-push! pools.type-pool head) rest))
 
 (define (ast-ty-func-with-pools
   [pools : AstNodePoolContext]
   [args : AstTypeList]
   [ret : (& AstType)]) : AstType
-  (Func
-    (box args)
-    (ast-node-pool-context-type-push
-      pools
-      (owned_view.compiler-owned-reference-shared-view ret))))
+  (Func (box args) (ast-type-pool-cell-push! pools.type-pool ret)))
 
 (define (ast-ty-array-with-pools
   [pools : AstNodePoolContext]
   [elem : (& AstType)]
   [count : i64]) : AstType
-  (Array
-    (ast-node-pool-context-type-push
-      pools
-      (owned_view.compiler-owned-reference-shared-view elem))
-    count))
+  (Array (ast-type-pool-cell-push! pools.type-pool elem) count))
 
 (define (ast-ty-dyn-array-with-pools
   [pools : AstNodePoolContext]
   [elem : (& AstType)]) : AstType
-  (DynArray
-    (ast-node-pool-context-type-push
-      pools
-      (owned_view.compiler-owned-reference-shared-view elem))))
+  (DynArray (ast-type-pool-cell-push! pools.type-pool elem)))
 
 (define (ast-ty-slice-with-pools
   [pools : AstNodePoolContext]
   [elem : (& AstType)]) : AstType
-  (Slice
-    (ast-node-pool-context-type-push
-      pools
-      (owned_view.compiler-owned-reference-shared-view elem))))
+  (Slice (ast-type-pool-cell-push! pools.type-pool elem)))
 
 (define (ast-ty-box-with-pools
   [pools : AstNodePoolContext]
   [elem : (& AstType)]) : AstType
-  (Box
-    (ast-node-pool-context-type-push
-      pools
-      (owned_view.compiler-owned-reference-shared-view elem))))
+  (Box (ast-type-pool-cell-push! pools.type-pool elem)))
 
 (define (ast-ty-region-with-pools
   [pools : AstNodePoolContext]
   [region : i64]
   [inner : (& AstType)]) : AstType
-  (Region
-    region
-    (ast-node-pool-context-type-push
-      pools
-      (owned_view.compiler-owned-reference-shared-view inner))))
+  (Region region (ast-type-pool-cell-push! pools.type-pool inner)))
 
 (define (ast-ty-ref-with-pools
   [pools : AstNodePoolContext]
   [region : i64]
   [inner : (& AstType)]) : AstType
-  (Ref
-    region
-    (ast-node-pool-context-type-push
-      pools
-      (owned_view.compiler-owned-reference-shared-view inner))))
+  (Ref region (ast-type-pool-cell-push! pools.type-pool inner)))
 
 (define (ast-ty-invalidate-with-pools
   [pools : AstNodePoolContext]
@@ -6647,35 +6369,23 @@
   [inner : (& AstType)]) : AstType
   (ast-ty-invalidate-id
     lifetime
-    (ast-node-pool-context-type-push
-      pools
-      (owned_view.compiler-owned-reference-shared-view inner))))
+    (ast-type-pool-cell-push! pools.type-pool inner)))
 
 (define (ast-ty-mut-ref-with-pools
   [pools : AstNodePoolContext]
   [region : i64]
   [inner : (& AstType)]) : AstType
-  (MutRef
-    region
-    (ast-node-pool-context-type-push
-      pools
-      (owned_view.compiler-owned-reference-shared-view inner))))
+  (MutRef region (ast-type-pool-cell-push! pools.type-pool inner)))
 
 (define (ast-ty-ptr-with-pools
   [pools : AstNodePoolContext]
   [elem : (& AstType)]) : AstType
-  (Ptr
-    (ast-node-pool-context-type-push
-      pools
-      (owned_view.compiler-owned-reference-shared-view elem))))
+  (Ptr (ast-type-pool-cell-push! pools.type-pool elem)))
 
 (define (ast-ty-mut-ptr-with-pools
   [pools : AstNodePoolContext]
   [elem : (& AstType)]) : AstType
-  (MutPtr
-    (ast-node-pool-context-type-push
-      pools
-      (owned_view.compiler-owned-reference-shared-view elem))))
+  (MutPtr (ast-type-pool-cell-push! pools.type-pool elem)))
 
 (define (ast-lifetime-fallback) : i64
   cbi.compiler-builtin-id-fix-empty)
@@ -7777,27 +7487,6 @@
   [body : i64]) : i64
   (ast-node-push (Lambda (box (AstLambda.Lambda params ret body)))))
 
-(define (ast-expr-tuple-ref [target : i64] [index : i64]) : i64
-  (ast-node-push (TupleRef target index)))
-
-(define (ast-expr-make-array-id [elem-id : i64] [size : i64]) : i64
-  (ast-node-push (MakeArray elem-id size)))
-
-(define (ast-expr-fixed-make-array-id [elem-id : i64] [size : i64]) : i64
-  (ast-node-push (FixedMakeArray elem-id size)))
-
-(define (ast-expr-array-ref [target : i64] [index : i64]) : i64
-  (ast-node-push (ArrayRef target index)))
-
-(define (ast-expr-array-set [target : i64] [index : i64] [value : i64]) : i64
-  (ast-node-push (ArraySet target index value)))
-
-(define (ast-expr-array-take [target : i64] [live : i64] [index : i64]) : i64
-  (ast-node-push (ArrayTake target live index)))
-
-(define (ast-expr-replace [place : i64] [replacement : i64]) : i64
-  (ast-node-push (Replace place replacement)))
-
 (define (ast-for-owned-state-payload
   [source-name : i64]
   [index-name : i64]
@@ -8064,6 +7753,881 @@
       (set! index (+ index 1)))
     acc))
 
+;; The child walkers generate exhaustive matches at expansion time. A family
+;; shares one payload layout. Paired rows match the same variant on the right,
+;; and rebuild rows apply the matching constructor to the mapped payload.
+(defmacro (ast-walk-children
+  [operation : Expr]
+  [node : Expr]
+  [r : Expr]
+  [c : Expr]
+  [s : Expr]
+  [e : Expr]
+  [ti : Expr]
+  [ty : Expr]
+  [p : Expr]
+  [on-literal : Expr]
+  [on-bytes : Expr]
+  [ignore-lifetimes? : Expr]
+  [x : Expr ...]) : Expr
+  (let
+    [rows : ExprList
+      (comptime.expr-call-args
+        (match operation
+          [(Expr.Var name)
+            (match name
+              ["expr-fold-children"
+                `(rows
+                  ((AstExpr.Spanned a _) (ast-fold-1 ,c ,s ,e a ,@x))
+                  ((AstExpr.Literal _) ,s)
+                  ((AstExpr.Var _) ,s)
+                  ((AstExpr.Binary _ a b) (ast-fold-2 ,c ,s ,e a b ,@x))
+                  ((AstExpr.Unary _ a) (ast-fold-1 ,c ,s ,e a ,@x))
+                  ((expr-and-list a items)
+                    (ast-expr-list-fold
+                      items
+                      ,c
+                      (ast-fold-1 ,c ,s ,e a ,@x)
+                      ,e
+                      ,@x))
+                  ((three-exprs a b d) (ast-fold-3 ,c ,s ,e a b d ,@x))
+                  ((AstExpr.Let payload)
+                    (match (__tl-box-place payload)
+                      [(AstLet.Let bindings body)
+                        (ast-fold-1
+                          ,c
+                          (ast-let-binding-list-fold bindings ,c ,s ,e ,ty ,@x)
+                          ,e
+                          body
+                          ,@x)]))
+                  ((AstExpr.Lambda payload)
+                    (match (__tl-box-place payload)
+                      [(AstLambda.Lambda params maybe-ret body)
+                        (ast-fold-1
+                          ,c
+                          (ast-maybe-type-fold
+                            maybe-ret
+                            ,c
+                            (ast-param-list-fold params ,c ,s ,ty ,@x)
+                            ,ty
+                            ,@x)
+                          ,e
+                          body
+                          ,@x)]))
+                  ((expr-list items) (ast-expr-list-fold items ,c ,s ,e ,@x))
+                  ((AstExpr.TupleRef a _) (ast-fold-1 ,c ,s ,e a ,@x))
+                  ((type-and-expr t a)
+                    (ast-fold-1 ,c (ast-fold-1 ,c ,s ,ti t ,@x) ,e a ,@x))
+                  ((two-exprs a b) (ast-fold-2 ,c ,s ,e a b ,@x))
+                  ((AstExpr.Set _ a) (ast-fold-1 ,c ,s ,e a ,@x))
+                  ((expr-and-type a t)
+                    (ast-fold-1 ,c (ast-fold-1 ,c ,s ,e a ,@x) ,ti t ,@x))
+                  ((AstExpr.Borrow _ _ a) (ast-fold-1 ,c ,s ,e a ,@x))
+                  ((AstExpr.Match payload)
+                    (match (__tl-box-place payload)
+                      [(AstMatch.Match a arms)
+                        (ast-match-arm-list-fold
+                          arms
+                          ,c
+                          (ast-fold-1 ,c ,s ,e a ,@x)
+                          ,e
+                          ,p
+                          ,@x)]))
+                  ((AstExpr.Foreach payload)
+                    (match (__tl-box-place payload)
+                      [(AstForeach.Foreach _ t a b d)
+                        (ast-fold-3
+                          ,c
+                          (ast-fold-1 ,c ,s ,ty t ,@x)
+                          ,e
+                          a
+                          b
+                          d
+                          ,@x)]
+                      [(AstForeach.Foreach2 _ t0 a0 b0 _ t1 a1 b1 d)
+                        (ast-fold-1
+                          ,c
+                          (ast-fold-2
+                            ,c
+                            (ast-fold-1
+                              ,c
+                              (ast-fold-2
+                                ,c
+                                (ast-fold-1 ,c ,s ,ty t0 ,@x)
+                                ,e
+                                a0
+                                b0
+                                ,@x)
+                              ,ty
+                              t1
+                              ,@x)
+                            ,e
+                            a1
+                            b1
+                            ,@x)
+                          ,e
+                          d
+                          ,@x)]))
+                  ((AstExpr.SpmdReduce payload)
+                    (match (__tl-box-place payload)
+                      [(AstSpmdReduce.Reduce _ _ t a b d f)
+                        (ast-fold-2
+                          ,c
+                          (ast-fold-2
+                            ,c
+                            (ast-fold-1 ,c ,s ,ty t ,@x)
+                            ,e
+                            a
+                            b
+                            ,@x)
+                          ,e
+                          d
+                          f
+                          ,@x)]))
+                  ((AstExpr.SpmdScan payload)
+                    (match (__tl-box-place payload)
+                      [(AstSpmdScan.Scan _ _ t a b _ u d f g)
+                        (ast-fold-3
+                          ,c
+                          (ast-fold-1
+                            ,c
+                            (ast-fold-2
+                              ,c
+                              (ast-fold-1 ,c ,s ,ty t ,@x)
+                              ,e
+                              a
+                              b
+                              ,@x)
+                            ,ty
+                            u
+                            ,@x)
+                          ,e
+                          d
+                          f
+                          g
+                          ,@x)]))
+                  ((AstExpr.SpmdCompact payload)
+                    (match (__tl-box-place payload)
+                      [(AstSpmdCompact.Compact _ t a b _ u d f g)
+                        (ast-fold-3
+                          ,c
+                          (ast-fold-1
+                            ,c
+                            (ast-fold-2
+                              ,c
+                              (ast-fold-1 ,c ,s ,ty t ,@x)
+                              ,e
+                              a
+                              b
+                              ,@x)
+                            ,ty
+                            u
+                            ,@x)
+                          ,e
+                          d
+                          f
+                          g
+                          ,@x)]))
+                  ((expr-leaf) ,s)
+                  ((AstExpr.StructGet a _) (ast-fold-1 ,c ,s ,e a ,@x))
+                  ((AstExpr.StructSet a _ b) (ast-fold-2 ,c ,s ,e a b ,@x))
+                  ((AstExpr.WithRegion _ items)
+                    (ast-expr-list-fold items ,c ,s ,e ,@x))
+                  ((AstExpr.WithResource payload)
+                    (match (__tl-box-place payload)
+                      [(AstWithResource.WithResource bindings items)
+                        (ast-expr-list-fold
+                          items
+                          ,c
+                          (ast-resource-binding-list-fold bindings ,c ,s ,e ,@x)
+                          ,e
+                          ,@x)]))
+                  ((one-expr a) (ast-fold-1 ,c ,s ,e a ,@x))
+                  ((type-id t) (ast-fold-1 ,c ,s ,ti t ,@x))
+                  ((AstExpr.BinaryData _) ,s)
+                  ((owned-fields items)
+                    (ast-for-owned-slots-fold items ,c ,s ,e ,@x))
+                  ((AstExpr.MacroExpansion a _ _) (ast-fold-1 ,c ,s ,e a ,@x))
+                  ((AstExpr.ForeachActive _ a) (ast-fold-1 ,c ,s ,e a ,@x)))]
+              ["expr-map-children"
+                `(rows
+                  ((AstExpr.Spanned a span) (AstExpr.Spanned (,e ,@x a) span))
+                  ((AstExpr.Literal lit)
+                    (AstExpr.Literal (,on-literal ,@x lit)))
+                  ((AstExpr.Var name) (AstExpr.Var name))
+                  ((AstExpr.Binary op a b)
+                    (AstExpr.Binary op (,e ,@x a) (,e ,@x b)))
+                  ((AstExpr.Unary op a) (AstExpr.Unary op (,e ,@x a)))
+                  ((rebuild expr-and-list (bind a items))
+                    (values (,e ,@x a) (ast-expr-list-map items ,e ,@x)))
+                  ((rebuild three-exprs (bind a b d))
+                    (values (,e ,@x a) (,e ,@x b) (,e ,@x d)))
+                  ((AstExpr.Let payload)
+                    (match (__tl-box-place payload)
+                      [(AstLet.Let bindings body)
+                        (AstExpr.Let
+                          (box
+                            (AstLet.Let
+                              (ast-let-binding-list-map bindings ,e ,ty ,@x)
+                              (,e ,@x body))))]))
+                  ((AstExpr.Lambda payload)
+                    (match (__tl-box-place payload)
+                      [(AstLambda.Lambda params maybe-ret body)
+                        (AstExpr.Lambda
+                          (box
+                            (AstLambda.Lambda
+                              (ast-param-list-map params ,ty ,@x)
+                              (ast-maybe-type-map maybe-ret ,ty ,@x)
+                              (,e ,@x body))))]))
+                  ((rebuild expr-list (bind items))
+                    (values (ast-expr-list-map items ,e ,@x)))
+                  ((AstExpr.TupleRef a index)
+                    (AstExpr.TupleRef (,e ,@x a) index))
+                  ((rebuild type-and-expr (bind t a))
+                    (values (,ti ,@x t) (,e ,@x a)))
+                  ((rebuild two-exprs (bind a b))
+                    (values (,e ,@x a) (,e ,@x b)))
+                  ((AstExpr.Set name a) (AstExpr.Set name (,e ,@x a)))
+                  ((rebuild expr-and-type (bind a t))
+                    (values (,e ,@x a) (,ti ,@x t)))
+                  ((AstExpr.Borrow mutable lifetime a)
+                    (AstExpr.Borrow mutable lifetime (,e ,@x a)))
+                  ((AstExpr.Match payload)
+                    (match (__tl-box-place payload)
+                      [(AstMatch.Match a arms)
+                        (AstExpr.Match
+                          (box
+                            (AstMatch.Match
+                              (,e ,@x a)
+                              (ast-match-arm-list-map arms ,e ,p ,@x))))]))
+                  ((AstExpr.Foreach payload)
+                    (match (__tl-box-place payload)
+                      [(AstForeach.Foreach name t a b d)
+                        (AstExpr.Foreach
+                          (box
+                            (AstForeach.Foreach
+                              name
+                              (,ty ,@x t)
+                              (,e ,@x a)
+                              (,e ,@x b)
+                              (,e ,@x d))))]
+                      [(AstForeach.Foreach2 outer t0 a0 b0 inner t1 a1 b1 d)
+                        (AstExpr.Foreach
+                          (box
+                            (AstForeach.Foreach2
+                              outer
+                              (,ty ,@x t0)
+                              (,e ,@x a0)
+                              (,e ,@x b0)
+                              inner
+                              (,ty ,@x t1)
+                              (,e ,@x a1)
+                              (,e ,@x b1)
+                              (,e ,@x d))))]))
+                  ((AstExpr.SpmdReduce payload)
+                    (match (__tl-box-place payload)
+                      [(AstSpmdReduce.Reduce op index t a b d f)
+                        (AstExpr.SpmdReduce
+                          (box
+                            (AstSpmdReduce.Reduce
+                              op
+                              index
+                              (,ty ,@x t)
+                              (,e ,@x a)
+                              (,e ,@x b)
+                              (,e ,@x d)
+                              (,e ,@x f))))]))
+                  ((AstExpr.SpmdScan payload)
+                    (match (__tl-box-place payload)
+                      [(AstSpmdScan.Scan op index t a b prefix u d f g)
+                        (AstExpr.SpmdScan
+                          (box
+                            (AstSpmdScan.Scan
+                              op
+                              index
+                              (,ty ,@x t)
+                              (,e ,@x a)
+                              (,e ,@x b)
+                              prefix
+                              (,ty ,@x u)
+                              (,e ,@x d)
+                              (,e ,@x f)
+                              (,e ,@x g))))]))
+                  ((AstExpr.SpmdCompact payload)
+                    (match (__tl-box-place payload)
+                      [(AstSpmdCompact.Compact index t a b slot u d f g)
+                        (AstExpr.SpmdCompact
+                          (box
+                            (AstSpmdCompact.Compact
+                              index
+                              (,ty ,@x t)
+                              (,e ,@x a)
+                              (,e ,@x b)
+                              slot
+                              (,ty ,@x u)
+                              (,e ,@x d)
+                              (,e ,@x f)
+                              (,e ,@x g))))]))
+                  ((rebuild expr-leaf (bind)) (values))
+                  ((AstExpr.StructGet a field)
+                    (AstExpr.StructGet (,e ,@x a) field))
+                  ((AstExpr.StructSet a field b)
+                    (AstExpr.StructSet (,e ,@x a) field (,e ,@x b)))
+                  ((AstExpr.WithRegion region items)
+                    (AstExpr.WithRegion region (ast-expr-list-map items ,e ,@x)))
+                  ((AstExpr.WithResource payload)
+                    (match (__tl-box-place payload)
+                      [(AstWithResource.WithResource bindings items)
+                        (AstExpr.WithResource
+                          (box
+                            (AstWithResource.WithResource
+                              (ast-resource-binding-list-map bindings ,e ,@x)
+                              (ast-expr-list-map items ,e ,@x))))]))
+                  ((rebuild one-expr (bind a)) (values (,e ,@x a)))
+                  ((rebuild type-id (bind t)) (values (,ti ,@x t)))
+                  ((AstExpr.BinaryData bytes)
+                    (AstExpr.BinaryData (,on-bytes ,@x bytes)))
+                  ((rebuild owned-fields (bind items))
+                    (values (ast-for-owned-slots-map items ,e ,@x)))
+                  ((AstExpr.MacroExpansion a provenance name)
+                    (let
+                      [child : i64 (,e ,@x a)]
+                      (AstExpr.MacroExpansion
+                        child
+                        (ast-rebuilt-syntax-origin provenance a child)
+                        name)))
+                  ((AstExpr.ForeachActive lane a)
+                    (AstExpr.ForeachActive lane (,e ,@x a))))]
+              ["expr-children-eq?"
+                `(rows
+                  ((pair AstExpr.Spanned (bind a0 s0) (bind b0 s1))
+                    (and (,e ,@x a0 b0) (ast-source-span-eq? s0 s1)))
+                  ((pair AstExpr.Literal (bind a0) (bind b0))
+                    (,on-literal ,@x (& a0) (& b0)))
+                  ((pair AstExpr.Var (bind a0) (bind b0)) (= a0 b0))
+                  ((pair AstExpr.Binary (bind op0 a0 a1) (bind op1 b0 b1))
+                    (and (= op0 op1) (,e ,@x a0 b0) (,e ,@x a1 b1)))
+                  ((pair AstExpr.Unary (bind op0 a0) (bind op1 b0))
+                    (and (= op0 op1) (,e ,@x a0 b0)))
+                  ((pair expr-and-list (bind a0 as) (bind b0 bs))
+                    (and (,e ,@x a0 b0) (ast-expr-list-eq? as bs ,e ,@x)))
+                  ((pair three-exprs (bind a0 a1 a2) (bind b0 b1 b2))
+                    (and (,e ,@x a0 b0) (,e ,@x a1 b1) (,e ,@x a2 b2)))
+                  ((AstExpr.Let a-payload)
+                    (match (__tl-box-place a-payload)
+                      [(AstLet.Let as a0)
+                        (match ,r
+                          [(AstExpr.Let b-payload)
+                            (match (__tl-box-place b-payload)
+                              [(AstLet.Let bs b0)
+                                (and
+                                  (ast-let-binding-list-eq? as bs ,e ,ty ,@x)
+                                  (,e ,@x a0 b0))])]
+                          [_ false])]))
+                  ((AstExpr.Lambda a-payload)
+                    (match (__tl-box-place a-payload)
+                      [(AstLambda.Lambda as a-ret a0)
+                        (match ,r
+                          [(AstExpr.Lambda b-payload)
+                            (match (__tl-box-place b-payload)
+                              [(AstLambda.Lambda bs b-ret b0)
+                                (and
+                                  (ast-param-list-eq? as bs ,ty ,@x)
+                                  (ast-maybe-type-eq? a-ret b-ret ,ty ,@x)
+                                  (,e ,@x a0 b0))])]
+                          [_ false])]))
+                  ((pair expr-list (bind as) (bind bs))
+                    (ast-expr-list-eq? as bs ,e ,@x))
+                  ((pair AstExpr.TupleRef (bind a0 i0) (bind b0 i1))
+                    (and (= i0 i1) (,e ,@x a0 b0)))
+                  ((pair type-and-expr (bind t0 a0) (bind t1 b0))
+                    (and (,ti ,@x t0 t1) (,e ,@x a0 b0)))
+                  ((pair two-exprs (bind a0 a1) (bind b0 b1))
+                    (and (,e ,@x a0 b0) (,e ,@x a1 b1)))
+                  ((pair AstExpr.Set (bind n0 a0) (bind n1 b0))
+                    (and (= n0 n1) (,e ,@x a0 b0)))
+                  ((pair expr-and-type (bind a0 t0) (bind b0 t1))
+                    (and (,e ,@x a0 b0) (,ti ,@x t0 t1)))
+                  ((pair AstExpr.Borrow (bind m0 l0 a0) (bind m1 l1 b0))
+                    (and
+                      (= m0 m1)
+                      (ast-borrow-lifetime-id-eq? l0 l1)
+                      (,e ,@x a0 b0)))
+                  ((AstExpr.Match a-payload)
+                    (match (__tl-box-place a-payload)
+                      [(AstMatch.Match a0 as)
+                        (match ,r
+                          [(AstExpr.Match b-payload)
+                            (match (__tl-box-place b-payload)
+                              [(AstMatch.Match b0 bs)
+                                (and
+                                  (,e ,@x a0 b0)
+                                  (ast-match-arm-list-eq? as bs ,e ,p ,@x))])]
+                          [_ false])]))
+                  ((AstExpr.Foreach a-payload)
+                    (match (__tl-box-place a-payload)
+                      [(AstForeach.Foreach n0 t0 a0 a1 a2)
+                        (match ,r
+                          [(AstExpr.Foreach b-payload)
+                            (match (__tl-box-place b-payload)
+                              [(AstForeach.Foreach n1 t1 b0 b1 b2)
+                                (and
+                                  (= n0 n1)
+                                  (,ty ,@x (& t0) (& t1))
+                                  (,e ,@x a0 b0)
+                                  (,e ,@x a1 b1)
+                                  (,e ,@x a2 b2))]
+                              [_ false])]
+                          [_ false])]
+                      [(AstForeach.Foreach2 m0 u0 a0 a1 n0 v0 a2 a3 a4)
+                        (match ,r
+                          [(AstExpr.Foreach b-payload)
+                            (match (__tl-box-place b-payload)
+                              [(AstForeach.Foreach2 m1 u1 b0 b1 n1 v1 b2 b3 b4)
+                                (and
+                                  (= m0 m1)
+                                  (= n0 n1)
+                                  (,ty ,@x (& u0) (& u1))
+                                  (,ty ,@x (& v0) (& v1))
+                                  (,e ,@x a0 b0)
+                                  (,e ,@x a1 b1)
+                                  (,e ,@x a2 b2)
+                                  (,e ,@x a3 b3)
+                                  (,e ,@x a4 b4))]
+                              [_ false])]
+                          [_ false])]))
+                  ((AstExpr.SpmdReduce a-payload)
+                    (match (__tl-box-place a-payload)
+                      [(AstSpmdReduce.Reduce op0 n0 t0 a0 a1 a2 a3)
+                        (match ,r
+                          [(AstExpr.SpmdReduce b-payload)
+                            (match (__tl-box-place b-payload)
+                              [(AstSpmdReduce.Reduce op1 n1 t1 b0 b1 b2 b3)
+                                (and
+                                  (= op0 op1)
+                                  (= n0 n1)
+                                  (,ty ,@x (& t0) (& t1))
+                                  (,e ,@x a0 b0)
+                                  (,e ,@x a1 b1)
+                                  (,e ,@x a2 b2)
+                                  (,e ,@x a3 b3))])]
+                          [_ false])]))
+                  ((AstExpr.SpmdScan a-payload)
+                    (match (__tl-box-place a-payload)
+                      [(AstSpmdScan.Scan op0 n0 t0 a0 a1 p0 u0 a2 a3 a4)
+                        (match ,r
+                          [(AstExpr.SpmdScan b-payload)
+                            (match (__tl-box-place b-payload)
+                              [(AstSpmdScan.Scan op1 n1 t1 b0 b1 p1 u1 b2 b3 b4)
+                                (and
+                                  (= op0 op1)
+                                  (= n0 n1)
+                                  (,ty ,@x (& t0) (& t1))
+                                  (,e ,@x a0 b0)
+                                  (,e ,@x a1 b1)
+                                  (= p0 p1)
+                                  (,ty ,@x (& u0) (& u1))
+                                  (,e ,@x a2 b2)
+                                  (,e ,@x a3 b3)
+                                  (,e ,@x a4 b4))])]
+                          [_ false])]))
+                  ((AstExpr.SpmdCompact a-payload)
+                    (match (__tl-box-place a-payload)
+                      [(AstSpmdCompact.Compact n0 t0 a0 a1 p0 u0 a2 a3 a4)
+                        (match ,r
+                          [(AstExpr.SpmdCompact b-payload)
+                            (match (__tl-box-place b-payload)
+                              [(AstSpmdCompact.Compact
+                                  n1
+                                  t1
+                                  b0
+                                  b1
+                                  p1
+                                  u1
+                                  b2
+                                  b3
+                                  b4)
+                                (and
+                                  (= n0 n1)
+                                  (,ty ,@x (& t0) (& t1))
+                                  (,e ,@x a0 b0)
+                                  (,e ,@x a1 b1)
+                                  (= p0 p1)
+                                  (,ty ,@x (& u0) (& u1))
+                                  (,e ,@x a2 b2)
+                                  (,e ,@x a3 b3)
+                                  (,e ,@x a4 b4))])]
+                          [_ false])]))
+                  ((pair expr-leaf (bind) (bind)) true)
+                  ((pair AstExpr.StructGet (bind a0 f0) (bind b0 f1))
+                    (and (= f0 f1) (,e ,@x a0 b0)))
+                  ((pair AstExpr.StructSet (bind a0 f0 a1) (bind b0 f1 b1))
+                    (and (= f0 f1) (,e ,@x a0 b0) (,e ,@x a1 b1)))
+                  ((pair AstExpr.WithRegion (bind n0 as) (bind n1 bs))
+                    (and (= n0 n1) (ast-expr-list-eq? as bs ,e ,@x)))
+                  ((AstExpr.WithResource a-payload)
+                    (match (__tl-box-place a-payload)
+                      [(AstWithResource.WithResource a-bindings as)
+                        (match ,r
+                          [(AstExpr.WithResource b-payload)
+                            (match (__tl-box-place b-payload)
+                              [(AstWithResource.WithResource b-bindings bs)
+                                (and
+                                  (ast-resource-binding-list-eq?
+                                    a-bindings
+                                    b-bindings
+                                    ,e
+                                    ,@x)
+                                  (ast-expr-list-eq? as bs ,e ,@x))])]
+                          [_ false])]))
+                  ((pair one-expr (bind a0) (bind b0)) (,e ,@x a0 b0))
+                  ((pair type-id (bind t0) (bind t1)) (,ti ,@x t0 t1))
+                  ((pair AstExpr.BinaryData (bind a0) (bind b0))
+                    (string.eq a0 b0))
+                  ((pair owned-fields (bind as) (bind bs))
+                    (ast-for-owned-slots-eq? as bs ,e ,@x))
+                  ((pair AstExpr.MacroExpansion (bind a0 p0 n0) (bind b0 p1 n1))
+                    (and
+                      (,e ,@x a0 b0)
+                      (= n0 n1)
+                      (or
+                        (= p0 p1)
+                        (=
+                          (ast-unchecked-syntax-origin p0)
+                          (ast-unchecked-syntax-origin p1)))))
+                  ((pair AstExpr.ForeachActive (bind n0 a0) (bind n1 b0))
+                    (and (= n0 n1) (,e ,@x a0 b0))))]
+              ["type-fold-children"
+                `(rows
+                  ((scalar-type) ,s)
+                  ((AstType.Func args ret)
+                    (,c
+                      (ast-type-id-list-fold (deref args) ,c ,s ,ti ,@x)
+                      (,ti ,@x ret)))
+                  ((AstType.Tuple elems)
+                    (ast-type-id-list-fold (deref elems) ,c ,s ,ti ,@x))
+                  ((AstType.Array elem _) (,c ,s (,ti ,@x elem)))
+                  ((element-type elem) (,c ,s (,ti ,@x elem)))
+                  ((named-inner _ inner) (,c ,s (,ti ,@x inner)))
+                  ((reference-type _ inner) (,c ,s (,ti ,@x inner)))
+                  ((nominal-type _) ,s)
+                  ((lifetime-args _ _) ,s)
+                  ((AstType.CFunc signature _) (,c ,s (,ti ,@x signature))))]
+              ["type-map-children"
+                `(rows
+                  ((rebuild scalar-type (bind)) (values))
+                  ((AstType.Func args ret)
+                    (AstType.Func
+                      (box (ast-type-id-list-map (deref args) ,ti ,@x))
+                      (,ti ,@x ret)))
+                  ((AstType.Tuple elems)
+                    (AstType.Tuple
+                      (box (ast-type-id-list-map (deref elems) ,ti ,@x))))
+                  ((AstType.Array elem count)
+                    (AstType.Array (,ti ,@x elem) count))
+                  ((rebuild element-type (bind elem)) (values (,ti ,@x elem)))
+                  ((rebuild named-inner (bind name inner))
+                    (values name (,ti ,@x inner)))
+                  ((rebuild reference-type (bind name inner))
+                    (values name (,ti ,@x inner)))
+                  ((rebuild nominal-type (bind name)) (values name))
+                  ((rebuild lifetime-args (bind name lifetimes))
+                    (values
+                      name
+                      (box (ast-lifetime-list-copy (deref lifetimes)))))
+                  ((AstType.CFunc signature mode)
+                    (AstType.CFunc (,ti ,@x signature) mode)))]
+              ["type-children-eq?"
+                `(rows
+                  ((pair scalar-type (bind) (bind)) true)
+                  ((pair AstType.Func (bind a-args a-ret) (bind b-args b-ret))
+                    (and
+                      (ast-type-id-list-eq?
+                        (deref a-args)
+                        (deref b-args)
+                        ,ti
+                        ,@x)
+                      (,ti ,@x a-ret b-ret)))
+                  ((pair AstType.Tuple (bind a-elems) (bind b-elems))
+                    (ast-type-id-list-eq?
+                      (deref a-elems)
+                      (deref b-elems)
+                      ,ti
+                      ,@x))
+                  ((pair
+                      AstType.Array
+                      (bind a-elem a-count)
+                      (bind b-elem b-count))
+                    (and (= a-count b-count) (,ti ,@x a-elem b-elem)))
+                  ((pair element-type (bind a-elem) (bind b-elem))
+                    (,ti ,@x a-elem b-elem))
+                  ((pair
+                      named-inner
+                      (bind a-name a-inner)
+                      (bind b-name b-inner))
+                    (and (= a-name b-name) (,ti ,@x a-inner b-inner)))
+                  ((pair
+                      reference-type
+                      (bind a-name a-inner)
+                      (bind b-name b-inner))
+                    (and
+                      (or ,ignore-lifetimes? (= a-name b-name))
+                      (,ti ,@x a-inner b-inner)))
+                  ((pair nominal-type (bind a-name) (bind b-name))
+                    (= a-name b-name))
+                  ((pair
+                      lifetime-args
+                      (bind a-name a-lifetimes)
+                      (bind b-name b-lifetimes))
+                    (and
+                      (= a-name b-name)
+                      (ast-lifetime-list-eq?
+                        (deref a-lifetimes)
+                        (deref b-lifetimes))))
+                  ((pair
+                      AstType.CFunc
+                      (bind a-signature a-mode)
+                      (bind b-signature b-mode))
+                    (and
+                      (ast-c-function-mode-eq? a-mode b-mode)
+                      (,ti ,@x a-signature b-signature))))]
+              [_ (comptime-error "unknown child walk")])]
+          [_ (comptime-error "expected a child walk")]))]
+    [arms : MatchArmList (comptime.match-arm-list-empty)]
+    [index : i64 (comptime.expr-list-length rows)]
+    (while (> index 0)
+      (set! index (- index 1))
+      (match (comptime.expr-list-nth rows index)
+        [(Expr.Call (Expr.Call key args) vals)
+          (let
+            [template : Expr (comptime.expr-list-nth vals 0)]
+            [paired : bool
+              (match key
+                [(Expr.Var "pair") true]
+                [_ false])]
+            [rebuild : bool
+              (match key
+                [(Expr.Var "rebuild") true]
+                [_ false])]
+            [tag : Expr
+              (if (or paired rebuild)
+                (comptime.expr-list-nth args 0)
+                key)]
+            [fields : ExprList
+              (if (or paired rebuild)
+                (comptime.expr-call-args (comptime.expr-list-nth args 1))
+                args)]
+            [variants : ExprList
+              (match tag
+                [(Expr.Var name)
+                  (match name
+                    ["expr-and-list"
+                      (comptime.expr-call-args
+                        `(variants
+                          AstExpr.Call
+                          AstExpr.While
+                          AstExpr.WithEscape
+                          AstExpr.InArena))]
+                    ["three-exprs"
+                      (comptime.expr-call-args
+                        `(variants
+                          AstExpr.If
+                          AstExpr.ArraySet
+                          AstExpr.ArrayTake))]
+                    ["expr-list"
+                      (comptime.expr-call-args
+                        `(variants
+                          AstExpr.Tuple
+                          AstExpr.Array
+                          AstExpr.DynArray
+                          AstExpr.Begin
+                          AstExpr.Unsafe
+                          AstExpr.WithScratch
+                          AstExpr.BracketClause
+                          AstExpr.Syscall))]
+                    ["type-and-expr"
+                      (comptime.expr-call-args
+                        `(variants AstExpr.FixedMakeArray AstExpr.MakeArray))]
+                    ["two-exprs"
+                      (comptime.expr-call-args
+                        `(variants
+                          AstExpr.ArrayRef
+                          AstExpr.ArrayPush
+                          AstExpr.StringRef
+                          AstExpr.Replace
+                          AstExpr.SpmdBroadcast
+                          AstExpr.SpmdShuffle
+                          AstExpr.BoxSet
+                          AstExpr.PtrWrite
+                          AstExpr.PtrOffset
+                          AstExpr.StringFromBytes
+                          AstExpr.CpuIdEax
+                          AstExpr.CpuIdEbx
+                          AstExpr.CpuIdEcx
+                          AstExpr.CpuIdEdx
+                          AstExpr.CloneOut))]
+                    ["expr-and-type"
+                      (comptime.expr-call-args
+                        `(variants
+                          AstExpr.Ann
+                          AstExpr.Cast
+                          AstExpr.PtrCast
+                          AstExpr.IntToPtr))]
+                    ["expr-leaf"
+                      (comptime.expr-call-args
+                        `(variants
+                          AstExpr.SpmdProgramIndex
+                          AstExpr.SpmdProgramCount
+                          AstExpr.Break
+                          AstExpr.Continue
+                          AstExpr.ProgramArgc
+                          AstExpr.ProgramArgv
+                          AstExpr.ProgramEnvp))]
+                    ["one-expr"
+                      (comptime.expr-call-args
+                        `(variants
+                          AstExpr.Box
+                          AstExpr.BoxGet
+                          AstExpr.BoxTake
+                          AstExpr.Comptime
+                          AstExpr.Quote
+                          AstExpr.Quasiquote
+                          AstExpr.Unquote
+                          AstExpr.UnquoteSplicing
+                          AstExpr.Try
+                          AstExpr.Return
+                          AstExpr.PtrNullCheck
+                          AstExpr.PtrAddrOf
+                          AstExpr.PtrRead
+                          AstExpr.PtrToInt
+                          AstExpr.StringData
+                          AstExpr.ArrayData
+                          AstExpr.Xgetbv
+                          AstExpr.LaneValue))]
+                    ["type-id"
+                      (comptime.expr-call-args
+                        `(variants AstExpr.TypeLiteral AstExpr.PtrNull))]
+                    ["owned-fields"
+                      (comptime.expr-call-args
+                        `(variants AstExpr.ForOwnedState AstExpr.ForOwnedStep))]
+                    ["scalar-type"
+                      (comptime.expr-call-args
+                        `(variants
+                          AstType.I64
+                          AstType.I32
+                          AstType.I16
+                          AstType.I8
+                          AstType.U64
+                          AstType.U32
+                          AstType.U16
+                          AstType.U8
+                          AstType.F64
+                          AstType.F32
+                          AstType.Bool
+                          AstType.Char
+                          AstType.String
+                          AstType.Str
+                          AstType.Bytes
+                          AstType.Unit
+                          AstType.Never
+                          AstType.Expr
+                          AstType.ExprList))]
+                    ["element-type"
+                      (comptime.expr-call-args
+                        `(variants
+                          AstType.DynArray
+                          AstType.Box
+                          AstType.Ptr
+                          AstType.MutPtr
+                          AstType.Slice))]
+                    ["named-inner"
+                      (comptime.expr-call-args
+                        `(variants AstType.Region AstType.Invalidate))]
+                    ["reference-type"
+                      (comptime.expr-call-args
+                        `(variants AstType.Ref AstType.MutRef))]
+                    ["nominal-type"
+                      (comptime.expr-call-args
+                        `(variants AstType.Enum AstType.Struct AstType.Var))]
+                    ["lifetime-args"
+                      (comptime.expr-call-args
+                        `(variants
+                          AstType.EnumArgs
+                          AstType.StructArgs
+                          AstType.VarArgs))]
+                    [_ (comptime.expr-list-cons tag (comptime.expr-list-empty))])]
+                [_ (comptime-error "expected a child variant or family")])]
+            [count : i64 (comptime.expr-list-length variants)]
+            (while (> count 0)
+              (set! count (- count 1))
+              (let
+                [variant : Expr (comptime.expr-list-nth variants count)]
+                [name : String
+                  (match variant
+                    [(Expr.Var value) value]
+                    [_ (comptime-error "expected a variant")])]
+                [left-pattern : Pattern (comptime.pattern-wildcard)]
+                [right-pattern : Pattern (comptime.pattern-wildcard)]
+                [side : i64 0]
+                (while (<
+                  side
+                  (if paired
+                    2
+                    1))
+                  (let
+                    [binders : ExprList
+                      (if (= side 0)
+                        fields
+                        (comptime.expr-call-args
+                          (comptime.expr-list-nth args 2)))]
+                    [payload : PatternList (comptime.pattern-list-empty)]
+                    [field-index : i64 (comptime.expr-list-length binders)]
+                    (while (> field-index 0)
+                      (set! field-index (- field-index 1))
+                      (match (comptime.expr-list-nth binders field-index)
+                        [(Expr.Var field)
+                          (set!
+                            payload
+                            (comptime.pattern-list-cons
+                              (if (string-eq field "_")
+                                (comptime.pattern-wildcard)
+                                (comptime.pattern-binding field))
+                              payload))]
+                        [_ (comptime-error "expected a child pattern binder")]))
+                    (if (= side 0)
+                      (set!
+                        left-pattern
+                        (comptime.pattern-variant name payload))
+                      (set!
+                        right-pattern
+                        (comptime.pattern-variant name payload))))
+                  (set! side (+ side 1)))
+                (let
+                  [body : Expr
+                    (cond
+                      [paired
+                        (comptime.expr-match
+                          r
+                          (comptime.match-arm-list-cons
+                            (comptime.match-arm right-pattern template)
+                            (comptime.match-arm-list-cons
+                              (comptime.match-arm
+                                (comptime.pattern-wildcard)
+                                `false)
+                              (comptime.match-arm-list-empty))))]
+                      [rebuild
+                        (comptime.expr-call
+                          variant
+                          (comptime.expr-call-args template))]
+                      [else template])]
+                  (set!
+                    arms
+                    (comptime.match-arm-list-cons
+                      (comptime.match-arm left-pattern body)
+                      arms))))))]
+        [_ (comptime-error "expected a child walker row")]))
+    (comptime.expr-match node arms)))
+
 (defmacro (ast-expr-fold-children
   [expr : Expr]
   [combine : Expr]
@@ -8073,210 +8637,20 @@
   [on-type : Expr]
   [on-pattern : Expr]
   [contexts : Expr ...]) : Expr
-  (let
-    [c : Expr combine]
-    [s : Expr seed]
-    [e : Expr on-expr]
-    [ti : Expr on-type-id]
-    [ty : Expr on-type]
-    [p : Expr on-pattern]
-    [x : ExprList contexts]
-    `(match ,expr
-      [(AstExpr.Spanned a _) (ast-fold-1 ,c ,s ,e a ,@x)]
-      [(AstExpr.Literal _) ,s]
-      [(AstExpr.Var _) ,s]
-      [(AstExpr.Binary _ a b) (ast-fold-2 ,c ,s ,e a b ,@x)]
-      [(AstExpr.Unary _ a) (ast-fold-1 ,c ,s ,e a ,@x)]
-      [(AstExpr.Call a items)
-        (ast-expr-list-fold items ,c (ast-fold-1 ,c ,s ,e a ,@x) ,e ,@x)]
-      [(AstExpr.If a b d) (ast-fold-3 ,c ,s ,e a b d ,@x)]
-      [(AstExpr.Let payload)
-        (match (__tl-box-place payload)
-          [(AstLet.Let bindings body)
-            (ast-fold-1
-              ,c
-              (ast-let-binding-list-fold bindings ,c ,s ,e ,ty ,@x)
-              ,e
-              body
-              ,@x)])]
-      [(AstExpr.Lambda payload)
-        (match (__tl-box-place payload)
-          [(AstLambda.Lambda params maybe-ret body)
-            (ast-fold-1
-              ,c
-              (ast-maybe-type-fold
-                maybe-ret
-                ,c
-                (ast-param-list-fold params ,c ,s ,ty ,@x)
-                ,ty
-                ,@x)
-              ,e
-              body
-              ,@x)])]
-      [(AstExpr.Tuple items) (ast-expr-list-fold items ,c ,s ,e ,@x)]
-      [(AstExpr.TupleRef a _) (ast-fold-1 ,c ,s ,e a ,@x)]
-      [(AstExpr.Array items) (ast-expr-list-fold items ,c ,s ,e ,@x)]
-      [(AstExpr.DynArray items) (ast-expr-list-fold items ,c ,s ,e ,@x)]
-      [(AstExpr.FixedMakeArray t a)
-        (ast-fold-1 ,c (ast-fold-1 ,c ,s ,ti t ,@x) ,e a ,@x)]
-      [(AstExpr.MakeArray t a)
-        (ast-fold-1 ,c (ast-fold-1 ,c ,s ,ti t ,@x) ,e a ,@x)]
-      [(AstExpr.ArrayRef a b) (ast-fold-2 ,c ,s ,e a b ,@x)]
-      [(AstExpr.ArraySet a b d) (ast-fold-3 ,c ,s ,e a b d ,@x)]
-      [(AstExpr.ArrayTake a b d) (ast-fold-3 ,c ,s ,e a b d ,@x)]
-      [(AstExpr.ArrayPush a b) (ast-fold-2 ,c ,s ,e a b ,@x)]
-      [(AstExpr.StringRef a b) (ast-fold-2 ,c ,s ,e a b ,@x)]
-      [(AstExpr.While a items)
-        (ast-expr-list-fold items ,c (ast-fold-1 ,c ,s ,e a ,@x) ,e ,@x)]
-      [(AstExpr.Begin items) (ast-expr-list-fold items ,c ,s ,e ,@x)]
-      [(AstExpr.Unsafe items) (ast-expr-list-fold items ,c ,s ,e ,@x)]
-      [(AstExpr.Set _ a) (ast-fold-1 ,c ,s ,e a ,@x)]
-      [(AstExpr.Replace a b) (ast-fold-2 ,c ,s ,e a b ,@x)]
-      [(AstExpr.Ann a t) (ast-fold-1 ,c (ast-fold-1 ,c ,s ,e a ,@x) ,ti t ,@x)]
-      [(AstExpr.Cast a t) (ast-fold-1 ,c (ast-fold-1 ,c ,s ,e a ,@x) ,ti t ,@x)]
-      [(AstExpr.Borrow _ _ a) (ast-fold-1 ,c ,s ,e a ,@x)]
-      [(AstExpr.Match payload)
-        (match (__tl-box-place payload)
-          [(AstMatch.Match a arms)
-            (ast-match-arm-list-fold
-              arms
-              ,c
-              (ast-fold-1 ,c ,s ,e a ,@x)
-              ,e
-              ,p
-              ,@x)])]
-      [(AstExpr.Foreach payload)
-        (match (__tl-box-place payload)
-          [(AstForeach.Foreach _ t a b d)
-            (ast-fold-3 ,c (ast-fold-1 ,c ,s ,ty t ,@x) ,e a b d ,@x)]
-          [(AstForeach.Foreach2 _ t0 a0 b0 _ t1 a1 b1 d)
-            (ast-fold-1
-              ,c
-              (ast-fold-2
-                ,c
-                (ast-fold-1
-                  ,c
-                  (ast-fold-2 ,c (ast-fold-1 ,c ,s ,ty t0 ,@x) ,e a0 b0 ,@x)
-                  ,ty
-                  t1
-                  ,@x)
-                ,e
-                a1
-                b1
-                ,@x)
-              ,e
-              d
-              ,@x)])]
-      [(AstExpr.SpmdReduce payload)
-        (match (__tl-box-place payload)
-          [(AstSpmdReduce.Reduce _ _ t a b d f)
-            (ast-fold-2
-              ,c
-              (ast-fold-2 ,c (ast-fold-1 ,c ,s ,ty t ,@x) ,e a b ,@x)
-              ,e
-              d
-              f
-              ,@x)])]
-      [(AstExpr.SpmdScan payload)
-        (match (__tl-box-place payload)
-          [(AstSpmdScan.Scan _ _ t a b _ u d f g)
-            (ast-fold-3
-              ,c
-              (ast-fold-1
-                ,c
-                (ast-fold-2 ,c (ast-fold-1 ,c ,s ,ty t ,@x) ,e a b ,@x)
-                ,ty
-                u
-                ,@x)
-              ,e
-              d
-              f
-              g
-              ,@x)])]
-      [(AstExpr.SpmdCompact payload)
-        (match (__tl-box-place payload)
-          [(AstSpmdCompact.Compact _ t a b _ u d f g)
-            (ast-fold-3
-              ,c
-              (ast-fold-1
-                ,c
-                (ast-fold-2 ,c (ast-fold-1 ,c ,s ,ty t ,@x) ,e a b ,@x)
-                ,ty
-                u
-                ,@x)
-              ,e
-              d
-              f
-              g
-              ,@x)])]
-      [(AstExpr.SpmdBroadcast a b) (ast-fold-2 ,c ,s ,e a b ,@x)]
-      [(AstExpr.SpmdShuffle a b) (ast-fold-2 ,c ,s ,e a b ,@x)]
-      [(AstExpr.SpmdProgramIndex) ,s]
-      [(AstExpr.SpmdProgramCount) ,s]
-      [(AstExpr.StructGet a _) (ast-fold-1 ,c ,s ,e a ,@x)]
-      [(AstExpr.StructSet a _ b) (ast-fold-2 ,c ,s ,e a b ,@x)]
-      [(AstExpr.WithRegion _ items) (ast-expr-list-fold items ,c ,s ,e ,@x)]
-      [(AstExpr.WithEscape a items)
-        (ast-expr-list-fold items ,c (ast-fold-1 ,c ,s ,e a ,@x) ,e ,@x)]
-      [(AstExpr.WithScratch items) (ast-expr-list-fold items ,c ,s ,e ,@x)]
-      [(AstExpr.InArena a items)
-        (ast-expr-list-fold items ,c (ast-fold-1 ,c ,s ,e a ,@x) ,e ,@x)]
-      [(AstExpr.WithResource payload)
-        (match (__tl-box-place payload)
-          [(AstWithResource.WithResource bindings items)
-            (ast-expr-list-fold
-              items
-              ,c
-              (ast-resource-binding-list-fold bindings ,c ,s ,e ,@x)
-              ,e
-              ,@x)])]
-      [(AstExpr.Box a) (ast-fold-1 ,c ,s ,e a ,@x)]
-      [(AstExpr.BoxGet a) (ast-fold-1 ,c ,s ,e a ,@x)]
-      [(AstExpr.BoxTake a) (ast-fold-1 ,c ,s ,e a ,@x)]
-      [(AstExpr.BoxSet a b) (ast-fold-2 ,c ,s ,e a b ,@x)]
-      [(AstExpr.TypeLiteral t) (ast-fold-1 ,c ,s ,ti t ,@x)]
-      [(AstExpr.Comptime a) (ast-fold-1 ,c ,s ,e a ,@x)]
-      [(AstExpr.Quote a) (ast-fold-1 ,c ,s ,e a ,@x)]
-      [(AstExpr.Quasiquote a) (ast-fold-1 ,c ,s ,e a ,@x)]
-      [(AstExpr.Unquote a) (ast-fold-1 ,c ,s ,e a ,@x)]
-      [(AstExpr.UnquoteSplicing a) (ast-fold-1 ,c ,s ,e a ,@x)]
-      [(AstExpr.BracketClause items) (ast-expr-list-fold items ,c ,s ,e ,@x)]
-      [(AstExpr.Try a) (ast-fold-1 ,c ,s ,e a ,@x)]
-      [(AstExpr.Return a) (ast-fold-1 ,c ,s ,e a ,@x)]
-      [(AstExpr.Break) ,s]
-      [(AstExpr.Continue) ,s]
-      [(AstExpr.PtrNull t) (ast-fold-1 ,c ,s ,ti t ,@x)]
-      [(AstExpr.PtrNullCheck a) (ast-fold-1 ,c ,s ,e a ,@x)]
-      [(AstExpr.PtrAddrOf a) (ast-fold-1 ,c ,s ,e a ,@x)]
-      [(AstExpr.PtrRead a) (ast-fold-1 ,c ,s ,e a ,@x)]
-      [(AstExpr.PtrWrite a b) (ast-fold-2 ,c ,s ,e a b ,@x)]
-      [(AstExpr.PtrOffset a b) (ast-fold-2 ,c ,s ,e a b ,@x)]
-      [(AstExpr.PtrCast a t)
-        (ast-fold-1 ,c (ast-fold-1 ,c ,s ,e a ,@x) ,ti t ,@x)]
-      [(AstExpr.PtrToInt a) (ast-fold-1 ,c ,s ,e a ,@x)]
-      [(AstExpr.IntToPtr a t)
-        (ast-fold-1 ,c (ast-fold-1 ,c ,s ,e a ,@x) ,ti t ,@x)]
-      [(AstExpr.StringData a) (ast-fold-1 ,c ,s ,e a ,@x)]
-      [(AstExpr.StringFromBytes a b) (ast-fold-2 ,c ,s ,e a b ,@x)]
-      [(AstExpr.ArrayData a) (ast-fold-1 ,c ,s ,e a ,@x)]
-      [(AstExpr.BinaryData _) ,s]
-      [(AstExpr.ProgramArgc) ,s]
-      [(AstExpr.ProgramArgv) ,s]
-      [(AstExpr.ProgramEnvp) ,s]
-      [(AstExpr.CpuIdEax a b) (ast-fold-2 ,c ,s ,e a b ,@x)]
-      [(AstExpr.CpuIdEbx a b) (ast-fold-2 ,c ,s ,e a b ,@x)]
-      [(AstExpr.CpuIdEcx a b) (ast-fold-2 ,c ,s ,e a b ,@x)]
-      [(AstExpr.CpuIdEdx a b) (ast-fold-2 ,c ,s ,e a b ,@x)]
-      [(AstExpr.Xgetbv a) (ast-fold-1 ,c ,s ,e a ,@x)]
-      [(AstExpr.Syscall items) (ast-expr-list-fold items ,c ,s ,e ,@x)]
-      [(AstExpr.ForOwnedState items)
-        (ast-for-owned-slots-fold items ,c ,s ,e ,@x)]
-      [(AstExpr.ForOwnedStep items)
-        (ast-for-owned-slots-fold items ,c ,s ,e ,@x)]
-      [(AstExpr.MacroExpansion a _ _) (ast-fold-1 ,c ,s ,e a ,@x)]
-      [(AstExpr.ForeachActive _ a) (ast-fold-1 ,c ,s ,e a ,@x)]
-      [(AstExpr.LaneValue a) (ast-fold-1 ,c ,s ,e a ,@x)]
-      [(AstExpr.CloneOut a b) (ast-fold-2 ,c ,s ,e a b ,@x)])))
+  `(ast-walk-children
+    expr-fold-children
+    ,expr
+    unit
+    ,combine
+    ,seed
+    ,on-expr
+    ,on-type-id
+    ,on-type
+    ,on-pattern
+    unit
+    unit
+    unit
+    ,@contexts))
 
 (defmacro (ast-expr-for-each-child
   [expr : Expr]
@@ -8438,217 +8812,20 @@
   [on-literal : Expr]
   [on-bytes : Expr]
   [contexts : Expr ...]) : AstExpr
-  (let
-    [e : Expr on-expr]
-    [ti : Expr on-type-id]
-    [ty : Expr on-type]
-    [p : Expr on-pattern]
-    [x : ExprList contexts]
-    `(match ,expr
-      [(AstExpr.Spanned a span) (AstExpr.Spanned (,e ,@x a) span)]
-      [(AstExpr.Literal lit) (AstExpr.Literal (,on-literal ,@x lit))]
-      [(AstExpr.Var name) (AstExpr.Var name)]
-      [(AstExpr.Binary op a b) (AstExpr.Binary op (,e ,@x a) (,e ,@x b))]
-      [(AstExpr.Unary op a) (AstExpr.Unary op (,e ,@x a))]
-      [(AstExpr.Call a items)
-        (AstExpr.Call (,e ,@x a) (ast-expr-list-map items ,e ,@x))]
-      [(AstExpr.If a b d) (AstExpr.If (,e ,@x a) (,e ,@x b) (,e ,@x d))]
-      [(AstExpr.Let payload)
-        (match (__tl-box-place payload)
-          [(AstLet.Let bindings body)
-            (AstExpr.Let
-              (box
-                (AstLet.Let
-                  (ast-let-binding-list-map bindings ,e ,ty ,@x)
-                  (,e ,@x body))))])]
-      [(AstExpr.Lambda payload)
-        (match (__tl-box-place payload)
-          [(AstLambda.Lambda params maybe-ret body)
-            (AstExpr.Lambda
-              (box
-                (AstLambda.Lambda
-                  (ast-param-list-map params ,ty ,@x)
-                  (ast-maybe-type-map maybe-ret ,ty ,@x)
-                  (,e ,@x body))))])]
-      [(AstExpr.Tuple items) (AstExpr.Tuple (ast-expr-list-map items ,e ,@x))]
-      [(AstExpr.TupleRef a index) (AstExpr.TupleRef (,e ,@x a) index)]
-      [(AstExpr.Array items) (AstExpr.Array (ast-expr-list-map items ,e ,@x))]
-      [(AstExpr.DynArray items)
-        (AstExpr.DynArray (ast-expr-list-map items ,e ,@x))]
-      [(AstExpr.FixedMakeArray t a)
-        (AstExpr.FixedMakeArray (,ti ,@x t) (,e ,@x a))]
-      [(AstExpr.MakeArray t a) (AstExpr.MakeArray (,ti ,@x t) (,e ,@x a))]
-      [(AstExpr.ArrayRef a b) (AstExpr.ArrayRef (,e ,@x a) (,e ,@x b))]
-      [(AstExpr.ArraySet a b d)
-        (AstExpr.ArraySet (,e ,@x a) (,e ,@x b) (,e ,@x d))]
-      [(AstExpr.ArrayTake a b d)
-        (AstExpr.ArrayTake (,e ,@x a) (,e ,@x b) (,e ,@x d))]
-      [(AstExpr.ArrayPush a b) (AstExpr.ArrayPush (,e ,@x a) (,e ,@x b))]
-      [(AstExpr.StringRef a b) (AstExpr.StringRef (,e ,@x a) (,e ,@x b))]
-      [(AstExpr.While a items)
-        (AstExpr.While (,e ,@x a) (ast-expr-list-map items ,e ,@x))]
-      [(AstExpr.Begin items) (AstExpr.Begin (ast-expr-list-map items ,e ,@x))]
-      [(AstExpr.Unsafe items) (AstExpr.Unsafe (ast-expr-list-map items ,e ,@x))]
-      [(AstExpr.Set name a) (AstExpr.Set name (,e ,@x a))]
-      [(AstExpr.Replace a b) (AstExpr.Replace (,e ,@x a) (,e ,@x b))]
-      [(AstExpr.Ann a t) (AstExpr.Ann (,e ,@x a) (,ti ,@x t))]
-      [(AstExpr.Cast a t) (AstExpr.Cast (,e ,@x a) (,ti ,@x t))]
-      [(AstExpr.Borrow mutable lifetime a)
-        (AstExpr.Borrow mutable lifetime (,e ,@x a))]
-      [(AstExpr.Match payload)
-        (match (__tl-box-place payload)
-          [(AstMatch.Match a arms)
-            (AstExpr.Match
-              (box
-                (AstMatch.Match
-                  (,e ,@x a)
-                  (ast-match-arm-list-map arms ,e ,p ,@x))))])]
-      [(AstExpr.Foreach payload)
-        (match (__tl-box-place payload)
-          [(AstForeach.Foreach name t a b d)
-            (AstExpr.Foreach
-              (box
-                (AstForeach.Foreach
-                  name
-                  (,ty ,@x t)
-                  (,e ,@x a)
-                  (,e ,@x b)
-                  (,e ,@x d))))]
-          [(AstForeach.Foreach2 outer t0 a0 b0 inner t1 a1 b1 d)
-            (AstExpr.Foreach
-              (box
-                (AstForeach.Foreach2
-                  outer
-                  (,ty ,@x t0)
-                  (,e ,@x a0)
-                  (,e ,@x b0)
-                  inner
-                  (,ty ,@x t1)
-                  (,e ,@x a1)
-                  (,e ,@x b1)
-                  (,e ,@x d))))])]
-      [(AstExpr.SpmdReduce payload)
-        (match (__tl-box-place payload)
-          [(AstSpmdReduce.Reduce op index t a b d f)
-            (AstExpr.SpmdReduce
-              (box
-                (AstSpmdReduce.Reduce
-                  op
-                  index
-                  (,ty ,@x t)
-                  (,e ,@x a)
-                  (,e ,@x b)
-                  (,e ,@x d)
-                  (,e ,@x f))))])]
-      [(AstExpr.SpmdScan payload)
-        (match (__tl-box-place payload)
-          [(AstSpmdScan.Scan op index t a b prefix u d f g)
-            (AstExpr.SpmdScan
-              (box
-                (AstSpmdScan.Scan
-                  op
-                  index
-                  (,ty ,@x t)
-                  (,e ,@x a)
-                  (,e ,@x b)
-                  prefix
-                  (,ty ,@x u)
-                  (,e ,@x d)
-                  (,e ,@x f)
-                  (,e ,@x g))))])]
-      [(AstExpr.SpmdCompact payload)
-        (match (__tl-box-place payload)
-          [(AstSpmdCompact.Compact index t a b slot u d f g)
-            (AstExpr.SpmdCompact
-              (box
-                (AstSpmdCompact.Compact
-                  index
-                  (,ty ,@x t)
-                  (,e ,@x a)
-                  (,e ,@x b)
-                  slot
-                  (,ty ,@x u)
-                  (,e ,@x d)
-                  (,e ,@x f)
-                  (,e ,@x g))))])]
-      [(AstExpr.SpmdBroadcast a b)
-        (AstExpr.SpmdBroadcast (,e ,@x a) (,e ,@x b))]
-      [(AstExpr.SpmdShuffle a b) (AstExpr.SpmdShuffle (,e ,@x a) (,e ,@x b))]
-      [(AstExpr.SpmdProgramIndex) AstExpr.SpmdProgramIndex]
-      [(AstExpr.SpmdProgramCount) AstExpr.SpmdProgramCount]
-      [(AstExpr.StructGet a field) (AstExpr.StructGet (,e ,@x a) field)]
-      [(AstExpr.StructSet a field b)
-        (AstExpr.StructSet (,e ,@x a) field (,e ,@x b))]
-      [(AstExpr.WithRegion region items)
-        (AstExpr.WithRegion region (ast-expr-list-map items ,e ,@x))]
-      [(AstExpr.WithEscape a items)
-        (AstExpr.WithEscape (,e ,@x a) (ast-expr-list-map items ,e ,@x))]
-      [(AstExpr.WithScratch items)
-        (AstExpr.WithScratch (ast-expr-list-map items ,e ,@x))]
-      [(AstExpr.InArena a items)
-        (AstExpr.InArena (,e ,@x a) (ast-expr-list-map items ,e ,@x))]
-      [(AstExpr.WithResource payload)
-        (match (__tl-box-place payload)
-          [(AstWithResource.WithResource bindings items)
-            (AstExpr.WithResource
-              (box
-                (AstWithResource.WithResource
-                  (ast-resource-binding-list-map bindings ,e ,@x)
-                  (ast-expr-list-map items ,e ,@x))))])]
-      [(AstExpr.Box a) (AstExpr.Box (,e ,@x a))]
-      [(AstExpr.BoxGet a) (AstExpr.BoxGet (,e ,@x a))]
-      [(AstExpr.BoxTake a) (AstExpr.BoxTake (,e ,@x a))]
-      [(AstExpr.BoxSet a b) (AstExpr.BoxSet (,e ,@x a) (,e ,@x b))]
-      [(AstExpr.TypeLiteral t) (AstExpr.TypeLiteral (,ti ,@x t))]
-      [(AstExpr.Comptime a) (AstExpr.Comptime (,e ,@x a))]
-      [(AstExpr.Quote a) (AstExpr.Quote (,e ,@x a))]
-      [(AstExpr.Quasiquote a) (AstExpr.Quasiquote (,e ,@x a))]
-      [(AstExpr.Unquote a) (AstExpr.Unquote (,e ,@x a))]
-      [(AstExpr.UnquoteSplicing a) (AstExpr.UnquoteSplicing (,e ,@x a))]
-      [(AstExpr.BracketClause items)
-        (AstExpr.BracketClause (ast-expr-list-map items ,e ,@x))]
-      [(AstExpr.Try a) (AstExpr.Try (,e ,@x a))]
-      [(AstExpr.Return a) (AstExpr.Return (,e ,@x a))]
-      [(AstExpr.Break) AstExpr.Break]
-      [(AstExpr.Continue) AstExpr.Continue]
-      [(AstExpr.PtrNull t) (AstExpr.PtrNull (,ti ,@x t))]
-      [(AstExpr.PtrNullCheck a) (AstExpr.PtrNullCheck (,e ,@x a))]
-      [(AstExpr.PtrAddrOf a) (AstExpr.PtrAddrOf (,e ,@x a))]
-      [(AstExpr.PtrRead a) (AstExpr.PtrRead (,e ,@x a))]
-      [(AstExpr.PtrWrite a b) (AstExpr.PtrWrite (,e ,@x a) (,e ,@x b))]
-      [(AstExpr.PtrOffset a b) (AstExpr.PtrOffset (,e ,@x a) (,e ,@x b))]
-      [(AstExpr.PtrCast a t) (AstExpr.PtrCast (,e ,@x a) (,ti ,@x t))]
-      [(AstExpr.PtrToInt a) (AstExpr.PtrToInt (,e ,@x a))]
-      [(AstExpr.IntToPtr a t) (AstExpr.IntToPtr (,e ,@x a) (,ti ,@x t))]
-      [(AstExpr.StringData a) (AstExpr.StringData (,e ,@x a))]
-      [(AstExpr.StringFromBytes a b)
-        (AstExpr.StringFromBytes (,e ,@x a) (,e ,@x b))]
-      [(AstExpr.ArrayData a) (AstExpr.ArrayData (,e ,@x a))]
-      [(AstExpr.BinaryData bytes) (AstExpr.BinaryData (,on-bytes ,@x bytes))]
-      [(AstExpr.ProgramArgc) AstExpr.ProgramArgc]
-      [(AstExpr.ProgramArgv) AstExpr.ProgramArgv]
-      [(AstExpr.ProgramEnvp) AstExpr.ProgramEnvp]
-      [(AstExpr.CpuIdEax a b) (AstExpr.CpuIdEax (,e ,@x a) (,e ,@x b))]
-      [(AstExpr.CpuIdEbx a b) (AstExpr.CpuIdEbx (,e ,@x a) (,e ,@x b))]
-      [(AstExpr.CpuIdEcx a b) (AstExpr.CpuIdEcx (,e ,@x a) (,e ,@x b))]
-      [(AstExpr.CpuIdEdx a b) (AstExpr.CpuIdEdx (,e ,@x a) (,e ,@x b))]
-      [(AstExpr.Xgetbv a) (AstExpr.Xgetbv (,e ,@x a))]
-      [(AstExpr.Syscall items)
-        (AstExpr.Syscall (ast-expr-list-map items ,e ,@x))]
-      [(AstExpr.ForOwnedState items)
-        (AstExpr.ForOwnedState (ast-for-owned-slots-map items ,e ,@x))]
-      [(AstExpr.ForOwnedStep items)
-        (AstExpr.ForOwnedStep (ast-for-owned-slots-map items ,e ,@x))]
-      [(AstExpr.MacroExpansion a provenance name)
-        (let
-          [child : i64 (,e ,@x a)]
-          (AstExpr.MacroExpansion
-            child
-            (ast-rebuilt-syntax-origin provenance a child)
-            name))]
-      [(AstExpr.ForeachActive lane a) (AstExpr.ForeachActive lane (,e ,@x a))]
-      [(AstExpr.LaneValue a) (AstExpr.LaneValue (,e ,@x a))]
-      [(AstExpr.CloneOut a b) (AstExpr.CloneOut (,e ,@x a) (,e ,@x b))])))
+  `(ast-walk-children
+    expr-map-children
+    ,expr
+    unit
+    unit
+    unit
+    ,on-expr
+    ,on-type-id
+    ,on-type
+    ,on-pattern
+    ,on-literal
+    ,on-bytes
+    unit
+    ,@contexts))
 
 ;; Compiled-once expression-child accessors.
 (define ast-expr-child-ids-empty-storage : (__tl_dyn-array i64)
@@ -9156,483 +9333,20 @@
   [on-pattern : Expr]
   [on-literal : Expr]
   [contexts : Expr ...]) : bool
-  (let
-    [r : Expr right]
-    [e : Expr on-expr]
-    [ti : Expr on-type-id]
-    [ty : Expr on-type]
-    [x : ExprList contexts]
-    `(match ,left
-      [(AstExpr.Spanned a0 s0)
-        (match ,r
-          [(AstExpr.Spanned b0 s1)
-            (and (,e ,@x a0 b0) (ast-source-span-eq? s0 s1))]
-          [_ false])]
-      [(AstExpr.Literal a0)
-        (match ,r
-          [(AstExpr.Literal b0) (,on-literal ,@x (& a0) (& b0))]
-          [_ false])]
-      [(AstExpr.Var a0)
-        (match ,r
-          [(AstExpr.Var b0) (= a0 b0)]
-          [_ false])]
-      [(AstExpr.Binary op0 a0 a1)
-        (match ,r
-          [(AstExpr.Binary op1 b0 b1)
-            (and (= op0 op1) (,e ,@x a0 b0) (,e ,@x a1 b1))]
-          [_ false])]
-      [(AstExpr.Unary op0 a0)
-        (match ,r
-          [(AstExpr.Unary op1 b0) (and (= op0 op1) (,e ,@x a0 b0))]
-          [_ false])]
-      [(AstExpr.Call a0 as)
-        (match ,r
-          [(AstExpr.Call b0 bs)
-            (and (,e ,@x a0 b0) (ast-expr-list-eq? as bs ,e ,@x))]
-          [_ false])]
-      [(AstExpr.If a0 a1 a2)
-        (match ,r
-          [(AstExpr.If b0 b1 b2)
-            (and (,e ,@x a0 b0) (,e ,@x a1 b1) (,e ,@x a2 b2))]
-          [_ false])]
-      [(AstExpr.Let a-payload)
-        (match (__tl-box-place a-payload)
-          [(AstLet.Let as a0)
-            (match ,r
-              [(AstExpr.Let b-payload)
-                (match (__tl-box-place b-payload)
-                  [(AstLet.Let bs b0)
-                    (and
-                      (ast-let-binding-list-eq? as bs ,e ,ty ,@x)
-                      (,e ,@x a0 b0))])]
-              [_ false])])]
-      [(AstExpr.Lambda a-payload)
-        (match (__tl-box-place a-payload)
-          [(AstLambda.Lambda as a-ret a0)
-            (match ,r
-              [(AstExpr.Lambda b-payload)
-                (match (__tl-box-place b-payload)
-                  [(AstLambda.Lambda bs b-ret b0)
-                    (and
-                      (ast-param-list-eq? as bs ,ty ,@x)
-                      (ast-maybe-type-eq? a-ret b-ret ,ty ,@x)
-                      (,e ,@x a0 b0))])]
-              [_ false])])]
-      [(AstExpr.Tuple as)
-        (match ,r
-          [(AstExpr.Tuple bs) (ast-expr-list-eq? as bs ,e ,@x)]
-          [_ false])]
-      [(AstExpr.TupleRef a0 i0)
-        (match ,r
-          [(AstExpr.TupleRef b0 i1) (and (= i0 i1) (,e ,@x a0 b0))]
-          [_ false])]
-      [(AstExpr.Array as)
-        (match ,r
-          [(AstExpr.Array bs) (ast-expr-list-eq? as bs ,e ,@x)]
-          [_ false])]
-      [(AstExpr.DynArray as)
-        (match ,r
-          [(AstExpr.DynArray bs) (ast-expr-list-eq? as bs ,e ,@x)]
-          [_ false])]
-      [(AstExpr.FixedMakeArray t0 a0)
-        (match ,r
-          [(AstExpr.FixedMakeArray t1 b0) (and (,ti ,@x t0 t1) (,e ,@x a0 b0))]
-          [_ false])]
-      [(AstExpr.MakeArray t0 a0)
-        (match ,r
-          [(AstExpr.MakeArray t1 b0) (and (,ti ,@x t0 t1) (,e ,@x a0 b0))]
-          [_ false])]
-      [(AstExpr.ArrayRef a0 a1)
-        (match ,r
-          [(AstExpr.ArrayRef b0 b1) (and (,e ,@x a0 b0) (,e ,@x a1 b1))]
-          [_ false])]
-      [(AstExpr.ArraySet a0 a1 a2)
-        (match ,r
-          [(AstExpr.ArraySet b0 b1 b2)
-            (and (,e ,@x a0 b0) (,e ,@x a1 b1) (,e ,@x a2 b2))]
-          [_ false])]
-      [(AstExpr.ArrayTake a0 a1 a2)
-        (match ,r
-          [(AstExpr.ArrayTake b0 b1 b2)
-            (and (,e ,@x a0 b0) (,e ,@x a1 b1) (,e ,@x a2 b2))]
-          [_ false])]
-      [(AstExpr.ArrayPush a0 a1)
-        (match ,r
-          [(AstExpr.ArrayPush b0 b1) (and (,e ,@x a0 b0) (,e ,@x a1 b1))]
-          [_ false])]
-      [(AstExpr.StringRef a0 a1)
-        (match ,r
-          [(AstExpr.StringRef b0 b1) (and (,e ,@x a0 b0) (,e ,@x a1 b1))]
-          [_ false])]
-      [(AstExpr.While a0 as)
-        (match ,r
-          [(AstExpr.While b0 bs)
-            (and (,e ,@x a0 b0) (ast-expr-list-eq? as bs ,e ,@x))]
-          [_ false])]
-      [(AstExpr.Begin as)
-        (match ,r
-          [(AstExpr.Begin bs) (ast-expr-list-eq? as bs ,e ,@x)]
-          [_ false])]
-      [(AstExpr.Unsafe as)
-        (match ,r
-          [(AstExpr.Unsafe bs) (ast-expr-list-eq? as bs ,e ,@x)]
-          [_ false])]
-      [(AstExpr.Set n0 a0)
-        (match ,r
-          [(AstExpr.Set n1 b0) (and (= n0 n1) (,e ,@x a0 b0))]
-          [_ false])]
-      [(AstExpr.Replace a0 a1)
-        (match ,r
-          [(AstExpr.Replace b0 b1) (and (,e ,@x a0 b0) (,e ,@x a1 b1))]
-          [_ false])]
-      [(AstExpr.Ann a0 t0)
-        (match ,r
-          [(AstExpr.Ann b0 t1) (and (,e ,@x a0 b0) (,ti ,@x t0 t1))]
-          [_ false])]
-      [(AstExpr.Cast a0 t0)
-        (match ,r
-          [(AstExpr.Cast b0 t1) (and (,e ,@x a0 b0) (,ti ,@x t0 t1))]
-          [_ false])]
-      [(AstExpr.Borrow m0 l0 a0)
-        (match ,r
-          [(AstExpr.Borrow m1 l1 b0)
-            (and (= m0 m1) (ast-borrow-lifetime-id-eq? l0 l1) (,e ,@x a0 b0))]
-          [_ false])]
-      [(AstExpr.Match a-payload)
-        (match (__tl-box-place a-payload)
-          [(AstMatch.Match a0 as)
-            (match ,r
-              [(AstExpr.Match b-payload)
-                (match (__tl-box-place b-payload)
-                  [(AstMatch.Match b0 bs)
-                    (and
-                      (,e ,@x a0 b0)
-                      (ast-match-arm-list-eq? as bs ,e ,on-pattern ,@x))])]
-              [_ false])])]
-      [(AstExpr.Foreach a-payload)
-        (match (__tl-box-place a-payload)
-          [(AstForeach.Foreach n0 t0 a0 a1 a2)
-            (match ,r
-              [(AstExpr.Foreach b-payload)
-                (match (__tl-box-place b-payload)
-                  [(AstForeach.Foreach n1 t1 b0 b1 b2)
-                    (and
-                      (= n0 n1)
-                      (,ty ,@x (& t0) (& t1))
-                      (,e ,@x a0 b0)
-                      (,e ,@x a1 b1)
-                      (,e ,@x a2 b2))]
-                  [_ false])]
-              [_ false])]
-          [(AstForeach.Foreach2 m0 u0 a0 a1 n0 v0 a2 a3 a4)
-            (match ,r
-              [(AstExpr.Foreach b-payload)
-                (match (__tl-box-place b-payload)
-                  [(AstForeach.Foreach2 m1 u1 b0 b1 n1 v1 b2 b3 b4)
-                    (and
-                      (= m0 m1)
-                      (= n0 n1)
-                      (,ty ,@x (& u0) (& u1))
-                      (,ty ,@x (& v0) (& v1))
-                      (,e ,@x a0 b0)
-                      (,e ,@x a1 b1)
-                      (,e ,@x a2 b2)
-                      (,e ,@x a3 b3)
-                      (,e ,@x a4 b4))]
-                  [_ false])]
-              [_ false])])]
-      [(AstExpr.SpmdReduce a-payload)
-        (match (__tl-box-place a-payload)
-          [(AstSpmdReduce.Reduce op0 n0 t0 a0 a1 a2 a3)
-            (match ,r
-              [(AstExpr.SpmdReduce b-payload)
-                (match (__tl-box-place b-payload)
-                  [(AstSpmdReduce.Reduce op1 n1 t1 b0 b1 b2 b3)
-                    (and
-                      (= op0 op1)
-                      (= n0 n1)
-                      (,ty ,@x (& t0) (& t1))
-                      (,e ,@x a0 b0)
-                      (,e ,@x a1 b1)
-                      (,e ,@x a2 b2)
-                      (,e ,@x a3 b3))])]
-              [_ false])])]
-      [(AstExpr.SpmdScan a-payload)
-        (match (__tl-box-place a-payload)
-          [(AstSpmdScan.Scan op0 n0 t0 a0 a1 p0 u0 a2 a3 a4)
-            (match ,r
-              [(AstExpr.SpmdScan b-payload)
-                (match (__tl-box-place b-payload)
-                  [(AstSpmdScan.Scan op1 n1 t1 b0 b1 p1 u1 b2 b3 b4)
-                    (and
-                      (= op0 op1)
-                      (= n0 n1)
-                      (,ty ,@x (& t0) (& t1))
-                      (,e ,@x a0 b0)
-                      (,e ,@x a1 b1)
-                      (= p0 p1)
-                      (,ty ,@x (& u0) (& u1))
-                      (,e ,@x a2 b2)
-                      (,e ,@x a3 b3)
-                      (,e ,@x a4 b4))])]
-              [_ false])])]
-      [(AstExpr.SpmdCompact a-payload)
-        (match (__tl-box-place a-payload)
-          [(AstSpmdCompact.Compact n0 t0 a0 a1 p0 u0 a2 a3 a4)
-            (match ,r
-              [(AstExpr.SpmdCompact b-payload)
-                (match (__tl-box-place b-payload)
-                  [(AstSpmdCompact.Compact n1 t1 b0 b1 p1 u1 b2 b3 b4)
-                    (and
-                      (= n0 n1)
-                      (,ty ,@x (& t0) (& t1))
-                      (,e ,@x a0 b0)
-                      (,e ,@x a1 b1)
-                      (= p0 p1)
-                      (,ty ,@x (& u0) (& u1))
-                      (,e ,@x a2 b2)
-                      (,e ,@x a3 b3)
-                      (,e ,@x a4 b4))])]
-              [_ false])])]
-      [(AstExpr.SpmdBroadcast a0 a1)
-        (match ,r
-          [(AstExpr.SpmdBroadcast b0 b1) (and (,e ,@x a0 b0) (,e ,@x a1 b1))]
-          [_ false])]
-      [(AstExpr.SpmdShuffle a0 a1)
-        (match ,r
-          [(AstExpr.SpmdShuffle b0 b1) (and (,e ,@x a0 b0) (,e ,@x a1 b1))]
-          [_ false])]
-      [(AstExpr.SpmdProgramIndex)
-        (match ,r
-          [(AstExpr.SpmdProgramIndex) true]
-          [_ false])]
-      [(AstExpr.SpmdProgramCount)
-        (match ,r
-          [(AstExpr.SpmdProgramCount) true]
-          [_ false])]
-      [(AstExpr.StructGet a0 f0)
-        (match ,r
-          [(AstExpr.StructGet b0 f1) (and (= f0 f1) (,e ,@x a0 b0))]
-          [_ false])]
-      [(AstExpr.StructSet a0 f0 a1)
-        (match ,r
-          [(AstExpr.StructSet b0 f1 b1)
-            (and (= f0 f1) (,e ,@x a0 b0) (,e ,@x a1 b1))]
-          [_ false])]
-      [(AstExpr.WithRegion n0 as)
-        (match ,r
-          [(AstExpr.WithRegion n1 bs)
-            (and (= n0 n1) (ast-expr-list-eq? as bs ,e ,@x))]
-          [_ false])]
-      [(AstExpr.WithEscape a0 as)
-        (match ,r
-          [(AstExpr.WithEscape b0 bs)
-            (and (,e ,@x a0 b0) (ast-expr-list-eq? as bs ,e ,@x))]
-          [_ false])]
-      [(AstExpr.WithScratch as)
-        (match ,r
-          [(AstExpr.WithScratch bs) (ast-expr-list-eq? as bs ,e ,@x)]
-          [_ false])]
-      [(AstExpr.InArena a0 as)
-        (match ,r
-          [(AstExpr.InArena b0 bs)
-            (and (,e ,@x a0 b0) (ast-expr-list-eq? as bs ,e ,@x))]
-          [_ false])]
-      [(AstExpr.WithResource a-payload)
-        (match (__tl-box-place a-payload)
-          [(AstWithResource.WithResource a-bindings as)
-            (match ,r
-              [(AstExpr.WithResource b-payload)
-                (match (__tl-box-place b-payload)
-                  [(AstWithResource.WithResource b-bindings bs)
-                    (and
-                      (ast-resource-binding-list-eq?
-                        a-bindings
-                        b-bindings
-                        ,e
-                        ,@x)
-                      (ast-expr-list-eq? as bs ,e ,@x))])]
-              [_ false])])]
-      [(AstExpr.Box a0)
-        (match ,r
-          [(AstExpr.Box b0) (,e ,@x a0 b0)]
-          [_ false])]
-      [(AstExpr.BoxGet a0)
-        (match ,r
-          [(AstExpr.BoxGet b0) (,e ,@x a0 b0)]
-          [_ false])]
-      [(AstExpr.BoxTake a0)
-        (match ,r
-          [(AstExpr.BoxTake b0) (,e ,@x a0 b0)]
-          [_ false])]
-      [(AstExpr.BoxSet a0 a1)
-        (match ,r
-          [(AstExpr.BoxSet b0 b1) (and (,e ,@x a0 b0) (,e ,@x a1 b1))]
-          [_ false])]
-      [(AstExpr.TypeLiteral t0)
-        (match ,r
-          [(AstExpr.TypeLiteral t1) (,ti ,@x t0 t1)]
-          [_ false])]
-      [(AstExpr.Comptime a0)
-        (match ,r
-          [(AstExpr.Comptime b0) (,e ,@x a0 b0)]
-          [_ false])]
-      [(AstExpr.Quote a0)
-        (match ,r
-          [(AstExpr.Quote b0) (,e ,@x a0 b0)]
-          [_ false])]
-      [(AstExpr.Quasiquote a0)
-        (match ,r
-          [(AstExpr.Quasiquote b0) (,e ,@x a0 b0)]
-          [_ false])]
-      [(AstExpr.Unquote a0)
-        (match ,r
-          [(AstExpr.Unquote b0) (,e ,@x a0 b0)]
-          [_ false])]
-      [(AstExpr.UnquoteSplicing a0)
-        (match ,r
-          [(AstExpr.UnquoteSplicing b0) (,e ,@x a0 b0)]
-          [_ false])]
-      [(AstExpr.BracketClause as)
-        (match ,r
-          [(AstExpr.BracketClause bs) (ast-expr-list-eq? as bs ,e ,@x)]
-          [_ false])]
-      [(AstExpr.Try a0)
-        (match ,r
-          [(AstExpr.Try b0) (,e ,@x a0 b0)]
-          [_ false])]
-      [(AstExpr.Return a0)
-        (match ,r
-          [(AstExpr.Return b0) (,e ,@x a0 b0)]
-          [_ false])]
-      [(AstExpr.Break)
-        (match ,r
-          [(AstExpr.Break) true]
-          [_ false])]
-      [(AstExpr.Continue)
-        (match ,r
-          [(AstExpr.Continue) true]
-          [_ false])]
-      [(AstExpr.PtrNull t0)
-        (match ,r
-          [(AstExpr.PtrNull t1) (,ti ,@x t0 t1)]
-          [_ false])]
-      [(AstExpr.PtrNullCheck a0)
-        (match ,r
-          [(AstExpr.PtrNullCheck b0) (,e ,@x a0 b0)]
-          [_ false])]
-      [(AstExpr.PtrAddrOf a0)
-        (match ,r
-          [(AstExpr.PtrAddrOf b0) (,e ,@x a0 b0)]
-          [_ false])]
-      [(AstExpr.PtrRead a0)
-        (match ,r
-          [(AstExpr.PtrRead b0) (,e ,@x a0 b0)]
-          [_ false])]
-      [(AstExpr.PtrWrite a0 a1)
-        (match ,r
-          [(AstExpr.PtrWrite b0 b1) (and (,e ,@x a0 b0) (,e ,@x a1 b1))]
-          [_ false])]
-      [(AstExpr.PtrOffset a0 a1)
-        (match ,r
-          [(AstExpr.PtrOffset b0 b1) (and (,e ,@x a0 b0) (,e ,@x a1 b1))]
-          [_ false])]
-      [(AstExpr.PtrCast a0 t0)
-        (match ,r
-          [(AstExpr.PtrCast b0 t1) (and (,e ,@x a0 b0) (,ti ,@x t0 t1))]
-          [_ false])]
-      [(AstExpr.PtrToInt a0)
-        (match ,r
-          [(AstExpr.PtrToInt b0) (,e ,@x a0 b0)]
-          [_ false])]
-      [(AstExpr.IntToPtr a0 t0)
-        (match ,r
-          [(AstExpr.IntToPtr b0 t1) (and (,e ,@x a0 b0) (,ti ,@x t0 t1))]
-          [_ false])]
-      [(AstExpr.StringData a0)
-        (match ,r
-          [(AstExpr.StringData b0) (,e ,@x a0 b0)]
-          [_ false])]
-      [(AstExpr.StringFromBytes a0 a1)
-        (match ,r
-          [(AstExpr.StringFromBytes b0 b1) (and (,e ,@x a0 b0) (,e ,@x a1 b1))]
-          [_ false])]
-      [(AstExpr.ArrayData a0)
-        (match ,r
-          [(AstExpr.ArrayData b0) (,e ,@x a0 b0)]
-          [_ false])]
-      [(AstExpr.BinaryData a0)
-        (match ,r
-          [(AstExpr.BinaryData b0) (string.eq a0 b0)]
-          [_ false])]
-      [(AstExpr.ProgramArgc)
-        (match ,r
-          [(AstExpr.ProgramArgc) true]
-          [_ false])]
-      [(AstExpr.ProgramArgv)
-        (match ,r
-          [(AstExpr.ProgramArgv) true]
-          [_ false])]
-      [(AstExpr.ProgramEnvp)
-        (match ,r
-          [(AstExpr.ProgramEnvp) true]
-          [_ false])]
-      [(AstExpr.CpuIdEax a0 a1)
-        (match ,r
-          [(AstExpr.CpuIdEax b0 b1) (and (,e ,@x a0 b0) (,e ,@x a1 b1))]
-          [_ false])]
-      [(AstExpr.CpuIdEbx a0 a1)
-        (match ,r
-          [(AstExpr.CpuIdEbx b0 b1) (and (,e ,@x a0 b0) (,e ,@x a1 b1))]
-          [_ false])]
-      [(AstExpr.CpuIdEcx a0 a1)
-        (match ,r
-          [(AstExpr.CpuIdEcx b0 b1) (and (,e ,@x a0 b0) (,e ,@x a1 b1))]
-          [_ false])]
-      [(AstExpr.CpuIdEdx a0 a1)
-        (match ,r
-          [(AstExpr.CpuIdEdx b0 b1) (and (,e ,@x a0 b0) (,e ,@x a1 b1))]
-          [_ false])]
-      [(AstExpr.Xgetbv a0)
-        (match ,r
-          [(AstExpr.Xgetbv b0) (,e ,@x a0 b0)]
-          [_ false])]
-      [(AstExpr.Syscall as)
-        (match ,r
-          [(AstExpr.Syscall bs) (ast-expr-list-eq? as bs ,e ,@x)]
-          [_ false])]
-      [(AstExpr.ForOwnedState as)
-        (match ,r
-          [(AstExpr.ForOwnedState bs) (ast-for-owned-slots-eq? as bs ,e ,@x)]
-          [_ false])]
-      [(AstExpr.ForOwnedStep as)
-        (match ,r
-          [(AstExpr.ForOwnedStep bs) (ast-for-owned-slots-eq? as bs ,e ,@x)]
-          [_ false])]
-      [(AstExpr.MacroExpansion a0 p0 n0)
-        (match ,r
-          [(AstExpr.MacroExpansion b0 p1 n1)
-            (and
-              (,e ,@x a0 b0)
-              (= n0 n1)
-              (or
-                (= p0 p1)
-                (=
-                  (ast-unchecked-syntax-origin p0)
-                  (ast-unchecked-syntax-origin p1))))]
-          [_ false])]
-      [(AstExpr.ForeachActive n0 a0)
-        (match ,r
-          [(AstExpr.ForeachActive n1 b0) (and (= n0 n1) (,e ,@x a0 b0))]
-          [_ false])]
-      [(AstExpr.LaneValue a0)
-        (match ,r
-          [(AstExpr.LaneValue b0) (,e ,@x a0 b0)]
-          [_ false])]
-      [(AstExpr.CloneOut a0 a1)
-        (match ,r
-          [(AstExpr.CloneOut b0 b1) (and (,e ,@x a0 b0) (,e ,@x a1 b1))]
-          [_ false])])))
+  `(ast-walk-children
+    expr-children-eq?
+    ,left
+    ,right
+    unit
+    unit
+    ,on-expr
+    ,on-type-id
+    ,on-type
+    ,on-pattern
+    ,on-literal
+    unit
+    unit
+    ,@contexts))
 
 (define (ast-expr-for-owned? [expr : (& expr AstExpr)]) : bool
   (match expr
@@ -9674,51 +9388,20 @@
   [seed : Expr]
   [on-type-id : Expr]
   [contexts : Expr ...]) : Expr
-  (let
-    [c : Expr combine]
-    [s : Expr seed]
-    [t : Expr on-type-id]
-    [x : ExprList contexts]
-    `(match ,ty
-      [(AstType.I64) ,s]
-      [(AstType.I32) ,s]
-      [(AstType.I16) ,s]
-      [(AstType.I8) ,s]
-      [(AstType.U64) ,s]
-      [(AstType.U32) ,s]
-      [(AstType.U16) ,s]
-      [(AstType.U8) ,s]
-      [(AstType.F64) ,s]
-      [(AstType.F32) ,s]
-      [(AstType.Bool) ,s]
-      [(AstType.Char) ,s]
-      [(AstType.String) ,s]
-      [(AstType.Str) ,s]
-      [(AstType.Bytes) ,s]
-      [(AstType.Unit) ,s]
-      [(AstType.Never) ,s]
-      [(AstType.Expr) ,s]
-      [(AstType.ExprList) ,s]
-      [(AstType.Func args ret)
-        (,c (ast-type-id-list-fold (deref args) ,c ,s ,t ,@x) (,t ,@x ret))]
-      [(AstType.Tuple elems) (ast-type-id-list-fold (deref elems) ,c ,s ,t ,@x)]
-      [(AstType.Array elem _) (,c ,s (,t ,@x elem))]
-      [(AstType.DynArray elem) (,c ,s (,t ,@x elem))]
-      [(AstType.Box elem) (,c ,s (,t ,@x elem))]
-      [(AstType.Ptr elem) (,c ,s (,t ,@x elem))]
-      [(AstType.MutPtr elem) (,c ,s (,t ,@x elem))]
-      [(AstType.Slice elem) (,c ,s (,t ,@x elem))]
-      [(AstType.Region _ inner) (,c ,s (,t ,@x inner))]
-      [(AstType.Ref _ inner) (,c ,s (,t ,@x inner))]
-      [(AstType.MutRef _ inner) (,c ,s (,t ,@x inner))]
-      [(AstType.Enum _) ,s]
-      [(AstType.Struct _) ,s]
-      [(AstType.Var _) ,s]
-      [(AstType.EnumArgs _ _) ,s]
-      [(AstType.StructArgs _ _) ,s]
-      [(AstType.VarArgs _ _) ,s]
-      [(AstType.CFunc signature _) (,c ,s (,t ,@x signature))]
-      [(AstType.Invalidate _ inner) (,c ,s (,t ,@x inner))])))
+  `(ast-walk-children
+    type-fold-children
+    ,ty
+    unit
+    ,combine
+    ,seed
+    unit
+    ,on-type-id
+    ,ty
+    unit
+    unit
+    unit
+    unit
+    ,@contexts))
 
 (defmacro (ast-type-for-each-child
   [ty : Expr]
@@ -9749,57 +9432,20 @@
   [ty : Expr]
   [on-type-id : Expr]
   [contexts : Expr ...]) : AstType
-  (let
-    [t : Expr on-type-id]
-    [x : ExprList contexts]
-    `(match ,ty
-      [(AstType.I64) (AstType.I64)]
-      [(AstType.I32) (AstType.I32)]
-      [(AstType.I16) (AstType.I16)]
-      [(AstType.I8) (AstType.I8)]
-      [(AstType.U64) (AstType.U64)]
-      [(AstType.U32) (AstType.U32)]
-      [(AstType.U16) (AstType.U16)]
-      [(AstType.U8) (AstType.U8)]
-      [(AstType.F64) (AstType.F64)]
-      [(AstType.F32) (AstType.F32)]
-      [(AstType.Bool) (AstType.Bool)]
-      [(AstType.Char) (AstType.Char)]
-      [(AstType.String) (AstType.String)]
-      [(AstType.Str) (AstType.Str)]
-      [(AstType.Bytes) (AstType.Bytes)]
-      [(AstType.Unit) (AstType.Unit)]
-      [(AstType.Never) (AstType.Never)]
-      [(AstType.Expr) (AstType.Expr)]
-      [(AstType.ExprList) (AstType.ExprList)]
-      [(AstType.Func args ret)
-        (AstType.Func
-          (box (ast-type-id-list-map (deref args) ,t ,@x))
-          (,t ,@x ret))]
-      [(AstType.Tuple elems)
-        (AstType.Tuple (box (ast-type-id-list-map (deref elems) ,t ,@x)))]
-      [(AstType.Array elem count) (AstType.Array (,t ,@x elem) count)]
-      [(AstType.DynArray elem) (AstType.DynArray (,t ,@x elem))]
-      [(AstType.Box elem) (AstType.Box (,t ,@x elem))]
-      [(AstType.Ptr elem) (AstType.Ptr (,t ,@x elem))]
-      [(AstType.MutPtr elem) (AstType.MutPtr (,t ,@x elem))]
-      [(AstType.Slice elem) (AstType.Slice (,t ,@x elem))]
-      [(AstType.Region name inner) (AstType.Region name (,t ,@x inner))]
-      [(AstType.Ref name inner) (AstType.Ref name (,t ,@x inner))]
-      [(AstType.MutRef name inner) (AstType.MutRef name (,t ,@x inner))]
-      [(AstType.Enum name) (AstType.Enum name)]
-      [(AstType.Struct name) (AstType.Struct name)]
-      [(AstType.Var name) (AstType.Var name)]
-      [(AstType.EnumArgs name lifetimes)
-        (AstType.EnumArgs name (box (ast-lifetime-list-copy (deref lifetimes))))]
-      [(AstType.StructArgs name lifetimes)
-        (AstType.StructArgs
-          name
-          (box (ast-lifetime-list-copy (deref lifetimes))))]
-      [(AstType.VarArgs name lifetimes)
-        (AstType.VarArgs name (box (ast-lifetime-list-copy (deref lifetimes))))]
-      [(AstType.CFunc signature mode) (AstType.CFunc (,t ,@x signature) mode)]
-      [(AstType.Invalidate name inner) (AstType.Invalidate name (,t ,@x inner))])))
+  `(ast-walk-children
+    type-map-children
+    ,ty
+    unit
+    unit
+    unit
+    unit
+    ,on-type-id
+    ,ty
+    unit
+    unit
+    unit
+    unit
+    ,@contexts))
 
 ;; `ast-type-children-eq?` is structural equality of two nodes: the same
 ;; variant, equal non-child payloads, and child ids equal pairwise by the hook.
@@ -9829,188 +9475,20 @@
   [ignore-lifetimes? : Expr]
   [on-type-id : Expr]
   [contexts : Expr ...]) : bool
-  (let
-    [r : Expr right]
-    [t : Expr on-type-id]
-    [x : ExprList contexts]
-    `(match ,left
-      [(AstType.I64)
-        (match ,r
-          [(AstType.I64) true]
-          [_ false])]
-      [(AstType.I32)
-        (match ,r
-          [(AstType.I32) true]
-          [_ false])]
-      [(AstType.I16)
-        (match ,r
-          [(AstType.I16) true]
-          [_ false])]
-      [(AstType.I8)
-        (match ,r
-          [(AstType.I8) true]
-          [_ false])]
-      [(AstType.U64)
-        (match ,r
-          [(AstType.U64) true]
-          [_ false])]
-      [(AstType.U32)
-        (match ,r
-          [(AstType.U32) true]
-          [_ false])]
-      [(AstType.U16)
-        (match ,r
-          [(AstType.U16) true]
-          [_ false])]
-      [(AstType.U8)
-        (match ,r
-          [(AstType.U8) true]
-          [_ false])]
-      [(AstType.F64)
-        (match ,r
-          [(AstType.F64) true]
-          [_ false])]
-      [(AstType.F32)
-        (match ,r
-          [(AstType.F32) true]
-          [_ false])]
-      [(AstType.Bool)
-        (match ,r
-          [(AstType.Bool) true]
-          [_ false])]
-      [(AstType.Char)
-        (match ,r
-          [(AstType.Char) true]
-          [_ false])]
-      [(AstType.String)
-        (match ,r
-          [(AstType.String) true]
-          [_ false])]
-      [(AstType.Str)
-        (match ,r
-          [(AstType.Str) true]
-          [_ false])]
-      [(AstType.Bytes)
-        (match ,r
-          [(AstType.Bytes) true]
-          [_ false])]
-      [(AstType.Unit)
-        (match ,r
-          [(AstType.Unit) true]
-          [_ false])]
-      [(AstType.Never)
-        (match ,r
-          [(AstType.Never) true]
-          [_ false])]
-      [(AstType.Expr)
-        (match ,r
-          [(AstType.Expr) true]
-          [_ false])]
-      [(AstType.ExprList)
-        (match ,r
-          [(AstType.ExprList) true]
-          [_ false])]
-      [(AstType.Func a-args a-ret)
-        (match ,r
-          [(AstType.Func b-args b-ret)
-            (and
-              (ast-type-id-list-eq? (deref a-args) (deref b-args) ,t ,@x)
-              (,t ,@x a-ret b-ret))]
-          [_ false])]
-      [(AstType.Tuple a-elems)
-        (match ,r
-          [(AstType.Tuple b-elems)
-            (ast-type-id-list-eq? (deref a-elems) (deref b-elems) ,t ,@x)]
-          [_ false])]
-      [(AstType.Array a-elem a-count)
-        (match ,r
-          [(AstType.Array b-elem b-count)
-            (and (= a-count b-count) (,t ,@x a-elem b-elem))]
-          [_ false])]
-      [(AstType.DynArray a-elem)
-        (match ,r
-          [(AstType.DynArray b-elem) (,t ,@x a-elem b-elem)]
-          [_ false])]
-      [(AstType.Box a-elem)
-        (match ,r
-          [(AstType.Box b-elem) (,t ,@x a-elem b-elem)]
-          [_ false])]
-      [(AstType.Ptr a-elem)
-        (match ,r
-          [(AstType.Ptr b-elem) (,t ,@x a-elem b-elem)]
-          [_ false])]
-      [(AstType.MutPtr a-elem)
-        (match ,r
-          [(AstType.MutPtr b-elem) (,t ,@x a-elem b-elem)]
-          [_ false])]
-      [(AstType.Slice a-elem)
-        (match ,r
-          [(AstType.Slice b-elem) (,t ,@x a-elem b-elem)]
-          [_ false])]
-      [(AstType.Region a-name a-inner)
-        (match ,r
-          [(AstType.Region b-name b-inner)
-            (and (= a-name b-name) (,t ,@x a-inner b-inner))]
-          [_ false])]
-      [(AstType.Ref a-name a-inner)
-        (match ,r
-          [(AstType.Ref b-name b-inner)
-            (and
-              (or ,ignore-lifetimes? (= a-name b-name))
-              (,t ,@x a-inner b-inner))]
-          [_ false])]
-      [(AstType.MutRef a-name a-inner)
-        (match ,r
-          [(AstType.MutRef b-name b-inner)
-            (and
-              (or ,ignore-lifetimes? (= a-name b-name))
-              (,t ,@x a-inner b-inner))]
-          [_ false])]
-      [(AstType.Enum a-name)
-        (match ,r
-          [(AstType.Enum b-name) (= a-name b-name)]
-          [_ false])]
-      [(AstType.Struct a-name)
-        (match ,r
-          [(AstType.Struct b-name) (= a-name b-name)]
-          [_ false])]
-      [(AstType.Var a-name)
-        (match ,r
-          [(AstType.Var b-name) (= a-name b-name)]
-          [_ false])]
-      [(AstType.EnumArgs a-name a-lifetimes)
-        (match ,r
-          [(AstType.EnumArgs b-name b-lifetimes)
-            (and
-              (= a-name b-name)
-              (ast-lifetime-list-eq? (deref a-lifetimes) (deref b-lifetimes)))]
-          [_ false])]
-      [(AstType.StructArgs a-name a-lifetimes)
-        (match ,r
-          [(AstType.StructArgs b-name b-lifetimes)
-            (and
-              (= a-name b-name)
-              (ast-lifetime-list-eq? (deref a-lifetimes) (deref b-lifetimes)))]
-          [_ false])]
-      [(AstType.VarArgs a-name a-lifetimes)
-        (match ,r
-          [(AstType.VarArgs b-name b-lifetimes)
-            (and
-              (= a-name b-name)
-              (ast-lifetime-list-eq? (deref a-lifetimes) (deref b-lifetimes)))]
-          [_ false])]
-      [(AstType.CFunc a-signature a-mode)
-        (match ,r
-          [(AstType.CFunc b-signature b-mode)
-            (and
-              (ast-c-function-mode-eq? a-mode b-mode)
-              (,t ,@x a-signature b-signature))]
-          [_ false])]
-      [(AstType.Invalidate a-name a-inner)
-        (match ,r
-          [(AstType.Invalidate b-name b-inner)
-            (and (= a-name b-name) (,t ,@x a-inner b-inner))]
-          [_ false])])))
+  `(ast-walk-children
+    type-children-eq?
+    ,left
+    ,right
+    unit
+    unit
+    unit
+    ,on-type-id
+    unit
+    unit
+    unit
+    unit
+    ,ignore-lifetimes?
+    ,@contexts))
 
 ;; Hooks: child ids compare equal as ids (hash-consed pools), or by structure
 ;; through the installed reader or a hoisted segment-bases token.
@@ -10063,12 +9541,6 @@
 (define (ast-expr-cast [expr : i64] [ty : (& AstType)]) : i64
   (ast-node-push (Cast expr (ty-node-push ty))))
 
-(define (ast-expr-cast-id [expr : i64] [ty-id : i64]) : i64
-  (ast-node-push (Cast expr ty-id)))
-
-(define (ast-expr-borrow-id [mutable : bool] [lifetime-id : i64] [expr : i64]) : i64
-  (ast-node-push (Borrow mutable lifetime-id expr)))
-
 (define (ast-expr-match [scrutinee : i64] [arms : AstMatchArmList]) : i64
   (ast-node-push (Match (box (AstMatch.Match scrutinee arms)))))
 
@@ -10105,12 +9577,6 @@
           inner-end
           body)))))
 
-(define (ast-expr-spmd-program-index) : i64
-  (ast-node-push (SpmdProgramIndex)))
-
-(define (ast-expr-spmd-program-count) : i64
-  (ast-node-push (SpmdProgramCount)))
-
 (define (ast-expr-struct-get-id [target : i64] [field : i64]) : i64
   (ast-node-push (StructGet target field)))
 
@@ -10135,65 +9601,20 @@
 (define (ast-expr-box-get [value : i64]) : i64
   (ast-node-push (BoxGet value)))
 
-(define (ast-expr-box-take [value : i64]) : i64
-  (ast-node-push (BoxTake value)))
-
-(define (ast-expr-box-set [target : i64] [value : i64]) : i64
-  (ast-node-push (BoxSet target value)))
-
-(define (ast-expr-comptime [inner : i64]) : i64
-  (ast-node-push (Comptime inner)))
-
 (define (ast-expr-return [inner : i64]) : i64
   (ast-node-push (Return inner)))
-
-(define (ast-expr-ptr-null-check [ptr : i64]) : i64
-  (ast-node-push (PtrNullCheck ptr)))
-
-(define (ast-expr-ptr-addr-of-id [place : i64]) : i64
-  (ast-node-push (PtrAddrOf place)))
 
 (define (ast-expr-ptr-read [ptr : i64]) : i64
   (ast-node-push (PtrRead ptr)))
 
-(define (ast-expr-ptr-write [ptr : i64] [value : i64]) : i64
-  (ast-node-push (PtrWrite ptr value)))
-
 (define (ast-expr-ptr-offset [ptr : i64] [offset : i64]) : i64
   (ast-node-push (PtrOffset ptr offset)))
-
-(define (ast-expr-ptr-cast-id [ptr : i64] [ty-id : i64]) : i64
-  (ast-node-push (PtrCast ptr ty-id)))
 
 (define (ast-expr-ptr-to-int [ptr : i64]) : i64
   (ast-node-push (PtrToInt ptr)))
 
-(define (ast-expr-int-to-ptr-id [value : i64] [ty-id : i64]) : i64
-  (ast-node-push (IntToPtr value ty-id)))
-
 (define (ast-expr-string-data [value : i64]) : i64
   (ast-node-push (StringData value)))
-
-(define (ast-expr-string-from-bytes [data : i64] [len : i64]) : i64
-  (ast-node-push (StringFromBytes data len)))
-
-(define (ast-expr-array-data [value : i64]) : i64
-  (ast-node-push (ArrayData value)))
-
-(define (ast-expr-cpuid-eax [leaf : i64] [subleaf : i64]) : i64
-  (ast-node-push (CpuIdEax leaf subleaf)))
-
-(define (ast-expr-cpuid-ebx [leaf : i64] [subleaf : i64]) : i64
-  (ast-node-push (CpuIdEbx leaf subleaf)))
-
-(define (ast-expr-cpuid-ecx [leaf : i64] [subleaf : i64]) : i64
-  (ast-node-push (CpuIdEcx leaf subleaf)))
-
-(define (ast-expr-cpuid-edx [leaf : i64] [subleaf : i64]) : i64
-  (ast-node-push (CpuIdEdx leaf subleaf)))
-
-(define (ast-expr-xgetbv [index : i64]) : i64
-  (ast-node-push (Xgetbv index)))
 
 (define (ast-expr-syscall [args : AstExprList]) : i64
   (ast-node-push (Syscall args)))
@@ -10279,11 +9700,7 @@
   [size : i64]) : i64
   (ast-node-pool-context-expr-push
     pools
-    (MakeArray
-      (ast-node-pool-context-type-push
-        pools
-        (owned_view.compiler-owned-reference-shared-view elem))
-      size)))
+    (MakeArray (ast-type-pool-cell-push! pools.type-pool elem) size)))
 
 (define (ast-expr-fixed-make-array-with-pools
   [pools : AstNodePoolContext]
@@ -10291,11 +9708,7 @@
   [size : i64]) : i64
   (ast-node-pool-context-expr-push
     pools
-    (FixedMakeArray
-      (ast-node-pool-context-type-push
-        pools
-        (owned_view.compiler-owned-reference-shared-view elem))
-      size)))
+    (FixedMakeArray (ast-type-pool-cell-push! pools.type-pool elem) size)))
 
 (define (ast-expr-make-array-with-cells
   [expr-cell-address : u64]
@@ -10321,10 +9734,7 @@
   [pools : AstNodePoolContext]
   [ty : (& AstType)]) : i64
   (let
-    [ty-id : i64
-      (ast-node-pool-context-type-push
-        pools
-        (owned_view.compiler-owned-reference-shared-view ty))]
+    [ty-id : i64 (ast-type-pool-cell-push! pools.type-pool ty)]
     (ast-node-pool-context-expr-push pools (TypeLiteral ty-id))))
 
 (define (ast-expr-dyn-array-with-pools
@@ -10424,17 +9834,7 @@
   [ty : (& AstType)]) : i64
   (ast-node-pool-context-expr-push
     pools
-    (Ann
-      expr
-      (ast-node-pool-context-type-push
-        pools
-        (owned_view.compiler-owned-reference-shared-view ty)))))
-
-(define (ast-expr-ann-with-pools-id
-  [pools : AstNodePoolContext]
-  [expr : i64]
-  [ty-id : i64]) : i64
-  (ast-node-pool-context-expr-push pools (Ann expr ty-id)))
+    (Ann expr (ast-type-pool-cell-push! pools.type-pool ty))))
 
 (define (ast-expr-cast-with-pools
   [pools : AstNodePoolContext]
@@ -10442,17 +9842,7 @@
   [ty : (& AstType)]) : i64
   (ast-node-pool-context-expr-push
     pools
-    (Cast
-      expr
-      (ast-node-pool-context-type-push
-        pools
-        (owned_view.compiler-owned-reference-shared-view ty)))))
-
-(define (ast-expr-cast-with-pools-id
-  [pools : AstNodePoolContext]
-  [expr : i64]
-  [ty-id : i64]) : i64
-  (ast-node-pool-context-expr-push pools (Cast expr ty-id)))
+    (Cast expr (ast-type-pool-cell-push! pools.type-pool ty))))
 
 (define (ast-expr-borrow-with-pools
   [pools : AstNodePoolContext]
@@ -10586,12 +9976,6 @@
 (define (ast-expr-clone-out [form : i64] [step : i64]) : i64
   (ast-node-push (CloneOut form step)))
 
-(define (ast-expr-clone-out-with-pools
-  [pools : AstNodePoolContext]
-  [form : i64]
-  [step : i64]) : i64
-  (ast-node-pool-context-expr-push pools (CloneOut form step)))
-
 (define (ast-expr-struct-get-id-with-pools
   [pools : AstNodePoolContext]
   [target : i64]
@@ -10703,11 +10087,7 @@
   [ty : (& AstType)]) : i64
   (ast-node-pool-context-expr-push
     pools
-    (PtrCast
-      ptr
-      (ast-node-pool-context-type-push
-        pools
-        (owned_view.compiler-owned-reference-shared-view ty)))))
+    (PtrCast ptr (ast-type-pool-cell-push! pools.type-pool ty))))
 
 (define (ast-expr-ptr-to-int-with-pools
   [pools : AstNodePoolContext]
@@ -10720,11 +10100,7 @@
   [ty : (& AstType)]) : i64
   (ast-node-pool-context-expr-push
     pools
-    (IntToPtr
-      value
-      (ast-node-pool-context-type-push
-        pools
-        (owned_view.compiler-owned-reference-shared-view ty)))))
+    (IntToPtr value (ast-type-pool-cell-push! pools.type-pool ty))))
 
 (define (ast-expr-string-data-with-pools
   [pools : AstNodePoolContext]
@@ -10741,38 +10117,6 @@
   [pools : AstNodePoolContext]
   [value : i64]) : i64
   (ast-node-pool-context-expr-push pools (ArrayData value)))
-
-(define (ast-expr-cpuid-eax-with-pools
-  [pools : AstNodePoolContext]
-  [leaf : i64]
-  [subleaf : i64]) : i64
-  (ast-node-pool-context-expr-push pools (CpuIdEax leaf subleaf)))
-
-(define (ast-expr-cpuid-ebx-with-pools
-  [pools : AstNodePoolContext]
-  [leaf : i64]
-  [subleaf : i64]) : i64
-  (ast-node-pool-context-expr-push pools (CpuIdEbx leaf subleaf)))
-
-(define (ast-expr-cpuid-ecx-with-pools
-  [pools : AstNodePoolContext]
-  [leaf : i64]
-  [subleaf : i64]) : i64
-  (ast-node-pool-context-expr-push pools (CpuIdEcx leaf subleaf)))
-
-(define (ast-expr-cpuid-edx-with-pools
-  [pools : AstNodePoolContext]
-  [leaf : i64]
-  [subleaf : i64]) : i64
-  (ast-node-pool-context-expr-push pools (CpuIdEdx leaf subleaf)))
-
-(define (ast-expr-xgetbv-with-pools [pools : AstNodePoolContext] [index : i64]) : i64
-  (ast-node-pool-context-expr-push pools (Xgetbv index)))
-
-(define (ast-expr-syscall-with-pools
-  [pools : AstNodePoolContext]
-  [args : AstExprList]) : i64
-  (ast-node-pool-context-expr-push pools (Syscall args)))
 
 (define (ast-dispatch-variant-fallback) : AstDispatchVariant
   (Variant (Scalar) 0))
@@ -10818,9 +10162,7 @@
     fallback))
 
 (define (ast-decl-list-ref [v : (& v AstDeclList)] [index : i64]) : AstDecl
-  (let
-    [list : AstDeclList (owned_view.compiler-owned-reference-shared-view v)]
-    (owned_view.compiler-owned-element-view list.slots (+ list.offset index))))
+  (owned_view.compiler-owned-element-view (& v.slots) (+ v.offset index)))
 
 (define (ast-decl-list-ref-borrowed [v : (& v AstDeclList)] [index : i64]) : (&
     v
@@ -10984,15 +10326,7 @@
     out))
 
 (define (ast-decl-cons-boxed [head : (& AstDecl)] [rest : (Box AstDeclList)]) : AstDeclList
-  (let
-    [borrowed-rest : (& rest AstDeclList) (& (deref rest))]
-    [out : AstDeclList
-      (ast-decl-list-with-capacity (+ 1 (ast-decl-list-len borrowed-rest)))]
-    (ast-decl-list-push
-      (&mut out)
-      (owned_view.compiler-owned-reference-shared-view head))
-    (ast-decl-list-append-from (&mut out) borrowed-rest 0)
-    out))
+  (ast-decl-cons head (& (deref rest))))
 
 (define (ast-decl-module-id [name : i64]) : AstDecl
   (Module name))
@@ -11001,7 +10335,7 @@
   (ModuleBody name (box body)))
 
 (define (ast-decl-def-id [name : i64] [maybe-ty : AstMaybeType] [value : i64]) : AstDecl
-  (Def (ast-global-shared-view ast-decl-meta-runtime) name maybe-ty value))
+  (Def (ast-decl-meta-runtime-with-aggregate-markers 0) name maybe-ty value))
 
 (define (ast-decl-def-fn-id
   [name : i64]
@@ -11009,7 +10343,7 @@
   [ret : AstType]
   [body : i64]) : AstDecl
   (DefFn
-    (ast-global-shared-view ast-decl-meta-runtime)
+    (ast-decl-meta-runtime-with-aggregate-markers 0)
     name
     params
     ret
@@ -11030,7 +10364,12 @@
   [params : AstMacroParamList]
   [ret : AstType]
   [body : i64]) : AstDecl
-  (DefMacro (ast-global-shared-view ast-decl-meta-runtime) name params ret body))
+  (DefMacro
+    (ast-decl-meta-runtime-with-aggregate-markers 0)
+    name
+    params
+    ret
+    body))
 
 (define (ast-decl-extern-id
   [name : i64]
@@ -11038,7 +10377,7 @@
   [metadata : AstExternMetadata]
   [ty : AstType]) : AstDecl
   (Extern
-    (ast-global-shared-view ast-decl-meta-runtime)
+    (ast-decl-meta-runtime-with-aggregate-markers 0)
     name
     kind
     (box metadata)
@@ -11048,7 +10387,11 @@
   [name : i64]
   [cleanup : AstEnumCleanup]
   [variants : AstVariantDefList]) : AstDecl
-  (DefEnum (ast-global-shared-view ast-decl-meta-runtime) name cleanup variants))
+  (DefEnum
+    (ast-decl-meta-runtime-with-aggregate-markers 0)
+    name
+    cleanup
+    variants))
 
 (define (ast-decl-def-enum-lifetimes-id
   [name : i64]
@@ -11056,7 +10399,7 @@
   [cleanup : AstEnumCleanup]
   [variants : AstVariantDefList]) : AstDecl
   (DefEnumLifetimes
-    (ast-global-shared-view ast-decl-meta-runtime)
+    (ast-decl-meta-runtime-with-aggregate-markers 0)
     name
     lifetimes
     cleanup
@@ -11068,7 +10411,7 @@
   [cleanup : AstStructCleanup]
   [fields : AstFieldDefList]) : AstDecl
   (DefStruct
-    (ast-global-shared-view ast-decl-meta-runtime)
+    (ast-decl-meta-runtime-with-aggregate-markers 0)
     name
     repr
     cleanup
@@ -11081,7 +10424,7 @@
   [cleanup : AstStructCleanup]
   [fields : AstFieldDefList]) : AstDecl
   (DefStructLifetimes
-    (ast-global-shared-view ast-decl-meta-runtime)
+    (ast-decl-meta-runtime-with-aggregate-markers 0)
     name
     lifetimes
     repr
@@ -11091,7 +10434,7 @@
 (define (ast-decl-def-dispatch-id
   [name : i64]
   [variants : AstDispatchVariantList]) : AstDecl
-  (DefDispatch (ast-global-shared-view ast-decl-meta-runtime) name variants))
+  (DefDispatch (ast-decl-meta-runtime-with-aggregate-markers 0) name variants))
 
 (define (ast-decl-test-id [name : i64] [body : i64] [span : AstSourceSpan]) : AstDecl
   (Test name body (ast-test-metadata-none-shared-view) span))
@@ -11115,7 +10458,7 @@
          (DefDispatch decl-meta _ _) (Import decl-meta _))
       decl-meta]
     [(Unsafe inner-box) (ast-decl-meta (deref inner-box))]
-    [_ (ast-global-shared-view ast-decl-meta-runtime)]))
+    [_ (ast-decl-meta-runtime-with-aggregate-markers 0)]))
 
 (define (ast-decl-generated-meta [decl : (& decl AstDecl)]) : AstGeneratedDeclMeta
   (match (__tl-box-place (__tl-project-field (ast-decl-meta decl) value))
@@ -11256,23 +10599,6 @@
     [_ false]))
 
 ;; Module markers plus the two type-definition kinds the clone fixpoint reads.
-(define (ast-decl-unwrapped-module-or-type-definition? [decl : (& AstDecl)]) : bool
-  (match decl
-    [(or (Module _) (DefEnum _ _ _ _) (DefStruct _ _ _ _ _)) true]
-    [(Unsafe inner-box)
-      (ast-decl-unwrapped-module-or-type-definition? (& (deref inner-box)))]
-    [_ false]))
-
-(define (ast-decl-list-unwrapped-module-or-type-definition-at?
-  [v : (& v AstDeclList)]
-  [index : i64]) : bool
-  (match (ast-decl-list-ref-borrowed v index)
-    [(or (Module _) (DefEnum _ _ _ _) (DefStruct _ _ _ _ _)) true]
-    [(Unsafe _)
-      (ast-decl-unwrapped-module-or-type-definition?
-        (& (ast-decl-list-get v index (ast-decl-fallback))))]
-    [_ false]))
-
 (define (ast-decl-path-list-with-capacity [capacity : i64]) : AstDeclPathList
   (let
     [cap : i64
@@ -12162,10 +11488,10 @@
 
 (define (ast-compaction-remap-extern-link-input
   [input : (& AstExternLinkInput)]) : AstExternLinkInput
-  (match (owned_view.compiler-owned-reference-shared-view input)
-    [(Lib name) (Lib (ast-compaction-copy-string name))]
-    [(Search dir) (Search (ast-compaction-copy-string dir))]
-    [(Arg arg) (Arg (ast-compaction-copy-string arg))]))
+  (match input
+    [(Lib name) (Lib (string.copy name))]
+    [(Search dir) (Search (string.copy dir))]
+    [(Arg arg) (Arg (string.copy arg))]))
 
 (define (ast-compaction-remap-extern-link-input-list-into
   [inputs : (& inputs AstExternLinkInputList)]

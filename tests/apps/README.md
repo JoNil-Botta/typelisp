@@ -19,6 +19,7 @@ Linux and Windows.
 
 | App | What it is | Workflows |
 | --- | --- | --- |
+| `samplegate` | Subtracts the batch mean from signed sensor readings and clamps values below the mean to zero. | Local C pointer-plus-length provider, package `build` and `run --`, SSE2 full gangs and masked tails |
 | `csvstat` | Summarizes the columns of a CSV file from a path or stdin. It reports malformed input as `PATH:LINE:COL: error: ...`. | check, fmt, lint, inline tests, doctests, docs site, build, file, stdin and CRLF input, `run --`, bad-input diagnostics and exit codes, no-op rebuild, clean, byte-identical rebuild from clean, edit and rebuild, type-error recovery, paths with spaces |
 | `dimmer` | Converts a sequence of lighting cue digits to 8-bit PWM duty cycles. The app computes the limit at comptime and stores the converted values in a generated vector. The local `levels` static library supplies the scalar conversion. | check, fmt, lint, inline test, package doctest and docs site, build and run from outside the package with a spaced manifest path, empty and boundary input, input diagnostics, no-op build, missing dependency recovery, dependency edit and repair |
 
@@ -57,14 +58,75 @@ TYPELISP_BIN=target/dev/typelisp sh scripts/verify-codegen-cases.sh \
     --only csvstat-build-run tests/apps/csvstat.cases
 ```
 
+### samplegate
+
+Run `samplegate` with up to 64 canonical signed 16-bit decimal readings. It
+prints the batch mean rounded toward zero (zero for an empty batch), then
+prints one nonnegative deviation per reading in input order. The scenario
+copies the existing `benchmarks/c_abi_slice_ptr_len/baseline.c` provider into
+the project and compiles it with `cc` on Linux or `clang` targeting x86-64
+MSVC on Windows. The package links that local object and calls its sum function
+with the address and length of the readings.
+
+The fixed stdout oracles come from scalar arithmetic. Two i64 readings
+`-7 9` fill one SSE2 gang and give a baseline of `1`. Five readings
+`-11 0 -7 -1 3` sum to `-16`, giving a baseline of `-3`. The final reading
+exceeds that baseline by `6` and occupies the one-lane tail after two full
+gangs. These batches exercise both outcomes of the per-lane store predicate.
+
+### CI artifacts
+
+The `CI lane linux-1` and `CI lane windows-2` jobs publish
+`app-corpus-<lane>-r<run-id>-a<attempt>` for 90 days. Start with `gate.tsv` for
+the gate's exit status and elapsed time, `gate.log` for its diagnostics, and
+`<scenario>.log` for the replay command. A started gate can publish partial evidence
+after a lane failure. An `unfinished` gate or missing scenario rows indicate
+incomplete execution. A gate that never started produces no corpus artifact.
+
+The archive includes the available identity, results, scenario logs and memory
+reports, captured streams (`<scenario>.io/step*.stdout` and
+`<scenario>.io/step*.stderr`), and failure snapshots
+(`<scenario>.work/`). Snapshots retain the synthetic project and transcript
+files and omit build trees, hidden files and symlinks. To replay, use the
+corpus commit in `identity.tsv` and substitute the matching local compiler
+path in the logged command. The checked-in case recreates the project and
+repeats any input edits.
+
 ### Release smoke
 
-The same corpus runs against a published compiler. `identity.tsv` then
-records that compiler's version next to the corpus commit:
+Run the same corpus with a permanent published stage0 release. The example
+uses [`stage0-20261201-165318-r46685730469`][stage0], built from
+`c7caac03e8b86ef5d5a4b340d8693df3ae140991`. The fetch script verifies the
+published `SHA256SUMS`, including the sysroot. Check the pinned compiler digest before
+running.
+
+Keep `compiler.sha256`, `corpus/identity.tsv` and `corpus/results.tsv` under
+`target/release-smoke/`. The identity records the compiler version,
+corpus commit, host and toolchain. This pin passed all 12 scenarios across
+csvstat, dimmer and samplegate on Linux x86-64 with GNU Binutils 2.47.
+Hosted PR verification uses the branch-built compiler.
+
+[stage0]: https://github.com/JoNil-Botta/typelisp/releases/tag/stage0-20261201-165318-r46685730469
 
 ```sh
-scripts/fetch-stage0.sh stage0-latest target/release-smoke
-TYPELISP_BIN=target/release-smoke/typelisp scripts/verify-app-corpus.sh
+(
+    set -e
+    scripts/fetch-stage0.sh stage0-20261201-165318-r46685730469 target/release-smoke
+    case "$(uname -s)" in
+        Linux*)
+            compiler=target/release-smoke/typelisp
+            digest=4b8f339d77e596591d634935bd5ee04b74064b9fa733776d166149645f63fe2f
+            ;;
+        MINGW*|MSYS*|CYGWIN*)
+            compiler=target/release-smoke/typelisp.exe
+            digest=cf806d7020c0e1fbd809b0b7747a73772ecf0e64b6afa1bcba349ea88c743893
+            ;;
+        *) exit 1 ;;
+    esac
+    printf '%s  %s\n' "$digest" "$compiler" > target/release-smoke/compiler.sha256
+    sha256sum -c target/release-smoke/compiler.sha256
+    TYPELISP_BIN="$compiler" APP_CORPUS_OUT=target/release-smoke/corpus scripts/verify-app-corpus.sh
+)
 ```
 
 ### csvstat editor and diagnostics

@@ -7,6 +7,7 @@
 # scripts/verify-app-corpus.sh fails when a case is missing here, declared
 # here but absent from the case file, declared twice, or does not report
 # exactly one pass on a host it names.
+samplegate-native-batch	samplegate	all	local C provider,build,run --,empty/full/tail masked batches	stage2-native-integration-corpus,stage2-spmd-simd-comparison,stage2-cli-build-run-and-chooser-smoke
 csvstat-check-fmt-lint	csvstat	all	check,fmt --check,lint --check	stage2-public-tool-cli-transcripts-3
 csvstat-test-doc	csvstat	all	inline tests (including owner Eq),doc --test,doc site	stage2-native-integration-corpus,stage2-public-tool-cli-transcripts-1,stage2-public-tool-cli-transcripts-3
 csvstat-build-run	csvstat	all	build,file/stdin/CRLF input,run --	stage2-cli-build-run-and-chooser-smoke

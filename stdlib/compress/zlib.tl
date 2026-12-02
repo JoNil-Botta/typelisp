@@ -1,4 +1,4 @@
-;# Bounded incremental zlib decoding (RFC 1950).
+;# Bounded incremental zlib encoding and decoding (RFC 1950).
 ;#
 ;# `decoder-new` validates limits and allocates the raw DEFLATE history once.
 ;# `step!` parses the header, an optional preset-dictionary identifier, the raw
@@ -8,7 +8,8 @@
 ;# matching trailer, so earlier output is tentative.
 ;#
 ;# Usage: `(import stdlib.compress.zlib)` with `deflate.default-limits` and a
-;# dictionary policy. See `docs/zlib.md` and `examples/zlib_decode.tl`.
+;# dictionary policy for decoding. `encoder-new` and `encode` take
+;# `deflate.EncodeOptions` and `deflate.EncodeLimits`. See `docs/zlib.md`.
 (import stdlib.byte_buf)
 (import stdlib.compress.adler32)
 (import stdlib.compress.deflate)
@@ -436,6 +437,62 @@
 (define (decode-range-valid? [range : (& range DecodeRange)] [length : i64]) : bool
   (and (>= range.start 0) (<= range.start range.end) (<= range.end length)))
 
+;: Checked outcomes of a single pull-side staging read.
+(defenum StagedRead
+  (StagedInput i64)
+  (StagedEof)
+  (StagedReadBlocked)
+  (StagedReadFailed i64)
+  (StagedReadInvalid i64))
+
+;: Refill exhausted staging and advance its cursor only on a valid read.
+(define (read-staged!
+  [staging : (&mut staging bytes)]
+  [source : (&mut source DecodeInput)]
+  [reader-input : (& reader-input bytes)]
+  [read-once : (-> (& reader-input bytes) (&mut chunk bytes) DecodeRead)]) : StagedRead
+  (let
+    [length (byte_buf.bytes-mut-length staging)]
+    (match (read-once reader-input staging)
+      [(ReadProgress count)
+        (if (and (> count 0) (<= count length))
+          (begin
+            (set! source.range (DecodeRange 0 count))
+            (StagedInput count))
+          (StagedReadInvalid count))]
+      [(ReadEof)
+        (set! source.eof true)
+        StagedEof]
+      [(ReadWouldBlock) StagedReadBlocked]
+      [(ReadError code) (StagedReadFailed code)])))
+
+;: Checked outcomes of a single push-side staging write.
+(defenum StagedWrite
+  (StagedOutput i64)
+  (StagedWriteBlocked)
+  (StagedWriteFailed i64)
+  (StagedWriteInvalid i64))
+
+;: Offer pending bytes and advance their cursor only on a valid write.
+(define (write-staged!
+  [staging : (& staging bytes)]
+  [pending : (&mut pending DecodeRange)]
+  [destination : (&mut destination bytes)]
+  [write-once : (-> (&mut destination bytes) (& chunk bytes) DecodeWrite)]) : StagedWrite
+  (let
+    [count (- pending.end pending.start)]
+    (match (write-once
+      destination
+      (byte_buf.bytes-slice-view staging pending.start count))
+      [(WriteProgress accepted)
+        (if (and (> accepted 0) (<= accepted count))
+          (begin
+            (set! pending.start (+ pending.start accepted))
+            (StagedOutput accepted))
+          (StagedWriteInvalid accepted))]
+      [(WriteWouldBlock) StagedWriteBlocked]
+      [(WriteError code) (StagedWriteFailed code)])))
+
 ;: Translate the selected engine's per-call outcome into adapter status.
 (define (decode-member-step!
   [member : (DecodeMember state)]
@@ -489,22 +546,16 @@
     (unless
       (and (> length 0) (decode-range-valid? pending length))
       (return (DecodeAdapterStep 0 0 0 InvalidStaging)))
-    (let
-      [count (- pending.end pending.start)]
-      (when
-        (> count 0)
-        (return
-          (match (write-once
-            destination
-            (byte_buf.bytes-slice-view staging pending.start count))
-            [(WriteProgress accepted)
-              (if (and (> accepted 0) (<= accepted count))
-                (begin
-                  (set! pending.start (+ pending.start accepted))
-                  (DecodeAdapterStep 0 0 accepted Advanced))
-                (DecodeAdapterStep 0 0 0 (InvalidWriteCount accepted)))]
-            [(WriteWouldBlock) (DecodeAdapterStep 0 0 0 WriterBlocked)]
-            [(WriteError code) (DecodeAdapterStep 0 0 0 (WriterFailed code))]))))
+    (when
+      (< pending.start pending.end)
+      (return
+        (match (write-staged! staging pending destination write-once)
+          [(StagedOutput count) (DecodeAdapterStep 0 0 count Advanced)]
+          [(StagedWriteBlocked) (DecodeAdapterStep 0 0 0 WriterBlocked)]
+          [(StagedWriteFailed code)
+            (DecodeAdapterStep 0 0 0 (WriterFailed code))]
+          [(StagedWriteInvalid count)
+            (DecodeAdapterStep 0 0 0 (InvalidWriteCount count))])))
     (let
       [step (decode-member-step! member input staging eof)]
       (match (& step.status)
@@ -553,29 +604,25 @@
       (set! source.range.start (+ source.range.start step.consumed))
       (match (& step.status)
         [(InputNeeded)
-          (match (read-once reader-input staging)
-            [(ReadProgress count)
-              (if (and (> count 0) (<= count length))
-                (begin
-                  (set! source.range.start 0)
-                  (set! source.range.end count)
-                  (DecodeAdapterStep step.consumed step.produced count Advanced))
-                (DecodeAdapterStep
-                  step.consumed
-                  step.produced
-                  0
-                  (InvalidReadCount count)))]
-            [(ReadEof)
-              (set! source.eof true)
+          (match (read-staged! staging source reader-input read-once)
+            [(StagedInput count)
+              (DecodeAdapterStep step.consumed step.produced count Advanced)]
+            [(StagedEof)
               (DecodeAdapterStep step.consumed step.produced 0 SourceEof)]
-            [(ReadWouldBlock)
+            [(StagedReadBlocked)
               (DecodeAdapterStep step.consumed step.produced 0 ReaderBlocked)]
-            [(ReadError code)
+            [(StagedReadFailed code)
               (DecodeAdapterStep
                 step.consumed
                 step.produced
                 0
-                (ReaderFailed code))])]
+                (ReaderFailed code))]
+            [(StagedReadInvalid count)
+              (DecodeAdapterStep
+                step.consumed
+                step.produced
+                0
+                (InvalidReadCount count))])]
         [_ step]))))
 
 ;: Decode one member with the shared engine. Without a supplied dictionary,
@@ -651,3 +698,395 @@
   [limits : (& limits deflate.DeflateLimits)]
   [dictionary : (& dictionary bytes)]) : ZlibDecodeResult
   (zlib-decode input limits (& (AllowDictionary)) true dictionary))
+
+;: Owning zlib encoder. Phases 0 through 3 are header, raw body, trailer and done.
+(defstruct Encoder
+  (raw deflate.Encoder)
+  (phase i64)
+  (frame i64)
+  (left i64)
+  (checksum i64))
+
+;: Either a zlib encoder ready to emit its header or its initialization error.
+(defenum EncoderNewResult
+  (EncoderNewOk Encoder)
+  (EncoderNewErr deflate.EncodeError))
+
+;: Construct a framed encoder and prepare its header and optional dictionary identifier.
+(define (zlib-encoder-new
+  [options : (& options deflate.EncodeOptions)]
+  [limits : (& limits deflate.EncodeLimits)]
+  [preset? : bool]
+  [dictionary : (& dictionary bytes)]) : EncoderNewResult
+  (let
+    [window : i64 options.window-bytes]
+    (when
+      (or (< window 256) (> window 32768) (!= (bit-and window (- window 1)) 0))
+      (return
+        (EncoderNewErr (deflate.EncodeError (deflate.InvalidEncodeOptions) 0 0))))
+    (match (deflate.encoder-new-with-dictionary options limits dictionary)
+      [(deflate.EncoderNewErr error) (EncoderNewErr error)]
+      [(deflate.EncoderNewOk raw)
+        (let
+          [cinfo : i64 0]
+          [size : i64 window]
+          [flg : i64
+            (if preset?
+              32
+              0)]
+          (unless
+            (and
+              (deflate.encoder-charge! (&mut raw) 8)
+              (deflate.encoder-charge!
+                (&mut raw)
+                (if preset?
+                  (byte_buf.bytes-length dictionary)
+                  0)))
+            (return (EncoderNewErr (deflate.encode-error-copy (& raw.failure)))))
+          (while (> size 256)
+            (set! cinfo (+ cinfo 1))
+            (set! size (shr size 1)))
+          (let
+            [cmf : i64 (+ (shl cinfo 4) 8)]
+            [header : i64 (+ (shl cmf 8) flg)]
+            (set! header (+ header (% (- 31 (% header 31)) 31)))
+            (set! raw.input-cost 2)
+            (if preset?
+              (EncoderNewOk
+                (Encoder
+                  raw
+                  0
+                  (+ (shl header 32) (adler32.checksum dictionary))
+                  6
+                  (adler32.initial)))
+              (EncoderNewOk (Encoder raw 0 header 2 (adler32.initial))))))])))
+
+;: Construct a zlib encoder. Its advertised window is a power of two in 256..32768.
+(define (encoder-new
+  [options : (& options deflate.EncodeOptions)]
+  [limits : (& limits deflate.EncodeLimits)]) : EncoderNewResult
+  (zlib-encoder-new options limits false (byte_buf.str-as-bytes "")))
+
+;: Include FDICT and Adler-32 of the entire supplied dictionary.
+(define (encoder-new-with-dictionary
+  [options : (& options deflate.EncodeOptions)]
+  [limits : (& limits deflate.EncodeLimits)]
+  [dictionary : (& dictionary bytes)]) : EncoderNewResult
+  (zlib-encoder-new options limits true dictionary))
+
+;: Cancel an unfinished member, including during header or trailer output.
+(define (encoder-cancel! [state : (&mut state Encoder)]) : unit
+  (when
+    (and (< state.phase 3) (!= state.raw.phase 3))
+    (deflate.encoder-fail! (&mut state.raw) (deflate.EncodeCancelled))))
+
+;: Stream one zlib member. Counts and limits include framing and the entire
+;: accepted payload contributes to the trailer. Finish is explicit as for raw.
+(define (encoder-step!
+  [state : (&mut state Encoder)]
+  [input : (& input bytes)]
+  [output : (&mut output bytes)]
+  [finish? : bool]) : deflate.EncodeStep
+  (let
+    [consumed : i64 0]
+    [produced : i64 0]
+    [capacity : i64 (byte_buf.bytes-mut-length output)]
+    (while true
+      (when
+        (= state.raw.phase 3)
+        (return
+          (deflate.EncodeStep
+            consumed
+            produced
+            (deflate.EncodeFailed
+              (deflate.encode-error-copy (& state.raw.failure))))))
+      (cond
+        [(= state.phase 3)
+          (return (deflate.EncodeStep consumed produced (deflate.EncodeDone)))]
+        [(= state.phase 1)
+          (let
+            [step : deflate.EncodeStep
+              (deflate.encoder-step!
+                (&mut state.raw)
+                input
+                (byte_buf.bytes-mut-slice-view
+                  output
+                  produced
+                  (- capacity produced))
+                finish?)]
+            (set! consumed step.consumed)
+            (set! produced (+ produced step.produced))
+            (set!
+              state.checksum
+              (adler32.update
+                state.checksum
+                (byte_buf.bytes-slice-view input 0 consumed)))
+            (match step.status
+              [(deflate.EncodeDone)
+                (set! state.phase 2)
+                (set! state.frame state.checksum)
+                (set! state.left 4)]
+              [(deflate.EncodeNeedInput)
+                (return
+                  (deflate.EncodeStep
+                    consumed
+                    produced
+                    (deflate.EncodeNeedInput)))]
+              [(deflate.EncodeNeedOutput)
+                (return
+                  (deflate.EncodeStep
+                    consumed
+                    produced
+                    (deflate.EncodeNeedOutput)))]
+              [(deflate.EncodeFailed error)
+                (return
+                  (deflate.EncodeStep
+                    consumed
+                    produced
+                    (deflate.EncodeFailed error)))]))]
+        [(= state.left 0) (set! state.phase (+ state.phase 1))]
+        [(= state.raw.total-output state.raw.max-output)
+          (deflate.encoder-fail! (&mut state.raw) (deflate.EncodeOutputLimit))]
+        [(= produced capacity)
+          (return
+            (deflate.EncodeStep consumed produced (deflate.EncodeNeedOutput)))]
+        [else
+          (when
+            (deflate.encoder-charge! (&mut state.raw) 1)
+            (set! state.left (- state.left 1))
+            (byte_buf.bytes-set!
+              output
+              produced
+              (cast (shr state.frame (* 8 state.left)) : u8))
+            (set! state.raw.total-output (+ state.raw.total-output 1))
+            (set! produced (+ produced 1)))]))
+    (deflate.EncodeStep consumed produced (deflate.EncodeDone))))
+
+;: Drive the framed encoder to completion and collect its output within the caller’s limits.
+(define (zlib-encode
+  [input : (& input bytes)]
+  [options : (& options deflate.EncodeOptions)]
+  [limits : (& limits deflate.EncodeLimits)]
+  [preset? : bool]
+  [dictionary : (& dictionary bytes)]) : deflate.EncodeResult
+  (match (zlib-encoder-new options limits preset? dictionary)
+    [(EncoderNewErr error) (deflate.EncodeErr error)]
+    [(EncoderNewOk state)
+      (let
+        [out : byte_buf.ByteBuf (byte_buf.from-array (__tl_make-array u8 0))]
+        [consumed : i64 0]
+        (while true
+          (let
+            [live : i64 out.len]
+            [capacity : i64 (array-length out.slots)]
+            (set! out.len capacity)
+            (let
+              [result : deflate.EncodeStep
+                (encoder-step!
+                  (&mut state)
+                  (byte_buf.bytes-slice-view
+                    input
+                    consumed
+                    (- (byte_buf.bytes-length input) consumed))
+                  (byte_buf.bytes-mut-slice-view
+                    (byte_buf.as-mut-bytes (&mut out))
+                    live
+                    (- capacity live))
+                  true)]
+              (set! consumed (+ consumed result.consumed))
+              (set! out.len (+ live result.produced))
+              (match result.status
+                [(deflate.EncodeDone)
+                  (return (deflate.EncodeOk (deflate.Encoded out consumed)))]
+                [(deflate.EncodeFailed error)
+                  (return (deflate.EncodeErr error))]
+                [(deflate.EncodeNeedInput)
+                  (return
+                    (deflate.EncodeErr
+                      (deflate.EncodeError
+                        (deflate.InvalidEncodeOptions)
+                        consumed
+                        out.len)))]
+                [(deflate.EncodeNeedOutput)
+                  (unless
+                    (deflate.deflate-grow-output! (&mut out) limits.max-output)
+                    (return
+                      (deflate.EncodeErr
+                        (deflate.EncodeError
+                          (deflate.EncodeOutputLimit)
+                          consumed
+                          out.len))))]))))
+        (deflate.EncodeErr
+          (deflate.EncodeError (deflate.InvalidEncodeOptions) consumed out.len)))]))
+
+;: Encode one zlib member with empty initial history and an Adler-32 trailer.
+(define (encode
+  [input : (& input bytes)]
+  [options : (& options deflate.EncodeOptions)]
+  [limits : (& limits deflate.EncodeLimits)]) : deflate.EncodeResult
+  (zlib-encode input options limits false (byte_buf.str-as-bytes "")))
+
+;: Encode one member with preset history and the Adler-32 identifier of the supplied dictionary.
+(define (encode-with-dictionary
+  [input : (& input bytes)]
+  [options : (& options deflate.EncodeOptions)]
+  [limits : (& limits deflate.EncodeLimits)]
+  [dictionary : (& dictionary bytes)]) : deflate.EncodeResult
+  (zlib-encode input options limits true dictionary))
+
+;: Borrow a raw or zlib encoder for one adapter call. The caller owns its arena.
+(defenum EncodeMember
+  (:lifetimes state)
+  (RawEncodeMember (&mut state deflate.Encoder))
+  (ZlibEncodeMember (&mut state Encoder)))
+
+;: A short-I/O checkpoint, completion of one member, or a typed failure.
+(defenum EncodeAdapterStatus
+  (EncodeAdvanced)
+  (EncodeInputNeeded)
+  (EncodeOutputNeeded)
+  (EncodeMemberDone)
+  (EncodeSourceEof)
+  (EncodeReaderBlocked)
+  (EncodeWriterBlocked)
+  (EncodeCanceled)
+  (EncodeInvalidStaging)
+  (EncodeInvalidReadCount i64)
+  (EncodeInvalidWriteCount i64)
+  (EncodeReaderFailed i64)
+  (EncodeWriterFailed i64)
+  (EncodeCodecFailed deflate.EncodeError))
+
+;: Per-call encoder counts and bytes moved by the one optional I/O attempt.
+;: Push transfers compressed bytes to the writer, pull fetches source bytes.
+(defstruct EncodeAdapterStep
+  (consumed i64)
+  (produced i64)
+  (transferred i64)
+  (status EncodeAdapterStatus))
+
+;: Dispatch to the selected encoder and preserve its counts and error offsets.
+(define (encode-member-step!
+  [member : (EncodeMember state)]
+  [input : (& input bytes)]
+  [output : (&mut output bytes)]
+  [finish? : bool]) : EncodeAdapterStep
+  (let
+    [step
+      (match member
+        [(RawEncodeMember raw) (deflate.encoder-step! raw input output finish?)]
+        [(ZlibEncodeMember framed) (encoder-step! framed input output finish?)])]
+    (EncodeAdapterStep
+      step.consumed
+      step.produced
+      0
+      (match step.status
+        [(deflate.EncodeNeedInput) EncodeInputNeeded]
+        [(deflate.EncodeNeedOutput) EncodeOutputNeeded]
+        [(deflate.EncodeDone) EncodeMemberDone]
+        [(deflate.EncodeFailed error) (EncodeCodecFailed error)]))))
+
+;: Push input into a short writer with one caller-owned output staging buffer.
+;: Initialize pending to (DecodeRange 0 0). Retry the unconsumed input suffix
+;: with the same finish flag. Drain pending bytes before stepping again.
+;: Completion requires acceptance of the entire member by the writer.
+;: A codec error leaves its produced prefix inspectable in staging.
+(define (encode-push!
+  [member : (EncodeMember state)]
+  [input : (& input bytes)]
+  [finish? : bool]
+  [staging : (&mut staging bytes)]
+  [pending : (&mut pending DecodeRange)]
+  [destination : (&mut destination bytes)]
+  [write-once : (-> (&mut destination bytes) (& chunk bytes) DecodeWrite)]
+  [canceled : bool]) : EncodeAdapterStep
+  (let
+    [length (byte_buf.bytes-mut-length staging)]
+    (when canceled (return (EncodeAdapterStep 0 0 0 EncodeCanceled)))
+    (unless
+      (and (> length 0) (decode-range-valid? pending length))
+      (return (EncodeAdapterStep 0 0 0 EncodeInvalidStaging)))
+    (when
+      (< pending.start pending.end)
+      (return
+        (match (write-staged! staging pending destination write-once)
+          [(StagedOutput count) (EncodeAdapterStep 0 0 count EncodeAdvanced)]
+          [(StagedWriteBlocked) (EncodeAdapterStep 0 0 0 EncodeWriterBlocked)]
+          [(StagedWriteFailed code)
+            (EncodeAdapterStep 0 0 0 (EncodeWriterFailed code))]
+          [(StagedWriteInvalid count)
+            (EncodeAdapterStep 0 0 0 (EncodeInvalidWriteCount count))])))
+    (let
+      [step (encode-member-step! member input staging finish?)]
+      (match (& step.status)
+        [(EncodeCodecFailed _) step]
+        [_
+          (if (> step.produced 0)
+            (begin
+              (set! pending.start 0)
+              (set! pending.end step.produced)
+              (EncodeAdapterStep step.consumed step.produced 0 EncodeAdvanced))
+            step)]))))
+
+;: Pull compressed output from a short reader with one caller-owned input
+;: staging buffer. Start with (DecodeInput (DecodeRange 0 0) false).
+;: EOF is latched at the end of staged input and makes subsequent steps
+;: finish the member. Take the produced prefix before the next call.
+(define (encode-pull!
+  [member : (EncodeMember state)]
+  [staging : (&mut staging bytes)]
+  [source : (&mut source DecodeInput)]
+  [output : (&mut output bytes)]
+  [reader-input : (& reader-input bytes)]
+  [read-once : (-> (& reader-input bytes) (&mut chunk bytes) DecodeRead)]
+  [canceled : bool]) : EncodeAdapterStep
+  (let
+    [length (byte_buf.bytes-mut-length staging)]
+    (when canceled (return (EncodeAdapterStep 0 0 0 EncodeCanceled)))
+    (unless
+      (and (> length 0) (decode-range-valid? (& source.range) length))
+      (return (EncodeAdapterStep 0 0 0 EncodeInvalidStaging)))
+    (when
+      (= (byte_buf.bytes-mut-length output) 0)
+      (return (EncodeAdapterStep 0 0 0 EncodeOutputNeeded)))
+    (let
+      [step
+        (encode-member-step!
+          member
+          (byte_buf.bytes-slice-view
+            staging
+            source.range.start
+            (- source.range.end source.range.start))
+          output
+          source.eof)]
+      (set! source.range.start (+ source.range.start step.consumed))
+      (match (& step.status)
+        [(EncodeInputNeeded)
+          (match (read-staged! staging source reader-input read-once)
+            [(StagedInput count)
+              (EncodeAdapterStep
+                step.consumed
+                step.produced
+                count
+                EncodeAdvanced)]
+            [(StagedEof)
+              (EncodeAdapterStep step.consumed step.produced 0 EncodeSourceEof)]
+            [(StagedReadBlocked)
+              (EncodeAdapterStep
+                step.consumed
+                step.produced
+                0
+                EncodeReaderBlocked)]
+            [(StagedReadFailed code)
+              (EncodeAdapterStep
+                step.consumed
+                step.produced
+                0
+                (EncodeReaderFailed code))]
+            [(StagedReadInvalid count)
+              (EncodeAdapterStep
+                step.consumed
+                step.produced
+                0
+                (EncodeInvalidReadCount count))])]
+        [_ step]))))

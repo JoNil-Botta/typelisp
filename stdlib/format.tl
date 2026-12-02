@@ -1804,17 +1804,30 @@
         (if reference?
           (let
             [element : comptime.Expr (comptime.reference-element-type T)]
-            (if (string.eq (type-kind element) "str")
-              `(stdlib.format.debug-child-dispatch!
-                ,formatter
-                ,context
-                stdlib.format.debug-render-str!
-                ,value)
-              `(stdlib.format.debug-child-resolved!
-                ,(comptime.type-expr element)
-                (deref ,value)
-                ,formatter
-                ,context)))
+            (match (type-kind element)
+              ["str"
+                `(stdlib.format.debug-child-dispatch!
+                  ,formatter
+                  ,context
+                  stdlib.format.debug-render-str!
+                  ,value)]
+              ["bytes"
+                (let
+                  [render
+                    (if (string.eq kind "mut-ref")
+                      `stdlib.format.debug-render-mut-bytes!
+                      `stdlib.format.debug-render-bytes!)]
+                  `(stdlib.format.debug-child-dispatch!
+                    ,formatter
+                    ,context
+                    ,render
+                    ,value))]
+              [_
+                `(stdlib.format.debug-child-resolved!
+                  ,(comptime.type-expr element)
+                  (deref ,value)
+                  ,formatter
+                  ,context)]))
           (if (string.eq kind "box")
             `(stdlib.format.debug-child-dispatch!
               ,formatter
@@ -1921,15 +1934,22 @@
   [formatter : comptime.Expr]
   [context : comptime.Expr]) : unit
   (let
-    [referent : comptime.Expr
-      (comptime.reference-element-type (comptime.expr-type borrowed))]
-    (if (string.eq (type-kind referent) "str")
-      `(stdlib.format.debug-render-str! ,borrowed ,formatter ,context)
-      `(stdlib.format.debug-render-resolved!
-        ,(comptime.type-expr referent)
-        (deref ,borrowed)
-        ,formatter
-        ,context))))
+    [borrow-type : comptime.Expr (comptime.expr-type borrowed)]
+    [referent : comptime.Expr (comptime.reference-element-type borrow-type)]
+    (match (type-kind referent)
+      ["str" `(stdlib.format.debug-render-str! ,borrowed ,formatter ,context)]
+      ["bytes"
+        `(stdlib.format.debug-render-resolved!
+          ,(comptime.type-expr borrow-type)
+          ,borrowed
+          ,formatter
+          ,context)]
+      [_
+        `(stdlib.format.debug-render-resolved!
+          ,(comptime.type-expr referent)
+          (deref ,borrowed)
+          ,formatter
+          ,context)])))
 
 ;: Borrow the Box after checking depth, including when the Box is a temporary.
 (defmacro (debug-box-element!
@@ -2264,6 +2284,67 @@
     0
     unit
     ,value))
+
+;: Whether the list's destination can accept another write.
+(define (debug-list-ready? [builder : (& (DebugList sink))]) : bool
+  (debug-formatter-ready? builder.state.formatter))
+
+;: Open a byte list only when the destination and depth allow reading it.
+(define (debug-byte-list-open?
+  [formatter : (&mut Formatter)]
+  [context : DebugContext]) : bool
+  (if (debug-formatter-ready? formatter)
+    (if (debug-has-depth? context)
+      true
+      (begin
+        (formatter-write-string! formatter "...")
+        false))
+    false))
+
+;: Read a byte through a checked shared view.
+(define (debug-byte-ref [view : (& bytes)] [index : i64]) : u8
+  (if (< index 0)
+    (string.tl_oob_abort)
+    (if (>= index (string-length view))
+      (string.tl_oob_abort)
+      (unsafe
+        (ptr-read (ptr-offset (string-data view) index))))))
+
+;: Read and render one view byte under the list entry guards.
+(define (debug-bytes-entry!
+  [builder : (&mut builder (DebugList sink))]
+  [view : (& bytes)]
+  [index : i64]) : bool
+  (debug-list-entry! builder (debug-byte-ref view index))
+  (debug-list-ready? builder))
+
+;: Render the logical range of an immutable byte view.
+(define (debug-render-bytes!
+  [view : (& bytes)]
+  [formatter : (&mut sink Formatter)]
+  [context : DebugContext]) : unit
+  (if (debug-byte-list-open? formatter context)
+    (let
+      [builder (debug-list formatter context)]
+      (if (debug-list-ready? (& builder))
+        (let
+          [limit (string-length view)]
+          [index : i64 0]
+          (while (< index limit)
+            (if (debug-bytes-entry! (&mut builder) view index)
+              (set! index (+ index 1))
+              (break))))
+        unit)
+      (debug-list-finish builder)
+      unit)
+    unit))
+
+;: Render a mutable byte view through a checked shared reborrow.
+(define (debug-render-mut-bytes!
+  [view : (&mut bytes)]
+  [formatter : (&mut sink Formatter)]
+  [context : DebugContext]) : unit
+  (debug-render-bytes! (& view) formatter context))
 
 ;: Add an entry to a tuple builder.
 (defmacro (debug-tuple-entry! [builder : comptime.Expr] [value : comptime.Expr]) : unit
@@ -5689,6 +5770,17 @@
                           (if transport?
                             `(& ,projection)
                             projection))]
+                      ;; A positional mutable byte view is held by the anchor
+                      ;; tuple. Replay can only reborrow it for reading.
+                      (if (< kind 2)
+                        (match (type-kind source)
+                          ["mut-ref"
+                            (match (type-kind
+                              (comptime.reference-element-type source))
+                              ["bytes" (set! init `(& ,projection))]
+                              [_ unit])]
+                          [_ unit])
+                        unit)
                       (set!
                         bindings
                         (comptime.expr-list-cons

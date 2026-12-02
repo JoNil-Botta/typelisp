@@ -23,7 +23,7 @@ EOF
 sha256sum "$COMPILER" "$0" scripts/check-crypto-stack-scrub.sh \
     stdlib/crypto_aes_core.tl stdlib/crypto_aes128_gcm.tl \
     stdlib/crypto_ghash_core.tl stdlib/crypto_secret.tl \
-    stdlib/crypto_stack_scrub.tl \
+    stdlib/crypto_stack_scrub.tl stdlib/crypto_p256_secret.tl stdlib/crypto_p256.tl \
     tests/fixtures/crypto-aes/stack-residue.tl \
     tests/fixtures/crypto-aes/stack-residue-mutants.tsv > "$work/inputs.sha256"
 set --
@@ -158,7 +158,7 @@ for opt in 1 2; do
     set --
     while IFS="$tab" read -r name phase expected; do
         case "$name" in ''|\#*) continue ;; esac
-        case "$phase" in 0|1|2|3|4|5|6|7|8|-1|-2|-3|-4|-5|-6|-7|-8) ;; *) finish_probes "$@"; echo 'invalid residue mutant phase' >&2; exit 1 ;; esac
+        case "$phase" in 0|[1-9]|1[0-5]|-[1-9]|-1[0-5]) ;; *) finish_probes "$@"; echo 'invalid residue mutant phase' >&2; exit 1 ;; esac
         case "$name" in *[!a-z0-9-]*) finish_probes "$@"; echo 'invalid residue mutant name' >&2; exit 1 ;; esac
         output="$work/opt$opt-$name"
         run_probe "$opt" "$name" "$phase" "$expected" > "$output.out" 2> "$output.err" &
@@ -170,4 +170,4 @@ for opt in 1 2; do
     done < tests/fixtures/crypto-aes/stack-residue-mutants.tsv
     finish_probes "$@"
 done
-echo "crypto stack residue coverage: both native optimization levels and 32 pinned negative probes passed ($work)"
+echo "crypto stack residue coverage: both native optimization levels and 60 pinned negative probes passed ($work)"

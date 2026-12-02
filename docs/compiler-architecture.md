@@ -23,6 +23,36 @@ when the four exit codes disagree or differ from the program's declared exit
 CLI, package,
 batch and LSP services orchestrate these stages.
 
+Debug lowering keeps source bindings next to the IR in the lowering job. A
+binding has a distinct ID, its source spelling, a node ID in the debug type
+graph, a lexical scope ID, and a declaration location. The location includes
+the source path ID and a parser span. Parameter and match declarations use
+the function or arm body span when the AST has no separate binder span.
+Parameters also record their source index. Scope rows identify functions,
+lambdas, lets and catch-all match arms, and link each nested scope to its
+parent. A sequential let introduces each name after its initializer, so a
+shadowing name gets its own ID even when its spelling matches an outer name.
+
+The debug sidecar records observations at lowered block and instruction
+boundaries. It distinguishes a value from the address of its storage and
+records a second observation when parameter lowering materializes an
+incoming value in inline storage. Match aliases can name the same IR value.
+A direct move-only let initializer can mark its source as moved. Scope exit
+ends the lifetime of the names declared there. Consumers may show a binding
+only where they can establish that the binding holds the reported value.
+The observation itself supplies no proof across control-flow edges or
+intervening writes.
+
+The compiler carries the sidecar separately from executable instructions.
+Its IDs, spellings and type references survive function scratch rewind and
+IR replacement. `compile --debug --dump-ir --opt-level 0` prints observations
+whose block and instruction boundary exist in the dumped function. Source
+scopes and bindings survive even when lowering discards their blocks.
+Optimized dumps retain source records and report locations as unknown, since
+optimizer and register allocator coordinates have different meanings.
+Ordinary compilation performs no binding census and allocates no binding
+journal.
+
 `compiler_backend` drives emission and imports the helpers below;
 division planning comes through `compiler_backend_scalar`. The imports are
 acyclic and rooted at it. `compiler_backend_state` holds shared state and
@@ -192,6 +222,14 @@ contracts; [#7274](https://github.com/JoNil-Botta/typelisp/issues/7274) tracks t
 broader pass/analysis safety contracts. Shared checked tooling facts remain the
 migration in [#7110](https://github.com/JoNil-Botta/typelisp/issues/7110).
 Extend these authorities instead of introducing parallel registries.
+
+Package readers and mutation clients share the edit guard in
+[package_lock_core](../src/package_lock_core.tl). The journal publication
+divides abandonable preparation from replayable intent. Recovery and
+publication validate both destination identities under the guard. The loader
+keeps admitted manifest bytes, and dependency workers receive the associated
+optional lock snapshot before dispatch. See the [package reader and recovery
+protocol](packages.md) for stage ownership, conflict handling and durability.
 
 ## Evolving the design
 

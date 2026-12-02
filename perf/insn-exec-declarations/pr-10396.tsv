@@ -1,0 +1,2 @@
+benchmark/typelisp/spmd_image_conv	+565080	register-allocation choice after a strictly smaller IR (merged hoisted words); spmd_image_conv cycles -1.5%: +565080 Ir vs origin/main ea05f7086, scripts/measure-instruction-counts.sh --benchmarks-only
+benchmark/typelisp/route_http	+119984	register-allocation choice after a strictly smaller IR (merged hoisted words); +0.04% Ir, cycles +4.2% on a loaded host (load ~33), unconfirmed

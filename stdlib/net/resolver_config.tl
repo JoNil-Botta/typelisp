@@ -486,6 +486,12 @@
 (define (address-count [addresses : (& addresses HostAddresses)]) : i64
   addresses.len)
 
+;: Borrow the live addresses for policy selection.
+(define (address-view [addresses : (& addresses HostAddresses)]) : (&
+    addresses
+    (Slice ip.IpAddr))
+  (slice-view addresses.slots 0 addresses.len))
+
 ;: Copy one canonical address by checked index.
 (define (address-ref [addresses : (& addresses HostAddresses)] [index : i64]) : ip.IpAddr
   (byte_buf.check-range addresses.len index 1)

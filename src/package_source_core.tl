@@ -547,13 +547,16 @@
     (string.eq name ".svn")
     (string.eq name ".jj")))
 
-(define (package-source-test-dir? [name : String])
+(define (package-source-test-dir? [name : (& str)])
   (:cold) : bool
   (string.eq name "tests"))
 
-(define (package-source-skip-dir? [name : String])
+(define (package-source-skip-dir? [name : (& str)] [at-root : bool])
   (:cold) : bool
-  (or (package-source-internal-dir? name) (package-source-test-dir? name)))
+  (or
+    (package-source-internal-dir? name)
+    (package-source-test-dir? name)
+    (and at-root (string.eq name (package_lock_core.package-edit-area-name)))))
 
 (define (package-source-sort-entries-from
   [entries : (& entries fs.FsStringVector)]
@@ -752,7 +755,7 @@
   [acc : svec.Vec])
   (:cold) : ResultPackageSourceList
   (if (or
-    (package-source-skip-dir? (owned_view.compiler-owned-shared-view name))
+    (package-source-skip-dir? (& name) (string.eq relative ""))
     (package_lock_core.package-lock-stage-name? (& name)))
     (Ok acc)
     (let
@@ -862,7 +865,7 @@
         [name : String (string.substring relative cursor (- separator cursor))]
         (if (or
           (= (string.string-length name) 0)
-          (and discover (package-source-skip-dir? (string.copy (& name)))))
+          (and discover (package-source-skip-dir? (& name) (= cursor 0))))
           (set! eligible false)
           (let
             [next-prefix : String (package-source-relative-join prefix name)]

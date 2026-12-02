@@ -6165,6 +6165,8 @@
   [type-segment-bases : i64]
   [optimized : compiler_ir_types.CompilerIrProgram]
   [dump-pass : String]
+  [opt-level : i64]
+  [lower-state : compiler_lower.CompilerLowerState]
   [advisories : compiler_diagnostic.CompilerAdvisoryList])
   (:cold) : ResultCompilerDriver
   (let
@@ -6194,7 +6196,16 @@
                 ""
                 (str_cat.str-cat "optimizer pass '" dump-pass "' did not run")))
             advisories)
-          (Ok text advisories))))))
+          (Ok
+            (if (compiler_lower.compiler-lower-state-debug-info lower-state)
+              (str_cat.str-cat
+                text
+                (compiler_lower.compiler-lower-debug-bindings-render
+                  lower-state
+                  (& optimized)
+                  (and (= opt-level 0) (= (string.string-length dump-pass) 0))))
+              text)
+            advisories))))))
 
 (define (compiler-driver-emit-ir-text-lowered-with-level
   [pools : compiler_ast_types.AstNodePoolContext]
@@ -6234,6 +6245,8 @@
             (compiler_ast_types.ast-node-pool-context-type-segment-bases pools)
             optimized
             dump-pass
+            opt-level
+            lower-state
             (compiler-driver-advisories-for-job typecheck-state)))])))
 
 (define (compiler-driver-emit-ir-text-lowered-result-with-level

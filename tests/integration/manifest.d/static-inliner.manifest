@@ -1,0 +1,4 @@
+# Native integration cases: static inliner loop-site block cap.
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+static_inline_acyclic_loop_blocks|all|0,1,2|tests/integration/static_inline_acyclic_loop_blocks.tl|80|-|-|stdlib/iterator.tl stdlib/vector.tl|-

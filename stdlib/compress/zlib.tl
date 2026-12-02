@@ -1,4 +1,4 @@
-;# Bounded incremental zlib decoding (RFC 1950).
+;# Bounded incremental zlib encoding and decoding (RFC 1950).
 ;#
 ;# `decoder-new` validates limits and allocates the raw DEFLATE history once.
 ;# `step!` parses the header, an optional preset-dictionary identifier, the raw
@@ -8,7 +8,8 @@
 ;# matching trailer, so earlier output is tentative.
 ;#
 ;# Usage: `(import stdlib.compress.zlib)` with `deflate.default-limits` and a
-;# dictionary policy. See `docs/zlib.md` and `examples/zlib_decode.tl`.
+;# dictionary policy for decoding. `encoder-new` and `encode` take
+;# `deflate.EncodeOptions` and `deflate.EncodeLimits`. See `docs/zlib.md`.
 (import stdlib.byte_buf)
 (import stdlib.compress.adler32)
 (import stdlib.compress.deflate)
@@ -651,3 +652,238 @@
   [limits : (& limits deflate.DeflateLimits)]
   [dictionary : (& dictionary bytes)]) : ZlibDecodeResult
   (zlib-decode input limits (& (AllowDictionary)) true dictionary))
+
+;: Owning zlib encoder. Phases 0 through 3 are header, raw body, trailer and done.
+(defstruct Encoder
+  (raw deflate.Encoder)
+  (phase i64)
+  (frame i64)
+  (left i64)
+  (checksum i64))
+
+;: Either a zlib encoder ready to emit its header or its initialization error.
+(defenum EncoderNewResult
+  (EncoderNewOk Encoder)
+  (EncoderNewErr deflate.EncodeError))
+
+;: Construct a framed encoder and prepare its header and optional dictionary identifier.
+(define (zlib-encoder-new
+  [options : (& options deflate.EncodeOptions)]
+  [limits : (& limits deflate.EncodeLimits)]
+  [preset? : bool]
+  [dictionary : (& dictionary bytes)]) : EncoderNewResult
+  (let
+    [window : i64 options.window-bytes]
+    (when
+      (or (< window 256) (> window 32768) (!= (bit-and window (- window 1)) 0))
+      (return
+        (EncoderNewErr (deflate.EncodeError (deflate.InvalidEncodeOptions) 0 0))))
+    (match (deflate.encoder-new-with-dictionary options limits dictionary)
+      [(deflate.EncoderNewErr error) (EncoderNewErr error)]
+      [(deflate.EncoderNewOk raw)
+        (let
+          [cinfo : i64 0]
+          [size : i64 window]
+          [flg : i64
+            (if preset?
+              32
+              0)]
+          (unless
+            (and
+              (deflate.encoder-charge! (&mut raw) 8)
+              (deflate.encoder-charge!
+                (&mut raw)
+                (if preset?
+                  (byte_buf.bytes-length dictionary)
+                  0)))
+            (return (EncoderNewErr (deflate.encode-error-copy (& raw.failure)))))
+          (while (> size 256)
+            (set! cinfo (+ cinfo 1))
+            (set! size (shr size 1)))
+          (let
+            [cmf : i64 (+ (shl cinfo 4) 8)]
+            [header : i64 (+ (shl cmf 8) flg)]
+            (set! header (+ header (% (- 31 (% header 31)) 31)))
+            (set! raw.input-cost 2)
+            (if preset?
+              (EncoderNewOk
+                (Encoder
+                  raw
+                  0
+                  (+ (shl header 32) (adler32.checksum dictionary))
+                  6
+                  (adler32.initial)))
+              (EncoderNewOk (Encoder raw 0 header 2 (adler32.initial))))))])))
+
+;: Construct a zlib encoder. Its advertised window is a power of two in 256..32768.
+(define (encoder-new
+  [options : (& options deflate.EncodeOptions)]
+  [limits : (& limits deflate.EncodeLimits)]) : EncoderNewResult
+  (zlib-encoder-new options limits false (byte_buf.str-as-bytes "")))
+
+;: Include FDICT and Adler-32 of the entire supplied dictionary.
+(define (encoder-new-with-dictionary
+  [options : (& options deflate.EncodeOptions)]
+  [limits : (& limits deflate.EncodeLimits)]
+  [dictionary : (& dictionary bytes)]) : EncoderNewResult
+  (zlib-encoder-new options limits true dictionary))
+
+;: Cancel an unfinished member, including during header or trailer output.
+(define (encoder-cancel! [state : (&mut state Encoder)]) : unit
+  (when
+    (and (< state.phase 3) (!= state.raw.phase 3))
+    (deflate.encoder-fail! (&mut state.raw) (deflate.EncodeCancelled))))
+
+;: Stream one zlib member. Counts and limits include framing and the entire
+;: accepted payload contributes to the trailer. Finish is explicit as for raw.
+(define (encoder-step!
+  [state : (&mut state Encoder)]
+  [input : (& input bytes)]
+  [output : (&mut output bytes)]
+  [finish? : bool]) : deflate.EncodeStep
+  (let
+    [consumed : i64 0]
+    [produced : i64 0]
+    [capacity : i64 (byte_buf.bytes-mut-length output)]
+    (while true
+      (when
+        (= state.raw.phase 3)
+        (return
+          (deflate.EncodeStep
+            consumed
+            produced
+            (deflate.EncodeFailed
+              (deflate.encode-error-copy (& state.raw.failure))))))
+      (cond
+        [(= state.phase 3)
+          (return (deflate.EncodeStep consumed produced (deflate.EncodeDone)))]
+        [(= state.phase 1)
+          (let
+            [step : deflate.EncodeStep
+              (deflate.encoder-step!
+                (&mut state.raw)
+                input
+                (byte_buf.bytes-mut-slice-view
+                  output
+                  produced
+                  (- capacity produced))
+                finish?)]
+            (set! consumed step.consumed)
+            (set! produced (+ produced step.produced))
+            (set!
+              state.checksum
+              (adler32.update
+                state.checksum
+                (byte_buf.bytes-slice-view input 0 consumed)))
+            (match step.status
+              [(deflate.EncodeDone)
+                (set! state.phase 2)
+                (set! state.frame state.checksum)
+                (set! state.left 4)]
+              [(deflate.EncodeNeedInput)
+                (return
+                  (deflate.EncodeStep
+                    consumed
+                    produced
+                    (deflate.EncodeNeedInput)))]
+              [(deflate.EncodeNeedOutput)
+                (return
+                  (deflate.EncodeStep
+                    consumed
+                    produced
+                    (deflate.EncodeNeedOutput)))]
+              [(deflate.EncodeFailed error)
+                (return
+                  (deflate.EncodeStep
+                    consumed
+                    produced
+                    (deflate.EncodeFailed error)))]))]
+        [(= state.left 0) (set! state.phase (+ state.phase 1))]
+        [(= state.raw.total-output state.raw.max-output)
+          (deflate.encoder-fail! (&mut state.raw) (deflate.EncodeOutputLimit))]
+        [(= produced capacity)
+          (return
+            (deflate.EncodeStep consumed produced (deflate.EncodeNeedOutput)))]
+        [else
+          (when
+            (deflate.encoder-charge! (&mut state.raw) 1)
+            (set! state.left (- state.left 1))
+            (byte_buf.bytes-set!
+              output
+              produced
+              (cast (shr state.frame (* 8 state.left)) : u8))
+            (set! state.raw.total-output (+ state.raw.total-output 1))
+            (set! produced (+ produced 1)))]))
+    (deflate.EncodeStep consumed produced (deflate.EncodeDone))))
+
+;: Drive the framed encoder to completion and collect its output within the caller’s limits.
+(define (zlib-encode
+  [input : (& input bytes)]
+  [options : (& options deflate.EncodeOptions)]
+  [limits : (& limits deflate.EncodeLimits)]
+  [preset? : bool]
+  [dictionary : (& dictionary bytes)]) : deflate.EncodeResult
+  (match (zlib-encoder-new options limits preset? dictionary)
+    [(EncoderNewErr error) (deflate.EncodeErr error)]
+    [(EncoderNewOk state)
+      (let
+        [out : byte_buf.ByteBuf (byte_buf.from-array (__tl_make-array u8 0))]
+        [consumed : i64 0]
+        (while true
+          (let
+            [live : i64 out.len]
+            [capacity : i64 (array-length out.slots)]
+            (set! out.len capacity)
+            (let
+              [result : deflate.EncodeStep
+                (encoder-step!
+                  (&mut state)
+                  (byte_buf.bytes-slice-view
+                    input
+                    consumed
+                    (- (byte_buf.bytes-length input) consumed))
+                  (byte_buf.bytes-mut-slice-view
+                    (byte_buf.as-mut-bytes (&mut out))
+                    live
+                    (- capacity live))
+                  true)]
+              (set! consumed (+ consumed result.consumed))
+              (set! out.len (+ live result.produced))
+              (match result.status
+                [(deflate.EncodeDone)
+                  (return (deflate.EncodeOk (deflate.Encoded out consumed)))]
+                [(deflate.EncodeFailed error)
+                  (return (deflate.EncodeErr error))]
+                [(deflate.EncodeNeedInput)
+                  (return
+                    (deflate.EncodeErr
+                      (deflate.EncodeError
+                        (deflate.InvalidEncodeOptions)
+                        consumed
+                        out.len)))]
+                [(deflate.EncodeNeedOutput)
+                  (unless
+                    (deflate.deflate-grow-output! (&mut out) limits.max-output)
+                    (return
+                      (deflate.EncodeErr
+                        (deflate.EncodeError
+                          (deflate.EncodeOutputLimit)
+                          consumed
+                          out.len))))]))))
+        (deflate.EncodeErr
+          (deflate.EncodeError (deflate.InvalidEncodeOptions) consumed out.len)))]))
+
+;: Encode one zlib member with empty initial history and an Adler-32 trailer.
+(define (encode
+  [input : (& input bytes)]
+  [options : (& options deflate.EncodeOptions)]
+  [limits : (& limits deflate.EncodeLimits)]) : deflate.EncodeResult
+  (zlib-encode input options limits false (byte_buf.str-as-bytes "")))
+
+;: Encode one member with preset history and the Adler-32 identifier of the supplied dictionary.
+(define (encode-with-dictionary
+  [input : (& input bytes)]
+  [options : (& options deflate.EncodeOptions)]
+  [limits : (& limits deflate.EncodeLimits)]
+  [dictionary : (& dictionary bytes)]) : deflate.EncodeResult
+  (zlib-encode input options limits true dictionary))

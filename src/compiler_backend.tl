@@ -2529,17 +2529,28 @@
           [lanes (deref payload-box).lanes]
           [elem-ty
             (be_state.compiler-backend-box-field-shared-view payload-box ty)]
-          (be_simd.compiler-backend-emit-select
-            ctx.type-segment-bases
-            ctx.assignments
-            dst
-            mask
-            on-true
-            on-false
-            lanes
-            elem-ty
-            (compiler-backend-emission-instr-diagnostic ctx source-instr)
-            ctx.backend-state))]
+          (if (and
+            (= lanes 0)
+            (be_operand.compiler-backend-float-type? elem-ty))
+            (be_scalar.compiler-backend-emit-float-select
+              ctx.assignments
+              dst
+              (& mask)
+              (& on-true)
+              (& on-false)
+              (& elem-ty)
+              ctx.backend-state)
+            (be_simd.compiler-backend-emit-select
+              ctx.type-segment-bases
+              ctx.assignments
+              dst
+              mask
+              on-true
+              on-false
+              lanes
+              elem-ty
+              (compiler-backend-emission-instr-diagnostic ctx source-instr)
+              ctx.backend-state)))]
       [(VectorLoad dst base index lanes elem-ty)
         (be_simd.compiler-backend-emit-vector-load
           (be_operand.compiler-backend-vector-mode elem-ty lanes)
@@ -14269,27 +14280,41 @@
                     [select-ty ty])))
               (match (if (and
                 (= select-lanes 0)
-                (not float?)
                 (be_operand.compiler-backend-branch-uses-var? select-mask dst))
-                (be_simd.compiler-backend-emit-select-on-flags
-                  ctx.type-segment-bases
-                  ctx.assignments
-                  select-dst
-                  select-true
-                  select-false
-                  select-ty
-                  (be_state.compiler-backend-global-shared-view op)
-                  (be_state.compiler-backend-global-shared-view lhs)
-                  (be_state.compiler-backend-global-shared-view rhs)
-                  (be_scalar.compiler-backend-binop-operand-ty
-                    ctx.types
-                    (be_state.compiler-backend-global-shared-view
-                      ctx.global-types)
-                    op
-                    lhs
-                    rhs
-                    ty)
-                  ctx.backend-state)
+                (if float?
+                  ;; A float compare: `mins`/`maxs` or the compare-mask blend.
+                  (be_scalar.compiler-backend-emit-float-select-on-compare
+                    ctx.assignments
+                    select-dst
+                    (& select-true)
+                    (& select-false)
+                    (& select-ty)
+                    (& op)
+                    (& lhs)
+                    (& rhs)
+                    ;; A compare records its operand type; an old `Bool`
+                    ;; form is declined by the emitter.
+                    (& ty)
+                    ctx.backend-state)
+                  (be_simd.compiler-backend-emit-select-on-flags
+                    ctx.type-segment-bases
+                    ctx.assignments
+                    select-dst
+                    select-true
+                    select-false
+                    select-ty
+                    (be_state.compiler-backend-global-shared-view op)
+                    (be_state.compiler-backend-global-shared-view lhs)
+                    (be_state.compiler-backend-global-shared-view rhs)
+                    (be_scalar.compiler-backend-binop-operand-ty
+                      ctx.types
+                      (be_state.compiler-backend-global-shared-view
+                        ctx.global-types)
+                      op
+                      lhs
+                      rhs
+                      ty)
+                    ctx.backend-state))
                 (be_state.CompilerBackendMaybeAsm.No))
                 [(Some head)
                   (compiler-backend-emit-fused-result-rest

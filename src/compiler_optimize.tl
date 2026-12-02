@@ -44100,7 +44100,9 @@
 ;;
 ;; Two vars become a `select` only in the contiguous diamond a lowered `if`
 ;; leaves (arms at `id + 1`, `id + 2`, join at `id + 3`) under a header phi with
-;; a fresh compare as the condition. This backend materialises a select's mask
+;; a fresh compare as the condition. The vars are integers or f32/f64: a float
+;; select lowers to `minss`/`maxss` when that is bit-exact and to a branchless
+;; compare-mask blend otherwise (compiler-backend-emit-float-select). This backend materialises a select's mask
 ;; instead of reusing the compare's flags, so a var/var join is otherwise a
 ;; loss. It is also a loss when the compare reads a load nothing else reads:
 ;; the branch folds that load into its `cmp`, the select needs it in a register.
@@ -44230,7 +44232,7 @@
     [(Var t)
       (match on-false
         [(Var f)
-          (if (and var-shape? (opt-integer-type? ty))
+          (if (and var-shape? (or (opt-integer-type? ty) (opt-float-type? ty)))
             (Some
               (ir.ir-instr-select
                 dst

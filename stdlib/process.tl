@@ -1259,9 +1259,32 @@
         (unsafe
           (process_runtime.tl_process_start (runtime-command command)))))))
 
-;: Wait for a child started by `start`, collect its captured output, and
-;: consume its issued authority when the child is reaped or is no longer
-;: waitable. On Linux a recoverable wait error leaves the child usable.
+;: Start a command in an owned Linux process group or Windows Job.
+;: Linux drains adopted descendants through ECHILD. Windows tears down the
+;: Job and locks both captures against writes before readback. An expired
+;: timed wait returns the live child capability.
+;: Explicit termination and dropping also terminate the direct child.
+;: This is lifecycle containment. Linux processes that change their process
+;: group or session can escape. This mode requires Linux 5.9 or newer or a
+;: Windows 10 / Server 2016 or newer host permitting assignment at creation.
+;: Windows retains read handles that exclude capture writers during readback.
+;: A Linux drain timeout preserves the supervisor, its saved direct status,
+;: and the child capability for a later wait. Drop waits for the drain.
+(define (start-contained [command : ProcessCommand]) : ResultProcessChild
+  (let
+    [validation : ProcessMaybeString (command-validation-error command)]
+    [info : ProcessMaybeStringInfo (maybe-string-info validation)]
+    (if (maybe-string-info-present? info)
+      (child-error-public
+        (error-from-runtime-kind 0 (maybe-string-info-value info)))
+      (child-from-runtime
+        (unsafe
+          (process_runtime.start-contained-command (runtime-command command)))))))
+
+;: Wait for a child started by `start` or `start-contained`, collect its
+;: captured output, and consume its authority when the child is reaped or
+;: is no longer waitable. A recoverable contained wait error leaves the child
+;: usable. Linux direct-child waits also preserve the owner on pre-reap errors.
 (define (wait [child : (&mut child ProcessChild)]) : ResultProcessOutput
   (output-from-runtime
     (unsafe
@@ -1287,8 +1310,9 @@
           [(OkProcessOutput output) (ProcessWaitReady output)]
           [(ErrProcessOutput error) (ProcessWaitErr error)])])))
 
-;: Forcefully terminate the owned direct child and collect the same output as
-;: wait. Linux reports 137 after SIGKILL and Windows reports 1 after termination.
+;: Forcefully terminate the owned child and collect the same output as wait.
+;: A contained child also terminates and drains its group or Job before readback.
+;: Linux reports 137 after SIGKILL and Windows reports 1 after termination.
 ;: A child that already exited keeps its natural status. A recoverable native
 ;: error leaves the child usable. Capture errors and loss of wait authority
 ;: consume it.

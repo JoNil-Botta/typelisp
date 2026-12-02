@@ -7,8 +7,11 @@ args --stdlib-root {{root}}/stdlib --stdlib-root {{root}}/src
 # The four exact rows -- `a < b ? a : b`, `a > b ? b : a` (min) and
 # `a < b ? b : a`, `a > b ? a : b` (max) -- each become one `mins`/`maxs` per
 # width. Every `<=`/`>=`/`==`/`!=` form and the arm-other form is a `cmps`
-# mask blend (7 per width) and the integer-compare form a flag blend; together
-# those are 8 `and` per width and nothing else blends.
+# mask blend (7 per width), and so is the first `==`/`!=` link, whose compare
+# only its branch reads (9 per width); the integer-compare form is a flag
+# blend. Together those are 10 `and` per width and nothing else blends. The
+# other first links keep their branch: one `p < q` compare is shared by
+# several chains, so it has readers besides the branch.
 case c114-f32-select-minmax-blend
 source tests/integration/c114_float_select.tl
 target linux-x86_64 windows-x86_64
@@ -18,10 +21,10 @@ count = 2 ^[[:space:]]+minss %xmm[0-9]+, %xmm[0-9]+$
 count = 2 ^[[:space:]]+maxss %xmm[0-9]+, %xmm[0-9]+$
 count = 2 ^[[:space:]]+minsd %xmm[0-9]+, %xmm[0-9]+$
 count = 2 ^[[:space:]]+maxsd %xmm[0-9]+, %xmm[0-9]+$
-count = 7 ^[[:space:]]+cmpss \$[0-6], [^,]+, %xmm[0-9]+$
-count = 7 ^[[:space:]]+cmpsd \$[0-6], [^,]+, %xmm[0-9]+$
-count = 8 ^[[:space:]]+andps %xmm[0-9]+, %xmm[0-9]+$
-count = 8 ^[[:space:]]+andpd %xmm[0-9]+, %xmm[0-9]+$
+count = 9 ^[[:space:]]+cmpss \$[0-6], [^,]+, %xmm[0-9]+$
+count = 9 ^[[:space:]]+cmpsd \$[0-6], [^,]+, %xmm[0-9]+$
+count = 10 ^[[:space:]]+andps %xmm[0-9]+, %xmm[0-9]+$
+count = 10 ^[[:space:]]+andpd %xmm[0-9]+, %xmm[0-9]+$
 count = 2 ^[[:space:]]+sbbq %r[a-z0-9]+, %r[a-z0-9]+$
 
 # Below -O2 no select is formed: every form stays a compare and branch.

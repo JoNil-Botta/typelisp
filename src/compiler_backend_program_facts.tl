@@ -2685,6 +2685,9 @@
     [(VectorBinOp payload-box)
       (compiler-backend-compact-switch-simd-byte-bound
         (deref payload-box).lanes)]
+    [(VectorUnOp payload-box)
+      (compiler-backend-compact-switch-simd-byte-bound
+        (deref payload-box).lanes)]
     [(VectorPrefix payload-box)
       (compiler-backend-compact-switch-simd-byte-bound
         (deref payload-box).lanes)]
@@ -3467,6 +3470,8 @@
       (compiler-backend-collect-value-collections
         (compiler-backend-collect-value-collections collections lhs)
         rhs)]
+    [(VectorUnOp (box (fields src)))
+      (compiler-backend-collect-value-collections collections src)]
     [(VectorPrefix (box (fields src carry)))
       (compiler-backend-collect-value-collections
         (compiler-backend-collect-value-collections collections src)

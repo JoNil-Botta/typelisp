@@ -82,6 +82,37 @@ stdout match ^Fresh .*{{lib-prefix}}levels\{{lib-suffix}}$
 stdout match ^Fresh .*dimmer
 stdout not-match ^Built
 stderr empty
+step move-library-aside
+sh mv "{{dir}}/dimmer/vendor/levels" "{{dir}}/levels"
+step check-missing-library
+run check
+exit 1
+stdout empty
+stderr contains dependency `levels`: invalid package manifest: error[E0401]
+stderr contains cannot read package manifest 'vendor/levels/typelisp.pkg': io: not found
+step build-missing-library
+run build
+exit 1
+stdout empty
+stderr contains dependency `levels`: invalid package manifest: error[E0401]
+stderr contains cannot read package manifest 'vendor/levels/typelisp.pkg': io: not found
+step run-missing-library-without-stale-output
+test -f "{{dir}}/dimmer/target/dev/dimmer{{exe}}"
+run run -- 0958
+exit 1
+stdout empty
+stderr contains dependency `levels`: invalid package manifest: error[E0401]
+stderr contains cannot read package manifest 'vendor/levels/typelisp.pkg': io: not found
+step restore-library
+sh mv "{{dir}}/levels" "{{dir}}/dimmer/vendor/levels"
+run check
+stdout contains Type checking passed!
+stderr empty
+run build
+stderr empty
+run run -- 0958
+stderr empty
+same "{{stdout}}" "{{dir}}/dimmer/expected/cues.stdout"
 step edit-library
 sh cp "{{dir}}/dimmer/vendor/levels/src/lib.tl" "{{dir}}/original.tl"
 sh sed 's@(/ (\* (cast level : i64) (cast maximum : i64)) 9)@(/ (+ (* (cast level : i64) (cast maximum : i64)) 4) 9)@' "{{dir}}/original.tl" > "{{dir}}/dimmer/vendor/levels/src/lib.tl"

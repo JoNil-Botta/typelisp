@@ -22,8 +22,10 @@
 (import stdlib.byte_buf_core)
 (import stdlib.env)
 (import stdlib.io)
+(import stdlib.iterator)
 (import stdlib.string)
 (import stdlib.time)
+(cfg windows (import stdlib.fs))
 (cfg windows (import stdlib.thread))
 (cfg
   process-linux-test-hooks
@@ -193,7 +195,15 @@
   (stdout-handle i64)
   (stderr-handle i64)
   (stdin-context i64 (:opaque))
+  (containment i64 (:opaque))
+  (pending-drain i64 (:opaque))
   (slot i64 (:opaque)))
+
+;: Settlement owns auxiliary native resources. Success leaves only the two
+;: captures open. A finished failure has already released those as well.
+(defenum ProcessRuntimeContainedSettlement
+  (ProcessRuntimeContainedSettled i64)
+  (ProcessRuntimeContainedSettlementFailed ProcessRuntimeError bool))
 
 ;: Internal result of reserving capacity before any native spawn operation.
 (defenum ProcessRuntimeChildReservation
@@ -260,6 +270,16 @@
   (define process-runtime-child-registry-stdin : (MutPtr i64)
     (unsafe
       (process-runtime-child-registry-make-table))))
+
+;: Owned Windows Job handle or encoded Linux supervisor socket. Zero is direct.
+(define process-runtime-child-registry-containment : (MutPtr i64)
+  (unsafe
+    (process-runtime-child-registry-make-table)))
+
+;: Linux retry request or Windows heap-owned member handles, under the lease.
+(define process-runtime-child-registry-pending : (MutPtr i64)
+  (unsafe
+    (process-runtime-child-registry-make-table)))
 
 ;: Slot at which the next bounded registration scan begins.
 (define process-runtime-child-registry-next : i64
@@ -440,6 +460,14 @@
         process-runtime-child-registry-stderr
         slot
         -1)
+      (process-runtime-child-registry-set!
+        process-runtime-child-registry-containment
+        slot
+        0)
+      (process-runtime-child-registry-set!
+        process-runtime-child-registry-pending
+        slot
+        0)
       (cfg
         windows
         (process-runtime-child-registry-set!
@@ -457,7 +485,7 @@
     [lease? : bool]) : ProcessRuntimeChildClaim
     (let
       [claim : ProcessRuntimeChildClaim
-        (ProcessRuntimeChildClaim false -1 -1 -1 0 -1)]
+        (ProcessRuntimeChildClaim false -1 -1 -1 0 0 0 -1)]
       (when (<= token 0) (return claim))
       (unsafe
         (process-runtime-child-registry-lock!)
@@ -502,6 +530,12 @@
                       process-runtime-child-registry-stdin
                       slot)
                     0)
+                  (process-runtime-child-registry-ref
+                    process-runtime-child-registry-containment
+                    slot)
+                  (process-runtime-child-registry-ref
+                    process-runtime-child-registry-pending
+                    slot)
                   slot)))
             (cond
               [(and lease? (= state 1))
@@ -549,10 +583,15 @@
         (begin
           (set! (deref (deref authority)) 0)
           (process-runtime-child-registry-clear! claim.slot))
-        (process-runtime-child-registry-set!
-          process-runtime-child-registry-states
-          claim.slot
-          1))
+        (begin
+          (process-runtime-child-registry-set!
+            process-runtime-child-registry-pending
+            claim.slot
+            claim.pending-drain)
+          (process-runtime-child-registry-set!
+            process-runtime-child-registry-states
+            claim.slot
+            1)))
       (process-runtime-child-registry-unlock!))))
 
 ;: Return an empty runtime argv list.
@@ -730,7 +769,8 @@
     [stdout-handle : i64]
     [stderr-handle : i64]
     ;; lint-allow: unused-variable -- Windows-only stdin worker state
-    [stdin-context : i64]) : ResultProcessRuntimeChild
+    [stdin-context : i64]
+    [containment : i64]) : ResultProcessRuntimeChild
     (unsafe
       (let
         [identity : ProcessRuntimeChildAuthorityIdentity
@@ -751,6 +791,10 @@
             process-runtime-child-registry-stderr
             slot
             stderr-handle)
+          (process-runtime-child-registry-set!
+            process-runtime-child-registry-containment
+            slot
+            containment)
           (cfg
             windows
             (process-runtime-child-registry-set!
@@ -986,15 +1030,6 @@
 (cfg
   windows
   (unsafe
-    (extern (win-get-temp-file-name
-      [arg0 : (Ptr u8)]
-      [arg1 : (Ptr u8)]
-      [arg2 : i32]
-      [arg3 : (MutPtr u8)]) : i32 (:symbol "GetTempFileNameA"))))
-
-(cfg
-  windows
-  (unsafe
     (extern (win-create-process
       [arg0 : i64]
       [arg1 : i64]
@@ -1032,11 +1067,6 @@
   windows
   (unsafe
     (extern (win-delete-attribute-list [list : i64]) : unit (:symbol "DeleteProcThreadAttributeList"))))
-
-(cfg
-  windows
-  (unsafe
-    (extern (win-delete-temp-file [name : (Ptr u8)]) : i32 (:symbol "DeleteFileA"))))
 
 (cfg
   windows
@@ -1496,6 +1526,10 @@
 (define process-linux-operation-close : i64
   9)
 
+;: Supervisor negotiation or process-group drain failed.
+(define process-linux-operation-containment : i64
+  15)
+
 ;: Child failure stage for closing the parent's exec-status read descriptor.
 (define process-linux-child-stage-close-exec-read : i64
   1)
@@ -1538,6 +1572,10 @@
 
 ;: Child failure stage for restricting its creation mask.
 (define process-linux-child-stage-umask : i64
+  12)
+
+;: Contained child could not establish its group or restore its signal mask.
+(define process-linux-child-stage-containment : i64
   11)
 
 ;: Fault-hook ID for creating a parent-side pipe.
@@ -1619,6 +1657,10 @@
 ;: Fault-hook ID for the child's `execve` call.
 (define process-linux-child-syscall-exec : i64
   10)
+
+;: Fault-hook ID for the contained child's process group setup.
+(define process-linux-child-syscall-setpgid : i64
+  11)
 
 ;: Non-reaping child observation.
 (define process-linux-syscall-observe : i64
@@ -1770,6 +1812,7 @@
     [(= operation process-linux-operation-stdout) "stdout capture"]
     [(= operation process-linux-operation-stderr) "stderr capture"]
     [(= operation process-linux-operation-close) "close"]
+    [(= operation process-linux-operation-containment) "containment drain"]
     [(= operation process-linux-operation-terminate) "terminate"]
     [else "process"]))
 
@@ -1846,7 +1889,7 @@
 ;: Raw `memfd_create`. Creation failure has no partial descriptor to clean up.
 (unsafe
   ;; lint-allow: unused-variable -- Linux-only syscall parameter
-  (define (linux-raw-memfd [name-address : i64]) : i64
+  (define (linux-raw-memfd [name-address : i64] [flags : i64]) : i64
     (let
       [injected : i64 (linux-injected-result process-linux-syscall-memfd)]
       (if (not (= injected process-linux-no-injection))
@@ -1855,7 +1898,7 @@
           windows
           -38
           (unsafe
-            (syscall 319 name-address 0)))))))
+            (syscall 319 name-address flags)))))))
 
 ;: Resolve only the optional `vfork` fault before entering the shared-stack
 ;: syscall. The actual syscall must remain inline in the owning spawn frame:
@@ -2266,8 +2309,11 @@
 ;: before spawning. `failed` records a pre-spawn OS error. The caller must have
 ;: established the validated-command boundary.
 (unsafe
-  ;; lint-allow: unused-variable -- Linux-only runtime parameter
-  (define (linux-prepare [command : ProcessRuntimeCommand]) : ProcessLinuxSpawn
+  (define (linux-prepare
+    ;; lint-allow: unused-variable -- Linux-only runtime parameter
+    [command : ProcessRuntimeCommand]
+    ;; lint-allow: unused-variable -- Linux-only memfd flags
+    [capture-flags : i64]) : ProcessLinuxSpawn
     (cfg
       windows
       (ProcessLinuxSpawn 0 0 0 0 0 false 0 0 -1 -1 -1 -1 -1 -1 true -38)
@@ -2291,7 +2337,7 @@
                 (stdlib.process_runtime.command-cwd (& command))))]
           [marker-cstr : (__tl_dyn-array u8)
             (io.c-string
-              "BAD!0000TLX!1000TLX!2000TLX!3000TLX!4000TLX!5000TLX!6000TLX!7000TLX!8000TLX!9000TLX!A000TLX!B000")]
+              "BAD!0000TLX!1000TLX!2000TLX!3000TLX!4000TLX!5000TLX!6000TLX!7000TLX!8000TLX!9000TLX!A000TLX!B000TLX!C000")]
           [marker-addr : i64
             (stdlib.process_runtime.array-u8-addr (& marker-cstr))]
           [has-stdin : bool
@@ -2334,7 +2380,8 @@
               [fd : i64
                 (unsafe
                   (stdlib.process_runtime.linux-raw-memfd
-                    (stdlib.process_runtime.array-u8-addr (& stdout-name))))]
+                    (stdlib.process_runtime.array-u8-addr (& stdout-name))
+                    capture-flags))]
               (if (< fd 0)
                 (begin
                   (set! failed true)
@@ -2348,7 +2395,8 @@
               [fd : i64
                 (unsafe
                   (stdlib.process_runtime.linux-raw-memfd
-                    (stdlib.process_runtime.array-u8-addr (& stderr-name))))]
+                    (stdlib.process_runtime.array-u8-addr (& stderr-name))
+                    capture-flags))]
               (if (< fd 0)
                 (begin
                   (set! failed true)
@@ -3035,7 +3083,8 @@
         (- stage-byte 48)
         (cond
           [(= stage-byte 65) 10]
-          [(= stage-byte 66) process-linux-child-stage-umask]
+          [(= stage-byte 66) process-linux-child-stage-containment]
+          [(= stage-byte 67) process-linux-child-stage-umask]
           [else 0])))
     0))
 
@@ -3493,6 +3542,7 @@
               pid
               spawn.stdout-fd
               spawn.stderr-fd
+              0
               0)
             (let
               [statusbuf : (__tl_dyn-array i32) (__tl_make-array i32 1)]
@@ -3533,7 +3583,7 @@
           [mask-shared-writes : bool command.mask-shared-writes]
           [spawn : ProcessLinuxSpawn
             (unsafe
-              (stdlib.process_runtime.linux-prepare command))]
+              (stdlib.process_runtime.linux-prepare command 0))]
           (if spawn.failed
             (linux-failure-output
               (stdlib.process_runtime.linux-cleanup-spawn
@@ -3711,7 +3761,7 @@
         (let
           [spawn : ProcessLinuxSpawn
             (unsafe
-              (stdlib.process_runtime.linux-prepare command))]
+              (stdlib.process_runtime.linux-prepare command 0))]
           (if spawn.failed
             (linux-failure-child
               (stdlib.process_runtime.linux-cleanup-spawn
@@ -3744,11 +3794,748 @@
                     spawn
                     pid))))))))))
 
+;: __WCLONE selects supervisors started with exit signal zero.
+(define process-linux-wait-clone : i64
+  0x80000000)
+
+;; A contained launch has a private session and subreaper. The supervisor
+;; inherits no live registry ownership and uses only stack data and syscalls
+;; after clone. Its exit signal is zero, so ordinary waits and SIGCHLD
+;; dispositions in the launching process do not consume its exit record.
+(cfg
+  (not windows)
+  (unsafe
+    (define (linux-contained-send [fd : i64] [value : i64]) : i64
+      (unsafe
+        (let
+          [word : i64 value]
+          [address : i64 (cast (ptr->int (ptr-addr-of word)) : i64)]
+          [sent : i64 -4]
+          (while (= sent -4)
+            (set! sent (syscall 44 fd address 8 0x4040 0 0)))
+          sent)))))
+
+(cfg
+  (not windows)
+  (unsafe
+    (define (linux-contained-read-word [fd : i64] [flags : i64]) : i64
+      (unsafe
+        (let
+          [word : i64 0]
+          [address : i64 (cast (ptr->int (ptr-addr-of word)) : i64)]
+          ;; MSG_TRUNC exposes an oversized packet. A final acknowledgement
+          ;; must already be queued when the supervisor has been reaped.
+          [received : i64 -4]
+          (while (= received -4)
+            (set! received (syscall 45 fd address 8 flags 0 0)))
+          (cond [(= received 8) word] [(< received 0) received] [else -71]))))))
+
+(cfg
+  (not windows)
+  (unsafe
+    (define (linux-contained-receive [fd : i64] [nonblocking? : bool]) : i64
+      (unsafe
+        (linux-contained-read-word
+          fd
+          (if nonblocking?
+            0x60
+            0x20))))))
+
+(cfg
+  (not windows)
+  (unsafe
+    (define (linux-contained-close-foreign
+      [spawn : (& ProcessLinuxSpawn)]
+      [control : i64]
+      [owner-pidfd : i64]) : i64
+      (unsafe
+        (let
+          [keep : (Array i64 8)
+            (array
+              control
+              owner-pidfd
+              spawn.stdin-r
+              spawn.stdin-w
+              spawn.stdout-fd
+              spawn.stderr-fd
+              spawn.exec-r
+              spawn.exec-w)]
+          [first : i64 3]
+          (while true
+            (let
+              [next : i64 0x100000000]
+              (for [fd (& keep)]
+                (let
+                  [value : i64 (deref fd)]
+                  (when (and (>= value first) (< value next)) (set! next value))))
+              (when
+                (< first next)
+                (let
+                  [closed : i64 (syscall 436 first (- next 1) 0)]
+                  (when (< closed 0) (return closed))))
+              (when (= next 0x100000000) (return 0))
+              (set! first (+ next 1))))
+          0)))))
+
+;: Observe the exact leader without releasing its PID. Only this supervisor
+;: can reap it. A live or waitable leader pins the process group identity.
+(cfg
+  (not windows)
+  (unsafe
+    (define (linux-contained-observe [leader : i64]) : i64
+      (unsafe
+        (let
+          [info : (Array i32 32) (make-array i32 32)]
+          [address : i64 (cast (ptr->int (__tl_array-data info)) : i64)]
+          [observed : i64 -4]
+          (while (= observed -4)
+            ;; P_PID, WEXITED | WNOWAIT | WNOHANG.
+            (set! observed (syscall 247 1 leader address 0x1000005 0)))
+          (cond
+            [(< observed 0) observed]
+            [(= (array-ref info 4) 0) 0]
+            [(and
+                (= (cast (array-ref info 4) : i64) leader)
+                (>= (array-ref info 2) 1)
+                (<= (array-ref info 2) 3))
+              1]
+            [else -71]))))))
+
+(cfg
+  (not windows)
+  (unsafe
+    (define (linux-contained-wait4 [pid : i64] [address : i64] [flags : i64]) : i64
+      (unsafe
+        (let
+          [waited : i64 -4]
+          (while (= waited -4)
+            (set! waited (syscall 61 pid address flags 0)))
+          waited)))))
+
+(cfg
+  (not windows)
+  (unsafe
+    (define (linux-contained-now) : i64
+      (unsafe
+        (let
+          [clock : (Array i64 2) (make-array i64 2)]
+          [result : i64
+            (syscall 228 1 (cast (ptr->int (__tl_array-data clock)) : i64))]
+          (if (< result 0)
+            result
+            (+ (* (array-ref clock 0) 1000) (/ (array-ref clock 1) 1000000))))))))
+
+(cfg
+  (not windows)
+  (define process-linux-draining : i64
+    256))
+
+;: A rejected force against a live leader leaves ordinary waits passive.
+;: A rejection after leader exit requires a fresh request on the next wait.
+(cfg
+  (not windows)
+  (define process-linux-rejected-terminal : i64
+    4096))
+(cfg
+  (not windows)
+  (define process-linux-rejected-live : i64
+    8192))
+
+(cfg
+  (not windows)
+  (unsafe
+    (define (linux-contained-kill-group [leader : i64]) : i64
+      (unsafe
+        (let
+          [injected : i64 (linux-injected-result process-linux-syscall-kill)]
+          (if (= injected process-linux-no-injection)
+            (syscall 62 (neg leader) 9)
+            injected))))))
+
+(cfg
+  (not windows)
+  (unsafe
+    (define (linux-contained-close-writer [writer : (&mut i64)]) : unit
+      (unsafe
+        (when
+          (>= (deref writer) 0)
+          (let
+            [_result : i64 (syscall 3 (deref writer))]
+            unit)
+          (set! (deref writer) -1))))))
+
+(cfg
+  (not windows)
+  (unsafe
+    (define (linux-contained-await-retry
+      [leader : i64]
+      [control : i64]
+      [owner-pidfd : i64]
+      [observed : i64]) : bool
+      (unsafe
+        (let
+          [events : (Array i64 2)
+            (array
+              (bit-or control 0x100000000)
+              (bit-or owner-pidfd 0x100000000))]
+          [address : i64 (cast (ptr->int (__tl_array-data events)) : i64)]
+          (while true
+            (let
+              [polled : i64
+                (syscall
+                  7
+                  address
+                  2
+                  (if (= observed 0)
+                    10
+                    -1))]
+              (cond
+                [(= polled -4) unit]
+                [(= polled 0)
+                  (when (!= (linux-contained-observe leader) 0) (return false))]
+                [else
+                  (return
+                    (or
+                      (< polled 0)
+                      (!= (linux-contained-receive control true) 1)))])))
+          false)))))
+
+(cfg
+  (not windows)
+  (unsafe
+    (define (linux-contained-reap-all
+      [leader : i64]
+      [control : i64]
+      [writer : (&mut i64)]) : i64
+      (unsafe
+        (linux-contained-close-writer writer)
+        ;; Stop accepting retries before publishing the drain marker. Discard
+        ;; a racing request so close cannot reset the final status packet.
+        (let
+          [_shutdown : i64 (syscall 48 control 0)]
+          (while (= (linux-contained-receive control true) 1)
+            unit))
+        ;; A readable control socket starts the caller's drain budget.
+        (linux-contained-send control process-linux-draining)
+        (let
+          [status : i32 0]
+          [address : i64 (cast (ptr->int (ptr-addr-of status)) : i64)]
+          [exit-status : i64 -71]
+          (while true
+            ;; __WALL. Adoption precedes a parent's wait event.
+            (let
+              [waited : i64 (linux-contained-wait4 -1 address 0x40000000)]
+              (cond
+                [(= waited -10) (return exit-status)]
+                [(< waited 0) (return waited)]
+                [(and (= waited leader) (linux-terminal-status? status))
+                  (set! exit-status (decode-status status))]
+                [else unit])))
+          exit-status)))))
+
+;: Kill while the observed leader still pins the group. Drain all reparented
+;: descendants, including clone children, until the kernel reports ECHILD.
+(cfg
+  (not windows)
+  (unsafe
+    (define (linux-contained-drain
+      [leader : i64]
+      [control : i64]
+      [owner-pidfd : i64]
+      [writer : (&mut i64)]
+      [wait-first? : bool]) : i64
+      (unsafe
+        (let
+          [observed : i64 (linux-contained-observe leader)]
+          (when
+            (< observed 0)
+            (linux-contained-close-writer writer)
+            (return observed))
+          (let
+            [disconnected? : bool
+              (if wait-first?
+                (linux-contained-await-retry
+                  leader
+                  control
+                  owner-pidfd
+                  observed)
+                false)]
+            (while true
+              (let
+                [killed : i64 (linux-contained-kill-group leader)]
+                ;; ESRCH still requires reaping to ECHILD. After disconnect a
+                ;; persistent denial falls back to blocking adoption and wait.
+                (when (or (>= killed 0) (= killed -3) disconnected?) (break))
+                (set! observed (linux-contained-observe leader))
+                (when
+                  (< observed 0)
+                  (linux-contained-close-writer writer)
+                  (return observed))
+                (linux-contained-send
+                  control
+                  (-
+                    (if (= observed 0)
+                      process-linux-rejected-live
+                      process-linux-rejected-terminal)
+                    killed))
+                (set!
+                  disconnected?
+                  (linux-contained-await-retry
+                    leader
+                    control
+                    owner-pidfd
+                    observed)))))
+          (linux-contained-reap-all leader control writer))))))
+
+;: Watch the control socket and the waitable leader while pumping stdin.
+;: The writer is nonblocking and kept out of the launching process.
+(cfg
+  (not windows)
+  (unsafe
+    (define (linux-contained-supervise
+      [spawn : (& ProcessLinuxSpawn)]
+      [leader : i64]
+      [control : i64]
+      [owner-pidfd : i64]) : i64
+      (unsafe
+        (let
+          ;; Linux pollfd: signed descriptor and POLLIN in the low 48 bits.
+          ;; The owner process's pidfd also wakes on a crash even if
+          ;; an unrelated fork temporarily holds a copy of the socket peer.
+          [event : (Array i64 2)
+            (array
+              (bit-or control 0x100000000)
+              (bit-or owner-pidfd 0x100000000))]
+          [address : i64 (cast (ptr->int (__tl_array-data event)) : i64)]
+          [writer : i64 spawn.stdin-w]
+          [offset : i64 0]
+          [delay : i64 0]
+          [failure : i64 0]
+          [killed? : bool false]
+          [wait-first? : bool false]
+          (while true
+            (let
+              [observed : i64 (linux-contained-observe leader)]
+              (when (!= observed 0) (break))
+              (let
+                [polled : i64 (syscall 7 address 2 delay)]
+                (when
+                  (> polled 0)
+                  (let
+                    [word : i64 (linux-contained-receive control true)]
+                    (if (= word 1)
+                      (let
+                        [killed : i64 (linux-contained-kill-group leader)]
+                        (cond
+                          [(or (>= killed 0) (= killed -3))
+                            (set! killed? true)
+                            (break)]
+                          [else
+                            (let
+                              [after : i64 (linux-contained-observe leader)]
+                              (when
+                                (< after 0)
+                                (linux-contained-close-writer (&mut writer))
+                                (return after))
+                              (linux-contained-send
+                                control
+                                (-
+                                  (if (= after 0)
+                                    process-linux-rejected-live
+                                    process-linux-rejected-terminal)
+                                  killed))
+                              (when
+                                (!= after 0)
+                                (set! wait-first? true)
+                                (break)))]))
+                      (break))))
+                (when (= polled -4) (continue))
+                (when (< polled 0) (set! failure polled) (break))))
+            (set! delay 5)
+            (when
+              (>= writer 0)
+              (when
+                (< offset spawn.stdin-len)
+                (let
+                  [step : i64
+                    (syscall
+                      1
+                      writer
+                      (+ spawn.stdin-data offset)
+                      (- spawn.stdin-len offset))]
+                  (cond
+                    [(> step 0)
+                      (set! offset (+ offset step))
+                      (set! delay 0)]
+                    [(or (= step -11) (= step -4)) unit]
+                    [(= step -32) (set! offset spawn.stdin-len)]
+                    [else
+                      (set!
+                        failure
+                        (if (= step 0)
+                          -71
+                          step))
+                      (break)])))
+              (when
+                (= offset spawn.stdin-len)
+                (linux-contained-close-writer (&mut writer)))))
+          (let
+            [status : i64
+              (if killed?
+                (linux-contained-reap-all leader control (&mut writer))
+                (linux-contained-drain
+                  leader
+                  control
+                  owner-pidfd
+                  (&mut writer)
+                  wait-first?))]
+            (if (< status 0)
+              status
+              (if (< failure 0)
+                failure
+                status))))))))
+
+(cfg
+  (not windows)
+  (unsafe
+    (define (linux-contained-launch
+      [spawn : ProcessLinuxSpawn]
+      [control : i64]
+      [peer : i64]
+      [owner-pidfd : i64]
+      [inherited-mask : i64]
+      [saved-action : i64]) : i64
+      (unsafe
+        (let
+          [_result : i64 (syscall 3 peer)]
+          unit)
+        (let
+          [isolated : i64
+            (linux-contained-close-foreign (& spawn) control owner-pidfd)]
+          (when (< isolated 0) (return isolated)))
+        (let
+          [action : (Array i64 4) (make-array i64 4)]
+          ;; SIG_DFL for SIGCHLD in this supervisor only. The inherited
+          ;; blocked mask keeps caller handlers out of the supervisor.
+          [reset : i64
+            (syscall
+              13
+              17
+              (cast (ptr->int (__tl_array-data action)) : i64)
+              saved-action
+              8)]
+          (when (< reset 0) (return reset)))
+        (let
+          [subreaper : i64 (syscall 157 36 1 0 0 0)]
+          (when (< subreaper 0) (return subreaper)))
+        (let
+          [session : i64 (syscall 112)]
+          (when (< session 0) (return session)))
+        (when
+          (>= spawn.stdin-w 0)
+          (let
+            [nonblocking : i64 (syscall 72 spawn.stdin-w 4 2048)]
+            (when (< nonblocking 0) (return nonblocking))))
+        (let
+          [injected : i64 (linux-vfork-injected-result)]
+          [leader : i64
+            (if (= injected process-linux-no-injection)
+              (syscall 58)
+              injected)]
+          (when (< leader 0) (return leader))
+          (when
+            (= leader 0)
+            (let
+              [injected-group : i64
+                (linux-child-injected-result
+                  process-linux-child-syscall-setpgid)]
+              [grouped : i64
+                (if (= injected-group process-linux-no-injection)
+                  (syscall 109 0 0)
+                  injected-group)]
+              [disposition : i64 (syscall 13 17 saved-action 0 8)]
+              [restored : i64
+                (if (< disposition 0)
+                  disposition
+                  (syscall 14 2 inherited-mask 0 8))]
+              (when
+                (or (< grouped 0) (< restored 0))
+                (linux-child-fail spawn.exec-w spawn.marker-addr 11)))
+            (linux-exec-child spawn false))
+          (let
+            [_result : i64 (syscall 3 spawn.exec-w)]
+            unit)
+          (let
+            [_result : i64 (syscall 3 spawn.exec-r)]
+            unit)
+          (let
+            [_result : i64 (syscall 3 spawn.stdout-fd)]
+            unit)
+          (let
+            [_result : i64 (syscall 3 spawn.stderr-fd)]
+            unit)
+          (when
+            (>= spawn.stdin-r 0)
+            (let
+              [_result : i64 (syscall 3 spawn.stdin-r)]
+              unit))
+          (for [fd (iterator.range 0 3)]
+            (unless
+              (or
+                (= fd spawn.exec-w)
+                (= fd spawn.exec-r)
+                (= fd spawn.stdout-fd)
+                (= fd spawn.stderr-fd)
+                (= fd spawn.stdin-r)
+                (= fd spawn.stdin-w))
+              (let
+                [_result : i64 (syscall 3 fd)]
+                unit)))
+          (linux-contained-send control leader)
+          leader)))))
+
+(cfg
+  (not windows)
+  (unsafe
+    (define (linux-contained-supervisor
+      [spawn : ProcessLinuxSpawn]
+      [control : i64]
+      [peer : i64]
+      [owner-pidfd : i64]
+      [inherited-mask : i64]) : never
+      (unsafe
+        (let
+          [inherited-action : (Array i64 4) (make-array i64 4)]
+          [saved-action : i64
+            (cast (ptr->int (__tl_array-data inherited-action)) : i64)]
+          [leader : i64
+            (linux-contained-launch
+              spawn
+              control
+              peer
+              owner-pidfd
+              inherited-mask
+              saved-action)]
+          (if (< leader 0)
+            (linux-contained-send control leader)
+            (linux-contained-send
+              control
+              (linux-contained-supervise (& spawn) leader control owner-pidfd))))
+        (while true
+          (let
+            [_result : i64 (syscall 60 0)]
+            unit))
+        (linux-contained-supervisor
+          spawn
+          control
+          peer
+          owner-pidfd
+          inherited-mask)))))
+
+;: SHUT_WR wakes the supervisor even if an unrelated fork still holds a
+;: copy of our socket end. The control endpoint belongs to this child only.
+(cfg
+  (not windows)
+  (unsafe
+    (define (linux-contained-shutdown [control : i64]) : i64
+      (unsafe
+        (let
+          [result : i64 -4]
+          (while (= result -4)
+            (set! result (syscall 48 control 1)))
+          result)))))
+
+(cfg
+  (not windows)
+  (unsafe
+    (define (linux-contained-final-message [control : i64]) : i64
+      (unsafe
+        (let
+          [word : i64 (linux-contained-receive control true)]
+          (while (or
+            (= word process-linux-draining)
+            (> word process-linux-rejected-terminal))
+            (set! word (linux-contained-receive control true)))
+          word)))))
+
+;: Abandon a launch or a consuming owner. Even a failed forced request must
+;: release the control peer and reap the supervisor.
+(cfg
+  (not windows)
+  (unsafe
+    (define (linux-contained-owner-wait
+      [pid : i64]
+      [control : i64]
+      [force? : bool]) : i64
+      (unsafe
+        (let
+          ;; A consuming natural wait can see a rejected signal too. Shut
+          ;; down its endpoint before waiting so the supervisor can proceed.
+          [first : i64
+            (if force?
+              process-linux-draining
+              (linux-contained-receive control false))]
+          [requested : i64
+            (if (or force? (> first process-linux-rejected-terminal))
+              (linux-contained-shutdown control)
+              0)]
+          [waited : i64 (linux-contained-wait4 pid 0 process-linux-wait-clone)]
+          (cond
+            [(> first process-linux-rejected-live)
+              (- process-linux-rejected-live first)]
+            [(> first process-linux-rejected-terminal)
+              (- process-linux-rejected-terminal first)]
+            [(!= first process-linux-draining) first]
+            [(< requested 0) requested]
+            [(= waited pid) (linux-contained-final-message control)]
+            [(< waited 0) waited]
+            [else -71]))))))
+
+(cfg
+  (not windows)
+  (unsafe
+    (define (linux-start-contained
+      [reservation : (&mut reservation ProcessRuntimeChild)]
+      [command : ProcessRuntimeCommand]) : ResultProcessRuntimeChild
+      (unsafe
+        (let
+          [spawn : ProcessLinuxSpawn (linux-prepare command 1)]
+          [sockets : (Array i32 2) (make-array i32 2)]
+          [address : i64 (cast (ptr->int (__tl_array-data sockets)) : i64)]
+          [opened : i64
+            (if spawn.failed
+              spawn.failure-result
+              (syscall 53 1 0x80005 0 address))]
+          (when
+            (< opened 0)
+            (return
+              (linux-failure-child
+                (linux-cleanup-spawn
+                  spawn
+                  (linux-failure-add
+                    (linux-failure-none)
+                    process-linux-operation-spawn
+                    opened)))))
+          (let
+            [control : i64 (cast (array-ref sockets 0) : i64)]
+            [peer : i64 (cast (array-ref sockets 1) : i64)]
+            [owner-pidfd : i64 (syscall 434 (syscall 39) 0)]
+            [mask : i64 -1]
+            [previous : i64 0]
+            [old-mask : i64 (cast (ptr->int (ptr-addr-of previous)) : i64)]
+            [blocked : i64
+              (if (< owner-pidfd 0)
+                owner-pidfd
+                (syscall
+                  14
+                  2
+                  (cast (ptr->int (ptr-addr-of mask)) : i64)
+                  old-mask
+                  8))]
+            [pid : i64
+              (if (< blocked 0)
+                blocked
+                (syscall 56 0 0 0 0 0))]
+            (when
+              (= pid 0)
+              (linux-contained-supervisor
+                spawn
+                peer
+                control
+                owner-pidfd
+                old-mask))
+            (when
+              (= blocked 0)
+              (let
+                [_result : i64 (syscall 14 2 old-mask 0 8)]
+                unit))
+            (let
+              [failure : ProcessLinuxFailure
+                (linux-record-close
+                  (linux-record-close
+                    (linux-failure-none)
+                    (linux-close-if peer))
+                  (linux-close-if owner-pidfd))]
+              (when
+                (< pid 0)
+                (set!
+                  failure
+                  (linux-failure-add-primary
+                    failure
+                    process-linux-operation-spawn
+                    pid))
+                (set!
+                  failure
+                  (linux-record-close failure (linux-close-if control)))
+                (return
+                  (linux-failure-child (linux-cleanup-spawn spawn failure))))
+              (set!
+                failure
+                (linux-record-close failure (linux-close-if spawn.exec-w)))
+              (set!
+                failure
+                (linux-record-close failure (linux-close-if spawn.stdin-r)))
+              (set!
+                failure
+                (linux-record-close failure (linux-close-if spawn.stdin-w)))
+              (let
+                [outcome : ProcessLinuxExecOutcome
+                  (linux-read-exec-status spawn.exec-r)]
+                [launched : i64 (linux-contained-receive control false)]
+                (set! failure (linux-record-exec-outcome outcome failure))
+                (when
+                  (<= launched 0)
+                  (set!
+                    failure
+                    (linux-failure-add-primary
+                      failure
+                      process-linux-operation-spawn
+                      (if (= launched 0)
+                        -71
+                        launched))))
+                (if (not (linux-failure-present? (& failure)))
+                  (child-ok
+                    (&mut reservation)
+                    pid
+                    spawn.stdout-fd
+                    spawn.stderr-fd
+                    0
+                    (+ control 1))
+                  (begin
+                    (let
+                      [finished : i64
+                        (linux-contained-owner-wait pid control true)]
+                      (when
+                        (and (> launched 0) (< finished 0))
+                        (set!
+                          failure
+                          (linux-failure-add-cleanup
+                            failure
+                            process-linux-operation-wait
+                            finished))))
+                    (set!
+                      failure
+                      (linux-record-close failure (linux-close-if control)))
+                    (set!
+                      failure
+                      (linux-record-close
+                        failure
+                        (linux-close-if spawn.stdout-fd)))
+                    (set!
+                      failure
+                      (linux-record-close
+                        failure
+                        (linux-close-if spawn.stderr-fd)))
+                    (linux-failure-child failure)))))))))))
+
 ;: Reserve capacity before preparing descriptors or executing any child. Every
 ;: unsuccessful start drops the reservation; success moves its authority out.
 (unsafe
-  ;; lint-allow: unused-variable -- Linux-only runtime parameter
-  (define (linux-start [command : ProcessRuntimeCommand]) : ResultProcessRuntimeChild
+  (define (linux-start
+    ;; lint-allow: unused-variable -- Linux-only runtime parameter
+    [command : ProcessRuntimeCommand]
+    ;; lint-allow: unused-variable -- Linux-only contained launch
+    [contained? : bool]) : ResultProcessRuntimeChild
     (cfg
       windows
       (stdlib.process_runtime.spawn-error-child)
@@ -3759,7 +4546,66 @@
           [(ProcessRuntimeChildReserved child)
             (with
               ([reservation child cleanup-process-runtime-child])
-              (linux-start-reserved (&mut reservation) command))])))))
+              (if contained?
+                (cfg
+                  (not windows)
+                  (linux-start-contained (&mut reservation) command)
+                  (spawn-error-child))
+                (linux-start-reserved (&mut reservation) command)))])))))
+
+;: Close both Linux capture files while preserving any earlier failure.
+(cfg
+  (not windows)
+  (unsafe
+    (define (linux-close-captures
+      [stdout-fd : i64]
+      [stderr-fd : i64]
+      [failure : ProcessLinuxFailure]) : ProcessLinuxFailure
+      (unsafe
+        (linux-record-close
+          (linux-record-close failure (linux-close-if stdout-fd))
+          (linux-close-if stderr-fd))))))
+
+;: Read live capture only after the selected lifecycle has finalized it.
+(cfg
+  (not windows)
+  (unsafe
+    (define (linux-read-and-close
+      [stdout-fd : i64]
+      [stderr-fd : i64]
+      [status : i64]
+      [capture? : bool]
+      [failure : ProcessLinuxFailure]) : ResultProcessRuntimeOutput
+      (unsafe
+        (let
+          [stdout-text : String ""]
+          [stderr-text : String ""]
+          (when
+            capture?
+            (match (linux-read-capture stdout-fd)
+              [(ProcessLinuxCaptureOk bytes)
+                (set! stdout-text (byte_buf.to-string bytes))]
+              [(ProcessLinuxCaptureFailed raw-result)
+                (set!
+                  failure
+                  (linux-failure-add-primary
+                    failure
+                    process-linux-operation-stdout
+                    raw-result))])
+            (match (linux-read-capture stderr-fd)
+              [(ProcessLinuxCaptureOk bytes)
+                (set! stderr-text (byte_buf.to-string bytes))]
+              [(ProcessLinuxCaptureFailed raw-result)
+                (set!
+                  failure
+                  (linux-failure-add-primary
+                    failure
+                    process-linux-operation-stderr
+                    raw-result))]))
+          (set! failure (linux-close-captures stdout-fd stderr-fd failure))
+          (if (linux-failure-present? (& failure))
+            (linux-failure-output failure)
+            (output-ok status stdout-text stderr-text)))))))
 
 ;: Linux wait4 reports a stop with low bits 0x7f and continuation as 0xffff.
 ;: A terminal word encodes either an exit byte or a signal and core-dump bit.
@@ -3782,53 +4628,17 @@
       [waited : i64]
       [status : i32]) : ResultProcessRuntimeOutput
       (unsafe
-        (let
-          [failure : ProcessLinuxFailure (linux-failure-none)]
-          [stdout-text : String ""]
-          [stderr-text : String ""]
+        (linux-read-and-close
+          claim.stdout-handle
+          claim.stderr-handle
+          (decode-status status)
+          (>= waited 0)
           (if (< waited 0)
-            (set!
-              failure
-              (linux-failure-add failure process-linux-operation-wait waited))
-            (begin
-              (match (stdlib.process_runtime.linux-read-capture
-                claim.stdout-handle)
-                [(ProcessLinuxCaptureOk bytes)
-                  (set! stdout-text (byte_buf.to-string bytes))]
-                [(ProcessLinuxCaptureFailed raw-result)
-                  (set!
-                    failure
-                    (linux-failure-add-primary
-                      failure
-                      process-linux-operation-stdout
-                      raw-result))])
-              (match (stdlib.process_runtime.linux-read-capture
-                claim.stderr-handle)
-                [(ProcessLinuxCaptureOk bytes)
-                  (set! stderr-text (byte_buf.to-string bytes))]
-                [(ProcessLinuxCaptureFailed raw-result)
-                  (set!
-                    failure
-                    (linux-failure-add-primary
-                      failure
-                      process-linux-operation-stderr
-                      raw-result))])))
-          (set!
-            failure
-            (linux-record-close
-              failure
-              (stdlib.process_runtime.linux-close-if claim.stdout-handle)))
-          (set!
-            failure
-            (linux-record-close
-              failure
-              (stdlib.process_runtime.linux-close-if claim.stderr-handle)))
-          (if (linux-failure-present? (& failure))
-            (linux-failure-output failure)
-            (stdlib.process_runtime.output-ok
-              (stdlib.process_runtime.decode-status status)
-              stdout-text
-              stderr-text)))))))
+            (linux-failure-add
+              (linux-failure-none)
+              process-linux-operation-wait
+              waited)
+            (linux-failure-none)))))))
 
 ;: Linux wait result and the status word, if the kernel supplied one.
 (defstruct ProcessLinuxChildWait
@@ -3873,11 +4683,196 @@
             (process-runtime-child-release claim authority true)
             result))))))
 
+;: Wait normally until drain begins. The marker stays queued across retries.
+;: Only wait4 on the exact supervisor transfers ownership of its exit event.
+(cfg
+  (not windows)
+  (unsafe
+    (define (linux-contained-reap [pid : i64] [control : i64]) : ProcessLinuxChildWait
+      (unsafe
+        (let
+          [status : i32 -1]
+          [address : i64 (cast (ptr->int (ptr-addr-of status)) : i64)]
+          [flags : i64 (bit-or process-linux-wait-clone 1)]
+          [started : i64 -1]
+          (while true
+            (let
+              [result : i64 (linux-raw-wait pid address flags)]
+              (unless
+                (or (= result 0) (= result -4))
+                (return (ProcessLinuxChildWait result status))))
+            (if (< started 0)
+              (let
+                [event : i64 (bit-or control 0x100000000)]
+                [polled : i64
+                  (syscall 7 (cast (ptr->int (ptr-addr-of event)) : i64) 1 -1)]
+                (when (= polled -4) (continue))
+                (when (< polled 0) (return (ProcessLinuxChildWait polled -1)))
+                (let
+                  [word : i64 (linux-contained-read-word control 0x62)]
+                  (when
+                    (> word process-linux-rejected-terminal)
+                    (let
+                      [_word : i64 (linux-contained-receive control true)]
+                      unit)
+                    (return
+                      (if (> word process-linux-rejected-live)
+                        (ProcessLinuxChildWait
+                          (- process-linux-rejected-live word)
+                          -3)
+                        (ProcessLinuxChildWait
+                          (- process-linux-rejected-terminal word)
+                          -2)))))
+                (set! started (linux-contained-now))
+                (when (< started 0) (return (ProcessLinuxChildWait started -1))))
+              (let
+                [now : i64 (linux-contained-now)]
+                (when (< now 0) (return (ProcessLinuxChildWait now -1)))
+                (when
+                  (>= (- now started) 5000)
+                  (return (ProcessLinuxChildWait -110 -1)))
+                ;; POLLRDHUP ignores the queued start marker and wakes as the
+                ;; supervisor closes its peer at exit. Recheck wait4 after EINTR.
+                (let
+                  [event : i64 (bit-or control 0x200000000000)]
+                  [polled : i64
+                    (syscall
+                      7
+                      (cast (ptr->int (ptr-addr-of event)) : i64)
+                      1
+                      (- 5000 (- now started)))]
+                  (when
+                    (and (< polled 0) (!= polled -4))
+                    (return (ProcessLinuxChildWait polled -1)))))))
+          (ProcessLinuxChildWait -71 -1))))))
+
+;: Linux contained errors are wait failures, retaining the first native
+;: operation and any independent cleanup error.
+(cfg
+  (not windows)
+  (define (linux-contained-failure
+    [failure : ProcessLinuxFailure]
+    [finished? : bool]) : ProcessRuntimeContainedSettlement
+    (let
+      [normalized : ProcessLinuxFailure (linux-failure-normalize failure)]
+      (ProcessRuntimeContainedSettlementFailed
+        (ProcessRuntimeWaitFailed (linux-failure-message (& normalized)))
+        finished?))))
+
+;: Only the supervisor can acknowledge a terminal, drained target tree.
+(cfg
+  (not windows)
+  (unsafe
+    (define (linux-finalize-contained
+      [claim : (& ProcessRuntimeChildClaim)]
+      [status : i64]
+      [failure : ProcessLinuxFailure]) : ProcessRuntimeContainedSettlement
+      (unsafe
+        (when
+          (< status 0)
+          (set!
+            failure
+            (linux-failure-add
+              failure
+              process-linux-operation-containment
+              status)))
+        (set!
+          failure
+          (linux-record-close failure (linux-close-if (- claim.containment 1))))
+        (if (linux-failure-present? (& failure))
+          (linux-contained-failure
+            (linux-close-captures
+              claim.stdout-handle
+              claim.stderr-handle
+              failure)
+            true)
+          (ProcessRuntimeContainedSettled status))))))
+
+;: Release an unwaitable supervisor and its captures. Shutdown uses the
+;: private peer, so it is safe even when the numeric PID no longer identifies it.
+(cfg
+  (not windows)
+  (unsafe
+    (define (linux-settle-unwaitable-contained
+      [claim : (& ProcessRuntimeChildClaim)]) : ProcessRuntimeContainedSettlement
+      (unsafe
+        (let
+          [control : i64 (- claim.containment 1)]
+          [requested : i64 (linux-contained-shutdown control)]
+          (linux-finalize-contained
+            claim
+            (if (< requested 0)
+              requested
+              (linux-contained-final-message control))
+            (linux-failure-add
+              (linux-failure-none)
+              process-linux-operation-wait
+              -10)))))))
+
+(cfg
+  (not windows)
+  (unsafe
+    (define (linux-settle-contained
+      [claim : (&mut ProcessRuntimeChildClaim)]
+      [force? : bool]) : ProcessRuntimeContainedSettlement
+      (unsafe
+        (let
+          [control : i64 (- claim.containment 1)]
+          (when
+            (or force? (!= claim.pending-drain 0))
+            (let
+              [requested : i64 (linux-contained-send control 1)]
+              (when
+                (and (< requested 0) (!= requested -32) (!= requested -104))
+                (return
+                  (linux-contained-failure
+                    (linux-failure-add
+                      (linux-failure-none)
+                      process-linux-operation-terminate
+                      requested)
+                    false)))))
+          (set! claim.pending-drain 0)
+          (let
+            [waited : ProcessLinuxChildWait
+              (linux-contained-reap claim.pid control)]
+            [terminal? : bool (linux-terminal-status? waited.status)]
+            [failure : ProcessLinuxFailure
+              (if (and (= waited.result claim.pid) terminal?)
+                (linux-failure-none)
+                (linux-failure-add
+                  (linux-failure-none)
+                  (if (= waited.result -110)
+                    process-linux-operation-containment
+                    process-linux-operation-wait)
+                  (if (< waited.result 0)
+                    waited.result
+                    -71)))]
+            (cond
+              [(or (= waited.status -2) (= waited.status -3))
+                (set!
+                  claim.pending-drain
+                  (if (= waited.status -2)
+                    1
+                    0))
+                (linux-contained-failure
+                  (linux-failure-add
+                    (linux-failure-none)
+                    process-linux-operation-terminate
+                    waited.result)
+                  false)]
+              [terminal?
+                (linux-finalize-contained
+                  claim
+                  (linux-contained-final-message control)
+                  failure)]
+              [(= waited.result -10) (linux-settle-unwaitable-contained claim)]
+              [else (linux-contained-failure failure false)])))))))
+
 ;: The consuming entry is used for drop and releases unused reservations.
 (cfg
   (not windows)
   (unsafe
-    (define (linux-wait-owned [authority : (Box i64)]) : ResultProcessRuntimeOutput
+    (define (linux-wait-owned [authority : (Box i64)] [drop? : bool]) : ResultProcessRuntimeOutput
       (unsafe
         (let
           [claim : ProcessRuntimeChildClaim
@@ -3887,6 +4882,25 @@
             (return
               (output-wait-failed
                 "process: invalid or consumed child capability")))
+          (when
+            (!= claim.containment 0)
+            (return
+              (match (linux-finalize-contained
+                (& claim)
+                (linux-contained-owner-wait
+                  claim.pid
+                  (- claim.containment 1)
+                  (or drop? (!= claim.pending-drain 0)))
+                (linux-failure-none))
+                [(ProcessRuntimeContainedSettled status)
+                  (linux-read-and-close
+                    claim.stdout-handle
+                    claim.stderr-handle
+                    status
+                    (not drop?)
+                    (linux-failure-none))]
+                [(ProcessRuntimeContainedSettlementFailed error _)
+                  (output-error error)])))
           (let
             [waited : ProcessLinuxChildWait (linux-reap-child claim.pid 0)]
             (while (and
@@ -3914,7 +4928,7 @@
 (cfg
   (not windows)
   (unsafe
-    (define (linux-observe-child [pid : i64]) : i64
+    (define (linux-observe-child [pid : i64] [options : i64]) : i64
       (unsafe
         (let
           [info : (Array i32 32) (make-array i32 32)]
@@ -3934,7 +4948,7 @@
                   1
                   pid
                   (cast (ptr->int (__tl_array-data info)) : i64)
-                  0x1000005
+                  (bit-or 0x1000005 options)
                   0)])]
           [si-pid : i64 (cast (array-ref info 4) : i64)]
           [si-code : i32 (array-ref info 2)]
@@ -3950,10 +4964,17 @@
 (cfg
   (not windows)
   (unsafe
-    (define (linux-child-window [pid : i64] [milliseconds : i64]) : ProcessRuntimeChildObservation
+    (define (linux-child-window
+      [claim : (& ProcessRuntimeChildClaim)]
+      [milliseconds : i64]) : ProcessRuntimeChildObservation
       (unsafe
         (let
-          [observed : i64 (linux-observe-child pid)]
+          [observed : i64
+            (linux-observe-child
+              claim.pid
+              (if (= claim.containment 0)
+                0
+                process-linux-wait-clone))]
           (cond
             [(= observed 1) (ProcessRuntimeChildExited)]
             [(and (= observed -4) (= milliseconds 0))
@@ -3969,6 +4990,14 @@
                       process-linux-operation-wait
                       observed)))
                 (= observed -10))]
+            [(and
+                (!= claim.containment 0)
+                (or
+                  (!= claim.pending-drain 0)
+                  (>
+                    (linux-contained-read-word (- claim.containment 1) 0x62)
+                    process-linux-rejected-terminal)))
+              (ProcessRuntimeChildExited)]
             [(= milliseconds 0) (ProcessRuntimeChildRunning)]
             [else
               (let
@@ -3997,7 +5026,7 @@
         (let
           [observed : i64 -4]
           (while (= observed -4)
-            (set! observed (linux-observe-child pid)))
+            (set! observed (linux-observe-child pid 0)))
           (when (!= observed 0) (return observed))
           (let
             [result : i64 -4]
@@ -4650,16 +5679,21 @@
   (define (windows-inheritable-security) : (Array u64 3)
     (array (cast 24 : u64) (cast 0 : u64) (cast 1 : u64))))
 
-;: Own the temp name until CreateFileA transfers removal to delete-on-close.
+(cfg
+  windows
+  (define windows-capture-sequence : i64
+    0))
+
+;: CREATE_NEW binds deletion to the very first handle to each capture.
 (cfg
   windows
   (unsafe
-    (define (windows-make-temp-file [failure : (&mut ProcessWindowsFailure)]) : i64
+    (define (windows-make-temp-file
+      [private-reader? : bool]
+      [failure : (&mut ProcessWindowsFailure)]) : i64
       (unsafe
         (let
           [path : (Array u8 320) (make-array u8 320)]
-          [name : (Array u8 320) (make-array u8 320)]
-          [prefix : (__tl_dyn-array u8) (io.c-string "tlp")]
           [path-len : i32
             (if (cfg process-windows-test-hooks (windows-test-take 5) false)
               0
@@ -4678,59 +5712,67 @@
               (cast (cast path-len : u32) : i64)
               true)
             (return 0))
-          (when
-            (=
-              (if (cfg process-windows-test-hooks (windows-test-take 7) false)
-                0
-                (win-get-temp-file-name
-                  (ptr-cast (__tl_array-data path) : (Ptr u8))
-                  (io.array-const-ptr prefix)
-                  0
-                  (__tl_array-data name)))
-              0)
-            (windows-fail failure "GetTempFileNameA" (windows-last-error) true)
-            (return 0))
           (let
+            [prefix : String
+              (str_cat.str-cat
+                (io.copy-c-string (ptr-cast (__tl_array-data path) : (Ptr u8)))
+                "tlp"
+                (string.int->string (fs.process-id))
+                "-")]
             [security : (Array u64 3) (windows-inheritable-security)]
-            [handle : i64
-              (if (cfg process-windows-test-hooks (windows-test-take 8) false)
-                -1
-                (win-create-file
-                  (ptr-cast (__tl_array-data name) : (Ptr u8))
-                  0xc0000000
-                  0
-                  (cast (ptr->int (__tl_array-data security)) : i64)
-                  3
-                  0x4000100
-                  0))]
-            (when
-              (= handle -1)
-              (windows-fail
-                failure
-                "CreateFileA(capture)"
-                (windows-last-error)
-                true)
-              (when
-                (=
-                  (let
-                    [released : i32
-                      (win-delete-temp-file
-                        (ptr-cast (__tl_array-data name) : (Ptr u8)))]
-                    (if (and
-                      (!= released 0)
-                      (cfg
-                        process-windows-test-hooks
-                        (windows-test-take 9)
-                        false))
-                      0
-                      released))
-                  0)
-                (windows-cleanup-failed
-                  failure
-                  "DeleteFileA"
-                  (windows-last-error)))
-              (return 0))
-            handle))))))
+            (for [_attempt (iterator.range 0 128)]
+              (let
+                [sequence : i64
+                  (atomic-fetch-add! (ptr-addr-of windows-capture-sequence) 1)]
+                [name : String
+                  (str_cat.str-cat
+                    (string.copy (& prefix))
+                    (string.int->string sequence)
+                    ".tmp")]
+                [path-bytes : (__tl_dyn-array u8) (io.c-string (& name))]
+                [handle : i64
+                  (if (cfg
+                    process-windows-test-hooks
+                    (windows-test-take 8)
+                    false)
+                    -1
+                    (win-create-file
+                      (io.array-const-ptr path-bytes)
+                      (if private-reader?
+                        0x80000000
+                        0xc0000000)
+                      (if private-reader?
+                        7
+                        0)
+                      (if private-reader?
+                        0
+                        (cast (ptr->int (__tl_array-data security)) : i64))
+                      1
+                      0x4000100
+                      0))]
+                (when
+                  (!= handle -1)
+                  (cfg
+                    process-windows-test-hooks
+                    (when
+                      (windows-test-take 49)
+                      (io.write-print-piece 1 false (& name))
+                      (io.platform-exit
+                        (if (=
+                          (io.io-win-get-file-attributes
+                            (io.array-const-ptr path-bytes))
+                          -1)
+                          75
+                          74))))
+                  (return handle))
+                (let
+                  [code : i64 (windows-last-error)]
+                  (unless
+                    (= code 80)
+                    (windows-fail failure "CreateFileA(capture)" code true)
+                    (return 0)))))
+            (windows-fail failure "CreateFileA(capture)" 80 true)
+            0))))))
 
 ;; A nonblocking WriteFile may report zero if the entire request exceeds
 ;; the pipe quota, even with an empty pipe. Size each request to fit.
@@ -4787,7 +5829,8 @@
       [failure : (&mut ProcessWindowsFailure)]
       [configured-stdin? : bool]
       [capture? : bool]
-      [stdout-to-stderr : bool]) : bool
+      [stdout-to-stderr : bool]
+      [private-reader? : bool]) : bool
       (unsafe
         (if configured-stdin?
           (let
@@ -4848,7 +5891,7 @@
         (set!
           state.stdout
           (if capture?
-            (windows-make-temp-file failure)
+            (windows-make-temp-file private-reader? failure)
             (windows-duplicate-standard-handle
               (if stdout-to-stderr
                 -12
@@ -4858,7 +5901,7 @@
         (set!
           state.stderr
           (if capture?
-            (windows-make-temp-file failure)
+            (windows-make-temp-file private-reader? failure)
             (windows-duplicate-standard-handle -12 failure)))
         (!= state.stderr 0)))))
 
@@ -4869,6 +5912,9 @@
   (unsafe
     (define (windows-create
       [command : (& ProcessRuntimeCommand)]
+      [job : i64]
+      [stdout : i64]
+      [stderr : i64]
       [state : (&mut ProcessWindowsSpawn)]
       [failure : (&mut ProcessWindowsFailure)]) : bool
       (unsafe
@@ -4894,10 +5940,15 @@
             [handles : (Array u64 3) (make-array u64 3)]
             [size : (Array u64 1) (make-array u64 1)]
             [size-ptr : (MutPtr u64) (__tl_array-data size)]
+            [count : i32
+              (if (= job 0)
+                1
+                2)]
+            [jobs : (Array i64 1) (array job)]
             [sized : i32
               (if (cfg process-windows-test-hooks (windows-test-take 12) false)
                 0
-                (win-init-attribute-list 0 1 0 size-ptr))]
+                (win-init-attribute-list 0 count 0 size-ptr))]
             [size-code : i64 (windows-last-error)]
             (when
               (or
@@ -4924,7 +5975,7 @@
                     (windows-test-take 13)
                     false)
                     0
-                    (win-init-attribute-list list 1 0 size-ptr))
+                    (win-init-attribute-list list count 0 size-ptr))
                   0)
                 (windows-fail
                   failure
@@ -4936,58 +5987,94 @@
               (set! (array-ref startup 0) (cast 112 : u64))
               (set! (array-ref startup 7) (shl (cast 0x100 : u64) 32))
               (set! (array-ref startup 10) (cast state.stdin-read : u64))
-              (set! (array-ref startup 11) (cast state.stdout : u64))
-              (set! (array-ref startup 12) (cast state.stderr : u64))
+              (set! (array-ref startup 11) (cast stdout : u64))
+              (set! (array-ref startup 12) (cast stderr : u64))
               (set! (array-ref startup 13) (cast list : u64))
               (set! (array-ref handles 0) (cast state.stdin-read : u64))
-              (set! (array-ref handles 1) (cast state.stdout : u64))
-              (set! (array-ref handles 2) (cast state.stderr : u64))
-              (if (=
-                (if (cfg
-                  process-windows-test-hooks
-                  (windows-test-take 14)
-                  false)
-                  0
-                  (win-update-attribute
-                    list
-                    0
-                    0x20002
-                    (cast (ptr->int (__tl_array-data handles)) : i64)
-                    24
-                    0
-                    0))
-                0)
-                (windows-fail
-                  failure
-                  "UpdateProcThreadAttribute"
-                  (windows-last-error)
-                  true)
-                (if (=
-                  (if (cfg
-                    process-windows-test-hooks
-                    (windows-test-take 15)
-                    false)
-                    0
-                    (win-create-process
-                      (array-u8-addr (& appname))
-                      (array-u8-addr (& cmdline))
+              (set! (array-ref handles 1) (cast stdout : u64))
+              (set! (array-ref handles 2) (cast stderr : u64))
+              (cond
+                [(=
+                    (if (cfg
+                      process-windows-test-hooks
+                      (windows-test-take 14)
+                      false)
                       0
+                      (win-update-attribute
+                        list
+                        0
+                        0x20002
+                        (cast (ptr->int (__tl_array-data handles)) : i64)
+                        24
+                        0
+                        0))
+                    0)
+                  (windows-fail
+                    failure
+                    "UpdateProcThreadAttribute"
+                    (windows-last-error)
+                    true)]
+                [(and
+                    (!= job 0)
+                    (=
+                      (if (cfg
+                        process-windows-test-hooks
+                        (windows-test-take 42)
+                        false)
+                        0
+                        (win-update-attribute
+                          list
+                          0
+                          0x2000d
+                          (cast (ptr->int (__tl_array-data jobs)) : i64)
+                          8
+                          0
+                          0))
+                      0))
+                  (windows-fail
+                    failure
+                    "UpdateProcThreadAttribute(job list)"
+                    (windows-last-error)
+                    true)]
+                [(=
+                    (if (cfg
+                      process-windows-test-hooks
+                      (windows-test-take 15)
+                      false)
                       0
-                      1
-                      0x80000
-                      env
-                      cwd
-                      (cast (ptr->int (__tl_array-data startup)) : i64)
-                      (cast (ptr->int (__tl_array-data procinfo)) : i64)))
-                  0)
+                      (win-create-process
+                        (array-u8-addr (& appname))
+                        (array-u8-addr (& cmdline))
+                        0
+                        0
+                        1
+                        (if (!= job 0)
+                          0x80004
+                          0x80000)
+                        env
+                        cwd
+                        (cast (ptr->int (__tl_array-data startup)) : i64)
+                        (cast (ptr->int (__tl_array-data procinfo)) : i64)))
+                    0)
                   (windows-fail
                     failure
                     "CreateProcessA"
                     (windows-last-error)
-                    true)
-                  (begin
-                    (set! state.process (cast (array-ref procinfo 0) : i64))
-                    (set! state.thread (cast (array-ref procinfo 1) : i64)))))
+                    true)]
+                [else
+                  ;; Publish the PID and exit before resuming or registering the child.
+                  (cfg
+                    process-windows-test-hooks
+                    (when
+                      (and (!= job 0) (windows-test-take 46))
+                      (io.write-print-piece
+                        1
+                        false
+                        (string.int->string
+                          (cast (cast (array-ref procinfo 2) : u32) : i64)))
+                      (io.platform-exit 73)))
+                  (set! state.process (cast (array-ref procinfo 0) : i64))
+                  (set! state.thread (cast (array-ref procinfo 1) : i64))])
               (win-delete-attribute-list list)
               (!= state.process 0))))))))
 
@@ -5216,9 +6303,9 @@
 (cfg
   windows
   (unsafe
-    (define (windows-wait
+    (define (windows-wait-terminal
       [handle : i64]
-      [failure : (&mut ProcessWindowsFailure)]) : i64
+      [failure : (&mut ProcessWindowsFailure)]) : bool
       (unsafe
         (let
           [wait : i32 (windows-process-wait handle -1)]
@@ -5236,8 +6323,19 @@
                 (windows-exit-dword->status wait)
                 false))
             (windows-abort-child handle failure)
-            (return 0))
-          (windows-child-exit-code handle failure))))))
+            (return false))
+          true)))))
+
+(cfg
+  windows
+  (unsafe
+    (define (windows-wait
+      [handle : i64]
+      [failure : (&mut ProcessWindowsFailure)]) : i64
+      (unsafe
+        (if (windows-wait-terminal handle failure)
+          (windows-child-exit-code handle failure)
+          0)))))
 
 ;: Observe a Win32 wait result without releasing the process handle.
 (cfg
@@ -5289,8 +6387,9 @@
               failure
               (maybe-present? (command-stdin command))
               capture?
-              command.inherit-stdout-to-stderr)
-            (windows-create command state failure))
+              command.inherit-stdout-to-stderr
+              false)
+            (windows-create command 0 state.stdout state.stderr state failure))
           (windows-close-owned
             (&mut state.thread)
             failure
@@ -5300,6 +6399,597 @@
           (&mut state.stdin-read)
           failure
           "CloseHandle(stdin reader)")))))
+
+;; Job handles are non-inheritable and are never included in the stdio allowlist.
+(cfg
+  windows
+  (unsafe
+    (extern (win-create-job [security : i64] [name : i64]) : i64 (:symbol "CreateJobObjectA"))))
+
+(cfg
+  windows
+  (unsafe
+    (extern (win-set-job-information
+      [job : i64]
+      [class : i32]
+      [value : i64]
+      [size : i32]) : i32 (:symbol "SetInformationJobObject"))))
+
+(cfg
+  windows
+  (unsafe
+    (extern (win-reopen-file
+      [file : i64]
+      [access : u32]
+      [share : i32]
+      [flags : i32]) : i64 (:symbol "ReOpenFile"))))
+
+(cfg
+  windows
+  (unsafe
+    (extern (win-resume-thread [handle : i64]) : i32 (:symbol "ResumeThread"))))
+
+(cfg
+  windows
+  (unsafe
+    (extern (win-terminate-job [job : i64] [exit-code : i32]) : i32 (:symbol "TerminateJobObject"))))
+
+(cfg
+  windows
+  (unsafe
+    (extern (win-query-job-information
+      [job : i64]
+      [class : i32]
+      [value : i64]
+      [size : i32]
+      [returned : i64]) : i32 (:symbol "QueryInformationJobObject"))))
+
+(cfg
+  windows
+  (unsafe
+    (extern (win-job-tick-count) : u64 (:symbol "GetTickCount64"))))
+
+(cfg
+  windows
+  (unsafe
+    (extern (win-open-job-member [access : i32] [inherit : i32] [pid : i32]) : i64 (:symbol "OpenProcess"))))
+
+(cfg
+  windows
+  (unsafe
+    (extern (win-is-process-in-job
+      [process : i64]
+      [job : i64]
+      [inside : (MutPtr i32)]) : i32 (:symbol "IsProcessInJob"))))
+
+;: Configure kill-on-close and, during teardown, the active-process limit.
+(cfg
+  windows
+  (unsafe
+    (define (windows-set-job-limit [job : i64] [flags : u64]) : i32
+      (unsafe
+        (let
+          [limits : (Array u64 18) (make-array u64 18)]
+          ;; JobObjectExtendedLimitInformation. LimitFlags is the DWORD at
+          ;; offset 16, and ActiveProcessLimit stays zero for a sealed Job.
+          (set! (array-ref limits 2) flags)
+          (win-set-job-information
+            job
+            9
+            (cast (ptr->int (__tl_array-data limits)) : i64)
+            144))))))
+
+(cfg
+  windows
+  (unsafe
+    (define (windows-job-time-left [started : u64]) : i32
+      (unsafe
+        (let
+          [elapsed : u64 (- (win-job-tick-count) started)]
+          (if (>= elapsed 5000)
+            0
+            (cast (- 5000 elapsed) : i32)))))))
+
+;: Get member PIDs before TerminateJobObject can remove them from accounting.
+(cfg
+  windows
+  (unsafe
+    (define (windows-job-member-list
+      [job : i64]
+      [started : u64]
+      [failure : (&mut ProcessWindowsFailure)]) : (__tl_dyn-array u64)
+      (unsafe
+        (let
+          [capacity : i64 16]
+          [members : (__tl_dyn-array u64) (__tl_make-array u64 (+ capacity 1))]
+          (while (> (windows-job-time-left started) 0)
+            (let
+              [ok : i32
+                (if (cfg
+                  process-windows-test-hooks
+                  (windows-test-take 50)
+                  false)
+                  0
+                  (win-query-job-information
+                    job
+                    3
+                    (array-u64-addr (& members))
+                    (cast (* (+ capacity 1) 8) : i32)
+                    0))]
+              [code : i64
+                (if (= ok 0)
+                  (windows-last-error)
+                  0)]
+              [assigned : i64 (cast (cast (array-ref members 0) : u32) : i64)]
+              [listed : i64 (cast (shr (array-ref members 0) 32) : i64)]
+              (when
+                (and (!= ok 0) (= listed assigned) (<= listed capacity))
+                (return members))
+              (cond
+                [(and
+                  (or (!= ok 0) (= code 234))
+                  (> assigned capacity)
+                  (< assigned 0x0fffffff))
+                  (set! capacity assigned)
+                  (set! members (__tl_make-array u64 (+ capacity 1)))]
+                [(and
+                    (or (!= ok 0) (= code 234))
+                    (<= assigned capacity)
+                    (<= listed capacity))
+                  ;; A departure can change the count while the list is filled.
+                  (win-sleep 1)]
+                [else
+                  (windows-cleanup-failed
+                    failure
+                    "QueryInformationJobObject(process IDs)"
+                    (if (= code 0)
+                      13
+                      code))
+                  (return (__tl_make-array u64 0))])))
+          (windows-cleanup-failed failure "Job process ID drain" 258)
+          (__tl_make-array u64 0))))))
+
+(cfg
+  windows
+  (unsafe
+    (define (windows-close-job-member
+      [member : i64]
+      [failure : (&mut ProcessWindowsFailure)]) : unit
+      (unsafe
+        (when
+          (and (!= member 0) (= (win-close-handle member) 0))
+          (windows-cleanup-failed
+            failure
+            "CloseHandle(job member)"
+            (windows-last-error)))))))
+
+;: Pin the process identity before termination. A PID that disappeared can
+;: be skipped, and a reused PID must never make us wait for another Job.
+(cfg
+  windows
+  (unsafe
+    (define (windows-pin-job-member
+      [job : i64]
+      [pid : i32]
+      [failure : (&mut ProcessWindowsFailure)]) : i64
+      (unsafe
+        (let
+          [member : i64
+            (if (cfg process-windows-test-hooks (windows-test-take 52) false)
+              0
+              (win-open-job-member 0x100400 0 pid))]
+          (when
+            (= member 0)
+            (let
+              [code : i64 (windows-last-error)]
+              (unless
+                (= code 87)
+                (windows-cleanup-failed failure "OpenProcess(job member)" code))
+              (return
+                (if (= code 87)
+                  0
+                  -1))))
+          (let
+            [inside : i32 0]
+            (cond
+              [(= (win-is-process-in-job member job (ptr-addr-of inside)) 0)
+                (windows-cleanup-failed
+                  failure
+                  "IsProcessInJob"
+                  (windows-last-error))
+                (windows-close-job-member member failure)
+                -1]
+              [(!= inside 0) member]
+              [else
+                (windows-close-job-member member failure)
+                0])))))))
+
+(cfg
+  windows
+  (unsafe
+    (define (windows-free-job-members
+      [block : (MutPtr i64)]
+      [failure : (&mut ProcessWindowsFailure)]) : unit
+      (unsafe
+        (when
+          (=
+            (win-heap-free
+              (win-get-process-heap)
+              0
+              (ptr-cast block : (MutPtr ProcessWindowsStdin)))
+            0)
+          (windows-cleanup-failed
+            failure
+            "HeapFree(job members)"
+            (windows-last-error)))))))
+
+;: The heap block is owned by the claim across retries. Slot zero counts
+;: members. A cleared slot has already been waited and closed.
+(cfg
+  windows
+  (unsafe
+    (define (windows-finish-job-drain
+      [job : i64]
+      [pending : (&mut i64)]
+      [started : u64]
+      [consuming? : bool]
+      [failure : (&mut ProcessWindowsFailure)]) : bool
+      (unsafe
+        (let
+          [block : (MutPtr i64)
+            (int->ptr (cast (deref pending) : u64) : (MutPtr i64))]
+          [count : i64 (ptr-read (ptr-cast block : (Ptr i64)))]
+          [accounting : (Array u64 6) (make-array u64 6)]
+          [address : i64 (cast (ptr->int (__tl_array-data accounting)) : i64)]
+          (for [i (iterator.range 1 (+ count 1))]
+            (let
+              [slot : (MutPtr i64) (ptr-offset block i)]
+              [member : i64 (ptr-read (ptr-cast slot : (Ptr i64)))]
+              (when
+                (!= member 0)
+                (while true
+                  (let
+                    [wait : i32
+                      (if (cfg
+                        process-windows-test-hooks
+                        (windows-test-take 48)
+                        false)
+                        258
+                        (win-wait-single
+                          member
+                          (if consuming?
+                            -1
+                            (windows-job-time-left started))))]
+                    (when (= wait 0) (break))
+                    (windows-cleanup-failed
+                      failure
+                      "WaitForSingleObject(job member)"
+                      (if (= wait -1)
+                        (windows-last-error)
+                        (cast wait : i64)))
+                    (unless consuming? (return false))
+                    (win-sleep 10)))
+                (ptr-write! slot 0)
+                (windows-close-job-member member failure))))
+          (while true
+            (cond
+              [(= (win-query-job-information job 1 address 48 0) 0)
+                (windows-cleanup-failed
+                  failure
+                  "QueryInformationJobObject"
+                  (windows-last-error))
+                (unless consuming? (return false))]
+              [(= (cast (array-ref accounting 5) : u32) 0) (break)]
+              [(and (not consuming?) (= (windows-job-time-left started) 0))
+                (windows-cleanup-failed failure "Job active process drain" 258)
+                (return false)]
+              [else unit])
+            (win-sleep 1))
+          (windows-free-job-members block failure)
+          (set! (deref pending) 0)
+          true)))))
+
+(cfg
+  windows
+  (unsafe
+    (define (windows-restore-job-limit
+      [job : i64]
+      [failure : (&mut ProcessWindowsFailure)]) : unit
+      (unsafe
+        (when
+          (= (windows-set-job-limit job 0x2000) 0)
+          (windows-cleanup-failed
+            failure
+            "SetInformationJobObject(restore limits)"
+            (windows-last-error)))))))
+
+;: ActiveProcesses can reach zero before the process objects are signaled.
+;: Pin listed members and wait on their exact handles. Capture writer exclusion
+;: below independently covers inheritance concurrent with the PID query.
+;: On failure the caller still owns the kill-on-close Job handle.
+(cfg
+  windows
+  (unsafe
+    (define (windows-drain-job
+      [job : i64]
+      [pending : (&mut i64)]
+      [recoverable? : bool]
+      [consuming? : bool]
+      [failure : (&mut ProcessWindowsFailure)]) : bool
+      (unsafe
+        (let
+          [accounting : (Array u64 6) (make-array u64 6)]
+          [address : i64 (cast (ptr->int (__tl_array-data accounting)) : i64)]
+          [sealed? : bool false]
+          (while true
+            (let
+              [started : u64 (win-job-tick-count)]
+              (when
+                (!= (deref pending) 0)
+                (return
+                  (windows-finish-job-drain
+                    job
+                    pending
+                    started
+                    consuming?
+                    failure)))
+              (when
+                (=
+                  (if (cfg
+                    process-windows-test-hooks
+                    (windows-test-take 45)
+                    false)
+                    0
+                    (win-query-job-information job 1 address 48 0))
+                  0)
+                (windows-cleanup-failed
+                  failure
+                  "QueryInformationJobObject"
+                  (windows-last-error))
+                (when
+                  (= (win-query-job-information job 1 address 48 0) 0)
+                  (unless consuming? (return false))
+                  (win-sleep 10)
+                  (continue)))
+              ;; JobObjectBasicAccountingInformation.ActiveProcesses is the DWORD at offset 40.
+              (when (= (cast (array-ref accounting 5) : u32) 0) (return true))
+              (when
+                (cfg process-windows-test-hooks (windows-test-take 44) false)
+                (let
+                  [code : i64 (windows-last-error)]
+                  (when
+                    recoverable?
+                    (windows-fail failure "TerminateJobObject" code false)
+                    (return false))
+                  (windows-cleanup-failed failure "TerminateJobObject" code)))
+              (unless
+                sealed?
+                (when
+                  (= (windows-set-job-limit job 0x2008) 0)
+                  (windows-fail
+                    failure
+                    "SetInformationJobObject(active process limit)"
+                    (windows-last-error)
+                    false)
+                  (unless consuming? (return false))
+                  (win-sleep 10)
+                  (continue))
+                (set! sealed? true))
+              (let
+                [members : (__tl_dyn-array u64)
+                  (windows-job-member-list job started failure)]
+                (when
+                  (= (array-length members) 0)
+                  (when recoverable? (windows-restore-job-limit job failure))
+                  (unless consuming? (return false))
+                  (win-sleep 10)
+                  (continue))
+                (let
+                  [count : i64 (cast (shr (array-ref members 0) 32) : i64)]
+                  [block : (MutPtr i64)
+                    (if (cfg
+                      process-windows-test-hooks
+                      (windows-test-take 51)
+                      false)
+                      (int->ptr (cast 0 : u64) : (MutPtr i64))
+                      (ptr-cast
+                        (win-heap-alloc
+                          (win-get-process-heap)
+                          8
+                          (* 8 (+ count 1)))
+                        : (MutPtr i64)))]
+                  (when
+                    (= (ptr->int block) 0)
+                    (windows-cleanup-failed failure "HeapAlloc(job members)" 8)
+                    (when recoverable? (windows-restore-job-limit job failure))
+                    (unless consuming? (return false))
+                    (win-sleep 10)
+                    (continue))
+                  (ptr-write! block count)
+                  (let
+                    [complete? : bool true]
+                    (for [i (iterator.range 1 (+ count 1))]
+                      (let
+                        [member : i64
+                          (windows-pin-job-member
+                            job
+                            (cast (array-ref members i) : i32)
+                            failure)]
+                        (if (< member 0)
+                          (set! complete? false)
+                          (ptr-write! (ptr-offset block i) member))))
+                    (let
+                      [terminated? : bool
+                        (and complete? (!= (win-terminate-job job 1) 0))]
+                      (when
+                        (and complete? (not terminated?))
+                        (let
+                          [code : i64 (windows-last-error)]
+                          (if recoverable?
+                            (windows-fail
+                              failure
+                              "TerminateJobObject"
+                              code
+                              false)
+                            (begin
+                              (windows-cleanup-failed
+                                failure
+                                "TerminateJobObject"
+                                code)
+                              (set!
+                                terminated?
+                                (!= (win-terminate-job job 1) 0))))))
+                      (unless
+                        terminated?
+                        (when
+                          recoverable?
+                          (windows-restore-job-limit job failure))
+                        (for [i (iterator.range 1 (+ count 1))]
+                          (windows-close-job-member
+                            (ptr-read
+                              (ptr-cast (ptr-offset block i) : (Ptr i64)))
+                            failure))
+                        (windows-free-job-members block failure)
+                        (unless consuming? (return false))
+                        (win-sleep 10)
+                        (continue))
+                      (set! (deref pending) (cast (ptr->int block) : i64))
+                      (return
+                        (windows-finish-job-drain
+                          job
+                          pending
+                          started
+                          consuming?
+                          failure))))))))
+          false)))))
+
+;: ReOpenFile creates a separate writable file object for the child. The
+;: parent's read handle remains private and carries delete-on-close.
+(cfg
+  windows
+  (unsafe
+    (define (windows-capture-writer
+      [reader : i64]
+      [failure : (&mut ProcessWindowsFailure)]) : i64
+      (unsafe
+        (let
+          [writer : i64 (win-reopen-file reader 0xc0000000 5 0)]
+          (when
+            (= writer -1)
+            (windows-fail
+              failure
+              "ReOpenFile(capture writer)"
+              (windows-last-error)
+              true)
+            (return 0))
+          (when
+            (= (win-set-handle-information writer 1 1) 0)
+            (windows-fail
+              failure
+              "SetHandleInformation(capture writer)"
+              (windows-last-error)
+              true)
+            (windows-close-owned
+              (&mut writer)
+              failure
+              "CloseHandle(capture writer)"))
+          writer)))))
+
+;: JOB_LIST assigns the new process during CreateProcess itself. The owner's
+;: private kill-on-close handle protects even a never-resumed initial thread.
+(cfg
+  windows
+  (unsafe
+    (define (windows-spawn-contained
+      [command : (& ProcessRuntimeCommand)]
+      [state : (&mut ProcessWindowsSpawn)]
+      [failure : (&mut ProcessWindowsFailure)]) : i64
+      (unsafe
+        (let
+          [job : i64
+            (if (cfg process-windows-test-hooks (windows-test-take 40) false)
+              0
+              (win-create-job 0 0))]
+          (when
+            (= job 0)
+            (windows-fail failure "CreateJobObjectA" (windows-last-error) true)
+            (return 0))
+          (when
+            (=
+              (if (cfg process-windows-test-hooks (windows-test-take 41) false)
+                0
+                (windows-set-job-limit job 0x2000))
+              0)
+            (windows-fail
+              failure
+              "SetInformationJobObject"
+              (windows-last-error)
+              true)
+            (return job))
+          (when
+            (windows-prepare-stdio
+              state
+              failure
+              (maybe-present? (command-stdin command))
+              true
+              false
+              true)
+            (let
+              [stdout : i64 (windows-capture-writer state.stdout failure)]
+              [stderr : i64
+                (if (= stdout 0)
+                  0
+                  (windows-capture-writer state.stderr failure))]
+              (when
+                (and
+                  (!= stderr 0)
+                  (windows-create command job stdout stderr state failure))
+                (let
+                  [previous : i32
+                    (if (cfg
+                      process-windows-test-hooks
+                      (windows-test-take 43)
+                      false)
+                      -1
+                      (win-resume-thread state.thread))]
+                  (when
+                    (!= previous 1)
+                    (windows-fail
+                      failure
+                      "ResumeThread"
+                      (if (= previous -1)
+                        (windows-last-error)
+                        (cast previous : i64))
+                      true)))
+                (windows-close-owned
+                  (&mut state.thread)
+                  failure
+                  "CloseHandle(thread)"))
+              (windows-close-owned
+                (&mut stdout)
+                failure
+                "CloseHandle(stdout writer)")
+              (windows-close-owned
+                (&mut stderr)
+                failure
+                "CloseHandle(stderr writer)")))
+          (windows-close-owned
+            (&mut state.stdin-read)
+            failure
+            "CloseHandle(stdin reader)")
+          job)))))
+
+;: Close both owned capture handles, retaining earlier cleanup diagnostics.
+(cfg
+  windows
+  (unsafe
+    (define (windows-close-captures
+      [stdout : (&mut i64)]
+      [stderr : (&mut i64)]
+      [failure : (&mut ProcessWindowsFailure)]) : unit
+      (unsafe
+        (windows-close-owned stdout failure "CloseHandle(stdout)")
+        (windows-close-owned stderr failure "CloseHandle(stderr)")))))
 
 ;: Release the resources that remain after spawn, including partial setup.
 (cfg
@@ -5313,15 +7003,49 @@
           (&mut state.stdin-write)
           failure
           "CloseHandle(stdin writer)")
-        (windows-close-owned (&mut state.stdout) failure "CloseHandle(stdout)")
-        (windows-close-owned (&mut state.stderr) failure "CloseHandle(stderr)")
+        (windows-close-captures (&mut state.stdout) (&mut state.stderr) failure)
         (windows-close-owned
           (&mut state.process)
           failure
           "CloseHandle(process)")))))
 
-;: Finish a spawned child. Native wait/status and capture readback are
-;: independent, so a caller that discards output never allocates the strings.
+;: Read back settled capture and release the remaining native handles.
+(cfg
+  windows
+  (unsafe
+    (define (windows-read-and-close
+      [state : (&mut ProcessWindowsSpawn)]
+      [status : i64]
+      [capture? : bool]
+      [failure : (&mut ProcessWindowsFailure)]) : ResultProcessRuntimeOutput
+      (unsafe
+        (let
+          [stdout : String ""]
+          [stderr : String ""]
+          (when
+            (and capture? (= (__tl_string_length (& failure.operation)) 0))
+            (set!
+              stdout
+              (windows-read-handle-to-string
+                state.stdout
+                failure
+                "ReadFile(stdout)"))
+            (when
+              (= (__tl_string_length (& failure.operation)) 0)
+              (set!
+                stderr
+                (windows-read-handle-to-string
+                  state.stderr
+                  failure
+                  "ReadFile(stderr)"))))
+          (windows-close-spawn state failure)
+          (if (and
+            (= (__tl_string_length (& failure.operation)) 0)
+            (= (__tl_string_length (& failure.cleanup)) 0))
+            (output-ok status stdout stderr)
+            (output-error (windows-failure-error failure))))))))
+
+;: Finish a direct child. Callers may discard output without allocating strings.
 (cfg
   windows
   (unsafe
@@ -5332,38 +7056,16 @@
       [failure : (&mut ProcessWindowsFailure)]) : ResultProcessRuntimeOutput
       (unsafe
         (let
-          [status : i64 0]
-          [stdout : String ""]
-          [stderr : String ""]
-          (when
-            (!= state.process 0)
-            (set!
-              status
-              (if exited?
-                (windows-child-exit-code state.process failure)
-                (windows-wait state.process failure)))
-            (when
-              (and capture? (= (__tl_string_length (& failure.operation)) 0))
-              (set!
-                stdout
-                (windows-read-handle-to-string
-                  state.stdout
-                  failure
-                  "ReadFile(stdout)"))
-              (when
-                (= (__tl_string_length (& failure.operation)) 0)
-                (set!
-                  stderr
-                  (windows-read-handle-to-string
-                    state.stderr
-                    failure
-                    "ReadFile(stderr)")))))
-          (windows-close-spawn state failure)
-          (if (and
-            (= (__tl_string_length (& failure.operation)) 0)
-            (= (__tl_string_length (& failure.cleanup)) 0))
-            (output-ok status stdout stderr)
-            (output-error (windows-failure-error failure))))))))
+          [status : i64
+            (cond
+              [(= state.process 0) 0]
+              [exited? (windows-child-exit-code state.process failure)]
+              [else (windows-wait state.process failure)])]
+          (windows-read-and-close
+            state
+            status
+            (and capture? (!= state.process 0))
+            failure))))))
 
 ;: Run the checked synchronous lifecycle with stdin borrowed from the command.
 (cfg
@@ -5531,7 +7233,21 @@
             (!= wait 0)
             (while (= (atomic-load (ptr-cast pump : (MutPtr i64))) 0)
               (win-sleep 1)))
-          (set! (deref failure) (deref pump).failure)
+          (let
+            [worker-failure : ProcessWindowsFailure (deref pump).failure]
+            (when
+              (!= (__tl_string_length (& worker-failure.operation)) 0)
+              (windows-fail
+                failure
+                worker-failure.operation
+                worker-failure.code
+                worker-failure.spawn?))
+            (when
+              (!= (__tl_string_length (& worker-failure.cleanup)) 0)
+              (windows-cleanup-failed
+                failure
+                worker-failure.cleanup
+                worker-failure.cleanup-code)))
           (when
             (!= wait 0)
             (windows-fail
@@ -5549,7 +7265,9 @@
 (cfg
   windows
   (unsafe
-    (define (windows-start [command : (& ProcessRuntimeCommand)]) : ResultProcessRuntimeChild
+    (define (windows-start
+      [command : (& ProcessRuntimeCommand)]
+      [contained? : bool]) : ResultProcessRuntimeChild
       (unsafe
         (let
           [error : ProcessRuntimeMaybeString (windows-cmdline-error command)]
@@ -5569,7 +7287,15 @@
                   [failure : ProcessWindowsFailure
                     (ProcessWindowsFailure "" 0 false "" 0)]
                   [stdin-context : i64 0]
-                  (windows-spawn command true (&mut state) (&mut failure))
+                  [job : i64 0]
+                  (if contained?
+                    (set!
+                      job
+                      (windows-spawn-contained
+                        command
+                        (&mut state)
+                        (&mut failure)))
+                    (windows-spawn command true (&mut state) (&mut failure)))
                   (when
                     (and
                       (!= state.stdin-write 0)
@@ -5590,13 +7316,213 @@
                       state.process
                       state.stdout
                       state.stderr
-                      stdin-context)
+                      stdin-context
+                      job)
                     (begin
-                      (when
-                        (!= state.process 0)
-                        (windows-abort-child state.process (&mut failure)))
+                      (let
+                        [pending : i64 0]
+                        [members-drained? : bool
+                          (and
+                            (!= state.process 0)
+                            (!= job 0)
+                            (windows-drain-job
+                              job
+                              (&mut pending)
+                              false
+                              true
+                              (&mut failure)))]
+                        (windows-close-owned
+                          (&mut job)
+                          (&mut failure)
+                          "CloseHandle(job)")
+                        (when
+                          (and (!= state.process 0) (not members-drained?))
+                          (windows-abort-child state.process (&mut failure))))
                       (windows-close-spawn (&mut state) (&mut failure))
                       (child-error (windows-failure-error (& failure)))))))]))))))
+
+;: ReOpenFile on the same file without FILE_SHARE_WRITE conflicts with every
+;: outstanding write open or writable mapping. Retain this sharing mode
+;: through readback. A timeout or other failure suppresses both captures.
+(cfg
+  windows
+  (unsafe
+    (define (windows-seal-capture
+      [reader : (&mut i64)]
+      [started : u64]
+      [failure : (&mut ProcessWindowsFailure)]) : unit
+      (unsafe
+        (while true
+          (let
+            [sealed : i64 (win-reopen-file (deref reader) 0x80000000 5 0)]
+            (when
+              (!= sealed -1)
+              (windows-close-owned reader failure "CloseHandle(capture reader)")
+              (set! (deref reader) sealed)
+              ;; A shared byte-range lock explicitly denies writes over the
+              ;; entire signed file-offset range, including beyond current EOF.
+              ;; File sharing above also excludes writable mapped views, which
+              ;; do not participate in byte-range locking.
+              (let
+                [offset : (Array u8 32) (make-array u8 32)]
+                (when
+                  (=
+                    (if (cfg
+                      process-windows-test-hooks
+                      (windows-test-take 47)
+                      false)
+                      0
+                      (fs.fs-win-lock-file-ex
+                        sealed
+                        1
+                        0
+                        -1
+                        0x7fffffff
+                        (__tl_array-data offset)))
+                    0)
+                  (windows-cleanup-failed
+                    failure
+                    "LockFileEx(capture)"
+                    (windows-last-error))))
+              (return unit))
+            (let
+              [code : i64 (windows-last-error)]
+              (when
+                (or (!= code 32) (= (windows-job-time-left started) 0))
+                (windows-cleanup-failed
+                  failure
+                  "ReOpenFile(exclude capture writers)"
+                  code)
+                (return unit))))
+          (win-sleep 1))))))
+
+;: Finalize the Job only after member drain has been confirmed. The process
+;: handle stays live until the stdin worker has stopped using it.
+(cfg
+  windows
+  (unsafe
+    (define (windows-release-contained
+      [claim : (&mut ProcessRuntimeChildClaim)]
+      [exited? : bool]
+      [failure : (&mut ProcessWindowsFailure)]) : ProcessRuntimeContainedSettlement
+      (unsafe
+        (let
+          [job : i64 claim.containment]
+          [process : i64 claim.pid]
+          [status : i64 0]
+          (windows-close-owned (&mut job) failure "CloseHandle(job)")
+          (set!
+            status
+            (if exited?
+              (windows-child-exit-code process failure)
+              (windows-wait process failure)))
+          (windows-join-stdin claim.stdin-context failure)
+          (windows-close-owned (&mut process) failure "CloseHandle(process)")
+          (let
+            [started : u64 (win-job-tick-count)]
+            (windows-seal-capture (&mut claim.stdout-handle) started failure)
+            (windows-seal-capture (&mut claim.stderr-handle) started failure))
+          (if (and
+            (= (__tl_string_length (& failure.operation)) 0)
+            (= (__tl_string_length (& failure.cleanup)) 0))
+            (ProcessRuntimeContainedSettled status)
+            (let
+              [stdout : i64 claim.stdout-handle]
+              [stderr : i64 claim.stderr-handle]
+              (windows-close-captures (&mut stdout) (&mut stderr) failure)
+              (ProcessRuntimeContainedSettlementFailed
+                (windows-failure-error failure)
+                true))))))))
+
+(cfg
+  windows
+  (unsafe
+    (define (windows-finalize-contained
+      [claim : (&mut ProcessRuntimeChildClaim)]
+      [exited? : bool]
+      [drained? : bool]
+      [consuming? : bool]
+      [failure : (&mut ProcessWindowsFailure)]) : ProcessRuntimeContainedSettlement
+      (unsafe
+        (let
+          [members-drained? : bool
+            (or
+              drained?
+              (windows-drain-job
+                claim.containment
+                (&mut claim.pending-drain)
+                false
+                consuming?
+                failure))]
+          (unless
+            members-drained?
+            (return
+              (ProcessRuntimeContainedSettlementFailed
+                (windows-failure-error failure)
+                false)))
+          (windows-release-contained claim exited? failure))))))
+
+(cfg
+  windows
+  (unsafe
+    (define (windows-settle-contained
+      [claim : (&mut ProcessRuntimeChildClaim)]
+      [force? : bool]) : ProcessRuntimeContainedSettlement
+      (unsafe
+        (let
+          [failure : ProcessWindowsFailure
+            (ProcessWindowsFailure "" 0 false "" 0)]
+          (when
+            force?
+            (unless
+              (windows-drain-job
+                claim.containment
+                (&mut claim.pending-drain)
+                true
+                false
+                (&mut failure))
+              (return
+                (ProcessRuntimeContainedSettlementFailed
+                  (windows-failure-error (& failure))
+                  false))))
+          (match (windows-observe-child claim.pid -1)
+            [(ProcessRuntimeChildExited)
+              (windows-finalize-contained
+                claim
+                true
+                force?
+                false
+                (&mut failure))]
+            [(ProcessRuntimeChildObservationFailed message _)
+              (ProcessRuntimeContainedSettlementFailed
+                (ProcessRuntimeWaitFailed message)
+                false)]
+            [(ProcessRuntimeChildRunning)
+              (ProcessRuntimeContainedSettlementFailed
+                (ProcessRuntimeWaitFailed
+                  "process: contained leader remained live")
+                false)]))))))
+
+(cfg
+  windows
+  (unsafe
+    (define (windows-read-settled-contained
+      [claim : (& ProcessRuntimeChildClaim)]
+      [status : i64]
+      [capture? : bool]) : ResultProcessRuntimeOutput
+      (unsafe
+        (let
+          [state : ProcessWindowsSpawn
+            (ProcessWindowsSpawn
+              0
+              0
+              claim.stdout-handle
+              claim.stderr-handle
+              0
+              0)]
+          [failure : ProcessWindowsFailure
+            (ProcessWindowsFailure "" 0 false "" 0)]
+          (windows-read-and-close (&mut state) status capture? (&mut failure)))))))
 
 ;: The stdin worker uses the process handle until its last callback access.
 (cfg
@@ -5625,14 +7551,38 @@
 (cfg
   windows
   (unsafe
-    (define (windows-wait-child [authority : (Box i64)] [capture? : bool]) : ResultProcessRuntimeOutput
+    (define (windows-wait-child
+      [authority : (Box i64)]
+      [capture? : bool]
+      [force? : bool]) : ResultProcessRuntimeOutput
       (unsafe
         (let
           [claim : ProcessRuntimeChildClaim
             (process-runtime-child-claim authority)]
-          (if claim.ok
-            (windows-finish-child (& claim) capture? false)
-            (output-wait-failed "process: invalid or consumed child capability")))))))
+          (cond
+            [(not claim.ok)
+              (output-wait-failed
+                "process: invalid or consumed child capability")]
+            [(= claim.containment 0)
+              (windows-finish-child (& claim) capture? false)]
+            [else
+              (let
+                [failure : ProcessWindowsFailure
+                  (ProcessWindowsFailure "" 0 false "" 0)]
+                [exited? : bool
+                  (and
+                    (not force?)
+                    (windows-wait-terminal claim.pid (&mut failure)))]
+                (match (windows-finalize-contained
+                  (&mut claim)
+                  exited?
+                  false
+                  true
+                  (&mut failure))
+                  [(ProcessRuntimeContainedSettled status)
+                    (windows-read-settled-contained (& claim) status capture?)]
+                  [(ProcessRuntimeContainedSettlementFailed error _)
+                    (output-error error)]))]))))))
 
 ;; ---------------------------------------------------------------------------
 ;; Cross-target runtime entry points consumed by tl.
@@ -5686,11 +7636,23 @@
       (cfg
         windows
         (unsafe
-          (windows-start (& command)))
+          (windows-start (& command) false))
         (unsafe
-          (stdlib.process_runtime.linux-start command)))
+          (stdlib.process_runtime.linux-start command false)))
       (stdlib.process_runtime.child-error
         (stdlib.process_runtime.env-policy-error)))))
+
+;: Start a validated command with owned process-tree containment.
+(unsafe
+  (define (start-contained-command [command : ProcessRuntimeCommand]) : ResultProcessRuntimeChild
+    (if (command-env-policy-known? command)
+      (cfg
+        windows
+        (unsafe
+          (windows-start (& command) true))
+        (unsafe
+          (linux-start command true)))
+      (child-error (env-policy-error)))))
 
 ;: Wait for an issued child authority and collect its captured output.
 (unsafe
@@ -5699,23 +7661,96 @@
     (cfg
       windows
       (unsafe
-        (windows-wait-child authority true))
+        (windows-wait-child authority true false))
       (unsafe
-        (linux-wait-owned authority)))))
+        (linux-wait-owned authority false)))))
 
-;: Wait with a live owner available to retry a Linux pre-reap failure.
+;: Acquire a terminal contained status and leave the captures for the caller.
+;: The caller releases the leased registry slot according to the result.
 (unsafe
-  (define (process-runtime-wait [authority : (&mut (Box i64))]) : ResultProcessRuntimeOutput
+  (define (process-runtime-settle-contained
+    [claim : (&mut ProcessRuntimeChildClaim)]
+    [force? : bool]) : ProcessRuntimeContainedSettlement
     (unsafe
       (cfg
         windows
-        (tl_process_wait (replace! (deref authority) (box 0)))
-        (let
-          [claim : ProcessRuntimeChildClaim
-            (process-runtime-child-lease authority)]
-          (if claim.ok
-            (linux-reap-leased-child (& claim) authority 0)
-            (output-wait-failed "process: invalid or consumed child capability")))))))
+        (windows-settle-contained claim force?)
+        (linux-settle-contained claim force?)))))
+
+;: On loss of Linux wait authority, clean up without signalling a numeric PID.
+;: The caller retires the slot after native cleanup.
+(unsafe
+  (define (process-runtime-unwaitable-contained-error
+    ;; lint-allow: unused-variable -- Only Linux loses wait authority during observation.
+    [claim : (& ProcessRuntimeChildClaim)]) : ProcessRuntimeError
+    (cfg
+      windows
+      (ProcessRuntimeWaitFailed "process: wait failed")
+      (match (unsafe
+        (linux-settle-unwaitable-contained claim))
+        [(ProcessRuntimeContainedSettlementFailed error _) error]
+        [_ (ProcessRuntimeWaitFailed "process: wait failed")]))))
+
+;: Release the lease only after capture readback or terminal failure.
+(unsafe
+  (define (process-runtime-finish-contained
+    [claim : (&mut ProcessRuntimeChildClaim)]
+    [authority : (&mut (Box i64))]
+    [force? : bool]) : ResultProcessRuntimeOutput
+    (unsafe
+      (match (process-runtime-settle-contained claim force?)
+        [(ProcessRuntimeContainedSettled status)
+          (let
+            [result : ResultProcessRuntimeOutput
+              (cfg
+                windows
+                (windows-read-settled-contained claim status true)
+                (linux-read-and-close
+                  claim.stdout-handle
+                  claim.stderr-handle
+                  status
+                  true
+                  (linux-failure-none)))]
+            (process-runtime-child-release claim authority true)
+            result)]
+        [(ProcessRuntimeContainedSettlementFailed error finished?)
+          (process-runtime-child-release claim authority finished?)
+          (output-error error)]))))
+
+;: A contained wait retains the owner on recoverable native failures.
+(unsafe
+  (define (process-runtime-wait [authority : (&mut (Box i64))]) : ResultProcessRuntimeOutput
+    (unsafe
+      (let
+        [claim : ProcessRuntimeChildClaim
+          (process-runtime-child-lease authority)]
+        (cond
+          [(not claim.ok)
+            (output-wait-failed "process: invalid or consumed child capability")]
+          [(!= claim.containment 0)
+            (process-runtime-finish-contained (&mut claim) authority false)]
+          [else
+            (cfg
+              windows
+              (let
+                [result : ResultProcessRuntimeOutput
+                  (windows-finish-child (& claim) true false)]
+                (process-runtime-child-release (& claim) authority true)
+                result)
+              (linux-reap-leased-child (& claim) authority 0))])))))
+
+;: Observe within one native wait window while keeping the lease intact.
+(unsafe
+  (define (process-runtime-observe-window
+    [claim : (& ProcessRuntimeChildClaim)]
+    [milliseconds : i64]) : ProcessRuntimeChildObservation
+    (unsafe
+      (cfg
+        windows
+        (windows-observe-child
+          claim.pid
+          (cast (time.windows-sleep-chunk-ms milliseconds) : i32))
+        (linux-child-window claim milliseconds)))))
 
 ;: Wait until an exit is observed or the monotonic budget expires. Use elapsed
 ;: time so even the largest signed timeout cannot overflow a deadline.
@@ -5737,12 +7772,7 @@
             false)))
       (while true
         (match (unsafe
-          (cfg
-            windows
-            (windows-observe-child
-              claim.pid
-              (cast (time.windows-sleep-chunk-ms remaining) : i32))
-            (linux-child-window claim.pid remaining)))
+          (process-runtime-observe-window claim remaining))
           [(ProcessRuntimeChildExited) (return (ProcessRuntimeChildExited))]
           [(ProcessRuntimeChildObservationFailed message authority-lost?)
             (return
@@ -5786,29 +7816,36 @@
         (match (process-runtime-observe-until (& claim) milliseconds)
           [(ProcessRuntimeChildExited)
             (ProcessRuntimeWaitFinished
-              (cfg
-                windows
-                (let
-                  [result : ResultProcessRuntimeOutput
-                    (windows-finish-child (& claim) true true)]
-                  (process-runtime-child-release (& claim) authority true)
-                  result)
-                (linux-reap-leased-child (& claim) authority 1)))]
+              (if (!= claim.containment 0)
+                (process-runtime-finish-contained (&mut claim) authority false)
+                (cfg
+                  windows
+                  (let
+                    [result : ResultProcessRuntimeOutput
+                      (windows-finish-child (& claim) true true)]
+                    (process-runtime-child-release (& claim) authority true)
+                    result)
+                  (linux-reap-leased-child (& claim) authority 1))))]
           [(ProcessRuntimeChildRunning)
             (process-runtime-child-release (& claim) authority false)
             (ProcessRuntimeWaitTimedOut)]
-          [(ProcessRuntimeChildObservationFailed message _authority-lost?)
+          [(ProcessRuntimeChildObservationFailed message authority-lost?)
             (ProcessRuntimeWaitFinished
-              (cfg
-                windows
-                (begin
+              (cond
+                [(not authority-lost?)
                   (process-runtime-child-release (& claim) authority false)
-                  (output-wait-failed message))
-                (if _authority-lost?
-                  (linux-release-unwaitable-child (& claim) authority)
-                  (begin
-                    (process-runtime-child-release (& claim) authority false)
-                    (output-wait-failed message)))))])))))
+                  (output-wait-failed message)]
+                [(!= claim.containment 0)
+                  (let
+                    [error : ProcessRuntimeError
+                      (process-runtime-unwaitable-contained-error (& claim))]
+                    (process-runtime-child-release (& claim) authority true)
+                    (output-error error))]
+                [else
+                  (cfg
+                    windows
+                    (output-wait-failed message)
+                    (linux-release-unwaitable-child (& claim) authority))]))])))))
 
 ;: Request termination of an owned direct child. If the request fails while
 ;: the process remains owned, restore the lease so the caller can retry.
@@ -5822,6 +7859,10 @@
           claim.ok
           (return
             (output-wait-failed "process: invalid or consumed child capability")))
+        (when
+          (!= claim.containment 0)
+          (return
+            (process-runtime-finish-contained (&mut claim) authority true)))
         (cfg
           windows
           (let
@@ -5871,6 +7912,6 @@
   (unsafe
     (cfg
       windows
-      (windows-wait-child authority false)
-      (tl_process_wait authority)))
+      (windows-wait-child authority false true)
+      (linux-wait-owned authority true)))
   unit)

@@ -3097,6 +3097,8 @@
     [(ir.CompilerIrInstr.VectorBinOp payload)
       (opt-update-value-use! (& payload.lhs) ,update ,@contexts)
       (opt-update-value-use! (& payload.rhs) ,update ,@contexts)]
+    [(ir.CompilerIrInstr.VectorUnOp payload)
+      (opt-update-value-use! (& payload.src) ,update ,@contexts)]
     [(ir.CompilerIrInstr.VectorPrefix payload)
       (opt-update-value-use! (& payload.src) ,update ,@contexts)
       (opt-update-value-use! (& payload.carry) ,update ,@contexts)]
@@ -3714,6 +3716,7 @@
           [_ unit]))
       false]
     [(VectorBinOp payload) (not (opt-used-array-contains items payload.dst))]
+    [(VectorUnOp payload) (not (opt-used-array-contains items payload.dst))]
     [(VectorPrefix payload) (not (opt-used-array-contains items payload.dst))]
     [(VectorCompare payload) (not (opt-used-array-contains items payload.dst))]
     [(Select payload) (not (opt-used-array-contains items payload.dst))]
@@ -6638,17 +6641,6 @@
 (define (opt-binop-eq [a : (& ir.CompilerIrBinOp)] [b : (& ir.CompilerIrBinOp)]) : bool
   (= (opt-binop-tag a) (opt-binop-tag b)))
 
-(define (opt-unop-tag [op : ir.CompilerIrUnOp]) : i64
-  (match op
-    [(Neg) 0]
-    [(Not) 1]
-    [(BitNot) 2]
-    [(Sqrt) 3]
-    [(BitLength) 4]))
-
-(define (opt-unop-eq [a : ir.CompilerIrUnOp] [b : ir.CompilerIrUnOp]) : bool
-  (= (opt-unop-tag a) (opt-unop-tag b)))
-
 (define (opt-mask-binop-tag [op : ir.CompilerIrMaskBinOp]) : i64
   (match op
     [(And) 0]
@@ -7033,7 +7025,9 @@
         2
         (hash.combine
           (opt-type-hash type-segment-bases (& ty))
-          (hash.combine (hash.i64 (opt-unop-tag op)) (opt-value-hash (& value)))))]
+          (hash.combine
+            (hash.i64 (ir.compiler-ir-un-op-tag (& op)))
+            (opt-value-hash (& value)))))]
     [(CpuIdKey leaf subleaf reg-index)
       (hash.combine
         3
@@ -7423,7 +7417,7 @@
 ;;   value          `opt-value-eq`
 ;;   type           `opt-type-eq`
 ;;   binop          `opt-binop-eq`
-;;   unop           `opt-unop-eq`
+;;   unop           `ir.compiler-ir-un-op-eq?`
 ;;   call-args      `opt-call-args-eq`
 ;;   maybe-value    `opt-maybe-value-eq`
 ;;   value-seq      `opt-value-seq-eq`
@@ -7578,7 +7572,10 @@
                                     (& ,b-place))]
                                 ["binop"
                                   `(opt-binop-eq (& ,a-place) (& ,b-place))]
-                                ["unop" `(opt-unop-eq ,a-place ,b-place)]
+                                ["unop"
+                                  `(ir.compiler-ir-un-op-eq?
+                                    (& ,a-place)
+                                    (& ,b-place))]
                                 ["call-args"
                                   `(opt-call-args-eq (& ,a-place) (& ,b-place))]
                                 ["maybe-value"
@@ -7707,6 +7704,7 @@
       (Switch value = switch-case =)
       (TotalEnumSwitch value = switch-case = =)
       (VectorBinOp = binop value value = type)
+      (VectorUnOp = unop value = type)
       (VectorPrefix = vector-prefix value value = type)
       (VectorCompare = binop value value = type)
       (Select = value value value = type)
@@ -11351,14 +11349,14 @@
          (StoreOwned _ _ _) (StorePtr _ _ _) (CopyBytes _ _ _)
          (BoundsCheck _ _ _) (Cast _ _ _ _) (Bitcast _ _ _ _) (BinOp _ _ _ _ _)
          (UnOp _ _ _ _) (LaneId _ _ _) (Splat _ _ _ _) (VectorBinOp _)
-         (VectorPrefix _) (VectorReduce _ _ _ _ _) (VectorCompare _)
-         (MaskBinOp _ _ _ _ _) (MaskNot _ _ _) (MaskReduce _ _ _ _) (Select _)
-         (VectorLoad _ _ _ _ _) (VectorStore _) (PredicatedStore _)
-         (PredicatedLoad _) (GatherLoad _) (VectorShuffle _) (TailMask _ _ _ _)
-         (EntryArgc _) (EntryArgv _) (EntryEnvp _) (CpuId _ _ _ _) (Xgetbv _ _)
-         (Syscall _ _) (Jump _) (Branch _ _ _) (TotalEnumBranch _ _ _)
-         (Return _) (Phi _ _ _) (Pack _ _ _) (Word _ _ _ _) (Switch _ _ _ _)
-         (TotalEnumSwitch _ _ _ _ _))
+         (VectorUnOp _) (VectorPrefix _) (VectorReduce _ _ _ _ _)
+         (VectorCompare _) (MaskBinOp _ _ _ _ _) (MaskNot _ _ _)
+         (MaskReduce _ _ _ _) (Select _) (VectorLoad _ _ _ _ _) (VectorStore _)
+         (PredicatedStore _) (PredicatedLoad _) (GatherLoad _) (VectorShuffle _)
+         (TailMask _ _ _ _) (EntryArgc _) (EntryArgv _) (EntryEnvp _)
+         (CpuId _ _ _ _) (Xgetbv _ _) (Syscall _ _) (Jump _) (Branch _ _ _)
+         (TotalEnumBranch _ _ _) (Return _) (Phi _ _ _) (Pack _ _ _)
+         (Word _ _ _ _) (Switch _ _ _ _) (TotalEnumSwitch _ _ _ _ _))
       (Plain)]))
 
 (define (opt-verify-param-def-set-from
@@ -16015,7 +16013,7 @@
       (match b
         [(UnKey bop bv bty)
           (and
-            (opt-unop-eq aop bop)
+            (ir.compiler-ir-un-op-eq? (& aop) (& bop))
             (opt-value-eq (& av) (& bv))
             (opt-type-eq type-segment-bases aty (& bty)))]
         [_ false])]
@@ -16078,7 +16076,7 @@
       (hash.combine
         5
         (hash.combine
-          (hash.i64 (opt-unop-tag op))
+          (hash.i64 (ir.compiler-ir-un-op-tag (& op)))
           (hash.combine
             (opt-value-hash (& value))
             (opt-type-hash type-segment-bases (& ty)))))]
@@ -44165,14 +44163,17 @@
 ;; reversed pair its negation (`eq c, false`), and an integer `phi [1, t],
 ;; [0, f]` its zero-extension (`cast c : bool to ty`), each one instruction.
 ;;
-;; Two vars become a `select` only in the contiguous diamond a lowered `if`
-;; leaves (arms at `id + 1`, `id + 2`, join at `id + 3`) under a header phi with
-;; a fresh compare as the condition. The vars are integers or f32/f64: a float
-;; select lowers to `minss`/`maxss` when that is bit-exact and to a branchless
-;; compare-mask blend otherwise (compiler-backend-emit-float-select). This backend materialises a select's mask
-;; instead of reusing the compare's flags, so a var/var join is otherwise a
-;; loss. It is also a loss when the compare reads a load nothing else reads:
-;; the branch folds that load into its `cmp`, the select needs it in a register.
+;; Two vars become a `select` on either join when the condition is a compare
+;; directly ahead of the branch that only the branch reads. The select then
+;; takes the compare's place as its sole reader, so the backend lowers the pair
+;; off the compare's own flags: one `cmov` for integers
+;; (compiler-backend-emit-select-on-flags), `minss`/`maxss` for f32/f64 when that
+;; is bit-exact and a branchless compare-mask blend otherwise
+;; (compiler-backend-emit-float-select-on-compare). A compare with another
+;; reader would keep its materialised bool and the select would test that, so
+;; it keeps its branch. It is also a loss when the compare reads a load nothing
+;; else reads: the branch folds that load into its `cmp`, the select needs it in
+;; a register.
 ;;
 ;; Each arm must have the branching block as its ONLY predecessor, so it dies
 ;; with the branch and every phi input already dominates the branching block.
@@ -44221,25 +44222,15 @@
               [_ false]))))]
     [_ false]))
 
-;; The var/var shape (see the section header): arms at `id + 1` and `id + 2`,
-;; the join at `id + 3`, a header phi, and a compare defining the condition.
+;; The var/var condition (see the section header): a compare ahead of the
+;; branch, read by nothing else, that folds no single-use load.
 (define (opt-join-select-var-shape?
   [uses : (& uses (__tl_dyn-array i64))]
   [instrs : (& instrs ir.CompilerIrInstrSeq)]
-  [cond-var : i64]
-  [id : i64]
-  [yes-id : i64]
-  [no-id : i64]
-  [join-id : i64]) : bool
+  [cond-var : i64]) : bool
   (and
-    (= join-id (+ id 3))
-    (or
-      (and (= yes-id (+ id 1)) (= no-id (+ id 2)))
-      (and (= yes-id (+ id 2)) (= no-id (+ id 1))))
     (>= instrs.len 2)
-    (match (ir.compiler-ir-instr-seq-borrow instrs 0)
-      [(Phi _ _ _) true]
-      [_ false])
+    (= (opt-bool-branch-use-count uses cond-var) 1)
     (match (ir.compiler-ir-instr-seq-borrow instrs (- instrs.len 2))
       [(BinOp dst op lhs rhs _)
         (and
@@ -44381,11 +44372,7 @@
                             (opt-join-select-var-shape?
                               uses
                               (& instrs)
-                              cond-var
-                              id
-                              (opt-join-select-label-id index yes)
-                              (opt-join-select-label-id index no)
-                              join-id)
+                              cond-var)
                             flip?
                             dst
                             cond-var
@@ -56897,7 +56884,8 @@
         [_ false])]
     [(UnOp _ aop av _)
       (match b
-        [(UnOp _ bop bv _) (and (opt-unop-eq aop bop) (opt-value-eq av bv))]
+        [(UnOp _ bop bv _)
+          (and (ir.compiler-ir-un-op-eq? (& aop) (& bop)) (opt-value-eq av bv))]
         [_ false])]
     [(CpuId _ aleaf asub areg)
       (match b
@@ -58459,7 +58447,7 @@
     ;; scans) are the long-trip shapes where unrolling pays.
     [(or (Mov _ _ _) (Cast _ _ _ _) (Bitcast _ _ _ _) (BinOp _ _ _ _ _)
          (UnOp _ _ _ _) (Gep _ _ _ _) (Load _ _ _) (LaneId _ _ _)
-         (Splat _ _ _ _) (VectorBinOp _) (VectorReduce _ _ _ _ _)
+         (Splat _ _ _ _) (VectorBinOp _) (VectorUnOp _) (VectorReduce _ _ _ _ _)
          (VectorCompare _) (MaskBinOp _ _ _ _ _) (Select _)
          (VectorLoad _ _ _ _ _) (BoundsCheck _ _ _))
       true]
@@ -64741,6 +64729,7 @@
          (VectorLoad dst _ _ _ _))
       dst]
     [(VectorBinOp payload-box) (deref payload-box).dst]
+    [(VectorUnOp payload-box) (deref payload-box).dst]
     [(VectorCompare payload-box) (deref payload-box).dst]
     [(Select payload-box) (deref payload-box).dst]
     [_ fallback]))
@@ -65340,12 +65329,13 @@
 ;; masks, slot addressing, and entry values are not).
 (define (opt-unroll-const-guard-exit-instr-ok? [instr : (& ir.CompilerIrInstr)]) : bool
   (match instr
-    [(or (VectorBinOp _) (VectorPrefix _) (VectorReduce _ _ _ _ _)
-         (VectorCompare _) (Select _) (VectorLoad _ _ _ _ _) (VectorStore _)
-         (PredicatedStore _) (PredicatedLoad _) (GatherLoad _) (VectorShuffle _)
-         (TailMask _ _ _ _) (AddrOf _ _ _) (Alloc _ _) (LaneId _ _ _)
-         (MaskBinOp _ _ _ _ _) (MaskNot _ _ _) (MaskReduce _ _ _ _) (SpmdCall _)
-         (EntryArgc _) (EntryArgv _) (EntryEnvp _))
+    [(or (VectorBinOp _) (VectorUnOp _) (VectorPrefix _)
+         (VectorReduce _ _ _ _ _) (VectorCompare _) (Select _)
+         (VectorLoad _ _ _ _ _) (VectorStore _) (PredicatedStore _)
+         (PredicatedLoad _) (GatherLoad _) (VectorShuffle _) (TailMask _ _ _ _)
+         (AddrOf _ _ _) (Alloc _ _) (LaneId _ _ _) (MaskBinOp _ _ _ _ _)
+         (MaskNot _ _ _) (MaskReduce _ _ _ _) (SpmdCall _) (EntryArgc _)
+         (EntryArgv _) (EntryEnvp _))
       false]
     [_ true]))
 
@@ -65839,9 +65829,9 @@
 
 (define (opt-unroll-simd-vector-instr? [instr : (& instr ir.CompilerIrInstr)]) : bool
   (match instr
-    [(or (LaneId _ _ _) (Splat _ _ _ _) (VectorBinOp _) (VectorReduce _ _ _ _ _)
-         (VectorCompare _) (MaskBinOp _ _ _ _ _) (Select _)
-         (VectorLoad _ _ _ _ _) (VectorStore _))
+    [(or (LaneId _ _ _) (Splat _ _ _ _) (VectorBinOp _) (VectorUnOp _)
+         (VectorReduce _ _ _ _ _) (VectorCompare _) (MaskBinOp _ _ _ _ _)
+         (Select _) (VectorLoad _ _ _ _ _) (VectorStore _))
       true]
     [_ false]))
 
@@ -66402,7 +66392,7 @@
               (if (= index (- last 1))
                 (+= stores 1)
                 (return 0))]
-            [(or (VectorBinOp _) (Mov _ _ _)) unit]
+            [(or (VectorBinOp _) (VectorUnOp _) (Mov _ _ _)) unit]
             [_ (return 0)]))
         (if (and (>= loads 2) (= stores 1))
           4
@@ -99592,11 +99582,12 @@
     [(TailCallIndirect _ _ _) 4]
     [(CallCAbiStoreResult _) 5]
     [(CallIndirectCAbiStoreResult _) 6]
-    [(or (LaneId _ _ _) (Splat _ _ _ _) (VectorBinOp _) (VectorPrefix _)
-         (VectorReduce _ _ _ _ _) (VectorCompare _) (VectorLoad _ _ _ _ _)
-         (VectorStore _) (VectorShuffle _) (PredicatedStore _)
-         (PredicatedLoad _) (GatherLoad _) (MaskBinOp _ _ _ _ _) (MaskNot _ _ _)
-         (MaskReduce _ _ _ _) (Select _) (TailMask _ _ _ _))
+    [(or (LaneId _ _ _) (Splat _ _ _ _) (VectorBinOp _) (VectorUnOp _)
+         (VectorPrefix _) (VectorReduce _ _ _ _ _) (VectorCompare _)
+         (VectorLoad _ _ _ _ _) (VectorStore _) (VectorShuffle _)
+         (PredicatedStore _) (PredicatedLoad _) (GatherLoad _)
+         (MaskBinOp _ _ _ _ _) (MaskNot _ _ _) (MaskReduce _ _ _ _) (Select _)
+         (TailMask _ _ _ _))
       7]
     [(or (EntryArgc _) (EntryArgv _) (EntryEnvp _)) 8]
     [(or (CpuId _ _ _ _) (Xgetbv _ _)) 9]

@@ -1,12 +1,8 @@
 ;; Versioned native-link wire values. Only the manifest/profile codec consumes
 ;; this strategy; stdlib.serialize owns the typed aggregate traversal.
 (import stdlib.comptime)
-(import stdlib.clone)
-(import stdlib.eq)
 (import stdlib.iterator)
 (import stdlib.string)
-(import stdlib.vector)
-(import stdlib.sort)
 
 (defenum Value
   (Null)
@@ -70,17 +66,6 @@
   (len i64)
   (links FieldLinks))
 
-(defstruct OrderKey
-  (key String)
-  (index i64))
-
-(clone.gen-clone OrderKey)
-
-(eq.gen OrderKey)
-
-(import (vector.vector OrderKey) as order_keys)
-(import (sort.vec OrderKey) as order_sort)
-
 (define (key-less? [a : (& a str)] [b : (& b str)]) : bool
   (let
     [i : i64 0]
@@ -95,21 +80,55 @@
       (set! i (+ i 1)))
     (< an bn)))
 
-(define (order-key-less? [a : OrderKey] [b : OrderKey]) : bool
-  (key-less? (& a.key) (& b.key)))
+(define (merge-key-order!
+  [keys : (& (__tl_dyn-array String))]
+  [indices : (&mut (__tl_dyn-array i64))]
+  [scratch : (&mut (__tl_dyn-array i64))]
+  [start : i64]
+  [end : i64]) : unit
+  (when (<= (- end start) 1) (return unit))
+  (let
+    [middle : i64 (+ start (/ (- end start) 2))]
+    (merge-key-order! keys indices scratch start middle)
+    (merge-key-order! keys indices scratch middle end)
+    (when
+      (key-less?
+        (& (array-ref keys (array-ref indices middle)))
+        (& (array-ref keys (array-ref indices (- middle 1)))))
+      (let
+        [left : i64 start]
+        [right : i64 middle]
+        [out : i64 start]
+        (while (< out end)
+          (if (or
+            (>= left middle)
+            (and
+              (< right end)
+              (key-less?
+                (& (array-ref keys (array-ref indices right)))
+                (& (array-ref keys (array-ref indices left))))))
+            (begin
+              (set! (array-ref scratch out) (array-ref indices right))
+              (set! right (+ right 1)))
+            (begin
+              (set! (array-ref scratch out) (array-ref indices left))
+              (set! left (+ left 1))))
+          (set! out (+ out 1)))
+        (set! out start)
+        (while (< out end)
+          (set! (array-ref indices out) (array-ref scratch out))
+          (set! out (+ out 1)))))))
 
+;; Sort the permutation against borrowed keys. Taking the left run on ties
+;; preserves the source order of duplicate keys.
 (define (key-order [keys : (& (__tl_dyn-array String))]) : (__tl_dyn-array i64)
   (let
     [count (array-length keys)]
-    [keyed (order_keys.with-capacity count)]
     [indices (__tl_make-array i64 count)]
+    [scratch (__tl_make-array i64 count)]
     (for [i (iterator.range 0 count)]
-      (order_keys.push-ref!
-        (&mut keyed)
-        (OrderKey (string.copy (& (array-ref keys i))) i)))
-    (order_sort.sort! (&mut keyed) order-key-less?)
-    (for [i (iterator.range 0 count)]
-      (set! (array-ref indices i) (array-ref keyed.slots i).index))
+      (set! (array-ref indices i) i))
+    (merge-key-order! keys (&mut indices) (&mut scratch) 0 count)
     indices))
 
 (define (prepend-value [value : Value] [rest : ValueList]) : ValueList

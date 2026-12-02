@@ -1690,6 +1690,13 @@
       (let
         [node : cst.FormatCst
           (owned_view.compiler-owned-array-element-shared-view slots index)]
+        ;; Flattening a legacy binding list may remove the delimiter between
+        ;; two comments. Keep the second comment on a separate line.
+        (when
+          last-comment
+          (match node
+            [(Comment text true) (set! node (Comment text false))]
+            [_ unit]))
         (set!
           out
           (format-rules-layout-let-item

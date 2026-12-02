@@ -253,14 +253,15 @@
         (let
           [text : String (tokens.format-token-text tok)]
           [n : i64 (string.string-length text)]
-          [spelling : String
-            (if (= (string.string-ref text (- n 1)) '\r')
-              (string.substring text 0 (- n 1))
-              text)]
+          [end : i64 n]
+          (while (and (> end 0) (= (string.string-ref text (- end 1)) '\r'))
+            (-= end 1))
           (Ok
             (Parsed
               (Comment
-                spelling
+                (if (= end n)
+                  text
+                  (string.substring text 0 end))
                 (tokens.format-comment-trailing? (& stream) idx))
               (+ idx 1))))]
       [(fmt-prefix-tag? tag)

@@ -163,6 +163,22 @@ step fmt-comment-attachment-delimiters
 run check "{{dir}}/lf.tl"
 stderr empty
 
+case fmt-legacy-let-adjacent-comments
+sh printf '; header\r\r\n(define (main) : i64 (let ([x : i64 2] ; A\n) ; B\n x))' > "{{dir}}/main.tl"
+file -n expected
+; header
+(define (main) : i64
+  (let
+    [x : i64 2] ; A
+    ; B
+    x))
+end-file
+run fmt "{{dir}}/main.tl"
+same "{{dir}}/main.tl" "{{dir}}/expected"
+step fmt-legacy-let-adjacent-comments-check
+run fmt --check "{{dir}}/main.tl"
+stderr empty
+
 # The formatter is target-independent but accepts the shared selection flags.
 case fmt-cfg-target
 file main.tl

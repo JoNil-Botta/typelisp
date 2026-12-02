@@ -66,21 +66,47 @@
       (>= raw 0)
       (let
         [info (tc.tc-call-builtin-name ctx env raw count)]
+        ;; A dotted import can receive a builtin helper signature during
+        ;; typechecking while lowering calls the resolved stdlib declaration.
+        [imported-helper?
+          (and
+            (> info.arm 0)
+            (!= info.name-id info.lookup-id)
+            (tc.tc-stdlib-string-qualified-helper-id?
+              (tc.tc-context-structural-session ctx)
+              info.lookup-id
+              (tc.tc-qualified-name-base-id info.lookup-id)
+              ""))]
+        ;; Bare string helpers can select a primitive in expression lowering
+        ;; or a declaration in direct tail-call lowering. A checked signature
+        ;; alone cannot choose between them.
+        [bare-helper?
+          (and
+            (> info.arm 0)
+            (= info.name-id info.lookup-id)
+            (tc.tc-stdlib-string-exported-helper-base-id? info.name-id))]
+        [declared
+          (if (or imported-helper? bare-helper?)
+            (tc.tc-selected-call-declared-function ctx env raw)
+            info.declared)]
         (when
           (and
-            (< info.declared 0)
+            (< declared 0)
             (tc.tc-selected-call-constructor? ctx env raw (& info)))
           (return unit))
         (when
-          (>= info.declared 0)
+          (>= declared 0)
           (let
             [table (tc.tc-context-symbols ctx)]
-            (match (symbols.compiler-symbols-decl-at-index table info.declared)
+            (match (symbols.compiler-symbols-decl-at-index table declared)
               [(Ok decl)
                 (match decl
                   [(or (DefFn _ name _ _ _ _) (Extern _ name _ _ _))
                     (io.print
-                      "call\t{}\t{}:{}\n"
+                      "{}\t{}\t{}:{}\n"
+                      (if bare-helper?
+                        "unresolved-call"
+                        "call")
                       (owner)
                       (match decl
                         [(Extern _ _ _ _ _) "extern"]
@@ -89,14 +115,18 @@
                         name
                         (symbols.compiler-symbols-owner-module-id-at-index-or
                           table
-                          info.declared
+                          declared
                           -1)))]
                   [_
                     (io.panic "proof-ledger: invalid resolved call declaration")])]
               [(Err message) (io.panic message)]))
-          (return unit))
+          (unless bare-helper? (return unit)))
         (when
-          (> info.arm 0)
+          (and
+            (> info.arm 0)
+            (not imported-helper?)
+            (not
+              (and bare-helper? (tc.tc-declared-name-unresolved? ctx env raw))))
           (io.print "operation\t{}\tsurface:{}\n" (owner) (field (& info.name)))
           (return unit))))
     (match (tc.tc-expr-id-maybe-span (tc.tc-context-expr-bases ctx) head)
@@ -191,7 +221,13 @@
             [(Call head args) (call ctx env head args.len)]
             [_
               (let
-                [surface (tc.macro-expr-uniform-head-id (& expr))]
+                ;; Macro reflection uses builder names for some checked AST
+                ;; variants. Record the operation selected by the parser.
+                [surface
+                  (match (& expr)
+                    [(Replace _ _) (intern.intern "replace!")]
+                    [(Unary (Neg) _) (intern.intern "neg")]
+                    [_ (tc.macro-expr-uniform-head-id (& expr))])]
                 (when
                   (>= surface 0)
                   (io.print

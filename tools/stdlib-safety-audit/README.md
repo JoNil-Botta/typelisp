@@ -67,8 +67,18 @@ The observer consumes final typechecker declaration and expression events.
 Direct callees use the checker's call classifier and indexed symbol declaration.
 Recognized constructors introduce no function edge. Unsupported call heads
 produce a blocked site. Generated declarations retain their compiler provenance.
+Dotted string helper imports resolve to the declaration owner, including
+through a renamed import. A bare helper can have a checked primitive
+signature and a declaration available to tail-call lowering. In that case
+the graph records the checked operation and an `unresolved-call` naming the
+candidate declaration. This blocks closure proofs for callers until the
+lowered route is known. A private array or box AST operation can also arise
+from public place syntax such as indexed assignment or dereference. The AST
+alone cannot recover the source spelling at those sites.
+
 The compiler's normalized expression-head and builtin dispatch functions
-supply operation spellings. Operation observations include ordinary language
+supply operation spellings. Unary negation and place replacement use the parser’s
+`neg` and `replace!` identities. Operation observations include ordinary language
 forms and have partial expression coverage. A declaration's unsafe effect and
 an external symbol's ABI identity are separate facts.
 

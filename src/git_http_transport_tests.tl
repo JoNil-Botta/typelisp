@@ -153,6 +153,29 @@
       "7bb6e7ec6ef853bd211c00987d0cb833789ccbc8e40200021700dc0cdf63038937614872"
       "eb6dcd5302a78441698230303036012a30303030")))
 
+;: `git http-backend` upload-pack result for `gh-ls-request` (145 bytes).
+(define gh-ls-refs : String
+  (gh-unhex
+    (str_cat.str-cat
+      "303035306638623561306134613134623163303362393238383161663937323933306364"
+      "393361646634613620484541442073796d7265662d7461726765743a726566732f686561"
+      "64732f6d61696e0a30303364663862356130613461313462316330336239323838316166"
+      "3937323933306364393361646634613620726566732f68656164732f6d61696e0a303030"
+      "30")))
+
+;: The v2 ls-refs request an ls-refs session plans for `gh-ls-prefixes`.
+(define gh-ls-request : String
+  (str_cat.str-cat
+    (gh-pkt "command=ls-refs\n")
+    (gh-pkt "object-format=sha1\n")
+    "0001"
+    (gh-pkt "peel\n")
+    (gh-pkt "symrefs\n")
+    (gh-pkt "unborn\n")
+    (gh-pkt "ref-prefix HEAD\n")
+    (gh-pkt "ref-prefix refs/heads/\n")
+    "0000"))
+
 ;: The pack both fetch results carry on sideband 1 (180 bytes).
 (define gh-pack : String
   (gh-unhex
@@ -203,6 +226,10 @@
   0)
 (define gh-steps : i64
   0)
+(define gh-refs-out : String
+  "")
+(define gh-chosen : String
+  "")
 (define gh-interrupt-at : i64
   -1)
 (define gh-interrupt : exchange.HttpExchangeControl
@@ -223,6 +250,8 @@
   (set! gh-progress 0)
   (set! gh-shallow 0)
   (set! gh-steps 0)
+  (set! gh-refs-out "")
+  (set! gh-chosen "")
   (set! gh-interrupt-at -1)
   (set! gh-gate -1)
   (set! gh-gate-sent 0)
@@ -364,6 +393,7 @@
     [(InvalidLengthHex) "InvalidLengthHex"]
     [(MissingAdvertisement) "MissingAdvertisement"]
     [(MalformedAdvertisement) "MalformedAdvertisement"]
+    [(MalformedRef) "MalformedRef"]
     [(UnexpectedPacket) "UnexpectedPacket"]
     [_ "Other"]))
 
@@ -386,7 +416,7 @@
       (str_cat.str-cat "Status:" (gh-kind-name kind) ":" (gh-decimal code))]
     [(GitHttpMediaType kind) (str_cat.str-cat "MediaType:" (gh-kind-name kind))]
     [(GitHttpServicePreamble) "ServicePreamble"]
-    [(GitHttpTrailingAdvertisement) "TrailingAdvertisement"]
+    [(GitHttpTrailingResponse) "TrailingResponse"]
     [(GitHttpBodyLimit kind) (str_cat.str-cat "BodyLimit:" (gh-kind-name kind))]
     [(GitHttpCancelled kind) (str_cat.str-cat "Cancelled:" (gh-kind-name kind))]
     [(GitHttpTimedOut kind) (str_cat.str-cat "TimedOut:" (gh-kind-name kind))]
@@ -421,6 +451,35 @@
       [_ (exchange.HttpExchangeCancel)])
     (exchange.HttpExchangeContinue)))
 
+;: Record listed refs as `name=id[->target]` and choose the id of
+;: `refs/heads/main` as the want.
+(define (gh-record-refs [refs : (& refs (__tl_dyn-array proto.GitLsRef))]) : unit
+  (for [index (iterator.range 0 (array-length refs))]
+    (match (& (array-ref refs index))
+      [(Ref ref)
+        (when
+          (string.eq (& ref.name) "refs/heads/main")
+          (set! gh-chosen (string.copy (& ref.id.hex))))
+        (set!
+          gh-refs-out
+          (str_cat.str-cat
+            (string.copy (& gh-refs-out))
+            (string.copy (& ref.name))
+            "="
+            (string.copy (& ref.id.hex))
+            (if ref.has-symref
+              (str_cat.str-cat "->" (string.copy (& ref.symref-target)))
+              "")
+            ","))]
+      [(Unborn name _)
+        (set!
+          gh-refs-out
+          (str_cat.str-cat
+            (string.copy (& gh-refs-out))
+            "unborn "
+            (string.copy name)
+            ","))])))
+
 ;: Drive a fetch to its end. Pack bytes, progress and shallow events are
 ;: recorded; the result names the facts and connection disposition, or the
 ;: error.
@@ -442,6 +501,14 @@
       (gh-require (string.eq (& id.hex) (& gh-want)) "shallow boundary")
       (set! gh-shallow (+ gh-shallow 1))
       (gh-drive (gh.git-http-step transport (gh-control)))]
+    [(GitHttpRefs refs transport)
+      (gh-record-refs (& refs))
+      (gh-drive (gh.git-http-step transport (gh-control)))]
+    [(GitHttpNeedWants transport)
+      (let
+        [wants : (__tl_dyn-array String) (__tl_make-array String 0)]
+        (__tl_array-push! wants (string.copy (& gh-chosen)))
+        (gh-drive (gh.git-http-want transport wants)))]
     [(GitHttpComplete facts disposition)
       (str_cat.str-cat
         (gh-facts-name (& facts))
@@ -491,6 +558,25 @@
     (gh.git-http-default-limits)
     (proto.git-protocol-default-limits)
     1))
+
+;: Fetch `refs/heads/main` after listing `HEAD` and `refs/heads/`.
+(define (gh-fetch-ls) : String
+  (match (gh.git-http-endpoint (& (gh-url "http://example.test/repo.git")))
+    [(Err) (io.panic "endpoint")]
+    [(Ok endpoint)
+      (let
+        [prefixes : (__tl_dyn-array String) (__tl_make-array String 0)]
+        (__tl_array-push! prefixes "HEAD")
+        (__tl_array-push! prefixes "refs/heads/")
+        (gh-drive
+          (gh.git-http-start
+            endpoint
+            (proto.git-session-new-ls-refs
+              (proto.GitLsRefsOptions prefixes true 65536)
+              (proto.GitFetchOptions true true false)
+              (proto.git-protocol-default-limits))
+            (gh.git-http-default-limits)
+            (gh-connection 1))))]))
 
 ;; --- HTTP responses ----------------------------------------------------------
 (define (gh-chunks [payload : (& payload str)] [size : i64]) : String
@@ -962,7 +1048,7 @@
           (= (% split 2) 0))
         (gh-good-result)
         split)
-      "TrailingAdvertisement"
+      "TrailingResponse"
       (str_cat.str-cat "v2 trailing advertisement, split " (gh-decimal split)))
     (gh-discovery-only "trailing advertisement"))
   (gh-is
@@ -972,7 +1058,7 @@
         false)
       (gh-good-result)
       65536)
-    "TrailingAdvertisement"
+    "TrailingResponse"
     "v0 trailing advertisement"))
 
 (define (gh-limits [request : i64] [discovery : i64] [response : i64]) : gh.GitHttpLimits
@@ -1178,3 +1264,151 @@
         (gh-require
           (proto.git-protocol-starts-with? (& full) (& gh-sent-1))
           "an interrupted fetch never repeats or splices a request")))))
+
+;; --- ls-refs -----------------------------------------------------------------
+;: The ls-refs flow over v2: discovery and the ls-refs result on connection 1
+;: (the result released once the ls-refs POST arrived), the fetch result on
+;: connection 2 once the fetch POST arrived.
+(define (gh-ls-script
+  [ls-result : String]
+  [fetch-result : String]
+  [split : i64]) : unit
+  (let
+    [ls-post : String (gh-post-request (& gh-ls-request) true)]
+    [fetch-post : String (gh-post-request (& gh-v2-request) true)]
+    (gh-reset-two
+      (gh-advert (& gh-v2-refs) (= (% split 2) 0))
+      ls-result
+      split
+      (+
+        (string.string-length (& gh-get-request))
+        (string.string-length (& ls-post))))
+    (set! gh-input-2 fetch-result)
+    (set! gh-gate-sent-2 (- (string.string-length (& fetch-post)) 1))))
+
+(define (gh-main-refs) : String
+  (str_cat.str-cat
+    "HEAD="
+    (string.copy (& gh-want))
+    "->refs/heads/main,refs/heads/main="
+    (string.copy (& gh-want))
+    ","))
+
+(test
+  git-http-v2-ls-refs-then-fetch-in-every-small-split
+  (for [split (iterator.range 1 18)]
+    (let
+      [chunked : bool (= (% split 3) 0)]
+      (gh-ls-script
+        (gh-result (& gh-ls-refs) chunked)
+        (gh-result (& gh-v2-fetch) (not chunked))
+        split)
+      (gh-is
+        (gh-fetch-ls)
+        "v2 deepen ofs-delta closed"
+        (str_cat.str-cat "ls-refs fetch, split " (gh-decimal split)))
+      (gh-is (string.copy (& gh-refs-out)) (gh-main-refs) "listed refs")
+      (gh-is
+        (string.copy (& gh-sent-1))
+        (str_cat.str-cat
+          (string.copy (& gh-get-request))
+          (gh-post-request (& gh-ls-request) true))
+        "GET and ls-refs POST bytes")
+      (gh-is
+        (string.copy (& gh-sent-2))
+        (gh-post-request (& gh-v2-request) true)
+        "fetch POST bytes on a fresh connection")
+      (gh-require (= gh-connects 1) "the closed ls-refs connection is replaced")
+      (gh-require (string.eq (& gh-pack-out) (& gh-pack)) "ls-refs pack bytes")
+      (gh-require
+        (and (= gh-closed-1 1) (= gh-closed-2 1))
+        "both connections closed once"))))
+
+(test
+  git-http-v0-ls-refs-lists-the-advertisement
+  (for [split (iterator.range 1 6)]
+    (gh-v0-script (= split 2) (* split 11))
+    (gh-is
+      (gh-fetch-ls)
+      "v0 deepen ofs-delta closed"
+      "v0 ls-refs fetch outcome")
+    (gh-is
+      (string.copy (& gh-refs-out))
+      (str_cat.str-cat
+        "HEAD="
+        (string.copy (& gh-want))
+        ",refs/heads/main="
+        (string.copy (& gh-want))
+        ",")
+      "advertised refs (a v0 symref is only a capability)")
+    (gh-check-fetch false "v0 ls-refs")))
+
+(test
+  git-http-ls-refs-response-failures
+  (gh-ls-script
+    (gh-result (& (str_cat.str-cat (string.copy (& gh-ls-refs)) "0000")) false)
+    (gh-result (& gh-v2-fetch) false)
+    5)
+  (gh-is (gh-fetch-ls) "TrailingResponse" "bytes after the ls-refs flush")
+  (gh-require
+    (= (string.string-length (& gh-sent-2)) 0)
+    "no fetch POST after a trailing ls-refs response")
+  (gh-ls-script
+    (gh-result (& (str_cat.str-cat (string.copy (& gh-ls-refs)) "0000")) false)
+    (gh-result (& gh-v2-fetch) false)
+    65536)
+  (gh-is (gh-fetch-ls) "TrailingResponse" "trailing bytes in the same read")
+  (gh-ls-script
+    (gh-advert (& gh-ls-refs) false)
+    (gh-result (& gh-v2-fetch) false)
+    7)
+  (gh-is (gh-fetch-ls) "MediaType:upload-pack" "an ls-refs result media type")
+  (gh-ls-script
+    (gh-result (& (gh-drop-tail (string.copy (& gh-ls-refs)) 4)) true)
+    (gh-result (& gh-v2-fetch) false)
+    7)
+  (gh-is
+    (gh-fetch-ls)
+    "Protocol:upload-pack:TruncatedResponse"
+    "an ls-refs result without its flush")
+  (gh-ls-script
+    (gh-result
+      (&
+        (str_cat.str-cat
+          (gh-pkt
+            (str_cat.str-cat (string.copy (& gh-want)) " refs/heads/../x\n"))
+          "0000"))
+      false)
+    (gh-result (& gh-v2-fetch) false)
+    7)
+  (gh-is
+    (gh-fetch-ls)
+    "Protocol:upload-pack:MalformedRef"
+    "an invalid ref name"))
+
+(test
+  git-http-ls-refs-cancellation-at-every-step
+  (gh-ls-script
+    (gh-result (& gh-ls-refs) false)
+    (gh-result (& gh-v2-fetch) false)
+    17)
+  (gh-is (gh-fetch-ls) "v2 deepen ofs-delta closed" "uninterrupted ls-refs run")
+  (let
+    [total : i64 gh-steps]
+    (for [at (iterator.range 1 total)]
+      (gh-ls-script
+        (gh-result (& gh-ls-refs) false)
+        (gh-result (& gh-v2-fetch) false)
+        17)
+      (set! gh-interrupt-at at)
+      (let
+        [outcome : String (gh-fetch-ls)]
+        (gh-require
+          (proto.git-protocol-starts-with? (& outcome) "Cancelled:")
+          (str_cat.str-cat
+            "ls-refs interrupted at "
+            (gh-decimal at)
+            ": "
+            outcome))
+        (gh-require (= gh-closed-1 1) "connection 1 closed once")
+        (gh-require (<= gh-closed-2 1) "connection 2 closed at most once")))))

@@ -1,18 +1,20 @@
 ;; git_http_transport_core.tl - The #7074 Git fetch session over smart HTTP
 ;; (#7079).
 ;;
-;; One fetch is two HTTP/1.1 exchanges on caller-supplied connections: a
-;; `GET <repo>/info/refs?service=git-upload-pack` discovery request sent with
-;; `Git-Protocol: version=2`, then one `POST <repo>/git-upload-pack` carrying
-;; the session's exact-want request. Protocol v2 is used when the server
-;; advertises it, otherwise the session's v0/v1 subset; a v0/v1 POST never
-;; carries `Git-Protocol`. Statuses, media types and the smart-HTTP service
-;; preamble are checked, both bodies are bounded, and pack bytes are delivered
-;; as each sideband packet is decoded.
+;; One fetch is two or three HTTP/1.1 exchanges on caller-supplied
+;; connections: a `GET <repo>/info/refs?service=git-upload-pack` discovery
+;; request sent with `Git-Protocol: version=2`, for an ls-refs session over v2
+;; a `POST <repo>/git-upload-pack` carrying the ls-refs request, then one such
+;; POST carrying the session's exact-want request. Protocol v2 is used when the
+;; server advertises it, otherwise the session's v0/v1 subset; a v0/v1 POST
+;; never carries `Git-Protocol`. Statuses, media types and the smart-HTTP
+;; service preamble are checked, every body is bounded, and pack bytes are
+;; delivered as each sideband packet is decoded.
 ;;
 ;; The adapter performs no I/O of its own and no retry: the caller drives
 ;; `git-http-step` on readiness exactly as an exchange step, and supplies a
-;; fresh connection when the discovery response closed its own. Redirects and
+;; fresh connection when a response closed the connection the next request
+;; needs. Redirects and
 ;; authentication challenges are typed failures. Errors carry no URL, header
 ;; or server byte except remote `ERR` text, which the session sanitizes and
 ;; bounds.
@@ -139,7 +141,7 @@
   (GitHttpStatus GitHttpRequestKind i64)
   (GitHttpMediaType GitHttpRequestKind)
   (GitHttpServicePreamble)
-  (GitHttpTrailingAdvertisement)
+  (GitHttpTrailingResponse)
   (GitHttpBodyLimit GitHttpRequestKind)
   (GitHttpCancelled GitHttpRequestKind)
   (GitHttpTimedOut GitHttpRequestKind)
@@ -200,7 +202,8 @@
   (stage GitHttpStage (:opaque) (:owned)))
 
 ;: Wait on `interest` (Advance: step again at once), supply a connection with
-;: `git-http-connect`, take one session event, or finish. `Complete` hands
+;: `git-http-connect`, supply wants with `git-http-want` after the listed
+;: `Refs` of an ls-refs session, take one session event, or finish. `Complete` hands
 ;: back the upload-pack response's connection disposition.
 (defenum GitHttpStep
   (:cleanup git-http-drop-step)
@@ -209,6 +212,8 @@
   (GitHttpPack String GitHttpTransport (:owned))
   (GitHttpProgress String GitHttpTransport (:owned))
   (GitHttpShallow git_object.GitObjectId GitHttpTransport (:owned))
+  (GitHttpRefs (__tl_dyn-array proto.GitLsRef) GitHttpTransport (:owned))
+  (GitHttpNeedWants GitHttpTransport (:owned))
   (GitHttpComplete
     proto.GitFetchFacts
     exchange.HttpExchangeDisposition
@@ -261,6 +266,17 @@
         0
         "")
       (GitHttpIdle connection))))
+
+;: Give an ls-refs session the wants `GitHttpNeedWants` asked for.
+(define (git-http-want
+  [transport : GitHttpTransport]
+  [wants : (__tl_dyn-array String)]) : GitHttpStep
+  (let
+    [state : GitHttpState transport.state]
+    [stage : GitHttpStage transport.stage]
+    (proto.git-session-want! (&mut state.session) wants)
+    (set! state.drain true)
+    (git-http-advance state stage)))
 
 ;: Give the transport the fresh connection `GitHttpNeedConnection` asked for.
 (define (git-http-connect
@@ -589,8 +605,7 @@
         (set! error (GitHttpFaulted kind (GitHttpFaultIo)))]
       [(> state.received (git-http-body-limit (& state)))
         (set! error (GitHttpBodyLimit kind))]
-      [(and (not state.upload) state.planned)
-        (set! error (GitHttpTrailingAdvertisement))]
+      [state.planned (set! error (GitHttpTrailingResponse))]
       [else (set! failed false)])
     (when
       failed
@@ -637,33 +652,29 @@
       [(Failed error) (GitHttpFailed (GitHttpProtocol kind error))]
       [_ (GitHttpFailed (GitHttpProtocol kind (TruncatedResponse)))])))
 
-;: A response body ended cleanly.
+;: A response body ended cleanly. A planned request goes next, on the same
+;: connection when it stays open.
 (define (git-http-end
   [state : GitHttpState]
   [disposition : exchange.HttpExchangeDisposition]) : GitHttpStep
   (cond
-    [state.upload
-      (if state.complete
-        (GitHttpComplete
-          (proto.git-session-facts (& state.session))
-          disposition)
-        (begin
-          (exchange.exchange-drop-disposition disposition)
-          (git-http-truncated state)))]
-    [(not state.preamble)
+    [(and (not state.upload) (not state.preamble))
       (exchange.exchange-drop-disposition disposition)
       (GitHttpFailed (GitHttpServicePreamble))]
-    [(not state.planned)
-      (exchange.exchange-drop-disposition disposition)
-      (git-http-truncated state)]
-    [else
+    [state.planned
       (set! state.upload true)
+      (set! state.planned false)
       (set! state.received 0)
       (match disposition
         [(HttpExchangeReusable connection)
           (git-http-advance state (GitHttpIdle connection))]
         [(HttpExchangeClosed)
-          (GitHttpNeedConnection (GitHttpTransport state (GitHttpDisconnected)))])]))
+          (GitHttpNeedConnection (GitHttpTransport state (GitHttpDisconnected)))])]
+    [(and state.upload state.complete)
+      (GitHttpComplete (proto.git-session-facts (& state.session)) disposition)]
+    [else
+      (exchange.exchange-drop-disposition disposition)
+      (git-http-truncated state)]))
 
 (define (git-http-body
   [state : GitHttpState]
@@ -684,8 +695,9 @@
         (GitHttpFailed
           (git-http-exchange-error (git-http-kind (& state)) error))])))
 
-;: The session planned its request. The advertisement must have ended at the
-;: packet that completed it, and the request must fit the bounds.
+;: The session planned its next request (ls-refs or fetch). The response so
+;: far must have ended at the packet that completed it, and the request must
+;: fit the bounds. It is sent once the current response body ends.
 (define (git-http-planned
   [state : GitHttpState]
   [stage : GitHttpStage]
@@ -695,7 +707,7 @@
     (cond
       [(> (pkt.git-pkt-reader-available (& state.session.reader)) 0)
         (git-http-drop-stage stage)
-        (GitHttpFailed (GitHttpTrailingAdvertisement))]
+        (GitHttpFailed (GitHttpTrailingResponse))]
       [(or
         (> facts.want-count state.session.limits.max-refs)
         (> (string.string-length (& request)) state.limits.max-request-bytes))
@@ -727,6 +739,13 @@
     [(PackBytes bytes) (GitHttpPack bytes (GitHttpTransport state stage))]
     [(Progress text) (GitHttpProgress text (GitHttpTransport state stage))]
     [(Shallow id) (GitHttpShallow id (GitHttpTransport state stage))]
+    [(Refs refs)
+      (if (> (pkt.git-pkt-reader-available (& state.session.reader)) 0)
+        (begin
+          (git-http-drop-stage stage)
+          (GitHttpFailed (GitHttpTrailingResponse)))
+        (GitHttpRefs refs (GitHttpTransport state stage)))]
+    [(NeedWants) (GitHttpNeedWants (GitHttpTransport state stage))]
     [(Complete _)
       (set! state.complete true)
       (set! state.drain false)

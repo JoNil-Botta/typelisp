@@ -14,6 +14,11 @@
       [sample : i32 (array-ref samples i)]
       (when (> sample baseline) (set! (array-ref output i) (- sample baseline))))))
 
+;; Prefilled into every output slot past the batch. Deviations of 16-bit
+;; samples stay within +/-65535, so no kernel lane can ever write this value.
+(define (unused-slot) : i32
+  (cast 2147483647 : i32))
+
 ;; Plain loop that the SPMD kernel's output must match lane for lane.
 (define (scalar-deviation [sample : i32] [baseline : i32]) : i32
   (if (> sample baseline)
@@ -59,17 +64,24 @@
           (/ sum count))]
       [lane-baseline : i32 (cast baseline : i32)]
       [output : (Array i32 64) (make-array i32 64)]
+      (for [i (iterator.range count (length output))]
+        (set! (array-ref output i) (unused-slot)))
       (remove-baseline!
         (slice-view lanes 0 count)
         (slice-mut-view output 0 count)
         lane-baseline)
-      (for [i (iterator.range 0 count)]
+      ;; Slots past count must keep the prefill: a masked-off tail lane that
+      ;; still stores would overwrite them.
+      (for [i (iterator.range 0 (length output))]
         (let
-          [expected : i32 (scalar-deviation (array-ref lanes i) lane-baseline)]
+          [expected : i32
+            (if (< i count)
+              (scalar-deviation (array-ref lanes i) lane-baseline)
+              (unused-slot))]
           (unless
             (= (array-ref output i) expected)
             (io.eprintln
-              "samplegate: SPMD deviation {} differs from scalar {} at reading {}"
+              "samplegate: SPMD output {} differs from scalar {} at slot {}"
               (array-ref output i)
               expected
               (+ i 1))

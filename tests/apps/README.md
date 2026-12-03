@@ -70,7 +70,10 @@ with the address and length of the readings.
 
 The app copies the readings into `i32` lanes, so its `foreach` kernel runs
 four-lane SSE2 gangs. It then recomputes every deviation with a plain scalar
-loop. If a lane differs, the app prints both values to stderr and exits `3`.
+loop. Output slots past the batch are prefilled with a sentinel no lane can
+produce and must keep it, so a masked-off tail lane that still stores is caught.
+If any of the 64 slots differs, the app prints both values to stderr and exits
+`3`.
 The scenario builds the package once at each of `--opt-level 0`, `1` and `2`
 and runs the same three batches against fixed stdout oracles. The scenario
 compiles the C provider once.

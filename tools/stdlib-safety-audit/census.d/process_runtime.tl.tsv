@@ -1,4 +1,5 @@
 predicate	stdlib/process_runtime.tl	process-linux-test-hooks	evidence
 predicate	stdlib/process_runtime.tl	process-windows-test-hooks	evidence
+predicate	stdlib/process_runtime.tl	test	evidence
 predicate	stdlib/process_runtime.tl	windows	target
 source	stdlib/process_runtime.tl

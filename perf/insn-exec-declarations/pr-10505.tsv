@@ -1,0 +1,2 @@
+benchmark/typelisp/asm_render	+3150000	static inliner dispatch spine now admits routing blocks with calls, so asm_next_operand inlines asm-tok-next: one extra r12 callee-save and a lost +2 merge; +3109530 Ir (+0.452%) in PR CI against main; json_parse -4.20%, search_bitboard_ab -2.86%, sccp -0.47%, gvn -0.37%
+benchmark/typelisp/regex_pikevm	+200	static inliner dispatch spine now admits routing blocks with calls, changing one inlined routing path in regex_pikevm: +117 Ir (+0.000025%) in PR CI against main

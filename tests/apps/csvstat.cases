@@ -310,7 +310,7 @@ sh sed 's/^rows	/records	/' "{{dir}}/csvstat/expected/scores.stdout" > "{{dir}}/
 test -n "$(grep '^records	4$' "{{dir}}/edited.stdout")"
 step interrupt
 sh : > "{{dir}}/release" && CCV_release=$(cc_native_path "{{dir}}/release")
-sh app_interrupt_contained "{{root}}" "{{dir}}/csvstat" "{{dir}}/interrupted" 10 -- env TYPELISP_PACKAGE_LOCK_TEST_PAUSE=after-admission TYPELISP_PACKAGE_LOCK_TEST_RELEASE_FILE="{{release}}" "{{compiler}}" build
+sh app_interrupt_contained "{{root}}" "{{dir}}/csvstat" "{{dir}}/interrupted" 5 -- env TYPELISP_PACKAGE_LOCK_TEST_PAUSE=after-admission TYPELISP_PACKAGE_LOCK_TEST_RELEASE_FILE="{{release}}" "{{compiler}}" build
 test -f "{{dir}}/release.ready"
 sh rm "{{dir}}/release"
 sh find "{{dir}}/csvstat/target" -type f -exec cksum {} + | LC_ALL=C sort > "{{dir}}/target.after"
@@ -340,7 +340,7 @@ run build
 stdout match ^Built .*csvstat
 step interrupt-run
 sh awk 'BEGIN { print "name,score"; for (i = 0; i < 6000; i++) printf "reading-%08d-%032d,%d\n", i, i, i }' > "{{dir}}/big.csv"
-sh app_interrupt_contained "{{root}}" "{{dir}}/csvstat" "{{dir}}/interrupted" 10 -- sh -c '{ cat "$1" && : > "$2"; exec sleep 60; } | "$3" run -- -' sh "{{dir}}/big.csv" "{{dir}}/consumed" "{{compiler}}"
+sh app_interrupt_contained "{{root}}" "{{dir}}/csvstat" "{{dir}}/interrupted" 5 -- sh -c '{ cat "$1" && : > "$2"; exec sleep 60; } | "$3" run -- -' sh "{{dir}}/big.csv" "{{dir}}/consumed" "{{compiler}}"
 test -f "{{dir}}/consumed"
 step recover
 run run -- data/scores.csv

@@ -1,0 +1,4 @@
+# Native integration cases: a cleanup struct cleans its owned fields and may hold a plain array without cleanup (#10387).
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+cleanup_owner_fields_owned_and_plain|all|0,1,2|tests/integration/cleanup_owner_fields/owned_and_plain.tl|21|-|-|-|-

@@ -1,0 +1,4 @@
+macro_location_projected|all|0,2|tests/integration/macro_instruction_locations/projected.tl|134|-|-|leaf.tl outer.tl|expected-stderr:tl: $CASEDIR/outer.tl:8:14: array index out of bounds: index=43 length=2\n
+macro_location_projected_ok|all|0,2|tests/integration/macro_instruction_locations/projected.tl|11|-|valid|leaf.tl outer.tl|-
+macro_location_slice|all|0,2|tests/integration/macro_instruction_locations/slice.tl|135|-|-|leaf.tl outer.tl|expected-stderr:tl: $CASEDIR/leaf.tl:9:22: integer division or remainder error: dividend=83 divisor=0\n
+macro_location_slice_ok|all|0,2|tests/integration/macro_instruction_locations/slice.tl|11|-|valid|leaf.tl outer.tl|-

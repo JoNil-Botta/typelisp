@@ -150,6 +150,12 @@
   (records (__tl_dyn-array HttpRedirectAuditRecord))
   (len i64))
 
+;: Proof of the exact method, URL identity and replay decision accepted by
+;: plan-redirect. Only the planner can issue it.
+(defstruct HttpRedirectApproval
+  (identity String (:opaque))
+  (action HttpRedirectBodyAction (:opaque)))
+
 ;: A fresh HTTP/1.1 exchange and the state for subsequent decisions.
 (defstruct HttpRedirectExchange
   (request HttpRedirectRequest)
@@ -158,7 +164,26 @@
   (head http.HttpSerializedRequestHead)
   (body-action HttpRedirectBodyAction)
   (history HttpRedirectHistory)
-  (audit HttpRedirectAudit))
+  (audit HttpRedirectAudit)
+  (approval HttpRedirectApproval (:opaque)))
+
+;: The request must still match the decision even when a caller subsequently
+;: edits a public plan field.
+(define (redirect-approval-matches? [plan : (& HttpRedirectExchange)]) : bool
+  (and
+    (= plan.body-action plan.approval.action)
+    (match plan.body-action
+      [(HttpRedirectBodyEmptyFixed)
+        (match (& plan.request.body-plan)
+          [(HttpRequestPlanFixed 0) true]
+          [_ false])]
+      [_
+        (match (& plan.request.body-plan)
+          [(HttpRequestPlanNone) true]
+          [_ false])])
+    (string.eq
+      plan.approval.identity
+      (redirect-identity (& plan.request.method) (& plan.request.url)))))
 
 ;: Responses and policy decisions that leave the current response as final.
 (defenum HttpRedirectNonFollow
@@ -441,10 +466,11 @@
   [request : (& request HttpRedirectRequest)]
   [destination : url.HttpUrl]
   [method : http.HttpMethod]
-  [body-action : HttpRedirectBodyAction]
+  [approval : HttpRedirectApproval]
   [policy : (& HttpRedirectPolicy)]
   [history : HttpRedirectHistory]) : HttpRedirectResult
   (let
+    [body-action : HttpRedirectBodyAction approval.action]
     [from-origin : url.HttpOrigin (url.http-url-origin (& request.url))]
     [to-origin : url.HttpOrigin (url.http-url-origin (& destination))]
     [from-key : String (url.http-origin-key (& from-origin))]
@@ -591,7 +617,8 @@
             head
             body-action
             history
-            audit))])))
+            audit
+            approval))])))
 
 ;: Evaluate one final response. A method-preserving redirect with a
 ;: nonempty or unknown-length body requires a structural replay factory.
@@ -732,6 +759,6 @@
                     request
                     destination
                     method
-                    action
+                    (HttpRedirectApproval next-key action)
                     policy
                     (HttpRedirectHistory identities))))]))))))

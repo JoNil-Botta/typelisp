@@ -654,11 +654,17 @@
   (Ok ast.AstProgram ast.AstDeclPathList)
   (Err (Box cdiag.CompilerDiagnostic)))
 
-(define (spec-diagnostic-at-expr [expr : (& ast.AstExpr)] [message : String])
+(define (spec-diagnostic-at-expr
+  [kind : cdiag.CompilerEmissionKind]
+  [expr : (& ast.AstExpr)]
+  [message : String])
   (:cold) : cdiag.CompilerDiagnostic
-  (match expr
-    [(Spanned _ span) (cdiag.compiler-diagnostic-from-ast-span "" span message)]
-    [_ (cdiag.compiler-diagnostic-at-start "" message)]))
+  (cdiag.compiler-diagnostic-emission
+    kind
+    (match expr
+      [(Spanned _ span)
+        (cdiag.compiler-diagnostic-from-ast-span "" span message)]
+      [_ (cdiag.compiler-diagnostic-at-start "" message)])))
 
 (define (spec-expr-maybe-span-with-owner
   [owner : (& owner SpecOwnerContext)]
@@ -2938,6 +2944,12 @@
   [b : (& b ast.AstTestMetadata)]) : bool
   (and
     (= (ast.ast-test-metadata-slow? a) (ast.ast-test-metadata-slow? b))
+    (=
+      (ast.ast-test-metadata-timeout-ms a)
+      (ast.ast-test-metadata-timeout-ms b))
+    (string.eq
+      (ast.ast-test-metadata-should-fail a)
+      (ast.ast-test-metadata-should-fail b))
     (match (ast.ast-test-metadata-ignore-reason a)
       [(No)
         (match (ast.ast-test-metadata-ignore-reason b)
@@ -3544,6 +3556,7 @@
               (Err
                 (box
                   (spec-diagnostic-at-expr
+                    (GeneratedIdentity)
                     (& head-expr)
                     "generated-decl: key expression must evaluate to String")))])]
         [(Err diag) (Err diag)]))))
@@ -3592,12 +3605,14 @@
   (:cold) : cdiag.CompilerDiagnostic
   (cdiag.compiler-diagnostic-with-note
     (cdiag.compiler-diagnostic-with-note
-      (cdiag.compiler-diagnostic-at-start
-        ""
-        (str_cat.str-cat
-          "generated-decl: duplicate generated key for "
-          (spec-place-shared-view item)
-          " has incompatible payload"))
+      (cdiag.compiler-diagnostic-emission
+        (GeneratedIdentity)
+        (cdiag.compiler-diagnostic-at-start
+          ""
+          (str_cat.str-cat
+            "generated-decl: duplicate generated key for "
+            (spec-place-shared-view item)
+            " has incompatible payload")))
       (str_cat.str-cat "conflicting generated item: " item))
     (str_cat.str-cat "generated identity: " key)))
 
@@ -3694,14 +3709,16 @@
                 (spec-generated-context-diagnostic-with-owner
                   owner
                   (&
-                    (spec-generated-origin-diagnostic-with-owner
-                      owner
-                      template
-                      (& args)
-                      (str_cat.str-cat
-                        "generated-decl: duplicate generated key for "
-                        (spec-place-shared-view item)
-                        " has incompatible payload")))
+                    (cdiag.compiler-diagnostic-emission
+                      (GeneratedIdentity)
+                      (spec-generated-origin-diagnostic-with-owner
+                        owner
+                        template
+                        (& args)
+                        (str_cat.str-cat
+                          "generated-decl: duplicate generated key for "
+                          (spec-place-shared-view item)
+                          " has incompatible payload"))))
                   generator
                   item
                   key)))))])))
@@ -3747,11 +3764,13 @@
           (spec-generated-context-diagnostic-with-owner
             owner
             (&
-              (spec-generated-origin-diagnostic-with-owner
-                owner
-                (& (gen-decl-runtime-template decl))
-                args
-                "generated-decl: generated payload must declare a visible item"))
+              (cdiag.compiler-diagnostic-emission
+                (GeneratedIdentity)
+                (spec-generated-origin-diagnostic-with-owner
+                  owner
+                  (& (gen-decl-runtime-template decl))
+                  args
+                  "generated-decl: generated payload must declare a visible item")))
             generator
             item
             meta-key)))]
@@ -3767,15 +3786,17 @@
               (spec-generated-context-diagnostic-with-owner
                 owner
                 (&
-                  (spec-generated-origin-diagnostic-with-owner
-                    owner
-                    (& (gen-decl-runtime-template decl))
-                    args
-                    (str_cat.str-cat
-                      "generated-decl: metadata item "
-                      (spec-place-shared-view item)
-                      " does not match payload "
-                      actual-name)))
+                  (cdiag.compiler-diagnostic-emission
+                    (GeneratedIdentity)
+                    (spec-generated-origin-diagnostic-with-owner
+                      owner
+                      (& (gen-decl-runtime-template decl))
+                      args
+                      (str_cat.str-cat
+                        "generated-decl: metadata item "
+                        (spec-place-shared-view item)
+                        " does not match payload "
+                        actual-name))))
                 generator
                 item
                 meta-key)))
@@ -4744,6 +4765,7 @@
       (Err
         (box
           (spec-diagnostic-at-expr
+            (RuntimeSubstitution)
             origin
             "cannot substitute compile-time String value into runtime expression")))]
     [(Unit) (Ok (spec-owner-expr-push owner (& (Literal (Unit)))))]
@@ -4751,6 +4773,7 @@
       (Err
         (box
           (spec-diagnostic-at-expr
+            (RuntimeSubstitution)
             origin
             (str_cat.str-cat
               "cannot substitute compile-time type value "
@@ -4760,126 +4783,147 @@
       (Err
         (box
           (spec-diagnostic-at-expr
+            (RuntimeSubstitution)
             origin
             "cannot substitute compile-time Expr value into runtime expression")))]
     [(or (ExprList _) (CapturedExprList _ _))
       (Err
         (box
           (spec-diagnostic-at-expr
+            (RuntimeSubstitution)
             origin
             "cannot substitute compile-time ExprList value into runtime expression")))]
     [(or (ExprClause _) (CapturedExprClause _ _))
       (Err
         (box
           (spec-diagnostic-at-expr
+            (RuntimeSubstitution)
             origin
             "cannot substitute compile-time ExprClause value into runtime expression")))]
     [(or (ExprClauseList _) (CapturedExprClauseList _ _))
       (Err
         (box
           (spec-diagnostic-at-expr
+            (RuntimeSubstitution)
             origin
             "cannot substitute compile-time ExprClauseList value into runtime expression")))]
     [(ExprBindingClause _)
       (Err
         (box
           (spec-diagnostic-at-expr
+            (RuntimeSubstitution)
             origin
             "cannot substitute compile-time ExprBindingClause value into runtime expression")))]
     [(ExprBindingClauseList _)
       (Err
         (box
           (spec-diagnostic-at-expr
+            (RuntimeSubstitution)
             origin
             "cannot substitute compile-time ExprBindingClauseList value into runtime expression")))]
     [(Pattern _)
       (Err
         (box
           (spec-diagnostic-at-expr
+            (RuntimeSubstitution)
             origin
             "cannot substitute compile-time Pattern value into runtime expression")))]
     [(PatternList _)
       (Err
         (box
           (spec-diagnostic-at-expr
+            (RuntimeSubstitution)
             origin
             "cannot substitute compile-time PatternList value into runtime expression")))]
     [(MatchArm _)
       (Err
         (box
           (spec-diagnostic-at-expr
+            (RuntimeSubstitution)
             origin
             "cannot substitute compile-time MatchArm value into runtime expression")))]
     [(MatchArmList _)
       (Err
         (box
           (spec-diagnostic-at-expr
+            (RuntimeSubstitution)
             origin
             "cannot substitute compile-time MatchArmList value into runtime expression")))]
     [(LetBinding _)
       (Err
         (box
           (spec-diagnostic-at-expr
+            (RuntimeSubstitution)
             origin
             "cannot substitute compile-time LetBinding value into runtime expression")))]
     [(LetBindingList _)
       (Err
         (box
           (spec-diagnostic-at-expr
+            (RuntimeSubstitution)
             origin
             "cannot substitute compile-time LetBindingList value into runtime expression")))]
     [(TypeInfo _)
       (Err
         (box
           (spec-diagnostic-at-expr
+            (RuntimeSubstitution)
             origin
             "cannot substitute compile-time TypeInfo value into runtime expression")))]
     [(TypeInfoBox _)
       (Err
         (box
           (spec-diagnostic-at-expr
+            (RuntimeSubstitution)
             origin
             "cannot substitute compile-time TypeInfo box value into runtime expression")))]
     [(TypeInfoList _)
       (Err
         (box
           (spec-diagnostic-at-expr
+            (RuntimeSubstitution)
             origin
             "cannot substitute compile-time TypeInfoList value into runtime expression")))]
     [(TypeField _ _)
       (Err
         (box
           (spec-diagnostic-at-expr
+            (RuntimeSubstitution)
             origin
             "cannot substitute compile-time TypeField value into runtime expression")))]
     [(TypeFieldList _)
       (Err
         (box
           (spec-diagnostic-at-expr
+            (RuntimeSubstitution)
             origin
             "cannot substitute compile-time TypeFieldList value into runtime expression")))]
     [(TypeVariantPayload _)
       (Err
         (box
           (spec-diagnostic-at-expr
+            (RuntimeSubstitution)
             origin
             "cannot substitute compile-time TypeVariantPayload value into runtime expression")))]
     [(TypeVariantPayloadList _)
       (Err
         (box
           (spec-diagnostic-at-expr
+            (RuntimeSubstitution)
             origin
             "cannot substitute compile-time TypeVariantPayloadList value into runtime expression")))]
     [(TypeVariant _ _)
       (Err
         (box
           (spec-diagnostic-at-expr
+            (RuntimeSubstitution)
             origin
             "cannot substitute compile-time TypeVariant value into runtime expression")))]
     [(TypeVariantList _)
       (Err
         (box
           (spec-diagnostic-at-expr
+            (RuntimeSubstitution)
             origin
             "cannot substitute compile-time TypeVariantList value into runtime expression")))]))
 
@@ -4966,15 +5010,17 @@
   [args : (& ast.AstExprList)]
   [templates : (& templates SpecTemplateEnv)]
   [state : (&mut state SpecState)]
-  [origin : (& ast.AstExpr)]) : ResultSpecSubExpr
+  [call-id : i64]) : ResultSpecSubExpr
   (match template
     [(Item _ module name-id params _ _ _)
       (let
         [name : String
           (spec_ci.intern-compat-state-str (spec-state-intern state) name-id)]
-        (match (spec-rewrite-specialized-args
+        (match (spec-rewrite-specialized-args-at
           (& params)
           args
+          0
+          call-id
           templates
           state
           (if (< alias 0)
@@ -4989,8 +5035,7 @@
                     template
                     (& values)
                     templates
-                    state
-                    origin))]
+                    state))]
               [callee : i64
                 (if (< alias 0)
                   specialized-name-id
@@ -5008,41 +5053,35 @@
                   runtime-args)))]
           [(Err diag) (Err diag)]))]))
 
-(define (spec-rewrite-specialized-args
-  [params : (& ast.AstParamList)]
-  [args : (& ast.AstExprList)]
-  [templates : (& templates SpecTemplateEnv)]
-  [state : (&mut state SpecState)]
-  [arg-module : i64]
-  [fn-name : String]) : ResultSpecArgs
-  (spec-rewrite-specialized-args-at
-    params
-    args
-    0
-    templates
-    state
-    arg-module
-    fn-name))
-
 (define (spec-rewrite-specialized-args-at
   [params : (& params ast.AstParamList)]
   [args : (& args ast.AstExprList)]
   [index : i64]
+  [call-id : i64]
   [templates : (& templates SpecTemplateEnv)]
   [state : (&mut state SpecState)]
   [arg-module : i64]
   [fn-name : String]) : ResultSpecArgs
   (cond
-    [(>= index (ast.ast-param-list-len params))
-      (if (>= index args.len)
-        (Ok (spec-value-list-new) (ast.ast-expr-list-new))
+    [(and (>= index (ast.ast-param-list-len params)) (>= index args.len))
+      (Ok (spec-value-list-new) (ast.ast-expr-list-new))]
+    [(or (>= index (ast.ast-param-list-len params)) (>= index args.len))
+      (let
+        [id
+          (if (>= index args.len)
+            call-id
+            (ast.ast-expr-list-get args index 0))]
+        [message "specialize: arity mismatch"]
         (Err
           (box
-            (cdiag.compiler-diagnostic-at-start "" "specialize: arity mismatch"))))]
-    [(>= index args.len)
-      (Err
-        (box
-          (cdiag.compiler-diagnostic-at-start "" "specialize: arity mismatch")))]
+            (cdiag.compiler-diagnostic-emission
+              (SpecializationArgument)
+              (match (ast.ast-node-pool-context-expr-view-span
+                (& (spec-state-pools state))
+                id)
+                [(Some span)
+                  (cdiag.compiler-diagnostic-from-ast-span "" span message)]
+                [(No) (cdiag.compiler-diagnostic-at-start "" message)])))))]
     [else
       (let
         [arg-id : i64 (ast.ast-expr-list-get args index 0)]
@@ -5063,6 +5102,7 @@
                           params
                           args
                           (+ index 1)
+                          call-id
                           templates
                           state
                           arg-module
@@ -5076,6 +5116,7 @@
                         (Err
                           (box
                             (spec-diagnostic-at-expr
+                              (SpecializationArgument)
                               (& arg)
                               (str_cat.str-cat
                                 "comptime argument '"
@@ -5093,6 +5134,7 @@
                         params
                         args
                         (+ index 1)
+                        call-id
                         templates
                         state
                         arg-module
@@ -5103,6 +5145,7 @@
                       (Err
                         (box
                           (spec-diagnostic-at-expr
+                            (SpecializationArgument)
                             (& arg)
                             (str_cat.str-cat
                               "comptime argument '"
@@ -5125,6 +5168,7 @@
                   params
                   args
                   (+ index 1)
+                  call-id
                   templates
                   state
                   arg-module
@@ -5150,7 +5194,8 @@
       (Ok (ast.ast-param-list-new) (spec-value-subst-new) (spec-type-subst-new))
       (Err
         (box
-          (cdiag.compiler-diagnostic-at-start "" "specialize: value mismatch"))))
+          (cdiag.compiler-diagnostic-internal-at-start
+            "internal specialization error: inconsistent substitution value count"))))
     (match (ast.ast-param-list-get params index (ast.ast-param-fallback))
       [(Param name ty is-comptime)
         (if is-comptime
@@ -5174,9 +5219,8 @@
                       [_
                         (Err
                           (box
-                            (cdiag.compiler-diagnostic-at-start
-                              ""
-                              "specialize: expected type value")))])
+                            (cdiag.compiler-diagnostic-internal-at-start
+                              "internal specialization error: validated type argument lost its type value")))])
                     (Ok
                       runtime
                       (spec-value-subst-cons name value value-subs)
@@ -5184,9 +5228,8 @@
                 [(Err diag) (Err diag)]))
             (Err
               (box
-                (cdiag.compiler-diagnostic-at-start
-                  ""
-                  "specialize: value mismatch"))))
+                (cdiag.compiler-diagnostic-internal-at-start
+                  "internal specialization error: inconsistent substitution value count"))))
           (match (spec-build-specialization-at params (+ index 1) values at)
             [(Ok runtime value-subs type-subs)
               (Ok
@@ -5199,8 +5242,7 @@
   [template : (& SpecTemplate)]
   [values : (& SpecValueList)]
   [templates : (& templates SpecTemplateEnv)]
-  [state : (&mut state SpecState)]
-  [_origin : (& ast.AstExpr)]) : ResultSpecSubExpr
+  [state : (&mut state SpecState)]) : ResultSpecSubExpr
   (match (owned_view.compiler-owned-reference-shared-view template)
     [(Item order module name-id params ret body cold?)
       (let
@@ -5378,7 +5420,7 @@
                 (& args)
                 templates
                 state
-                (& expr))]
+                expr-id)]
             [(None) (spec-rewrite-expr-default templates state expr-id expr)]))]
       [(Let let-box)
         (match (__tl-box-place let-box)
@@ -5903,6 +5945,7 @@
             (Err
               (box
                 (spec-diagnostic-at-expr
+                  (RuntimeSubstitution)
                   expr
                   (str_cat.str-cat
                     "type-valued comptime parameter '"
@@ -6214,6 +6257,7 @@
             (Err
               (box
                 (spec-diagnostic-at-expr
+                  (RuntimeSubstitution)
                   expr
                   (str_cat.str-cat
                     "type-valued comptime parameter '"
@@ -6228,6 +6272,7 @@
                   (&mut walk.held)
                   (box
                     (spec-diagnostic-at-expr
+                      (RuntimeSubstitution)
                       expr
                       (str_cat.str-cat
                         "cannot assign to comptime parameter '"
@@ -6295,6 +6340,7 @@
                 (&mut walk.held)
                 (box
                   (spec-diagnostic-at-expr
+                    (RuntimeSubstitution)
                     expr
                     (str_cat.str-cat
                       "cannot take address of comptime value parameter '"

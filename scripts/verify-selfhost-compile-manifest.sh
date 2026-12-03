@@ -52,15 +52,16 @@ EXPECTATION_MODE=${TYPELISP_COMPILE_MANIFEST_EXPECTATION_MODE:-stage0}
 # (compile-cli-run-batch-entries), so a chunk's peak memory is the heaviest
 # single compile, not the sum of all entries. src/main.tl is always isolated
 # into its own singleton chunk so it never shares a batch process with other
-# entries, and library rows are distributed round-robin across chunks so heavy
-# adjacent compiler modules (backend/regalloc/cli-driver) spread evenly across
-# workers instead of forming a single straggler chunk. Using 8-entry chunks on
-# both hosts cuts Windows Job Object launch overhead and keeps the pool's
-# workload balanced.
+# entries, and library rows are LPT-greedy bin-packed across chunks so heavy
+# compiler modules (backend/lower/regalloc/cli-driver) spread evenly across
+# workers instead of forming a single straggler chunk. Using 6-entry chunks on
+# both hosts packs the 64 library modules into 11 bins beside the isolated
+# src/main.tl singleton (12 heavy chunks total, divisible by 1, 2, 3 and 4
+# workers) so no heavy chunk spills into an idle final wave.
 if [ -n "${TYPELISP_COMPILE_MANIFEST_BATCH_SIZE:-}" ]; then
     BATCH_CHUNK_SIZE=$TYPELISP_COMPILE_MANIFEST_BATCH_SIZE
 else
-    BATCH_CHUNK_SIZE=8
+    BATCH_CHUNK_SIZE=6
 fi
 
 case "$EXPECTATION_MODE" in
@@ -504,42 +505,79 @@ manifest_check_chunk() {
     done < "$1"
 }
 
-# Split BATCH_INPUT, then BATCH_LIBRARY_INPUT, into BATCH_CHUNK_SIZE-entry
-# chunk files numbered contiguously from 0. Any executable row compiling
-# src/main.tl is isolated into its own singleton chunk first so the heaviest
-# compiler build never shares a batch process with other entries. Library rows
-# are distributed round-robin across chunks (and get a `.no-entry` marker,
-# which manifest_compile_chunk turns into --no-entry) so adjacent heavy
-# compiler modules spread evenly across workers instead of forming a straggler.
+# Split BATCH_INPUT, then BATCH_LIBRARY_INPUT, into chunk files numbered
+# contiguously from 0. Source transitive-LOC weights are computed once before
+# splitting so executable rows are sorted heaviest-first and library rows are
+# LPT-greedy bin-packed across their chunks (with a `.no-entry` marker, which
+# manifest_compile_chunk turns into --no-entry) so the heaviest compiler
+# modules spread evenly across workers instead of forming a straggler. Any
+# executable row compiling src/main.tl is isolated into its own singleton chunk
+# first so the heaviest compiler build never shares a batch process.
+manifest_compute_src_weights() {
+    MANIFEST_SOURCES_FILE="$WORKDIR/compile-batch-pool.sources"
+    MANIFEST_WEIGHTS_FILE="$WORKDIR/compile-batch-pool.weights"
+    if [ -s "$MANIFEST_INPUT" ]; then
+        awk -F '|' '$1 == "case" { print $2 "|" $3 }' "$MANIFEST_INPUT" > "$MANIFEST_SOURCES_FILE"
+    else
+        : > "$MANIFEST_SOURCES_FILE"
+    fi
+    build_invariance_write_src_weights "$MANIFEST_SOURCES_FILE" "$MANIFEST_WEIGHTS_FILE" "$ROOT"
+}
+
+manifest_weight_and_sort_rows() {
+    _mws_in=$1
+    _mws_out=$2
+    awk -F '|' -v src="$MANIFEST_SOURCES_FILE" -v weights="$MANIFEST_WEIGHTS_FILE" '
+        FILENAME == src { sources[$1] = $2; has_manifest = 1; next }
+        FILENAME == weights { loc[$1] = $2; next }
+        {
+            id = $2
+            sub(/^.*[\/\\\\]/, "", id)
+            sub(/\.s$/, "", id)
+            s = sources[id]
+            cost = (s != "" && (s in loc) && loc[s] > 0) ? loc[s] : 1
+            if (has_manifest) cost += 20000
+            printf "%d|%d|%s\n", cost, FNR, $0
+        }
+    ' "$MANIFEST_SOURCES_FILE" "$MANIFEST_WEIGHTS_FILE" "$_mws_in" |
+        LC_ALL=C sort -t '|' -k1,1nr -k2,2n > "$_mws_out"
+}
+
 split_compile_batch() {
+    manifest_compute_src_weights
     _split_next=0
     if [ -s "$BATCH_INPUT" ]; then
         _split_isolated="$BATCH_CHUNK_DIR/.isolated-main.txt"
         _split_regular="$BATCH_CHUNK_DIR/.regular-exec.txt"
+        _split_sorted="$BATCH_CHUNK_DIR/.sorted-exec.txt"
         awk -F '|' -v iso="$_split_isolated" -v reg="$_split_regular" '
             $1 ~ /(^|[\/\\])src[\/\\]main\.tl$/ { print $0 > iso; next }
             { print $0 > reg }
         ' "$BATCH_INPUT"
         if [ -s "$_split_isolated" ]; then
+            manifest_weight_and_sort_rows "$_split_isolated" "$_split_sorted"
+            cut -d '|' -f 3- "$_split_sorted" > "$_split_isolated"
             split_compile_batch_rows "$_split_isolated" "$_split_next" "" 1 contiguous
             _split_next=$(find "$BATCH_CHUNK_DIR" -type f -name 'compile-batch.*.txt' | wc -l | tr -d ' ')
         fi
         if [ -s "$_split_regular" ]; then
+            manifest_weight_and_sort_rows "$_split_regular" "$_split_sorted"
+            cut -d '|' -f 3- "$_split_sorted" > "$_split_regular"
             split_compile_batch_rows "$_split_regular" "$_split_next" "" "$BATCH_CHUNK_SIZE" contiguous
             _split_next=$(find "$BATCH_CHUNK_DIR" -type f -name 'compile-batch.*.txt' | wc -l | tr -d ' ')
         fi
-        rm -f "$_split_isolated" "$_split_regular"
+        rm -f "$_split_isolated" "$_split_regular" "$_split_sorted"
     fi
     if [ -s "$BATCH_LIBRARY_INPUT" ]; then
         split_compile_batch_rows "$BATCH_LIBRARY_INPUT" \
             "$_split_next" \
-            no-entry "$BATCH_CHUNK_SIZE" round-robin
+            no-entry "$BATCH_CHUNK_SIZE" lpt
     fi
 }
 
 # ROWS FIRST-CHUNK MARKER CHUNK-SIZE MODE: split ROWS into chunks numbered from
 # FIRST-CHUNK, creating `<chunk>.MARKER` beside each chunk when MARKER is not
-# empty. MODE is `contiguous` or `round-robin`.
+# empty. MODE is `contiguous` or `lpt`.
 split_compile_batch_rows() {
     _split_rows_file=$1
     _split_first=$2
@@ -549,14 +587,40 @@ split_compile_batch_rows() {
     _split_total=$(wc -l < "$_split_rows_file" | tr -d ' ')
     [ "$_split_total" -gt 0 ] || return 0
     _split_chunks=$(((_split_total + _split_size - 1) / _split_size))
-    awk -v outdir="$BATCH_CHUNK_DIR" -v size="$_split_size" -v first="$_split_first" \
-        -v marker="$_split_marker" -v mode="$_split_mode" -v nchunks="$_split_chunks" '
-        {
-            if (mode == "round-robin") {
-                offset = (NR - 1) % nchunks
-            } else {
-                offset = int((NR - 1) / size)
+    if [ "$_split_mode" = lpt ]; then
+        _split_lpt_in="$BATCH_CHUNK_DIR/.lpt-weighted.txt"
+        manifest_weight_and_sort_rows "$_split_rows_file" "$_split_lpt_in"
+        awk -F '|' -v outdir="$BATCH_CHUNK_DIR" -v first="$_split_first" \
+            -v marker="$_split_marker" -v nchunks="$_split_chunks" '
+            BEGIN {
+                for (b = 0; b < nchunks; b++) load[b] = 0
             }
+            {
+                w = $1 + 0
+                best = 0
+                for (b = 1; b < nchunks; b++) {
+                    if (load[b] < load[best]) best = b
+                }
+                load[best] += w
+                chunk = first + best
+                path = sprintf("%s/compile-batch.%04d.txt", outdir, chunk)
+                if (!opened[chunk]++) {
+                    if (marker != "") {
+                        printf "" > (path "." marker)
+                        close(path "." marker)
+                    }
+                }
+                print $3 "|" $4 >> path
+                close(path)
+            }
+        ' "$_split_lpt_in"
+        rm -f "$_split_lpt_in"
+        return 0
+    fi
+    awk -v outdir="$BATCH_CHUNK_DIR" -v size="$_split_size" -v first="$_split_first" \
+        -v marker="$_split_marker" '
+        {
+            offset = int((NR - 1) / size)
             chunk = first + offset
             path = sprintf("%s/compile-batch.%04d.txt", outdir, chunk)
             if (!opened[chunk]++) {
@@ -707,11 +771,12 @@ manifest_order_dispatch() {
     _dispatch_sources="$WORKDIR/compile-batch-pool.sources"
     _dispatch_weights="$WORKDIR/compile-batch-pool.weights"
     _dispatch_rank="$WORKDIR/compile-batch-pool.rank"
-    awk -F '|' '$1 == "case" { print $2 "|" $3 }' "$MANIFEST_INPUT" > "$_dispatch_sources"
-    build_invariance_write_src_weights "$_dispatch_sources" "$_dispatch_weights" "$ROOT"
+    if [ ! -f "$_dispatch_sources" ] || [ ! -f "$_dispatch_weights" ]; then
+        manifest_compute_src_weights
+    fi
     awk -F '|' -v src="$_dispatch_sources" -v weights="$_dispatch_weights" \
         -v cap="$MANIFEST_POOL_CHUNK_CAP_MIB" '
-        FILENAME == src { sources[$1] = $2; next }
+        FILENAME == src { sources[$1] = $2; has_manifest = 1; next }
         FILENAME == weights { loc[$1] = $2; next }
         FNR == 1 { ++chunk }
         {
@@ -719,7 +784,7 @@ manifest_order_dispatch() {
             sub(/^.*[\/\\\\]/, "", id)
             sub(/\.s$/, "", id)
             cost = loc[sources[id]]
-            total[chunk] += cost > 0 ? cost : 1
+            total[chunk] += (cost > 0 ? cost : 1) + (has_manifest ? 20000 : 0)
         }
         END {
             for (i = 1; i <= chunk; i++) print total[i] "|" i "|chunk-" i "|" cap
@@ -1045,8 +1110,8 @@ FAKE
     [ "$(wc -l < "$MANIFEST_POOL_SELF_TEST_ROOT/library/timing.tsv" | tr -d ' ')" -eq 3 ] ||
         manifest_pool_self_test_fail "library: expected 3 chunks (two executable, one library)"
 
-    # src/main.tl is isolated into its own singleton chunk first, and library
-    # rows stripe round-robin across their chunks.
+    # src/main.tl is isolated into its own singleton chunk first, and equal-weight
+    # library rows distribute evenly across their LPT bins.
     MANIFEST_POOL_WORKERS=2
     manifest_pool_self_test_run isolate-main 2 a src/main b lib:l1 lib:l2 lib:l3 lib:l4
     manifest_pool_self_test_expect isolate-main pass
@@ -1060,7 +1125,7 @@ FAKE
         grep -F 'l3.tl|' "$MANIFEST_POOL_SELF_TEST_ROOT/isolate-main/compile-batch-chunks/compile-batch.0002.txt" >/dev/null &&
         grep -F 'l2.tl|' "$MANIFEST_POOL_SELF_TEST_ROOT/isolate-main/compile-batch-chunks/compile-batch.0003.txt" >/dev/null &&
         grep -F 'l4.tl|' "$MANIFEST_POOL_SELF_TEST_ROOT/isolate-main/compile-batch-chunks/compile-batch.0003.txt" >/dev/null ||
-        manifest_pool_self_test_fail "isolate-main: library rows were not striped round-robin"
+        manifest_pool_self_test_fail "isolate-main: equal-weight library rows did not distribute evenly across LPT bins"
 
     # One worker is the serial route.
     MANIFEST_POOL_WORKERS=1

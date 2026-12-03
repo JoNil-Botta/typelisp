@@ -699,10 +699,53 @@ stage_readonly_tree() {
     _srt_src=$1
     _srt_dst=$2
     rm -rf "$_srt_dst"
+    if [ "$NL_HOST_OS" != windows ]; then
+        ln -s "$_srt_src" "$_srt_dst"
+        return 0
+    fi
     if ! cp -Rl "$_srt_src" "$_srt_dst" 2>/dev/null; then
         rm -rf "$_srt_dst"
         cp -R "$_srt_src" "$_srt_dst"
     fi
+}
+
+link_shared_readonly_tree() {
+    _lsrt_src=$1
+    _lsrt_dst=$2
+    rm -rf "$_lsrt_dst"
+    if [ "$NL_HOST_OS" != windows ]; then
+        ln -s "$_lsrt_src" "$_lsrt_dst"
+        return 0
+    fi
+    if command -v cygpath >/dev/null 2>&1 &&
+        MSYS2_ARG_CONV_EXCL='*' cmd.exe /c mklink /J \
+            "$(cygpath -w "$_lsrt_dst")" "$(cygpath -w "$_lsrt_src")" \
+            >/dev/null 2>&1; then
+        return 0
+    fi
+    stage_readonly_tree "$_lsrt_src" "$_lsrt_dst"
+}
+
+unlink_shared_readonly_tree() {
+    _usrt_dst=$1
+    if [ "$NL_HOST_OS" != windows ]; then
+        rm -f "$_usrt_dst"
+        return 0
+    fi
+    if command -v cygpath >/dev/null 2>&1; then
+        MSYS2_ARG_CONV_EXCL='*' cmd.exe /c rmdir "$(cygpath -w "$_usrt_dst")" \
+            >/dev/null 2>&1 && return 0
+    fi
+    rm -rf "$_usrt_dst"
+}
+
+SURFACE_SHARED_TREE="$WORKDIR/surface-shared-tree"
+
+prepare_surface_shared_tree() {
+    rm -rf "$SURFACE_SHARED_TREE"
+    mkdir -p "$SURFACE_SHARED_TREE"
+    stage_readonly_tree "$ROOT/src" "$SURFACE_SHARED_TREE/src"
+    stage_readonly_tree "$ROOT/stdlib" "$SURFACE_SHARED_TREE/stdlib"
 }
 
 # Build a harness CLI with its original cfgs and roots. The Windows batch
@@ -777,8 +820,8 @@ surface_fallback() {
     _sf_root="$WORKDIR/surface-$1-root"
     rm -rf "$_sf_root"
     mkdir -p "$_sf_root/target/build-stage0" "$_sf_root/target/embedded-stdlib-tlci"
-    stage_readonly_tree "$ROOT/src" "$_sf_root/src"
-    stage_readonly_tree "$ROOT/stdlib" "$_sf_root/stdlib"
+    link_shared_readonly_tree "$SURFACE_SHARED_TREE/src" "$_sf_root/src"
+    link_shared_readonly_tree "$SURFACE_SHARED_TREE/stdlib" "$_sf_root/stdlib"
     cp "$ROOT/target/build-stage0/git-hash.txt" "$_sf_root/target/build-stage0/git-hash.txt"
     cp "$ROOT/target/build-stage0/tree-hash.txt" "$_sf_root/target/build-stage0/tree-hash.txt"
     cp "$ROOT/target/embedded-stdlib-tlci/stdlib.tlci.tlch" "$_sf_root/target/embedded-stdlib-tlci/stdlib.tlci.tlch"
@@ -789,6 +832,8 @@ surface_fallback() {
         "$_sf-build.stdout" "$_sf-build.stderr" \
         --stdlib-root "$_sf_root/stdlib" --stdlib-root "$_sf_root/src" \
         --cfg compiler-build-identity --cfg compile-profile --cfg embedded-stdlib-tlci
+    unlink_shared_readonly_tree "$_sf_root/src"
+    unlink_shared_readonly_tree "$_sf_root/stdlib"
     rm -rf "$_sf_root"
     run_logged "$_sf.stdout" "$_sf.stderr" "$1 surface fallback fixture failed" \
         "$_sf-profile$NL_BIN_EXT" compile tests/integration/arithmetic.tl -o "$_sf.s" \
@@ -1491,6 +1536,22 @@ cat > "$DISCARDED_PROBE_SRC" <<'FIXTURE'
       (io.println "")
       0)))
 FIXTURE
+# A recoverable parse error per form. Loading finishes, but the root must
+# return before typechecking even the declarations parsed before the limit.
+budget_source="$WORKDIR/parse-budget.tl"
+printf '%s\n' '(define (unchecked) : i64 missing)' > "$budget_source"
+awk 'BEGIN { for (i = 0; i < 60; i++) print "(define)" }' >> "$budget_source"
+budget_status=0
+run_tracked "$PROFILE_BIN" check "$budget_source" --stdlib-root . --stdlib-root stdlib \
+    > "$CHECK_STDOUT" 2> "$CHECK_STDERR" || budget_status=$?
+[ "$budget_status" -eq 1 ] || fail "expected parse budget check to exit 1, got $budget_status"
+profile_rows "$CHECK_STDOUT" "$CHECK_STDERR" <<'ROWS'
+lines 1 error[E0900]
+has compile-profile|check.load|
+lacks compile-profile|check.typecheck|
+lacks compile-profile|typecheck.env.unbound_scans|
+ROWS
+
 echo "[compile-profile] check discarded operand probes build no unbound-name suggestion"
 run_logged "$DISCARDED_PROBE_STDOUT" "$DISCARDED_PROBE_STDERR" "discarded operand probe fixture check failed" \
     "$PROFILE_BIN" check "$DISCARDED_PROBE_SRC" --stdlib-root . --stdlib-root stdlib
@@ -2417,6 +2478,10 @@ ROWS
     echo "[compile-profile] verify exhaustive stdlib tlci identity differential"
     run_tracked sh scripts/verify-stdlib-tlci-identity-differential.sh "$PROFILE_BIN"
 }
+
+# Stage src/ and stdlib/ once so both concurrent surface_fallback cases share
+# one readonly tree instead of copying both directories twice.
+prepare_surface_shared_tree
 
 # The summary lane owns one full-compile slot through its producer fallback.
 # The detail build hands its slot to the Windows selfhost and source fallback

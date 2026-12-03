@@ -664,6 +664,12 @@
         (string.eq code "E0506")
         (string.eq code "E0507"))
       "comptime"]
+    [(string.is-string-prefix-at code "E07" 0)
+      (for [index (iterator.range 61 (compiler-diagnostic-code-registry-count))]
+        (let
+          [entry (compiler-diagnostic-command-registry-entry index)]
+          (when (string.eq code (& entry.code)) (return entry.category))))
+      "typecheck"]
     [else "typecheck"]))
 
 (define (compiler-diagnostic-source-read-failure?
@@ -1000,6 +1006,141 @@
     [CompilerDiagnosticNoString
       (str_cat.str-cat "error: " (compiler-diagnostic-render diag))]))
 
+(defenum CompilerEmissionKind
+  (SpecializationArgument)
+  (RuntimeSubstitution)
+  (GeneratedIdentity)
+  (ReferenceShape)
+  (VectorShape)
+  (NativeSymbol)
+  (PrivateArguments)
+  (SyscallTarget)
+  (SharedThread)
+  (MissingEntry)
+  (ObjectAssembly)
+  (PicExternal)
+  (PackageCallable)
+  (CAggregateAbi))
+
+(define (compiler-diagnostic-emission-code [kind : CompilerEmissionKind]) : CompilerCommandDiagnosticCode
+  (match kind
+    [(SpecializationArgument)
+      (CompilerCommandDiagnosticCode
+        "E0701"
+        "specialization"
+        "invalid specialization argument"
+        "specializer")]
+    [(RuntimeSubstitution)
+      (CompilerCommandDiagnosticCode
+        "E0702"
+        "specialization"
+        "compile-time value used as runtime storage"
+        "specializer")]
+    [(GeneratedIdentity)
+      (CompilerCommandDiagnosticCode
+        "E0703"
+        "specialization"
+        "invalid generated declaration identity"
+        "generated declaration normalization")]
+    [(ReferenceShape)
+      (CompilerCommandDiagnosticCode
+        "E0710"
+        "lowering"
+        "unsupported reference representation"
+        "reference lowering")]
+    [(CAggregateAbi)
+      (CompilerCommandDiagnosticCode
+        "E0713"
+        "lowering"
+        "unsupported C aggregate ABI"
+        "C ABI lowering")]
+    [(VectorShape)
+      (CompilerCommandDiagnosticCode
+        "E0711"
+        "lowering"
+        "unsupported SIMD lowering"
+        "SPMD lowering")]
+    [(NativeSymbol)
+      (CompilerCommandDiagnosticCode
+        "E0720"
+        "backend"
+        "invalid native symbol"
+        "native symbol validation")]
+    [(PrivateArguments)
+      (CompilerCommandDiagnosticCode
+        "E0721"
+        "backend"
+        "private SIMD calling convention limit"
+        "AVX-512 calling convention")]
+    [(SyscallTarget)
+      (CompilerCommandDiagnosticCode
+        "E0722"
+        "backend"
+        "raw syscall requires Linux"
+        "target instruction emission")]
+    [(SharedThread)
+      (CompilerCommandDiagnosticCode
+        "E0723"
+        "backend"
+        "raw thread creation in a shared object"
+        "Linux shared-object code model")]
+    [(MissingEntry)
+      (CompilerCommandDiagnosticCode
+        "E0724"
+        "backend"
+        "executable requires main"
+        "program emission")]
+    [(PackageCallable)
+      (CompilerCommandDiagnosticCode
+        "E0712"
+        "lowering"
+        "invalid package SIMD specialization"
+        "package callable lowering")]
+    [(PicExternal)
+      (CompilerCommandDiagnosticCode
+        "E0725"
+        "backend"
+        "external symbol in relocatable PIC output"
+        "PIC fixup planning")]
+    [(ObjectAssembly)
+      (CompilerCommandDiagnosticCode
+        "E0730"
+        "object"
+        "assembly rejected by object encoder"
+        "ELF and COFF assembly")]))
+
+(define (compiler-diagnostic-emission
+  [kind : CompilerEmissionKind]
+  [diag : CompilerDiagnostic])
+  (:cold) : CompilerDiagnostic
+  (let
+    [entry (compiler-diagnostic-emission-code kind)]
+    (compiler-diagnostic-with-category
+      (& (compiler-diagnostic-with-code (& diag) entry.code))
+      entry.category)))
+
+(define (compiler-diagnostic-internal-at-start [message : String])
+  (:cold) : CompilerDiagnostic
+  (compiler-diagnostic-with-help
+    (&
+      (compiler-diagnostic-with-category
+        (& (compiler-diagnostic-at-start "" message))
+        "internal"))
+    "Report this compiler invariant failure with the source, compiler version and target."))
+
+(define (compiler-diagnostic-object-assembly
+  [path : String]
+  [target : String]
+  [reason : String])
+  (:cold) : CompilerDiagnostic
+  (compiler-diagnostic-with-note
+    (compiler-diagnostic-emission
+      (ObjectAssembly)
+      (compiler-diagnostic-at-start
+        path
+        (str_cat.str-cat target " assembler rejected input")))
+    reason))
+
 (define (compiler-diagnostic-command-registry-entry [index : i64]) : CompilerCommandDiagnosticCode
   (match index
     [41 (compiler-diagnostic-tool-code (ToolUsage))]
@@ -1022,6 +1163,26 @@
     [58 (compiler-diagnostic-package-code (LockPublication))]
     [59 (compiler-diagnostic-package-code (CacheAdmission))]
     [60 (compiler-diagnostic-package-code (CacheIntegrity))]
+    [61
+      (CompilerCommandDiagnosticCode
+        "E0900"
+        "driver"
+        "error limit reached"
+        "compiler driver")]
+    [62 (compiler-diagnostic-emission-code (SpecializationArgument))]
+    [63 (compiler-diagnostic-emission-code (RuntimeSubstitution))]
+    [64 (compiler-diagnostic-emission-code (GeneratedIdentity))]
+    [65 (compiler-diagnostic-emission-code (ReferenceShape))]
+    [66 (compiler-diagnostic-emission-code (VectorShape))]
+    [67 (compiler-diagnostic-emission-code (PackageCallable))]
+    [68 (compiler-diagnostic-emission-code (CAggregateAbi))]
+    [69 (compiler-diagnostic-emission-code (NativeSymbol))]
+    [70 (compiler-diagnostic-emission-code (PrivateArguments))]
+    [71 (compiler-diagnostic-emission-code (SyscallTarget))]
+    [72 (compiler-diagnostic-emission-code (SharedThread))]
+    [73 (compiler-diagnostic-emission-code (MissingEntry))]
+    [74 (compiler-diagnostic-emission-code (PicExternal))]
+    [75 (compiler-diagnostic-emission-code (ObjectAssembly))]
     [_ (CompilerCommandDiagnosticCode "" "" "" "")]))
 
 ;; Machine-readable inventory for the public diagnostic surface. Keep this in
@@ -1030,7 +1191,7 @@
 ;; detailed explanation. `owner` identifies the subsystem responsible for
 ;; keeping the classification and explanation current.
 (define (compiler-diagnostic-code-registry-count) : i64
-  61)
+  76)
 
 (define (compiler-diagnostic-code-registry-code [index : i64])
   (:cold) : String
@@ -1674,6 +1835,30 @@
               head-path
               tail-path)))))
     (CompilerDiagnosticFixSeq dst count)))
+
+(define compiler-error-budget-default : i64
+  50)
+
+(define (compiler-diagnostic-parse-budget-summary [reported : i64])
+  (:cold) : CompilerDiagnostic
+  (compiler-diagnostic-new
+    (str_cat.str-cat
+      "aborting after "
+      (string.int->string reported)
+      " errors; the rest of the file was not parsed")
+    CompilerDiagnosticError
+    (CompilerDiagnosticSomeString "E0900")
+    (CompilerDiagnosticSomeString "driver")
+    (CompilerDiagnosticSpan "" 0 0 0 0)
+    (CompilerDiagnosticSomeString
+      "fix the errors above, or raise the limit with --max-errors <N> (1 to 1000000)")
+    (compiler-diagnostic-label-list-empty)
+    (compiler-diagnostic-note-list-empty)))
+
+(define (compiler-diagnostic-budget-summary? [diag : (& CompilerDiagnostic)]) : bool
+  (match (& diag.code)
+    [(CompilerDiagnosticSomeString code) (string.eq code "E0900")]
+    [CompilerDiagnosticNoString false]))
 
 (define (compiler-diagnostic-simple
   [path : String]
@@ -2452,6 +2637,15 @@
   [diag : (& diag CompilerDiagnostic)]
   [source : (& source CompilerDiagnosticSource)]
   [labels : String]) : String
+  (when
+    (compiler-diagnostic-budget-summary? diag)
+    (return
+      (str_cat.str-cat
+        (compiler-diagnostic-render-header
+          diag
+          (compiler-diagnostic-level diag)
+          (& diag.code))
+        (compiler-diagnostic-render-help (& diag.help)))))
   (let
     [primary-span : CompilerDiagnosticSpan
       (compiler-diagnostic-primary-span diag)]

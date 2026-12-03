@@ -70,6 +70,21 @@ duplicate rows.
 | E0408 | package | package lock transaction failed | package lock | `build-load-package-lock` read arm and `build-write-package-lock` commit arm | detailed |
 | E0409 | package | cannot admit package cache entry | package cache | Git checkout cache setup, staging and finalization; an absent package manifest in a checkout; missing prebuilt interface, archive or companion | detailed |
 | E0410 | package | package cache integrity failure | package cache | Commit identity, checkout confinement, corrupt cache recovery and package interface/companion validation | detailed |
+| E0900 | driver | error limit reached | compiler driver | `compiler-diagnostic-parse-budget-summary` | detailed |
+| E0701 | specialization | invalid specialization argument | specializer | spec-rewrite-specialized-args-at | detailed |
+| E0702 | specialization | runtime use of a compile-time value | specializer | spec-ctfe-value-to-expr-with-owner and substitution of variables, writes and addresses | detailed |
+| E0703 | specialization | invalid generated identity or payload | generated declaration normalization | gen-incompatible-diag, generated key evaluation, registration and metadata validation | detailed |
+| E0710 | lowering | unsupported reference representation | reference lowering | reference parameter admission, place borrows, callable and capture storage | detailed |
+| E0711 | lowering | unsupported SIMD lowering | SPMD lowering | foreach plan rejection, numeric admission, masked operations, helper inlining and imported specialization selection | detailed |
+| E0712 | lowering | invalid package SIMD specialization | package callable lowering | package-only and backend-mode admission, parameter/body validation in lower-spmd-package-specialization-function-active | detailed |
+| E0713 | lowering | unsupported C aggregate ABI | C ABI lowering | aggregate argument and result classification at C calls | detailed |
+| E0720 | backend | invalid native symbol | native symbol validation | compiler-backend-native-symbol-error for global, function, export and extern symbol admission | detailed |
+| E0721 | backend | private SIMD calling convention limit | AVX-512 calling convention | varying value and mask parameter admission at both call and function entry | detailed |
+| E0722 | backend | raw syscall requires Linux | target instruction emission | compiler-backend-emit-syscall | detailed |
+| E0723 | backend | raw thread creation in a shared object | Linux shared-object code model | compiler-backend-shared-object-thread-diagnostic for calls and symbol addresses | detailed |
+| E0724 | backend | executable requires main | program emission | entry validation before native symbol emission | detailed |
+| E0725 | backend | external symbol in relocatable PIC output | PIC fixup planning | compiler-backend-pic-has-extern? and compiler-backend-pic-asm | detailed |
+| E0730 | object | assembly rejected by object encoder | ELF and COFF assembly | source-tool-assemble-text, source-tool-assemble-archive-member-text and compiler-windows-batch-emit-optimized | detailed |
 
 Rows are in registry order, which is append order. `E01..` codes are parse
 codes, `E02..` codes are typecheck codes, and `E03..` codes are loader codes.
@@ -265,10 +280,37 @@ documentation index can still be generated if its browser launch fails.
 Successful operations, advisory messages and best-effort probes follow their
 existing reporting paths.
 
-Lowering, backend, and linker diagnostics still contain uncoded
-public paths. Add codes at their canonical conversion points before claiming
-those strings as stable API. Test-only uses of
-`compiler-diagnostic-with-code` exercise transport and rendering.
+## Native emission boundaries
+
+Specialization keeps parser, evaluator and macro errors intact. Its own
+argument checks run before substitution. When generating declarations, the
+conflicting payload and declaration identity belong to the same diagnostic as
+the original span and expansion frames. Lowering likewise forwards encoded
+typechecker errors and selects its own codes at failed source-feature checks.
+
+Native symbol admission covers invalid or reserved export names and collisions
+with emitted definitions, the runtime and externs. Instruction-level failures
+use the instruction span when the callee supplied only the default location.
+The backend result clone copies the complete diagnostic across scratch storage.
+
+The public `assemble` command and the assembly routes used by builds select
+E0730 after the target encoder rejects input, and carry the encoder's reason
+as a note. Archive member validation runs after encoding and reports its own
+name or size error. Assembly input reads use E0603. Standalone object writes and
+Windows batch object/result-plan writes use E0604. The Windows batch forwards
+backend diagnostics with the input path before attempting COFF assembly.
+
+The ELF and COFF serializers validate compiler-owned section IDs, alignment,
+record kinds and relocation layout. Their validators return details to the
+encoder. A failure on unmodified compiler-generated assembly warrants a
+compiler report. Internal IR consistency checks, such as contradictory return
+storage, unavailable physical mask homes and unmappable compiler-generated PIC
+fixups, have no public source-remedy code. Their diagnostic category is
+`internal`. Specialization's post-validation substitution count and value
+checks use the same category. Successful scalar fallbacks, COFF assembly
+fallback plans and speculative lowering probes produce no error code.
+
+Native link admission and native tool exit failures remain open under #7137.
 
 When adding a code:
 

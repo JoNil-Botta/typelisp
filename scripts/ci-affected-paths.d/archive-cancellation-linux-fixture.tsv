@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/fixtures/archive_cancel_linux.tl	stage2-archive-cancellation	@corpus	Exercises caller and event-writer signal masks in a standalone Linux process.

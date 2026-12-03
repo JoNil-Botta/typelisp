@@ -471,6 +471,23 @@
     (expect-error
       (run (&mut independent) "dual.test." (OnlyV6) 0 true)
       (LimitExceeded))
+    (let
+      [error : config.ConfigError
+        (config.ConfigError (ConfigAdapters) 0 0 (ConfigAdapterOutOfMemory) 8)]
+      (match (resolver.open (ResolverConfigErr error) 0)
+        [(OpenFailed (ConfigUnavailable detail))
+          (match detail.kind
+            [(ConfigAdapterOutOfMemory)
+              (expect (= detail.host-code 8) "open preserves adapter status")]
+            [_ (io.panic "lost adapter error kind")])]
+        [_ (io.panic "adapter failure misclassified on open")])
+      (match (resolver.reload! (&mut state) (ResolverConfigErr error))
+        [(ReloadFailed (ConfigUnavailable detail))
+          (match detail.kind
+            [(ConfigAdapterOutOfMemory)
+              (expect (= detail.host-code 8) "reload preserves adapter status")]
+            [_ (io.panic "lost adapter error kind")])]
+        [_ (io.panic "adapter failure misclassified on reload")]))
     (match (resolver.reload! (&mut state) (prepared "" "search bad..suffix"))
       [(ReloadFailed (ConfigMalformed error))
         (expect

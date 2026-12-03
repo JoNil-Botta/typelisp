@@ -30,18 +30,33 @@
     [(or (I8) (U8)) (= lanes 32)]
     [_ false]))
 
+(define (compiler-backend-vector-shape-diagnostic
+  [isa : (& str)]
+  [type-segment-bases : i64]
+  [instr-diag : compiler_diagnostic.CompilerDiagnostic]
+  [elem-ty : (& compiler_ast_types.AstType)]
+  [lanes : i64]) : be_state.ResultCompilerBackend
+  (be_state.compiler-backend-instr-error
+    instr-diag
+    (str_cat.str-cat
+      "backend: unsupported "
+      isa
+      " vector shape "
+      (string.int->string lanes)
+      " x "
+      (compiler_ir_types.compiler-ir-type-name type-segment-bases elem-ty))))
+
 (define (compiler-backend-avx2-shape-diagnostic
   [type-segment-bases : i64]
   [instr-diag : compiler_diagnostic.CompilerDiagnostic]
   [elem-ty : compiler_ast_types.AstType]
   [lanes : i64]) : be_state.ResultCompilerBackend
-  (be_state.compiler-backend-instr-error
+  (compiler-backend-vector-shape-diagnostic
+    "AVX2"
+    type-segment-bases
     instr-diag
-    (str_cat.str-cat
-      "backend: unsupported AVX2 vector shape "
-      (string.int->string lanes)
-      " x "
-      (compiler_ir_types.compiler-ir-type-name type-segment-bases (& elem-ty)))))
+    (& elem-ty)
+    lanes))
 
 (define (compiler-backend-sse2-shape-ok?
   [elem-ty : (& elem-ty compiler_ast_types.AstType)]
@@ -61,13 +76,12 @@
   [instr-diag : compiler_diagnostic.CompilerDiagnostic]
   [elem-ty : compiler_ast_types.AstType]
   [lanes : i64]) : be_state.ResultCompilerBackend
-  (be_state.compiler-backend-instr-error
+  (compiler-backend-vector-shape-diagnostic
+    "SSE2"
+    type-segment-bases
     instr-diag
-    (str_cat.str-cat
-      "backend: unsupported SSE2 vector shape "
-      (string.int->string lanes)
-      " x "
-      (compiler_ir_types.compiler-ir-type-name type-segment-bases (& elem-ty)))))
+    (& elem-ty)
+    lanes))
 
 (define (compiler-backend-sse2-vector-move
   [elem-ty : (& elem-ty compiler_ast_types.AstType)]) : String
@@ -76,127 +90,18 @@
     [(F32) "movups"]
     [_ "movdqu"]))
 
-(define compiler-backend-xmm-family-xmm : (__tl_dyn-array String)
-  (__tl_make-array
-    "%xmm0"
-    "%xmm1"
-    "%xmm2"
-    "%xmm3"
-    "%xmm4"
-    "%xmm5"
-    "%xmm6"
-    "%xmm7"
-    "%xmm8"
-    "%xmm9"
-    "%xmm10"
-    "%xmm11"
-    "%xmm12"
-    "%xmm13"
-    "%xmm14"
-    "%xmm15"
-    "%xmm16"
-    "%xmm17"
-    "%xmm18"
-    "%xmm19"
-    "%xmm20"
-    "%xmm21"
-    "%xmm22"
-    "%xmm23"
-    "%xmm24"
-    "%xmm25"
-    "%xmm26"
-    "%xmm27"
-    "%xmm28"
-    "%xmm29"
-    "%xmm30"
-    "%xmm31"))
-(define compiler-backend-xmm-family-ymm : (__tl_dyn-array String)
-  (__tl_make-array
-    "%ymm0"
-    "%ymm1"
-    "%ymm2"
-    "%ymm3"
-    "%ymm4"
-    "%ymm5"
-    "%ymm6"
-    "%ymm7"
-    "%ymm8"
-    "%ymm9"
-    "%ymm10"
-    "%ymm11"
-    "%ymm12"
-    "%ymm13"
-    "%ymm14"
-    "%ymm15"
-    "%ymm16"
-    "%ymm17"
-    "%ymm18"
-    "%ymm19"
-    "%ymm20"
-    "%ymm21"
-    "%ymm22"
-    "%ymm23"
-    "%ymm24"
-    "%ymm25"
-    "%ymm26"
-    "%ymm27"
-    "%ymm28"
-    "%ymm29"
-    "%ymm30"
-    "%ymm31"))
-(define compiler-backend-xmm-family-zmm : (__tl_dyn-array String)
-  (__tl_make-array
-    "%zmm0"
-    "%zmm1"
-    "%zmm2"
-    "%zmm3"
-    "%zmm4"
-    "%zmm5"
-    "%zmm6"
-    "%zmm7"
-    "%zmm8"
-    "%zmm9"
-    "%zmm10"
-    "%zmm11"
-    "%zmm12"
-    "%zmm13"
-    "%zmm14"
-    "%zmm15"
-    "%zmm16"
-    "%zmm17"
-    "%zmm18"
-    "%zmm19"
-    "%zmm20"
-    "%zmm21"
-    "%zmm22"
-    "%zmm23"
-    "%zmm24"
-    "%zmm25"
-    "%zmm26"
-    "%zmm27"
-    "%zmm28"
-    "%zmm29"
-    "%zmm30"
-    "%zmm31"))
-
-(define (compiler-backend-xmm-family-register [home : i64] [width : String]) : String
+(define (compiler-backend-xmm-family-register [home : i64] [width : (& str)]) : String
   (let
     [index : i64 (compiler_regalloc.compiler-reg-xmm-family-index home)]
-    (cond
-      [(or (< index 0) (>= index 32)) ""]
-      [(string.eq width "xmm")
-        (be_state.compiler-backend-global-array-element-shared-view
-          compiler-backend-xmm-family-xmm
-          index)]
-      [(string.eq width "zmm")
-        (be_state.compiler-backend-global-array-element-shared-view
-          compiler-backend-xmm-family-zmm
-          index)]
-      [(string.eq width "ymm")
-        (be_state.compiler-backend-global-array-element-shared-view
-          compiler-backend-xmm-family-ymm
-          index)]
-      [else ""])))
+    (if (and
+      (>= index 0)
+      (< index 32)
+      (or
+        (string.eq width "xmm")
+        (string.eq width "ymm")
+        (string.eq width "zmm")))
+      (str_cat.str-cat "%" width (string.int->string index))
+      "")))
 
 (define (compiler-backend-vector-home-to-ymm [home : i64]) : String
   (compiler-backend-xmm-family-register home "ymm"))
@@ -214,16 +119,21 @@
   [width : String]) : String
   (compiler-backend-xmm-family-register
     (compiler_abi.compiler-abi-register-id-from-spelling reg)
-    width))
+    (& width)))
 
 (define (compiler-backend-vector-home-to-zmm [home : i64]) : String
   (compiler-backend-xmm-family-register home "zmm"))
 
-(define (compiler-backend-vector-home-unavailable [role : String]) : String
+(define (compiler-backend-home-unavailable [kind : (& str)] [role : (& str)]) : String
   (str_cat.str-cat
-    "backend: vector register home unavailable for "
+    "backend: "
+    kind
+    " register home unavailable for "
     role
     "; unsupported spill, call, or ABI lifetime"))
+
+(define (compiler-backend-vector-home-unavailable [role : String]) : String
+  (compiler-backend-home-unavailable "vector" (& role)))
 
 (define (compiler-backend-vector-home-to-reg [home : i64] [width : String]) : String
   (if (string.eq width "xmm")
@@ -285,14 +195,14 @@
   [backend-state : be_state.CompilerBackendState]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [var : i64]
-  [role : String]) : be_state.ResultBackendRegId
+  [role : (& str)]) : be_state.ResultBackendRegId
   (match (compiler-backend-emit-assignment-lookup backend-state assignments var)
     [(Some location)
       (match location
         [(Register home)
           (if (compiler-backend-vector-home-valid? home)
             (Ok home)
-            (Err (compiler-backend-vector-home-unavailable role)))]
+            (Err (compiler-backend-home-unavailable "vector" role)))]
         [(Spill _)
           (Err
             (str_cat.str-cat
@@ -300,14 +210,11 @@
               role))]
         ;; A rematerialised value is an i64-class constant/address, never a vector.
         [(or (RegisterPair _ _) (SpillPair _ _) (Remat _) (RematLoad _))
-          (Err (compiler-backend-vector-home-unavailable role))])]
-    [(No) (Err (compiler-backend-vector-home-unavailable role))]))
+          (Err (compiler-backend-home-unavailable "vector" role))])]
+    [(No) (Err (compiler-backend-home-unavailable "vector" role))]))
 
 (define (compiler-backend-mask-home-unavailable [role : String]) : String
-  (str_cat.str-cat
-    "backend: mask register home unavailable for "
-    role
-    "; unsupported spill, call, or ABI lifetime"))
+  (compiler-backend-home-unavailable "mask" (& role)))
 
 (define (compiler-backend-vector-var-reg
   [backend-state : be_state.CompilerBackendState]
@@ -322,7 +229,7 @@
           backend-state
           assignments
           var
-          (be_state.compiler-backend-global-shared-view role)))]
+          (& role)))]
     [reg : String (compiler-backend-vector-home-to-reg home width)]
     (if (= (string.string-length reg) 0)
       (Err (compiler-backend-vector-home-unavailable role))
@@ -465,13 +372,12 @@
   [instr-diag : compiler_diagnostic.CompilerDiagnostic]
   [elem-ty : compiler_ast_types.AstType]
   [lanes : i64]) : be_state.ResultCompilerBackend
-  (be_state.compiler-backend-instr-error
+  (compiler-backend-vector-shape-diagnostic
+    "AVX-512"
+    type-segment-bases
     instr-diag
-    (str_cat.str-cat
-      "backend: unsupported AVX-512 vector shape "
-      (string.int->string lanes)
-      " x "
-      (compiler_ir_types.compiler-ir-type-name type-segment-bases (& elem-ty)))))
+    (& elem-ty)
+    lanes))
 
 (define (compiler-backend-avx512-vector-move
   [elem-ty : (& elem-ty compiler_ast_types.AstType)]) : String
@@ -962,10 +868,14 @@
     [(F32) "movss"]
     [_ "movsd"]))
 
-(define (compiler-backend-float-type-name [ty : compiler_ast_types.AstType]) : String
+(define (compiler-backend-float-type-name-ref
+  [ty : (& compiler_ast_types.AstType)]) : String
   (match ty
     [(F32) "f32"]
     [_ "f64"]))
+
+(define (compiler-backend-float-type-name [ty : compiler_ast_types.AstType]) : String
+  (compiler-backend-float-type-name-ref (& ty)))
 
 (define (compiler-backend-forwarded-addr-of-src
   [backend-state : be_state.CompilerBackendState]
@@ -991,9 +901,11 @@
   [home : i64]
   [reg : String]) : unit
   (let
+    [gp : i64 (compiler_abi.compiler-abi-gp-register-id-from-spelling (& reg))]
     [dst : i64
-      (compiler-backend-machine-register
-        (be_state.compiler-backend-global-shared-view reg))]
+      (if (>= gp 0)
+        gp
+        (compiler-backend-machine-register (string.copy (& reg))))]
     (cond
       [(= dst home) unit]
       ;; An XMM home is MOVQ xmm, another instruction, and keeps its text.
@@ -1188,58 +1100,8 @@
             dst-name
             "\n")]))))
 
-(define (compiler-backend-emit-load-float-var
-  [assignments : compiler_regalloc.CompilerRegAssignmentTable]
-  [var-id : i64]
-  [ty : compiler_ast_types.AstType]
-  [reg : String]
-  [backend-state : be_state.CompilerBackendState]) : String
-  (let
-    [mov : String (compiler-backend-float-move ty)]
-    (match (compiler-backend-emit-assignment-lookup
-      backend-state
-      assignments
-      var-id)
-      [(Some location)
-        (match location
-          [(Register home)
-            (let
-              [home-name : String
-                (compiler_abi.compiler-abi-register-spelling home)]
-              [dst-id : i64
-                (compiler-backend-machine-register (string.copy (& reg)))]
-              (compiler-backend-emit-float-reg-move
-                home
-                (& home-name)
-                dst-id
-                (& reg)
-                (& ty)))]
-          [(Spill offset)
-            (str_cat.str-cat
-              "    "
-              mov
-              " "
-              (compiler-backend-frame-offset-with-backend-state
-                backend-state
-                offset)
-              ", "
-              reg
-              "\n")]
-          ;; A register-group var is never float-class; unreachable.
-          ;; A rematerialisable value is a constant/address (i64-class), never a
-          ;; float; unreachable here.
-          [(or (RegisterPair _ _) (SpillPair _ _) (Remat _) (RematLoad _)) ""])]
-      [(No)
-        (str_cat.str-cat
-          "    "
-          mov
-          " "
-          (compiler-backend-slot-with-backend-state backend-state var-id)
-          ", "
-          reg
-          "\n")])))
-
-(define (compiler-backend-emit-store-float-var
+(define (compiler-backend-emit-float-var-transfer
+  [load? : bool]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [var-id : i64]
   [reg : String]
@@ -1257,37 +1119,67 @@
             (let
               [home-name : String
                 (compiler_abi.compiler-abi-register-spelling home)]
-              [src-id : i64
+              [reg-id : i64
                 (compiler-backend-machine-register (string.copy (& reg)))]
-              (compiler-backend-emit-float-reg-move
-                src-id
-                (& reg)
-                home
-                (& home-name)
-                ty))]
+              (if load?
+                (compiler-backend-emit-float-reg-move
+                  home
+                  (& home-name)
+                  reg-id
+                  (& reg)
+                  ty)
+                (compiler-backend-emit-float-reg-move
+                  reg-id
+                  (& reg)
+                  home
+                  (& home-name)
+                  ty)))]
           [(Spill offset)
-            (str_cat.str-cat
-              "    "
-              mov
-              " "
-              reg
-              ", "
-              (compiler-backend-frame-offset-with-backend-state
-                backend-state
-                offset)
-              "\n")]
-          ;; A register-group var is never float-class; unreachable.
-          ;; A rematerialised value is never float-class; unreachable.
+            (let
+              [mem : String
+                (compiler-backend-frame-offset-with-backend-state
+                  backend-state
+                  offset)]
+              (if load?
+                (str_cat.str-cat "    " mov " " mem ", " reg "\n")
+                (str_cat.str-cat "    " mov " " reg ", " mem "\n")))]
+          ;; A register-group var or rematerialised value is never float-class.
           [(or (RegisterPair _ _) (SpillPair _ _) (Remat _) (RematLoad _)) ""])]
       [(No)
-        (str_cat.str-cat
-          "    "
-          mov
-          " "
-          reg
-          ", "
-          (compiler-backend-slot-with-backend-state backend-state var-id)
-          "\n")])))
+        (let
+          [slot : String
+            (compiler-backend-slot-with-backend-state backend-state var-id)]
+          (if load?
+            (str_cat.str-cat "    " mov " " slot ", " reg "\n")
+            (str_cat.str-cat "    " mov " " reg ", " slot "\n")))])))
+
+(define (compiler-backend-emit-load-float-var
+  [assignments : compiler_regalloc.CompilerRegAssignmentTable]
+  [var-id : i64]
+  [ty : compiler_ast_types.AstType]
+  [reg : String]
+  [backend-state : be_state.CompilerBackendState]) : String
+  (compiler-backend-emit-float-var-transfer
+    true
+    assignments
+    var-id
+    reg
+    (& ty)
+    backend-state))
+
+(define (compiler-backend-emit-store-float-var
+  [assignments : compiler_regalloc.CompilerRegAssignmentTable]
+  [var-id : i64]
+  [reg : String]
+  [ty : (& compiler_ast_types.AstType)]
+  [backend-state : be_state.CompilerBackendState]) : String
+  (compiler-backend-emit-float-var-transfer
+    false
+    assignments
+    var-id
+    reg
+    ty
+    backend-state))
 
 ;; On-demand callee-save: the scavenge may use a FREE callee-saved register even
 ;; when the allocator did not home a value there. Record which callee-saved regs
@@ -1711,11 +1603,9 @@
                   (str_cat.str-cat
                     (string.int->string (- 0 (* 8 (+ var-id 1))))
                     "(%rbp)"))]
-              (set!
-                (array-ref values var-id)
-                (be_state.compiler-backend-global-shared-view text))
+              (set! (array-ref values var-id) text)
               (set! (array-ref epochs var-id) epoch)
-              text)))))
+              (owned_view.compiler-owned-element-view values var-id))))))
     (str_cat.str-cat (string.int->string (- 0 (* 8 (+ var-id 1)))) "(%rbp)")))
 
 ;; The rendering alone. Both wrappers below record the reference first; nothing
@@ -1749,11 +1639,9 @@
                     (be_state.compiler-backend-state-lazy-table-arena-ensure!
                       state)
                     (str_cat.str-cat (string.int->string offset) "(%rbp)"))]
-                (set!
-                  (array-ref values idx)
-                  (be_state.compiler-backend-global-shared-view text))
+                (set! (array-ref values idx) text)
                 (set! (array-ref epochs idx) epoch)
-                text)))))
+                (owned_view.compiler-owned-element-view values idx))))))
       (str_cat.str-cat (string.int->string offset) "(%rbp)"))))
 
 (define (compiler-backend-frame-offset-with-backend-state
@@ -1796,11 +1684,9 @@
                   (be_state.compiler-backend-state-lazy-table-arena-ensure!
                     state)
                   (str_cat.str-cat "$" (string.int->string n)))]
-              (set!
-                (array-ref values idx)
-                (be_state.compiler-backend-global-shared-view text))
+              (set! (array-ref values idx) text)
               (set! (array-ref epochs idx) epoch)
-              text)))))
+              (owned_view.compiler-owned-element-view values idx))))))
     (str_cat.str-cat "$" (string.int->string n))))
 
 (define (compiler-backend-immediate-i64
@@ -1813,37 +1699,31 @@
 (define (compiler-backend-immediate-operand
   [state : be_state.CompilerBackendState]
   [value : (& value compiler_ir_types.CompilerIrValue)]) : be_state.CompilerBackendMaybeImmediate
-  (let
-    [value : compiler_ir_types.CompilerIrValue
-      (owned_view.compiler-owned-reference-shared-view value)]
-    (match value
-      [(I64 n) (compiler-backend-immediate-i64 state n)]
-      [(Bool b)
-        (if b
-          (Some "$1")
-          (Some "$0"))]
-      [(Char c)
-        (Some
-          (compiler-backend-state-immediate-render
-            state
-            (be_state.compiler-backend-char-code c)))]
-      [(Unit) (Some "$0")]
-      [_ (No)])))
+  (match value
+    [(I64 n) (compiler-backend-immediate-i64 state n)]
+    [(Bool b)
+      (if b
+        (Some "$1")
+        (Some "$0"))]
+    [(Char c)
+      (Some
+        (compiler-backend-state-immediate-render
+          state
+          (be_state.compiler-backend-char-code c)))]
+    [(Unit) (Some "$0")]
+    [_ (No)]))
 
 (define (compiler-backend-value-as-i64
   [value : (& value compiler_ir_types.CompilerIrValue)]) : option_i64.Option
-  (let
-    [value : compiler_ir_types.CompilerIrValue
-      (owned_view.compiler-owned-reference-shared-view value)]
-    (match value
-      [(I64 n) (Some n)]
-      [(Bool b)
-        (if b
-          (Some 1)
-          (Some 0))]
-      [(Char c) (Some (be_state.compiler-backend-char-code c))]
-      [(Unit) (Some 0)]
-      [_ (None)])))
+  (match value
+    [(I64 n) (Some n)]
+    [(Bool b)
+      (if b
+        (Some 1)
+        (Some 0))]
+    [(Char c) (Some (be_state.compiler-backend-char-code c))]
+    [(Unit) (Some 0)]
+    [_ (None)]))
 
 (define (compiler-backend-asm-safe-symbol [name : String]) : String
   (let
@@ -2018,15 +1898,12 @@
             (let
               [tables : (& index be_state.CompilerBackendProgramTables)
                 (be_state.compiler-backend-program-tables index)]
-              [indexed-name : String
-                (be_state.compiler-backend-global-array-element-shared-view
-                  tables.function-names
-                  slot)]
               (if (and
                 (not
                   (be_state.compiler-backend-state-library-object?
                     index.backend-state))
-                (compiler-backend-compact-function-symbol? indexed-name))
+                (compiler-backend-compact-function-symbol?
+                  (& (array-ref tables.function-names slot))))
                 (str_cat.str-cat "_tl_f" (string.int->string slot) "")
                 (be_state.compiler-backend-state-user-symbol-id
                   index.backend-state
@@ -2035,6 +1912,11 @@
             (be_state.compiler-backend-state-user-symbol-id
               index.backend-state
               name)])))))
+
+(define (compiler-backend-closure-descriptor-label-ref [name : (& str)]) : String
+  (str_cat.str-cat
+    ".L_tl_fn_desc_"
+    (compiler-backend-asm-safe-symbol (string.copy name))))
 
 (define (compiler-backend-closure-descriptor-label [name : String]) : String
   (str_cat.str-cat ".L_tl_fn_desc_" (compiler-backend-asm-safe-symbol name)))
@@ -2147,33 +2029,30 @@
 (define (compiler-backend-type-size
   [type-segment-bases : i64]
   [ty : (& ty compiler_ast_types.AstType)]) : i64
-  (let
-    [ty : compiler_ast_types.AstType
-      (owned_view.compiler-owned-reference-shared-view ty)]
-    (match ty
-      [(or (I32) (U32) (F32)) 4]
-      [(or (I16) (U16)) 2]
-      [(or (I8) (U8) (Bool) (Char)) 1]
-      ;; A bare slice has no runtime value layout.
-      [(or (Unit) (Never) (Expr) (ExprList) (Slice _)) 0]
-      [(or (Ref _ inner) (MutRef _ inner))
-        (if (compiler_ast_types.ast-type-segment-bases-fat-referent?
-          type-segment-bases
-          inner)
-          16
-          8)]
-      [(or (Region _ inner) (Invalidate _ inner))
-        (let
-          [ty
-            (compiler_ast_types.ast-type-segment-bases-get
-              type-segment-bases
-              inner)]
-          (compiler-backend-type-size type-segment-bases ty))]
-      [(String) 16]
-      [(or (I64) (U64) (F64) (CFunc _ _) (Func _ _) (Tuple _) (Array _ _)
-           (DynArray _) (Box _) (Ptr _) (MutPtr _) (Enum _) (EnumArgs _ _)
-           (Struct _) (StructArgs _ _) (Str) (Bytes) (Var _) (VarArgs _ _))
-        8])))
+  (match ty
+    [(or (I32) (U32) (F32)) 4]
+    [(or (I16) (U16)) 2]
+    [(or (I8) (U8) (Bool) (Char)) 1]
+    ;; A bare slice has no runtime value layout.
+    [(or (Unit) (Never) (Expr) (ExprList) (Slice _)) 0]
+    [(or (Ref _ inner) (MutRef _ inner))
+      (if (compiler_ast_types.ast-type-segment-bases-fat-referent?
+        type-segment-bases
+        inner)
+        16
+        8)]
+    [(or (Region _ inner) (Invalidate _ inner))
+      (let
+        [inner-ty
+          (compiler_ast_types.ast-type-segment-bases-get
+            type-segment-bases
+            inner)]
+        (compiler-backend-type-size type-segment-bases (& inner-ty)))]
+    [(String) 16]
+    [(or (I64) (U64) (F64) (CFunc _ _) (Func _ _) (Tuple _) (Array _ _)
+         (DynArray _) (Box _) (Ptr _) (MutPtr _) (Enum _) (EnumArgs _ _)
+         (Struct _) (StructArgs _ _) (Str) (Bytes) (Var _) (VarArgs _ _))
+      8]))
 
 (define (compiler-backend-intlike-scalar-type?
   [ty : (& ty compiler_ast_types.AstType)]) : bool
@@ -2252,17 +2131,16 @@
   [reg : String]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (let
-    [ty : compiler_ast_types.AstType
-      (owned_view.compiler-owned-reference-shared-view ty)]
     [mov : String (compiler-backend-float-move ty)]
     (match value
       [(Var id)
         (Ok
-          (compiler-backend-emit-load-float-var
+          (compiler-backend-emit-float-var-transfer
+            true
             assignments
             id
-            ty
             reg
+            ty
             backend-state))]
       [(Global name)
         (Ok
@@ -2275,21 +2153,15 @@
             reg
             "\n"))]
       [(F64 bits)
-        (if (be_state.compiler-backend-f64-type? ty)
-          (Ok
-            (str_cat.str-cat
+        (Ok
+          (str_cat.str-cat
+            (if (be_state.compiler-backend-f64-type? ty)
               "    movsd "
-              (compiler-backend-float-label ty bits)
-              "(%rip), "
-              reg
-              "\n"))
-          (Ok
-            (str_cat.str-cat
-              "    movss "
-              (compiler-backend-float-label ty bits)
-              "(%rip), "
-              reg
-              "\n")))]
+              "    movss ")
+            (compiler-backend-float-label ty bits)
+            "(%rip), "
+            reg
+            "\n"))]
       [_
         (Err
           (box
@@ -2297,7 +2169,7 @@
               ""
               (str_cat.str-cat
                 "backend: expected "
-                (compiler-backend-float-type-name ty)
+                (compiler-backend-float-type-name-ref ty)
                 " value"))))])))
 
 ;; A 32-bit destination zero-extends the full unsigned imm32 range. Negative
@@ -2307,15 +2179,13 @@
   [n : i64]
   [reg : String]) : unit
   (if (= n 0)
-    (let
-      [reg32 : String (compiler-backend-reg-part reg 4)]
-      (be_state.compiler-backend-asm-append5
-        out
-        "    xorl "
-        (be_state.compiler-backend-global-shared-view reg32)
-        ", "
-        reg32
-        "\n"))
+    (be_state.compiler-backend-asm-append5
+      out
+      "    xorl "
+      (compiler-backend-reg-part-ref (& reg) 4)
+      ", "
+      (compiler-backend-reg-part-ref (& reg) 4)
+      "\n")
     (if (and (>= n (- 0 2147483648)) (<= n 4294967295))
       ;; `movl` zero-extends a positive imm32, `movq` sign-extends a negative.
       (compiler-backend-asm-append-machine!
@@ -2361,9 +2231,11 @@
 (define (compiler-backend-shared-object-thread-diagnostic) : (Box
     compiler_diagnostic.CompilerDiagnostic)
   (box
-    (compiler_diagnostic.compiler-diagnostic-at-start
-      ""
-      "backend: raw TypeLisp thread creation is unsupported in the shared-object code model; use host-created threads")))
+    (compiler_diagnostic.compiler-diagnostic-emission
+      (SharedThread)
+      (compiler_diagnostic.compiler-diagnostic-at-start
+        ""
+        "backend: raw TypeLisp thread creation is unsupported in the shared-object code model; use host-created threads"))))
 
 (define (compiler-backend-check-shared-object-symbol
   [state : be_state.CompilerBackendState]
@@ -2529,13 +2401,13 @@
     (Ok (be_state.compiler-backend-asm-buf-finish (& line)))))
 
 (define (compiler-backend-reg-part-by-size
-  [reg64 : String]
+  [reg64 : (& str)]
   [reg32 : String]
   [reg16 : String]
   [reg8 : String]
   [size : i64]) : String
   (cond
-    [(= size 8) reg64]
+    [(= size 8) (string.copy reg64)]
     [(= size 4) reg32]
     [(= size 2) reg16]
     [(= size 1) reg8]
@@ -2545,7 +2417,7 @@
           "backend: unsupported register part size "
           (string.int->string size)))]))
 
-(define (compiler-backend-reg-part [reg : String] [size : i64]) : String
+(define (compiler-backend-reg-part-ref [reg : (& str)] [size : i64]) : String
   (cond
     [(string.eq reg "%rax")
       (compiler-backend-reg-part-by-size reg "%eax" "%ax" "%al" size)]
@@ -2582,35 +2454,32 @@
     [else
       (io.panic (str_cat.str-cat "backend: unsupported register part " reg))]))
 
-(define (compiler-backend-avx2-vector-reduce-move-scalar
-  [elem-ty : (& elem-ty compiler_ast_types.AstType)]
-  [xmm-reg : String]
-  [gp-reg : String]) : String
-  (match elem-ty
-    [(or (I32) (U32))
-      (str_cat.str-cat
-        "    vmovd "
-        xmm-reg
-        ", "
-        (compiler-backend-reg-part gp-reg 4)
-        "\n")]
-    [(F64) ""]
-    [_ (str_cat.str-cat "    vmovq " xmm-reg ", " gp-reg "\n")]))
+(define (compiler-backend-reg-part [reg : String] [size : i64]) : String
+  (if (= size 8)
+    reg
+    (compiler-backend-reg-part-ref (& reg) size)))
 
-(define (compiler-backend-sse2-vector-reduce-move-scalar
+(define (compiler-backend-vector-reduce-move-scalar
+  [sse2? : bool]
   [elem-ty : (& elem-ty compiler_ast_types.AstType)]
-  [xmm-reg : String]
-  [gp-reg : String]) : String
-  (match elem-ty
-    [(or (I32) (U32))
-      (str_cat.str-cat
-        "    movd "
-        xmm-reg
-        ", "
-        (compiler-backend-reg-part gp-reg 4)
-        "\n")]
-    [(F64) ""]
-    [_ (str_cat.str-cat "    movq " xmm-reg ", " gp-reg "\n")]))
+  [xmm-reg : (& str)]
+  [gp-reg : (& str)]) : String
+  (let
+    [prefix : String
+      (if sse2?
+        "    "
+        "    v")]
+    (match elem-ty
+      [(or (I32) (U32))
+        (str_cat.str-cat
+          prefix
+          "movd "
+          xmm-reg
+          ", "
+          (compiler-backend-reg-part-ref gp-reg 4)
+          "\n")]
+      [(F64) ""]
+      [_ (str_cat.str-cat prefix "movq " xmm-reg ", " gp-reg "\n")])))
 
 (define (compiler-backend-i64-u64-type?
   [ty : (& ty compiler_ast_types.AstType)]) : bool
@@ -2663,18 +2532,6 @@
         (compiler-backend-slot-with-backend-state backend-state var-id)
         "\n")]))
 
-(define (compiler-backend-emit-vmovq-xmm-to-var
-  [assignments : compiler_regalloc.CompilerRegAssignmentTable]
-  [var-id : i64]
-  [xmm-reg : String]
-  [backend-state : be_state.CompilerBackendState]) : String
-  (compiler-backend-emit-movq-xmm-to-var
-    "vmovq"
-    assignments
-    var-id
-    xmm-reg
-    backend-state))
-
 (define (compiler-backend-vector-reduce-store-scalar
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [dst : i64]
@@ -2706,826 +2563,17 @@
           [gp-reg : String
             (compiler-backend-scavenge-reg dst no-exclude 0 "%r8" backend-state)]
           (str_cat.str-cat
-            (if sse2?
-              (compiler-backend-sse2-vector-reduce-move-scalar
-                elem-ty
-                xmm-reg
-                (string.copy (& gp-reg)))
-              (compiler-backend-avx2-vector-reduce-move-scalar
-                elem-ty
-                xmm-reg
-                (be_state.compiler-backend-global-shared-view gp-reg)))
+            (compiler-backend-vector-reduce-move-scalar
+              sse2?
+              (& elem-ty)
+              (& xmm-reg)
+              (& gp-reg))
             (compiler-backend-emit-store-typed-var
               assignments
               dst
               gp-reg
               elem-ty
               backend-state)))))))
-
-(define (compiler-backend-avx2-vector-reduce-horizontal-asm
-  [op : compiler_ir_types.CompilerIrVectorReduceOp]
-  [mnemonic : String]
-  [ymm : String]
-  [xmm : String]
-  [elem-ty : (& elem-ty compiler_ast_types.AstType)]
-  [acc-xmm : String]
-  [scratch-xmm : String]
-  [mask-xmm : String]) : String
-  (match elem-ty
-    [(F32)
-      (str_cat.str-cat
-        (str_cat.str-cat
-          "    vextractf128 $1, "
-          ymm
-          ", "
-          acc-xmm
-          "\n    "
-          mnemonic
-          " "
-          acc-xmm
-          ", "
-          xmm
-          ", "
-          acc-xmm
-          "\n")
-        (str_cat.str-cat
-          "    vshufps $78, "
-          acc-xmm
-          ", "
-          acc-xmm
-          ", "
-          scratch-xmm
-          "\n    "
-          mnemonic
-          " "
-          scratch-xmm
-          ", "
-          acc-xmm
-          ", "
-          acc-xmm
-          "\n"
-          "")
-        (str_cat.str-cat
-          "    vshufps $177, "
-          acc-xmm
-          ", "
-          acc-xmm
-          ", "
-          scratch-xmm
-          "\n    vaddss "
-          scratch-xmm
-          ", "
-          acc-xmm
-          ", "
-          acc-xmm
-          "\n"))]
-    [(F64)
-      (str_cat.str-cat
-        (str_cat.str-cat
-          "    vextractf128 $1, "
-          ymm
-          ", "
-          acc-xmm
-          "\n    "
-          mnemonic
-          " "
-          acc-xmm
-          ", "
-          xmm
-          ", "
-          acc-xmm
-          "\n")
-        (str_cat.str-cat
-          "    vunpckhpd "
-          acc-xmm
-          ", "
-          acc-xmm
-          ", "
-          scratch-xmm
-          "\n    vaddsd "
-          scratch-xmm
-          ", "
-          acc-xmm
-          ", "
-          acc-xmm
-          "\n"))]
-    [(I64)
-      (match op
-        [(Sum)
-          (str_cat.str-cat
-            (str_cat.str-cat
-              "    vextracti128 $1, "
-              ymm
-              ", "
-              acc-xmm
-              "\n    "
-              mnemonic
-              " "
-              acc-xmm
-              ", "
-              xmm
-              ", "
-              acc-xmm
-              "\n")
-            (str_cat.str-cat
-              "    vpsrldq $8, "
-              acc-xmm
-              ", "
-              scratch-xmm
-              "\n    "
-              mnemonic
-              " "
-              scratch-xmm
-              ", "
-              acc-xmm
-              ", "
-              acc-xmm
-              "\n"
-              ""))]
-        [_
-          (let
-            [high-compare-left : String
-              (match op
-                [(Min) (owned_view.compiler-owned-shared-view acc-xmm)]
-                [_ (owned_view.compiler-owned-shared-view xmm)])]
-            [high-compare-right : String
-              (match op
-                [(Min) (owned_view.compiler-owned-shared-view xmm)]
-                [_ (owned_view.compiler-owned-shared-view acc-xmm)])]
-            [lane-compare-left : String
-              (match op
-                [(Min) (owned_view.compiler-owned-shared-view scratch-xmm)]
-                [_ (owned_view.compiler-owned-shared-view acc-xmm)])]
-            [lane-compare-right : String
-              (match op
-                [(Min) (owned_view.compiler-owned-shared-view acc-xmm)]
-                [_ (owned_view.compiler-owned-shared-view scratch-xmm)])]
-            (str_cat.str-cat
-              "    vextracti128 $1, "
-              ymm
-              ", "
-              acc-xmm
-              "\n    vpcmpgtq "
-              high-compare-left
-              ", "
-              high-compare-right
-              ", "
-              scratch-xmm
-              "\n    vpblendvb "
-              scratch-xmm
-              ", "
-              acc-xmm
-              ", "
-              xmm
-              ", "
-              acc-xmm
-              "\n    vpsrldq $8, "
-              acc-xmm
-              ", "
-              scratch-xmm
-              "\n    vpcmpgtq "
-              lane-compare-left
-              ", "
-              lane-compare-right
-              ", "
-              mask-xmm
-              "\n    vpblendvb "
-              mask-xmm
-              ", "
-              scratch-xmm
-              ", "
-              acc-xmm
-              ", "
-              acc-xmm
-              "\n"
-              ""))])]
-    [(I32)
-      (str_cat.str-cat
-        (str_cat.str-cat
-          "    vextracti128 $1, "
-          ymm
-          ", "
-          acc-xmm
-          "\n    "
-          mnemonic
-          " "
-          acc-xmm
-          ", "
-          xmm
-          ", "
-          acc-xmm
-          "\n")
-        (str_cat.str-cat
-          "    vpsrldq $8, "
-          acc-xmm
-          ", "
-          scratch-xmm
-          "\n    "
-          mnemonic
-          " "
-          scratch-xmm
-          ", "
-          acc-xmm
-          ", "
-          acc-xmm
-          "\n"
-          "")
-        (str_cat.str-cat
-          "    vpsrldq $4, "
-          acc-xmm
-          ", "
-          scratch-xmm
-          "\n    "
-          mnemonic
-          " "
-          scratch-xmm
-          ", "
-          acc-xmm
-          ", "
-          acc-xmm
-          "\n"
-          ""))]
-    [_ ""]))
-
-(define (compiler-backend-avx512-vector-reduce-horizontal-asm
-  [mnemonic : String]
-  [zmm : String]
-  [ymm : String]
-  [elem-ty : (& elem-ty compiler_ast_types.AstType)]
-  [acc-xmm : (& acc-xmm str)]
-  [acc-ymm : String]
-  [scratch-xmm : String]) : String
-  (match elem-ty
-    [(F32)
-      (str_cat.str-cat
-        (str_cat.str-cat
-          "    vextractf32x8 $1, "
-          zmm
-          ", "
-          acc-ymm
-          "\n    "
-          mnemonic
-          " "
-          acc-ymm
-          ", "
-          ymm
-          ", "
-          acc-ymm
-          "\n")
-        (str_cat.str-cat
-          "    vextractf128 $1, "
-          acc-ymm
-          ", "
-          scratch-xmm
-          "\n    "
-          mnemonic
-          " "
-          scratch-xmm
-          ", "
-          acc-xmm
-          ", "
-          acc-xmm
-          "\n"
-          "")
-        (str_cat.str-cat
-          "    vshufps $78, "
-          acc-xmm
-          ", "
-          acc-xmm
-          ", "
-          scratch-xmm
-          "\n    "
-          mnemonic
-          " "
-          scratch-xmm
-          ", "
-          acc-xmm
-          ", "
-          acc-xmm
-          "\n"
-          "")
-        (str_cat.str-cat
-          "    vshufps $177, "
-          acc-xmm
-          ", "
-          acc-xmm
-          ", "
-          scratch-xmm
-          "\n    vaddss "
-          scratch-xmm
-          ", "
-          acc-xmm
-          ", "
-          acc-xmm
-          "\n"))]
-    [(F64)
-      (str_cat.str-cat
-        (str_cat.str-cat
-          "    vextractf64x4 $1, "
-          zmm
-          ", "
-          acc-ymm
-          "\n    "
-          mnemonic
-          " "
-          acc-ymm
-          ", "
-          ymm
-          ", "
-          acc-ymm
-          "\n")
-        (str_cat.str-cat
-          "    vextractf128 $1, "
-          acc-ymm
-          ", "
-          scratch-xmm
-          "\n    "
-          mnemonic
-          " "
-          scratch-xmm
-          ", "
-          acc-xmm
-          ", "
-          acc-xmm
-          "\n"
-          "")
-        (str_cat.str-cat
-          "    vunpckhpd "
-          acc-xmm
-          ", "
-          acc-xmm
-          ", "
-          scratch-xmm
-          "\n    vaddsd "
-          scratch-xmm
-          ", "
-          acc-xmm
-          ", "
-          acc-xmm
-          "\n"))]
-    [(I64)
-      (str_cat.str-cat
-        (str_cat.str-cat
-          "    vextracti64x4 $1, "
-          zmm
-          ", "
-          acc-ymm
-          "\n    "
-          mnemonic
-          " "
-          acc-ymm
-          ", "
-          ymm
-          ", "
-          acc-ymm
-          "\n")
-        (str_cat.str-cat
-          "    vextracti128 $1, "
-          acc-ymm
-          ", "
-          scratch-xmm
-          "\n    "
-          mnemonic
-          " "
-          scratch-xmm
-          ", "
-          acc-xmm
-          ", "
-          acc-xmm
-          "\n"
-          "")
-        (str_cat.str-cat
-          "    vpsrldq $8, "
-          acc-xmm
-          ", "
-          scratch-xmm
-          "\n    "
-          mnemonic
-          " "
-          scratch-xmm
-          ", "
-          acc-xmm
-          ", "
-          acc-xmm
-          "\n"
-          ""))]
-    [(I32)
-      (str_cat.str-cat
-        (str_cat.str-cat
-          "    vextracti64x4 $1, "
-          zmm
-          ", "
-          acc-ymm
-          "\n    "
-          mnemonic
-          " "
-          acc-ymm
-          ", "
-          ymm
-          ", "
-          acc-ymm
-          "\n")
-        (str_cat.str-cat
-          "    vextracti128 $1, "
-          acc-ymm
-          ", "
-          scratch-xmm
-          "\n    "
-          mnemonic
-          " "
-          scratch-xmm
-          ", "
-          acc-xmm
-          ", "
-          acc-xmm
-          "\n"
-          "")
-        (str_cat.str-cat
-          "    vpsrldq $8, "
-          acc-xmm
-          ", "
-          scratch-xmm
-          "\n    "
-          mnemonic
-          " "
-          scratch-xmm
-          ", "
-          acc-xmm
-          ", "
-          acc-xmm
-          "\n"
-          "")
-        (str_cat.str-cat
-          "    vpsrldq $4, "
-          acc-xmm
-          ", "
-          scratch-xmm
-          "\n    "
-          mnemonic
-          " "
-          scratch-xmm
-          ", "
-          acc-xmm
-          ", "
-          acc-xmm
-          "\n"
-          ""))]
-    [(or (I16) (U16) (I8) (U8))
-      (compiler-backend-avx512-vector-reduce-narrow-horizontal-asm
-        mnemonic
-        zmm
-        ymm
-        elem-ty
-        acc-xmm
-        acc-ymm
-        scratch-xmm)]
-    [_ ""]))
-
-(define (compiler-backend-emit-avx2-vector-reduce
-  [type-segment-bases : i64]
-  [assignments : compiler_regalloc.CompilerRegAssignmentTable]
-  [dst : i64]
-  [op : compiler_ir_types.CompilerIrVectorReduceOp]
-  [src : compiler_ir_types.CompilerIrValue]
-  [lanes : i64]
-  [elem-ty : compiler_ast_types.AstType]
-  [instr-diag : compiler_diagnostic.CompilerDiagnostic]
-  [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
-  (if (compiler-backend-avx2-shape-ok? elem-ty lanes)
-    (let
-      [mnemonic : String
-        (compiler-backend-avx2-vector-reduce-op-mnemonic op elem-ty)]
-      (if (and
-        (= (string.string-length mnemonic) 0)
-        (not
-          (and
-            (match (& elem-ty)
-              [(I64) true]
-              [_ false])
-            (match op
-              [(or (Min) (Max)) true]
-              [_ false]))))
-        (be_state.compiler-backend-instr-error
-          instr-diag
-          "backend: unsupported AVX2 vector reduction")
-        (match (compiler-backend-vector-register-use
-          assignments
-          src
-          "reduce source"
-          "ymm"
-          elem-ty
-          (compiler-backend-vector-spill-scratch "ymm" 0)
-          backend-state)
-          [(Ok src-use)
-            (match src-use
-              [(Use src-asm ymm)
-                (let
-                  [xmm : String
-                    (compiler-backend-vector-reg-lower-xmm
-                      (be_state.compiler-backend-global-shared-view ymm))]
-                  [acc-xmm : String
-                    (compiler-backend-scavenge-xmm-reg
-                      dst
-                      (compiler-backend-three-exclude
-                        (be_state.compiler-backend-global-shared-view xmm)
-                        ""
-                        "")
-                      3
-                      "%xmm2"
-                      backend-state)]
-                  [scratch-xmm : String
-                    (compiler-backend-scavenge-xmm-reg
-                      dst
-                      (compiler-backend-three-exclude
-                        (be_state.compiler-backend-global-shared-view xmm)
-                        ""
-                        (be_state.compiler-backend-global-shared-view acc-xmm))
-                      3
-                      "%xmm3"
-                      backend-state)]
-                  [mask-xmm : String
-                    (if (compiler_regalloc.compiler-reg-vector-reduce-mask-scratch?
-                      op
-                      lanes
-                      (& elem-ty))
-                      (compiler-backend-scavenge-xmm-reg
-                        dst
-                        (compiler-backend-three-exclude
-                          (be_state.compiler-backend-global-shared-view xmm)
-                          (be_state.compiler-backend-global-shared-view acc-xmm)
-                          (be_state.compiler-backend-global-shared-view
-                            scratch-xmm))
-                        3
-                        "%xmm4"
-                        backend-state)
-                      "")]
-                  (if (= (string.string-length xmm) 0)
-                    (be_state.compiler-backend-instr-error
-                      instr-diag
-                      (compiler-backend-vector-home-unavailable "reduce source"))
-                    (Ok
-                      (str_cat.str-cat
-                        src-asm
-                        (compiler-backend-avx2-vector-reduce-horizontal-asm
-                          op
-                          mnemonic
-                          ymm
-                          xmm
-                          elem-ty
-                          (be_state.compiler-backend-global-shared-view acc-xmm)
-                          scratch-xmm
-                          mask-xmm)
-                        (compiler-backend-vector-reduce-store-scalar
-                          assignments
-                          dst
-                          (be_state.compiler-backend-global-shared-view elem-ty)
-                          acc-xmm
-                          backend-state)))))])]
-          [(Err message)
-            (be_state.compiler-backend-instr-error instr-diag message)])))
-    (compiler-backend-avx2-shape-diagnostic
-      type-segment-bases
-      instr-diag
-      elem-ty
-      lanes)))
-
-(define (compiler-backend-emit-sse2-vector-reduce
-  [type-segment-bases : i64]
-  [assignments : compiler_regalloc.CompilerRegAssignmentTable]
-  [dst : i64]
-  [op : compiler_ir_types.CompilerIrVectorReduceOp]
-  [src : compiler_ir_types.CompilerIrValue]
-  [lanes : i64]
-  [elem-ty : compiler_ast_types.AstType]
-  [instr-diag : compiler_diagnostic.CompilerDiagnostic]
-  [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
-  (if (compiler-backend-sse2-shape-ok? elem-ty lanes)
-    (match (compiler-backend-vector-register-use
-      assignments
-      src
-      "reduce source"
-      "xmm"
-      elem-ty
-      (compiler-backend-vector-spill-scratch "xmm" 0)
-      backend-state)
-      [(Ok src-use)
-        (match src-use
-          [(Use src-asm xmm)
-            (match (& elem-ty)
-              [(I64)
-                (match op
-                  [(Sum)
-                    (Ok
-                      (str_cat.str-cat
-                        src-asm
-                        "    movdqa "
-                        xmm
-                        ", %xmm0\n    movdqa %xmm0, %xmm1\n    psrldq $8, %xmm1\n    paddq %xmm1, %xmm0\n"
-                        (compiler-backend-vector-reduce-store-scalar
-                          assignments
-                          dst
-                          elem-ty
-                          "%xmm0"
-                          backend-state)))]
-                  [(or (Min) (Max))
-                    (let
-                      [gp0 : String
-                        (compiler-backend-scavenge-reg
-                          dst
-                          (__tl_make-array String 0)
-                          0
-                          "%r8"
-                          backend-state)]
-                      [gp1 : String
-                        (compiler-backend-scavenge-reg
-                          dst
-                          (compiler-backend-one-exclude (string.copy (& gp0)))
-                          1
-                          "%r9"
-                          backend-state)]
-                      [cmov : String
-                        (match op
-                          [(Min) "cmovlq"]
-                          [_ "cmovgq"])]
-                      (Ok
-                        (str_cat.str-cat
-                          src-asm
-                          "    movq "
-                          xmm
-                          ", "
-                          gp0
-                          "\n    movdqa "
-                          xmm
-                          ", %xmm0\n    psrldq $8, %xmm0\n    movq %xmm0, "
-                          gp1
-                          "\n    cmpq "
-                          gp0
-                          ", "
-                          gp1
-                          "\n    "
-                          cmov
-                          " "
-                          gp1
-                          ", "
-                          gp0
-                          "\n"
-                          (compiler-backend-emit-store-typed-var
-                            assignments
-                            dst
-                            gp0
-                            elem-ty
-                            backend-state))))]
-                  [_
-                    (be_state.compiler-backend-instr-error
-                      instr-diag
-                      "backend: unsupported SSE2 vector reduction")])]
-              [(I32)
-                (match op
-                  [(Sum)
-                    (Ok
-                      (str_cat.str-cat
-                        src-asm
-                        "    movdqa "
-                        xmm
-                        ", %xmm0\n    movdqa %xmm0, %xmm1\n    psrldq $8, %xmm1\n    paddd %xmm1, %xmm0\n    movdqa %xmm0, %xmm1\n    psrldq $4, %xmm1\n    paddd %xmm1, %xmm0\n"
-                        (compiler-backend-vector-reduce-store-scalar
-                          assignments
-                          dst
-                          elem-ty
-                          "%xmm0"
-                          backend-state)))]
-                  [(or (Min) (Max))
-                    (let
-                      [gp0 : String
-                        (compiler-backend-scavenge-reg
-                          dst
-                          (__tl_make-array String 0)
-                          0
-                          "%r8"
-                          backend-state)]
-                      [gp1 : String
-                        (compiler-backend-scavenge-reg
-                          dst
-                          (compiler-backend-one-exclude (string.copy (& gp0)))
-                          1
-                          "%r9"
-                          backend-state)]
-                      [gp0d : String
-                        (compiler-backend-reg-part (string.copy (& gp0)) 4)]
-                      [gp1d : String
-                        (compiler-backend-reg-part (string.copy (& gp1)) 4)]
-                      [cmov : String
-                        (match op
-                          [(Min) "cmovl"]
-                          [_ "cmovg"])]
-                      [step : String
-                        (str_cat.str-cat
-                          "    psrldq $4, %xmm0\n    movd %xmm0, "
-                          gp1d
-                          "\n    cmpl "
-                          gp0d
-                          ", "
-                          gp1d
-                          "\n    "
-                          cmov
-                          " "
-                          gp1d
-                          ", "
-                          gp0d
-                          "\n")]
-                      (Ok
-                        (str_cat.str-cat
-                          src-asm
-                          "    movd "
-                          xmm
-                          ", "
-                          gp0d
-                          "\n    movdqa "
-                          xmm
-                          ", %xmm0\n"
-                          step
-                          step
-                          step
-                          (compiler-backend-emit-store-typed-var
-                            assignments
-                            dst
-                            gp0
-                            elem-ty
-                            backend-state))))]
-                  [_
-                    (be_state.compiler-backend-instr-error
-                      instr-diag
-                      "backend: unsupported SSE2 vector reduction")])]
-              [(F64)
-                (let
-                  [scalar-op : String
-                    (match op
-                      [(Sum) "addsd"]
-                      [(Min) "minsd"]
-                      [(Max) "maxsd"]
-                      [_ ""])]
-                  (if (= (string.string-length scalar-op) 0)
-                    (be_state.compiler-backend-instr-error
-                      instr-diag
-                      "backend: unsupported SSE2 vector reduction")
-                    (Ok
-                      (str_cat.str-cat
-                        src-asm
-                        "    movapd "
-                        xmm
-                        ", %xmm0\n    movapd %xmm0, %xmm1\n    unpckhpd %xmm1, %xmm1\n    "
-                        scalar-op
-                        " %xmm1, %xmm0\n"
-                        (compiler-backend-vector-reduce-store-scalar
-                          assignments
-                          dst
-                          elem-ty
-                          "%xmm0"
-                          backend-state)))))]
-              [(F32)
-                (let
-                  [packed-op : String
-                    (match op
-                      [(Sum) "addps"]
-                      [(Min) "minps"]
-                      [(Max) "maxps"]
-                      [_ ""])]
-                  [scalar-op : String
-                    (match op
-                      [(Sum) "addss"]
-                      [(Min) "minss"]
-                      [(Max) "maxss"]
-                      [_ ""])]
-                  (if (= (string.string-length packed-op) 0)
-                    (be_state.compiler-backend-instr-error
-                      instr-diag
-                      "backend: unsupported SSE2 vector reduction")
-                    (Ok
-                      (str_cat.str-cat
-                        src-asm
-                        "    movaps "
-                        xmm
-                        ", %xmm0\n    movaps %xmm0, %xmm1\n    shufps $78, %xmm1, %xmm1\n    "
-                        packed-op
-                        " %xmm1, %xmm0\n    movaps %xmm0, %xmm1\n    shufps $177, %xmm1, %xmm1\n    "
-                        scalar-op
-                        " %xmm1, %xmm0\n"
-                        (compiler-backend-vector-reduce-store-scalar
-                          assignments
-                          dst
-                          elem-ty
-                          "%xmm0"
-                          backend-state)))))]
-              [_
-                (be_state.compiler-backend-instr-error
-                  instr-diag
-                  "backend: unsupported SSE2 vector reduction")])])]
-      [(Err message) (be_state.compiler-backend-instr-error instr-diag message)])
-    (compiler-backend-sse2-shape-diagnostic
-      type-segment-bases
-      instr-diag
-      elem-ty
-      lanes)))
 
 (define (compiler-backend-vector-reduce-byte-shift-asm
   [mnemonic : (& mnemonic str)]
@@ -3549,63 +2597,645 @@
     acc-xmm
     "\n"))
 
-(define (compiler-backend-avx512-vector-reduce-narrow-horizontal-asm
-  [mnemonic : String]
-  [zmm : String]
-  [ymm : String]
-  [elem-ty : (& elem-ty compiler_ast_types.AstType)]
-  [acc-xmm : (& acc-xmm str)]
-  [acc-ymm : (& acc-ymm str)]
-  [scratch-xmm : (& scratch-xmm str)]) : String
+(define (compiler-backend-vex-extract-combine-asm
+  [extract : (& str)]
+  [mnemonic : (& str)]
+  [src-wide : (& str)]
+  [extract-dst : (& str)]
+  [src-half : (& str)]
+  [dst : (& str)]) : String
   (str_cat.str-cat
-    "    vextracti64x4 $1, "
-    zmm
+    "    "
+    extract
+    " $1, "
+    src-wide
     ", "
-    acc-ymm
+    extract-dst
     "\n    "
     mnemonic
     " "
-    acc-ymm
+    extract-dst
     ", "
-    ymm
+    src-half
     ", "
-    acc-ymm
-    "\n    vextracti128 $1, "
-    acc-ymm
-    ", "
-    scratch-xmm
-    "\n    "
-    mnemonic
-    " "
-    scratch-xmm
-    ", "
-    acc-xmm
-    ", "
-    acc-xmm
-    "\n"
-    (compiler-backend-vector-reduce-byte-shift-asm
-      mnemonic
-      8
-      acc-xmm
-      scratch-xmm)
-    (compiler-backend-vector-reduce-byte-shift-asm
-      mnemonic
-      4
-      acc-xmm
-      scratch-xmm)
-    (compiler-backend-vector-reduce-byte-shift-asm
-      mnemonic
-      2
-      acc-xmm
-      scratch-xmm)
-    (match elem-ty
-      [(or (I8) (U8))
+    dst
+    "\n"))
+
+(define (compiler-backend-vex-reduce-128-asm
+  [mnemonic : (& str)]
+  [elem-ty : (& compiler_ast_types.AstType)]
+  [acc-xmm : (& str)]
+  [scratch-xmm : (& str)]) : String
+  (match elem-ty
+    [(F32)
+      (str_cat.str-cat
+        "    vshufps $78, "
+        acc-xmm
+        ", "
+        acc-xmm
+        ", "
+        scratch-xmm
+        "\n    "
+        mnemonic
+        " "
+        scratch-xmm
+        ", "
+        acc-xmm
+        ", "
+        acc-xmm
+        "\n    vshufps $177, "
+        acc-xmm
+        ", "
+        acc-xmm
+        ", "
+        scratch-xmm
+        "\n    vaddss "
+        scratch-xmm
+        ", "
+        acc-xmm
+        ", "
+        acc-xmm
+        "\n")]
+    [(F64)
+      (str_cat.str-cat
+        "    vunpckhpd "
+        acc-xmm
+        ", "
+        acc-xmm
+        ", "
+        scratch-xmm
+        "\n    vaddsd "
+        scratch-xmm
+        ", "
+        acc-xmm
+        ", "
+        acc-xmm
+        "\n")]
+    [(I64)
+      (compiler-backend-vector-reduce-byte-shift-asm
+        mnemonic
+        8
+        acc-xmm
+        scratch-xmm)]
+    [(I32)
+      (str_cat.str-cat
         (compiler-backend-vector-reduce-byte-shift-asm
           mnemonic
-          1
+          8
           acc-xmm
-          scratch-xmm)]
-      [_ ""])))
+          scratch-xmm)
+        (compiler-backend-vector-reduce-byte-shift-asm
+          mnemonic
+          4
+          acc-xmm
+          scratch-xmm))]
+    [(or (I16) (U16) (I8) (U8))
+      (str_cat.str-cat
+        (compiler-backend-vector-reduce-byte-shift-asm
+          mnemonic
+          8
+          acc-xmm
+          scratch-xmm)
+        (compiler-backend-vector-reduce-byte-shift-asm
+          mnemonic
+          4
+          acc-xmm
+          scratch-xmm)
+        (compiler-backend-vector-reduce-byte-shift-asm
+          mnemonic
+          2
+          acc-xmm
+          scratch-xmm)
+        (match elem-ty
+          [(or (I8) (U8))
+            (compiler-backend-vector-reduce-byte-shift-asm
+              mnemonic
+              1
+              acc-xmm
+              scratch-xmm)]
+          [_ ""]))]
+    [_ ""]))
+
+(define (compiler-backend-avx2-i64-cmp-blend-asm
+  [min? : bool]
+  [a : (& str)]
+  [b : (& str)]
+  [mask : (& str)]
+  [dst : (& str)]) : String
+  (str_cat.str-cat
+    "\n    vpcmpgtq "
+    (if min?
+      (string.copy a)
+      (string.copy b))
+    ", "
+    (if min?
+      (string.copy b)
+      (string.copy a))
+    ", "
+    mask
+    "\n    vpblendvb "
+    mask
+    ", "
+    a
+    ", "
+    b
+    ", "
+    dst))
+
+(define (compiler-backend-avx2-i64-minmax-horizontal-asm
+  [min? : bool]
+  [ymm : (& str)]
+  [xmm : (& str)]
+  [acc-xmm : (& str)]
+  [scratch-xmm : (& str)]
+  [mask-xmm : (& str)]) : String
+  (str_cat.str-cat
+    "    vextracti128 $1, "
+    ymm
+    ", "
+    acc-xmm
+    (compiler-backend-avx2-i64-cmp-blend-asm
+      min?
+      acc-xmm
+      xmm
+      scratch-xmm
+      acc-xmm)
+    "\n    vpsrldq $8, "
+    acc-xmm
+    ", "
+    scratch-xmm
+    (compiler-backend-avx2-i64-cmp-blend-asm
+      min?
+      scratch-xmm
+      acc-xmm
+      mask-xmm
+      acc-xmm)
+    "\n"))
+
+(define (compiler-backend-vex-vector-reduce-horizontal-asm
+  [avx512? : bool]
+  [op : compiler_ir_types.CompilerIrVectorReduceOp]
+  [mnemonic : (& str)]
+  [wide-reg : (& str)]
+  [half-reg : (& str)]
+  [elem-ty : (& compiler_ast_types.AstType)]
+  [acc-xmm : (& str)]
+  [acc-ymm : (& str)]
+  [scratch-xmm : (& str)]
+  [mask-xmm : (& str)]) : String
+  (if (and
+    (not avx512?)
+    (match elem-ty
+      [(I64) true]
+      [_ false])
+    (match op
+      [(Sum) false]
+      [_ true]))
+    (compiler-backend-avx2-i64-minmax-horizontal-asm
+      (match op
+        [(Min) true]
+        [_ false])
+      wide-reg
+      half-reg
+      acc-xmm
+      scratch-xmm
+      mask-xmm)
+    (let
+      [extract-128 : String
+        (match elem-ty
+          [(or (F32) (F64)) "vextractf128"]
+          [_ "vextracti128"])]
+      [supported? : bool
+        (match elem-ty
+          [(or (F32) (F64) (I64) (I32)) true]
+          [(or (I16) (U16) (I8) (U8)) avx512?]
+          [_ false])]
+      (if (not supported?)
+        ""
+        (str_cat.str-cat
+          (if avx512?
+            (let
+              [extract-256 : String
+                (match elem-ty
+                  [(F32) "vextractf32x8"]
+                  [(F64) "vextractf64x4"]
+                  [_ "vextracti64x4"])]
+              (str_cat.str-cat
+                (compiler-backend-vex-extract-combine-asm
+                  (& extract-256)
+                  mnemonic
+                  wide-reg
+                  acc-ymm
+                  half-reg
+                  acc-ymm)
+                (compiler-backend-vex-extract-combine-asm
+                  (& extract-128)
+                  mnemonic
+                  acc-ymm
+                  scratch-xmm
+                  acc-xmm
+                  acc-xmm)))
+            (compiler-backend-vex-extract-combine-asm
+              (& extract-128)
+              mnemonic
+              wide-reg
+              acc-xmm
+              half-reg
+              acc-xmm))
+          (compiler-backend-vex-reduce-128-asm
+            mnemonic
+            elem-ty
+            acc-xmm
+            scratch-xmm))))))
+
+(define (compiler-backend-emit-vex-vector-reduce
+  [avx512? : bool]
+  [type-segment-bases : i64]
+  [assignments : compiler_regalloc.CompilerRegAssignmentTable]
+  [dst : i64]
+  [op : compiler_ir_types.CompilerIrVectorReduceOp]
+  [src : compiler_ir_types.CompilerIrValue]
+  [lanes : i64]
+  [elem-ty : compiler_ast_types.AstType]
+  [instr-diag : compiler_diagnostic.CompilerDiagnostic]
+  [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
+  (let
+    [shape-ok? : bool
+      (if avx512?
+        (compiler-backend-avx512-shape-ok? (& elem-ty) lanes)
+        (compiler-backend-avx2-shape-ok? (& elem-ty) lanes))]
+    (if (not shape-ok?)
+      (compiler-backend-vector-shape-diagnostic
+        (if avx512?
+          "AVX-512"
+          "AVX2")
+        type-segment-bases
+        instr-diag
+        (& elem-ty)
+        lanes)
+      (let
+        [mnemonic : String
+          (if avx512?
+            (compiler-backend-avx512-vector-reduce-op-mnemonic op (& elem-ty))
+            (compiler-backend-avx2-vector-reduce-op-mnemonic op (& elem-ty)))]
+        [avx2-i64-minmax? : bool
+          (and
+            (not avx512?)
+            (match (& elem-ty)
+              [(I64) true]
+              [_ false])
+            (match op
+              [(or (Min) (Max)) true]
+              [_ false]))]
+        (if (and
+          (= (string.string-length (& mnemonic)) 0)
+          (not avx2-i64-minmax?))
+          (be_state.compiler-backend-instr-error
+            instr-diag
+            (if avx512?
+              "backend: unsupported AVX-512 vector reduction"
+              "backend: unsupported AVX2 vector reduction"))
+          (let
+            [width : String
+              (if avx512?
+                "zmm"
+                "ymm")]
+            [lower-width : String
+              (if avx512?
+                "ymm"
+                "xmm")]
+            (match (compiler-backend-vector-register-use
+              assignments
+              src
+              "reduce source"
+              (string.copy (& width))
+              (& elem-ty)
+              (compiler-backend-vector-spill-scratch (& width) 0)
+              backend-state)
+              [(Ok (Use src-asm wide-reg))
+                (let
+                  [half-reg : String
+                    (compiler-backend-xmm-spelling-family-register
+                      (string.copy (& wide-reg))
+                      lower-width)]
+                  [ex-src : String
+                    (if avx512?
+                      ""
+                      (string.copy (& half-reg)))]
+                  [acc-xmm : String
+                    (compiler-backend-scavenge-xmm-reg
+                      dst
+                      (compiler-backend-three-exclude
+                        (string.copy (& ex-src))
+                        ""
+                        "")
+                      3
+                      "%xmm2"
+                      backend-state)]
+                  [scratch-xmm : String
+                    (compiler-backend-scavenge-xmm-reg
+                      dst
+                      (compiler-backend-three-exclude
+                        (string.copy (& ex-src))
+                        ""
+                        (string.copy (& acc-xmm)))
+                      3
+                      "%xmm3"
+                      backend-state)]
+                  [acc-ymm : String
+                    (if avx512?
+                      (compiler-backend-xmm-to-ymm (string.copy (& acc-xmm)))
+                      "")]
+                  [mask-xmm : String
+                    (if (and
+                      (not avx512?)
+                      (compiler_regalloc.compiler-reg-vector-reduce-mask-scratch?
+                        op
+                        lanes
+                        (& elem-ty)))
+                      (compiler-backend-scavenge-xmm-reg
+                        dst
+                        (compiler-backend-three-exclude
+                          ex-src
+                          (string.copy (& acc-xmm))
+                          (string.copy (& scratch-xmm)))
+                        3
+                        "%xmm4"
+                        backend-state)
+                      "")]
+                  (if (or
+                    (= (string.string-length (& half-reg)) 0)
+                    (and avx512? (= (string.string-length (& acc-ymm)) 0)))
+                    (be_state.compiler-backend-instr-error
+                      instr-diag
+                      (compiler-backend-vector-home-unavailable "reduce source"))
+                    (Ok
+                      (str_cat.str-cat
+                        src-asm
+                        (compiler-backend-vex-vector-reduce-horizontal-asm
+                          avx512?
+                          op
+                          (& mnemonic)
+                          (& wide-reg)
+                          (& half-reg)
+                          (& elem-ty)
+                          (& acc-xmm)
+                          (& acc-ymm)
+                          (& scratch-xmm)
+                          (& mask-xmm))
+                        (compiler-backend-vector-reduce-store-scalar
+                          assignments
+                          dst
+                          elem-ty
+                          acc-xmm
+                          backend-state)))))]
+              [(Err message)
+                (be_state.compiler-backend-instr-error instr-diag message)])))))))
+
+(define (compiler-backend-emit-avx2-vector-reduce
+  [type-segment-bases : i64]
+  [assignments : compiler_regalloc.CompilerRegAssignmentTable]
+  [dst : i64]
+  [op : compiler_ir_types.CompilerIrVectorReduceOp]
+  [src : compiler_ir_types.CompilerIrValue]
+  [lanes : i64]
+  [elem-ty : compiler_ast_types.AstType]
+  [instr-diag : compiler_diagnostic.CompilerDiagnostic]
+  [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
+  (compiler-backend-emit-vex-vector-reduce
+    false
+    type-segment-bases
+    assignments
+    dst
+    op
+    src
+    lanes
+    elem-ty
+    instr-diag
+    backend-state))
+
+(define (compiler-backend-emit-sse2-int-minmax-reduce
+  [i32? : bool]
+  [assignments : compiler_regalloc.CompilerRegAssignmentTable]
+  [dst : i64]
+  [min? : bool]
+  [src-asm : String]
+  [xmm : (& str)]
+  [elem-ty : compiler_ast_types.AstType]
+  [backend-state : be_state.CompilerBackendState]) : String
+  (let
+    [gp0 : String
+      (compiler-backend-scavenge-reg
+        dst
+        (__tl_make-array String 0)
+        0
+        "%r8"
+        backend-state)]
+    [gp1 : String
+      (compiler-backend-scavenge-reg
+        dst
+        (compiler-backend-one-exclude (string.copy (& gp0)))
+        1
+        "%r9"
+        backend-state)]
+    [r0 : String
+      (if i32?
+        (compiler-backend-reg-part-ref (& gp0) 4)
+        (string.copy (& gp0)))]
+    [r1 : String
+      (if i32?
+        (compiler-backend-reg-part-ref (& gp1) 4)
+        (string.copy (& gp1)))]
+    [mov : String
+      (if i32?
+        "movd"
+        "movq")]
+    [shift : String
+      (if i32?
+        "$4"
+        "$8")]
+    [cmp : String
+      (if i32?
+        "cmpl"
+        "cmpq")]
+    [cmov : String
+      (if i32?
+        (if min?
+          "cmovl"
+          "cmovg")
+        (if min?
+          "cmovlq"
+          "cmovgq"))]
+    [step : String
+      (str_cat.str-cat
+        "    psrldq "
+        shift
+        ", %xmm0\n    "
+        mov
+        " %xmm0, "
+        r1
+        "\n    "
+        cmp
+        " "
+        r0
+        ", "
+        r1
+        "\n    "
+        cmov
+        " "
+        r1
+        ", "
+        r0
+        "\n")]
+    (str_cat.str-cat
+      src-asm
+      "    "
+      mov
+      " "
+      xmm
+      ", "
+      r0
+      "\n    movdqa "
+      xmm
+      ", %xmm0\n"
+      step
+      (if i32?
+        (str_cat.str-cat step step)
+        "")
+      (compiler-backend-emit-store-typed-var
+        assignments
+        dst
+        gp0
+        elem-ty
+        backend-state))))
+
+(define (compiler-backend-sse2-reduce-xmm-asm
+  [op : compiler_ir_types.CompilerIrVectorReduceOp]
+  [elem-ty : (& compiler_ast_types.AstType)]
+  [xmm : (& str)]) : String
+  (match elem-ty
+    [(I64)
+      (match op
+        [(Sum)
+          (str_cat.str-cat
+            "    movdqa "
+            xmm
+            ", %xmm0\n    movdqa %xmm0, %xmm1\n    psrldq $8, %xmm1\n    paddq %xmm1, %xmm0\n")]
+        [_ ""])]
+    [(I32)
+      (match op
+        [(Sum)
+          (str_cat.str-cat
+            "    movdqa "
+            xmm
+            ", %xmm0\n    movdqa %xmm0, %xmm1\n    psrldq $8, %xmm1\n    paddd %xmm1, %xmm0\n    movdqa %xmm0, %xmm1\n    psrldq $4, %xmm1\n    paddd %xmm1, %xmm0\n")]
+        [_ ""])]
+    [(F64)
+      (let
+        [scalar-op : String
+          (match op
+            [(Sum) "addsd"]
+            [(Min) "minsd"]
+            [(Max) "maxsd"]
+            [_ ""])]
+        (if (= (string.string-length (& scalar-op)) 0)
+          ""
+          (str_cat.str-cat
+            "    movapd "
+            xmm
+            ", %xmm0\n    movapd %xmm0, %xmm1\n    unpckhpd %xmm1, %xmm1\n    "
+            scalar-op
+            " %xmm1, %xmm0\n")))]
+    [(F32)
+      (let
+        [packed-op : String
+          (match op
+            [(Sum) "addps"]
+            [(Min) "minps"]
+            [(Max) "maxps"]
+            [_ ""])]
+        [scalar-op : String
+          (match op
+            [(Sum) "addss"]
+            [(Min) "minss"]
+            [(Max) "maxss"]
+            [_ ""])]
+        (if (= (string.string-length (& packed-op)) 0)
+          ""
+          (str_cat.str-cat
+            "    movaps "
+            xmm
+            ", %xmm0\n    movaps %xmm0, %xmm1\n    shufps $78, %xmm1, %xmm1\n    "
+            packed-op
+            " %xmm1, %xmm0\n    movaps %xmm0, %xmm1\n    shufps $177, %xmm1, %xmm1\n    "
+            scalar-op
+            " %xmm1, %xmm0\n")))]
+    [_ ""]))
+
+(define (compiler-backend-emit-sse2-vector-reduce
+  [type-segment-bases : i64]
+  [assignments : compiler_regalloc.CompilerRegAssignmentTable]
+  [dst : i64]
+  [op : compiler_ir_types.CompilerIrVectorReduceOp]
+  [src : compiler_ir_types.CompilerIrValue]
+  [lanes : i64]
+  [elem-ty : compiler_ast_types.AstType]
+  [instr-diag : compiler_diagnostic.CompilerDiagnostic]
+  [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
+  (if (not (compiler-backend-sse2-shape-ok? (& elem-ty) lanes))
+    (compiler-backend-sse2-shape-diagnostic
+      type-segment-bases
+      instr-diag
+      elem-ty
+      lanes)
+    (match (compiler-backend-vector-register-use
+      assignments
+      src
+      "reduce source"
+      "xmm"
+      (& elem-ty)
+      (compiler-backend-vector-spill-scratch "xmm" 0)
+      backend-state)
+      [(Ok (Use src-asm xmm))
+        (if (and
+          (match (& elem-ty)
+            [(or (I64) (I32)) true]
+            [_ false])
+          (match op
+            [(or (Min) (Max)) true]
+            [_ false]))
+          (Ok
+            (compiler-backend-emit-sse2-int-minmax-reduce
+              (match (& elem-ty)
+                [(I32) true]
+                [_ false])
+              assignments
+              dst
+              (match op
+                [(Min) true]
+                [_ false])
+              src-asm
+              (& xmm)
+              elem-ty
+              backend-state))
+          (let
+            [body : String
+              (compiler-backend-sse2-reduce-xmm-asm op (& elem-ty) (& xmm))]
+            (if (= (string.string-length (& body)) 0)
+              (be_state.compiler-backend-instr-error
+                instr-diag
+                "backend: unsupported SSE2 vector reduction")
+              (Ok
+                (str_cat.str-cat
+                  src-asm
+                  body
+                  (compiler-backend-vector-reduce-store-scalar
+                    assignments
+                    dst
+                    elem-ty
+                    "%xmm0"
+                    backend-state))))))]
+      [(Err message) (be_state.compiler-backend-instr-error instr-diag message)])))
 
 (define (compiler-backend-emit-avx512-vector-reduce
   [type-segment-bases : i64]
@@ -3617,77 +3247,17 @@
   [elem-ty : compiler_ast_types.AstType]
   [instr-diag : compiler_diagnostic.CompilerDiagnostic]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
-  (if (compiler-backend-avx512-shape-ok? elem-ty lanes)
-    (let
-      [mnemonic : String
-        (compiler-backend-avx512-vector-reduce-op-mnemonic op elem-ty)]
-      (if (= (string.string-length mnemonic) 0)
-        (be_state.compiler-backend-instr-error
-          instr-diag
-          "backend: unsupported AVX-512 vector reduction")
-        (match (compiler-backend-vector-register-use
-          assignments
-          src
-          "reduce source"
-          "zmm"
-          elem-ty
-          (compiler-backend-vector-spill-scratch "zmm" 0)
-          backend-state)
-          [(Ok src-use)
-            (match src-use
-              [(Use src-asm zmm)
-                (let
-                  [ymm : String
-                    (compiler-backend-vector-reg-lower-ymm
-                      (be_state.compiler-backend-global-shared-view zmm))]
-                  [acc-xmm : String
-                    (compiler-backend-scavenge-xmm-reg
-                      dst
-                      (compiler-backend-one-exclude "")
-                      1
-                      "%xmm2"
-                      backend-state)]
-                  [scratch-xmm : String
-                    (compiler-backend-scavenge-xmm-reg
-                      dst
-                      (compiler-backend-one-exclude
-                        (be_state.compiler-backend-global-shared-view acc-xmm))
-                      1
-                      "%xmm3"
-                      backend-state)]
-                  [acc-ymm : String
-                    (compiler-backend-xmm-to-ymm
-                      (be_state.compiler-backend-global-shared-view acc-xmm))]
-                  (if (or
-                    (= (string.string-length ymm) 0)
-                    (= (string.string-length acc-ymm) 0))
-                    (be_state.compiler-backend-instr-error
-                      instr-diag
-                      (compiler-backend-vector-home-unavailable "reduce source"))
-                    (Ok
-                      (str_cat.str-cat
-                        src-asm
-                        (compiler-backend-avx512-vector-reduce-horizontal-asm
-                          mnemonic
-                          zmm
-                          ymm
-                          elem-ty
-                          acc-xmm
-                          acc-ymm
-                          scratch-xmm)
-                        (compiler-backend-vector-reduce-store-scalar
-                          assignments
-                          dst
-                          elem-ty
-                          acc-xmm
-                          backend-state)))))])]
-          [(Err message)
-            (be_state.compiler-backend-instr-error instr-diag message)])))
-    (compiler-backend-avx512-shape-diagnostic
-      type-segment-bases
-      instr-diag
-      elem-ty
-      lanes)))
+  (compiler-backend-emit-vex-vector-reduce
+    true
+    type-segment-bases
+    assignments
+    dst
+    op
+    src
+    lanes
+    elem-ty
+    instr-diag
+    backend-state))
 
 (define (compiler-backend-emit-store-typed-var
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
@@ -3733,40 +3303,23 @@
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [src : i64]
   [backend-state : be_state.CompilerBackendState]) : i64
-  (match (compiler-backend-emit-assignment-lookup backend-state assignments src)
-    [(Some location)
-      (match location
-        [(SpillPair off0 _) off0]
-        [(Spill offset)
-          (if (compiler-backend-addressable-group-var? backend-state src)
-            (compiler-backend-group-word0-slot
-              src
-              (be_state.compiler-backend-function-state-i64
-                (be_state.compiler-backend-state-function-state backend-state)
-                be_state.compiler-backend-function-i64-current-slot-vars)
-              assignments
-              backend-state)
-            offset)]
-        [_
-          (if (compiler-backend-addressable-group-var? backend-state src)
-            (compiler-backend-group-word0-slot
-              src
-              (be_state.compiler-backend-function-state-i64
-                (be_state.compiler-backend-state-function-state backend-state)
-                be_state.compiler-backend-function-i64-current-slot-vars)
-              assignments
-              backend-state)
-            (- 0 (* 8 (+ src 1))))])]
-    [(No)
-      (if (compiler-backend-addressable-group-var? backend-state src)
-        (compiler-backend-group-word0-slot
-          src
-          (be_state.compiler-backend-function-state-i64
-            (be_state.compiler-backend-state-function-state backend-state)
-            be_state.compiler-backend-function-i64-current-slot-vars)
-          assignments
-          backend-state)
-        (- 0 (* 8 (+ src 1))))]))
+  (let
+    [lookup : compiler_regalloc.CompilerRegMaybeLocation
+      (compiler-backend-emit-assignment-lookup backend-state assignments src)]
+    (match (& lookup)
+      [(Some (SpillPair off0 _)) off0]
+      [_
+        (if (compiler-backend-addressable-group-var? backend-state src)
+          (compiler-backend-group-word0-slot
+            src
+            (be_state.compiler-backend-function-state-i64
+              (be_state.compiler-backend-state-function-state backend-state)
+              be_state.compiler-backend-function-i64-current-slot-vars)
+            assignments
+            backend-state)
+          (match (& lookup)
+            [(Some (Spill offset)) offset]
+            [_ (- 0 (* 8 (+ src 1)))]))])))
 
 ;; True when the addressed object has a frame slot home this pass renders
 ;; through the frame-offset formatter: an addressable group, or a spilled var.
@@ -3871,20 +3424,30 @@
     reg
     (compiler-backend-type-size type-segment-bases ty)))
 
+(define (compiler-backend-bare-register? [operand : (& operand str)]) : bool
+  (and
+    (compiler-backend-string-prefix-at? operand "%" 0)
+    (not (compiler-backend-string-contains? operand "("))
+    (not (compiler-backend-string-contains? operand ":"))))
+
 (define (compiler-backend-binop-cmp-reg-asm
   [type-segment-bases : i64]
   [ty : compiler_ast_types.AstType]
   [rhs : String]
   [lhs : String]) : String
-  (str_cat.str-cat
-    (str_cat.str-cat
-      "    cmp"
-      (compiler-backend-int-instruction-suffix type-segment-bases ty)
-      " "
-      rhs
-      ", ")
-    lhs
-    "\n"))
+  (let
+    [suffix : String
+      (compiler-backend-int-instruction-suffix type-segment-bases ty)]
+    (if (and (string.eq (& rhs) "$0") (compiler-backend-bare-register? (& lhs)))
+      (str_cat.str-cat
+        "    test"
+        suffix
+        " "
+        (string.copy (& lhs))
+        ", "
+        lhs
+        "\n")
+      (str_cat.str-cat (str_cat.str-cat "    cmp" suffix " " rhs ", ") lhs "\n"))))
 
 (define (compiler-backend-const-hoist-uses-reg-id-from?
   [function-state : be_state.CompilerBackendFunctionState]
@@ -3930,23 +3493,7 @@
   [backend-state : be_state.CompilerBackendState]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]
   [value : (& value compiler_ir_types.CompilerIrValue)]) : String
-  (let
-    [value : compiler_ir_types.CompilerIrValue
-      (owned_view.compiler-owned-reference-shared-view value)]
-    (match value
-      [(Var id)
-        (if (>= (compiler-backend-forwarded-addr-of-src backend-state id) 0)
-          ""
-          (match (compiler-backend-emit-assignment-lookup
-            backend-state
-            assignments
-            id)
-            [(Some location)
-              (match location
-                [(Register r) (compiler_abi.compiler-abi-register-spelling r)]
-                [_ ""])]
-            [(No) ""]))]
-      [_ ""])))
+  (compiler-backend-value-scalar-register-home backend-state assignments value))
 
 ;; Stack address of a scalar variable value that can be used as an instruction
 ;; source operand. Forwarded addr-of values are not stack loads and must fall
@@ -4790,13 +4337,11 @@
   (compiler-backend-scavenge-xmm-candidates))
 
 (define (compiler-backend-callee-saved-reg? [reg : i64]) : bool
-  (>=
-    (compiler_regalloc.compiler-reg-id-seq-index-of
-      (be_state.compiler-backend-global-shared-view
-        compiler-backend-scavenge-callee-list)
-      reg
-      0)
-    0))
+  (for [i (iterator.range 0 compiler-backend-scavenge-callee-list.len)]
+    (when
+      (= (array-ref compiler-backend-scavenge-callee-list.slots i) reg)
+      (return true)))
+  false)
 
 ;; Pooled-register bits no scavenge may hand out while a phi edge is being
 ;; marshalled: the edge's current-phi-dst-home-mask, the home of every raw Phi
@@ -4875,7 +4420,7 @@
   [exclude : (__tl_dyn-array String)]
   [exclude-n : i64]
   [occupied-mask : i64]
-  [fallback : String]) : bool
+  [fallback : (& str)]) : bool
   (and
     (not (compiler-backend-scavenge-excluded? exclude exclude-n fallback))
     (compiler-backend-scavenge-reg-free-in-mask? occupied-mask fallback)
@@ -4891,7 +4436,7 @@
   [exclude-n : i64]
   [exclude-mask : i64]
   [occupied-mask : i64]
-  [fallback : String]
+  [fallback : (& str)]
   [cands : (& cands (__tl_dyn-array i64))]
   [n : i64]) : i64
   (if (compiler-backend-scavenge-emergency-fallback-free?
@@ -5021,7 +4566,7 @@
           exclude-n
           exclude-mask
           occupied-mask
-          (be_state.compiler-backend-global-shared-view fallback)
+          (& fallback)
           cands
           n))]
     (if (>= nidx 0)
@@ -5047,18 +4592,15 @@
               (array-ref cands emidx)))
           (compiler_abi.compiler-abi-register-spelling (array-ref cands emidx)))))))
 
-;; Pick a register free at `point`: prefer `fallback`, else the first usable
-;; pool candidate, else `fallback` (degraded -- a no-free-register case). The
-;; preferred fallback is refused while it holds a placed phi-edge value, which
-;; occupancy cannot see (compiler-backend-scavenge-phi-edge-mask).
-(define (compiler-backend-scavenge-pick-with-mask
+(define (compiler-backend-scavenge-pick-masked
   [function-state : be_state.CompilerBackendFunctionState]
   [commit : bool]
   [occupied-mask : i64]
   [narrow-mask : i64]
   [exclude : (__tl_dyn-array String)]
   [exclude-n : i64]
-  [fallback : String]) : String
+  [fallback : String]
+  [cands : (& cands (__tl_dyn-array i64))]) : String
   (let
     [exclude-mask : i64
       (compiler-backend-scavenge-exclude-mask (& exclude) exclude-n)]
@@ -5081,8 +4623,30 @@
           function-state
           be_state.compiler-backend-scratch-i64-scavenge-plan-reg-mask)
         fallback
-        (& compiler-backend-scavenge-candidate-pool)
-        (array-length compiler-backend-scavenge-candidate-pool)))))
+        cands
+        (array-length cands)))))
+
+;; Pick a register free at `point`: prefer `fallback`, else the first usable
+;; pool candidate, else `fallback` (degraded -- a no-free-register case). The
+;; preferred fallback is refused while it holds a placed phi-edge value, which
+;; occupancy cannot see (compiler-backend-scavenge-phi-edge-mask).
+(define (compiler-backend-scavenge-pick-with-mask
+  [function-state : be_state.CompilerBackendFunctionState]
+  [commit : bool]
+  [occupied-mask : i64]
+  [narrow-mask : i64]
+  [exclude : (__tl_dyn-array String)]
+  [exclude-n : i64]
+  [fallback : String]) : String
+  (compiler-backend-scavenge-pick-masked
+    function-state
+    commit
+    occupied-mask
+    narrow-mask
+    exclude
+    exclude-n
+    fallback
+    (& compiler-backend-scavenge-candidate-pool)))
 
 (define (compiler-backend-scavenge-pick-from-mask
   [function-state : be_state.CompilerBackendFunctionState]
@@ -5092,30 +4656,15 @@
   [exclude-n : i64]
   [fallback : String]
   [cands : (& cands (__tl_dyn-array i64))]) : String
-  (let
-    [exclude-mask : i64
-      (compiler-backend-scavenge-exclude-mask (& exclude) exclude-n)]
-    (if (and
-      (not (compiler-backend-scavenge-excluded? exclude exclude-n fallback))
-      (compiler-backend-scavenge-reg-free-in-mask? occupied-mask fallback)
-      (compiler-backend-scavenge-reg-free-in-mask?
-        (compiler-backend-scavenge-phi-edge-mask function-state)
-        fallback))
-      fallback
-      (compiler-backend-scavenge-pick-iter
-        function-state
-        commit
-        exclude
-        exclude-n
-        exclude-mask
-        occupied-mask
-        occupied-mask
-        (be_state.compiler-backend-function-scratch-i64
-          function-state
-          be_state.compiler-backend-scratch-i64-scavenge-plan-reg-mask)
-        fallback
-        cands
-        (array-length cands)))))
+  (compiler-backend-scavenge-pick-masked
+    function-state
+    commit
+    occupied-mask
+    occupied-mask
+    exclude
+    exclude-n
+    fallback
+    cands))
 
 (define (compiler-backend-scavenge-extra-xmm
   [function-state : be_state.CompilerBackendFunctionState]
@@ -5183,12 +4732,17 @@
     CompilerBackendXmmStaging.Ordinary
     backend-state))
 
-(define (compiler-backend-scavenge-xmm-reg-for-staging
+;; Shared staging-window scavenge setup for GP and XMM picks: query the forward
+;; live span [point, point + staging-window] so reordered sibling loads cannot
+;; clobber already-homed siblings, and exclude `dst-var`'s home register.
+(define (compiler-backend-scavenge-staging-pick
+  [xmm? : bool]
   [dst-var : i64]
   [exclude : (__tl_dyn-array String)]
   [exclude-n : i64]
   [fallback : String]
-  [staging : CompilerBackendXmmStaging]
+  [commit : bool]
+  [scalar-compute? : bool]
   [backend-state : be_state.CompilerBackendState]) : String
   (let
     [function-state : be_state.CompilerBackendFunctionState
@@ -5200,9 +4754,6 @@
     [assignment-index : compiler_regalloc.CompilerRegAssignmentTable
       (be_state.compiler-backend-function-scratch-assignment-index
         function-state)]
-    ;; See compiler-backend-scavenge-reg: query the staging register's forward live
-    ;; span so a fused/destructure float load cannot clobber a reordered sibling
-    ;; field emitted into its home before it.
     [point : i64
       (be_state.compiler-backend-function-state-emission-point function-state)]
     [hi-point : i64 (+ point compiler-backend-scavenge-staging-window)]
@@ -5210,15 +4761,13 @@
       (if (and (>= dst-var 0) (< dst-var vars))
         (compiler-backend-var-register-home-index assignment-index dst-var)
         "")]
+    [dst-empty? : bool (string.eq (& dst-home) "")]
     [ex : (__tl_dyn-array String)
-      (if (string.eq dst-home "")
+      (if dst-empty?
         exclude
-        (compiler-backend-scavenge-exclude-append
-          exclude
-          exclude-n
-          (be_state.compiler-backend-global-shared-view dst-home)))]
+        (compiler-backend-scavenge-exclude-append exclude exclude-n dst-home))]
     [ex-n : i64
-      (if (string.eq dst-home "")
+      (if dst-empty?
         exclude-n
         (+ exclude-n 1))]
     [occupied : i64
@@ -5226,43 +4775,70 @@
         function-state
         point
         hi-point)]
-    [extra : String
-      (if (match staging
-        [(ScalarCompute) true]
-        [_ false])
-        (compiler-backend-scavenge-extra-xmm
+    (if xmm?
+      (let
+        [extra : String
+          (if scalar-compute?
+            (compiler-backend-scavenge-extra-xmm
+              function-state
+              occupied
+              (compiler-backend-scavenge-exclude-mask (& ex) ex-n)
+              (& fallback)
+              (if (be_state.compiler-backend-current-fn-win64? backend-state)
+                6
+                16)
+              (& compiler-backend-scavenge-xmm-candidate-pool))
+            "")]
+        (if (string.eq (& extra) "")
+          (compiler-backend-scavenge-pick-from-mask
+            function-state
+            commit
+            occupied
+            ex
+            ex-n
+            fallback
+            (& compiler-backend-scavenge-xmm-candidate-pool))
+          extra))
+      (let
+        [narrow-mask : i64
+          (if (compiler-backend-scavenge-narrow-window? function-state)
+            (compiler-backend-scavenge-occupied-mask-over-range
+              function-state
+              point
+              (+ point 2))
+            occupied)]
+        (compiler-backend-scavenge-pick-with-mask
           function-state
+          commit
           occupied
-          (compiler-backend-scavenge-exclude-mask (& ex) ex-n)
-          (& fallback)
-          (if (be_state.compiler-backend-current-fn-win64? backend-state)
-            6
-            16)
-          (& compiler-backend-scavenge-xmm-candidate-pool))
-        "")]
-    (if (string.eq extra "")
-      (compiler-backend-scavenge-pick-from-mask
-        function-state
-        (match staging
-          [(LocalPhi) false]
-          [_ true])
-        occupied
-        ex
-        ex-n
-        fallback
-        (& compiler-backend-scavenge-xmm-candidate-pool))
-      extra)))
+          narrow-mask
+          ex
+          ex-n
+          fallback)))))
 
-;; Side-effect-free twin of the GP picker for fusion admission.  It predicts the
-;; exact register the ordinary scavenger will return, including its emergency
-;; tier, without adding a pending save that would leak when the fusion rejects.
-;; R4-C: may this staging pick retry against the [point, point+2] window
-;; before the emergency tier? Yes for the scalar compute family (R4-B's
-;; admission, set per instruction by compiler-backend-instr-reserved-home-mask)
-;; and for ANY instruction outside the sibling-reordering load families (the
-;; pair-emission flag): there nothing has been written ahead of its point, so
-;; the at-point occupancy is exact. Inside those families the wide window
-;; stands, whatever the instruction.
+(define (compiler-backend-scavenge-xmm-reg-for-staging
+  [dst-var : i64]
+  [exclude : (__tl_dyn-array String)]
+  [exclude-n : i64]
+  [fallback : String]
+  [staging : CompilerBackendXmmStaging]
+  [backend-state : be_state.CompilerBackendState]) : String
+  (compiler-backend-scavenge-staging-pick
+    true
+    dst-var
+    exclude
+    exclude-n
+    fallback
+    (match staging
+      [(LocalPhi) false]
+      [_ true])
+    (match staging
+      [(ScalarCompute) true]
+      [_ false])
+    backend-state))
+
+;; R4-B/C: may this staging pick retry against the [point, point+2] window
+;; before the emergency tier?
 (define (compiler-backend-scavenge-narrow-window?
   [function-state : be_state.CompilerBackendFunctionState]) : bool
   (or
@@ -5274,95 +4850,24 @@
         function-state
         be_state.compiler-backend-scratch-bool-pair-emission))))
 
-;; Return a register free at dst-var's def point (via the proven query),
-;; excluding `exclude`, preferring `fallback`. If the preferred register is
-;; occupied, pick another free pooled candidate or use the emergency wrapper.
+;; Return a register free at dst-var's def point, excluding `exclude`,
+;; preferring `fallback`. `commit` false is a side-effect-free peek.
 (define (compiler-backend-scavenge-reg-pick
   [dst-var : i64]
   [exclude : (__tl_dyn-array String)]
   [exclude-n : i64]
   [fallback : String]
-  ;; false for a peek: the same pick, without booking an emergency save.
   [commit : bool]
   [backend-state : be_state.CompilerBackendState]) : String
-  (let
-    [function-state : be_state.CompilerBackendFunctionState
-      (be_state.compiler-backend-state-function-state backend-state)]
-    [vars : i64
-      (be_state.compiler-backend-function-scratch-i64
-        function-state
-        be_state.compiler-backend-scratch-i64-scavenge-vars)]
-    [assignment-index : compiler_regalloc.CompilerRegAssignmentTable
-      (be_state.compiler-backend-function-scratch-assignment-index
-        function-state)]
-    ;; Query the occupancy across the staging register's live span, not just the
-    ;; single emit POSITION. Loads sharing a base (a destructure's fields, fused by
-    ;; emit-load-from-gep-pair / emit-load-load / emit-fused-gep-load-rest) are
-    ;; emitted in OFFSET order while the lowering assigns their def points in the
-    ;; REVERSE order, so a register-homed sibling (e.g. a String key in %r9) is
-    ;; emitted into its home BEFORE a spilled sibling's staging load yet carries a
-    ;; HIGHER interval point. Querying only `point` read that register "free" and
-    ;; the scratch clobbered the just-loaded sibling (intern-lookup's slot-id load
-    ;; picking %r9 over the live slot-key). A spilled field at offset position j in
-    ;; a K-field group is preceded by j siblings at point+2..point+2j, so the
-    ;; staging register's true upper coordinate is point + 2*(K-1); the window
-    ;; below covers the deepest fully-bound aggregates the compiler destructures.
-    ;; For a standalone def with nothing reordered ahead these forward events are
-    ;; the next instructions' (whose registers the result must avoid anyway), so
-    ;; this never under-protects. Exclude the dst home (not live yet) so the
-    ;; scratch never overwrites the result register.
-    [point : i64
-      (be_state.compiler-backend-function-state-emission-point function-state)]
-    [hi-point : i64 (+ point compiler-backend-scavenge-staging-window)]
-    [dst-home : String
-      (if (and (>= dst-var 0) (< dst-var vars))
-        (compiler-backend-var-register-home-index assignment-index dst-var)
-        "")]
-    [ex : (__tl_dyn-array String)
-      (if (string.eq dst-home "")
-        exclude
-        (compiler-backend-scavenge-exclude-append
-          exclude
-          exclude-n
-          (be_state.compiler-backend-global-shared-view dst-home)))]
-    [ex-n : i64
-      (if (string.eq dst-home "")
-        exclude-n
-        (+ exclude-n 1))]
-    ;; R4-B: the last-resort narrow window. The wide query above is the one that
-    ;; decides; this second mask is consulted only when it leaves nothing, and
-    ;; only for instructions whose emission reorders nothing
-    ;; (compiler-backend-instr-staging-narrow-ok?, set once per instruction next
-    ;; to the reserved-home mask). Passing the wide mask itself disables the tier
-    ;; -- compiler-backend-scavenge-narrow-index returns -1 on equality -- so the
-    ;; load-fusion families keep today's behaviour exactly.
-    ;; R4-C: the narrow window is also right for any staging pick made
-    ;; outside the sibling-reordering load families (the pair-emission flag),
-    ;; a lone gep/load/store included: nothing was written ahead of its
-    ;; point, so the at-point occupancy is exact.
-    [narrow-mask : i64
-      (if (compiler-backend-scavenge-narrow-window? function-state)
-        (compiler-backend-scavenge-occupied-mask-over-range
-          function-state
-          point
-          (+ point 2))
-        (compiler-backend-scavenge-occupied-mask-over-range
-          function-state
-          point
-          hi-point))]
-    [reg : String
-      (compiler-backend-scavenge-pick-with-mask
-        function-state
-        commit
-        (compiler-backend-scavenge-occupied-mask-over-range
-          function-state
-          point
-          hi-point)
-        narrow-mask
-        ex
-        ex-n
-        fallback)]
-    reg))
+  (compiler-backend-scavenge-staging-pick
+    false
+    dst-var
+    exclude
+    exclude-n
+    fallback
+    commit
+    false
+    backend-state))
 
 (define (compiler-backend-scavenge-reg
   [dst-var : i64]

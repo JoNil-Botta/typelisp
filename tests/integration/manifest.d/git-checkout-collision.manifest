@@ -1,0 +1,1 @@
+git_checkout_collision_smoke|all|0,1,2|tests/integration/git_checkout_collision_smoke.tl|42|-|-|git_checkout_collision_core.tl git_checkout_collision_tests.tl|stage-stdlib

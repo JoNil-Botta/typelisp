@@ -316,26 +316,6 @@
     "parent close failure")
   (process_linux_test_hooks.reset!)
   (process_linux_test_hooks.fail-on!
-    process_runtime.process-linux-syscall-sigaction
-    1
-    22)
-  (assert-output-failure-followed-by-success
-    (stdin-command)
-    "process: stdin failed (-22)"
-    baseline-fds
-    "sigaction install failure")
-  (process_linux_test_hooks.reset!)
-  (process_linux_test_hooks.fail-on!
-    process_runtime.process-linux-syscall-sigaction
-    2
-    22)
-  (assert-output-failure-followed-by-success
-    (stdin-command)
-    "process: stdin failed (-22)"
-    baseline-fds
-    "sigaction restore failure")
-  (process_linux_test_hooks.reset!)
-  (process_linux_test_hooks.fail-on!
     process_runtime.process-linux-syscall-stdin-write
     1
     4)
@@ -434,6 +414,242 @@
     "process: stdin failed (-5); cleanup: close failed (-9)"
     baseline-fds
     "early cleanup failure does not hide primary stdin failure"))
+
+;; SIGPIPE (signal 13) in a Linux `sigset_t`.
+(define sigpipe-bit : u64
+  4096)
+
+(define (sigset-address [set : (& (__tl_dyn-array u64))]) : i64
+  (process_runtime.array-u64-addr set))
+
+;; The calling thread's signal mask, read without changing it.
+(define (thread-signal-mask) : u64
+  (let
+    [mask : (__tl_dyn-array u64) (__tl_make-array u64 1)]
+    (test.assert-i64-eq
+      (unsafe
+        (syscall 14 0 0 (sigset-address (& mask)) 8))
+      0
+      "read thread signal mask")
+    (array-ref mask 0)))
+
+;; Replace the calling thread's signal mask.
+(define (set-thread-signal-mask! [value : u64]) : unit
+  (let
+    [mask : (__tl_dyn-array u64) (__tl_make-array u64 1)]
+    (set! (array-ref mask 0) value)
+    (test.assert-i64-eq
+      (unsafe
+        (syscall 14 2 (sigset-address (& mask)) 0 8))
+      0
+      "set thread signal mask")))
+
+;; True when SIGPIPE is pending for the calling thread or the process.
+(define (sigpipe-pending?) : bool
+  (let
+    [pending : (__tl_dyn-array u64) (__tl_make-array u64 1)]
+    (test.assert-i64-eq
+      (unsafe
+        (syscall 127 (sigset-address (& pending)) 8))
+      0
+      "read pending signals")
+    (!= (bit-and (array-ref pending 0) sigpipe-bit) (cast 0 : u64))))
+
+;; The process-wide SIGPIPE handler word (0 is SIG_DFL, 1 is SIG_IGN).
+(define (sigpipe-disposition) : u64
+  (let
+    [action : (__tl_dyn-array u64) (__tl_make-array u64 4)]
+    (test.assert-i64-eq
+      (unsafe
+        (syscall 13 13 0 (sigset-address (& action)) 8))
+      0
+      "read SIGPIPE disposition")
+    (array-ref action 0)))
+
+;; Block SIGPIPE in the calling thread and raise one on it, which stays
+;; pending. Returns the prior mask.
+(define (raise-blocked-sigpipe!) : u64
+  (let
+    [prior : u64 (thread-signal-mask)]
+    (set-thread-signal-mask! (bit-or prior sigpipe-bit))
+    (test.assert-i64-eq
+      (unsafe
+        (syscall 234 (syscall 39) (syscall 186) 13))
+      0
+      "raise thread SIGPIPE")
+    (test.assert-true (sigpipe-pending?) "raised SIGPIPE is pending")
+    prior))
+
+;; Consume the pending SIGPIPE raised by `raise-blocked-sigpipe!` and restore
+;; the thread's prior mask.
+(define (discard-blocked-sigpipe! [prior : u64]) : unit
+  (let
+    [set : (__tl_dyn-array u64) (__tl_make-array u64 1)]
+    [timeout : (__tl_dyn-array u64) (__tl_make-array u64 2)]
+    (set! (array-ref set 0) sigpipe-bit)
+    (test.assert-i64-eq
+      (unsafe
+        (syscall 128 (sigset-address (& set)) 0 (sigset-address (& timeout)) 8))
+      13
+      "consume pre-pending SIGPIPE")
+    (set-thread-signal-mask! prior)))
+
+(define (assert-signal-state [mask : u64] [disposition : u64] [label : String]) : unit
+  (test.assert-true (= (thread-signal-mask) mask) "thread signal mask restored")
+  (test.assert-true
+    (= (sigpipe-disposition) disposition)
+    "SIGPIPE disposition unchanged")
+  (test.assert-true (not (sigpipe-pending?)) label))
+
+;; One MiB: larger than any pipe buffer, so the write blocks until the child
+;; exits without reading and then fails with EPIPE.
+(define (large-stdin) : String
+  (let
+    [size : i64 1048576]
+    [bytes : (__tl_dyn-array u8) (__tl_make-array u8 size)]
+    [index : i64 0]
+    (while (< index size)
+      (set! (array-ref bytes index) (cast 120 : u8))
+      (set! index (+ index 1)))
+    (unsafe
+      (string-from-bytes (io.array-const-ptr bytes) size))))
+
+(define (epipe-command) : process.ProcessCommand
+  (process.command-with-stdin (true-command) (large-stdin)))
+
+(define (run-sigpipe-faults [baseline-fds : i64]) : unit
+  (let
+    [mask : u64 (thread-signal-mask)]
+    [disposition : u64 (sigpipe-disposition)]
+    (process_linux_test_hooks.reset!)
+    (assert-output-ok (process.output (epipe-command)) 0 "" "" "real EPIPE")
+    (test.assert-i64-eq
+      (process_linux_test_hooks.call-count
+        process_runtime.process-linux-syscall-sigtimedwait)
+      1
+      "real EPIPE consumes one SIGPIPE")
+    (assert-signal-state mask disposition "real EPIPE leaves no SIGPIPE")
+    (assert-no-resource-growth baseline-fds "real EPIPE resources")
+    (process_linux_test_hooks.reset!)
+    (process_linux_test_hooks.fail-on!
+      process_runtime.process-linux-syscall-sigpipe-block
+      1
+      22)
+    (assert-output-failure-followed-by-success
+      (stdin-command)
+      "process: stdin failed (-22)"
+      baseline-fds
+      "sigmask block failure")
+    (process_linux_test_hooks.reset!)
+    (process_linux_test_hooks.fail-on!
+      process_runtime.process-linux-syscall-sigpending
+      1
+      14)
+    (assert-output-error
+      (process.output (stdin-command))
+      "process: stdin failed (-14)"
+      "sigpending failure")
+    (test.assert-i64-eq
+      (process_linux_test_hooks.call-count
+        process_runtime.process-linux-syscall-stdin-write)
+      0
+      "sigpending failure skips the write")
+    (assert-signal-state mask disposition "sigpending failure signal state")
+    (assert-clean-follow-up baseline-fds "sigpending failure")
+    (process_linux_test_hooks.reset!)
+    (process_linux_test_hooks.fail-on!
+      process_runtime.process-linux-syscall-sigmask-restore
+      1
+      14)
+    (assert-output-failure-followed-by-success
+      (stdin-command)
+      "process: stdin failed (-14)"
+      baseline-fds
+      "sigmask restore failure")
+    (assert-signal-state
+      mask
+      disposition
+      "sigmask restore failure signal state")
+    (process_linux_test_hooks.reset!)
+    (process_linux_test_hooks.fail-on!
+      process_runtime.process-linux-syscall-sigtimedwait
+      1
+      4)
+    (assert-output-ok
+      (process.output (epipe-command))
+      0
+      ""
+      ""
+      "sigtimedwait EINTR retry")
+    (test.assert-i64-eq
+      (process_linux_test_hooks.call-count
+        process_runtime.process-linux-syscall-sigtimedwait)
+      2
+      "sigtimedwait EINTR call count")
+    (assert-signal-state mask disposition "sigtimedwait EINTR signal state")
+    (assert-no-resource-growth baseline-fds "sigtimedwait EINTR resources")
+    (process_linux_test_hooks.reset!)
+    (process_linux_test_hooks.fail-on!
+      process_runtime.process-linux-syscall-sigtimedwait
+      1
+      22)
+    (assert-output-failure-followed-by-success
+      (epipe-command)
+      "process: stdin failed (-22)"
+      baseline-fds
+      "sigtimedwait failure")
+    (assert-signal-state mask disposition "sigtimedwait failure signal state")
+    (process_linux_test_hooks.reset!)
+    (process_linux_test_hooks.fail-on!
+      process_runtime.process-linux-syscall-sigtimedwait
+      1
+      22)
+    (process_linux_test_hooks.fail-second-on!
+      process_runtime.process-linux-syscall-sigmask-restore
+      1
+      14)
+    (assert-output-failure-followed-by-success
+      (epipe-command)
+      "process: stdin failed (-22); cleanup: stdin failed (-14)"
+      baseline-fds
+      "primary sigtimedwait and secondary restore failure")
+    (assert-signal-state mask disposition "two signal failures signal state")
+    (process_linux_test_hooks.reset!)
+    (process_linux_test_hooks.fail-on!
+      process_runtime.process-linux-syscall-close
+      1
+      9)
+    (process_linux_test_hooks.fail-second-on!
+      process_runtime.process-linux-syscall-sigpending
+      1
+      14)
+    (assert-output-failure-followed-by-success
+      (stdin-command)
+      "process: stdin failed (-14); cleanup: close failed (-9)"
+      baseline-fds
+      "early cleanup failure does not hide primary sigpending failure")
+    (assert-signal-state mask disposition "close and sigpending signal state")
+    (process_linux_test_hooks.reset!)
+    (let
+      [prior : u64 (raise-blocked-sigpipe!)]
+      (assert-output-ok
+        (process.output (epipe-command))
+        0
+        ""
+        ""
+        "EPIPE with SIGPIPE already pending")
+      (test.assert-i64-eq
+        (process_linux_test_hooks.call-count
+          process_runtime.process-linux-syscall-sigtimedwait)
+        0
+        "a pre-pending SIGPIPE is never consumed")
+      (test.assert-true (sigpipe-pending?) "pre-pending SIGPIPE survives")
+      (test.assert-true
+        (= (thread-signal-mask) (bit-or prior sigpipe-bit))
+        "blocked caller mask restored exactly")
+      (discard-blocked-sigpipe! prior))
+    (assert-signal-state mask disposition "pre-pending signal state")
+    (assert-clean-follow-up baseline-fds "pre-pending SIGPIPE")))
 
 (define (run-standard-fd-collisions [baseline-fds : i64]) : unit
   (process_linux_test_hooks.reset!)
@@ -1475,7 +1691,7 @@
           [attempts : i64 0]
           (while (=
             (unsafe
-              (process_runtime.linux-observe-child pid))
+              (process_runtime.linux-observe-child pid 0))
             0)
             (test.assert-true (< attempts 400) "child did not exit")
             (match (time.sleep-ms 10)
@@ -1484,7 +1700,7 @@
             (+= attempts 1))
           (test.assert-i64-eq
             (unsafe
-              (process_runtime.linux-observe-child pid))
+              (process_runtime.linux-observe-child pid 0))
             1
             "exited leader remains waitable")
           (assert-output-ok
@@ -1523,6 +1739,7 @@
     [baseline-fds : i64 (linux-test-open-fd-count process-fd-scan-limit)]
     (test.assert-true (linux-test-no-children?) "initial child state")
     (run-parent-faults baseline-fds)
+    (run-sigpipe-faults baseline-fds)
     (run-standard-fd-collisions baseline-fds)
     (run-child-faults baseline-fds)
     (run-exec-channel-faults baseline-fds)
@@ -1569,6 +1786,169 @@
     [(reservation_thread.I64SpawnErr _)
       (io.panic "native child worker spawn failed")]))
 
+;; Overlapping stdin writers (#7646). Each child holds its stdin pipe unread
+;; until the go file exists, so both writers block in write(2) on a full pipe.
+;; The main thread creates the file only after /proc shows both writer threads
+;; inside write(2); the children then exit and both writes fail with EPIPE.
+(define sigpipe-go-file : String
+  "process-sigpipe-go")
+(define sigpipe-writer-a : i64
+  0)
+(define sigpipe-writer-b : i64
+  0)
+
+(define (sigpipe-held-command) : process.ProcessCommand
+  (process.command-with-stdin
+    (bounded-command
+      "i=0; while [ ! -e process-sigpipe-go ] && [ $i -lt 3000 ]; do sleep 0.01; i=$((i+1)); done")
+    (large-stdin)))
+
+;; True when thread `tid` of this process is blocked in write(2): its
+;; /proc syscall line starts with the syscall number 1.
+(define (thread-in-write? [tid : i64]) : bool
+  (let
+    [path : (__tl_dyn-array u8)
+      (io.c-string
+        (&
+          (string.concat3
+            "/proc/self/task/"
+            (string.int->string tid)
+            "/syscall")))]
+    [line : (__tl_dyn-array u8) (__tl_make-array u8 2)]
+    [fd : i64
+      (unsafe
+        (syscall 2 (process_runtime.array-u8-addr (& path)) 524288 0))]
+    (if (< fd 0)
+      false
+      (let
+        [count : i64
+          (unsafe
+            (syscall 0 fd (process_runtime.array-u8-addr (& line)) 2))]
+        (test.assert-i64-eq
+          (unsafe
+            (syscall 3 fd))
+          0
+          "close task syscall file")
+        (and
+          (= count 2)
+          (= (array-ref line 0) (cast 49 : u8))
+          (= (array-ref line 1) (cast 32 : u8)))))))
+
+(define (sigpipe-writer-tid [first? : bool]) : i64
+  (unsafe
+    (if first?
+      (atomic-load (ptr-addr-of sigpipe-writer-a))
+      (atomic-load (ptr-addr-of sigpipe-writer-b)))))
+
+;; The first writer blocks SIGPIPE and raises one before its call, which the
+;; runtime must leave pending; the second keeps SIGPIPE unblocked with the
+;; default disposition, so a leaked SIGPIPE kills the fixture.
+(define (sigpipe-writer [first? : bool]) : i64
+  (let
+    [mask : u64 (thread-signal-mask)]
+    [prior : u64
+      (if first?
+        (raise-blocked-sigpipe!)
+        mask)]
+    [tid : i64
+      (unsafe
+        (syscall 186))]
+    (unsafe
+      (if first?
+        (atomic-store! (ptr-addr-of sigpipe-writer-a) tid)
+        (atomic-store! (ptr-addr-of sigpipe-writer-b) tid)))
+    (assert-output-ok
+      (process.output (sigpipe-held-command))
+      0
+      ""
+      ""
+      "overlapping EPIPE writer returns")
+    (if first?
+      (begin
+        (test.assert-true
+          (sigpipe-pending?)
+          "overlap keeps pre-pending SIGPIPE")
+        (test.assert-true
+          (= (thread-signal-mask) (bit-or prior sigpipe-bit))
+          "overlap restores the blocked mask exactly")
+        (discard-blocked-sigpipe! prior))
+      (test.assert-true (not (sigpipe-pending?)) "overlap leaks no SIGPIPE"))
+    (test.assert-true (= (thread-signal-mask) mask) "overlap writer mask")
+    42))
+
+(define (spawn-sigpipe-writer [first? : bool]) : reservation_thread.Handle
+  (match (if first?
+    (reservation_thread.spawn
+      (lambda () : i64
+        (sigpipe-writer true)))
+    (reservation_thread.spawn
+      (lambda () : i64
+        (sigpipe-writer false))))
+    [(reservation_thread.I64SpawnOk worker) worker]
+    [(reservation_thread.I64SpawnErr _)
+      (io.panic "SIGPIPE writer spawn failed")]))
+
+(define (go-file-path) : (__tl_dyn-array u8)
+  (io.c-string (& sigpipe-go-file)))
+
+(define (run-overlapping-sigpipe-writers [baseline-fds : i64]) : unit
+  (let
+    [mask : u64 (thread-signal-mask)]
+    [disposition : u64 (sigpipe-disposition)]
+    [go : (__tl_dyn-array u8) (go-file-path)]
+    [polls : i64 0]
+    (unsafe
+      (syscall 87 (process_runtime.array-u8-addr (& go))))
+    (unsafe
+      (atomic-store! (ptr-addr-of sigpipe-writer-a) 0))
+    (unsafe
+      (atomic-store! (ptr-addr-of sigpipe-writer-b) 0))
+    (let
+      [a : reservation_thread.Handle (spawn-sigpipe-writer true)]
+      [b : reservation_thread.Handle (spawn-sigpipe-writer false)]
+      (while (not
+        (and
+          (!= (sigpipe-writer-tid true) 0)
+          (!= (sigpipe-writer-tid false) 0)
+          (thread-in-write? (sigpipe-writer-tid true))
+          (thread-in-write? (sigpipe-writer-tid false))))
+        (when (= polls 10000) (io.panic "SIGPIPE writers never overlapped"))
+        (match (time.sleep-ms 1)
+          [(time.OkTimeUnit) unit]
+          [(time.ErrTimeUnit _) (io.panic "fixture sleep failed")])
+        (+= polls 1))
+      (let
+        [created : i64
+          (unsafe
+            (syscall 2 (process_runtime.array-u8-addr (& go)) 524865 384))]
+        (test.assert-true (>= created 0) "create go file")
+        (test.assert-i64-eq
+          (unsafe
+            (syscall 3 created))
+          0
+          "close go file"))
+      (test.assert-i64-eq
+        (reservation_thread.join-value-or (reservation_thread.join a) -1)
+        42
+        "SIGPIPE writer a")
+      (test.assert-i64-eq
+        (reservation_thread.join-value-or (reservation_thread.join b) -1)
+        42
+        "SIGPIPE writer b"))
+    (test.assert-i64-eq
+      (unsafe
+        (syscall 87 (process_runtime.array-u8-addr (& go))))
+      0
+      "remove go file")
+    (assert-signal-state mask disposition "overlapping writers signal state")
+    (assert-output-ok
+      (process.output (true-command))
+      0
+      ""
+      ""
+      "clean call after overlapping writers")
+    (assert-no-resource-growth baseline-fds "overlapping writers cleanup")))
+
 (define (native-concurrency-main) : i64
   (let
     [baseline-fds : i64 (linux-test-open-fd-count process-fd-scan-limit)]
@@ -1593,8 +1973,9 @@
       42
       "native worker d")
     (assert-no-resource-growth baseline-fds "concurrent native child cleanup")
+    (run-overlapping-sigpipe-writers baseline-fds)
     (io.println
-      "process-linux-concurrency workers=4 starts=128 failed-execs=128 zombies=0")
+      "process-linux-concurrency workers=4 starts=128 failed-execs=128 sigpipe-writers=2 zombies=0")
     42))
 
 (define (main) : i64

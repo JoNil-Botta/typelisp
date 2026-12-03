@@ -16,8 +16,9 @@
 (import stdlib.vector)
 (import stdlib.hashmap)
 (import (hashmap.hashmap String i64) as names)
+(import (hashmap.hashmap String SymbolHint) as hints)
 (import (vector.vector Member core) as members)
-(import (vector.vector String core) as strings)
+(import (vector.vector Library core) as files)
 (import (vector.vector i64 core) as work)
 
 (defstruct Member
@@ -27,132 +28,133 @@
   (size i64)
   (loaded bool))
 
+(defstruct Library
+  (path String)
+  (bytes String))
+
+;; PE selects from the first linker member (physical ordinal zero).
+;; Entry and byte offsets fit in u32 under the archive reader's limits.
+(defstruct SymbolHint
+  (member i64)
+  (entry u32)
+  (offset u32))
+
 (defstruct Libraries
-  (files strings.Vec)
+  (files files.Vec)
   (members members.Vec)
-  (index names.Map)
+  (index hints.Map)
   (keys names.Map)
   (bytes i64))
 
 (define (new) : Libraries
   (Libraries
-    (strings.new)
+    (files.new)
     (members.new)
-    (names.with-capacity 256)
+    (hints.with-capacity 256)
     (names.with-capacity 128)
     0))
 
-(define (index! [libs : (&mut Libraries)] [raw : (& raw str)] [file : i64]) : graph.Status
+(define (index! [libs : (&mut Libraries)] [path : (& str)] [raw : (& raw str)]) : graph.Status
   (let
+    [file libs.files.len]
     [limits (archives.default-limits)]
     [identity (ar.ArchiveIdentity (cast file : u64) (cast 0 : u64))]
-    [profile (archives.profile true)]
-    ;; The owned archive writer uses 0644. SDK and LLVM libraries can
-    ;; include file type bits in the same octal field.
-    (set! (array-ref profile.numbers 3).maximum 65535)
+    [profile (index.profile (MicrosoftCoff))]
     (match (ar.scan raw identity (& profile) limits)
-      [(ScanFailed _) (Err "malformed COFF archive")]
+      [(ScanFailed error)
+        (Err (index.error-message path (& (index.container-error error))))]
       [(Scanned directory)
         (let
-          [n (array-length directory.members)]
+          [count (array-length directory.members)]
           [base libs.members.len]
+          ;; GNU-format COFF libraries have just the first linker member.
+          [dialect : index.ArDialect
+            (if (and
+              (> count 1)
+              (string.is-string-prefix-at
+                raw
+                (& archives.directory-name)
+                (array-ref directory.members 1).id.header-offset))
+              (MicrosoftCoff)
+              (GnuSystemV))]
           (unless
-            (and (> n 0) (string.is-string-prefix-at raw "/               " 8))
-            (return (Err "COFF archive lacks a first linker member")))
-          (match (ar.new-session (& directory))
-            [(SessionFailed _) (return (Err "invalid COFF archive directory"))]
-            [(SessionReady session)
-              (let
-                [first : (& directory ar.ArchiveMember)
-                  (& (array-ref directory.members 0))]
-                [entry
-                  (index.ArMember
-                    (SymbolIndex 4 false false)
-                    0
-                    0
-                    first.payload-offset
-                    first.payload-size)]
-                [check
-                  (index.ArCheck
-                    true
-                    (index.ArError (BadName) identity -1 -1 0 (cast 0 : u64))
-                    session.work-left
-                    (- limits.max-retained-bytes (* n ar.retained-member-bytes)))]
-                [hints
-                  (index.read-index!
-                    (&mut check)
-                    (& directory)
-                    (&mut session)
-                    (& entry)
-                    (GnuSystemV))]
-                (unless
-                  check.ok
-                  (return (Err "invalid COFF archive symbol index")))
-                ;; Microsoft's second linker member provides a sorted view of
-                ;; the same definitions. C84 checks its member offsets, names
-                ;; and ordinals against the physical first-index identities.
-                ;; LLVM can include a NUL in the payload to align it to 2 bytes.
-                (when
-                  (and
-                    (> n 1)
-                    (string.is-string-prefix-at
-                      raw
-                      "/               "
-                      (array-ref directory.members 1).id.header-offset))
-                  (let
-                    [prefix : i64
-                      (if (and
-                        (> n 2)
-                        (string.is-string-prefix-at
-                          raw
-                          "//              "
-                          (array-ref directory.members 2).id.header-offset))
-                        3
-                        2)]
-                    (archives.strict-index!
-                      (&mut check)
-                      (& directory)
-                      (& hints)
-                      prefix
+            (and
+              (> count 0)
+              (string.is-string-prefix-at raw (& archives.directory-name) 8))
+            (return
+              (Err
+                (index.diagnostic
+                  path
+                  -1
+                  -1
+                  8
+                  "COFF archive lacks a first linker member"))))
+          (match (index.resolve directory dialect)
+            [(ReadFailed error) (Err (index.error-message path (& error)))]
+            [(ReadArchive library)
+              (when
+                (>= library.second-index-member 0)
+                (let
+                  [check
+                    (index.ArCheck
                       true
-                      2)
-                    (unless
-                      check.ok
-                      (return (Err "inconsistent COFF archive linker members")))))
-                (for [i (iterator.range 0 n)]
-                  (let
-                    [m : (& directory ar.ArchiveMember)
-                      (& (array-ref directory.members i))]
-                    (members.push-ref!
-                      (&mut libs.members)
-                      (Member
-                        file
-                        (ar.clone-archive-member-id (& m.id))
-                        m.payload-offset
-                        m.payload-size
-                        false))))
-                (for [i (iterator.range 0 (array-length hints))]
-                  (let
-                    [h : (& hints index.ArSymbolHint) (& (array-ref hints i))]
-                    [name : (& raw str)
-                      (string.substring-view raw h.name-offset h.name-size)]
-                    (when
-                      (or
-                        (= h.name-size 0)
-                        (> h.name-size 4096)
-                        (array-ref directory.members h.target.ordinal).special)
-                      (return (Err "invalid COFF archive index target")))
-                    (when
-                      (<
-                        (names.lookup-value-or
-                          (names.get-borrowed (& libs.index) name)
-                          -1)
-                        0)
-                      (names.insert-ref!
-                        (&mut libs.index)
-                        (string.copy name)
-                        (+ base h.target.ordinal))))))])
-          (Ok))])))
+                      (index.ArError (IndexSize) identity 1 -1 0 (cast 0 : u64))
+                      library.session.work-left
+                      library.retained-left)]
+                  [prefix : i64
+                    (if (>= library.long-table-member 0)
+                      3
+                      2)]
+                  (archives.strict-index!
+                    (&mut check)
+                    (& library.directory)
+                    (& library.hints)
+                    prefix
+                    true
+                    2
+                    false)
+                  (unless
+                    check.ok
+                    (return (Err (index.error-message path (& check.error)))))))
+              (for [i (iterator.range 0 (array-length library.hints))]
+                (let
+                  [hint (& (array-ref library.hints i))]
+                  (when
+                    (or (= hint.name-size 0) (> hint.name-size 4096))
+                    (return
+                      (Err
+                        (index.diagnostic
+                          path
+                          library.index-member
+                          i
+                          hint.name-offset
+                          "invalid COFF archive index symbol length"))))))
+              (for [i (iterator.range 0 count)]
+                (let
+                  [member (& (array-ref library.directory.members i))]
+                  (members.push-ref!
+                    (&mut libs.members)
+                    (Member
+                      file
+                      (ar.clone-archive-member-id (& member.id))
+                      member.payload-offset
+                      member.payload-size
+                      false))))
+              (for [i (iterator.range 0 (array-length library.hints))]
+                (let
+                  [hint (& (array-ref library.hints i))]
+                  [name
+                    (string.substring-view raw hint.name-offset hint.name-size)]
+                  (unless
+                    (hints.contains-borrowed? (& libs.index) name)
+                    (hints.insert-ref!
+                      (&mut libs.index)
+                      (string.copy name)
+                      (SymbolHint
+                        (+ base hint.target.ordinal)
+                        (cast i : u32)
+                        (cast hint.name-offset : u32))))))
+              (Ok)]))])))
 
 (define (open! [libs : (&mut Libraries)] [path : (& str)]) : graph.Status
   (match (io.try-read-file path)
@@ -160,36 +162,68 @@
     [(OkIoBytes contents)
       (let
         [raw (buf.to-string contents)]
-        (+= libs.bytes (string.string-length (& raw)))
+        [size (string.string-length (& raw))]
         (when
-          (> libs.bytes input.max-bytes)
-          (return (Err "COFF archives exceed input limit")))
-        (try (index! libs (& raw) libs.files.len))
-        (strings.push-ref! (&mut libs.files) raw)
+          (> size (- input.max-bytes libs.bytes))
+          (return
+            (Err
+              (index.diagnostic path -1 -1 0 "COFF archives exceed input limit"))))
+        (try (index! libs path (& raw)))
+        (+= libs.bytes size)
+        (files.push-ref! (&mut libs.files) (Library (string.copy path) raw))
         (Ok))]))
+
+(define (missing-definition [path : (& str)] [hint : SymbolHint]) : graph.Status
+  (Err
+    (index.diagnostic
+      path
+      0
+      (cast hint.entry : i64)
+      (cast hint.offset : i64)
+      "COFF archive index names missing definition")))
 
 (define (extract!
   [g : (&mut graph.Graph)]
   [libs : (&mut lib Libraries)]
   [s : (&mut imp.State)]
-  [id : i64]) : graph.Status
+  [hint : SymbolHint]) : graph.Status
   (let
+    [id hint.member]
     [m : (& lib Member) (& (array-ref libs.members.slots id))]
+    [file (& (array-ref libs.files.slots m.file))]
+    [path (& file.path)]
+    [_ (when m.loaded (return (missing-definition path hint)))]
     [raw
       (buf.to-array
-        (buf.from-bytes-range
-          (buf.str-as-bytes (& (array-ref libs.files.slots m.file)))
-          m.offset
-          m.size))]
-    (when m.loaded (return (Err "COFF archive index names missing definition")))
+        (buf.from-bytes-range (buf.str-as-bytes (& file.bytes)) m.offset m.size))]
     (if (and (>= (array-length raw) 20) (= (le.read-u16 (& raw) 0) 0))
       (match (coff.read
         (& raw)
         (ar.clone-archive-member-id (& m.id))
         (& (coff.default-limits)))
         [(ShortImport r) (try (imp.add! g s (& r.dll-key) (& r.plan)))]
-        [_ (return (Err "invalid short import member"))])
-      (try (input.object! g (&mut libs.keys) (& raw))))
+        [(ReadFailed error)
+          (return
+            (Err
+              (index.diagnostic
+                path
+                m.id.ordinal
+                -1
+                (+ m.offset error.offset)
+                error.field)))]
+        [_
+          (return
+            (Err
+              (index.diagnostic
+                path
+                m.id.ordinal
+                -1
+                m.offset
+                "unsupported COFF import member")))])
+      (match (input.object! g (&mut libs.keys) (& raw))
+        [(Ok) unit]
+        [(Err reason)
+          (return (Err (index.diagnostic path m.id.ordinal -1 m.offset reason)))]))
     (set! (array-ref libs.members.slots id).loaded true)
     (Ok)))
 
@@ -262,14 +296,14 @@
               (< id 0)
               (let
                 [name (string.copy (& (array-ref g.symbols.slots ref).name))]
-                [member
-                  (names.lookup-value-or
-                    (names.get-borrowed (& libs.index) (& name))
-                    -1)]
+                [hint
+                  (hints.lookup-value-or
+                    (hints.get-borrowed (& libs.index) (& name))
+                    (SymbolHint -1 0 0))]
                 [first g.symbols.len]
                 [previous (array-ref g.sections.slots 0).first-child]
-                (if (>= member 0)
-                  (try (extract! g libs s member))
+                (if (>= hint.member 0)
+                  (try (extract! g libs s hint))
                   (if (string.eq (& name) "_tls_index")
                     (let
                       [sec g.sections.len]
@@ -292,6 +326,14 @@
                 (set! id (graph.winner g ref))
                 (when
                   (< id 0)
+                  (when
+                    (>= hint.member 0)
+                    (let
+                      [file (array-ref libs.members.slots hint.member).file]
+                      (return
+                        (missing-definition
+                          (& (array-ref libs.files.slots file).path)
+                          hint))))
                   (return
                     (Err "archive member does not define requested symbol")))))
             (select-symbol! g s (&mut q) (&mut replaceable) id)

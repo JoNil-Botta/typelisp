@@ -45,6 +45,36 @@ bootstrap_resolve_fixpoint() {
     return 0
 }
 
+# Speculatively compile stage2 -> stage3.s while the stage2 embedded-stdlib
+# image builds in the background, then sync the stage2 image, recompile
+# stage2 -> stage3.s if the embedded image changed, and record the stage3
+# compiler artifact exactly once for the final stage3.s.
+#
+# Callers provide BOOTSTRAP_EMBEDDED_WORKDIR, BOOTSTRAP_EMBEDDED_IMAGE, and:
+#   bootstrap_stage3_compile
+#   bootstrap_stage3_join_bg
+#   bootstrap_stage3_sync_image DIR IMAGE
+#   bootstrap_stage3_after_sync
+#   bootstrap_stage3_record
+bootstrap_run_stage3_speculative() {
+    _brs3_img_dir=$1
+    _brs3_img_out=$2
+    bootstrap_stage3_compile || return $?
+    bootstrap_stage3_join_bg || return $?
+    _brs3_changed=0
+    if ! cmp -s "$_brs3_img_out.tlch" "$BOOTSTRAP_EMBEDDED_IMAGE.tlch" ||
+        ! cmp -s "$_brs3_img_dir/source-hash.txt" "$BOOTSTRAP_EMBEDDED_WORKDIR/source-hash.txt"; then
+        _brs3_changed=1
+    fi
+    bootstrap_stage3_sync_image "$_brs3_img_dir" "$_brs3_img_out" || return $?
+    bootstrap_stage3_after_sync || return $?
+    if [ "$_brs3_changed" -eq 1 ]; then
+        echo "[bootstrap] stage2 embedded stdlib image differed from stage1; recompiling stage2 -> stage3.s"
+        bootstrap_stage3_compile || return $?
+    fi
+    bootstrap_stage3_record || return $?
+}
+
 # Require one exact route record for the selected same-commit TLCI mutation
 # witness. Reject duplicate or contradictory records so a broad aggregate
 # counter cannot make the handoff check pass accidentally.

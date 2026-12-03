@@ -16,8 +16,7 @@ cd "$ROOT"
 . "$ROOT/scripts/lib-ci-timing.sh"
 
 case "$(uname -s)" in
-    Linux*) LINT_POOL_DEFAULT_BUDGET_MIB=3584 ;;
-    MINGW* | MSYS* | CYGWIN*) LINT_POOL_DEFAULT_BUDGET_MIB=2048 ;;
+    Linux* | MINGW* | MSYS* | CYGWIN*) LINT_POOL_DEFAULT_BUDGET_MIB=3584 ;;
     *)
         echo "TypeLisp lint check is unsupported on this host" >&2
         exit 1
@@ -269,7 +268,7 @@ emit_src_core_tli() {
 # src/ boundaries as well as the size bound: compiler sources receive the union
 # of normal, deprecated-concat and redundant-begin rules in one parse/traversal,
 # while the other source units retain their existing opt-in rule scope.
-# Compiler importers outside src/ need the same import root as their builds.
+# Compiler importers outside src/ need the same import root and target as their builds.
 LINT_CHUNK_DIR="$WORKDIR/chunks"
 rm -rf "$LINT_CHUNK_DIR"
 mkdir -p "$LINT_CHUNK_DIR"
@@ -291,15 +290,19 @@ awk -v outdir="$LINT_CHUNK_DIR" -v size="$LINT_BATCH_SIZE" -v tli="$SRC_CORE_TLI
     FILENAME == ARGV[1] { inline_tests[$0] = 1; next }
     {
         source_rules = ($0 ~ /^src\//)
-        compiler_consumer = ($0 == "tools/embedded-stdlib-tli/roundtrip.tl" || $0 == "tools/build-stdlib-sysroot/main.tl" || $0 == "tests/integration/compiler_arena_debug.tl")
+        windows_compiler_consumer = ($0 == "tests/fixtures/archive_cancel_windows.tl")
+        compiler_consumer = ($0 == "tools/embedded-stdlib-tli/roundtrip.tl" ||
+                             $0 == "tools/build-stdlib-sysroot/main.tl" ||
+                             $0 == "tests/integration/compiler_arena_debug.tl" ||
+                             windows_compiler_consumer)
         test_cfg = ($0 in test_cfg_files)
-        test_tli = (tli != "" && (source_rules || compiler_consumer) &&
+        test_tli = (!windows_compiler_consumer && tli != "" && (source_rules || compiler_consumer) &&
                     (test_cfg || $0 in inline_tests))
         # These compiler integration tests load larger test-only dependency
         # graphs in addition to the compiler interfaces.
         large = (tli != "" && ($0 ~ /^src\/tests\/(backend_|compiler_(codegen_|copy_env_|ctfe_|driver_|package_|semantic_|spmd_))/ ||
                                $0 ~ /^src\/test_cli_core/))
-        group = 2 * large + test_tli
+        group = windows_compiler_consumer ? 4 : 2 * large + test_tli
         if (count[group] == 0 || count[group] == size || source_rules != previous_rules[group] ||
             compiler_consumer != previous_consumer[group] || test_cfg != previous_test_cfg[group]) {
             if (count[group] != 0) close(paths_by_group[group])
@@ -309,6 +312,10 @@ awk -v outdir="$LINT_CHUNK_DIR" -v size="$LINT_BATCH_SIZE" -v tli="$SRC_CORE_TLI
             if (compiler_consumer) {
                 print "" > (path ".compiler")
                 close(path ".compiler")
+            }
+            if (windows_compiler_consumer) {
+                print "" > (path ".windows")
+                close(path ".windows")
             }
             if (large) {
                 print "" > (path ".large")
@@ -342,9 +349,9 @@ LINT_POOL_OTHER_QUEUE="$WORKDIR/pool-other.queue"
 : > "$LINT_POOL_OTHER_QUEUE"
 
 # Schedule src/ chunks first (LPT) so heavier compiler-source chunks start
-# immediately while lighter stdlib/test/tool chunks pack around them. On
-# Linux the default allows three source chunks to fit within the 3840 MiB
-# gate reservation.
+# immediately while lighter stdlib/test/tool chunks pack around them. The
+# default allows three source chunks to fit within the 3840 MiB gate
+# reservation on both Linux and Windows.
 LINT_POOL_BUDGET_MIB=${TYPELISP_LINT_BUDGET_MIB:-$LINT_POOL_DEFAULT_BUDGET_MIB}
 case "$LINT_POOL_BUDGET_MIB" in
     '' | *[!0-9]* | 0*)
@@ -390,7 +397,10 @@ for lint_chunk in "$LINT_CHUNK_DIR"/lint.*.txt; do
             src/*) chunk_is_src=1; break ;;
         esac
     done < "$lint_chunk"
-    if [ "$chunk_is_src" -eq 1 ] ||
+    if [ -f "$lint_chunk.windows" ]; then
+        # Source-only compiler consumers use the compiler reservation without a TLI dependency.
+        printf '%s|%s\n' "$chunk_id" "$LINT_SRC_CAP_MIB" >> "$LINT_POOL_SRC_QUEUE"
+    elif [ "$chunk_is_src" -eq 1 ] ||
         { [ -f "$lint_chunk.compiler" ] && [ -n "$SRC_CORE_TLI" ]; }; then
         if [ "$chunk_is_src" -eq 1 ]; then
             src_concat_chunk_index=$((src_concat_chunk_index + 1))
@@ -457,7 +467,10 @@ bounded_pool_run_job() {
     elif [ -f "$_lint_chunk.compiler" ]; then
         set -- --stdlib-root "$ROOT/src" "$@"
     fi
-    if [ -n "$SRC_CORE_TLI" ] &&
+    if [ -f "$_lint_chunk.windows" ]; then
+        # Host-target interfaces cannot be used for a cross-target lint.
+        set -- --target windows-x86_64 --cfg windows --cfg target-windows --cfg os-windows "$@"
+    elif [ -n "$SRC_CORE_TLI" ] &&
         { [ "$_src_rules" -eq 1 ] || [ -f "$_lint_chunk.compiler" ]; }; then
         if [ -f "$_lint_chunk.test-tli" ]; then
             set -- --extra-tli "$SRC_CORE_TEST_TLI" "$@"

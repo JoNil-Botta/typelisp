@@ -1,0 +1,40 @@
+# Safety corpus cases: a view binder of a payload matched through `&mut` and reassigned is its own place on a path a reassignment reaches and still views its referent on a path its binding reaches without one, merged at joins (`normalize-view-paths!`, #10400). Loops, `break`, early returns and match arms included; the accepted twins have the conflicting loan dead or every path reassigned.
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+view_reassign_after_cond_loop_reject|check-fail|tests/safety/view_reassign_after_cond_loop_reject.tl|tests/safety/view_reassign_after_cond_loop_reject.tl:66:16|error[E0207]: typecheck: cannot mutably borrow borrowed place `om`
+view_reassign_after_uncond_loop_reject|check-fail|tests/safety/view_reassign_after_uncond_loop_reject.tl|tests/safety/view_reassign_after_uncond_loop_reject.tl:66:16|error[E0207]: typecheck: cannot mutably borrow borrowed place `om`
+view_reassign_both_arms_ok|check-ok|tests/safety/view_reassign_both_arms_ok.tl|-|-
+view_reassign_both_borrow_dead_ok|check-ok|tests/safety/view_reassign_both_borrow_dead_ok.tl|-|-
+view_reassign_both_borrow_field_write_reject|check-fail|tests/safety/view_reassign_both_borrow_field_write_reject.tl|tests/safety/view_reassign_both_borrow_field_write_reject.tl:65:19|error[E0207]: typecheck: cannot assign to borrowed place `p.n`
+view_reassign_both_field_write_om_shared_reject|check-fail|tests/safety/view_reassign_both_field_write_om_shared_reject.tl|tests/safety/view_reassign_both_field_write_om_shared_reject.tl:63:14|error[E0207]: typecheck: cannot mutably borrow borrowed place `om`
+view_reassign_both_om_read_after_mut_field_reject|check-fail|tests/safety/view_reassign_both_om_read_after_mut_field_reject.tl|tests/safety/view_reassign_both_om_read_after_mut_field_reject.tl:65:25|error[E0207]: typecheck: cannot mutably borrow borrowed place `om`
+view_reassign_both_ptr_write_reject|check-fail|tests/safety/view_reassign_both_ptr_write_reject.tl|tests/safety/view_reassign_both_ptr_write_reject.tl:65:26|error[E0207]: typecheck: cannot assign to borrowed place `p.inner.ptr`
+view_reassign_break_inside_ok|check-ok|tests/safety/view_reassign_break_inside_ok.tl|-|-
+view_reassign_break_path_reject|check-fail|tests/safety/view_reassign_break_path_reject.tl|tests/safety/view_reassign_break_path_reject.tl:70:16|error[E0207]: typecheck: cannot mutably borrow borrowed place `om`
+view_reassign_loop_borrow_across_ok|check-ok|tests/safety/view_reassign_loop_borrow_across_ok.tl|-|-
+view_reassign_loop_borrow_across_reject|check-fail|tests/safety/view_reassign_loop_borrow_across_reject.tl|tests/safety/view_reassign_loop_borrow_across_reject.tl:55:3|error[E0207]: typecheck: cannot assign to borrowed place `p`
+view_reassign_loop_cond_after_reject|check-fail|tests/safety/view_reassign_loop_cond_after_reject.tl|tests/safety/view_reassign_loop_cond_after_reject.tl:65:20|error[E0207]: typecheck: cannot mutably borrow borrowed place `om`
+view_reassign_loop_cond_before_reject|check-fail|tests/safety/view_reassign_loop_cond_before_reject.tl|tests/safety/view_reassign_loop_cond_before_reject.tl:64:20|error[E0207]: typecheck: cannot mutably borrow borrowed place `om`
+view_reassign_loop_cond_in_test_reject|check-fail|tests/safety/view_reassign_loop_cond_in_test_reject.tl|tests/safety/view_reassign_loop_cond_in_test_reject.tl:60:12|error[E0207]: typecheck: cannot mutably borrow borrowed place `om`
+view_reassign_loop_own_borrow_reject|check-fail|tests/safety/view_reassign_loop_own_borrow_reject.tl|tests/safety/view_reassign_loop_own_borrow_reject.tl:67:25|error[E0207]: typecheck: cannot assign to borrowed place `p.n`
+view_reassign_loop_uncond_after_ok|check-ok|tests/safety/view_reassign_loop_uncond_after_ok.tl|-|-
+view_reassign_loop_uncond_before_reject|check-fail|tests/safety/view_reassign_loop_uncond_before_reject.tl|tests/safety/view_reassign_loop_uncond_before_reject.tl:64:20|error[E0207]: typecheck: cannot mutably borrow borrowed place `om`
+view_reassign_loop_uncond_in_test_reject|check-fail|tests/safety/view_reassign_loop_uncond_in_test_reject.tl|tests/safety/view_reassign_loop_uncond_in_test_reject.tl:60:12|error[E0207]: typecheck: cannot mutably borrow borrowed place `om`
+view_reassign_match_arm_reject|check-fail|tests/safety/view_reassign_match_arm_reject.tl|tests/safety/view_reassign_match_arm_reject.tl:63:14|error[E0207]: typecheck: cannot mutably borrow borrowed place `om`
+view_reassign_own_borrow_dead_ok|check-ok|tests/safety/view_reassign_own_borrow_dead_ok.tl|-|-
+view_reassign_own_borrow_field_write_reject|check-fail|tests/safety/view_reassign_own_borrow_field_write_reject.tl|tests/safety/view_reassign_own_borrow_field_write_reject.tl:63:19|error[E0207]: typecheck: cannot assign to borrowed place `p.n`
+view_reassign_own_call_borrow_reject|check-fail|tests/safety/view_reassign_own_call_borrow_reject.tl|tests/safety/view_reassign_own_call_borrow_reject.tl:63:19|error[E0207]: typecheck: cannot assign to borrowed place `p.n`
+view_reassign_own_loop_write_reject|check-fail|tests/safety/view_reassign_own_loop_write_reject.tl|tests/safety/view_reassign_own_loop_write_reject.tl:64:21|error[E0207]: typecheck: cannot assign to borrowed place `p.n`
+view_reassign_own_mut_borrow_field_write_reject|check-fail|tests/safety/view_reassign_own_mut_borrow_field_write_reject.tl|tests/safety/view_reassign_own_mut_borrow_field_write_reject.tl:63:19|error[E0207]: typecheck: cannot assign to borrowed place `p.n`
+view_reassign_own_om_shared_ok|check-ok|tests/safety/view_reassign_own_om_shared_ok.tl|-|-
+view_reassign_own_ptr_write_ok|check-ok|tests/safety/view_reassign_own_ptr_write_ok.tl|-|-
+view_reassign_own_ptr_write_reject|check-fail|tests/safety/view_reassign_own_ptr_write_reject.tl|tests/safety/view_reassign_own_ptr_write_reject.tl:63:26|error[E0207]: typecheck: cannot assign to borrowed place `p.inner.ptr`
+view_reassign_own_struct_borrow_reject|check-fail|tests/safety/view_reassign_own_struct_borrow_reject.tl|tests/safety/view_reassign_own_struct_borrow_reject.tl:63:19|error[E0207]: typecheck: cannot assign to borrowed place `p.n`
+view_reassign_own_write_then_borrow_ok|check-ok|tests/safety/view_reassign_own_write_then_borrow_ok.tl|-|-
+view_reassign_return_other_ok|check-ok|tests/safety/view_reassign_return_other_ok.tl|-|-
+view_reassign_return_path_reject|check-fail|tests/safety/view_reassign_return_path_reject.tl|tests/safety/view_reassign_return_path_reject.tl:65:14|error[E0207]: typecheck: cannot mutably borrow borrowed place `om`
+view_reassign_runtime_frame_write|run-exit|tests/safety/view_reassign_runtime_frame_write.tl|40|-
+view_reassign_runtime_view_write|run-exit|tests/safety/view_reassign_runtime_view_write.tl|3|-
+view_reassign_two_field_variant_reject|check-fail|tests/safety/view_reassign_two_field_variant_reject.tl|tests/safety/view_reassign_two_field_variant_reject.tl:63:14|error[E0207]: typecheck: cannot mutably borrow borrowed place `om`
+view_reassign_own_mut_field_read_reject|check-fail|tests/safety/view_reassign_own_mut_field_read_reject.tl|tests/safety/view_reassign_own_mut_field_read_reject.tl:62:14|error[E0207]: typecheck: cannot read mutably borrowed place `p.n`
+view_reassign_both_mut_field_read_reject|check-fail|tests/safety/view_reassign_both_mut_field_read_reject.tl|tests/safety/view_reassign_both_mut_field_read_reject.tl:64:14|error[E0207]: typecheck: cannot read mutably borrowed place `p.n`

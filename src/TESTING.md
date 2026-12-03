@@ -2603,6 +2603,22 @@ with the target, archive profile, complete byte count and SHA-256 for
 cross-host comparison. Automated cross-host comparison, package rename-failure
 injection and cancellation during package commit remain open coverage.
 
+The archive cancellation gate uses GDB on Linux to send SIGINT after the
+archive rename in a foreground build and SIGTERM after the fingerprint
+rename in a dependency worker. It compares all prior files and staging
+state, checks the event stream and verifies that the retry rebuilds and
+the next build is fresh. It also exercises COFF publication on a Linux host.
+To repeat it with a bootstrapped compiler, run
+`TYPELISP_BIN=target/bootstrap-fixpoint/stage3 scripts/verify-archive-cancellation.sh`.
+The Windows native link gate builds an archive with the compiler detached
+from any console. A cooperating TypeLisp fixture uses the production archive
+transaction and console handler in a child process group in a private
+console. An event tells the parent to send Ctrl+Break after the fingerprint
+rename but before the commit check, or after the commit in a separate case.
+The fixture checks status 130 from handler cleanup. The gate checks
+byte-for-byte restoration before commit, retention of the new files after
+commit, stage cleanup, an ordinary CLI rebuild, and a detached freshness check.
+
 The bootstrap's embedded-stdlib smoke runs the generated compiler from a
 scratch directory without a colocated `stdlib/`, then checks that
 `TYPELISP_STDLIB_ROOT` still overrides the embedded contents. Before each
@@ -2805,6 +2821,13 @@ dependencies with Clang, links with `lld-link`, and uses a PowerShell runner
 to preserve native Windows exit codes. Use this layer for behavior that
 only shows up after execution: exit status, stdout/stderr, diagnostic rendering,
 deterministic file output, and import-aware driver behavior.
+
+The bounded process gates exercise `process.start-bounded` and
+`process.wait-for-capture` on Linux and Windows. The fixtures check a live
+cap-plus-one crossing, exact binary prefixes, timeout ownership transfer,
+cancellation, and typed capture faults. The containment fixture checks that
+a limit crossing reaps the leader and descendant writers before readback.
+The prefix fixture checks sparse captures above 4 GiB under a 128 MiB cap.
 
 Every case run has a 300 s wall-clock deadline
 (`INTEGRATION_CASE_TIMEOUT_SECONDS`). On Linux, GNU `timeout` kills the case's

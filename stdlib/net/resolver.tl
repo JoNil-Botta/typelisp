@@ -65,7 +65,13 @@
 ;: Preserve the normalized source, offset and host status from the snapshot provider.
 (define (config-failure [error : config.ConfigError]) : ResolveError
   (match error.kind
-    [(ConfigUnavailable) (ConfigUnavailable error)]
+    [(or (ConfigUnavailable) (ConfigAdapterNoData) (ConfigAdapterUnassociated)
+         (ConfigAdapterOutOfMemory) (ConfigAdapterInvalidParameter))
+      (ConfigUnavailable error)]
+    [(ConfigAdapterLimit)
+      (if (= error.host-code 0)
+        (ConfigMalformed error)
+        (ConfigUnavailable error))]
     [_ (ConfigMalformed error)]))
 
 ;: Open at an explicit nonnegative generation. The prepared snapshot is moved

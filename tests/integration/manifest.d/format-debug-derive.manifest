@@ -1,0 +1,9 @@
+format_debug_derive|all|-|tests/integration/format_debug_derive.tl|42|-|-|stdlib/debug.tl stdlib/format.tl stdlib/option.tl stdlib/result.tl stdlib/string.tl|stage-stdlib
+format_debug_derive_views|all|-|tests/integration/format_debug_derive_views.tl|42|-|-|stdlib/debug.tl stdlib/format.tl stdlib/string.tl|stage-stdlib
+format_debug_derive_graph|all|-|tests/integration/format_debug_derive_graph.tl|42|-|-|stdlib/debug.tl stdlib/format.tl stdlib/string.tl|stage-stdlib
+format_debug_derive_hook|all|-|tests/integration/format_debug_derive_hook.tl|42|-|-|stdlib/debug.tl stdlib/format.tl stdlib/string.tl|stage-stdlib
+format_debug_derive_references|all|-|tests/integration/format_debug_derive_references.tl|42|-|-|stdlib/debug.tl stdlib/format.tl stdlib/string.tl|stage-stdlib
+format_debug_derive_aliases|all|-|tests/integration/format_debug_derive_aliases.tl|42|-|-|stdlib/debug.tl stdlib/format.tl stdlib/option.tl stdlib/result.tl stdlib/string.tl|stage-stdlib
+format_debug_derive_unsafe|all|-|tests/integration/format_debug_derive_unsafe.tl|42|-|-|stdlib/debug.tl stdlib/format.tl stdlib/string.tl|stage-stdlib
+format_debug_derive_cycle|all|-|tests/integration/format_debug_derive_cycle.tl|42|-|-|stdlib/debug.tl stdlib/format.tl stdlib/str_cat.tl stdlib/string.tl|stage-stdlib
+format_debug_derive_effect|all|-|tests/integration/format_debug_derive_effect.tl|42|-|-|stdlib/debug.tl stdlib/format.tl stdlib/comptime.tl stdlib/string.tl|stage-stdlib

@@ -1,0 +1,1 @@
+format_debug_derive_reference_slots|all|-|tests/integration/format_debug_derive_reference_slots.tl|42|-|-|stdlib/debug.tl stdlib/format.tl stdlib/byte_buf.tl stdlib/str_cat.tl stdlib/string.tl|stage-stdlib

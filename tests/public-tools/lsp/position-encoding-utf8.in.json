@@ -1,5 +1,5 @@
 [
-  {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"general":{"positionEncodings":["utf-16","utf-8"]}}}},
+  {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{"textDocument":{"documentSymbol":{"hierarchicalDocumentSymbolSupport":true}},"general":{"positionEncodings":["utf-16","utf-8"]}}}},
   {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"${{TMP_URI}}/position-encoding-utf8.tl","languageId":"typelisp","version":1,"text":"(define prefix : String \"λ€𝄞\") (define foo : i64 1) (import stdlib.io)\n(define (use) : i64 foo)\n(define (hints) : i32 (begin \"λ€𝄞\" (let [total 41] total)))\n(define s : String \"λ€𝄞\") (define (fold) : i64\n  1)"}}},
   {"jsonrpc":"2.0","id":2,"method":"textDocument/definition","params":{"textDocument":{"uri":"${{TMP_URI}}/position-encoding-utf8.tl"},"position":{"line":1,"character":20}}},
   {"jsonrpc":"2.0","id":3,"method":"textDocument/documentSymbol","params":{"textDocument":{"uri":"${{TMP_URI}}/position-encoding-utf8.tl"}}},

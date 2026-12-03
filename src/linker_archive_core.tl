@@ -34,6 +34,7 @@
   (numbers (Array ArchiveNumberRule 5))
   (special-names (__tl_dyn-array String))
   (ascii-names bool)
+  (allow-unknown-date bool)
   (allow-unpadded-final bool))
 
 (defstruct ArchiveLimits
@@ -249,13 +250,21 @@
         (= (string.string-ref data (+ at 59)) '\n'))
       (return (HeaderFailed (BadTerminator) (+ at 58))))
     (for [field (iterator.range 0 5)]
-      (match (read-number
-        data
-        (+ at (array-ref field-starts field))
-        (array-ref field-widths field)
-        (& (array-ref profile.numbers field)))
-        [(Number value _) (set! size value)]
-        [(NumberFailed kind offset) (return (HeaderFailed kind offset))]))
+      (let
+        [start (+ at (array-ref field-starts field))]
+        ;; Microsoft SDK archives use -1 for an unknown timestamp.
+        (unless
+          (and
+            (= field 0)
+            profile.allow-unknown-date
+            (string.is-string-prefix-at data "-1          " start))
+          (match (read-number
+            data
+            start
+            (array-ref field-widths field)
+            (& (array-ref profile.numbers field)))
+            [(Number value _) (set! size value)]
+            [(NumberFailed kind offset) (return (HeaderFailed kind offset))]))))
     (Header size (special-name-at? data at profile))))
 
 (defenum ArchiveProfileResult
@@ -295,6 +304,10 @@
   (let
     [length : i64 (string.string-length data)]
     [patterns : i64 (array-length profile.special-names)]
+    [header-work : i64
+      (if profile.allow-unknown-date
+        161
+        137)]
     [work : i64 limits.max-work]
     [ordinal : i64 0]
     [specials : i64 0]
@@ -322,12 +335,12 @@
         (return
           (ScanFailed (ArchiveError (RetainedLimit) identity ordinal cursor))))
       ;; Two header reads, one sixteen-byte name copy, one padding byte,
-      ;; and at most two full comparisons per special-name pattern. This
+      ;; optional SDK timestamp comparisons, and two comparisons per pattern. This
       ;; reserves the fill pass before allocating the exact-size directory.
       (when
-        (or (< work 137) (> patterns (/ (- work 137) 32)))
+        (or (< work header-work) (> patterns (/ (- work header-work) 32)))
         (return (ScanFailed (ArchiveError (WorkLimit) identity ordinal cursor))))
-      (set! work (- (- work 137) (* patterns 32)))
+      (set! work (- (- work header-work) (* patterns 32)))
       (unless
         (byte_reader.range-present? length cursor 60)
         (return
@@ -498,38 +511,22 @@
 
 ;; This is the dialect hook: an adapter submits each decoded index offset.
 ;; The hook returns only an existing ID, never a caller-manufactured span.
-;; Failed attempts consume index/work budget too. A special member's payload
-;; may be opened for bounded dialect parsing; ordinary-only index maps forbid
-;; an object resolver from treating that special member as an object hint.
-(define (map-index!
+;; The same physical offset lookup serves symbol rows and member tables.
+(define (map-offset!
   [directory : (& d (ArchiveDirectory input))]
-  [session : (&mut s ArchiveSession)]
+  [work-left : (&mut i64)]
   [header-offset : i64]
   [ordinary-only : bool]) : ArchiveIndexResult
   (let
-    [identity (clone-archive-identity (& session.identity))]
+    [identity (clone-archive-identity (& directory.identity))]
     [left : i64 0]
     [right : i64 (array-length directory.members)]
-    (when
-      (>= session.index-entries session.limits.max-index-entries)
-      (return
-        (IndexFailed (ArchiveError (IndexLimit) identity -1 header-offset))))
-    (+= session.index-entries 1)
-    (when
-      (< session.work-left 1)
-      (return
-        (IndexFailed (ArchiveError (WorkLimit) identity -1 header-offset))))
-    (-= session.work-left 1)
-    (match (check-session directory (& session))
-      [(InvalidId kind)
-        (return (IndexFailed (ArchiveError kind identity -1 header-offset)))]
-      [(ValidId) unit])
     (while (< left right)
       (when
-        (< session.work-left 1)
+        (< (deref work-left) 1)
         (return
           (IndexFailed (ArchiveError (WorkLimit) identity -1 header-offset))))
-      (-= session.work-left 1)
+      (set! (deref work-left) (- (deref work-left) 1))
       (let
         [middle : i64 (+ left (/ (- right left) 2))]
         [member : (& d ArchiveMember) (& (array-ref directory.members middle))]
@@ -546,3 +543,29 @@
                   (match member.id
                     [value value]))))])))
     (IndexFailed (ArchiveError (InvalidIndexTarget) identity -1 header-offset))))
+
+;; Failed attempts consume index/work budget too. A special member's payload
+;; may be opened for bounded dialect parsing; ordinary-only index maps forbid
+;; an object resolver from treating that special member as an object hint.
+(define (map-index!
+  [directory : (& d (ArchiveDirectory input))]
+  [session : (&mut s ArchiveSession)]
+  [header-offset : i64]
+  [ordinary-only : bool]) : ArchiveIndexResult
+  (let
+    [identity (clone-archive-identity (& session.identity))]
+    (when
+      (>= session.index-entries session.limits.max-index-entries)
+      (return
+        (IndexFailed (ArchiveError (IndexLimit) identity -1 header-offset))))
+    (+= session.index-entries 1)
+    (when
+      (< session.work-left 1)
+      (return
+        (IndexFailed (ArchiveError (WorkLimit) identity -1 header-offset))))
+    (-= session.work-left 1)
+    (match (check-session directory (& session))
+      [(InvalidId kind)
+        (return (IndexFailed (ArchiveError kind identity -1 header-offset)))]
+      [(ValidId) unit])
+    (map-offset! directory (&mut session.work-left) header-offset ordinary-only)))

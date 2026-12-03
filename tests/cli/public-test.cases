@@ -670,16 +670,24 @@ file inline_test_crash.tl
 (test crashes-hard
   (io.panic "hard inline harness crash"))
 
-(test must-not-run-after-crash
+(test after-crash
   unit)
 end-file
 run test "{{dir}}/inline_test_crash.tl" --target {{host-target}} --stdlib-root "{{root}}/stdlib"
+exit 1
+stdout empty
+stderr contains FAILED crashes-hard
+stderr contains hard inline harness crash
+stderr contains missing or invalid completion (exit 134)
+stderr contains ok after-crash
+stderr contains TypeLisp tests: 1 passed; 1 failed; 0 ignored; 0 slow-skipped; 2 total
+run test "{{dir}}/inline_test_crash.tl" --isolation in-process --target {{host-target}} --stdlib-root "{{root}}/stdlib"
 exit 2
 stdout empty
-stderr contains test crashes-hard
+stderr contains FAILED crashes-hard
 stderr contains hard inline harness crash
-stderr contains typelisp test: test executable exited
-stderr not-contains must-not-run-after-crash
+stderr not-contains test after-crash
+stderr contains TypeLisp test outcomes: 0 expected-failed; 0 timed-out; 1 not-run
 
 case inline-test-no-tests
 file inline_test_no_tests.tl

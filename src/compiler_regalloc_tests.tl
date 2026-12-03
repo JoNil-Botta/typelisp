@@ -13,6 +13,7 @@
 (import compiler_parallel_move as pmove)
 (import compiler_ast_types as ast)
 (import compiler_intern as ci)
+(import compiler_builtin_ids as cbi)
 (import stdlib.io)
 (import stdlib.comptime)
 (import stdlib.string)
@@ -4313,6 +4314,8 @@
           [test-identity-coalesce (compiler-reg-test-identity-coalesce 4)]
           (reg.compiler-reg-function-arg-prefs
             Linux
+            (ast.ast-node-pool-reader-type-segment-bases)
+            (reg.compiler-reg-function-var-types (& indirect-call-arg-function))
             (& indirect-call-arg-function)
             test-identity-coalesce
             4))]
@@ -4810,6 +4813,9 @@
           [test-identity-coalesce (compiler-reg-test-identity-coalesce 6)]
           (reg.compiler-reg-function-arg-prefs
             Windows
+            (ast.ast-node-pool-reader-type-segment-bases)
+            (reg.compiler-reg-function-var-types
+              (& win64-arg-result-pref-function))
             (& win64-arg-result-pref-function)
             test-identity-coalesce
             6))]
@@ -7971,11 +7977,18 @@
                 members
                 1)))
           (not (live.compiler-live-set-contains? phi-excluded 0))
-          (live.compiler-live-set-contains? call-caller-unsafe 0)
+          ;; A direct Internal call is marshalled by the group call plan's
+          ;; parallel move; the indirect forms still move word by word.
+          (not (live.compiler-live-set-contains? call-caller-unsafe 0))
           (live.compiler-live-set-contains? indirect-call-caller-unsafe 0)
           (live.compiler-live-set-contains? indirect-c-call-caller-unsafe 0)
+          (not
+            (reg.compiler-reg-group-pair-component-contains?
+              call-caller-unsafe
+              members
+              1))
           (reg.compiler-reg-group-pair-component-contains?
-            call-caller-unsafe
+            indirect-call-caller-unsafe
             members
             1)
           (= shadow-cost (- 0 1))
@@ -12219,12 +12232,13 @@
         (& (compiler-reg-coalesced-tail-args-function "%4, %3")))
         [(Plan parallel _ _ _ _)
           (and
-            ;; Overflow in a branching function retains argument exclusions.
-            ;; Aliases and their roots must respect them too.
-            (compiler-reg-call-arg-stack-home?
-              (reg.compiler-reg-assignment-lookup blocked 0))
-            (compiler-reg-call-arg-stack-home?
-              (reg.compiler-reg-assignment-lookup blocked 1))
+            ;; Overflow in a branching function retains argument exclusions:
+            ;; the blocked phi arguments live in frame slots. They are
+            ;; memory-rule values and stay out of their source parameters'
+            ;; coalesce classes, so each phi copies its parameter into the
+            ;; argument's slot before the tail call is marshalled, and
+            ;; marshalling reads only those slots. The parameters may keep
+            ;; their pins (tests/integration/tail_param_phi_swap.tl).
             (compiler-reg-call-arg-stack-home?
               (reg.compiler-reg-assignment-lookup blocked 3))
             (compiler-reg-call-arg-stack-home?
@@ -12266,6 +12280,124 @@
   (test.assert-true
     (compiler-reg-tail-call-clobber-ok?)
     "coalesced call-argument blockers revoke ABI pins on both targets without disabling parallel shuffles"))
+
+;; ---------------------------------------------------------------------------
+;; Runtime aborts are not clobber points.
+;; ---------------------------------------------------------------------------
+;; The lowered bounds-guard shape: the failure block calls the runtime abort
+;; and then jumps back to the success block, so both params are live across
+;; the abort in the CFG, but nothing after it is reachable.
+(define (compiler-reg-noreturn-abort-guard-function) : ir.CompilerIrFunction
+  ;; Built directly: lowering names the runtime abort by its fixed builtin id,
+  ;; which the IR text reader does not mint for a spelling.
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (Function
+    (ir.compiler-ir-test-symbol "abort_guard")
+    (irt.params "k=%0:i64, v=%1:i64")
+    (I64)
+    5
+    (ir.compiler-ir-blocks
+      (ir.compiler-ir-block
+        (ir.compiler-ir-label "entry")
+        (ir.compiler-ir-instr-seq2
+          (irt.instr "%2 = lt %0, %1 : i64")
+          (irt.instr "branch %2, ok, fail")))
+      (ir.compiler-ir-block
+        (ir.compiler-ir-label "fail")
+        (ir.compiler-ir-instr-seq2
+          (Call 3 cbi.compiler-builtin-id-tl-oob-abort (Nil) (Unit))
+          (Jump (ir.compiler-ir-label "ok"))))
+      (ir.compiler-ir-block
+        (ir.compiler-ir-label "ok")
+        (ir.compiler-ir-instr-seq2
+          (irt.instr "%4 = add %0, %1 : i64")
+          (irt.instr "return %4"))))
+    Ordinary
+    false))
+
+;; The same guard calling an ORDINARY function: still a real clobber.
+(define (compiler-reg-noreturn-returning-guard-function) : ir.CompilerIrFunction
+  (irt.func
+    "function @call_guard(k=%0:i64, v=%1:i64) -> i64 vars 5 {
+     entry:
+       %2 = lt %0, %1 : i64
+       branch %2, ok, fail
+     fail:
+       %3 = call side_effect() : unit
+       jump ok
+     ok:
+       %4 = add %0, %1 : i64
+       return %4
+     }"))
+
+(define (compiler-reg-noreturn-call-points-ok?
+  [func : ir.CompilerIrFunction]
+  [expected : i64]) : bool
+  (let
+    [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    [scan : reg.CompilerRegPlanScan
+      (reg.compiler-reg-plan-scan-function bases (& func) false)]
+    (and
+      ;; Kind 0 stays conservative: every call is counted.
+      (=
+        (let
+          [points (reg.compiler-reg-clobber-kind-points bases func 0)]
+          (live.compiler-live-set-count points))
+        1)
+      (=
+        (let
+          [points (reg.compiler-reg-clobber-kind-points bases func 6)]
+          (live.compiler-live-set-count points))
+        expected)
+      (=
+        (let
+          [points (reg.compiler-reg-call-points (& func))]
+          (live.compiler-live-set-count points))
+        expected)
+      (= (live.compiler-live-set-count (& scan.clobber-points)) expected)
+      (= (live.compiler-live-set-count (& scan.xmm-call-points)) expected))))
+
+;; Both params keep their incoming caller-saved ABI registers across the
+;; abort; across an ordinary call neither may.
+(define (compiler-reg-noreturn-pins-ok?
+  [func : ir.CompilerIrFunction]
+  [kept? : bool]) : bool
+  (match (reg.compiler-reg-plan-function-scalar (& func))
+    [(Plan assignments _ _ _ _)
+      (and
+        (=
+          (reg.compiler-reg-location-register?
+            (& (reg.compiler-reg-assignment-lookup assignments 0))
+            cabi.compiler-reg-id-rdi)
+          kept?)
+        (=
+          (reg.compiler-reg-location-register?
+            (& (reg.compiler-reg-assignment-lookup assignments 1))
+            cabi.compiler-reg-id-rsi)
+          kept?))]))
+
+(test
+  regalloc-noreturn-call-not-clobber
+  (test.assert-true
+    (compiler-reg-noreturn-call-points-ok?
+      (compiler-reg-noreturn-abort-guard-function)
+      0)
+    "a runtime abort is no clobber point")
+  (test.assert-true
+    (compiler-reg-noreturn-call-points-ok?
+      (compiler-reg-noreturn-returning-guard-function)
+      1)
+    "an ordinary call stays a clobber point")
+  (test.assert-true
+    (compiler-reg-noreturn-pins-ok?
+      (compiler-reg-noreturn-abort-guard-function)
+      true)
+    "params live across a runtime abort keep their caller-saved ABI pins")
+  (test.assert-true
+    (compiler-reg-noreturn-pins-ok?
+      (compiler-reg-noreturn-returning-guard-function)
+      false)
+    "params live across an ordinary call lose their caller-saved ABI pins"))
 
 (define (compiler-reg-vector-mask-homes-ok?) : bool
   (match (compiler-reg-plan-function (compiler-reg-vector-home-function))
@@ -18744,9 +18876,10 @@
 
 (test
   reg-entry-projects-only-unobserved-parameter-storage
-  ;; All three pairs are initially eligible from their ABI positions. Only
-  ;; %0 is completely consumed in the prefix. AddrOf observes %1's home and
-  ;; %2's two projections straddle the branch.
+  ;; All three pairs are initially eligible from their ABI positions. AddrOf
+  ;; observes %1's home, so it stays a group. %0 and %2 are only read through
+  ;; word projections, including %2's second word after the branch, so both
+  ;; split into scalar parameters.
   (let
     [func
       (irt.func
@@ -18767,13 +18900,13 @@
     [words : (__tl_dyn-array i64) (__tl_make-array i64 10)]
     (for [i (iterator.range 0 3)]
       (set! (array-ref words i) 1))
-    (match (reg.compiler-reg-project-entry-words func 3 words)
+    (match (reg.compiler-reg-project-entry-words func words)
       [(Function _ params _ vars (Array blocks) _ cold?)
         (test.assert-true cold? "entry projection preserves the cold attribute")
         (test.assert-true
           (and
-            (= vars 11)
-            (= params.len 4)
+            (= vars 12)
+            (= params.len 5)
             (match (ir.compiler-ir-block-seq-borrow blocks 0)
               [(Block _ instrs)
                 (and
@@ -18784,9 +18917,14 @@
                     [(Word 4 (Var 1) 0 _) true]
                     [_ false])
                   (match (ir.compiler-ir-instr-seq-borrow instrs 2)
-                    [(Word 5 (Var 2) 0 _) true]
-                    [_ false]))]))
-          "the sole unobserved pair reads its second scalar parameter")]
+                    [(Mov 5 (Var 2) _) true]
+                    [_ false]))])
+            (match (ir.compiler-ir-block-seq-borrow blocks 1)
+              [(Block _ instrs)
+                (match (ir.compiler-ir-instr-seq-borrow instrs 0)
+                  [(Mov 8 (Var 11) _) true]
+                  [_ false])]))
+          "word-only pairs read their scalar parameters in every block")]
       [_ (test.assert-true false "expected function blocks")])))
 
 (test
@@ -19247,3 +19385,135 @@
       (test.assert-true
         ok
         "fused ep-segments-pair must match separate no-live-in and live-in passes"))))
+
+;; ---------------------------------------------------------------------------
+;; Scalar arguments of an Internal call that also passes a register group.
+;; ---------------------------------------------------------------------------
+;; %2 is passed next to the String group and is still read after the call, so
+;; it spans the call: the backend's group call plan sources it from any home,
+;; and it takes a callee-saved register instead of a stack slot.
+(define (compiler-reg-group-call-scalar-arg-function) : ir.CompilerIrFunction
+  (irt.func
+    "function @group_call(s=%0:String, n=%1:i64) -> i64 vars 5 {
+     entry:
+       %2 = add %1, 1 : i64
+       %3 = call use_group(%0, %2) : i64
+       %4 = add %3, %2 : i64
+       return %4
+     }"))
+
+;; The same arguments forwarded by a tail call: the backend marshals it with
+;; the same group call plan (into the incoming area for a true tail jump with
+;; stack words), so the GP scalar stays register-eligible there too.
+(define (compiler-reg-group-tail-call-scalar-arg-function) : ir.CompilerIrFunction
+  (irt.func
+    "function @group_tail(s=%0:String, n=%1:i64) -> i64 vars 3 {
+     entry:
+       %2 = add %1, 1 : i64
+       tailcall use_group(%0, %2) : i64
+     }"))
+
+(define (compiler-reg-group-call-arg-vars-ok?
+  [func : ir.CompilerIrFunction]
+  [scalar-blocked? : bool]) : bool
+  (let
+    [types : reg.CompilerRegVarTypes
+      (reg.compiler-reg-function-var-types (& func))]
+    (match (& func)
+      [(Function _ _ _ _ blocks _ _)
+        (match blocks
+          [(Array seq)
+            (match (ir.compiler-ir-block-seq-borrow seq 0)
+              [(Block _ instrs)
+                (let
+                  [out : live.CompilerLiveI64Set
+                    (reg.compiler-reg-call-arg-vars-instr-seq-scalar
+                      (ast.ast-node-pool-reader-type-segment-bases)
+                      (& instrs)
+                      (live.compiler-live-set-empty)
+                      types
+                      (Linux)
+                      true)]
+                  (and
+                    (live.compiler-live-set-contains? out 0)
+                    (= (live.compiler-live-set-contains? out 2) scalar-blocked?)))])]
+          [_ false])])))
+
+(define (compiler-reg-group-call-scalar-arg-csr?) : bool
+  (let
+    [func : ir.CompilerIrFunction (compiler-reg-group-call-scalar-arg-function)]
+    (match (reg.compiler-reg-plan-function-scalar (& func))
+      [(Plan assignments _ _ _ _)
+        (match (reg.compiler-reg-assignment-lookup assignments 2)
+          [(Some location)
+            (match location
+              [(Register held)
+                (or
+                  (= held cabi.compiler-reg-id-rbx)
+                  (= held cabi.compiler-reg-id-r12)
+                  (= held cabi.compiler-reg-id-r13)
+                  (= held cabi.compiler-reg-id-r14)
+                  (= held cabi.compiler-reg-id-r15))]
+              [_ false])]
+          [(No) false])])))
+
+(test
+  regalloc-group-call-scalar-arg-register
+  (test.assert-true
+    (compiler-reg-group-call-arg-vars-ok?
+      (compiler-reg-group-call-scalar-arg-function)
+      false)
+    "an Internal group call keeps its GP scalar argument register-eligible")
+  (test.assert-true
+    (compiler-reg-group-call-arg-vars-ok?
+      (compiler-reg-group-tail-call-scalar-arg-function)
+      false)
+    "an Internal group tail call keeps its GP scalar argument register-eligible")
+  (test.assert-true
+    (compiler-reg-group-call-scalar-arg-csr?)
+    "a call-spanning scalar argument of a group call takes a callee-saved register"))
+
+;; ---------------------------------------------------------------------------
+;; Pack-word re-homing skips a redefined pack destination.
+;; ---------------------------------------------------------------------------
+;; %3 is packed from %2 and later redefined by a mov (O0/O1 IR): after the mov
+;; the pair holds %5's words while %2 is still read, so %2 must not move into
+;; the pair's word-0 register. %3 spans the use_i64 call, so it takes a
+;; callee-saved pair that word re-homing could otherwise reach.
+(define (compiler-reg-pack-word-redefined-dst-function) : ir.CompilerIrFunction
+  (irt.func
+    "function @pack_redef(s=%0:String, n=%1:i64) -> i64 vars 9 {
+     entry:
+       %2 = add %1, 1 : i64
+       %3 = pack [%2, %1] : String
+       %4 = call use_i64(%1) : i64
+       %8 = call use_group(%3) : i64
+       %5 = pack [%4, %8] : String
+       %3 = mov %5 : String
+       %6 = call use_group(%3) : i64
+       %7 = add %6, %2 : i64
+       return %7
+     }"))
+
+(define (compiler-reg-pack-word-redefined-dst-ok?) : bool
+  (let
+    [func : ir.CompilerIrFunction
+      (compiler-reg-pack-word-redefined-dst-function)]
+    (match (reg.compiler-reg-plan-function-scalar (& func))
+      [(Plan assignments _ _ _ _)
+        (match (reg.compiler-reg-assignment-lookup assignments 3)
+          [(Some pair)
+            (match pair
+              [(RegisterPair r0 _)
+                (not
+                  (reg.compiler-reg-location-register?
+                    (& (reg.compiler-reg-assignment-lookup assignments 2))
+                    r0))]
+              [_ true])]
+          [(No) true])])))
+
+(test
+  regalloc-pack-word-redefined-dst
+  (test.assert-true
+    (compiler-reg-pack-word-redefined-dst-ok?)
+    "a redefined pack destination never takes its word's register"))

@@ -6,17 +6,19 @@
 (define (main) : i64
   (match (unsigned.create (cast 23 : u64))
     [(CreateErr _) 1]
-    [(CreateOk mutex)
-      (let
-        [words : (__tl_dyn-array i64) (__tl_make-array i64 1)]
-        (if (unsafe
-          (unsigned.store-raw! (& mutex) (&mut words) 0))
-          (with
-            ([alias
-                (unsafe
-                  (signed.load-raw (& words) 0))
-                signed.release])
+    [(CreateOk mutex-owned)
+      (with
+        ([mutex mutex-owned unsigned.release])
+        (let
+          [words : (__tl_dyn-array i64) (__tl_make-array i64 1)]
+          (if (unsafe
+            (unsigned.store-raw! (& mutex) (&mut words) 0))
             (with
-              ([guard (signed.lock (& alias)) signed.unlock])
-              (signed.get guard)))
-          2))]))
+              ([alias
+                  (unsafe
+                    (signed.load-raw (& words) 0))
+                  signed.release])
+              (with
+                ([guard (signed.lock (& alias)) signed.unlock])
+                (signed.get guard)))
+            2)))]))

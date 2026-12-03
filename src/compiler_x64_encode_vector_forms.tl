@@ -27,7 +27,7 @@
   (mask i8))
 
 ;; Fields are the narrowest types that hold their values: the table is static
-;; data, so every byte saved per row is saved 471 times.
+;; data, so every byte saved per row is saved 477 times.
 (defstruct VectorForm
   (name String)
   (signatures String)
@@ -38,7 +38,7 @@
   (opcode u8)
   (fields Fields))
 
-(define vector-forms : (Array VectorForm 471)
+(define vector-forms : (Array VectorForm 477)
   (array
     (VectorForm "addpd" "mx xx" (Legacy) 1 1 0 0x58 (Fields 1 0 -1 -1 0 1 0))
     (VectorForm "addps" "mx xx" (Legacy) 1 0 0 0x58 (Fields 1 0 -1 -1 0 1 0))
@@ -314,6 +314,8 @@
       (Fields 1 0 -1 -1 0 1 0))
     (VectorForm "pxor" "mx xx" (Legacy) 1 1 0 0xef (Fields 1 0 -1 -1 0 1 0))
     (VectorForm "shufps" "imx ixx" (Legacy) 1 0 0 0xc6 (Fields 2 1 -1 0 0 1 0))
+    (VectorForm "sqrtpd" "mx xx" (Legacy) 1 1 0 0x51 (Fields 1 0 -1 -1 0 1 0))
+    (VectorForm "sqrtps" "mx xx" (Legacy) 1 0 0 0x51 (Fields 1 0 -1 -1 0 1 0))
     (VectorForm "sqrtsd" "mx xx" (Legacy) 1 3 0 0x51 (Fields 1 0 -1 -1 0 1 0))
     (VectorForm "sqrtss" "mx xx" (Legacy) 1 2 0 0x51 (Fields 1 0 -1 -1 0 1 0))
     (VectorForm "subpd" "mx xx" (Legacy) 1 1 0 0x5c (Fields 1 0 -1 -1 0 1 0))
@@ -2303,6 +2305,42 @@
       0
       0xc6
       (Fields 3 1 2 0 -1 -1 2))
+    (VectorForm
+      "vsqrtpd"
+      "mx my xx yy"
+      (Vex)
+      1
+      1
+      0
+      0x51
+      (Fields 1 0 -1 -1 -1 1 0))
+    (VectorForm
+      "vsqrtpd"
+      "mx my mz xx yy zz"
+      (Evex)
+      1
+      1
+      1
+      0x51
+      (Fields 1 0 -1 -1 -1 -1 2))
+    (VectorForm
+      "vsqrtps"
+      "mx my xx yy"
+      (Vex)
+      1
+      0
+      0
+      0x51
+      (Fields 1 0 -1 -1 -1 1 0))
+    (VectorForm
+      "vsqrtps"
+      "mx my mz xx yy zz"
+      (Evex)
+      1
+      0
+      0
+      0x51
+      (Fields 1 0 -1 -1 -1 -1 2))
     (VectorForm
       "vsubpd"
       "mxx myy xxx yyy"

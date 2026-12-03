@@ -43,7 +43,9 @@
     [second : i64
       (consume
         (match held
-          [(Holder.Has x) x]
+          [(Holder.Has x)
+            (cleanup-file-handle w)
+            x]
           [(Holder.Empty) w]))]
     (+ second (consume x))))
 

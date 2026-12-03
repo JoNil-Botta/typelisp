@@ -19,19 +19,19 @@
 (import (hashmap.hashmap String i64) as ir_label_map)
 (import (hashmap.hashmap i64 i64) as ir_i64_i64_map)
 
-(defstruct CompilerDebugFormalKinds
-  (items (__tl_dyn-array i8)))
+(defstruct CompilerDebugFormalTypes
+  (items (__tl_dyn-array i64)))
 
-(define (clone-compiler-debug-formal-kinds
-  [kinds : (& CompilerDebugFormalKinds)]) : CompilerDebugFormalKinds
+(define (clone-compiler-debug-formal-types
+  [types : (& CompilerDebugFormalTypes)]) : CompilerDebugFormalTypes
   (let
-    [count : i64 (array-length kinds.items)]
-    [items : (__tl_dyn-array i8) (__tl_make-array i8 count)]
+    [count : i64 (array-length types.items)]
+    [items : (__tl_dyn-array i64) (__tl_make-array i64 count)]
     (for [i (iterator.range 0 count)]
-      (set! (array-ref items i) (array-ref kinds.items i)))
-    (CompilerDebugFormalKinds items)))
+      (set! (array-ref items i) (array-ref types.items i)))
+    (CompilerDebugFormalTypes items)))
 
-(import (hashmap.hashmap i64 CompilerDebugFormalKinds) as ir_debug_formal_map)
+(import (hashmap.hashmap i64 CompilerDebugFormalTypes) as ir_debug_formal_map)
 
 (defmacro (compiler-ir-global-shared-view [place : Expr]) : Expr
   `(owned_view.compiler-owned-shared-view ,place))
@@ -1024,6 +1024,13 @@
   (lanes i64)
   (ty ast.AstType))
 
+(defstruct CompilerIrInstrVectorUnOpPayload
+  (dst i64)
+  (op CompilerIrUnOp)
+  (src CompilerIrValue)
+  (lanes i64)
+  (ty ast.AstType))
+
 (defstruct CompilerIrInstrVectorPrefixPayload
   (dst i64)
   (op CompilerIrVectorPrefixOp)
@@ -1257,8 +1264,8 @@
 ;; oversized rare variants boxed to keep `CompilerIrInstr` at 80 bytes:
 ;;   0..26 : inline dst-defining variants (`dst : i64` at field 0)
 ;;   27..43: non-defining variants
-;;   44..52: boxed dst-defining variants (`dst : i64` at field 0 of payload)
-;;   53    : `SpmdCall` (conditional dst)
+;;   44..53: boxed dst-defining variants (`dst : i64` at field 0 of payload)
+;;   54    : `SpmdCall` (conditional dst)
 (defenum CompilerIrInstr
   ;; --- 0..26: inline dst-defining (`dst : i64` at field 0) ---
   (Mov i64 CompilerIrValue ast.AstType)
@@ -1332,8 +1339,10 @@
   ;; The ordinary default edge may subsequently point through a jump-only
   ;; preheader; backends never infer this proof from rendered label text.
   (TotalEnumSwitch CompilerIrValue i64 CompilerIrSwitchCaseSeq i64 i64)
-  ;; --- 44..52: boxed dst-defining (`dst : i64` at field 0 of payload) ---
+  ;; --- 44..53: boxed dst-defining (`dst : i64` at field 0 of payload) ---
   (VectorBinOp (Box CompilerIrInstrVectorBinOpPayload))
+  ;; Lane-wise unary op. Only float `Sqrt` is produced today.
+  (VectorUnOp (Box CompilerIrInstrVectorUnOpPayload))
   ;; Inclusive, carry-seeded lane prefix. For associative `op`, the result
   ;; lanes are `out[0] = op(carry[lanes - 1], src[0])` and
   ;; `out[i] = op(out[i - 1], src[i])`. Sum with Unit carry is a
@@ -1347,7 +1356,7 @@
   (VectorShuffle (Box CompilerIrInstrVectorShufflePayload))
   (CallIndirect (Box CompilerIrInstrCallIndirectPayload))
   (CallIndirectC (Box CompilerIrInstrCallIndirectCPayload))
-  ;; --- 53: conditional dst ---
+  ;; --- 54: conditional dst ---
   (SpmdCall (Box CompilerIrInstrSpmdCallPayload)))
 
 (define (ir-instr-call-indirect
@@ -1397,6 +1406,14 @@
   [ty : ast.AstType]) : CompilerIrInstr
   (VectorBinOp
     (box (CompilerIrInstrVectorBinOpPayload dst op lhs rhs lanes ty))))
+
+(define (ir-instr-vector-un-op
+  [dst : i64]
+  [op : CompilerIrUnOp]
+  [src : CompilerIrValue]
+  [lanes : i64]
+  [ty : ast.AstType]) : CompilerIrInstr
+  (VectorUnOp (box (CompilerIrInstrVectorUnOpPayload dst op src lanes ty))))
 
 (define (ir-instr-vector-prefix
   [dst : i64]
@@ -1822,6 +1839,7 @@
          (Switch _ _ _ _) (TotalEnumSwitch _ _ _ _ _))
       none]
     [(VectorBinOp payload) payload.dst]
+    [(VectorUnOp payload) payload.dst]
     [(VectorPrefix payload) payload.dst]
     [(VectorCompare payload) payload.dst]
     [(Select payload) payload.dst]
@@ -1865,12 +1883,12 @@
         [(Value _ _ ty) (Some ty)])]
     [(or (Alloc _ _) (AddrOf _ _ _) (Gep _ _ _ _) (StoreOwned _ _ _)
          (StorePtr _ _ _) (CopyBytes _ _ _) (BoundsCheck _ _ _) (LaneId _ _ _)
-         (Splat _ _ _ _) (VectorBinOp _) (VectorPrefix _) (VectorCompare _)
-         (MaskBinOp _ _ _ _ _) (MaskNot _ _ _) (VectorLoad _ _ _ _ _)
-         (VectorStore _) (PredicatedStore _) (PredicatedLoad _) (GatherLoad _)
-         (VectorShuffle _) (TailMask _ _ _ _) (EntryArgc _) (EntryArgv _)
-         (EntryEnvp _) (CpuId _ _ _ _) (Xgetbv _ _) (Syscall _ _)
-         (CallCAbiStoreResult _) (CallIndirectCAbiStoreResult _)
+         (Splat _ _ _ _) (VectorBinOp _) (VectorUnOp _) (VectorPrefix _)
+         (VectorCompare _) (MaskBinOp _ _ _ _ _) (MaskNot _ _ _)
+         (VectorLoad _ _ _ _ _) (VectorStore _) (PredicatedStore _)
+         (PredicatedLoad _) (GatherLoad _) (VectorShuffle _) (TailMask _ _ _ _)
+         (EntryArgc _) (EntryArgv _) (EntryEnvp _) (CpuId _ _ _ _) (Xgetbv _ _)
+         (Syscall _ _) (CallCAbiStoreResult _) (CallIndirectCAbiStoreResult _)
          (TailCall _ _ _) (Store _ _ _) (Jump _) (Branch _ _ _)
          (TotalEnumBranch _ _ _) (Return _) (TailCallIndirect _ _ _)
          (Switch _ _ _ _) (TotalEnumSwitch _ _ _ _ _))
@@ -2440,6 +2458,8 @@
           [payload (compiler-ir-box-shared-view payload-box)]
           (compiler-ir-use-step value ,vector payload.lhs ,@tail)
           (compiler-ir-use-step value ,vector payload.rhs ,@tail))]
+      [(compiler_ir_types.CompilerIrInstr.VectorUnOp (box (fields src)))
+        (compiler-ir-use-step value ,vector src ,@tail)]
       [(compiler_ir_types.CompilerIrInstr.VectorPrefix payload-box)
         (let
           [payload (compiler-ir-box-shared-view payload-box)]
@@ -2725,6 +2745,14 @@
             (compiler-ir-map-use value ,vector payload.rhs ,@use-tail)
             payload.lanes
             (compiler-ir-map-field payload.ty ,@type-tail)))]
+      [(compiler_ir_types.CompilerIrInstr.VectorUnOp
+          (box (fields dst op src lanes ty)))
+        (ir-instr-vector-un-op
+          (compiler-ir-map-field dst ,@def-tail)
+          (clone-compiler-ir-un-op (& op))
+          (compiler-ir-map-use value ,vector src ,@use-tail)
+          lanes
+          (compiler-ir-map-field ty ,@type-tail))]
       [(compiler_ir_types.CompilerIrInstr.VectorPrefix payload-box)
         (let
           [payload (compiler-ir-box-shared-view payload-box)]
@@ -3196,6 +3224,7 @@
     [(VectorBinOp payload)
       (compiler-ir-value-push-var-id! out (& payload.lhs))
       (compiler-ir-value-push-var-id! out (& payload.rhs))]
+    [(VectorUnOp payload) (compiler-ir-value-push-var-id! out (& payload.src))]
     [(VectorPrefix payload)
       (compiler-ir-value-push-var-id! out (& payload.src))
       (compiler-ir-value-push-var-id! out (& payload.carry))]
@@ -3592,6 +3621,8 @@
     [(VectorBinOp payload)
       (compiler-ir-use-borrowed-push! out vars? (Vector) (& payload.lhs))
       (compiler-ir-use-borrowed-push! out vars? (Vector) (& payload.rhs))]
+    [(VectorUnOp payload)
+      (compiler-ir-use-borrowed-push! out vars? (Vector) (& payload.src))]
     [(VectorPrefix payload)
       (compiler-ir-use-borrowed-push! out vars? (Vector) (& payload.src))
       (compiler-ir-use-borrowed-push! out vars? (Scalar) (& payload.carry))]
@@ -3883,6 +3914,7 @@
     [(compiler_ir_types.CompilerIrInstr.LaneId _ _ _) unit]
     [(compiler_ir_types.CompilerIrInstr.Splat _ _ _ _) unit]
     [(compiler_ir_types.CompilerIrInstr.VectorBinOp _) unit]
+    [(compiler_ir_types.CompilerIrInstr.VectorUnOp _) unit]
     [(compiler_ir_types.CompilerIrInstr.VectorPrefix _) unit]
     [(compiler_ir_types.CompilerIrInstr.VectorReduce _ _ _ _ _) unit]
     [(compiler_ir_types.CompilerIrInstr.VectorCompare _) unit]
@@ -6640,6 +6672,7 @@
     [(CompilerIrInstr.LaneId _ _ _) false]
     [(CompilerIrInstr.Splat _ _ _ _) false]
     [(CompilerIrInstr.VectorBinOp _) false]
+    [(CompilerIrInstr.VectorUnOp _) false]
     [(CompilerIrInstr.VectorPrefix _) false]
     [(CompilerIrInstr.VectorReduce _ _ _ _ _) false]
     [(CompilerIrInstr.VectorCompare _) false]
@@ -7622,99 +7655,87 @@
 ;; clone, so the escaped function owns valid type nodes after the rewind.
 ;; Variants without i64 children (nullary, and the String/lifetime-carrying named
 ;; types) have no ty-pool ids, so the builtin clone is correct for them.
-(define (compiler-ir-clone-type
+(define (compiler-ir-clone-type-memo
   [pools : ast.AstNodePoolContext]
+  [memo : (&mut memo ir_i64_i64_map.Map)]
   [ty : ast.AstType]) : ast.AstType
   (match (ast.ast-global-shared-view ty)
     [(Func args ret)
       (Func
-        (box (compiler-ir-clone-type-list pools (& (deref args))))
-        (ast.ast-node-pool-context-type-push
-          pools
-          (compiler-ir-clone-type
-            pools
-            (ast.ast-node-pool-context-type-get (& pools) ret))))]
+        (box (compiler-ir-clone-type-list-memo pools memo (& (deref args))))
+        (compiler-ir-clone-type-id pools memo ret))]
     [(Tuple elems)
-      (Tuple (box (compiler-ir-clone-type-list pools (& (deref elems)))))]
-    [(Array elem len)
-      (Array
-        (ast.ast-node-pool-context-type-push
-          pools
-          (compiler-ir-clone-type
-            pools
-            (ast.ast-node-pool-context-type-get (& pools) elem)))
-        len)]
-    [(DynArray elem)
-      (DynArray
-        (ast.ast-node-pool-context-type-push
-          pools
-          (compiler-ir-clone-type
-            pools
-            (ast.ast-node-pool-context-type-get (& pools) elem))))]
-    [(Slice elem)
-      (Slice
-        (ast.ast-node-pool-context-type-push
-          pools
-          (compiler-ir-clone-type
-            pools
-            (ast.ast-node-pool-context-type-get (& pools) elem))))]
-    [(Box elem)
-      (Box
-        (ast.ast-node-pool-context-type-push
-          pools
-          (compiler-ir-clone-type
-            pools
-            (ast.ast-node-pool-context-type-get (& pools) elem))))]
+      (Tuple
+        (box (compiler-ir-clone-type-list-memo pools memo (& (deref elems)))))]
+    [(Array elem len) (Array (compiler-ir-clone-type-id pools memo elem) len)]
+    [(DynArray elem) (DynArray (compiler-ir-clone-type-id pools memo elem))]
+    [(Slice elem) (Slice (compiler-ir-clone-type-id pools memo elem))]
+    [(Box elem) (Box (compiler-ir-clone-type-id pools memo elem))]
     [(Region region inner)
-      (Region
-        region
-        (ast.ast-node-pool-context-type-push
-          pools
-          (compiler-ir-clone-type
-            pools
-            (ast.ast-node-pool-context-type-get (& pools) inner))))]
+      (Region region (compiler-ir-clone-type-id pools memo inner))]
     [(Invalidate lifetime inner)
-      (Invalidate
-        lifetime
-        (ast.ast-node-pool-context-type-push
-          pools
-          (compiler-ir-clone-type
-            pools
-            (ast.ast-node-pool-context-type-get (& pools) inner))))]
+      (Invalidate lifetime (compiler-ir-clone-type-id pools memo inner))]
     [(Ref region inner)
-      (Ref
-        region
-        (ast.ast-node-pool-context-type-push
-          pools
-          (compiler-ir-clone-type
-            pools
-            (ast.ast-node-pool-context-type-get (& pools) inner))))]
+      (Ref region (compiler-ir-clone-type-id pools memo inner))]
     [(MutRef region inner)
-      (MutRef
-        region
-        (ast.ast-node-pool-context-type-push
-          pools
-          (compiler-ir-clone-type
-            pools
-            (ast.ast-node-pool-context-type-get (& pools) inner))))]
-    [(Ptr elem)
-      (Ptr
-        (ast.ast-node-pool-context-type-push
-          pools
-          (compiler-ir-clone-type
-            pools
-            (ast.ast-node-pool-context-type-get (& pools) elem))))]
-    [(MutPtr elem)
-      (MutPtr
-        (ast.ast-node-pool-context-type-push
-          pools
-          (compiler-ir-clone-type
-            pools
-            (ast.ast-node-pool-context-type-get (& pools) elem))))]
+      (MutRef region (compiler-ir-clone-type-id pools memo inner))]
+    [(Ptr elem) (Ptr (compiler-ir-clone-type-id pools memo elem))]
+    [(MutPtr elem) (MutPtr (compiler-ir-clone-type-id pools memo elem))]
+    [_ (ast.clone-ast-type (& ty))]))
+
+;; An unallocated memo: most types reach no compound node twice, so the first
+;; insert pays for the table.
+(define (compiler-ir-type-memo-empty) : ir_i64_i64_map.Map
+  (ir_i64_i64_map.Map
+    (__tl_make-array ir_i64_i64_map.GeneratedHashmapSlot 0)
+    0
+    0))
+
+;; Only a node with several children multiplies the paths through a type DAG
+;; (`(Tuple t t)` reaches `t` twice), so memos key just those nodes.
+(define (compiler-ir-type-branches? [ty : (& ast.AstType)]) : bool
+  (match ty
+    [(or (Func _ _) (Tuple _)) true]
+    [_ false]))
+
+;; The memo maps each branching source id to its clone, so one clone visits
+;; each distinct branching node once instead of once per path.
+(define (compiler-ir-clone-type-id
+  [pools : ast.AstNodePoolContext]
+  [memo : (&mut memo ir_i64_i64_map.Map)]
+  [id : i64]) : i64
+  (let
+    [source : ast.AstType (ast.ast-node-pool-context-type-get (& pools) id)]
+    (if (not (compiler-ir-type-branches? (& source)))
+      (ast.ast-node-pool-context-type-push
+        pools
+        (compiler-ir-clone-type-memo pools memo source))
+      (match (ir_i64_i64_map.get (& memo) id)
+        [(LookupFound cloned) cloned]
+        [(LookupMissing)
+          (let
+            [cloned : i64
+              (ast.ast-node-pool-context-type-push
+                pools
+                (compiler-ir-clone-type-memo pools memo source))]
+            (ir_i64_i64_map.insert-ref! memo id cloned)
+            cloned)]))))
+
+(define (compiler-ir-clone-type
+  [pools : ast.AstNodePoolContext]
+  [ty : ast.AstType]) : ast.AstType
+  (match (& ty)
+    [(or (Func _ _) (Tuple _) (Array _ _) (DynArray _) (Slice _) (Box _)
+         (Region _ _) (Invalidate _ _) (Ref _ _) (MutRef _ _) (Ptr _)
+         (MutPtr _))
+      (let
+        [memo : ir_i64_i64_map.Map (compiler-ir-type-memo-empty)]
+        (compiler-ir-clone-type-memo pools (&mut memo) ty))]
     [_ (ast.clone-ast-type (& ty))]))
 
 (define (compiler-ir-clone-type-list-into
   [pools : ast.AstNodePoolContext]
+  [memo : (&mut memo ir_i64_i64_map.Map)]
   [tys : (& tys ast.AstTypeList)]
   [out : (&mut out ast.AstTypeList)]
   [index : i64]) : unit
@@ -7722,23 +7743,28 @@
     (>= index (ast.ast-type-list-len tys))
     (ast.ast-type-list-push
       out
-      (ast.ast-node-pool-context-type-push
+      (compiler-ir-clone-type-id
         pools
-        (compiler-ir-clone-type
-          pools
-          (ast.ast-node-pool-context-type-get
-            (& pools)
-            (ast.ast-type-list-get tys index (ast.ast-type-id-fallback))))))
-    (compiler-ir-clone-type-list-into pools tys out (+ index 1))))
+        memo
+        (ast.ast-type-list-get tys index (ast.ast-type-id-fallback))))
+    (compiler-ir-clone-type-list-into pools memo tys out (+ index 1))))
+
+(define (compiler-ir-clone-type-list-memo
+  [pools : ast.AstNodePoolContext]
+  [memo : (&mut memo ir_i64_i64_map.Map)]
+  [tys : (& ast.AstTypeList)]) : ast.AstTypeList
+  (let
+    [out : ast.AstTypeList
+      (ast.ast-type-list-with-capacity (ast.ast-type-list-len tys))]
+    (compiler-ir-clone-type-list-into pools memo tys (&mut out) 0)
+    out))
 
 (define (compiler-ir-clone-type-list
   [pools : ast.AstNodePoolContext]
   [tys : (& ast.AstTypeList)]) : ast.AstTypeList
   (let
-    [out : ast.AstTypeList
-      (ast.ast-type-list-with-capacity (ast.ast-type-list-len tys))]
-    (compiler-ir-clone-type-list-into pools tys (&mut out) 0)
-    out))
+    [memo : ir_i64_i64_map.Map (compiler-ir-type-memo-empty)]
+    (compiler-ir-clone-type-list-memo pools (&mut memo) tys)))
 
 (define (compiler-ir-clone-operand
   [_pools : ast.AstNodePoolContext]
@@ -7978,6 +8004,9 @@
         (array-ref slots index)
         (clone-ast-extern-link-input (& (array-ref items.slots index)))))
     (ast.AstExternLinkInputList slots items.len)))
+
+(define (clone-compiler-ir-un-op [op : (& CompilerIrUnOp)]) : CompilerIrUnOp
+  (deref op))
 
 (define (clone-compiler-ir-bin-op [op : (& CompilerIrBinOp)]) : CompilerIrBinOp
   (deref op))
@@ -8259,6 +8288,13 @@
         (clone-compiler-ir-bin-op (& payload.op))
         (compiler-ir-clone-value (& payload.lhs))
         (compiler-ir-clone-value (& payload.rhs))
+        payload.lanes
+        (ast.clone-ast-type (& payload.ty)))]
+    [(VectorUnOp payload)
+      (ir-instr-vector-un-op
+        payload.dst
+        (clone-compiler-ir-un-op (& payload.op))
+        (compiler-ir-clone-value (& payload.src))
         payload.lanes
         (ast.clone-ast-type (& payload.ty)))]
     [(VectorPrefix payload)
@@ -9221,6 +9257,19 @@
     [(BitXor) "bit_xor"]
     [_ (compiler-ir-binop-name op)]))
 
+(define (compiler-ir-un-op-tag [op : (& CompilerIrUnOp)]) : i64
+  (match op
+    [(Neg) 0]
+    [(Not) 1]
+    [(BitNot) 2]
+    [(Sqrt) 3]
+    [(BitLength) 4]))
+
+(define (compiler-ir-un-op-eq?
+  [a : (& CompilerIrUnOp)]
+  [b : (& CompilerIrUnOp)]) : bool
+  (= (compiler-ir-un-op-tag a) (compiler-ir-un-op-tag b)))
+
 (define (compiler-ir-un-op-render [op : CompilerIrUnOp]) : String
   (match op
     [(Neg) "neg"]
@@ -9480,6 +9529,17 @@
         (compiler-ir-value-render lhs)
         ", "
         (compiler-ir-value-render rhs)
+        " lanes "
+        (string.int->string lanes)
+        " : "
+        (compiler-ir-type-render structural-session type-segment-bases (& ty)))]
+    [(VectorUnOp (box (fields dst op src lanes ty)))
+      (str_cat.str-cat
+        (compiler-ir-dst-render dst)
+        "vector_"
+        (compiler-ir-un-op-render op)
+        " "
+        (compiler-ir-value-render src)
         " lanes "
         (string.int->string lanes)
         " : "
@@ -10314,10 +10374,10 @@
   (match instr
     [(or (Mov _ _ _) (AddrOf _ _ _) (Gep _ _ _ _) (Cast _ _ _ _)
          (Bitcast _ _ _ _) (BinOp _ _ _ _ _) (UnOp _ _ _ _) (Phi _ _ _)
-         (LaneId _ _ _) (Splat _ _ _ _) (VectorBinOp _) (VectorPrefix _)
-         (VectorReduce _ _ _ _ _) (VectorCompare _) (MaskBinOp _ _ _ _ _)
-         (MaskNot _ _ _) (MaskReduce _ _ _ _) (Select _) (TailMask _ _ _ _)
-         (Pack _ _ _) (Word _ _ _ _))
+         (LaneId _ _ _) (Splat _ _ _ _) (VectorBinOp _) (VectorUnOp _)
+         (VectorPrefix _) (VectorReduce _ _ _ _ _) (VectorCompare _)
+         (MaskBinOp _ _ _ _ _) (MaskNot _ _ _) (MaskReduce _ _ _ _) (Select _)
+         (TailMask _ _ _ _) (Pack _ _ _) (Word _ _ _ _))
       Pure]
     [(or (Load _ _ _) (VectorLoad _ _ _ _ _) (PredicatedLoad _) (GatherLoad _)
          (EntryArgc _) (EntryArgv _) (EntryEnvp _))
@@ -10412,12 +10472,12 @@
     ;; Safe code reaches a memory access only through its explicit checks.
     [(or (Mov _ _ _) (AddrOf _ _ _) (Gep _ _ _ _) (Cast _ _ _ _)
          (Bitcast _ _ _ _) (UnOp _ _ _ _) (Phi _ _ _) (LaneId _ _ _)
-         (Splat _ _ _ _) (VectorPrefix _) (VectorReduce _ _ _ _ _)
-         (VectorCompare _) (MaskBinOp _ _ _ _ _) (MaskNot _ _ _)
-         (MaskReduce _ _ _ _) (Select _) (TailMask _ _ _ _) (Load _ _ _)
-         (StoreOwned _ _ _) (VectorLoad _ _ _ _ _) (PredicatedLoad _)
-         (GatherLoad _) (EntryArgc _) (EntryArgv _) (EntryEnvp _)
-         (CpuId _ _ _ _) (Xgetbv _ _) (Alloc _ _) (StorePtr _ _ _)
+         (Splat _ _ _ _) (VectorUnOp _) (VectorPrefix _)
+         (VectorReduce _ _ _ _ _) (VectorCompare _) (MaskBinOp _ _ _ _ _)
+         (MaskNot _ _ _) (MaskReduce _ _ _ _) (Select _) (TailMask _ _ _ _)
+         (Load _ _ _) (StoreOwned _ _ _) (VectorLoad _ _ _ _ _)
+         (PredicatedLoad _) (GatherLoad _) (EntryArgc _) (EntryArgv _)
+         (EntryEnvp _) (CpuId _ _ _ _) (Xgetbv _ _) (Alloc _ _) (StorePtr _ _ _)
          (CopyBytes _ _ _) (Store _ _ _) (VectorStore _) (PredicatedStore _)
          (Jump _) (Branch _ _ _) (TotalEnumBranch _ _ _) (Return _) (Pack _ _ _)
          (Word _ _ _ _) (Switch _ _ _ _) (TotalEnumSwitch _ _ _ _ _))
@@ -12722,6 +12782,62 @@
     types
     0))
 
+;; Collecting is idempotent: a second walk of the same type under the same
+;; require-layout merges nothing new, and a tuple's own walk is its items'
+;; walks. An item equal to its previous sibling is skipped (`(Tuple t t)`
+;; reaches `t` twice). Past `compiler-ir-representation-tuple-walk-budget`
+;; tuple visits, `walked` records each visited tuple id, so any tuple DAG costs
+;; its distinct tuples, not its paths, and a small tuple allocates nothing.
+(define compiler-ir-representation-tuple-walk-budget : i64
+  64)
+
+(define (compiler-ir-representation-collect-one-tuple-items
+  [type-segment-bases : i64]
+  [walked : (&mut walked ir_i64_i64_map.Map)]
+  [visits : (&mut visits i64)]
+  [require-layout : bool]
+  [index : CompilerIrRepresentationIndex]
+  [types : (& ast.AstTypeList)]
+  [position : i64]) : CompilerIrRepresentationIndex
+  (if (>= position types.len)
+    index
+    (let
+      [id : i64 (array-ref types.slots position)]
+      [next : CompilerIrRepresentationIndex
+        (if (or
+          (and (> position 0) (= id (array-ref types.slots (- position 1))))
+          (ir_i64_i64_map.contains? (& walked) id))
+          index
+          (match (ast.ast-type-segment-bases-get type-segment-bases id)
+            [(Tuple items)
+              (if (<
+                (deref visits)
+                compiler-ir-representation-tuple-walk-budget)
+                (set! (deref visits) (+ (deref visits) 1))
+                (ir_i64_i64_map.insert-ref! walked id 1))
+              (compiler-ir-representation-collect-one-tuple-items
+                type-segment-bases
+                walked
+                visits
+                require-layout
+                index
+                (& (deref items))
+                0)]
+            [_
+              (compiler-ir-representation-collect-one-type
+                type-segment-bases
+                require-layout
+                (& index)
+                (& (ast.ast-type-segment-bases-get type-segment-bases id)))]))]
+      (compiler-ir-representation-collect-one-tuple-items
+        type-segment-bases
+        walked
+        visits
+        require-layout
+        next
+        types
+        (+ position 1)))))
+
 (define (compiler-ir-representation-collect-one-type
   [type-segment-bases : i64]
   [require-layout : bool]
@@ -12759,11 +12875,17 @@
               (& (deref args))))
           (& (ast.ast-type-segment-bases-get type-segment-bases ret)))]
       [(Tuple items)
-        (compiler-ir-representation-collect-one-type-list
-          type-segment-bases
-          require-layout
-          (& with-nominal)
-          (& (deref items)))]
+        (let
+          [walked : ir_i64_i64_map.Map (compiler-ir-type-memo-empty)]
+          [visits : i64 0]
+          (compiler-ir-representation-collect-one-tuple-items
+            type-segment-bases
+            (&mut walked)
+            (&mut visits)
+            require-layout
+            with-nominal
+            (& (deref items))
+            0))]
       [(or (Region _ elem) (Invalidate _ elem))
         (compiler-ir-representation-collect-one-type
           type-segment-bases
@@ -13242,12 +13364,10 @@
 ;;   a variant's tag value is its declaration index.
 ;; - array: `count` inline elements of `target`.
 ;; - pointer: 8 bytes addressing a `target` value (Box, Ptr, and references
-;;   other than the views and handles below).
+;;   other than the views below). A borrow of str points to a String descriptor.
 ;; - view: 16 bytes {data@0, len@8} over `target` elements: `(& (Slice T))`
-;;   and `(& bytes)`.
-;; - handle: 8 bytes addressing a {data@0, len@8} header over `target`
-;;   elements: String, str, DynArray, and borrows of str or DynArray, which
-;;   reuse the referent's handle.
+;;   and `(& bytes)`, DynArray, and String. String records both typed fields
+;;   and travels as a register pair.
 ;; - function: an 8-byte code pointer; forward: the nominal `target`;
 ;;   opaque: a type with no runtime layout.
 (define compiler-debug-type-scalar : i64
@@ -13264,18 +13384,16 @@
   5)
 (define compiler-debug-type-view : i64
   6)
-(define compiler-debug-type-handle : i64
-  7)
 (define compiler-debug-type-function : i64
-  8)
+  7)
 (define compiler-debug-type-forward : i64
-  9)
+  8)
 (define compiler-debug-type-opaque : i64
-  10)
+  9)
 
 ;; A function's physical parameter order, recorded before ABI lowering
-;; erases source types. Hidden parameters have kind -1 and unsupported
-;; source types have kind 0. Positive kinds match .tl_dwarf_parameter.
+;; erases source types. Nonnegative entries identify nodes in the debug type
+;; graph. Hidden parameters use -1 and separate source storage uses -2.
 (defenum CompilerDebugFormals
   (None)
   (Table ir_debug_formal_map.Map))
@@ -13283,7 +13401,7 @@
 (define (compiler-debug-formals-add
   [formals : CompilerDebugFormals]
   [function : i64]
-  [kinds : (__tl_dyn-array i8)]) : CompilerDebugFormals
+  [types : (__tl_dyn-array i64)]) : CompilerDebugFormals
   (let
     [map
       (match formals
@@ -13292,18 +13410,18 @@
     (ir_debug_formal_map.insert-ref!
       (&mut map)
       function
-      (CompilerDebugFormalKinds kinds))
+      (CompilerDebugFormalTypes types))
     (Table map)))
 
 (define (compiler-debug-formals-lookup
   [formals : (& CompilerDebugFormals)]
-  [function : i64]) : (__tl_dyn-array i8)
+  [function : i64]) : (__tl_dyn-array i64)
   (match formals
     [(Table map)
       (match (ir_debug_formal_map.get map function)
-        [(LookupFound kinds) kinds.items]
-        [(LookupMissing) (__tl_make-array i8 0)])]
-    [(None) (__tl_make-array i8 0)]))
+        [(LookupFound types) types.items]
+        [(LookupMissing) (__tl_make-array i64 0)])]
+    [(None) (__tl_make-array i64 0)]))
 
 (defstruct CompilerDebugTypeNode
   (kind i64)
@@ -13651,7 +13769,6 @@
     [(= kind compiler-debug-type-array) "array"]
     [(= kind compiler-debug-type-pointer) "pointer"]
     [(= kind compiler-debug-type-view) "view"]
-    [(= kind compiler-debug-type-handle) "handle"]
     [(= kind compiler-debug-type-function) "function"]
     [(= kind compiler-debug-type-forward) "forward"]
     [else "opaque"]))

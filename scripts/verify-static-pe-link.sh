@@ -182,7 +182,7 @@ ASM
 clang --target=x86_64-pc-windows-msvc -c "$RUN/unused-member.s" -o "$RUN/unused-member.obj"
 clang --target=x86_64-pc-windows-msvc -c "$RUN/tls-start.s" -o "$RUN/tls-start.obj"
 clang --target=x86_64-pc-windows-msvc -Wa,-defsym,archive_tls=1 \
-    -c tools/pe-static-oracle/static-tls.s -o "$RUN/tls-member.obj"
+    -c tools/pe-static-oracle/static-tls.s -o "$RUN/tls-archive-member.obj"
 # Some llvm-lib versions write a GNU archive even for COFF objects. Check
 # for Microsoft's second "/" member independently of the TypeLisp reader.
 write_coff_archive() (
@@ -190,9 +190,9 @@ write_coff_archive() (
     cd "$RUN" || return 1
     rm -f tls.lib
     if "$prefix"llvm-ar --help 2>/dev/null | grep -q '=coff'; then
-        "$prefix"llvm-ar --format=coff rcsD tls.lib tls-member.obj unused-member.obj
+        "$prefix"llvm-ar --format=coff rcsD tls.lib tls-archive-member.obj unused-member.obj
     elif command -v "$prefix"llvm-lib >/dev/null 2>&1; then
-        MSYS2_ARG_CONV_EXCL='/out:' "$prefix"llvm-lib /out:tls.lib tls-member.obj unused-member.obj
+        MSYS2_ARG_CONV_EXCL='/out:' "$prefix"llvm-lib /out:tls.lib tls-archive-member.obj unused-member.obj
     else
         return 1
     fi || return 1
@@ -221,8 +221,8 @@ fi
 "$RUN/oracle.exe" "$RUN/tls-start.obj" "$RUN/tls-archive.exe" "$RUN/tls.lib"
 llvm-readobj --coff-tls-directory --sections "$RUN/tls-archive.exe" > "$RUN/tls-archive.txt"
 grep -E 'AddressOfCallBacks: 0x[1-9a-fA-F]' "$RUN/tls-archive.txt" >/dev/null
-# Two prevailing slots and the terminator occupy exactly 24 bytes.
-awk '/Name: \.CRT / { crt=1; next } crt && /VirtualSize:/ { ok=($2=="0x18"); crt=0 } END { exit !ok }' "$RUN/tls-archive.txt"
+# Three prevailing slots and the terminator occupy exactly 32 bytes.
+awk '/Name: \.CRT / { crt=1; next } crt && /VirtualSize:/ { ok=($2=="0x20"); crt=0 } END { exit !ok }' "$RUN/tls-archive.txt"
 execute "$RUN/tls-archive.exe"
 
 # Both SDK members come from the same kernel32 import library. Only the
@@ -377,6 +377,44 @@ clang --target=x86_64-pc-windows-msvc -c "$RUN/overflow.s" -o "$RUN/overflow.obj
 if "$RUN/oracle.exe" "$RUN/overflow.obj" "$RUN/again.exe" 2>"$RUN/overflow.log"; then exit 1; fi
 grep -F 'AMD64 relocation overflow' "$RUN/overflow.log" >/dev/null
 cmp "$RUN/main.exe" "$RUN/again.exe"
+
+# The resolver's file and socket checks must link through the kernel32 profile.
+cat > "$RUN/resolver-handles.tl" <<'SRC'
+(unsafe
+  (extern (open-file
+    [name : (Ptr u16)] [access : u32] [share : u32] [security : i64]
+    [disposition : u32] [attributes : u32] [template : i64]) : i64 (:symbol "CreateFileW")))
+(unsafe
+  (extern (file-type [handle : i64]) : u32 (:symbol "GetFileType")))
+(unsafe
+  (extern (handle-information [handle : i64] [flags : (MutPtr u32)]) : i32 (:symbol "GetHandleInformation")))
+(unsafe
+  (extern (close-handle [handle : i64]) : i32 (:symbol "CloseHandle")))
+
+(define (main) : i64
+  (let
+    [nul : (Array u16 4) (array (cast 78 : u16) (cast 85 : u16) (cast 76 : u16) (cast 0 : u16))]
+    [flags : u32 0]
+    (unsafe
+      (let
+        [handle : i64 (open-file (ptr-cast (ptr-addr-of nul) : (Ptr u16)) 0 3 0 3 0 0)]
+        (when (= handle -1) (return 1))
+        (let
+          [kind : u32 (file-type handle)]
+          [checked : i32 (handle-information handle (ptr-addr-of flags))]
+          [closed : i32 (close-handle handle)]
+          (if (and (= kind 2) (!= checked 0) (!= closed 0)) 42 1))))))
+SRC
+build resolver-handles "$RUN/resolver-handles.tl" --no-prebuilt-stdlib -o "$RUN/resolver-handles.exe"
+llvm-readobj --coff-imports "$RUN/resolver-handles.exe" > "$RUN/resolver-handles.imports"
+for symbol in CreateFileW GetFileType GetHandleInformation; do
+    awk -v symbol="$symbol" '
+        $1 == "Name:" { dll = tolower($2); sub(/\r$/, "", dll) }
+        $1 == "Symbol:" && $2 == symbol && dll == "kernel32.dll" { found = 1 }
+        END { exit !found }
+    ' "$RUN/resolver-handles.imports" || { echo "Missing kernel32 import $symbol" >&2; exit 1; }
+done
+execute "$RUN/resolver-handles.exe"
 
 # A failed public link must preserve the last published bytes.
 cat > "$RUN/missing.tl" <<'SRC'

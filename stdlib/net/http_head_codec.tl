@@ -1330,7 +1330,9 @@
         [else
           (HttpPreparedRequestOk
             (HttpPreparedRequest
-              (HttpRequestPlanNone)
+              (if facts.framing.saw-content-length
+                (HttpRequestPlanFixed 0)
+                (HttpRequestPlanNone))
               facts.framing.saw-content-length
               0
               false

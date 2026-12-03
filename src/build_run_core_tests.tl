@@ -3,12 +3,15 @@
 ;; build_run_core_tests.tl - White-box tests for source-tool builds: link
 ;; inputs and the Windows linker options.
 (import stdlib.iterator)
+(import compiler_backend_state as be_state)
 (import compiler_owned_view as owned_view)
 (import stdlib.vector)
 (import (vector.vector String) as cli_svec)
 (import compiler_parse_core as parser)
+(import compiler_ast_types as ast)
 (import stdlib.process)
 (import stdlib.string)
+(import stdlib.test)
 (import build_run_core as build_run)
 (import compiler_backend_source_tests as source_tests)
 (import compiler_backend_final_tests as final_tests)
@@ -54,7 +57,7 @@
         [(Ok (Program decls))
           (build_run.source-tool-link-inputs-from-decls
             (& (deref decls))
-            (build_run.source-tool-link-inputs-empty))]
+            (& (ast.ast-decl-path-list-new)))]
         [_ (return false)])]
     [explicit-inputs : build_run.SourceToolLinkInputs
       (build_run.source-tool-link-inputs-add-raw-arg
@@ -404,3 +407,34 @@
       [(Ok _)
         (/ 1 0)
         unit])))
+
+(define (assert-archive-member-errors [target : be_state.CompilerBackendTarget]) : unit
+  (match (build_run.source-tool-assemble-archive-member-text
+    target
+    "valid.o"
+    "input.s"
+    ".text\nfrobnicate\n")
+    [(Err reason)
+      (test.assert-true
+        (and
+          (string.contains (& reason) "error[E0730]")
+          (string.contains (& reason) "input.s")
+          (string.contains (& reason) "frobnicate"))
+        reason)]
+    [(Ok _) (test.assert-true false "encoder accepted an invalid instruction")])
+  (match (build_run.source-tool-assemble-archive-member-text
+    target
+    "bad/name"
+    "input.s"
+    ".text\nret\n")
+    [(Err reason)
+      (test.assert-string-eq
+        (& reason)
+        "invalid archive member name or object size: bad/name"
+        "archive validation should preserve its own error")]
+    [(Ok _) (test.assert-true false "archive accepted an invalid member name")]))
+
+(test
+  archive-member-encoder-and-validation-errors
+  (assert-archive-member-errors (Linux))
+  (assert-archive-member-errors (Windows)))

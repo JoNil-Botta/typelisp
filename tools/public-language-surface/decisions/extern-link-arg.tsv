@@ -1,0 +1,8 @@
+id	surface::link-arg
+rationale	The extern parser moved this existing annotation into parse-ast-extern-metadata. The declaration grammar owns the metadata because the frontend must retain the declaration's raw linker argument for the native link plan. An ordinary function, typed Lisp macro, or comptime generation cannot replace the compiler's declaration and link metadata.
+diagnostic	tests/public-tools/lsp/surface-metadata.spec.json
+parser	src/compiler_parse_core_tests.tl
+typechecker	src/tests/compiler_typecheck_tests.tl
+formatter	tests/public-tools/lsp/surface-metadata.spec.json
+docs	SPEC.md
+lsp	tests/public-tools/lsp/surface-metadata.spec.json

@@ -591,38 +591,79 @@
         (source-tool-link-inputs-archives inputs)
         (source-tool-link-inputs-origins inputs))]))
 
-(define (source-tool-link-inputs-add-ast-list
-  [inputs : SourceToolLinkInputs]
-  [items : (& items ast.AstExternLinkInputList)]
-  [index : i64])
-  (:cold) : SourceToolLinkInputs
-  (if (>= index (ast.ast-extern-link-input-list-len items))
-    inputs
-    (source-tool-link-inputs-add-ast-list
-      (source-tool-link-inputs-add-ast
-        inputs
-        (ast.ast-extern-link-input-list-get
-          items
-          index
-          (ast.ast-extern-link-input-fallback)))
-      items
-      (+ index 1))))
+(defstruct ExternLinkOrigins
+  (kinds cli_svec.Vec)
+  (values cli_svec.Vec)
+  (declared-by cli_svec.Vec))
 
-(define (source-tool-link-inputs-from-decls
-  [decls : (& ast.AstDeclList)]
-  [inputs : SourceToolLinkInputs])
+(define (source-tool-extern-link-inputs
+  [inputs : SourceToolLinkInputs]
+  [items : (& ast.AstExternLinkInputList)]
+  [origins : (&mut ExternLinkOrigins)]
+  [owner : (& str)])
   (:cold) : SourceToolLinkInputs
   (let
     [out : SourceToolLinkInputs inputs]
+    (for [index (iterator.range 0 (ast.ast-extern-link-input-list-len items))]
+      (let
+        [item : ast.AstExternLinkInput
+          (ast.ast-extern-link-input-list-get
+            items
+            index
+            (ast.ast-extern-link-input-fallback))]
+        (match (& item)
+          [(Lib value)
+            (cli_svec.push-ref! (&mut origins.kinds) "library")
+            (cli_svec.push-ref! (&mut origins.values) (string.copy value))]
+          [(Search value)
+            (cli_svec.push-ref! (&mut origins.kinds) "search-path")
+            (cli_svec.push-ref! (&mut origins.values) (string.copy value))]
+          [(Arg value)
+            (cli_svec.push-ref! (&mut origins.kinds) "arg")
+            (cli_svec.push-ref! (&mut origins.values) (string.copy value))])
+        (cli_svec.push-ref! (&mut origins.declared-by) (string.copy owner))
+        (set! out (source-tool-link-inputs-add-ast out item))))
+    out))
+
+(define (source-tool-link-inputs-from-decls
+  [decls : (& ast.AstDeclList)]
+  [paths : (& ast.AstDeclPathList)])
+  (:cold) : SourceToolLinkInputs
+  (let
+    [out : SourceToolLinkInputs (source-tool-link-inputs-empty)]
+    [origins : ExternLinkOrigins
+      (ExternLinkOrigins (cli_svec.new) (cli_svec.new) (cli_svec.new))]
     (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
       (match (ast.ast-decl-unwrapped
         (ast.ast-decl-list-ref-borrowed decls index))
         [(Extern _ _ _ metadata _)
-          (let
-            [items : ast.AstExternLinkInputList
-              (ast.ast-extern-metadata-link-inputs (deref metadata))]
-            (set! out (source-tool-link-inputs-add-ast-list out (& items) 0)))]
+          (match (& (deref metadata))
+            [(Metadata _ _ items _ _)
+              (when
+                (> (ast.ast-extern-link-input-list-len items) 0)
+                (let
+                  [owner : String
+                    (str_cat.str-cat
+                      "extern `"
+                      (ast.ast-extern-metadata-symbol (& (deref metadata)))
+                      "` ("
+                      (events.redacted-cache-path
+                        (& (ast.ast-decl-path-list-get paths index "")))
+                      ")")]
+                  (set!
+                    out
+                    (source-tool-extern-link-inputs
+                      out
+                      items
+                      (&mut origins)
+                      (& owner)))))])]
         [_ unit]))
+    (set!
+      out.origins
+      (SourceToolLinkOrigins
+        (process.args-from-string-vec (& origins.kinds))
+        (process.args-from-string-vec (& origins.values))
+        (process.args-from-string-vec (& origins.declared-by))))
     out))
 
 ;; Derive the native inputs before lowering can retire the declarations.
@@ -654,13 +695,11 @@
         cfgs
         opt-level)]
     (match (& loaded)
-      [(Ok decls _ _ _)
+      [(Ok decls paths _ _)
         (let
           [inputs : SourceToolLinkInputs
             (source-tool-link-inputs-merge
-              (source-tool-link-inputs-from-decls
-                decls
-                (source-tool-link-inputs-empty))
+              (source-tool-link-inputs-from-decls decls paths)
               (clone-source-tool-link-inputs link-inputs))]
           (set!
             (deref link-inputs)
@@ -1553,18 +1592,19 @@
     (match result
       [(Err message)
         (Err
-          (str_cat.str-cat
-            "Error: "
-            (source-tool-target-name target)
-            " assembler failed for "
-            (string.copy asm-path)
-            ": "
-            message))]
+          (cdiag.compiler-diagnostic-render-tool-source
+            (&
+              (cdiag.compiler-diagnostic-object-assembly
+                (string.copy asm-path)
+                (source-tool-target-name target)
+                message))))]
       [(Ok object)
         (source-tool-write-file
           obj-path
           (& object)
-          (str_cat.str-cat "Error: cannot write object " (string.copy obj-path)))])))
+          (cdiag.compiler-diagnostic-tool-message
+            (ToolWrite)
+            (& (str_cat.str-cat "cannot write object " (string.copy obj-path)))))])))
 
 (define (source-tool-assemble
   [target : be_state.CompilerBackendTarget]
@@ -1578,7 +1618,9 @@
       [(ErrIoBytes error)
         (Err
           (str_cat.str-cat
-            "Error: cannot read assembly "
+            (cdiag.compiler-diagnostic-tool-message
+              (ToolRead)
+              "cannot read assembly ")
             asm-path
             ": "
             (io.error-message error)))]
@@ -1858,6 +1900,9 @@
 (define (source-tool-archive-profile [target : be_state.CompilerBackendTarget]) : String
   (archive.profile-name target))
 
+(define source-tool-archive-route : String
+  "in-process-assembler-exports")
+
 (define (source-tool-archive-member-name
   [asm-name : (& str)]
   [target : be_state.CompilerBackendTarget]) : String
@@ -1876,15 +1921,22 @@
 (define (source-tool-assemble-archive-member-text
   [target : be_state.CompilerBackendTarget]
   [name : String]
+  [asm-path : (& str)]
   [asm : (& str)])
   (:cold) : archive_object.ResultMember
-  (let
-    [object
-      (try
-        (match target
-          [(Linux) (linux_asm.assemble-linux-x64-object asm true)]
-          [(Windows) (windows_asm.assemble-windows-x64-object asm true)]))]
-    (archive_object.member name target object archive.max-archive-bytes)))
+  (match (match target
+    [(Linux) (linux_asm.assemble-linux-x64-object asm true)]
+    [(Windows) (windows_asm.assemble-windows-x64-object asm true)])
+    [(Ok object)
+      (archive_object.member name target object archive.max-archive-bytes)]
+    [(Err reason)
+      (Err
+        (cdiag.compiler-diagnostic-render-tool-source
+          (&
+            (cdiag.compiler-diagnostic-object-assembly
+              (string.copy asm-path)
+              (source-tool-target-name target)
+              reason))))]))
 
 (define (source-tool-assemble-archive-member
   [target : be_state.CompilerBackendTarget]
@@ -1896,23 +1948,18 @@
       [(ErrIoBytes error)
         (Err
           (str_cat.str-cat
-            "Error: cannot read assembly "
+            (cdiag.compiler-diagnostic-tool-message
+              (ToolRead)
+              "cannot read assembly ")
             (string.copy asm-path)
             ": "
             (io.error-message error)))]
       [(OkIoBytes contents)
-        (match (source-tool-assemble-archive-member-text
+        (source-tool-assemble-archive-member-text
           target
           name
-          (& (byte_buf.bytes-to-string (byte_buf.as-bytes (& contents)))))
-          [(Ok member) (Ok member)]
-          [(Err reason)
-            (Err
-              (str_cat.str-cat
-                "Error: cannot assemble archive member from "
-                (string.copy asm-path)
-                ": "
-                reason))])])))
+          asm-path
+          (& (byte_buf.bytes-to-string (byte_buf.as-bytes (& contents)))))])))
 
 (define (source-tool-write-owned-archive
   [target : be_state.CompilerBackendTarget]
@@ -2021,6 +2068,7 @@
             (source-tool-assemble-archive-member-text
               target
               (source-tool-archive-member-name (& empty-name) target)
+              (& empty-name)
               ".text\n")))
         (for [i (iterator.range 0 count)]
           (let
@@ -2068,7 +2116,8 @@
   (Lowered
     ir.CompilerIrProgram
     ir.CompilerSourceSpans
-    compiler_lower.CompilerLowerState)
+    compiler_lower.CompilerLowerState
+    bool)
   (Assembly String))
 
 ;; The artifact paths of one program built in a temp dir.
@@ -2135,8 +2184,8 @@
         cfgs
         pdb-arg
         link-inputs)]
-    [(Lowered lowered spans lower-state)
-      (match (compiler_driver_core.compiler-driver-emit-lowered-with-level-and-mode
+    [(Lowered lowered spans lower-state harness-entry?)
+      (match (compiler_driver_core.compiler-driver-emit-lowered-with-harness-entry
         source
         lowered
         spans
@@ -2144,7 +2193,8 @@
         true
         mode
         opt-level
-        lower-state)
+        lower-state
+        harness-entry?)
         [(Ok asm advisories)
           (compiler_driver_core.compiler-driver-print-advisories (& advisories))
           (Ok (source-tool-augment-assembly-for-target asm target))]
@@ -2165,7 +2215,7 @@
           request.target))]
     [lower-owner : i64
       (match (& request.program)
-        [(Lowered _ _ owner) owner.address]
+        [(Lowered _ _ owner _) owner.address]
         [_ 0])]
     [link-inputs : SourceToolLinkInputs request.link-inputs]
     [result : SourceToolCommandStatus

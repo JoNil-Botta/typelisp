@@ -1,5 +1,5 @@
 path	required	advisory	reason
-src/cli_event_core.tl	stage2-public-tool-cli-transcripts-3	@compiler	Common NDJSON transport exercised by build, check and lint transcripts.
-examples/cli_events.tl	stage2-examples,stage2-public-tool-affected-map,stage2-public-tool-cli-transcripts-1,stage2-public-tool-cli-transcripts-2,stage2-public-tool-cli-transcripts-3,stage2-public-tool-corpora	-	Public NDJSON reference consumer exercised by the examples and transcripts.
-tests/cli/public-cli-events.cases	stage2-public-tool-cli-transcripts-3	-	Public NDJSON transcript cases.
+src/cli_event_core.tl	stage2-public-tool-cli-transcripts-3,stage2-public-tool-cli-transcripts-4	@compiler	Common NDJSON transport exercised by build, check and lint transcripts.
+examples/cli_events.tl	stage2-examples,stage2-public-tool-affected-map,stage2-public-tool-cli-transcripts-1,stage2-public-tool-cli-transcripts-2,stage2-public-tool-cli-transcripts-3,stage2-public-tool-cli-transcripts-4,stage2-public-tool-corpora	-	Public NDJSON reference consumer exercised by the examples and transcripts.
+tests/cli/public-cli-events.cases	stage2-public-tool-cli-transcripts-4	-	Public NDJSON transcript cases.
 docs/cli-events.md	stage2-repository-doctests	-	Documents the public NDJSON transport.

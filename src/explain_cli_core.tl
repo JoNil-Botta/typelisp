@@ -1472,6 +1472,323 @@ See also:
     SPEC.md, \"Compile-time evaluation\"; E0504 (macro expansion depth exceeded).
 ")
 
+(define (diagnostic-explain-e0701)
+  (:cold) : String
+  "E0701: invalid specialization argument
+
+Description:
+    The specializer evaluates each comptime argument before lowering. Its value
+    must have the declared type and the call must supply every parameter.
+
+Minimal failing example:
+    (define (answer [comptime n : i64]) : i64 n)
+    (define (main) : i64 (answer true))
+
+Fix:
+    Use (answer 1). For a parameter declared as type, pass a type value such as
+    (type i64).
+
+See also:
+    SPEC.md, compile-time function parameters. The rule applies on both targets.
+")
+
+(define (diagnostic-explain-e0702)
+  (:cold) : String
+  "E0702: compile-time value used as runtime storage
+
+Description:
+    Specialization substitutes a value into the function body. A compile-time
+    parameter has no mutable slot or runtime address. Type values and syntax
+    values have no runtime representation.
+
+Minimal failing example:
+    (define (bad [comptime n : i64]) : i64 (set! n 1) n)
+    (define (main) : i64 (bad 3))
+
+Fix:
+    Make an ordinary local copy before changing it:
+    (define (bad [comptime n : i64]) : i64 (let [x : i64 n] (set! x 1) x))
+
+See also:
+    SPEC.md, compile-time function parameters. Both targets specialize before
+    lowering.
+")
+
+(define (diagnostic-explain-e0703)
+  (:cold) : String
+  "E0703: invalid generated declaration identity
+
+Description:
+    A generated item must agree with its declared identity. Multiple expansions
+    of one key must yield compatible declarations in the destination module. The
+    diagnostic notes identify the generator and key when available.
+
+Minimal failing example:
+    typelisp check tests/safety/decls_explicit_target_incompatible.tl
+    In this fixture (emit 3) and (emit (+ 1 2)) both declare answer in the same
+    target module, but their bodies return 1 and 2.
+
+Fix:
+    Change the second expansion to (emit 3). Both occurrences then supply the
+    same declaration payload. Use distinct modules or item names when both
+    definitions are needed.
+
+See also:
+    SPEC.md, generated declarations. Identity is shared across importing files on
+    Linux and Windows.
+")
+
+(define (diagnostic-explain-e0710)
+  (:cold) : String
+  "E0710: unsupported reference representation
+
+Description:
+    Lowering cannot represent this reference in the selected signature or storage
+    place. For example, a mutable reference to a callable parameter needs an
+    unsupported representation.
+
+Minimal failing example:
+    (define (answer) : i64 42)
+    (define (read [slot : (&mut slot (-> i64))]) : i64 42)
+    (define (main) : i64 (let [f : (-> i64) answer] (read (&mut f))))
+
+Fix:
+    Pass the callable by value:
+    (define (read [f : (-> i64)]) : i64 (f))
+    (define (main) : i64 (read answer))
+
+See also:
+    docs/language-guide.md, expression forms and callable values. Both x86-64
+    targets use this lowering.
+")
+
+(define (diagnostic-explain-e0711)
+  (:cold) : String
+  "E0711: unsupported SIMD lowering
+
+Description:
+    The selected vector backend cannot lower this foreach body, operation or
+    imported helper shape. The message names the unsupported operation or
+    required specialization.
+
+Minimal failing example:
+    Compile `tests/spmd/masked_cast_i32_f32_reject.tl` with `--backend-mode avx2`.
+    The active lanes of a masked branch cast i32 to f32 before storing the result.
+
+Fix:
+    Compile `tests/spmd/masked_cast_i32_f32_reject.tl` with `--backend-mode scalar`.
+    The scalar backend can perform the conversion in each active iteration.
+
+See also:
+    SPEC.md, SPMD foreach. The selected lane type, mask context and backend mode
+    matter on both targets.
+")
+
+(define (diagnostic-explain-e0712)
+  (:cold) : String
+  "E0712: invalid package SIMD specialization
+
+Description:
+    :spmd-callable exports a helper specialization from a package. Its
+    parameter classes, lane width, index and result must match both the
+    function and the selected private ABI.
+
+Minimal failing example:
+    Compile this as a standalone source:
+    (define (helper [x : i64])
+      (:spmd-callable (specialization (lanes 8) (args varying)
+                       (result varying) (index-param 0)))
+      : i64 (+ x 1))
+    (define (main) : i64 (helper 41))
+
+Fix:
+    For an ordinary function, use (define (helper [x : i64]) : i64 (+ x 1)).
+    To publish the specialization, put the annotated helper in a package and
+    build its static library for a supported backend, such as avx512.
+
+See also:
+    SPEC.md, :spmd-callable. Linux and Windows use the same private ABI.
+")
+
+(define (diagnostic-explain-e0713)
+  (:cold) : String
+  "E0713: unsupported C aggregate ABI
+
+Description:
+    The selected target cannot pass this aggregate by value across a C call.
+    Classification depends on the layout of its fields, including nested fields.
+
+Minimal failing example:
+    Compile for windows-x86_64:
+    (defstruct Inner (value (Box u8)))
+    (defstruct Outer (inner Inner))
+    (extern (consume [value : Outer]) : i64)
+    (define (main) : i64 (consume (Outer (Inner (box (cast 0 : u8))))))
+
+Fix:
+    Use a layout supported by the target C ABI. For example, if the foreign
+    function takes a byte, declare its parameter as u8 and pass (cast 0 : u8).
+    Keep the declaration and the foreign function's signature in agreement.
+
+See also:
+    SPEC.md, C ABI and extern declarations.
+")
+
+(define (diagnostic-explain-e0720)
+  (:cold) : String
+  "E0720: invalid native symbol
+
+Description:
+    Native definitions share a symbol namespace with imports, runtime helpers and
+    the entry point. An explicit export needs a valid and unique assembler
+    symbol.
+
+Minimal failing example:
+    (define (a) (:export-symbol \"same\") : i64 1)
+    (define (b) (:export-symbol \"same\") : i64 2)
+    (define (main) : i64 (+ (a) (b)))
+
+Fix:
+    Change b to (define (b) (:export-symbol \"second\") : i64 2). Remove
+    :export-symbol from main so the backend can emit the target entry.
+
+See also:
+    SPEC.md, extern declarations and :export-symbol. ELF and COFF both check
+    native names before assembly.
+")
+
+(define (diagnostic-explain-e0721)
+  (:cold) : String
+  "E0721: private SIMD calling convention limit
+
+Description:
+    An AVX-512 helper call passes at most eight varying value arguments and five
+    varying bool arguments. A separate mask register carries the active lanes.
+
+Minimal failing example:
+    Compile `tests/spmd/private_helper_uniform_stack_f64_wide.tl` with
+    `--backend-mode avx512`.
+    The helper needs nine independent varying f64 inputs.
+
+Fix:
+    Compile `tests/spmd/private_helper_uniform_stack_f64.tl` with `--backend-mode
+    avx512`.
+    This version fits the varying arguments into the available registers. The
+    wide version also compiles in scalar mode.
+
+See also:
+    SPEC.md, SPMD helpers. The private AVX-512 register limits apply on Linux and
+    Windows.
+")
+
+(define (diagnostic-explain-e0722)
+  (:cold) : String
+  "E0722: raw syscall requires Linux
+
+Description:
+    A raw syscall uses the Linux x86-64 kernel calling convention. Windows target
+    assembly cannot use that interface.
+
+Minimal failing example:
+    (define (main) : i64 (unsafe (syscall 39)))
+    Compile this Linux process-ID query with `--target windows-x86_64`.
+
+Fix:
+    Select the operating-system API at compile time. For Windows, declare (extern
+    (pid) : u32 (:abi c) (:symbol \"GetCurrentProcessId\")) and use (cast (pid) :
+    i64). Compile the raw syscall for linux-x86_64.
+
+See also:
+    SPEC.md, syscall and extern. The selected compilation target controls this
+    diagnostic, including cross-compilation.
+")
+
+(define (diagnostic-explain-e0723)
+  (:cold) : String
+  "E0723: raw thread creation in a shared object
+
+Description:
+    The Linux shared-object runtime relies on host-created threads. A reachable
+    reference to the raw tl_thread_init entry would create a thread with
+    incompatible runtime state.
+
+Minimal failing example:
+    TYPELISP_BACKEND_CODE_MODEL=shared-object typelisp compile tests/shared-object/thread-init-tail.tl
+    The entry calls an extern bound to tl_thread_init.
+
+Fix:
+    Have the host create the thread and call an exported worker function such as
+    (define (work) (:export-symbol \"work\") : i64 42).
+
+See also:
+    docs/compiler-architecture.md, Linux shared objects. This restriction belongs
+    to the Linux shared-object code model.
+")
+
+(define (diagnostic-explain-e0724)
+  (:cold) : String
+  "E0724: executable requires main
+
+Description:
+    An executable needs an entry function. A file containing only declarations or
+    library functions can produce library code.
+
+Minimal failing example:
+    Save (define value : i64 7) in library.tl and run typelisp compile library.tl.
+
+Fix:
+    Add (define (main) : i64 value), or run compile library.tl with `--no-entry`
+    to emit library assembly.
+
+See also:
+    docs/language-guide.md, programs and declarations. The executable entry is
+    required on Linux and Windows.
+")
+
+(define (diagnostic-explain-e0725)
+  (:cold) : String
+  "E0725: external symbol in relocatable PIC output
+
+Description:
+    The `--pic` fixup table describes references within a single image. It cannot
+    resolve a call to a separately linked external function.
+
+Minimal failing example:
+    (extern (foreign-call [n : i64]) : i64 (:abi c) (:symbol \"foreign_exact\"))
+    (define (main) : i64 (foreign-call 1))
+    Compile with `--pic`.
+
+Fix:
+    Use an internal definition, for example (define (foreign-call [n : i64]) :
+    i64 n), or compile without `--pic` and link the provider.
+
+See also:
+    The `--pic` option in compile help. Both ELF and COFF use the internal fixup
+    planner.
+")
+
+(define (diagnostic-explain-e0730)
+  (:cold) : String
+  "E0730: assembly rejected by object encoder
+
+Description:
+    The target encoder could not turn the input assembly into an object. Its
+    detailed reason accompanies the diagnostic. A failure on assembly emitted
+    unmodified by the compiler should be reported with the source and target.
+
+Minimal failing example:
+    Put .text followed by an unknown instruction such as frobnicate in bad.s. Run
+    `typelisp assemble bad.s -o bad.o` with `--target linux-x86_64`.
+
+Fix:
+    Use .text followed by ret. Run `typelisp assemble good.s -o good.o` with
+    `--target linux-x86_64`, or use `--target windows-x86_64` for COFF.
+
+See also:
+    The assemble command’s `--help`. Use the same target for compile and
+    assemble. Linux emits ELF and Windows emits COFF.
+")
+
 (define (diagnostic-explain-lookup [code : String])
   (:cold) : DiagnosticExplainLookup
   (cond
@@ -1665,6 +1982,51 @@ See also:
       (DiagnosticExplainDetailed (diagnostic-explain-e0609))]
     [(diagnostic-explain-ascii-case-eq code "E0610")
       (DiagnosticExplainDetailed (diagnostic-explain-e0610))]
+    [(diagnostic-explain-ascii-case-eq code "E0701")
+      (DiagnosticExplainDetailed (diagnostic-explain-e0701))]
+    [(diagnostic-explain-ascii-case-eq code "E0702")
+      (DiagnosticExplainDetailed (diagnostic-explain-e0702))]
+    [(diagnostic-explain-ascii-case-eq code "E0703")
+      (DiagnosticExplainDetailed (diagnostic-explain-e0703))]
+    [(diagnostic-explain-ascii-case-eq code "E0710")
+      (DiagnosticExplainDetailed (diagnostic-explain-e0710))]
+    [(diagnostic-explain-ascii-case-eq code "E0711")
+      (DiagnosticExplainDetailed (diagnostic-explain-e0711))]
+    [(diagnostic-explain-ascii-case-eq code "E0712")
+      (DiagnosticExplainDetailed (diagnostic-explain-e0712))]
+    [(diagnostic-explain-ascii-case-eq code "E0713")
+      (DiagnosticExplainDetailed (diagnostic-explain-e0713))]
+    [(diagnostic-explain-ascii-case-eq code "E0720")
+      (DiagnosticExplainDetailed (diagnostic-explain-e0720))]
+    [(diagnostic-explain-ascii-case-eq code "E0721")
+      (DiagnosticExplainDetailed (diagnostic-explain-e0721))]
+    [(diagnostic-explain-ascii-case-eq code "E0722")
+      (DiagnosticExplainDetailed (diagnostic-explain-e0722))]
+    [(diagnostic-explain-ascii-case-eq code "E0723")
+      (DiagnosticExplainDetailed (diagnostic-explain-e0723))]
+    [(diagnostic-explain-ascii-case-eq code "E0724")
+      (DiagnosticExplainDetailed (diagnostic-explain-e0724))]
+    [(diagnostic-explain-ascii-case-eq code "E0725")
+      (DiagnosticExplainDetailed (diagnostic-explain-e0725))]
+    [(diagnostic-explain-ascii-case-eq code "E0730")
+      (DiagnosticExplainDetailed (diagnostic-explain-e0730))]
+    [(diagnostic-explain-ascii-case-eq code "E0900")
+      (DiagnosticExplainDetailed
+        "E0900: error limit reached
+
+Description:
+    Parsing stopped after reporting 50 errors in this compilation root.
+
+Minimal failing example:
+    A file containing 51 separate top-level forms of the shape `(define)`
+    reaches the limit before the parser reads the last form.
+
+Fix:
+    Correct the reported errors and check the file again.
+
+See also:
+    E0103 (malformed form).
+")]
     [else DiagnosticExplainUnknown]))
 
 (define (diagnostic-explain-print-registry-row [index : i64])

@@ -1,0 +1,8 @@
+[
+  {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{}}},
+  {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"${{TMP_URI}}/metadata.tl","languageId":"typelisp","version":1,"text":"(extern   (foreign [value : i64]) : i64 (:abi c) (:symbol \"foreign_value\") (:link-lib \"ffi\") (:link-search \"native\") (:link-arg \"-Lnative\"))\n(test  pending (:timeout-ms 25) (:should-fail \"known assertion\") unit)\n"}}},
+  {"jsonrpc":"2.0","id":2,"method":"textDocument/formatting","params":{"textDocument":{"uri":"${{TMP_URI}}/metadata.tl"},"options":{"tabSize":2,"insertSpaces":true}}},
+  {"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"${{TMP_URI}}/metadata.tl","version":2},"contentChanges":[{"text":"(extern (bad-abi) : i64 (:abi unsupported))\n(extern (bad-symbol) : i64 (:symbol bad))\n(extern (bad-lib) : i64 (:link-lib bad))\n(extern (bad-search) : i64 (:link-search bad))\n(extern (bad-arg) : i64 (:link-arg bad))\n(test bad-timeout (:timeout-ms 0) unit)\n(test bad-expectation (:should-fail \"\") unit)\n"}]}},
+  {"jsonrpc":"2.0","id":3,"method":"shutdown","params":null},
+  {"jsonrpc":"2.0","method":"exit"}
+]

@@ -1,8 +1,8 @@
 ;; Cleanup-owning process capabilities cannot be copied or moved twice.
 (import stdlib.process)
 
-(define (consume [_child : process.ProcessChild]) : unit
-  unit)
+(define (consume [child : process.ProcessChild]) : unit
+  (process.cleanup-process-child child))
 
 (define (main) : i64
   (with

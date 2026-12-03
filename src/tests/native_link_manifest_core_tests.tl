@@ -268,9 +268,10 @@
     [input : n.NativeLinkSemanticInput (support.golden-sample true)]
     [limits : core.NativeLinkLimits (core.default-limits)]
     [ordinal (- (array-length input.manifest.events) 2)]
-    [symbols : (Array String 16)
+    [symbols : (Array String 18)
       (array
         "CreateFileMappingW"
+        "GetConsoleCP"
         "GetFileInformationByHandle"
         "GetFileSizeEx"
         "CreateJobObjectA"
@@ -282,6 +283,7 @@
         "ReOpenFile"
         "ResumeThread"
         "SetInformationJobObject"
+        "SetConsoleCtrlHandler"
         "TerminateJobObject"
         "UnmapViewOfFile"
         "VirtualQuery"

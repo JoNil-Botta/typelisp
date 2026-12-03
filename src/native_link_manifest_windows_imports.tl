@@ -5,7 +5,7 @@
 (import stdlib.string)
 
 ;; Additional kernel32 functions declared by the Windows stdlib, CLI and TLCI runtime.
-(define stdlib-kernel-functions : (Array String 80)
+(define stdlib-kernel-functions : (Array String 82)
   (array
     "AreFileApisANSI"
     "CloseHandle"
@@ -28,6 +28,7 @@
     "FreeEnvironmentStringsA"
     "FreeLibrary"
     "GetActiveProcessorCount"
+    "GetConsoleCP"
     "GetCurrentDirectoryA"
     "GetCurrentProcess"
     "GetCurrentProcessId"
@@ -66,6 +67,7 @@
     "RemoveDirectoryA"
     "ResumeThread"
     "RtlCaptureStackBackTrace"
+    "SetConsoleCtrlHandler"
     "SetEnvironmentVariableA"
     "SetFileInformationByHandle"
     "SetFilePointerEx"

@@ -1411,6 +1411,10 @@ native-link-v1 {
       },
       {
         "dll": "kernel32.dll",
+        "symbol": "GetConsoleCP"
+      },
+      {
+        "dll": "kernel32.dll",
         "symbol": "GetCurrentDirectoryA"
       },
       {
@@ -1580,6 +1584,10 @@ native-link-v1 {
       {
         "dll": "kernel32.dll",
         "symbol": "RtlCaptureStackBackTrace"
+      },
+      {
+        "dll": "kernel32.dll",
+        "symbol": "SetConsoleCtrlHandler"
       },
       {
         "dll": "kernel32.dll",

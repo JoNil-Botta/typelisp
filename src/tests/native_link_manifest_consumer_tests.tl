@@ -109,6 +109,16 @@
         [_ false])
       "locked checkout verification resolves its file identity import from kernel32")
     (test.assert-true
+      (match (pe.builtin! (&mut g) (&mut state) "GetConsoleCP")
+        [(Ok) true]
+        [_ false])
+      "publication cancellation resolves the console code page")
+    (test.assert-true
+      (match (pe.builtin! (&mut g) (&mut state) "__imp_SetConsoleCtrlHandler")
+        [(Ok) true]
+        [_ false])
+      "publication cancellation resolves the console handler")
+    (test.assert-true
       (match (pe.builtin! (&mut g) (&mut state) "__imp_NtCreateFile")
         [(Ok) true]
         [_ false])
@@ -123,15 +133,17 @@
       "unknown symbols still require the host")
     (test.assert-i64-eq
       state.rows.len
-      2
-      "only the two demanded imports were emitted")
+      4
+      "only the four demanded imports were emitted")
     (test.assert-i64-eq state.dlls.len 2 "both demanded DLLs were emitted")
     (test.assert-true
       (and
         (string.eq (& (array-ref state.dlls.slots 0)) "kernel32.dll")
         (string.eq (& (array-ref state.dlls.slots 1)) "ntdll.dll")
         (= (array-ref state.rows.slots 0).dll 0)
-        (= (array-ref state.rows.slots 1).dll 1))
+        (= (array-ref state.rows.slots 1).dll 0)
+        (= (array-ref state.rows.slots 2).dll 0)
+        (= (array-ref state.rows.slots 3).dll 1))
       "named imports use their exact DLL providers")))
 
 (test

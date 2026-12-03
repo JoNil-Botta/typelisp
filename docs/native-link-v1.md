@@ -195,11 +195,13 @@ Windows preserves console and 256 MiB stack reserve with no CRT or SDK import
 archives. The historical 12-function list predates the closed PE linker. The
 profile carries its current named provider map. There are 14 compiler runtime
 bindings, including `GetLastError` and the startup-profile-only
-`QueryPerformanceCounter`. The PE linker also admits 76 named kernel32
-providers for the stdlib, CLI and TLCI runtime, including the process containment APIs,
-`GetFileSizeEx` for bounded capture and
-`GetFileInformationByHandle` for locked checkout verification. `NtCreateFile` is the only
-ntdll provider. The compiler's direct extern admission is a separate compiler
+`QueryPerformanceCounter`. The PE linker also admits 82 named kernel32
+providers for the stdlib, CLI and TLCI runtime. These include the process
+containment APIs, `GetFileSizeEx` for bounded capture,
+`GetFileInformationByHandle` for locked checkout verification, and
+`GetConsoleCP` and `SetConsoleCtrlHandler` for publication cancellation. The
+ntdll providers are `NtCreateFile` and `NtMapViewOfSection`. The compiler's
+direct extern admission is a separate compiler
 boundary. Provider availability does not cause an import to be emitted.
 Only live unresolved edges use the built-in map, and explicit short-import
 archive members continue to carry their own providers. Unknown functions or

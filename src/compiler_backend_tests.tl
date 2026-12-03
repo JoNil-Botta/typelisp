@@ -2374,7 +2374,7 @@
         (and
           (asm-has?
             body
-            "    movq 80(%rsp), %r8\n    movq %r8, 8(%rsp)\n"
+            "    movq 80(%rsp), %rax\n    movq %rax, 8(%rsp)\n"
             "    movq 8(%rsp), %rax\n")
           (asm-has? body "    ret")
           (match (source_tests.assemble-for-target (& text) (Windows))
@@ -33032,17 +33032,23 @@ entry:
       ;; while its own spills go BELOW %rsp. The incoming-arg checks stay scoped
       ;; to the _tl_add8 body: `main` uses the same small numeric slots for its
       ;; own locals, so a whole-program `not` check would spuriously trip.
+      ;; The frame-homed stack args are entry copies through %rax, which no
+      ;; incoming argument uses, not Phase 3 copies through a scavenged
+      ;; register that may be a parameter's home.
       (let
         [callee : String (compiler-backend-asm-function-body asm "_tl_add8")]
         (and
           (asm-lacks? asm "too many call args")
           (asm-has? asm "    movq %r10, 0(%rsp)\n" "    movq %r10, 8(%rsp)\n")
           (compiler-backend-stack-add-call-ok? asm)
-          (asm-has? callee "    movq 8(%rsp), %r8\n" "    movq 16(%rsp), %r8\n")
-          (asm-lacks?
+          (asm-has?
             callee
             "    movq 8(%rsp), %rax\n"
-            "    movq 16(%rsp), %rax\n")))]
+            "    movq 16(%rsp), %rax\n")
+          (asm-lacks?
+            callee
+            "    movq 8(%rsp), %r8\n"
+            "    movq 16(%rsp), %r8\n")))]
     [(Err _) false]))
 
 ;; A SysV call with ten f64 args uses xmm0..xmm7 then spills two on the
@@ -33082,7 +33088,8 @@ entry:
     [(Err _) false]))
 
 ;; Windows Internal calls reserve no shadow space, pass six words in
-;; registers, and place the seventh/eighth words at 0/8(%rsp).
+;; registers, and place the seventh/eighth words at 0/8(%rsp). The callee's
+;; frame-homed stack args are entry copies through %rax.
 (define (compiler-backend-stack-windows-args-ok?) : bool
   (asm-ok?
     (backend.compiler-backend-emit-source-for-target
@@ -33095,8 +33102,8 @@ entry:
       "    movq %r10, 8(%rsp)\n"
       "    movq 64(%rsp), %rsi\n"
       "    movq 56(%rsp), %rdi\n"
-      "    movq 96(%rsp), %r8\n")
-    (lacks "    movq 96(%rsp), %rax\n")))
+      "    movq 96(%rsp), %rax\n")
+    (lacks "    movq 96(%rsp), %r8\n")))
 
 (define (compiler-backend-i64-type-list8) : ast.AstTypeList
   (let
@@ -48947,14 +48954,14 @@ entry:
       "Linux direct stack params and 0-stack-arg tail caller read caller frame directly")
     (test.assert-true
       (and
-        (asm-has? addr "    movq 128(%rsp), %r8\n    movq %r8, 16(%rsp)\n")
+        (asm-has? addr "    movq 128(%rsp), %rax\n    movq %rax, 16(%rsp)\n")
         (asm-has? addr "    leaq 16(%rsp), %rdi\n")
         (asm-has? addr "    addq 136(%rsp), %rax\n")
-        (asm-has? narrow "    movslq 128(%rsp), %r8\n")
-        (asm-has? narrow "    movzbl 136(%rsp), %r8d\n")
+        (asm-has? narrow "    movslq 128(%rsp), %rax\n")
+        (asm-has? narrow "    movzbl 136(%rsp), %eax\n")
         (asm-has?
           tail-stack
-          "    movq 112(%rsp), %r8\n    movq %r8, 40(%rsp)\n")
+          "    movq 112(%rsp), %rax\n    movq %rax, 40(%rsp)\n")
         (asm-has? tail-stack "    jmp _tl_dsp_tc_cal\n")
         (asm-lacks? mutated ", 128(%rsp)" ", 136(%rsp)"))
       "Linux excludes AddrOf, narrow <8-byte, and stack-arg tail-call params and never mutates caller slots"))
@@ -48988,8 +48995,8 @@ entry:
     (test.assert-true
       (and
         (asm-has? win-narrow ".seh_stackalloc " ".seh_endprologue")
-        (asm-has? win-narrow "    movslq 176(%rsp), %r8\n")
-        (asm-has? win-narrow "    movzbl 184(%rsp), %r8d\n"))
+        (asm-has? win-narrow "    movslq 176(%rsp), %rax\n")
+        (asm-has? win-narrow "    movzbl 184(%rsp), %eax\n"))
       "Windows excludes narrow <8-byte incoming stack params with valid SEH")))
 
 (test

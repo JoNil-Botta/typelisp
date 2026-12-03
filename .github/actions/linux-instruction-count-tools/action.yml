@@ -5,6 +5,10 @@ inputs:
     description: Appended to the provenance artifact name for jobs that share an ID (CI lanes)
     required: false
     default: ''
+  debug-tools:
+    description: Set to '1' or 'true' to install gdb and llvm-18 for DWARF and Linux stack-protection verification
+    required: false
+    default: 'false'
 runs:
   using: composite
   steps:
@@ -34,6 +38,7 @@ runs:
       # while preserving libc6-dbg and valgrind and the complete gate matrix.
       run: bash scripts/ci-linux-tools.sh install
     - name: Install Linux debug verification tools
+      if: inputs.debug-tools == '1' || inputs.debug-tools == 'true'
       shell: bash
       run: |
         sudo apt-get -o APT::Get::AllowUnauthenticated=false \

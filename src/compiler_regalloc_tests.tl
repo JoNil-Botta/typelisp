@@ -4314,6 +4314,8 @@
           [test-identity-coalesce (compiler-reg-test-identity-coalesce 4)]
           (reg.compiler-reg-function-arg-prefs
             Linux
+            (ast.ast-node-pool-reader-type-segment-bases)
+            (reg.compiler-reg-function-var-types (& indirect-call-arg-function))
             (& indirect-call-arg-function)
             test-identity-coalesce
             4))]
@@ -4811,6 +4813,9 @@
           [test-identity-coalesce (compiler-reg-test-identity-coalesce 6)]
           (reg.compiler-reg-function-arg-prefs
             Windows
+            (ast.ast-node-pool-reader-type-segment-bases)
+            (reg.compiler-reg-function-var-types
+              (& win64-arg-result-pref-function))
             (& win64-arg-result-pref-function)
             test-identity-coalesce
             6))]
@@ -7972,11 +7977,18 @@
                 members
                 1)))
           (not (live.compiler-live-set-contains? phi-excluded 0))
-          (live.compiler-live-set-contains? call-caller-unsafe 0)
+          ;; A direct Internal call is marshalled by the group call plan's
+          ;; parallel move; the indirect forms still move word by word.
+          (not (live.compiler-live-set-contains? call-caller-unsafe 0))
           (live.compiler-live-set-contains? indirect-call-caller-unsafe 0)
           (live.compiler-live-set-contains? indirect-c-call-caller-unsafe 0)
+          (not
+            (reg.compiler-reg-group-pair-component-contains?
+              call-caller-unsafe
+              members
+              1))
           (reg.compiler-reg-group-pair-component-contains?
-            call-caller-unsafe
+            indirect-call-caller-unsafe
             members
             1)
           (= shadow-cost (- 0 1))
@@ -19366,3 +19378,134 @@
       (test.assert-true
         ok
         "fused ep-segments-pair must match separate no-live-in and live-in passes"))))
+
+;; ---------------------------------------------------------------------------
+;; Scalar arguments of an Internal call that also passes a register group.
+;; ---------------------------------------------------------------------------
+;; %2 is passed next to the String group and is still read after the call, so
+;; it spans the call: the backend's group call plan sources it from any home,
+;; and it takes a callee-saved register instead of a stack slot.
+(define (compiler-reg-group-call-scalar-arg-function) : ir.CompilerIrFunction
+  (irt.func
+    "function @group_call(s=%0:String, n=%1:i64) -> i64 vars 5 {
+     entry:
+       %2 = add %1, 1 : i64
+       %3 = call use_group(%0, %2) : i64
+       %4 = add %3, %2 : i64
+       return %4
+     }"))
+
+;; The same arguments forwarded by a tail call: that marshaller stages group
+;; words one at a time, so every argument stays memory-sourced.
+(define (compiler-reg-group-tail-call-scalar-arg-function) : ir.CompilerIrFunction
+  (irt.func
+    "function @group_tail(s=%0:String, n=%1:i64) -> i64 vars 3 {
+     entry:
+       %2 = add %1, 1 : i64
+       tailcall use_group(%0, %2) : i64
+     }"))
+
+(define (compiler-reg-group-call-arg-vars-ok?
+  [func : ir.CompilerIrFunction]
+  [scalar-blocked? : bool]) : bool
+  (let
+    [types : reg.CompilerRegVarTypes
+      (reg.compiler-reg-function-var-types (& func))]
+    (match (& func)
+      [(Function _ _ _ _ blocks _ _)
+        (match blocks
+          [(Array seq)
+            (match (ir.compiler-ir-block-seq-borrow seq 0)
+              [(Block _ instrs)
+                (let
+                  [out : live.CompilerLiveI64Set
+                    (reg.compiler-reg-call-arg-vars-instr-seq-scalar
+                      (ast.ast-node-pool-reader-type-segment-bases)
+                      (& instrs)
+                      (live.compiler-live-set-empty)
+                      types
+                      (Linux)
+                      true)]
+                  (and
+                    (live.compiler-live-set-contains? out 0)
+                    (= (live.compiler-live-set-contains? out 2) scalar-blocked?)))])]
+          [_ false])])))
+
+(define (compiler-reg-group-call-scalar-arg-csr?) : bool
+  (let
+    [func : ir.CompilerIrFunction (compiler-reg-group-call-scalar-arg-function)]
+    (match (reg.compiler-reg-plan-function-scalar (& func))
+      [(Plan assignments _ _ _ _)
+        (match (reg.compiler-reg-assignment-lookup assignments 2)
+          [(Some location)
+            (match location
+              [(Register held)
+                (or
+                  (= held cabi.compiler-reg-id-rbx)
+                  (= held cabi.compiler-reg-id-r12)
+                  (= held cabi.compiler-reg-id-r13)
+                  (= held cabi.compiler-reg-id-r14)
+                  (= held cabi.compiler-reg-id-r15))]
+              [_ false])]
+          [(No) false])])))
+
+(test
+  regalloc-group-call-scalar-arg-register
+  (test.assert-true
+    (compiler-reg-group-call-arg-vars-ok?
+      (compiler-reg-group-call-scalar-arg-function)
+      false)
+    "an Internal group call keeps its GP scalar argument register-eligible")
+  (test.assert-true
+    (compiler-reg-group-call-arg-vars-ok?
+      (compiler-reg-group-tail-call-scalar-arg-function)
+      true)
+    "a group tail call keeps every argument memory-sourced")
+  (test.assert-true
+    (compiler-reg-group-call-scalar-arg-csr?)
+    "a call-spanning scalar argument of a group call takes a callee-saved register"))
+
+;; ---------------------------------------------------------------------------
+;; Pack-word re-homing skips a redefined pack destination.
+;; ---------------------------------------------------------------------------
+;; %3 is packed from %2 and later redefined by a mov (O0/O1 IR): after the mov
+;; the pair holds %5's words while %2 is still read, so %2 must not move into
+;; the pair's word-0 register. %3 spans the use_i64 call, so it takes a
+;; callee-saved pair that word re-homing could otherwise reach.
+(define (compiler-reg-pack-word-redefined-dst-function) : ir.CompilerIrFunction
+  (irt.func
+    "function @pack_redef(s=%0:String, n=%1:i64) -> i64 vars 9 {
+     entry:
+       %2 = add %1, 1 : i64
+       %3 = pack [%2, %1] : String
+       %4 = call use_i64(%1) : i64
+       %8 = call use_group(%3) : i64
+       %5 = pack [%4, %8] : String
+       %3 = mov %5 : String
+       %6 = call use_group(%3) : i64
+       %7 = add %6, %2 : i64
+       return %7
+     }"))
+
+(define (compiler-reg-pack-word-redefined-dst-ok?) : bool
+  (let
+    [func : ir.CompilerIrFunction
+      (compiler-reg-pack-word-redefined-dst-function)]
+    (match (reg.compiler-reg-plan-function-scalar (& func))
+      [(Plan assignments _ _ _ _)
+        (match (reg.compiler-reg-assignment-lookup assignments 3)
+          [(Some pair)
+            (match pair
+              [(RegisterPair r0 _)
+                (not
+                  (reg.compiler-reg-location-register?
+                    (& (reg.compiler-reg-assignment-lookup assignments 2))
+                    r0))]
+              [_ true])]
+          [(No) true])])))
+
+(test
+  regalloc-pack-word-redefined-dst
+  (test.assert-true
+    (compiler-reg-pack-word-redefined-dst-ok?)
+    "a redefined pack destination never takes its word's register"))

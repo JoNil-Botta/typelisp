@@ -44308,11 +44308,169 @@
     [(Some id) id]
     [(None) (- 0 1)]))
 
+;; --- a join of several phis -------------------------------------------------
+;;
+;; The forms above rebuild a join that opens with ONE phi. A join opening with
+;; up to `opt-join-select-max-phis` phis over the same two empty arms -- the
+;; `(when (> p best) (set! best p) (set! best-j j))` running maximum, whose join
+;; carries both the value and its index -- takes one select per phi, under the
+;; same var/var condition (a compare ahead of the branch that only the branch
+;; reads, folding no single-use load). Each select gets its own copy of the
+;; compare directly ahead of it, so every copy has its select as its only
+;; reader and lowers off its own flags: one `cmp; cmov` per phi, the pair clang
+;; emits. No CSE round runs below this pass (cmp_dup's placement note), so the
+;; copies stay apart. A compare whose flags a phi's select cannot read is
+;; refused, since the backend would materialise its bool for that select and
+;; each copy would pay `setcc; movzbl; test` ahead of the `cmov`: a bit test,
+;; and a pairing other than an integer phi under an integer compare or a float
+;; phi under a float compare of the same width
+;; (`opt-join-select-phi-fuses?`) -- a float running maximum that also
+;; carries its integer index stays a branch.
+(define (opt-join-select-max-phis) : i64
+  3)
+
+;; How many phis open `instrs`.
+(define (opt-join-select-phi-count [instrs : (& instrs ir.CompilerIrInstrSeq)]) : i64
+  (let
+    [count : i64 0]
+    (while (and
+      (< count instrs.len)
+      (match (ir.compiler-ir-instr-seq-borrow instrs count)
+        [(Phi _ _ _) true]
+        [_ false]))
+      (+= count 1))
+    count))
+
+;; The compare ahead of the branch is not a bit test.
+(define (opt-join-select-copyable-compare?
+  [instrs : (& instrs ir.CompilerIrInstrSeq)]) : bool
+  (match (ir.compiler-ir-instr-seq-borrow instrs (- instrs.len 2))
+    [(BinOp _ op _ _ _)
+      (match op
+        [(or (BitTestEq) (BitTestNe)) false]
+        [_ true])]
+    [_ false]))
+
+;; A select of type `ty` lowers off the flags of a compare over `cmp-ty`: an
+;; integer select under an integer compare (`cmov`), a float select under a
+;; float compare of the same width (`mins`/`maxs` or the mask blend). Any
+;; other pairing materialises the compare's bool for every copy.
+(define (opt-join-select-phi-fuses?
+  [ty : (& ty ast.AstType)]
+  [cmp-ty : (& cmp-ty ast.AstType)]) : bool
+  (match cmp-ty
+    [(F64)
+      (match ty
+        [(F64) true]
+        [_ false])]
+    [(F32)
+      (match ty
+        [(F32) true]
+        [_ false])]
+    [_ (opt-integer-type? ty)]))
+
+;; Every one of the join's `count` opening phis is an integer or float phi
+;; over the two edges with a var on each that fuses with the compare ahead of
+;; the branch, the last-but-one instruction of `instrs`.
+(define (opt-join-select-phis-ok?
+  [instrs : (& instrs ir.CompilerIrInstrSeq)]
+  [join-instrs : (& join-instrs ir.CompilerIrInstrSeq)]
+  [count : i64]
+  [true-label : i64]
+  [false-label : i64]) : bool
+  (for [index (iterator.range 0 count)]
+    (match (ir.compiler-ir-instr-seq-borrow join-instrs index)
+      [(Phi _ inputs ty)
+        (unless
+          (and
+            (match (ir.compiler-ir-instr-seq-borrow instrs (- instrs.len 2))
+              [(BinOp _ _ _ _ cmp-ty) (opt-join-select-phi-fuses? ty cmp-ty)]
+              [_ false])
+            (match (opt-phi-edge-values (& inputs) true-label false-label)
+              [(Some (Var _) (Var _)) true]
+              [_ false]))
+          (return false))]
+      [_ (return false)]))
+  true)
+
+;; Rebuild the join's `phis` opening phis as selects at the end of block `id`,
+;; each behind its own copy of the branch's compare (see the section header).
+(define (opt-join-select-multi!
+  [seq : (&mut ir.CompilerIrBlockSeq)]
+  [frame : (&mut i64)]
+  [id : i64]
+  [join-id : i64]
+  [true-label : i64]
+  [false-label : i64]
+  [phis : i64]) : unit
+  (match (ir.compiler-ir-block-seq-ref seq id)
+    [(Block source instrs)
+      (match (ir.compiler-ir-block-seq-ref seq join-id)
+        [(Block join join-instrs)
+          (let
+            [compare-at : i64 (- instrs.len 2)]
+            [cond-var : i64
+              (match (ir.compiler-ir-instr-seq-borrow instrs compare-at)
+                [(BinOp dst _ _ _ _) dst]
+                [_ (- 0 1)])]
+            [builder : ir.CompilerIrInstrBuilder
+              (ir.compiler-ir-instr-builder-with-capacity
+                (+ instrs.len (* 2 phis)))]
+            [rest : ir.CompilerIrInstrBuilder
+              (ir.compiler-ir-instr-builder-with-capacity join-instrs.len)]
+            (ir.compiler-ir-instr-builder-append-seq-range!
+              (&mut builder)
+              (& instrs)
+              0
+              compare-at)
+            (for [index (iterator.range 0 phis)]
+              (match (ir.compiler-ir-instr-seq-ref join-instrs index)
+                [(Phi dst inputs ty)
+                  (match (opt-phi-edge-values (& inputs) true-label false-label)
+                    [(Some on-true on-false)
+                      (let
+                        [mask : i64
+                          (if (= index 0)
+                            cond-var
+                            (let
+                              [fresh : i64 (deref frame)]
+                              (set! (deref frame) (+ fresh 1))
+                              fresh))]
+                        (ir.compiler-ir-instr-builder-push!
+                          (&mut builder)
+                          (opt-cmp-dup-clone-recipe
+                            (ir.compiler-ir-instr-seq-ref instrs compare-at)
+                            mask))
+                        (ir.compiler-ir-instr-builder-push!
+                          (&mut builder)
+                          (ir.ir-instr-select
+                            dst
+                            (Var mask)
+                            on-true
+                            on-false
+                            0
+                            ty)))]
+                    [(No) unit])]
+                [_ unit]))
+            (ir.compiler-ir-instr-builder-push! (&mut builder) (Jump join))
+            (ir.compiler-ir-instr-builder-append-seq-range!
+              (&mut rest)
+              (& join-instrs)
+              phis
+              join-instrs.len)
+            (set!
+              (array-ref seq.slots id)
+              (Block source (ir.compiler-ir-instr-builder-to-seq builder)))
+            (set!
+              (array-ref seq.slots join-id)
+              (Block join (ir.compiler-ir-instr-builder-to-seq rest))))])]))
+
 ;; Rebuild the join at the end of block `id` when it ends a qualifying branch.
 (define (opt-join-select-try!
   [index : (& index OptCfgIndex)]
   [uses : (& uses (__tl_dyn-array i64))]
   [seq : (&mut ir.CompilerIrBlockSeq)]
+  [frame : (&mut i64)]
   [id : i64]) : bool
   (match (ir.compiler-ir-block-seq-ref seq id)
     [(Block source instrs)
@@ -44335,18 +44493,45 @@
             (match (ir.compiler-ir-block-seq-ref seq join-id)
               [(Block _ join-instrs)
                 (when
-                  (or
-                    (and
-                      (> join-instrs.len 1)
-                      (match (ir.compiler-ir-instr-seq-borrow join-instrs 1)
-                        [(Phi _ _ _) true]
-                        [_ false]))
-                    (match (ir.compiler-ir-instr-seq-borrow
-                      join-instrs
-                      (- join-instrs.len 1))
-                      [(Branch (Var next) _ _) (= next cond-var)]
-                      [_ false]))
+                  (match (ir.compiler-ir-instr-seq-borrow
+                    join-instrs
+                    (- join-instrs.len 1))
+                    [(Branch (Var next) _ _) (= next cond-var)]
+                    [_ false])
                   (return false))
+                (let
+                  [phis : i64 (opt-join-select-phi-count (& join-instrs))]
+                  [true-label : i64
+                    (if (= join yes)
+                      source
+                      yes)]
+                  [false-label : i64
+                    (if (= join no)
+                      source
+                      no)]
+                  (when
+                    (> phis 1)
+                    (return
+                      (and
+                        (<= phis (opt-join-select-max-phis))
+                        (opt-join-select-var-shape? uses (& instrs) cond-var)
+                        (opt-join-select-copyable-compare? (& instrs))
+                        (opt-join-select-phis-ok?
+                          (& instrs)
+                          (& join-instrs)
+                          phis
+                          true-label
+                          false-label)
+                        (begin
+                          (opt-join-select-multi!
+                            seq
+                            frame
+                            id
+                            join-id
+                            true-label
+                            false-label
+                            phis)
+                          true)))))
                 (match (ir.compiler-ir-instr-seq-borrow join-instrs 0)
                   [(Phi dst inputs ty)
                     (match (opt-phi-edge-values
@@ -44453,7 +44638,7 @@
 
 (define (opt-join-select-blocks
   [frame : i64]
-  [blocks : (& blocks ir.CompilerIrBlockList)]) : OptBlockListPassResult
+  [blocks : (& blocks ir.CompilerIrBlockList)]) : OptBlockRewriteResult
   (match (opt-bool-branch-clone-blocks blocks)
     [(Array seq)
       (let
@@ -44461,13 +44646,19 @@
         [uses : (__tl_dyn-array i64)
           (opt-collect-blocks-uses-array frame blocks)]
         [changed : bool false]
+        [next-frame : i64 frame]
         (when
           index.labels-unique
           (for [id (iterator.range 0 (ir.compiler-ir-block-seq-count (& seq)))]
             (when
-              (opt-join-select-try! (& index) (& uses) (&mut seq) id)
+              (opt-join-select-try!
+                (& index)
+                (& uses)
+                (&mut seq)
+                (&mut next-frame)
+                id)
               (set! changed true))))
-        (Result (Array seq) changed))]))
+        (Result (Array seq) next-frame changed))]))
 
 (define (opt-join-select-final-pass
   [type-segment-bases : i64]
@@ -44480,12 +44671,12 @@
     (when (not candidate?) (return (Result func false)))
     (let
       [frame : i64 (opt-function-frame (& func))]
-      [rewrite : OptBlockListPassResult
+      [rewrite : OptBlockRewriteResult
         (match (& func)
           [(Function _ _ _ _ blocks _ _)
             (opt-join-select-blocks frame (& blocks))])]
       (match rewrite
-        [(Result next-blocks changed)
+        [(Result next-blocks next-frame changed)
           (if (not changed)
             (Result func false)
             (match (opt-verify-at
@@ -44494,7 +44685,10 @@
                 "join_select"
                 func
                 (&
-                  (Result (opt-cfg-simplify-blocks (& next-blocks)) frame true))))
+                  (Result
+                    (opt-cfg-simplify-blocks (& next-blocks))
+                    next-frame
+                    true))))
               [(Result next next-changed?)
                 (Result
                   (compiler-opt-debug-observe-function
@@ -103333,12 +103527,12 @@
 ;;          that returns a literal. The two arms together run on every path and
 ;;          the sibling does no work, so the boundary this site retires is one
 ;;          the caller pays once per invocation.
-;;   dispatch  the site's block hangs off a SPINE of call-free branch blocks
-;;          rooted at the entry -- a `cond` or a `match` over a tag. Exactly one
-;;          arm runs per invocation and the spine that chose it is compares and
-;;          branches, which is the two-arm reading's guarantee stated for n arms
-;;          rather than for two (opt-inline-checked-dispatch-arm-site?). Its own
-;;          clause is on the CALLEE rather than on the caller; see
+;;   dispatch  the site's block hangs off a SPINE of branch blocks rooted at
+;;          the entry -- a `cond` or a `match` over a tag. Exactly one arm runs
+;;          per invocation, which is the two-arm reading's guarantee stated
+;;          for n arms rather than for two
+;;          (opt-inline-checked-dispatch-arm-site?). Its own clause is on the
+;;          CALLEE rather than on the caller; see
 ;;          opt-inline-checked-dispatch-callee-ok?.
 ;;
 ;; The three widened readings walk the caller, so they are asked only of a
@@ -103361,7 +103555,7 @@
   3)
 
 ;; INL-9. An arm of a DISPATCH: the site's block hangs off a spine of
-;; branch-terminated CALL-FREE blocks rooted at the entry. See
+;; blocks rooted at the entry whose terminators stay in the function. See
 ;; opt-inline-checked-dispatch-arm-site? for the reading and the argument.
 (define (opt-inline-checked-pos-dispatch) : i64
   4)
@@ -103671,17 +103865,15 @@
 ;; of the entry block. Every other arm reads `none` because its block is not
 ;; entry-adjacent, not because a caller clause turned it down.
 ;;
-;; The generalisation is a SPINE. A spine block ends in a branch and holds NO
-;; CALL of its own: reaching it costs the caller nothing and decides only which
-;; arm runs. The spine is the least set containing the caller's entry block and
-;; closed under the successors of its own members that are themselves spine
-;; blocks; the ARMS are the blocks a spine block reaches that are not spine
-;; blocks. A site's block always holds at least the site's own call, so it is
-;; never a spine block, and "the site's block is reachable from the entry
-;; through spine blocks alone" is exactly "the site's block is an arm of the
-;; dispatch". At most one arm runs per invocation, and the whole spine that
-;; chose it is compares and branches -- which is the same guarantee the two-arm
-;; reading carries, stated for n arms instead of two.
+;; The generalisation is a SPINE. A spine block ends in a branch that stays in
+;; the function, and decides which arm runs. The spine is the least set
+;; containing the caller's entry block and closed under the successors of its
+;; own members that are themselves spine blocks; the ARMS are the blocks a
+;; spine block reaches that are not spine blocks. "The site's block is reachable from the entry through spine blocks
+;; alone" is "the site's block is an arm of the dispatch" (or a routing block
+;; of it). The site is depth 0, so at most one arm runs per invocation -- which
+;; is the same guarantee the two-arm reading carries, stated for n arms
+;; instead of two.
 ;;
 ;; What it does NOT carry is the two-arm reading's other half -- "the sibling
 ;; does no work". No caller clause can replace it, because a dispatch's every
@@ -103690,13 +103882,17 @@
 (define (opt-inline-checked-dispatch-max-rounds) : i64
   128)
 
-;; A SPINE block: it holds no call and its terminator stays inside the
-;; function -- a branch, a switch or a jump. Asked of the instruction sequence
+;; A SPINE block: its terminator stays inside the function -- a branch, a
+;; switch or a jump. Calls in it do not matter: the arm below it still runs at
+;; most once per invocation, and the verdict prices the merged path. A
+;; FIXED-WORK caller keeps the call-free spine; see
+;; opt-inline-checked-fixed-work-caller?. Asked of the instruction sequence
 ;; directly, so the fixpoint below pays no label lookup.
 ;;
 ;; SW-SPINE. The reading's argument is that reaching an arm costs nothing the
-;; caller did not already pay: every block between the entry and the arm is
-;; call-free and only routes. Nothing in that argument turns on the spelling
+;; caller did not already pay: every block between the entry and the arm
+;; routes to it, and a call there (`jp-skip-ws` before a parser's `cond`) runs
+;; whichever arm is taken. Nothing in that argument turns on the spelling
 ;; of the routing, and the two spellings a branch-only reading would refuse are
 ;; both what the front end emits for one `cond`. A `switch` is the selector
 ;; itself, which the `switch` pass makes of a chain of literal compares on one
@@ -103712,17 +103908,30 @@
 ;; only property the reading asserts, and the verdict prices what the path
 ;; costs. A block that leaves the function -- a return or a tail call -- is
 ;; where the walk stops, and that block is the arm.
+;; FIXED-WORK callers: stdlib crypto (`::stdlib.crypto_`, the namespace the
+;; backend's outliner, frame anchor and slot coloring already leave alone as
+;; `_tl_stdlib_crypto_`). Their emitted shape -- which preflight helpers stay
+;; calls, how many edges a checked entry has -- is an audited contract
+;; (tests/fixtures/crypto-aes/shape-review.md), so the dispatch reading keeps
+;; its call-free spine there and admits nothing it did not before.
+(define (opt-inline-checked-fixed-work-caller? [name : i64]) : bool
+  (let
+    [text : String (ir.compiler-ir-symbol-text name)]
+    (string.contains (& text) "::stdlib.crypto_")))
+
 (define (opt-inline-checked-spine-instrs?
-  [instrs : (& instrs ir.CompilerIrInstrSeq)]) : bool
+  [instrs : (& instrs ir.CompilerIrInstrSeq)]
+  [call-free? : bool]) : bool
   (and
-    (= (opt-inline-checked-instrs-call-count instrs) 0)
+    (or (not call-free?) (= (opt-inline-checked-instrs-call-count instrs) 0))
     (let
       [class : i64 (opt-inline-checked-term-class-of instrs)]
       (or (= class 5) (= class 6) (= class 4)))))
 
 (define (opt-inline-checked-spine-block-at?
   [blocks : (& blocks ir.CompilerIrBlockList)]
-  [label : i64]) : bool
+  [label : i64]
+  [call-free? : bool]) : bool
   (let
     [idx : i64 (opt-inline-checked-find-block-idx blocks label)]
     (if (< idx 0)
@@ -103730,12 +103939,14 @@
       (match blocks
         [(Array seq)
           (match (ir.compiler-ir-block-seq-borrow seq idx)
-            [(Block _ instrs) (opt-inline-checked-spine-instrs? instrs)])]))))
+            [(Block _ instrs)
+              (opt-inline-checked-spine-instrs? instrs call-free?)])]))))
 
 ;; One relaxation round of "reachable from the entry through spine blocks".
 (define (opt-inline-checked-dispatch-round!
   [blocks : (& blocks ir.CompilerIrBlockList)]
-  [generation : i64]) : bool
+  [generation : i64]
+  [call-free? : bool]) : bool
   (match blocks
     [(Array seq)
       (let
@@ -103746,7 +103957,7 @@
               (when
                 (and
                   (opt-inline-checked-reach-marked? label generation)
-                  (opt-inline-checked-spine-instrs? instrs))
+                  (opt-inline-checked-spine-instrs? instrs call-free?))
                 (set!
                   any?
                   (or
@@ -103760,17 +103971,24 @@
   [blocks : (& ir.CompilerIrBlockList)]
   [entry-label : i64]
   [label : i64]) : bool
-  (if (not (opt-inline-checked-spine-block-at? blocks entry-label))
-    false
-    (let
-      [generation : i64 (opt-inline-checked-reach-begin!)]
-      [_seed : bool (opt-inline-checked-reach-mark! entry-label generation)]
-      [rounds : i64 0]
-      [changed? : bool true]
-      (while (and changed? (< rounds (opt-inline-checked-dispatch-max-rounds)))
-        (set! changed? (opt-inline-checked-dispatch-round! blocks generation))
-        (+= rounds 1))
-      (and (not changed?) (opt-inline-checked-reach-marked? label generation)))))
+  (let
+    [call-free? : bool
+      (opt-inline-checked-fixed-work-caller? opt-inline-caller-name)]
+    (if (not (opt-inline-checked-spine-block-at? blocks entry-label call-free?))
+      false
+      (let
+        [generation : i64 (opt-inline-checked-reach-begin!)]
+        [_seed : bool (opt-inline-checked-reach-mark! entry-label generation)]
+        [rounds : i64 0]
+        [changed? : bool true]
+        (while (and
+          changed?
+          (< rounds (opt-inline-checked-dispatch-max-rounds)))
+          (set!
+            changed?
+            (opt-inline-checked-dispatch-round! blocks generation call-free?))
+          (+= rounds 1))
+        (and (not changed?) (opt-inline-checked-reach-marked? label generation))))))
 
 ;; THE DISPATCH ARM'S OWN CLAUSE, and it is on the CALLEE. An acyclic,
 ;; call-free body imported into an arm adds straight-line code to a path the
@@ -107134,7 +107352,20 @@
                                   (=
                                     raw-pos-class
                                     (opt-inline-checked-pos-none)))
-                                (set! opt-inline-checked-position-refused? true))
+                                (set! opt-inline-checked-position-refused? true)
+                                (opt-inline-static-trace-site!
+                                  cname
+                                  label
+                                  site-depth
+                                  frequency
+                                  0
+                                  0
+                                  lit-credit
+                                  0
+                                  0
+                                  summary.instr-count
+                                  added-blocks
+                                  "depth"))
                               (when
                                 (and
                                   (>=

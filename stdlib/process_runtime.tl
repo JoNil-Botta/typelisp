@@ -947,14 +947,14 @@
           (ProcessRuntimeOutputInfo false 3 (- 0 1) "" "" message)])]))
 
 ;: Return true when a runtime child result is an `Ok`.
-(define (result-child-ok? [result : ResultProcessRuntimeChild]) : bool
+(define (result-child-ok? [result : (& result ResultProcessRuntimeChild)]) : bool
   (match result
     [(OkProcessRuntimeChild _) true]
     [(ErrProcessRuntimeChild _) false]))
 
 ;: Return a child-result error kind code, or `fallback` when `result` is ok.
 (define (child-result-error-kind-or
-  [result : ResultProcessRuntimeChild]
+  [result : (& result ResultProcessRuntimeChild)]
   [fallback : i64]) : i64
   (match result
     [(OkProcessRuntimeChild _) fallback]
@@ -967,22 +967,28 @@
 
 ;: Return a child-result error message, or `fallback` when `result` is ok.
 (define (child-result-error-message-or
-  [result : ResultProcessRuntimeChild]
+  [result : (& result ResultProcessRuntimeChild)]
   [fallback : String]) : String
   (match result
     [(OkProcessRuntimeChild _) fallback]
     [(ErrProcessRuntimeChild error)
       (match error
-        [(ProcessRuntimeInvalidCommand message) message]
-        [(ProcessRuntimeSpawnFailed message) message]
-        [(ProcessRuntimeWaitFailed message) message]
-        [(ProcessRuntimeUnsupported message) message])]))
+        [(ProcessRuntimeInvalidCommand message) (string.copy message)]
+        [(ProcessRuntimeSpawnFailed message) (string.copy message)]
+        [(ProcessRuntimeWaitFailed message) (string.copy message)]
+        [(ProcessRuntimeUnsupported message) (string.copy message)])]))
 
 ;: Destructure a runtime child result in one pass.
 (define (result-child-info [result : ResultProcessRuntimeChild]) : ProcessRuntimeChildInfo
   (match result
-    [(OkProcessRuntimeChild child)
-      (ProcessRuntimeChildInfo true 0 child.authority "")]
+    [(OkProcessRuntimeChild owned)
+      ;; The authority moves on; the emptied child owns a token no claim
+      ;; accepts, so its cleanup is a no-op.
+      (let
+        [child : ProcessRuntimeChild owned]
+        [authority : (Box i64) (replace! child.authority (box 0))]
+        (cleanup-process-runtime-child child)
+        (ProcessRuntimeChildInfo true 0 authority ""))]
     [(ErrProcessRuntimeChild error)
       (match error
         [(ProcessRuntimeInvalidCommand message)

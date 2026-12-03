@@ -1,0 +1,28 @@
+# Safety corpus cases: a reference of the body's own (a borrow's or reborrow's result, a local binder, a temporary) typed `(&mut r T<r>)` has an outer region of its own bounded by `r` (Rust's `&'a mut T<'r>`), so a dead reborrow does not hold what it went through (#10447). The reject twins keep the reborrow live across the write, or tie its region to `r` (a parameter `(&mut s (Pay s))`, a store into a parameter's field). A borrow of a view binder is typed with the view's region again: storing it into a parameter's `r` field is accepted as returning it is, and writing what it views while it lives, a second `&mut`, or a view of a local is rejected.
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+reborrow_region_deref_let_dead_ok|check-ok|tests/safety/reborrow_region_deref_let_dead_ok.tl|-|-
+reborrow_region_deref_let_live_reject|check-fail|tests/safety/reborrow_region_deref_let_live_reject.tl|tests/safety/reborrow_region_deref_let_live_reject.tl:82:7|error[E0207]: typecheck: cannot assign to borrowed place `q.n`
+reborrow_region_deref_result_dead_ok|check-ok|tests/safety/reborrow_region_deref_result_dead_ok.tl|-|-
+reborrow_region_deref_result_live_reject|check-fail|tests/safety/reborrow_region_deref_result_live_reject.tl|tests/safety/reborrow_region_deref_result_live_reject.tl:82:7|error[E0207]: typecheck: cannot assign to borrowed place `q.n`
+reborrow_region_deref_twice_ok|check-ok|tests/safety/reborrow_region_deref_twice_ok.tl|-|-
+reborrow_region_deref_two_live_reject|check-fail|tests/safety/reborrow_region_deref_two_live_reject.tl|tests/safety/reborrow_region_deref_two_live_reject.tl:81:8|error[E0207]: typecheck: cannot mutably borrow borrowed place `q`
+reborrow_region_loop_fresh_ok|check-ok|tests/safety/reborrow_region_loop_fresh_ok.tl|-|-
+reborrow_region_loop_live_reject|check-fail|tests/safety/reborrow_region_loop_live_reject.tl|tests/safety/reborrow_region_loop_live_reject.tl:41:11|error[E0207]: typecheck: cannot assign to borrowed place `q.n`
+reborrow_region_pass_dead_ok|check-ok|tests/safety/reborrow_region_pass_dead_ok.tl|-|-
+reborrow_region_pass_live_reject|check-fail|tests/safety/reborrow_region_pass_live_reject.tl|tests/safety/reborrow_region_pass_live_reject.tl:38:7|error[E0207]: typecheck: cannot assign to borrowed place `q.n`
+reborrow_region_shared_field_dead_ok|check-ok|tests/safety/reborrow_region_shared_field_dead_ok.tl|-|-
+reborrow_region_shared_field_live_reject|check-fail|tests/safety/reborrow_region_shared_field_live_reject.tl|tests/safety/reborrow_region_shared_field_live_reject.tl:41:7|error[E0207]: typecheck: cannot assign to borrowed place `q.inner`
+reborrow_region_shared_live_reject|check-fail|tests/safety/reborrow_region_shared_live_reject.tl|tests/safety/reborrow_region_shared_live_reject.tl:38:7|error[E0207]: typecheck: cannot assign to borrowed place `q.n`
+reborrow_region_store_param_local_reject|check-fail|tests/safety/reborrow_region_store_param_local_reject.tl|tests/safety/reborrow_region_store_param_local_reject.tl:39:20|error[E0207]: typecheck: cannot assign to borrowed place `v`
+reborrow_region_store_param_reject|check-fail|tests/safety/reborrow_region_store_param_reject.tl|tests/safety/reborrow_region_store_param_reject.tl:37:18|error[E0207]: typecheck: cannot assign to borrowed place `v`
+reborrow_region_struct_live_reject|check-fail|tests/safety/reborrow_region_struct_live_reject.tl|tests/safety/reborrow_region_struct_live_reject.tl:38:7|error[E0207]: typecheck: cannot assign to borrowed place `q.n`
+reborrow_region_tied_param_reject|check-fail|tests/safety/reborrow_region_tied_param_reject.tl|tests/safety/reborrow_region_tied_param_reject.tl:37:5|error[E0207]: typecheck: cannot assign to borrowed place `q.n`
+reborrow_region_view_field_live_reject|check-fail|tests/safety/reborrow_region_view_field_live_reject.tl|tests/safety/reborrow_region_view_field_live_reject.tl:84:12|error[E0207]: typecheck: cannot mutably borrow borrowed place `p`
+reborrow_region_view_field_ok|check-ok|tests/safety/reborrow_region_view_field_ok.tl|-|-
+reborrow_region_view_return_ok|check-ok|tests/safety/reborrow_region_view_return_ok.tl|-|-
+reborrow_region_view_store_local_reject|check-fail|tests/safety/reborrow_region_view_store_local_reject.tl|tests/safety/reborrow_region_view_store_local_reject.tl:37:3|error[E0206]: typecheck: struct field assignment type mismatch: expected (& r (Pay r)), found (& p (Pay r))
+reborrow_region_view_store_mut_twice_reject|check-fail|tests/safety/reborrow_region_view_store_mut_twice_reject.tl|tests/safety/reborrow_region_view_store_mut_twice_reject.tl:43:22|error[E0207]: typecheck: cannot mutably borrow borrowed place `p`
+reborrow_region_view_store_ok|check-ok|tests/safety/reborrow_region_view_store_ok.tl|-|-
+reborrow_region_view_store_then_write_reject|check-fail|tests/safety/reborrow_region_view_store_then_write_reject.tl|tests/safety/reborrow_region_view_store_then_write_reject.tl:44:11|error[E0207]: typecheck: cannot assign to borrowed place `om.slot`
+reborrow_region_view_store_write_binder_reject|check-fail|tests/safety/reborrow_region_view_store_write_binder_reject.tl|tests/safety/reborrow_region_view_store_write_binder_reject.tl:42:15|error[E0207]: typecheck: cannot assign to borrowed place `p.n`

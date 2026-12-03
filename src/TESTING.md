@@ -1,5 +1,19 @@
 # Selfhost compiler testing
 
+`tests/native_link_manifest_*` keeps v1 schema tests pure: independently generated
+Linux/Windows golden bytes, a bounded independent decoder, framing/byte mutations,
+exact/one-below resource limits, every origin class, profile/capability/hardening
+admission and canonical field sensitivity. The native integration fixture runs
+both target profiles and every nonzero opaque-argv byte at opt0/1/2 without
+external tools or discovery. Run focused
+files with a fresh compiler and `--stdlib-root stdlib --stdlib-root src`; helpers
+use the `tests.*` namespace, matching the full inline runner's roots. Keep every
+ordered event and profile-input schedule, the six independent goldens and the
+compile-manifest public root when adding a field. The consumer tests also check
+the closed ELF link plan and the PE resolver's live-demand provider map.
+A v1 byte-affecting field needs an explicit version decision and a named consumer. See
+[the contract](../docs/native-link-v1.md) for byte layout and budget semantics.
+
 The `binder_shadow_*` safety fixtures cover a value binder spelled like an older
 signature lifetime, arena or arena owner (SPEC 3.10.2). Each binder form, value
 form, store place and annotation form rejects arena data reaching the older
@@ -2602,6 +2616,22 @@ oracle logs one tab-separated `owned-archive-artifact` record per target
 with the target, archive profile, complete byte count and SHA-256 for
 cross-host comparison. Automated cross-host comparison, package rename-failure
 injection and cancellation during package commit remain open coverage.
+
+The archive cancellation gate uses GDB on Linux to send SIGINT after the
+archive rename in a foreground build and SIGTERM after the fingerprint
+rename in a dependency worker. It compares all prior files and staging
+state, checks the event stream and verifies that the retry rebuilds and
+the next build is fresh. It also exercises COFF publication on a Linux host.
+To repeat it with a bootstrapped compiler, run
+`TYPELISP_BIN=target/bootstrap-fixpoint/stage3 scripts/verify-archive-cancellation.sh`.
+The Windows native link gate builds an archive with the compiler detached
+from any console. A cooperating TypeLisp fixture uses the production archive
+transaction and console handler in a child process group in a private
+console. An event tells the parent to send Ctrl+Break after the fingerprint
+rename but before the commit check, or after the commit in a separate case.
+The fixture checks status 130 from handler cleanup. The gate checks
+byte-for-byte restoration before commit, retention of the new files after
+commit, stage cleanup, an ordinary CLI rebuild, and a detached freshness check.
 
 The bootstrap's embedded-stdlib smoke runs the generated compiler from a
 scratch directory without a colocated `stdlib/`, then checks that

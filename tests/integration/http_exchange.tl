@@ -3,6 +3,7 @@
 (import stdlib.iterator)
 (import stdlib.net.http_body_decode as body)
 (import stdlib.net.http_body_encode as encode)
+(import stdlib.net.http_body_source as source)
 (import stdlib.net.http_exchange as exchange)
 (import stdlib.net.http_trailer_policy as policy)
 (import stdlib.net.http_types as http)
@@ -194,7 +195,14 @@
     (http.HttpHeaderName (byte_buf.from-string "x-check"))
     (http.HttpHeaderSensitive)
     (policy.HttpTrailerAtMostOnce))
-    [(HttpTrailerPolicyAddOk result) result]
+    [(HttpTrailerPolicyAddOk rules)
+      (match (policy.trailer-policy-add
+        rules
+        (http.HttpHeaderName (byte_buf.from-string "x-count"))
+        (http.HttpHeaderPublic)
+        (policy.HttpTrailerAtMostOnce))
+        [(HttpTrailerPolicyAddOk result) result]
+        [_ (io.panic "second trailer policy setup")])]
     [_ (io.panic "trailer policy setup")]))
 
 (define (start
@@ -1462,6 +1470,777 @@
       scenario)
     (test.assert-i64-eq script-close-calls 1 "terminal upload closes once")))
 
+(define (start-source
+  [attempt : (source.HttpBodySource input)]
+  [headers : http.HttpHeaders]
+  [intent : http.HttpRequestBodyIntent]
+  [frame-cap : i64]) : (exchange.HttpExchangeSourceStart input)
+  (let
+    [upload-limits : encode.HttpRequestBodyLimits
+      (encode.default-request-body-limits)]
+    [limits : exchange.HttpExchangeLimits (exchange.default-exchange-limits)]
+    (set! upload-limits.max-frame-bytes frame-cap)
+    (set! limits.io-bytes script-max-offer)
+    (exchange.exchange-start-source
+      (open-script (body.HttpBodyPlainTransport))
+      (http.HttpMethod (byte_buf.from-string "POST"))
+      (http.HttpRequestTarget (byte_buf.from-string "/"))
+      headers
+      limits
+      (trailer-policy)
+      intent
+      upload-limits
+      attempt)))
+
+(define (source-started [result : (exchange.HttpExchangeSourceStart input)]) : (exchange.HttpExchangeSourcePending
+    input)
+  (match result
+    [(HttpExchangeSourceStarted pending) pending]
+    [(HttpExchangeSourceRejected _ _ connection)
+      (exchange.exchange-close connection)
+      (io.panic "source upload rejected")]))
+
+(define (drive-source
+  [pending : (exchange.HttpExchangeSourcePending input)]
+  [stop : i64]
+  [infos : i64]
+  [steps-left : i64]) : (exchange.HttpExchangeSourceStep input)
+  (test.assert-true (> steps-left 0) "source exchange progress")
+  (let
+    [counts (exchange.exchange-source-wire-counts (& pending))]
+    [progress (exchange.exchange-source-counts (& pending))]
+    [calls : i64 (+ script-read-calls script-write-calls)]
+    [control : exchange.HttpExchangeControl
+      (if (= counts.request-payload-accepted 1)
+        (match stop
+          [1 (exchange.HttpExchangeCancel)]
+          [2 (exchange.HttpExchangeTimeout)]
+          [_ (exchange.HttpExchangeContinue)])
+        (exchange.HttpExchangeContinue))]
+    [next-step (exchange.exchange-source-step pending control)]
+    (test.assert-true
+      (<= (+ script-read-calls script-write-calls) (+ calls 1))
+      "at most one transport call per step")
+    (match next-step
+      [(HttpExchangeSourcePendingStep interest next)
+        (let
+          [after (exchange.exchange-source-counts (& next))]
+          [wire (exchange.exchange-source-wire-counts (& next))]
+          (test.assert-true
+            (and
+              (>= after.produced wire.request-payload-consumed)
+              (>= wire.request-payload-consumed wire.request-payload-accepted))
+            "source, encoder and transport progress are independent")
+          (when
+            (> after.fills progress.fills)
+            (test.assert-i64-eq
+              progress.produced
+              counts.request-payload-consumed
+              "previous payload consumed before refill")
+            (test.assert-i64-eq
+              progress.produced
+              counts.request-payload-accepted
+              "previous payload accepted before refill"))
+          (test.assert-true
+            (match interest
+              [(HttpExchangeUploadInput) false]
+              [_ true])
+            "the source exchange supplies its own input"))
+        (drive-source next stop infos (- steps-left 1))]
+      [(HttpExchangeSourceInformational head next)
+        (test.assert-i64-eq head.status.code 103 "checked informational status")
+        (test.assert-true (> infos 0) "expected informational response")
+        (drive-source next stop (- infos 1) (- steps-left 1))]
+      [(HttpExchangeSourceResponse stream report)
+        (test.assert-i64-eq infos 0 "all informational responses delivered")
+        (exchange.HttpExchangeSourceResponse stream report)]
+      [(HttpExchangeSourceFailed error report)
+        (exchange.HttpExchangeSourceFailed error report)])))
+
+(define (source-wire-fixture
+  [attempt : (source.HttpBodySource input)]
+  [headers : http.HttpHeaders]
+  [intent : http.HttpRequestBodyIntent]
+  [expected : String]
+  [frame-cap : i64]
+  [write-cap : i64]
+  [early-at : i64]
+  [payload : i64]) : unit
+  (let
+    [early? : bool (> early-at 0)]
+    [info : String "HTTP/1.1 103 Early Hints\r\n\r\n"]
+    [wire : String
+      (if early?
+        "HTTP/1.1 103 Early Hints\r\n\r\nHTTP/1.1 413 Too Large\r\nContent-Length: 2\r\n\r\nno"
+        "HTTP/1.1 103 Early Hints\r\n\r\nHTTP/1.1 204 No Content\r\n\r\n")]
+    [data : String
+      (if early?
+        "no"
+        "")]
+    (reset-script
+      wire
+      (if early?
+        0
+        (string-length info)))
+    (set!
+      script-final-after-bytes
+      (if early?
+        early-at
+        (string-length expected)))
+    (set! script-write-limit write-cap)
+    (set!
+      script-write-event-at
+      (if early?
+        early-at
+        2))
+    (unless early? (set! script-final-blocks 4))
+    (match (drive-source
+      (source-started (start-source attempt headers intent frame-cap))
+      0
+      1
+      512)
+      [(HttpExchangeSourceResponse stream report)
+        (test.assert-i64-eq
+          report.counts.produced
+          payload
+          "source payload produced")
+        (test.assert-i64-eq
+          report.counts.finalizes
+          (if early?
+            0
+            1)
+          "source finalized exactly once unless interrupted")
+        (test.assert-i64-eq report.counts.closes 1 "source closed once")
+        (test.assert-true
+          (match report.close
+            [(HttpBodyClosed) true]
+            [_ false])
+          "preserved close outcome")
+        (let
+          [snapshot (exchange.exchange-body-snapshot (& stream))]
+          (test.assert-i64-eq
+            snapshot.decoded
+            0
+            "final response body still unread")
+          (test.assert-i64-eq
+            snapshot.counts.request-payload-accepted
+            (if early?
+              1
+              payload)
+            "accepted payload")
+          (test.assert-i64-eq
+            snapshot.counts.request-payload-consumed
+            (if early?
+              2
+              payload)
+            "consumed payload")
+          (assert-complete
+            (drain-with-upload
+              (final-body
+                stream
+                (if early?
+                  413
+                  204))
+              (byte_buf.str-as-bytes (& data))
+              0
+              8
+              (exchange.HttpExchangeContinue)
+              snapshot.counts.request-body-accepted)
+            (- script-wire-length (string-length data))
+            (string-length data)
+            false
+            early?))]
+      [_ (io.panic "source upload did not reach a response")])
+    (test.assert-i64-eq script-close-calls 1 "source exchange closes once")
+    (when
+      early?
+      (test.assert-i64-eq
+        script-write-calls
+        (+ early-at 1)
+        "blocked payload write retried once"))
+    (assert-request expected)))
+
+(define source-close-calls : i64
+  0)
+
+(define (failure-source-fill [_context : i64] [output : (&mut bytes)]) : source.HttpBodyProducerFill
+  (let
+    [data (byte_buf.str-as-bytes "hello")]
+    (test.assert-i64-eq
+      (byte_buf.bytes-mut-length output)
+      5
+      "source fill offer")
+    (for [index (iterator.range 0 5)]
+      (byte_buf.bytes-set! output index (byte_buf.bytes-ref data index)))
+    (source.HttpBodyProduced 5)))
+
+(define (failure-source-finish [_context : i64]) : source.HttpBodyProducerFinish
+  (io.panic "interrupted source must never finalize"))
+
+(define (failure-source-close [context : i64]) : u16
+  (test.assert-i64-eq context 17 "source close context")
+  (set! source-close-calls (+ source-close-calls 1))
+  (cast 73 : u16))
+
+(define source-probe-calls : i64
+  0)
+
+(define (cancel-on-probe [stop : i64]) : bool
+  (set! source-probe-calls (+ source-probe-calls 1))
+  (= source-probe-calls stop))
+
+(define (eof-source-fill [_context : i64] [_output : (&mut bytes)]) : source.HttpBodyProducerFill
+  (source.HttpBodyEndReady))
+
+(define (eof-source-finish [_context : i64]) : source.HttpBodyProducerFinish
+  ;; A late cancellation must take priority over a callback's failure.
+  (source.HttpBodyFinalizeFailure (cast 23 : u16)))
+
+(define (drive-to-source-interruption
+  [pending : (exchange.HttpExchangeSourcePending input)]
+  [after-eof : exchange.HttpExchangeControl]
+  [probe : source.HttpBodyCancellation]
+  [steps-left : i64]) : (exchange.HttpExchangeSourceStep input)
+  (test.assert-true (> steps-left 0) "source interruption progress")
+  (let
+    [before (exchange.exchange-source-counts (& pending))]
+    [calls : i64 (+ script-read-calls script-write-calls)]
+    [next-step
+      (match after-eof
+        [(HttpExchangeContinue)
+          (exchange.exchange-source-step-with-cancellation
+            pending
+            after-eof
+            probe)]
+        [_
+          (exchange.exchange-source-step
+            pending
+            (if (= before.fills 1)
+              after-eof
+              (exchange.HttpExchangeContinue)))])]
+    (match next-step
+      [(HttpExchangeSourcePendingStep interest next)
+        (test.assert-i64-eq
+          before.fills
+          0
+          "the step immediately after EOF must interrupt")
+        (let
+          [after (exchange.exchange-source-counts (& next))]
+          (when
+            (> after.fills before.fills)
+            (test.assert-true
+              (match interest
+                [(HttpExchangeAdvance) true]
+                [_ false])
+              "EOF yields an immediate step")
+            (test.assert-i64-eq after.finalizes 0 "EOF retains finalization")
+            (test.assert-i64-eq after.closes 0 "EOF retains the source")
+            (test.assert-i64-eq
+              (+ script-read-calls script-write-calls)
+              calls
+              "EOF step performs no transport I/O")))
+        (drive-to-source-interruption next after-eof probe (- steps-left 1))]
+      [(HttpExchangeSourceFailed error report)
+        (test.assert-i64-eq
+          (+ script-read-calls script-write-calls)
+          calls
+          "interruption performs no transport I/O")
+        (exchange.HttpExchangeSourceFailed error report)]
+      [_ (io.panic "source interruption did not stop the exchange")])))
+
+(define (source-callback-interruption-fixture
+  [after-eof : exchange.HttpExchangeControl]
+  [cancel-at : i64]) : unit
+  (reset-script "" 0)
+  (set! script-final-after-bytes 256)
+  (set! source-close-calls 0)
+  (set! source-probe-calls 0)
+  (let
+    [plan
+      (http.HttpRequestPlanChunked
+        (http.Http11ChunkedAuthorized)
+        (http.header-name-set-empty))]
+    [probe
+      (unsafe
+        (source.body-cancellation-custom cancel-at cancel-on-probe))]
+    (match (unsafe
+      (source.body-custom
+        (source.body-descriptor
+          (& plan)
+          (source.default-source-limits)
+          (http.HttpHeaderSensitive))
+        17
+        eof-source-fill
+        eof-source-finish
+        failure-source-close))
+      [(HttpBodySourceReady attempt)
+        (match (drive-to-source-interruption
+          (source-started
+            (start-source
+              attempt
+              (request-headers)
+              (http.HttpRequestBodyChunked (http.Http11ChunkedAuthorized))
+              32))
+          after-eof
+          probe
+          32)
+          [(HttpExchangeSourceFailed error report)
+            (test.assert-true
+              (match error.phase
+                [(HttpExchangeRequestBody) true]
+                [_ false])
+              "interrupted during upload")
+            (test.assert-true
+              (match error.cause
+                [(HttpExchangeTransport (HttpBodyTimeout))
+                  (match after-eof
+                    [(HttpExchangeTimeout) true]
+                    [_ false])]
+                [(HttpExchangeTransport (HttpBodyCancelled))
+                  (match after-eof
+                    [(HttpExchangeCancel) true]
+                    [_ false])]
+                [(HttpExchangeSourceError (HttpBodyCanceled)) (> cancel-at 0)]
+                [_ false])
+              "preserved the primary interruption")
+            (test.assert-i64-eq
+              report.counts.fills
+              (if (= cancel-at 1)
+                0
+                1)
+              "EOF fill calls")
+            (test.assert-i64-eq
+              report.counts.finalizes
+              (if (= cancel-at 4)
+                1
+                0)
+              "finalizer calls")
+            (test.assert-i64-eq report.counts.closes 1 "source closes once")
+            (test.assert-true
+              (match report.close
+                [(HttpBodyCloseError 73) true]
+                [_ false])
+              "preserved the independent source close error")]
+          [_ (io.panic "expected an interrupted source exchange")])]
+      [_ (io.panic "interruption source rejected")]))
+  (test.assert-i64-eq source-probe-calls cancel-at "callback checks")
+  (test.assert-i64-eq source-close-calls 1 "producer close called once")
+  (test.assert-i64-eq script-close-calls 1 "transport closes once"))
+
+(define (source-failure-fixture [mode : i64]) : unit
+  (reset-script "" 0)
+  (set! source-close-calls 0)
+  (set! script-final-after-bytes 256)
+  (set! script-write-limit 1)
+  (let
+    [plan (http.HttpRequestPlanFixed 5)]
+    [prefix : String
+      "POST / HTTP/1.1\r\nHost: example.test\r\nContent-Length: 5\r\n\r\nh"]
+    (when
+      (or (= mode 0) (= mode 3))
+      (set! script-write-event-at (+ (string-length prefix) 1))
+      (set!
+        script-write-event
+        (if (= mode 0)
+          (exchange.HttpExchangeTerminal (body.HttpBodyIoFailure))
+          (exchange.HttpExchangeProgress 0))))
+    (match (unsafe
+      (source.body-custom
+        (source.body-descriptor
+          (& plan)
+          (source.default-source-limits)
+          (http.HttpHeaderSensitive))
+        17
+        failure-source-fill
+        failure-source-finish
+        failure-source-close))
+      [(HttpBodySourceReady attempt)
+        (match (drive-source
+          (source-started
+            (start-source
+              attempt
+              (request-headers)
+              (http.HttpRequestBodyFixed 5)
+              2))
+          mode
+          0
+          512)
+          [(HttpExchangeSourceFailed error report)
+            (test.assert-true
+              (match error.phase
+                [(HttpExchangeRequestBody) true]
+                [_ false])
+              "interrupted in the request body")
+            (test.assert-true
+              (match error.cause
+                [(HttpExchangeTransport (HttpBodyIoFailure)) (= mode 0)]
+                [(HttpExchangeTransport (HttpBodyCancelled)) (= mode 1)]
+                [(HttpExchangeTransport (HttpBodyTimeout)) (= mode 2)]
+                [(HttpExchangeInvalidIoCount 0 1) (= mode 3)]
+                [_ false])
+              "preserved primary interruption")
+            (test.assert-i64-eq
+              error.counts.request-payload-accepted
+              1
+              "one payload byte accepted")
+            (test.assert-i64-eq
+              error.counts.request-payload-consumed
+              2
+              "second payload byte remained queued")
+            (test.assert-true
+              (match error.retry-evidence
+                [(HttpExchangeBytesMayBeObserved) true]
+                [_ false])
+              "accepted prefix remains visible")
+            (test.assert-i64-eq
+              report.counts.produced
+              5
+              "source staged five bytes")
+            (test.assert-i64-eq
+              report.counts.fills
+              1
+              "no refill beyond partial frame")
+            (test.assert-i64-eq
+              report.counts.finalizes
+              0
+              "interruption skips finish")
+            (test.assert-i64-eq
+              report.counts.closes
+              1
+              "source records its close")
+            (test.assert-true
+              (match report.close
+                [(HttpBodyCloseError 73) true]
+                [_ false])
+              "independent source cleanup error")]
+          [_ (io.panic "expected an interrupted source exchange")])]
+      [_ (io.panic "failure source rejected")])
+    (assert-request prefix)
+    (test.assert-i64-eq source-close-calls 1 "source closes once")
+    (test.assert-i64-eq script-close-calls 1 "failed exchange closes once")))
+
+(define (source-producer-failure-fixture [finish? : bool]) : unit
+  (reset-script "" 0)
+  (set! script-final-after-bytes 256)
+  (let
+    [plan (http.HttpRequestPlanFixed 1)]
+    [steps : (Array source.HttpBodyScriptStep 1)
+      (array
+        (if finish?
+          (source.HttpBodyScriptRun (cast 97 : u8) 1)
+          (source.HttpBodyScriptFailure (cast 17 : u16))))]
+    [finish (source.HttpBodyFinalizeFailure (cast 23 : u16))]
+    (match (source.body-script
+      (source.body-descriptor
+        (& plan)
+        (source.default-source-limits)
+        (http.HttpHeaderSensitive))
+      (source.HttpBodyScript (slice-view steps 0 1) (& finish) (cast 73 : u16)))
+      [(HttpBodySourceReady attempt)
+        (match (drive-source
+          (source-started
+            (start-source
+              attempt
+              (request-headers)
+              (http.HttpRequestBodyFixed 1)
+              1))
+          0
+          0
+          32)
+          [(HttpExchangeSourceFailed error report)
+            (test.assert-true
+              (match error.cause
+                [(HttpExchangeSourceError (HttpBodyFillError 17)) (not finish?)]
+                [(HttpExchangeSourceError (HttpBodyFinalizeError 23)) finish?]
+                [_ false])
+              "reported the producer's primary failure")
+            (test.assert-i64-eq
+              report.counts.finalizes
+              (if finish?
+                1
+                0)
+              "finalize call count")
+            (test.assert-i64-eq
+              error.counts.request-payload-accepted
+              (if finish?
+                1
+                0)
+              "accepted prefix survives producer failure")
+            (test.assert-i64-eq
+              report.counts.closes
+              1
+              "source retired once on failure")
+            (test.assert-true
+              (match report.close
+                [(HttpBodyCloseError 73) true]
+                [_ false])
+              "preserved producer cleanup code")]
+          [_ (io.panic "producer failure did not stop the exchange")])]
+      [_ (io.panic "producer failure fixture setup")]))
+  (test.assert-i64-eq script-close-calls 1 "producer failure closes transport"))
+
+(define (source-preflight-fixture [mismatch? : bool]) : unit
+  (reset-script "" 0)
+  (set! source-close-calls 0)
+  (let
+    [plan (http.HttpRequestPlanFixed 5)]
+    [intent
+      (http.HttpRequestBodyFixed
+        (if mismatch?
+          4
+          5))]
+    (match (unsafe
+      (source.body-custom
+        (source.body-descriptor
+          (& plan)
+          (source.default-source-limits)
+          (http.HttpHeaderSensitive))
+        17
+        failure-source-fill
+        failure-source-finish
+        failure-source-close))
+      [(HttpBodySourceReady attempt)
+        (unless
+          mismatch?
+          (let
+            [scratch (byte_buf.from-string "dirty")]
+            (test.assert-true
+              (match (source.body-fill!
+                (&mut attempt)
+                (byte_buf.as-mut-bytes (&mut scratch))
+                (source.body-cancellation false))
+                [(HttpBodyFillOk 5) true]
+                [_ false])
+              "fixture used the source before adoption")))
+        (match (start-source attempt (request-headers) intent 2)
+          [(HttpExchangeSourceRejected
+            (HttpExchangeInvalidSource)
+            report
+            connection)
+            (test.assert-i64-eq
+              report.counts.fills
+              (if mismatch?
+                0
+                1)
+              "no source work during preflight")
+            (test.assert-i64-eq
+              report.counts.finalizes
+              0
+              "invalid source skips finish")
+            (test.assert-i64-eq
+              report.counts.closes
+              1
+              "rejected source closes once")
+            (test.assert-true
+              (match report.close
+                [(HttpBodyCloseError 73) true]
+                [_ false])
+              "reported preflight close error")
+            (test.assert-i64-eq
+              (+ script-read-calls script-write-calls script-close-calls)
+              0
+              "idle connection returned before I/O")
+            (exchange.exchange-close connection)]
+          [_ (io.panic "invalid source accepted")])]
+      [_ (io.panic "failure source rejected")]))
+  (test.assert-i64-eq source-close-calls 1 "rejected source callback once")
+  (test.assert-i64-eq script-close-calls 1 "caller still owns idle connection"))
+
+(define (prepared-source-fixture) : unit
+  (reset-script "HTTP/1.1 204 No Content\r\n\r\n" 0)
+  (let
+    [payload : String "hello"]
+    [head : String
+      "POST / HTTP/1.1\r\nHost: example.test\r\nContent-Length: 5\r\n\r\n"]
+    [head-size : i64 (string-length head)]
+    [want : String
+      "POST / HTTP/1.1\r\nHost: example.test\r\nContent-Length: 5\r\n\r\nhello"]
+    (set! script-final-after-bytes (string-length want))
+    (set! script-final-blocks 1)
+    (match (source.body-bytes
+      (byte_buf.str-as-bytes (& payload))
+      (source.default-source-limits)
+      (http.HttpHeaderSensitive))
+      [(HttpBodySourceReady attempt)
+        (let
+          [pending
+            (source-started
+              (start-source
+                attempt
+                (request-headers)
+                (http.HttpRequestBodyFixed 5)
+                2))]
+          ;; Simulate a fully written attested head on the adopted transport.
+          (match (script-write 17 (byte_buf.str-as-bytes (& head)))
+            [(HttpExchangeProgress count)
+              (test.assert-i64-eq count head-size "entire head accepted")]
+            [_ (io.panic "attested head send failed")])
+          (match (unsafe
+            (exchange.receive-after-source-send pending head-size))
+            [(HttpExchangeSourcePendingStep (HttpExchangeAdvance) next)
+              (match (drive-source next 0 0 64)
+                [(HttpExchangeSourceResponse stream report)
+                  (test.assert-i64-eq
+                    report.counts.finalizes
+                    1
+                    "prepared upload finishes once")
+                  (assert-complete
+                    (drain-with-upload
+                      stream
+                      (byte_buf.str-as-bytes "")
+                      0
+                      8
+                      (exchange.HttpExchangeContinue)
+                      5)
+                    script-wire-length
+                    0
+                    false
+                    false)]
+                [_ (io.panic "prepared source response missing")])]
+            [_ (io.panic "prepared source did not resume after its head")]))]
+      [_ (io.panic "prepared source fixture setup")])
+    (assert-request want)
+    (test.assert-i64-eq
+      script-write-calls
+      4
+      "already-sent head was not written again")))
+
+(define (abandon-source-fixture) : unit
+  (reset-script "" 0)
+  (set! source-close-calls 0)
+  (let
+    [plan (http.HttpRequestPlanFixed 5)]
+    (match (unsafe
+      (source.body-custom
+        (source.body-descriptor
+          (& plan)
+          (source.default-source-limits)
+          (http.HttpHeaderSensitive))
+        17
+        failure-source-fill
+        failure-source-finish
+        failure-source-close))
+      [(HttpBodySourceReady attempt)
+        (with
+          ([_pending
+              (source-started
+                (start-source
+                  attempt
+                  (request-headers)
+                  (http.HttpRequestBodyFixed 5)
+                  2))
+              exchange.exchange-abandon-source])
+          unit)]
+      [_ (io.panic "abandoned source fixture setup")]))
+  (test.assert-i64-eq source-close-calls 1 "abandoned source closes once")
+  (test.assert-i64-eq script-close-calls 1 "abandoned connection closes once")
+  (test.assert-i64-eq
+    (+ script-read-calls script-write-calls)
+    0
+    "abandonment performs no I/O"))
+
+(define (source-upload-fixtures) : unit
+  (let
+    [fixed-head : String
+      "POST / HTTP/1.1\r\nHost: example.test\r\nContent-Length: 5\r\n\r\n"]
+    [empty-head : String
+      "POST / HTTP/1.1\r\nHost: example.test\r\nContent-Length: 0\r\n\r\n"]
+    [data : String "hello"]
+    [limits (source.default-source-limits)]
+    [zero (http.HttpRequestPlanFixed 0)]
+    [trailer-name : String "x-check"]
+    [names
+      (http.header-name-set-add
+        (http.header-name-set-empty)
+        (byte_buf.str-as-bytes (& trailer-name)))]
+    [chunked
+      (http.HttpRequestPlanChunked
+        (http.Http11ChunkedAuthorized)
+        (http.header-name-set-add names (byte_buf.str-as-bytes "x-count")))]
+    [steps : (Array source.HttpBodyScriptStep 2)
+      (array
+        (source.HttpBodyScriptRun (cast 97 : u8) 2)
+        (source.HttpBodyScriptRun (cast 98 : u8) 1))]
+    [terminal
+      (source.HttpBodyProducerTrailers
+        (http.headers-append
+          (http.headers-append (http.headers-empty) (header "x-count" "3"))
+          (http.HttpHeaderField
+            (http.HttpHeaderName (byte_buf.from-string "x-check"))
+            (http.HttpHeaderValue (byte_buf.from-string "v"))
+            (http.HttpHeaderSensitive))))]
+    (match (source.body-empty
+      (source.body-descriptor (& zero) limits (http.HttpHeaderPublic)))
+      [(HttpBodySourceReady attempt)
+        (source-wire-fixture
+          attempt
+          (request-headers)
+          (http.HttpRequestBodyFixed 0)
+          empty-head
+          4
+          1
+          0
+          0)]
+      [_ (io.panic "empty body source rejected")])
+    (for [stage-cap (iterator.range 1 7)]
+      (set! limits.max-fill-bytes stage-cap)
+      (for [write-cap (iterator.range 1 6)]
+        (match (source.body-bytes
+          (byte_buf.str-as-bytes (& data))
+          limits
+          (http.HttpHeaderPublic))
+          [(HttpBodySourceReady attempt)
+            (source-wire-fixture
+              attempt
+              (request-headers)
+              (http.HttpRequestBodyFixed 5)
+              "POST / HTTP/1.1\r\nHost: example.test\r\nContent-Length: 5\r\n\r\nhello"
+              2
+              write-cap
+              0
+              5)]
+          [_ (io.panic "borrowed byte source rejected")])))
+    (for [stage-cap (iterator.range 1 6)]
+      (set! limits.max-fill-bytes stage-cap)
+      (for [write-cap (iterator.range 1 6)]
+        (match (source.body-script
+          (source.body-descriptor (& chunked) limits (http.HttpHeaderSensitive))
+          (source.HttpBodyScript
+            (slice-view steps 0 2)
+            (& terminal)
+            (cast 0 : u16)))
+          [(HttpBodySourceReady attempt)
+            (source-wire-fixture
+              attempt
+              (http.headers-append
+                (request-headers)
+                (header "Trailer" "x-check, x-count"))
+              (http.HttpRequestBodyChunked (http.Http11ChunkedAuthorized))
+              (if (= stage-cap 1)
+                "POST / HTTP/1.1\r\nHost: example.test\r\nTransfer-Encoding: chunked\r\nTrailer: x-check, x-count\r\n\r\n1\r\na\r\n1\r\na\r\n1\r\nb\r\n0\r\nx-count: 3\r\nx-check: v\r\n\r\n"
+                "POST / HTTP/1.1\r\nHost: example.test\r\nTransfer-Encoding: chunked\r\nTrailer: x-check, x-count\r\n\r\n2\r\naa\r\n1\r\nb\r\n0\r\nx-count: 3\r\nx-check: v\r\n\r\n")
+              32
+              write-cap
+              0
+              3)]
+          [_ (io.panic "scripted chunked source rejected")])))
+    (set! limits.max-fill-bytes 5)
+    (match (source.body-bytes
+      (byte_buf.str-as-bytes (& data))
+      limits
+      (http.HttpHeaderSensitive))
+      [(HttpBodySourceReady attempt)
+        (source-wire-fixture
+          attempt
+          (request-headers)
+          (http.HttpRequestBodyFixed 5)
+          "POST / HTTP/1.1\r\nHost: example.test\r\nContent-Length: 5\r\n\r\nh"
+          2
+          1
+          (+ (string-length fixed-head) 1)
+          5)]
+      [_ (io.panic "early-response source rejected")])))
+
 (define (main) : i64
   (layout-fixtures)
   (completion-fixtures)
@@ -1494,4 +2273,17 @@
   (upload-wire-fixture true true 256)
   (upload-wire-fixture true true 3)
   (upload-terminal-fixtures)
+  (source-upload-fixtures)
+  (source-callback-interruption-fixture (exchange.HttpExchangeCancel) 0)
+  (source-callback-interruption-fixture (exchange.HttpExchangeTimeout) 0)
+  (for [check (iterator.range 1 5)]
+    (source-callback-interruption-fixture (exchange.HttpExchangeContinue) check))
+  (source-producer-failure-fixture false)
+  (source-producer-failure-fixture true)
+  (source-preflight-fixture true)
+  (source-preflight-fixture false)
+  (prepared-source-fixture)
+  (abandon-source-fixture)
+  (for [mode (iterator.range 0 4)]
+    (source-failure-fixture mode))
   42)

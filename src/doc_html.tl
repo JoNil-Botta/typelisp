@@ -739,7 +739,7 @@
           name
           path
           (& (string.concat3-borrowed page "#" identity))
-          (& (doc_extract.doc-item-public-signature item))
+          (& (doc_extract.doc-item-search-signature item))
           doc-text
           line))]))
 

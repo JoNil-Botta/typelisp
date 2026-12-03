@@ -1,3 +1,3 @@
 path	required	advisory	reason
 stdlib/crypto_p256.tl	stage2-crypto-stack-residue	@stdlib	The P-256 residue probe includes the public peer parser and generator constants.
-stdlib/crypto_random.tl	stage2-crypto-stack-residue	@stdlib	The P-256 ECDH residue probe exercises checked random fills and provider failure.
+stdlib/crypto_random.tl	stage2-crypto-stack-residue,stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@stdlib	The P-256 ECDH residue probe exercises checked random fills and provider failure. Native integration exercises Windows bcrypt module identity.

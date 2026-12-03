@@ -14,6 +14,10 @@
           (byte_buf.new)
           "nameserver ::1\nsearch example."))]
     [(ConfigExplicit)
+      (ConfigBytesErr (resolver_config_linux.unavailable source 22))]
+    [(ConfigWindowsHosts)
+      (ConfigBytesErr (resolver_config_linux.unavailable source 22))]
+    [(ConfigAdapters)
       (ConfigBytesErr (resolver_config_linux.unavailable source 22))]))
 
 (define (main) : i64

@@ -812,6 +812,13 @@
       (& base)
       (& enabled)
       (FreestandingEntry)
+      true)
+    (set! base.values.opt-level 1)
+    (set! enabled.values.opt-level 1)
+    (config-assert-outlining-effect
+      (& base)
+      (& enabled)
+      (FreestandingEntry)
       false)
     (set! base.values.opt-level 2)
     (set! enabled.values.opt-level 2)

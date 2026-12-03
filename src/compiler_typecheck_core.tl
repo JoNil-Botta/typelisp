@@ -50260,6 +50260,8 @@
       (arena.tl_arena_destroy old-arena))))
 
 ;; The table only records pointer-free results with their resolution revisions.
+;; Recording and consuming both return a fact recorded at the current
+;; revisions; recording re-resolves only a missing, stale or poisoned key.
 (define (tc-resolve-checked-nominal [ctx : TcContext] [name : i64]) : ast.AstType
   (let
     [session (tc-context-structural-session ctx)]
@@ -50292,39 +50294,40 @@
               session
               (deref data).nominal-session-owner
               (deref data).nominal-generation))
-          (if (deref data).recording
-            (return (tc-checked-nominal-fact-record! ctx name session data))
-            (let
-              [fact
-                (tc-checked-nominal-fact-slot
-                  (ptr-cast
-                    (__tl_array-data (deref data).nominal-facts)
-                    : (Ptr TcCheckedNominalFact))
-                  (- (array-length (deref data).nominal-facts) 1)
-                  ctx.module-id
-                  ctx.type-module-id
-                  name)]
-              (when
-                (and
-                  (> (deref fact).tag 0)
-                  (match (tc-context-symbols ctx)
-                    [(CompilerSymbols _ types _ _ _ _)
-                      (let
-                        [revision (deref fact).symbol-revision]
-                        (csym.compiler-symbol-map-revision-current?
-                          types
-                          (& revision)))])
-                  (match (tc-context-registries ctx)
-                    [(CompilerRegistries _ fields _)
-                      (let
-                        [revision (deref fact).field-revision]
-                        (csym.compiler-symbol-map-revision-current?
-                          fields
-                          (& revision)))]))
-                (return
-                  (if (= (deref fact).tag 2)
-                    (Enum (deref fact).resolved-id)
-                    (Struct (deref fact).resolved-id)))))))))
+          (let
+            [fact
+              (tc-checked-nominal-fact-slot
+                (ptr-cast
+                  (__tl_array-data (deref data).nominal-facts)
+                  : (Ptr TcCheckedNominalFact))
+                (- (array-length (deref data).nominal-facts) 1)
+                ctx.module-id
+                ctx.type-module-id
+                name)]
+            (when
+              (and
+                (> (deref fact).tag 0)
+                (match (tc-context-symbols ctx)
+                  [(CompilerSymbols _ types _ _ _ _)
+                    (let
+                      [revision (deref fact).symbol-revision]
+                      (csym.compiler-symbol-map-revision-current?
+                        types
+                        (& revision)))])
+                (match (tc-context-registries ctx)
+                  [(CompilerRegistries _ fields _)
+                    (let
+                      [revision (deref fact).field-revision]
+                      (csym.compiler-symbol-map-revision-current?
+                        fields
+                        (& revision)))]))
+              (return
+                (if (= (deref fact).tag 2)
+                  (Enum (deref fact).resolved-id)
+                  (Struct (deref fact).resolved-id)))))
+          (when
+            (deref data).recording
+            (return (tc-checked-nominal-fact-record! ctx name session data))))))
     (tc-resolve-type-name
       ctx
       (tc-hygiene-name-text-id-for-session session name)
@@ -52314,7 +52317,12 @@
                 expr-bases
                 body
                 tc-spmd-scope-outside))))]
-      [(Extern decl-meta _ _ _ ty) (tc-source-type-policy-ok ctx ty)]
+      [(Extern decl-meta _ _ _ ty)
+        ;; A prebuilt module's surface met this policy when its archive was
+        ;; built, as its macro bodies were checked then.
+        (if (tc-tli-hydrated-module? ctx (tc-context-module-id ctx))
+          Ok
+          (tc-source-type-policy-ok ctx ty))]
       [(DefEnum decl-meta name _ variants)
         (let
           [_ (try (tc-source-variant-list-policy-ok ctx variants))]

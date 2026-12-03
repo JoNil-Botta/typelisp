@@ -1,7 +1,8 @@
 ;; The freestanding profile supplies named Win32 providers without SDK discovery.
 ;; Explicit short-import members retain the DLL, ordinal/name and code/data kind
 ;; validated by the COFF reader. Every row here was demanded by a live edge.
-(import compiler_runtime_bindings as runtime)
+(import native_link_manifest_windows_imports as windows_imports)
+(import native_link_manifest_types as native)
 (import linker_coff_import_member_writer as imp)
 (import linker_pe_input as input)
 (import linker_static_graph as graph)
@@ -36,132 +37,6 @@
   (descriptors i64)
   (iat i64)
   (iat-size i64))
-
-;; Additional kernel32 functions declared by the Windows stdlib, CLI and TLCI runtime.
-(define stdlib-kernel-functions : (Array String 80)
-  (array
-    "AreFileApisANSI"
-    "CloseHandle"
-    "CompareStringOrdinal"
-    "CreateDirectoryA"
-    "CreateFileA"
-    "CreateFileMappingW"
-    "CreateJobObjectA"
-    "CreatePipe"
-    "CreateProcessA"
-    "CreateSemaphoreA"
-    "CreateThread"
-    "DeleteFileA"
-    "DeleteProcThreadAttributeList"
-    "DuplicateHandle"
-    "FindClose"
-    "FindFirstFileA"
-    "FindNextFileA"
-    "FlushFileBuffers"
-    "FreeEnvironmentStringsA"
-    "FreeLibrary"
-    "GetActiveProcessorCount"
-    "GetCurrentDirectoryA"
-    "GetCurrentProcess"
-    "GetCurrentProcessId"
-    "GetCurrentThreadId"
-    "GetEnvironmentStringsA"
-    "GetExitCodeProcess"
-    "GetFileAttributesA"
-    "GetFileAttributesExA"
-    "GetFileInformationByHandle"
-    "GetFileSizeEx"
-    "GetFullPathNameW"
-    "GetModuleFileNameW"
-    "GetProcAddress"
-    "GetProcessHeap"
-    "GetSystemDirectoryW"
-    "GetSystemTimeAsFileTime"
-    "GetTempFileNameA"
-    "GetTempPathA"
-    "GetTickCount64"
-    "HeapAlloc"
-    "HeapFree"
-    "InitializeProcThreadAttributeList"
-    "IsProcessInJob"
-    "LoadLibraryA"
-    "LoadLibraryExW"
-    "LockFileEx"
-    "MapViewOfFile"
-    "MoveFileExA"
-    "MultiByteToWideChar"
-    "OpenProcess"
-    "QueryInformationJobObject"
-    "QueryPerformanceFrequency"
-    "ReOpenFile"
-    "ReadFile"
-    "ReleaseSemaphore"
-    "RemoveDirectoryA"
-    "ResumeThread"
-    "RtlCaptureStackBackTrace"
-    "SetEnvironmentVariableA"
-    "SetFileInformationByHandle"
-    "SetFilePointerEx"
-    "SetHandleInformation"
-    "SetInformationJobObject"
-    "SetLastError"
-    "SetNamedPipeHandleState"
-    "Sleep"
-    "SwitchToThread"
-    "TerminateJobObject"
-    "TerminateProcess"
-    "TlsAlloc"
-    "TlsGetValue"
-    "TlsSetValue"
-    "UnlockFileEx"
-    "UnmapViewOfFile"
-    "UpdateProcThreadAttribute"
-    "VirtualProtect"
-    "VirtualQuery"
-    "WaitForSingleObject"
-    "WideCharToMultiByte"))
-
-;; Additional ntdll functions declared by the Windows stdlib and test harness.
-(define stdlib-ntdll-functions : (Array String 1)
-  (array "NtMapViewOfSection"))
-
-(define (profile [text : (& str)]) : State
-  (let
-    [s
-      (State
-        (rows.new)
-        (dlls.new)
-        (names.with-capacity 4)
-        (names.with-capacity 128)
-        false)]
-    [at : i64 0]
-    (while (< at (string.string-length text))
-      (let
-        [end (runtime.compiler-runtime-binding-line-end text at)]
-        [target (runtime.compiler-runtime-binding-field text at end 0)]
-        (when
-          (string.eq (& target) "windows-x86_64")
-          (let
-            [provider (runtime.compiler-runtime-binding-field text at end 3)]
-            (names.insert-ref!
-              (&mut s.providers)
-              (runtime.compiler-runtime-binding-field text at end 1)
-              (match provider
-                ["kernel32.lib" 0]
-                ["ntdll.lib" 1]
-                [_ -1]))))
-        (set! at (+ end 1))))
-    (for [i (iterator.range 0 (array-length stdlib-kernel-functions))]
-      (names.insert-ref!
-        (&mut s.providers)
-        (string.copy (& (array-ref stdlib-kernel-functions i)))
-        0))
-    (for [i (iterator.range 0 (array-length stdlib-ntdll-functions))]
-      (names.insert-ref!
-        (&mut s.providers)
-        (string.copy (& (array-ref stdlib-ntdll-functions i)))
-        1))
-    s))
 
 (define (symbol!
   [g : (&mut graph.Graph)]
@@ -216,16 +91,18 @@
         (string.substring name 6 (- (string.string-length name) 6))
         (string.copy name))]
     [d (names.lookup-value-or (names.get-borrowed (& s.providers) (& base)) -1)]
-    (when
-      (< d 0)
-      (set! s.needs-host true)
-      (return (Err (cat.str-cat "unresolved external: " (string.copy name)))))
+    [dll : String
+      (match d
+        [0 "kernel32.dll"]
+        [1 "ntdll.dll"]
+        [_
+          (set! s.needs-host true)
+          (return
+            (Err (cat.str-cat "unresolved external: " (string.copy name))))])]
     (add!
       g
       s
-      (if (= d 0)
-        "kernel32.dll"
-        "ntdll.dll")
+      (& dll)
       (& (imp.CoffImportPlan (string.copy (& base)) base 0 0 0 1)))))
 
 (define (align [n : i64] [a : i64]) : i64
@@ -379,5 +256,32 @@
               (+= strings (+ 3 (string.string-length (& r.name)))))))))
     (Ok (Directory text desc iat table-size))))
 
+(define (new-with-providers
+  [imports : (& (__tl_dyn-array native.SystemImport))]) : State
+  (let
+    [s
+      (State
+        (rows.new)
+        (dlls.new)
+        (names.with-capacity 4)
+        (names.with-capacity 128)
+        false)]
+    (for [i (iterator.range 0 (array-length imports))]
+      (let
+        [provider : i64
+          (cond
+            [(string.eq (& (array-ref imports i).dll) "kernel32.dll") 0]
+            [(string.eq (& (array-ref imports i).dll) "ntdll.dll") 1]
+            [else -1])]
+        (when
+          (and
+            (>= provider 0)
+            (not (string.eq (& (array-ref imports i).symbol) "")))
+          (names.insert-ref!
+            (&mut s.providers)
+            (string.copy (& (array-ref imports i).symbol))
+            provider))))
+    s))
+
 (define (new) : State
-  (profile (& runtime.compiler-runtime-bindings-text)))
+  (new-with-providers (& (windows_imports.windows-system-imports))))

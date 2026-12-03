@@ -149,6 +149,45 @@ grep -F 'Total Number of Resources: 1' "$RUN/readobj" >/dev/null
 grep -F 'IMAGE_DLL_CHARACTERISTICS_NX_COMPAT' "$RUN/readobj" >/dev/null
 if grep -E 'DYNAMIC_BASE|HIGH_ENTROPY_VA|GUARD_CF' "$RUN/readobj"; then exit 1; fi
 
+# Root the process runtime through a bounded capture of a real contained child.
+cat > "$RUN/process.tl" <<'SRC'
+(import stdlib.io)
+(import stdlib.process)
+(define (main) : i64
+  (when (> (io.arg-count) 1) (return 42))
+  (let
+    [limits : process.ProcessCaptureLimits
+      (match (process.capture-limits 64 64 (process.FailAndTerminate))
+        [(process.OkProcessCaptureLimits value) value]
+        [_ (io.panic "invalid capture limits")])]
+    (match (process.start-bounded
+      (process.command (io.arg 0) (process.args-single "child"))
+      (& limits))
+      [(process.OkProcessChild child)
+        (with
+          ([owner child process.cleanup-process-child])
+          (match (process.wait-for-capture (&mut owner) 10000)
+            [(process.ProcessCaptureReady output) output.status]
+            [_ (io.panic "bounded capture failed")]))]
+      [(process.ErrProcessChild error) (io.panic (process.error-message error))])))
+SRC
+build process "$RUN/process.tl" --no-prebuilt-stdlib --stdlib-root stdlib \
+    --cfg windows --cfg target-windows --cfg os-windows -o "$RUN/process.exe"
+llvm-readobj --coff-imports "$RUN/process.exe" > "$RUN/process.imports"
+awk '
+    BEGIN {
+        n = split("CreateJobObjectA GetFileSizeEx GetTickCount64 IsProcessInJob OpenProcess QueryInformationJobObject ReOpenFile ResumeThread SetInformationJobObject TerminateJobObject", names)
+        for (i = 1; i <= n; i++) required[names[i]] = 1
+    }
+    $1 == "Name:" { dll = tolower($2) }
+    $1 == "Symbol:" && $2 in required { seen[$2]++; if (dll != "kernel32.dll") wrong = 1 }
+    END {
+        for (name in required) if (seen[name] != 1) { print "expected one import for " name; wrong = 1 }
+        exit wrong
+    }
+' "$RUN/process.imports"
+execute "$RUN/process.exe"
+
 # A host-native test access point admits the ordinary COFF wire format. The
 # public compiler still supplies the normal entry and source-route fixtures.
 printf '%s|%s|%s\n' tests/integration/hello.tl "$RUN/main.obj" "$RUN/main.s" > "$RUN/jobs"
@@ -377,6 +416,44 @@ clang --target=x86_64-pc-windows-msvc -c "$RUN/overflow.s" -o "$RUN/overflow.obj
 if "$RUN/oracle.exe" "$RUN/overflow.obj" "$RUN/again.exe" 2>"$RUN/overflow.log"; then exit 1; fi
 grep -F 'AMD64 relocation overflow' "$RUN/overflow.log" >/dev/null
 cmp "$RUN/main.exe" "$RUN/again.exe"
+
+# The resolver's file and socket checks must link through the kernel32 profile.
+cat > "$RUN/resolver-handles.tl" <<'SRC'
+(unsafe
+  (extern (open-file
+    [name : (Ptr u16)] [access : u32] [share : u32] [security : i64]
+    [disposition : u32] [attributes : u32] [template : i64]) : i64 (:symbol "CreateFileW")))
+(unsafe
+  (extern (file-type [handle : i64]) : u32 (:symbol "GetFileType")))
+(unsafe
+  (extern (handle-information [handle : i64] [flags : (MutPtr u32)]) : i32 (:symbol "GetHandleInformation")))
+(unsafe
+  (extern (close-handle [handle : i64]) : i32 (:symbol "CloseHandle")))
+
+(define (main) : i64
+  (let
+    [nul : (Array u16 4) (array (cast 78 : u16) (cast 85 : u16) (cast 76 : u16) (cast 0 : u16))]
+    [flags : u32 0]
+    (unsafe
+      (let
+        [handle : i64 (open-file (ptr-cast (ptr-addr-of nul) : (Ptr u16)) 0 3 0 3 0 0)]
+        (when (= handle -1) (return 1))
+        (let
+          [kind : u32 (file-type handle)]
+          [checked : i32 (handle-information handle (ptr-addr-of flags))]
+          [closed : i32 (close-handle handle)]
+          (if (and (= kind 2) (!= checked 0) (!= closed 0)) 42 1))))))
+SRC
+build resolver-handles "$RUN/resolver-handles.tl" --no-prebuilt-stdlib -o "$RUN/resolver-handles.exe"
+llvm-readobj --coff-imports "$RUN/resolver-handles.exe" > "$RUN/resolver-handles.imports"
+for symbol in CreateFileW GetFileType GetHandleInformation; do
+    awk -v symbol="$symbol" '
+        $1 == "Name:" { dll = tolower($2); sub(/\r$/, "", dll) }
+        $1 == "Symbol:" && $2 == symbol && dll == "kernel32.dll" { found = 1 }
+        END { exit !found }
+    ' "$RUN/resolver-handles.imports" || { echo "Missing kernel32 import $symbol" >&2; exit 1; }
+done
+execute "$RUN/resolver-handles.exe"
 
 # A failed public link must preserve the last published bytes.
 cat > "$RUN/missing.tl" <<'SRC'

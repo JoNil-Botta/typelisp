@@ -1,0 +1,25 @@
+case ssh-protection-native
+source stdlib/tests/ssh_aes128_gcm_api.tl
+args --stdlib-root {{root}}/stdlib --no-prebuilt-stdlib --cfg test
+do tl-run
+target -
+opt 0 1 2
+exit 42
+
+case ssh-protection-cross-target
+source stdlib/tests/ssh_aes128_gcm_api.tl
+args --stdlib-root {{root}}/stdlib --no-prebuilt-stdlib
+target linux-x86_64 windows-x86_64
+opt 0 1 2
+assemble
+
+case ssh-protection-primitive-boundary
+do none
+target -
+opt -
+in file stdlib/ssh_aes128_gcm.tl
+match \(gcm\.seal
+match \(gcm\.open
+match \(wire\.open-plain-body
+not-match \(import stdlib\.(crypto_ghash|crypto_aes_core|ffi|process)
+not-match \(define \((sbox|expand-key|ghash|gctr|tag-equal|encode-frame|frame-plan)

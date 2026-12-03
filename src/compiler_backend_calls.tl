@@ -1156,8 +1156,9 @@
 ;; direct tail jump that writes to the caller's incoming stack-arg area. Mirrors
 ;; `compiler-backend-direct-tail-call?`: returns false whenever `tail-stack == 0`
 ;; or the backend is guaranteed to fall back to a plain call + ret (undefined
-;; callee, callee stack-arg count exceeding caller's incoming stack-arg count,
-;; or a callee with register-group params and `tail-stack > 0`).
+;; callee, or callee stack-arg count exceeding caller's incoming stack-arg
+;; count). A callee with register-group params counts as writing: the group
+;; plan places its stack words in the incoming area.
 (define (compiler-backend-tail-call-writes-stack-args?
   [type-segment-bases : i64]
   [target : be_state.CompilerBackendTarget]
@@ -1210,11 +1211,6 @@
               type-segment-bases
               target
               source-function
-              program-index))
-          (not
-            (compiler-backend-type-list-has-group?
-              type-segment-bases
-              (& param-types)
               program-index)))))))
 
 (define (compiler-backend-call-stack-arg-count
@@ -1582,6 +1578,22 @@
   (let
     [convention : compiler_abi.CompilerCallConvention
       (compiler_regalloc.compiler-reg-direct-call-convention name)]
+    [group-plan-ok? : bool
+      (and
+        (compiler-backend-call-args-group-parallel-eligible?
+          type-segment-bases
+          target
+          (& args)
+          types
+          false
+          program-index)
+        (not
+          (compiler-backend-call-args-any-private-memory?
+            type-segment-bases
+            target
+            convention
+            types
+            (compiler_ir_types.compiler-ir-call-args-count (& args)))))]
     [tail-stack : i64
       (compiler-backend-call-stack-arg-count
         type-segment-bases
@@ -1605,17 +1617,39 @@
           target
           source-function
           program-index))
-      ;; The staged tail-call path stages each arg scalar-wise (one
-      ;; 8-byte slot, word0 only), so a register-group arg that needs stack
-      ;; staging would lose word1 and shift every later arg. Decline the
-      ;; direct tail call and fall back to a plain call instead.
+      ;; A register-group arg that needs stack staging goes through the group
+      ;; call plan into the incoming area (compiler-backend-emit-tail-call),
+      ;; which places every word of every argument. That plan needs each group
+      ;; arg in a variable; a private-memory (SysV by-memory) arg keeps the
+      ;; plain call fallback.
       (or
         (= tail-stack 0)
         (not
           (compiler-backend-type-list-has-group?
             type-segment-bases
             types
-            program-index))))))
+            program-index))
+        group-plan-ok?))))
+
+;; True when an argument of a call with `count` arguments has a private-memory
+;; (SysV by-memory) type under `convention`.
+(define (compiler-backend-call-args-any-private-memory?
+  [type-segment-bases : i64]
+  [target : be_state.CompilerBackendTarget]
+  [convention : compiler_abi.CompilerCallConvention]
+  [types : (& types compiler_ast_types.AstTypeList)]
+  [count : i64]) : bool
+  (when
+    (be_state.compiler-backend-target-sysv-aggregates? target convention)
+    (for [index (iterator.range 0 count)]
+      (when
+        (>
+          (be_facts.compiler-backend-abi-memory-size
+            type-segment-bases
+            (compiler-backend-call-arg-type-at type-segment-bases types index))
+          0)
+        (return true))))
+  false)
 
 (define (compiler-backend-identity-tail-forwarder-type-ok?
   [type-segment-bases : i64]
@@ -4166,8 +4200,9 @@
 ;;   3. the stack arguments whose source is an immediate or memory are stored
 ;;      last.
 ;; `area` names where the stack arguments go. For a direct tail call that is
-;; the caller's incoming area: the caller copied its own stack parameters into
-;; their homes at entry, so no source lives in the area these stores overwrite.
+;; the caller's incoming area: a parameter still read from that area is one no
+;; store of this call changes (compiler-backend-direct-stack-param-tail-clobbers!),
+;; so the order of these stores never matters to a source.
 (define (compiler-backend-emit-call-args-parallel-into
   [out : (&mut out be_state.CompilerBackendAsmBuf)]
   [area : CompilerBackendStackArgArea]
@@ -4272,6 +4307,57 @@
           0
           0
           0
+          backend-state))]
+    (Ok (be_state.compiler-backend-asm-buf-finish (& out)))))
+
+;; String-returning shim for a direct tail call that passes a register group
+;; and stack words: the group call plan, with its stack words in the caller's
+;; incoming area. compiler-backend-direct-tail-call? admits only calls whose
+;; group args are variables, so the plan covers every argument word. Which
+;; incoming-area words may still be read here is settled by
+;; compiler-backend-direct-stack-param-tail-clobbers!.
+(define (compiler-backend-emit-direct-tail-call-args-group
+  [type-segment-bases : i64]
+  [target : be_state.CompilerBackendTarget]
+  [convention : compiler_abi.CompilerCallConvention]
+  [assignments : compiler_regalloc.CompilerRegAssignmentTable]
+  [args : (& args compiler_ir_types.CompilerIrCallArgs)]
+  [types : (& types compiler_ast_types.AstTypeList)]
+  [vars : i64]
+  [program-index : be_state.CompilerBackendProgramIndex]
+  [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
+  (let
+    [out : be_state.CompilerBackendAsmBuf
+      (be_state.compiler-backend-asm-buf-with-capacity
+        be_state.compiler-backend-asm-seq-capacity)]
+    [plan : CompilerBackendGroupCallPlan
+      (compiler-backend-group-call-plan
+        type-segment-bases
+        target
+        convention
+        assignments
+        args
+        types
+        false
+        0
+        0
+        0
+        0
+        program-index
+        backend-state)]
+    [_
+      (try
+        (compiler-backend-emit-group-call-plan-into
+          (&mut out)
+          (IncomingStackArgArea)
+          type-segment-bases
+          target
+          convention
+          assignments
+          args
+          types
+          (& plan)
+          vars
           backend-state))]
     (Ok (be_state.compiler-backend-asm-buf-finish (& out)))))
 
@@ -4980,12 +5066,16 @@
                         sub
                         vars
                         backend-state))]
-                  (be_state.compiler-backend-asm-append
-                    out
-                    (be_scalar.compiler-backend-emit-group-stack-word-copy
-                      operand
-                      scratch
-                      slot-str)))]))]
+                  ;; A word already in its incoming slot (a direct-home
+                  ;; parameter forwarded to the slot it arrived in) stays.
+                  (unless
+                    (string.eq operand slot-str)
+                    (be_state.compiler-backend-asm-append
+                      out
+                      (be_scalar.compiler-backend-emit-group-stack-word-copy
+                        operand
+                        scratch
+                        slot-str))))]))]
         [else
           (let
             [_
@@ -5376,50 +5466,88 @@
   (let
     [slot : String
       (compiler-backend-tail-final-stack-slot target stack-idx backend-state)]
-    (if is-float
-      (let
-        [scav : String
-          (be_scalar.compiler-backend-stack-call-arg-stage backend-state)]
-        [gp-part : String
-          (be_scalar.compiler-backend-float-bits-gp-reg
-            type-segment-bases
-            (be_state.compiler-backend-global-shared-view scav)
-            arg-ty)]
-        [head
-          (try
-            (be_scalar.compiler-backend-emit-load-float-bits-to-gp
+    (cond
+      [(compiler-backend-tail-stack-arg-in-place?
+          target
+          assignments
+          (& value)
+          stack-idx
+          backend-state)
+        (Ok "")]
+      [is-float
+        (let
+          [scav : String
+            (be_scalar.compiler-backend-stack-call-arg-stage backend-state)]
+          [gp-part : String
+            (be_scalar.compiler-backend-float-bits-gp-reg
               type-segment-bases
-              assignments
-              value
-              arg-ty
-              scav
-              backend-state))]
-        (Ok
-          (str_cat.str-cat
-            head
-            "    "
-            (be_scalar.compiler-backend-float-bits-load-mnemonic
-              type-segment-bases
-              arg-ty)
-            " "
-            gp-part
-            ", "
-            slot
-            "\n")))
-      (match (be_operand.compiler-backend-immediate-operand backend-state value)
-        [(Some imm) (Ok (be_scalar.asm2 "    movq " imm slot))]
-        [(No)
-          (let
-            [scav : String
-              (be_scalar.compiler-backend-stack-call-arg-stage backend-state)]
-            [head
-              (try
-                (be_operand.compiler-backend-emit-load-value
-                  assignments
-                  value
-                  scav
-                  backend-state))]
-            (Ok (str_cat.str-cat head "    movq " scav ", " slot "\n")))]))))
+              (be_state.compiler-backend-global-shared-view scav)
+              arg-ty)]
+          [head
+            (try
+              (be_scalar.compiler-backend-emit-load-float-bits-to-gp
+                type-segment-bases
+                assignments
+                value
+                arg-ty
+                scav
+                backend-state))]
+          (Ok
+            (str_cat.str-cat
+              head
+              "    "
+              (be_scalar.compiler-backend-float-bits-load-mnemonic
+                type-segment-bases
+                arg-ty)
+              " "
+              gp-part
+              ", "
+              slot
+              "\n")))]
+      [else
+        (match (be_operand.compiler-backend-immediate-operand
+          backend-state
+          value)
+          [(Some imm) (Ok (be_scalar.asm2 "    movq " imm slot))]
+          [(No)
+            (let
+              [scav : String
+                (be_scalar.compiler-backend-stack-call-arg-stage backend-state)]
+              [head
+                (try
+                  (be_operand.compiler-backend-emit-load-value
+                    assignments
+                    value
+                    scav
+                    backend-state))]
+              (Ok (str_cat.str-cat head "    movq " scav ", " slot "\n")))])])))
+
+;; True when `value` is a variable whose home is incoming stack slot
+;; `stack-idx` itself: a direct-home parameter forwarded by a tail call to the
+;; slot it arrived in, so the store would rewrite the value already there.
+(define (compiler-backend-tail-stack-arg-in-place?
+  [target : be_state.CompilerBackendTarget]
+  [assignments : compiler_regalloc.CompilerRegAssignmentTable]
+  [value : (& compiler_ir_types.CompilerIrValue)]
+  [stack-idx : i64]
+  [backend-state : be_state.CompilerBackendState]) : bool
+  (match value
+    [(Var var)
+      (match (be_operand.compiler-backend-emit-assignment-lookup
+        backend-state
+        assignments
+        var)
+        [(Some location)
+          (match location
+            [(Spill offset)
+              (=
+                offset
+                (be_facts.compiler-backend-incoming-stack-arg-offset
+                  target
+                  stack-idx))]
+            [_ false])]
+        [(No) false])]
+    [_ false]))
 
 (define (compiler-backend-emit-direct-tail-call-args-from
   [type-segment-bases : i64]
@@ -8890,6 +9018,22 @@
                   (& args)
                   (& param-types)
                   backend-state)]
+              [(and
+                  (> tail-stack-count 0)
+                  (compiler-backend-type-list-has-group?
+                    type-segment-bases
+                    (& param-types)
+                    program-index))
+                (compiler-backend-emit-direct-tail-call-args-group
+                  type-segment-bases
+                  target
+                  convention
+                  assignments
+                  (& args)
+                  (& param-types)
+                  vars
+                  program-index
+                  backend-state)]
               [(= tail-stack-count 0)
                 (compiler-backend-emit-call-args
                   type-segment-bases
@@ -10682,7 +10826,7 @@
             [dst : String
               (compiler-backend-spmd-private-vector-arg-reg vector-index)]
             (if (= (string.string-length dst) 0)
-              (be_scalar.compiler-backend-error-at-instruction
+              (be_state.compiler-backend-private-argument-error
                 instr-diag
                 "backend: private AVX-512 SPMD call supports at most 8 varying value arguments")
               (if (not (be_operand.compiler-backend-avx512-shape-ok? ty lanes))
@@ -10781,7 +10925,7 @@
       [(Arg class value _)
         (if (compiler-backend-spmd-class-mask? class)
           (if (>= mask-index 5)
-            (be_scalar.compiler-backend-error-at-instruction
+            (be_state.compiler-backend-private-argument-error
               instr-diag
               "backend: private AVX-512 SPMD call supports at most 5 varying bool arguments")
             (let
@@ -11578,7 +11722,13 @@
   [args : compiler_ir_types.CompilerIrCallArgs]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (if (not target-policy.linux-syscall)
-    (be_scalar.backend-err (be_state.compiler-backend-raw-syscall-diagnostic))
+    (Err
+      (box
+        (compiler_diagnostic.compiler-diagnostic-emission
+          (SyscallTarget)
+          (compiler_diagnostic.compiler-diagnostic-at-start
+            ""
+            (be_state.compiler-backend-raw-syscall-diagnostic)))))
     (let
       [count : i64 (compiler_ir_types.compiler-ir-call-args-count args)]
       [setup-asm
@@ -12094,6 +12244,65 @@
       target-slot
       "\n")))
 
+;; May a switch dispatch compute in the index's own register home?
+;;
+;; The dispatch normally copies the index into a scratch before rebasing it
+;; (`subq $base`) and loads the target into another, because the index home may
+;; still hold a value a successor reads. When every GPR is allocated, those
+;; scratches are borrowed from live occupants and the dispatch spills them and
+;; jumps through a stashed frame slot. Rebasing and loading the target in the
+;; home itself is legal exactly when the register carries nothing past the
+;; dispatch, which this proves from the allocator's own interval and
+;; assignment data (the same index the scavenger consults):
+;;
+;;   * The scavenge interval index is installed and covers the index var, so
+;;     an empty or stale index can never read as "free".
+;;   * No var assigned to the home register (the index var itself or any other
+;;     var sharing it through coalescing) is live at `point + 1`. A var live
+;;     into ANY successor -- every case target and the default -- is live-out
+;;     of this block, and the interval builder extends live-out vars to
+;;     `last-point + 1` of the block, one half-step past this terminator, so
+;;     that check sees it. Interval hulls only over-approximate liveness, so a
+;;     hole can cause a refusal but never a false "free".
+;;   * The caller passes `index-reuse-ok` false whenever a case or the default
+;;     target opens with a phi: those edges emit copies AFTER the transfer that
+;;     read their sources in place, outside this block's live-out.
+;;
+;; The condition names registers, not ABI roles, so it holds unchanged for the
+;; SysV and Win64 register files; a callee-saved home is already preserved by
+;; the prologue because the allocator homed a value there.
+(define (compiler-backend-switch-index-home-free-after?
+  [backend-state : be_state.CompilerBackendState]
+  [index : (& index compiler_ir_types.CompilerIrValue)]
+  [index-home : (& index-home str)]) : bool
+  (let
+    [function-state : be_state.CompilerBackendFunctionState
+      (be_state.compiler-backend-state-function-state backend-state)]
+    [vars : i64
+      (be_state.compiler-backend-function-scratch-i64
+        function-state
+        be_state.compiler-backend-scratch-i64-scavenge-vars)]
+    [starts : (__tl_dyn-array i64)
+      (be_state.compiler-backend-function-scratch-i64-array
+        function-state
+        be_state.compiler-backend-scratch-i64-array-scavenge-starts)]
+    [point : i64
+      (be_state.compiler-backend-function-state-emission-point function-state)]
+    (match index
+      [(Var var)
+        (and
+          (>= var 0)
+          (< var vars)
+          (< var (array-length starts))
+          (>= (array-ref starts var) 0)
+          (>= point 0)
+          (not
+            (be_scalar.compiler-backend-divmod-home-carried-after?
+              function-state
+              (string.copy index-home)
+              point)))]
+      [_ false])))
+
 (define (compiler-backend-emit-switch-dispatch
   [backend-state : be_state.CompilerBackendState]
   [function : String]
@@ -12103,6 +12312,7 @@
   [case-count : i64]
   [default-label : i64]
   [total-switch : bool]
+  [index-reuse-ok : bool]
   [assignments : compiler_regalloc.CompilerRegAssignmentTable]) : be_state.ResultCompilerBackend
   (let
     [index-home : String
@@ -12110,7 +12320,16 @@
         backend-state
         assignments
         index)]
-    [need-index-scratch : bool (or (not (= base 0)) (string.eq index-home ""))]
+    [index-dies : bool
+      (and
+        index-reuse-ok
+        (not (string.eq index-home ""))
+        (compiler-backend-switch-index-home-free-after?
+          backend-state
+          index
+          index-home))]
+    [need-index-scratch : bool
+      (and (not index-dies) (or (not (= base 0)) (string.eq index-home "")))]
     [index-exclude : (__tl_dyn-array String)
       (if (and need-index-scratch (not (string.eq index-home "")))
         (be_operand.compiler-backend-one-exclude
@@ -12150,7 +12369,8 @@
           "%r9"
           backend-state))]
     ;; The target address is computed in a scratch that is dead at the transfer.
-    ;; The index copy is that scratch when the index had to be loaded into one;
+    ;; The index register is that scratch when it is a loaded copy, or the index
+    ;; home itself when nothing is carried in it past the dispatch (`index-dies`);
     ;; otherwise the index home is still live here (a successor block can read
     ;; it), so the target takes a second scratch.
     [target-exclude : (__tl_dyn-array String)
@@ -12159,7 +12379,7 @@
         (be_scalar.compiler-backend-register-spelling table-reg))]
     [target-exclude-n : i64 2]
     [target-reg : String
-      (if (and (not use-absolute) need-index-scratch)
+      (if (or index-dies need-index-scratch)
         (string.copy (& index-reg))
         (be_operand.compiler-backend-scavenge-reg-here
           target-exclude
@@ -12342,6 +12562,9 @@
                   (compiler-backend-switch-default-edge-label current-label)
                   default-label)
                 total-switch
+                ;; Edge blocks run phi copies after the transfer and read
+                ;; their sources there, so the index home is never reused.
+                false
                 assignments))]
           (Ok (str_cat.str-cat dispatch case-blocks default-block)))]
       [else
@@ -12356,6 +12579,7 @@
               case-count
               default-label
               total-switch
+              true
               assignments)))])))
 
 ;; Dead result-store elision: true when `var` is read by NO instruction in the

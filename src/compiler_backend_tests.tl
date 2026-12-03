@@ -18015,6 +18015,70 @@ f:
             "    .long .Lf0_five\n")))]
     [(Err _) false]))
 
+;; A switch index that dies at the dispatch is rebased and replaced by the
+;; target address in its own register home; one that is live into a switch
+;; target (here the default arm reads `x`) must keep the scratch copy.
+(define (compiler-backend-switch-index-home-source) : String
+  "(define (sw-dies [x : i64] [a : i64] [b : i64]) : i64
+  (if (= x 3)
+    (+ a 1)
+    (if (= x 4)
+      (* a b)
+      (if (= x 5)
+        (- b a)
+        (if (= x 6)
+          (+ b 7)
+          (if (= x 7) (bit-xor a b) 0))))))
+(define (sw-live [x : i64] [a : i64] [b : i64]) : i64
+  (if (= x 3)
+    (+ a 1)
+    (if (= x 4)
+      (* a b)
+      (if (= x 5)
+        (- b a)
+        (if (= x 6)
+          (+ b 7)
+          (if (= x 7) (bit-xor a b) (* x a)))))))
+(define keep-dies : (-> i64 i64 i64 i64) sw-dies)
+(define keep-live : (-> i64 i64 i64 i64) sw-live)
+(define (main) : i64 0)")
+
+(define (compiler-backend-switch-index-home-reuse-ok?) : bool
+  (match (compiler-backend-emit-source-opt2-for-target
+    (compiler-backend-switch-index-home-source)
+    (be_state.CompilerBackendTarget.Linux))
+    [(Ok asm)
+      (let
+        [dies : String (compiler-backend-asm-function-body asm "_tl_sw_dies")]
+        [live : String (compiler-backend-asm-function-body asm "_tl_sw_live")]
+        (and
+          (asm-has?
+            dies
+            "    subq $3, %rdi\n"
+            "    cmpq $4, %rdi\n"
+            "_switch_table(,%rdi,4), %edi\n"
+            "    jmp *%rdi\n")
+          (asm-lacks? dies "    movq %rdi, %r8\n")
+          ;; `x` is live into the default target: the home is not reused.
+          (asm-has? live "    movq %rdi, %r8\n" "    subq $3, %r8\n")
+          (asm-lacks? live "    subq $3, %rdi\n" "    jmp *%rdi\n")))]
+    [(Err _) false]))
+
+(define (compiler-backend-switch-index-home-reuse-win64-ok?) : bool
+  (match (compiler-backend-emit-source-opt2-for-target
+    (compiler-backend-switch-index-home-source)
+    (be_state.CompilerBackendTarget.Windows))
+    [(Ok asm)
+      (let
+        [dies : String (compiler-backend-asm-function-body asm "_tl_sw_dies")]
+        [live : String (compiler-backend-asm-function-body asm "_tl_sw_live")]
+        (and
+          (asm-has? dies "    subq $3, %rcx\n" "    jmp *%rcx\n")
+          (asm-lacks? dies "    movq %rcx, %r8\n")
+          (asm-has? live "    movq %rcx, %r8\n" "    subq $3, %r8\n")
+          (asm-lacks? live "    subq $3, %rcx\n" "    jmp *%rcx\n")))]
+    [(Err _) false]))
+
 (define (compiler-backend-forwarded-total-switch-asm-ok?) : bool
   (match (backend.compiler-backend-emit-program-linux
     (compiler-backend-forwarded-total-switch-test-program))
@@ -18664,6 +18728,8 @@ f:
     (compiler-backend-total-switch-object-image-ok?)
     (compiler-backend-spoofed-total-switch-stays-checked?)
     (compiler-backend-total-switch-lowered-opt2-asm-ok?)
+    (compiler-backend-switch-index-home-reuse-ok?)
+    (compiler-backend-switch-index-home-reuse-win64-ok?)
     (compiler-backend-switch-base-asm-ok?)
     (compiler-backend-switch-shape-diagnostic-ok?)
     (compiler-backend-switch-phi-edge-copy-ok?)

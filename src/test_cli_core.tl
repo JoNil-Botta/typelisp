@@ -5302,7 +5302,7 @@
       (string.int->string test-count)
       " test(s)\n")))
 
-(define (tltest-run-batch-run-path
+(define (tltest-run-batch-run-path-ref
   [source : String]
   [target : (& str)]
   [roots : (& cli_svec.Vec)]
@@ -5335,6 +5335,25 @@
           [(Ok count) count]))]
     (tltest-entry-finish entry entry-result)))
 
+(define (tltest-run-batch-run-path
+  [source : String]
+  [target : String]
+  [roots : cli_svec.Vec]
+  [opt-level : i64]
+  [backend-mode : be_state.CompilerBackendMode]
+  [backend-target : be_state.CompilerBackendTarget]
+  [invocation : (&mut TestInvocation)])
+  (:cold) : i64
+  (tltest-run-batch-run-path-ref
+    source
+    (& target)
+    (& roots)
+    opt-level
+    backend-mode
+    backend-target
+    false
+    invocation))
+
 (define (tltest-run-batch-run-paths
   [paths : cli_svec.Vec]
   [target : String]
@@ -5356,7 +5375,7 @@
       (let
         [source : String (cli_svec.get (& paths) cursor "")]
         [entry-result : i64
-          (tltest-run-batch-run-path
+          (tltest-run-batch-run-path-ref
             (string.copy (& source))
             (& target)
             (& roots)

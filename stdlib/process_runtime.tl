@@ -26,6 +26,7 @@
 (import stdlib.string)
 (import stdlib.process_harness as harness)
 (import stdlib.time)
+(cfg test (import stdlib.test))
 (cfg windows (import stdlib.fs))
 (cfg windows (import stdlib.thread))
 (cfg
@@ -1240,8 +1241,13 @@
 
 ;: Return true when inherited entry `entry` and override entry `override` (both
 ;: `NAME=VALUE` C strings) share the same NAME (compared up to the override `=`).
+;: `fold-case?` selects Windows matching, which compares names after
+;: `env-name-fold-byte`; Linux names match byte-exactly.
 (unsafe
-  (define (cstr-name-matches? [entry : (Ptr u8)] [override : (Ptr u8)]) : bool
+  (define (cstr-name-matches?
+    [entry : (Ptr u8)]
+    [override : (Ptr u8)]
+    [fold-case? : bool]) : bool
     (unsafe
       (let
         [i : i64 0]
@@ -1255,8 +1261,7 @@
               (begin
                 (set! matched (= ec 61))
                 (set! decided true))
-              (if (cfg
-                windows
+              (if (if fold-case?
                 (= (env-name-fold-byte ec) (env-name-fold-byte oc))
                 (= ec oc))
                 (set! i (+ i 1))
@@ -1266,11 +1271,13 @@
         matched))))
 
 ;: Return true when inherited entry `entry` is overridden by any address in `ov`
-;: (private storage of override `NAME=VALUE` C string addresses).
+;: (private storage of override `NAME=VALUE` C string addresses). `fold-case?`
+;: is the host's name matching, as for `cstr-name-matches?`.
 (unsafe
   (define (inherited-overridden?
     [entry : (Ptr u8)]
-    [ov : (& ov (__tl_dyn-array u64))]) : bool
+    [ov : (& ov (__tl_dyn-array u64))]
+    [fold-case? : bool]) : bool
     (let
       [n : i64 (array-length ov)]
       [i : i64 0]
@@ -1279,10 +1286,76 @@
         (if (unsafe
           (stdlib.process_runtime.cstr-name-matches?
             entry
-            (stdlib.process_runtime.addr->ptr (cast (array-ref ov i) : i64))))
+            (stdlib.process_runtime.addr->ptr (cast (array-ref ov i) : i64))
+            fold-case?))
           (set! found true)
           (set! i (+ i 1))))
       found)))
+
+;; Inherit-policy filtering of one parent entry against the override
+;; `GIT_DIR=.git`: the child block keeps the parent entry unless it is
+;; overridden, then appends the override. Windows matching leaves exactly one
+;; `GIT_DIR` spelling for a case variant; Linux matching keeps both.
+(test
+  inherited-env-override-name-case
+  (unsafe
+    (let
+      [override : (__tl_dyn-array u8) (env-cstring "GIT_DIR" ".git")]
+      [ov : (__tl_dyn-array u64) (__tl_make-array u64 1)]
+      [variant : (__tl_dyn-array u8) (io.c-string "git_dir=/app/.git")]
+      [same : (__tl_dyn-array u8) (io.c-string "GIT_DIR=/old")]
+      [longer : (__tl_dyn-array u8) (io.c-string "git_dirs=/x")]
+      [shorter : (__tl_dyn-array u8) (io.c-string "GIT_DI=/x")]
+      [bracket : (__tl_dyn-array u8) (io.c-string "A[=1")]
+      [brace : (__tl_dyn-array u8) (io.c-string "a{=2")]
+      [variant-ptr : (Ptr u8) (addr->ptr (array-u8-addr (& variant)))]
+      (set! (array-ref ov 0) (cast (array-u8-addr (& override)) : u64))
+      (test.assert-i64-eq
+        (+
+          (if (inherited-overridden? variant-ptr (& ov) true)
+            0
+            1)
+          1)
+        1
+        "windows block holds one GIT_DIR spelling")
+      (test.assert-i64-eq
+        (+
+          (if (inherited-overridden? variant-ptr (& ov) false)
+            0
+            1)
+          1)
+        2
+        "linux block holds both GIT_DIR spellings")
+      (test.assert-true
+        (and
+          (inherited-overridden?
+            (addr->ptr (array-u8-addr (& same)))
+            (& ov)
+            true)
+          (inherited-overridden?
+            (addr->ptr (array-u8-addr (& same)))
+            (& ov)
+            false))
+        "identical name matches on both hosts")
+      (test.assert-true
+        (not
+          (or
+            (inherited-overridden?
+              (addr->ptr (array-u8-addr (& longer)))
+              (& ov)
+              true)
+            (inherited-overridden?
+              (addr->ptr (array-u8-addr (& shorter)))
+              (& ov)
+              true)))
+        "longer and shorter names never match")
+      (test.assert-true
+        (not
+          (cstr-name-matches?
+            (addr->ptr (array-u8-addr (& bracket)))
+            (addr->ptr (array-u8-addr (& brace)))
+            true))
+        "only ASCII letters fold"))))
 
 ;: Build a NUL-terminated `NAME=VALUE` C string for an env override.
 (unsafe
@@ -1787,9 +1860,21 @@
 (define process-linux-syscall-capture-read : i64
   9)
 
-;: Fault-hook ID for changing the parent signal disposition.
-(define process-linux-syscall-sigaction : i64
+;: Fault-hook ID for blocking SIGPIPE in the calling thread's signal mask.
+(define process-linux-syscall-sigpipe-block : i64
   10)
+
+;: Fault-hook ID for sampling the calling thread's pending signals.
+(define process-linux-syscall-sigpending : i64
+  11)
+
+;: Fault-hook ID for consuming a newly generated SIGPIPE without waiting.
+(define process-linux-syscall-sigtimedwait : i64
+  12)
+
+;: Fault-hook ID for restoring the calling thread's prior signal mask.
+(define process-linux-syscall-sigmask-restore : i64
+  13)
 
 ;: Fault-hook ID for the child closing the exec-status read descriptor.
 (define process-linux-child-syscall-close-exec-read : i64
@@ -2200,19 +2285,101 @@
           (unsafe
             (syscall 0 fd address (linux-read-request-count count))))))))
 
-;: Raw `rt_sigaction` used while feeding a pipe with SIGPIPE ignored.
+;: The SIGPIPE bit of a Linux `sigset_t` (signal 13 is bit 12).
+(define process-linux-sigpipe-set : u64
+  4096)
+
+;: Raw `rt_sigprocmask` on the calling thread only. `kind` names the call
+;: site's fault hook. An injected restore failure still restores the real mask
+;: first, so the native gate never leaves SIGPIPE blocked.
 (unsafe
   ;; lint-allow: unused-variable -- Linux-only syscall parameter
-  (define (linux-raw-sigaction [action-address : i64] [old-address : i64]) : i64
+  (define (linux-raw-sigmask
+    [kind : i64]
+    [how : i64]
+    [set-address : i64]
+    [old-address : i64]) : i64
     (let
-      [injected : i64 (linux-injected-result process-linux-syscall-sigaction)]
+      [injected : i64 (linux-injected-result kind)]
+      (if (not (= injected process-linux-no-injection))
+        (begin
+          (when
+            (= kind process-linux-syscall-sigmask-restore)
+            (let
+              [_restored : i64
+                (cfg
+                  windows
+                  -38
+                  (unsafe
+                    (syscall 14 how set-address old-address 8)))]
+              unit))
+          injected)
+        (cfg
+          windows
+          -38
+          (unsafe
+            (syscall 14 how set-address old-address 8)))))))
+
+;: Raw `rt_sigpending`: signals pending for the calling thread or the process.
+(unsafe
+  ;; lint-allow: unused-variable -- Linux-only syscall parameter
+  (define (linux-raw-sigpending [set-address : i64]) : i64
+    (let
+      [injected : i64 (linux-injected-result process-linux-syscall-sigpending)]
       (if (not (= injected process-linux-no-injection))
         injected
         (cfg
           windows
           -38
           (unsafe
-            (syscall 13 13 action-address old-address 8)))))))
+            (syscall 127 set-address 8)))))))
+
+;: Raw zero-timeout `rt_sigtimedwait`. An injected failure still consumes the
+;: real signal first, so the native gate cannot later die of it.
+(unsafe
+  ;; lint-allow: unused-variable -- Linux-only syscall parameter
+  (define (linux-raw-sigtimedwait [set-address : i64] [timeout-address : i64]) : i64
+    (let
+      [injected : i64
+        (linux-injected-result process-linux-syscall-sigtimedwait)]
+      (if (not (= injected process-linux-no-injection))
+        (begin
+          (cfg
+            windows
+            unit
+            (unsafe
+              (syscall 128 set-address 0 timeout-address 8)))
+          injected)
+        (cfg
+          windows
+          -38
+          (unsafe
+            (syscall 128 set-address 0 timeout-address 8)))))))
+
+;: A raw result that must be exactly zero: errors pass through and any other
+;: value is impossible (`EPROTO`).
+(define (linux-zero-result [result : i64]) : i64
+  (cond [(= result 0) 0] [(< result 0) result] [else -71]))
+
+;: Consume the SIGPIPE a broken-pipe write just raised on this thread, without
+;: waiting. None pending (`EAGAIN`, as after an injected EPIPE) is success;
+;: EINTR retries. Returns 0 or the failing raw result.
+(unsafe
+  (define (linux-consume-sigpipe [set-address : i64]) : i64
+    (let
+      [timeout : (__tl_dyn-array u64) (__tl_make-array u64 2)]
+      [result : i64 -4]
+      (while (= result -4)
+        (set!
+          result
+          (unsafe
+            (stdlib.process_runtime.linux-raw-sigtimedwait
+              set-address
+              (stdlib.process_runtime.array-u64-addr (& timeout))))))
+      (cond
+        [(or (= result 13) (= result -11)) 0]
+        [(< result 0) result]
+        [else -71]))))
 
 ;: Build a NUL-terminated `char**` argv (argv[0] = `exec-addr`) and return its
 ;: integer address.
@@ -2258,7 +2425,7 @@
             (begin
               (if (not
                 (unsafe
-                  (stdlib.process_runtime.inherited-overridden? entry ov)))
+                  (stdlib.process_runtime.inherited-overridden? entry ov false)))
                 (set! count (process-runtime-checked-layout-add count 1))
                 unit)
               (set! i (+ i 1))))))
@@ -2337,7 +2504,10 @@
                   (begin
                     (when
                       (not
-                        (stdlib.process_runtime.inherited-overridden? entry ov))
+                        (stdlib.process_runtime.inherited-overridden?
+                          entry
+                          ov
+                          false))
                       (set!
                         (array-ref arr w)
                         (unsafe
@@ -2394,10 +2564,13 @@
               [else (set! off (+ off written))])))
         result))))
 
-;: Feed `data-addr`/`len` to the child stdin pipe while ignoring SIGPIPE, then
-;: restore the old SIGPIPE disposition. Returns 0 when input was delivered (or a
-;: broken pipe was tolerated). The returned state preserves the first primary
-;: error and any later signal-restoration or descriptor-close failure.
+;: Feed `data-addr`/`len` to the child stdin pipe with SIGPIPE blocked in the
+;: calling thread's mask only; the process-wide disposition is never changed.
+;: A broken pipe is tolerated: the SIGPIPE it raised is consumed unless SIGPIPE
+;: was already pending before the write, and the exact prior thread mask is
+;: restored. Returns 0 when input was delivered (or a broken pipe was
+;: tolerated). The returned state preserves the first primary error and any
+;: later mask-restoration or descriptor-close failure.
 (unsafe
   (define (linux-feed-stdin
     ;; lint-allow: unused-variable -- Linux-only runtime parameter
@@ -2424,62 +2597,95 @@
                 failure
                 (stdlib.process_runtime.linux-close-if stdin-r)))
             (let
-              [act : (__tl_dyn-array u64) (__tl_make-array u64 4)]
-              [old : (__tl_dyn-array u64) (__tl_make-array u64 4)]
-              [installed : bool false]
-              (set! (array-ref act 0) (cast 1 : u64))
+              [sigpipe : (__tl_dyn-array u64) (__tl_make-array u64 1)]
+              [previous : (__tl_dyn-array u64) (__tl_make-array u64 1)]
+              [pending : (__tl_dyn-array u64) (__tl_make-array u64 1)]
+              [sigpipe-address : i64
+                (stdlib.process_runtime.array-u64-addr (& sigpipe))]
+              [previous-address : i64
+                (stdlib.process_runtime.array-u64-addr (& previous))]
+              (set! (array-ref sigpipe 0) process-linux-sigpipe-set)
               (let
-                [install-result : i64
-                  (unsafe
-                    (stdlib.process_runtime.linux-raw-sigaction
-                      (stdlib.process_runtime.array-u64-addr (& act))
-                      (stdlib.process_runtime.array-u64-addr (& old))))]
-                (if (< install-result 0)
+                [blocked : i64
+                  (linux-zero-result
+                    (unsafe
+                      (stdlib.process_runtime.linux-raw-sigmask
+                        process-linux-syscall-sigpipe-block
+                        0
+                        sigpipe-address
+                        previous-address)))]
+                [sampled : i64
+                  (if (< blocked 0)
+                    blocked
+                    (linux-zero-result
+                      (unsafe
+                        (stdlib.process_runtime.linux-raw-sigpending
+                          (stdlib.process_runtime.array-u64-addr (& pending))))))]
+                (if (< sampled 0)
                   (set!
                     failure
                     (linux-failure-add-primary
                       failure
                       process-linux-operation-stdin
-                      install-result))
-                  (set! installed true)))
-              (if installed
-                (let
-                  [written : i64
-                    (stdlib.process_runtime.linux-write-all
-                      stdin-w
-                      data-addr
-                      len)]
-                  (if (and (< written 0) (not (= written -32)))
-                    (set!
-                      failure
-                      (linux-failure-add-primary
-                        failure
-                        process-linux-operation-stdin
-                        written))
-                    unit))
-                unit)
-              (set!
-                failure
-                (linux-record-close
+                      sampled))
+                  (let
+                    [written : i64
+                      (stdlib.process_runtime.linux-write-all
+                        stdin-w
+                        data-addr
+                        len)]
+                    [consumed : i64
+                      (if (and
+                        (= written -32)
+                        (=
+                          (bit-and
+                            (array-ref pending 0)
+                            process-linux-sigpipe-set)
+                          (cast 0 : u64)))
+                        (stdlib.process_runtime.linux-consume-sigpipe
+                          sigpipe-address)
+                        0)]
+                    (cond
+                      [(and (< written 0) (not (= written -32)))
+                        (set!
+                          failure
+                          (linux-failure-add-primary
+                            failure
+                            process-linux-operation-stdin
+                            written))]
+                      [(< consumed 0)
+                        (set!
+                          failure
+                          (linux-failure-add-primary
+                            failure
+                            process-linux-operation-stdin
+                            consumed))]
+                      [else unit])))
+                (set!
                   failure
-                  (stdlib.process_runtime.linux-close-if stdin-w)))
-              (if installed
-                (let
-                  [restore-result : i64
-                    (unsafe
-                      (stdlib.process_runtime.linux-raw-sigaction
-                        (stdlib.process_runtime.array-u64-addr (& old))
-                        0))]
-                  (if (< restore-result 0)
-                    (set!
-                      failure
-                      (linux-failure-add-cleanup
+                  (linux-record-close
+                    failure
+                    (stdlib.process_runtime.linux-close-if stdin-w)))
+                (when
+                  (= blocked 0)
+                  (let
+                    [restored : i64
+                      (linux-zero-result
+                        (unsafe
+                          (stdlib.process_runtime.linux-raw-sigmask
+                            process-linux-syscall-sigmask-restore
+                            2
+                            previous-address
+                            0)))]
+                    (when
+                      (< restored 0)
+                      (set!
                         failure
-                        process-linux-operation-stdin
-                        restore-result))
-                    unit))
-                unit)
-              failure)))))))
+                        (linux-failure-add-cleanup
+                          failure
+                          process-linux-operation-stdin
+                          restored)))))
+                failure))))))))
 
 ;: Assemble argv/envp/cwd/marker C strings and open the capture descriptors
 ;: (memfd stdout/stderr, an optional stdin pipe, and the exec-failure pipe)
@@ -5819,7 +6025,7 @@
                 (set! i (+ i 1)))
               (when (= i windows-env-cap) (break))
               (when
-                (not (inherited-overridden? entry overrides))
+                (not (inherited-overridden? entry overrides true))
                 (windows-push-cstr block (cast (ptr->int entry) : i64)))
               (set! i (+ i 1))))
           (windows-fail

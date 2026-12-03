@@ -1,0 +1,34 @@
+args --debug --stdlib-root {{root}}/stdlib --stdlib-root {{root}}/src
+opt 2
+
+case macro-nested-template-dwarf
+source tests/integration/macro_instruction_locations/nested_template.tl
+target linux-x86_64
+in asm
+capture origin ^[[:space:]]+[.]file ([0-9]+) ".*[/]macro_instruction_locations[/]template_root[.]tl"$
+in fn main
+match ^[[:space:]]+[.]loc {{origin}} 2 4$
+
+case macro-nested-template-codeview
+source tests/integration/macro_instruction_locations/nested_template.tl
+target windows-x86_64
+in asm
+capture origin ^[[:space:]]+[.]cv_file ([0-9]+) ".*[/]macro_instruction_locations[/]template_root[.]tl"$
+in fn main
+match ^[[:space:]]+[.]cv_loc [0-9]+ {{origin}} 2 4$
+
+case macro-tail-capture-dwarf
+source tests/integration/macro_instruction_locations/tail_capture.tl
+target linux-x86_64
+in asm
+capture origin ^[[:space:]]+[.]file ([0-9]+) ".*[/]macro_instruction_locations[/]tail_capture[.]tl"$
+in fn main
+match ^[[:space:]]+[.]loc {{origin}} 6 5$
+
+case macro-tail-capture-codeview
+source tests/integration/macro_instruction_locations/tail_capture.tl
+target windows-x86_64
+in asm
+capture origin ^[[:space:]]+[.]cv_file ([0-9]+) ".*[/]macro_instruction_locations[/]tail_capture[.]tl"$
+in fn main
+match ^[[:space:]]+[.]cv_loc [0-9]+ {{origin}} 6 5$

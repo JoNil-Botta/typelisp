@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/cli/package-imported-layout.cases	package-dependency-tlci-frontend-surfaces	@corpus	The profile compiler verifies imported macro layout on image and source routes.

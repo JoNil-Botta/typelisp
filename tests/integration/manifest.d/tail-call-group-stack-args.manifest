@@ -1,0 +1,4 @@
+# Native integration cases: direct tail calls whose register-group and scalar arguments include stack words written into the caller's incoming area.
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+tail_call_group_stack_args|all|0,1,2|tests/integration/tail_call_group_stack_args.tl|42|42848\n83774\n4833\n737\n63097\n28029\n848\n|-|stdlib/io.tl|-

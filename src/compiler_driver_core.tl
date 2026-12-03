@@ -5285,7 +5285,7 @@
       (be_state.compiler-backend-target-elf? target)
       (and
         (be_state.compiler-backend-target-coff? target)
-        (opt_level.opt-level-speed? opt-level)))
+        (opt_level.opt-level-full? opt-level)))
     (cfg_core.compiler-cfg-enabled? cfgs (ci.intern "closed-executable-image"))))
 
 (define (compiler-driver-state-emit-file-buffer-with-target-roots-level-mode-and-cfg

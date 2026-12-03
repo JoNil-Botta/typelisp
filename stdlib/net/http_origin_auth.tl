@@ -139,6 +139,33 @@
         limits.operations))
     (BadSessionLimits)))
 
+;: Remaining shared request and response-head steps for this logical request.
+(define (operations-left [state : (& AuthSession)]) : i64
+  state.fuel)
+
+;: Copy the per-exchange bounds validated for this session.
+(define (session-exchange-limits [state : (&mut state AuthSession)]) : exchange.HttpExchangeLimits
+  (clone.deep state.limits.exchange))
+
+;: Credential attempts already made across all targets of this request.
+(define (attempt-count [state : (& AuthSession)]) : i64
+  state.attempt)
+
+;: Charge one upload/head step against the authentication session's budget.
+(define (charge-operation! [state : (&mut AuthSession)]) : unit
+  (when (> state.fuel 0) (set! state.fuel (- state.fuel 1))))
+
+;: Drive public request bytes and the response head using the same operation
+;: budget as sensitive sends and their responses.
+(define (drive-public
+  [state : (&mut AuthSession)]
+  [pending : exchange.HttpExchangePending]
+  [callbacks : (& AuthCallbacks)]) : wire.Round
+  (wire.receive-response
+    (exchange.HttpExchangeHeadPending (exchange.HttpExchangeAdvance) pending)
+    callbacks.control
+    (&mut state.fuel)))
+
 ;: Invoke the provider with the approved request metadata, ordered challenges
 ;: and remaining budget.
 (define (provider-call
@@ -162,12 +189,21 @@
         callbacks.control)]
     (callbacks.provide (& request))))
 
-;: Ask the opener for a fresh transport for this plan's canonical origin and
-;: exact request target.
+;: Ask the opener for a fresh transport for the canonical origin and target.
+(define (open-for-target
+  [origin : (& r url.HttpOrigin)]
+  [target : (& r bytes)]
+  [callbacks : (& AuthCallbacks)]) : wire.OpenResult
+  (callbacks.open origin target))
+
+;: Open a fresh transport for an approved authentication retry.
 (define (open-for-plan
   [plan : (& r redirect.HttpRedirectExchange)]
   [callbacks : (& AuthCallbacks)]) : wire.OpenResult
-  (callbacks.open (& plan.origin) (http.request-target-bytes (& plan.target))))
+  (open-for-target
+    (& plan.origin)
+    (http.request-target-bytes (& plan.target))
+    callbacks))
 
 ;: Request one credential, validate and frame it, then check cancellation
 ;: before opening and driving a fresh exchange.
@@ -228,6 +264,7 @@
     (let
       [index state.recorded]
       [trailers (exchange.response-trailer-policy (& body))]
+      [sent-framing (exchange.response-request-framing (& body))]
       [parsed
         (with
           ([response body exchange.exchange-abandon-body])
@@ -247,7 +284,7 @@
       (when
         (<= state.fuel 0)
         (return (AuthStopped state.attempt (wire.BudgetExhausted))))
-      (match (wire.approved-head plan limits.exchange trailers)
+      (match (wire.approved-head plan sent-framing limits.exchange trailers)
         [(HeaderLimit) (AuthStopped state.attempt (wire.ValueTooLarge))]
         [(UnapprovedTarget) (AuthStopped state.attempt (wire.TargetMismatch))]
         [(ReplayRequired) (AuthStopped state.attempt (wire.BodyReplayRequired))]

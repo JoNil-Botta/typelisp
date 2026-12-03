@@ -818,6 +818,28 @@
     (string.eq rule "redundant-begin")
     (string.eq rule "deprecated-string-concat")))
 
+(define (selfhost-lint-inactive-span?
+  [inactive : (& lint_spans.Vec)]
+  [span : ast.AstSourceSpan]) : bool
+  ;; Traversal emits disjoint branches in source order. Only the last branch
+  ;; starting at or before this finding can contain it.
+  (let
+    [lo : i64 0]
+    [hi inactive.len]
+    (while (< lo hi)
+      (let
+        [mid (+ lo (/ (- hi lo) 2))]
+        (if (semantic.compiler-semantic-fact-span-before?
+          span
+          (array-ref inactive.slots mid))
+          (set! hi mid)
+          (set! lo (+ mid 1)))))
+    (and
+      (> lo 0)
+      (semantic.compiler-semantic-fact-span-contains?
+        (array-ref inactive.slots (- lo 1))
+        span))))
+
 ;; AST rules already see the selected program. The two token scans retain
 ;; physical source coordinates for edits, including text discarded by cfg.
 (define (selfhost-lint-active-findings
@@ -861,18 +883,10 @@
       (for [i (iterator.range 0 items.len)]
         (let
           [finding (lint_core.lint-findings-ref items i)]
-          [hidden false]
-          (when
-            (selfhost-lint-token-rule? (& finding.rule-id))
-            (for [j (iterator.range 0 inactive.len)]
-              (when
-                (semantic.compiler-semantic-fact-span-contains?
-                  (array-ref inactive.slots j)
-                  finding.span)
-                (set! hidden true)
-                (break))))
           (unless
-            hidden
+            (and
+              (selfhost-lint-token-rule? (& finding.rule-id))
+              (selfhost-lint-inactive-span? (& inactive) finding.span))
             (set! active (lint_core.lint-findings-add finding active)))))
       active)))
 

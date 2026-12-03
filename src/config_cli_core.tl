@@ -1109,6 +1109,30 @@
   (events.report-error message)
   1)
 
+(define (config-lint-json-requested? [args : (& cli.CliArgs)] [start : i64]) : bool
+  ;; Parsing can fail before the output flags. Skip operands using the same
+  ;; option schema so a path named --lint or --format cannot change the mode.
+  (let
+    [index start]
+    [lint false]
+    [format : String ""]
+    (while (< index args.count)
+      (let
+        [arg (cli.cli-args-at args index)]
+        (when (string.eq (& arg) "--") (break))
+        (match (cli.cli-option-lookup (& args.specs) (& arg))
+          [(Found name arity)
+            (when (string.eq (& name) "--lint") (set! lint true))
+            (when
+              (and
+                (string.eq (& name) "--format")
+                (string.eq (& format) "")
+                (< (+ index 1) args.count))
+              (set! format (cli.cli-args-at args (+ index 1))))
+            (+= index (+ arity 1))]
+          [(None) (+= index 1)])))
+    (and lint (string.eq (& format) "json"))))
+
 (define (config-run-from [start : i64] [count : i64]) : i64
   (unless
     (and (< start count) (string.eq (io.arg start) "show"))
@@ -1185,6 +1209,12 @@
           (cli.cli-args-fail! (&mut args) "unknown option")]
         [(string.eq (& source) "") (set! source (string.copy (& args.arg)))]
         [else (cli.cli-args-fail! (&mut args) "accepts only one source file")]))
+    (when
+      args.failed
+      (return
+        (config-show-command-error
+          (config-lint-json-requested? (& args) (+ start 1))
+          (& args.error))))
     (unless
       (string.eq (& source) "")
       (cli.cli-option-validate-target-cfg! (&mut args) (& options) true))
@@ -1303,11 +1333,29 @@
                         (build_run.source-tool-backend-target
                           (target_cfg.clone-compiler-target-cfg
                             (& resolved.values.target))))]
-                    (unless
-                      (build_run.source-tool-validate-package-target-cfg
-                        (& path)
-                        (& resolved.values))
-                      (return 1))
+                    (match (load.compiler-resolved-target-cfg-conflict
+                      (& resolved.values))
+                      [(None) unit]
+                      [(OpposingAlias alias target required-target)
+                        (when (and structured lint) (events.enable! false))
+                        (let
+                          [diagnostic
+                            (load.compiler-package-target-cfg-diagnostic
+                              (& path)
+                              alias
+                              target
+                              required-target)]
+                          (if (events.machine?)
+                            (begin
+                              (set!
+                                diagnostic.primary.path
+                                (config-redact (& path) false))
+                              (diag.compiler-diagnostic-emit!
+                                (& diagnostic)
+                                "config"))
+                            (build_run.source-tool-report-package-diagnostic
+                              diagnostic)))
+                        (return 1)])
                     (config-show
                       resolved
                       (& options)

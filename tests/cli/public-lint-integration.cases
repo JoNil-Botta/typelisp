@@ -203,10 +203,12 @@ file pkg/typelisp.pkg
   (lint (rule redundant-begin deny) (rule dead-code allow)))
 end-file
 file pkg/src/main.tl
+(cfg first (define (first-hidden) : i64 (let [n : i64 0] (begin (set! n (+ n 1)) n))))
 (cfg hidden
   (define (hidden-value) : i64
     (let [n : i64 0]
       (begin (set! n (+ n 1)) n))))
+(cfg last (define (last-hidden) : i64 (let [n : i64 0] (begin (set! n (+ n 1)) n))))
 (define (main) : i64 0)
 end-file
 cwd pkg
@@ -260,6 +262,26 @@ exec "{{compiler}}" config show --lint --format json --baseline > "{{dir}}/event
 exit 1
 stderr empty
 sh jq -es 'map(.kind) == ["command-error","command-status"] and (.[0].message | contains("--baseline"))' "{{dir}}/events" >/dev/null
+step duplicate-baseline-early-format
+exec "{{compiler}}" config show --lint --format json --baseline a --baseline b > "{{dir}}/events"
+exit 1
+stderr empty
+sh jq -es 'map(.kind) == ["command-error","command-status"] and (.[0].message | contains("baseline")) and .[1].command == "config" and .[1].exit_code == 1' "{{dir}}/events" >/dev/null
+step duplicate-baseline-late-format
+exec "{{compiler}}" config show --baseline a --baseline b --format json --lint > "{{dir}}/events"
+exit 1
+stderr empty
+sh jq -es 'map(.kind) == ["command-error","command-status"] and (.[0].message | contains("baseline")) and .[1].command == "config" and .[1].exit_code == 1' "{{dir}}/events" >/dev/null
+step format-as-operand
+exec "{{compiler}}" config show --lint --baseline --format json --baseline b
+exit 1
+stdout empty
+stderr contains baseline
+step config-target-cfg-conflict
+exec "{{compiler}}" config show --lint --format json --manifest-path other.pkg --target linux-x86_64 --cfg windows > "{{dir}}/events"
+exit 1
+stderr empty
+sh jq -es 'map(.kind) == ["diagnostic","command-status"] and (.[0].message | contains("contradicts selected target")) and (.[0].primary.path | endswith("other.pkg")) and .[0].primary.start.line == 1 and .[1].command == "config" and .[1].exit_code == 1' "{{dir}}/events" >/dev/null
 step config-check-conflict
 exec "{{compiler}}" config show --lint --format json --check --manifest-path other.pkg > "{{dir}}/events"
 exit 1

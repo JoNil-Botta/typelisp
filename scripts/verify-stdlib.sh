@@ -144,6 +144,7 @@ concurrency_registry.tl
 core_macros.tl
 crypto_aes_core.tl
 crypto_aes128_gcm.tl
+crypto_bcrypt_pbkdf.tl
 crypto_curve25519_field.tl
 crypto_x25519.tl
 crypto_ghash_core.tl

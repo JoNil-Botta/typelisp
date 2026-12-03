@@ -12232,12 +12232,13 @@
         (& (compiler-reg-coalesced-tail-args-function "%4, %3")))
         [(Plan parallel _ _ _ _)
           (and
-            ;; Overflow in a branching function retains argument exclusions.
-            ;; Aliases and their roots must respect them too.
-            (compiler-reg-call-arg-stack-home?
-              (reg.compiler-reg-assignment-lookup blocked 0))
-            (compiler-reg-call-arg-stack-home?
-              (reg.compiler-reg-assignment-lookup blocked 1))
+            ;; Overflow in a branching function retains argument exclusions:
+            ;; the blocked phi arguments live in frame slots. They are
+            ;; memory-rule values and stay out of their source parameters'
+            ;; coalesce classes, so each phi copies its parameter into the
+            ;; argument's slot before the tail call is marshalled, and
+            ;; marshalling reads only those slots. The parameters may keep
+            ;; their pins (tests/integration/tail_param_phi_swap.tl).
             (compiler-reg-call-arg-stack-home?
               (reg.compiler-reg-assignment-lookup blocked 3))
             (compiler-reg-call-arg-stack-home?

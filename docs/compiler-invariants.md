@@ -2028,7 +2028,10 @@ unchanged, including when same-value coalescing admits overlapping members.
 
 A parameter's incoming-register pin is revalidated against the coalesced
 class's exclusions as well as its live ranges. A blocked outgoing argument
-cannot inherit a parameter pin through a phi or copy. Tail calls have no
+cannot inherit a parameter pin through a phi or copy. A memory-rule argument
+stays out of its source's coalesce class, so its phi or copy stores the source
+into the argument's own frame slot before the call is marshalled, and the
+source parameter may keep its pin. Tail calls have no
 live-after survival constraint, but their argument marshalling must still read
 each source before an argument-register write can destroy it.
 A one-instruction all-GP tail forwarder shares ordinary calls' bounded

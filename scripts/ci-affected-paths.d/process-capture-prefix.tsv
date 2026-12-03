@@ -1,5 +1,5 @@
 path	required	advisory	reason
-stdlib/process_runtime.tl	stage2-process-capture-prefix,stage2-linux-process-failure-boundary	@stdlib	Owns private capture reads and the existing Linux process failure boundary.
+stdlib/process_runtime.tl	stage2-process-capture-prefix,stage2-linux-process-failure-boundary,stage2-process-containment	@stdlib	Owns private capture reads and the existing Linux process failure boundary.
 tests/fixtures/process_capture_prefix.tl	stage2-process-capture-prefix	@corpus	Native bounded capture and injected read/seek faults.
-tests/integration/process_runtime_linux_hooks.tl	stage2-process-capture-prefix,stage2-linux-process-failure-boundary	@corpus	Fault injection for both Linux process runtime fixtures.
+tests/integration/process_runtime_linux_hooks.tl	stage2-process-capture-prefix,stage2-linux-process-failure-boundary,stage2-process-containment	@corpus	Fault injection for Linux process runtime fixtures.
 scripts/verify-process-capture-prefix.sh	stage2-process-capture-prefix	@corpus	Builds and runs capture prefixes under the native memory wrapper.

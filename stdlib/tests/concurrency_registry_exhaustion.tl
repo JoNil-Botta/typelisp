@@ -8,7 +8,9 @@
   (match (unsafe
     (registry.concurrency-register test-family 2 1 2 0 0 0 0 0))
     [(ConcurrencyShareErr) true]
-    [(ConcurrencyShared _) false]))
+    [(ConcurrencyShared unexpected)
+      (registry.cleanup-concurrency-authority unexpected)
+      false]))
 
 (define (main) : i64
   (unsafe

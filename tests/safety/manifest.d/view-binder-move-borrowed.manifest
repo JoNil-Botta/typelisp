@@ -1,0 +1,13 @@
+# Safety corpus cases: a binder of a payload matched through `&mut` is the way to its referent, as a `&mut` parameter is: binding it to another local while a borrow of it or of its field is live (also from an `if` branch) moves a borrowed place (Rust E0505, #10488), and a later borrow of it uses a moved value. With the borrow dead, or a binder matched through `&` (a shared view), it stays accepted.
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+shared_view_binder_copy_while_field_shared_borrow_ok|check-ok|tests/safety/shared_view_binder_copy_while_field_shared_borrow_ok.tl|-|-
+view_binder_field_mut_borrow_after_move_reject|check-fail|tests/safety/view_binder_field_mut_borrow_after_move_reject.tl|tests/safety/view_binder_field_mut_borrow_after_move_reject.tl:29:12|error[E0208]: typecheck: use of moved value `p`
+view_binder_move_after_field_mut_borrow_dead_loan_ok|check-ok|tests/safety/view_binder_move_after_field_mut_borrow_dead_loan_ok.tl|-|-
+view_binder_move_after_field_shared_borrow_dead_loan_ok|check-ok|tests/safety/view_binder_move_after_field_shared_borrow_dead_loan_ok.tl|-|-
+view_binder_move_after_mut_borrow_dead_loan_ok|check-ok|tests/safety/view_binder_move_after_mut_borrow_dead_loan_ok.tl|-|-
+view_binder_move_in_if_while_field_mut_borrow_reject|check-fail|tests/safety/view_binder_move_in_if_while_field_mut_borrow_reject.tl|tests/safety/view_binder_move_in_if_while_field_mut_borrow_reject.tl:32:16|error[E0207]: typecheck: cannot move borrowed place `p`
+view_binder_move_while_field_mut_borrow_alias_write_reject|check-fail|tests/safety/view_binder_move_while_field_mut_borrow_alias_write_reject.tl|tests/safety/view_binder_move_while_field_mut_borrow_alias_write_reject.tl:29:12|error[E0207]: typecheck: cannot move borrowed place `p`
+view_binder_move_while_field_mut_borrow_reject|check-fail|tests/safety/view_binder_move_while_field_mut_borrow_reject.tl|tests/safety/view_binder_move_while_field_mut_borrow_reject.tl:29:12|error[E0207]: typecheck: cannot move borrowed place `p`
+view_binder_move_while_field_shared_borrow_reject|check-fail|tests/safety/view_binder_move_while_field_shared_borrow_reject.tl|tests/safety/view_binder_move_while_field_shared_borrow_reject.tl:29:12|error[E0207]: typecheck: cannot move borrowed place `p`
+view_binder_move_while_mut_borrow_reject|check-fail|tests/safety/view_binder_move_while_mut_borrow_reject.tl|tests/safety/view_binder_move_while_mut_borrow_reject.tl:28:12|error[E0207]: typecheck: cannot move borrowed place `p`

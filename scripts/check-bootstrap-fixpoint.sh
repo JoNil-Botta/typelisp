@@ -150,7 +150,7 @@ run_stage1_cli_expect_failure() {
     stdout="$WORKDIR/$label.stdout"
     stderr="$WORKDIR/$label.stderr"
     set +e
-    "$@" > "$stdout" 2> "$stderr"
+    bootstrap_bg_run "$@" > "$stdout" 2> "$stderr"
     status=$?
     set -e
     if [ "$status" -eq 0 ]; then
@@ -168,7 +168,7 @@ run_stage1_cli_capture() {
     shift
     stdout="$WORKDIR/$label.stdout"
     stderr="$WORKDIR/$label.stderr"
-    if ! "$@" > "$stdout" 2> "$stderr"; then
+    if ! bootstrap_bg_run "$@" > "$stdout" 2> "$stderr"; then
         echo "stage1 CLI command failed: $label" >&2
         echo "stdout:" >&2
         sed 's/^/  /' "$stdout" >&2 || true
@@ -291,33 +291,107 @@ STAGE1_CLI_DEBUG_OBJ="$WORKDIR/stage1_cli_debug.$OBJ_EXT"
 STAGE1_CLI_DIRECT_ASM="$WORKDIR/stage1_cli_direct.s"
 STAGE1_CLI_IR="$WORKDIR/stage1_cli_smoke.ir"
 
+BOOTSTRAP_BG_PID=
+BOOTSTRAP_BG_CHILD_PID=
+bootstrap_cleanup_bg() {
+    if [ -n "$BOOTSTRAP_BG_CHILD_PID" ]; then
+        kill "$BOOTSTRAP_BG_CHILD_PID" 2>/dev/null || true
+    fi
+    if [ -n "$BOOTSTRAP_BG_PID" ]; then
+        kill "$BOOTSTRAP_BG_PID" 2>/dev/null || true
+    fi
+    if [ -n "$BOOTSTRAP_BG_CHILD_PID" ]; then
+        wait "$BOOTSTRAP_BG_CHILD_PID" 2>/dev/null || true
+        BOOTSTRAP_BG_CHILD_PID=
+    fi
+    if [ -n "$BOOTSTRAP_BG_PID" ]; then
+        wait "$BOOTSTRAP_BG_PID" 2>/dev/null || true
+        BOOTSTRAP_BG_PID=
+    fi
+}
+bootstrap_bg_install_traps() {
+    BOOTSTRAP_BG_PID=
+    BOOTSTRAP_BG_CHILD_PID=
+    trap 'bootstrap_cleanup_bg' EXIT
+    trap 'trap "" HUP INT TERM; bootstrap_cleanup_bg; exit 1' HUP INT TERM
+}
+bootstrap_bg_run() {
+    _bgr_rc=0
+    "$@" &
+    BOOTSTRAP_BG_CHILD_PID=$!
+    wait "$BOOTSTRAP_BG_CHILD_PID" || _bgr_rc=$?
+    BOOTSTRAP_BG_CHILD_PID=
+    return "$_bgr_rc"
+}
+trap 'bootstrap_cleanup_bg' EXIT
+trap 'trap "" HUP INT TERM; bootstrap_cleanup_bg; exit 1' HUP INT TERM
+
+bootstrap_join_bg() {
+    _bjb_label=$1
+    _bjb_timing=$2
+    _bjb_stdout=$3
+    _bjb_stderr=$4
+    _bjb_rc=0
+    if [ -n "$BOOTSTRAP_BG_PID" ]; then
+        wait "$BOOTSTRAP_BG_PID" || _bjb_rc=$?
+        BOOTSTRAP_BG_PID=
+    fi
+    [ ! -s "$_bjb_stdout" ] || cat "$_bjb_stdout"
+    [ ! -s "$_bjb_stderr" ] || cat "$_bjb_stderr" >&2
+    if ci_timing_enabled && [ -s "$_bjb_timing" ]; then
+        cat "$_bjb_timing" >> "$TYPELISP_CI_TIMING_FILE"
+    fi
+    if [ "$_bjb_rc" -ne 0 ]; then
+        echo "[bootstrap] overlapped step failed ($_bjb_label, exit $_bjb_rc)" >&2
+        return "$_bjb_rc"
+    fi
+}
+
 build_bootstrap_embedded_stdlib() {
-    env \
+    _bbes_compiler=$1
+    _bbes_workdir=${2:-$BOOTSTRAP_EMBEDDED_WORKDIR}
+    _bbes_image=${3:-$BOOTSTRAP_EMBEDDED_IMAGE}
+    bootstrap_bg_run env \
         TYPELISP_EMBEDDED_STDLIB_SOURCE_ROOT="$BOOTSTRAP_SOURCE_ROOT" \
-        TYPELISP_EMBEDDED_STDLIB_WORKDIR="$BOOTSTRAP_EMBEDDED_WORKDIR" \
+        TYPELISP_EMBEDDED_STDLIB_WORKDIR="$_bbes_workdir" \
         "$ROOT/scripts/build-embedded-stdlib-tlci.sh" \
-        "$1" "$BOOTSTRAP_EMBEDDED_IMAGE" "$HOST_OS"
+        "$_bbes_compiler" "$_bbes_image" "$HOST_OS"
 }
 
 # Keep the stage2 outputs together under the bootstrap workdir, independent
 # of the shared image paths later gates can overwrite. The compiler phase
 # publishes the receipt after proving the fixpoint.
 build_bootstrap_stage2_image() {
+    _bs2_workdir=${1:-$BOOTSTRAP_EMBEDDED_WORKDIR}
+    _bs2_image=${2:-$BOOTSTRAP_EMBEDDED_IMAGE}
     if [ "$BOOTSTRAP_TLCI_MUTATION" -eq 1 ]; then
-        build_bootstrap_embedded_stdlib "$STAGE2_BIN"
+        build_bootstrap_embedded_stdlib "$STAGE2_BIN" "$_bs2_workdir" "$_bs2_image"
         return
     fi
     _receipt_dir="$WORKDIR/stage2-embedded-stdlib"
     mkdir -p "$_receipt_dir"
     _producer_sha256=$(sha256sum -b < "$STAGE2_BIN")
-    build_bootstrap_embedded_stdlib "$STAGE2_BIN" > "$_receipt_dir/coverage.txt"
+    build_bootstrap_embedded_stdlib "$STAGE2_BIN" "$_bs2_workdir" "$_bs2_image" > "$_receipt_dir/coverage.txt"
     cat "$_receipt_dir/coverage.txt"
-    cp "$BOOTSTRAP_EMBEDDED_IMAGE" "$_receipt_dir/stdlib.tlci"
-    cp "$BOOTSTRAP_EMBEDDED_IMAGE.tlch" "$_receipt_dir/stdlib.tlci.tlch"
-    _source_hash=$(cat "$BOOTSTRAP_EMBEDDED_WORKDIR/source-hash.txt")
-    _builder_key=$(cat "$BOOTSTRAP_EMBEDDED_WORKDIR/builder-key.txt")
+    cp "$_bs2_image" "$_receipt_dir/stdlib.tlci"
+    cp "$_bs2_image.tlch" "$_receipt_dir/stdlib.tlci.tlch"
+    _source_hash=$(cat "$_bs2_workdir/source-hash.txt")
+    _builder_key=$(cat "$_bs2_workdir/builder-key.txt")
     printf '%s|%s|%s|%s\n' "$HOST_OS" "${_producer_sha256%% *}" "$_source_hash" "$_builder_key" \
         > "$_receipt_dir/receipt.tmp"
+}
+
+sync_bootstrap_embedded_dir() {
+    _sbed_src_dir=$1
+    _sbed_src_image=$2
+    mkdir -p "$BOOTSTRAP_EMBEDDED_WORKDIR" || return $?
+    cp "$_sbed_src_image" "$BOOTSTRAP_EMBEDDED_IMAGE" || return $?
+    cp "$_sbed_src_image.tlch" "$BOOTSTRAP_EMBEDDED_IMAGE.tlch" || return $?
+    for _sbed_name in source-hash.txt builder-key.txt modules.txt "prelude-surface-$HOST_OS.rodata"; do
+        if [ -f "$_sbed_src_dir/$_sbed_name" ]; then
+            cp "$_sbed_src_dir/$_sbed_name" "$BOOTSTRAP_EMBEDDED_WORKDIR/$_sbed_name" || return $?
+        fi
+    done
 }
 
 publish_bootstrap_stage2_image() {
@@ -331,7 +405,7 @@ publish_bootstrap_stage2_image() {
 # Symbols of stdlib modules loaded from disk derive from their path relative to
 # the cwd (#8430); from the tree root they get the canonical names the embedded
 # stdlib gives them, so stage2.s can equal stage3.s as in the ordinary bootstrap.
-run_bootstrap_compile() {
+run_bootstrap_compile_only() {
     _btc_label=$1
     shift
     if [ "$BOOTSTRAP_TLCI_MUTATION" -eq 1 ]; then
@@ -340,6 +414,11 @@ run_bootstrap_compile() {
     else
         run_with_heartbeat "$_btc_label" env TYPELISP_SYSROOT=none TYPELISP_REMAP_PATH_PREFIX="$BOOTSTRAP_REMAP_PATH_PREFIX" "$@" || return $?
     fi
+}
+
+record_bootstrap_compile() {
+    _btc_label=$1
+    shift
     if [ -n "${TYPELISP_CI_BOOTSTRAP_ENVELOPE_DIR:-}" ]; then
         [ "$BOOTSTRAP_TLCI_MUTATION" -eq 0 ] || return 1
         case "$_btc_label" in
@@ -355,17 +434,24 @@ run_bootstrap_compile() {
     fi
 }
 
+run_bootstrap_compile() {
+    run_bootstrap_compile_only "$@" || return $?
+    record_bootstrap_compile "$@"
+}
+
 bootstrap_tlci_mutation_snapshot() {
     if [ "$BOOTSTRAP_TLCI_MUTATION" -eq 0 ]; then
         return 0
     fi
     _btms_label=$1
     _btms_compiler=$2
+    _btms_workdir=${3:-$BOOTSTRAP_EMBEDDED_WORKDIR}
+    _btms_image=${4:-$BOOTSTRAP_EMBEDDED_IMAGE}
     _btms_identity=$("$_btms_compiler" --producer-identity | tr -d '\r\n')
     bootstrap_tlci_require_identity \
         "$_btms_identity" "$BUILD_PRODUCER_IDENTITY" "$_btms_label producer"
     _btms_inspect="$WORKDIR/tlci-mutation-$_btms_label.inspect"
-    "$_btms_compiler" inspect "$BOOTSTRAP_EMBEDDED_IMAGE" > "$_btms_inspect"
+    "$_btms_compiler" inspect "$_btms_image" > "$_btms_inspect"
     assert_contains \
         "$_btms_inspect" \
         "surface-trust-producer-identity: $BUILD_PRODUCER_IDENTITY"
@@ -373,18 +459,18 @@ bootstrap_tlci_mutation_snapshot() {
         "$_btms_inspect" \
         "producer-compiler-identity: $BUILD_PRODUCER_IDENTITY"
     if ! grep -aFq "$BOOTSTRAP_MUTATION_SENTINEL" \
-        "$BOOTSTRAP_EMBEDDED_IMAGE"; then
+        "$_btms_image"; then
         echo "bootstrap tlci image does not contain the changed transformer body" >&2
         exit 1
     fi
     cp \
-        "$BOOTSTRAP_EMBEDDED_IMAGE" \
+        "$_btms_image" \
         "$WORKDIR/tlci-mutation-$_btms_label.tlci"
     cp \
-        "$BOOTSTRAP_EMBEDDED_IMAGE.tlch" \
+        "$_btms_image.tlch" \
         "$WORKDIR/tlci-mutation-$_btms_label.tlci.tlch"
     cp \
-        "$BOOTSTRAP_EMBEDDED_WORKDIR/source-hash.txt" \
+        "$_btms_workdir/source-hash.txt" \
         "$WORKDIR/tlci-mutation-$_btms_label.source-hash"
     if [ "$_btms_label" = stage1 ]; then
         _btms_pristine_hash=$(
@@ -393,7 +479,7 @@ bootstrap_tlci_mutation_snapshot() {
                 _btms_source_size=$(wc -c < "$_btms_source_path" | tr -d ' ')
                 printf '%s\000%s\000' "$_btms_module_path" "$_btms_source_size"
                 cat "$_btms_source_path"
-            done < "$BOOTSTRAP_EMBEDDED_WORKDIR/modules.txt" | git hash-object --stdin
+            done < "$_btms_workdir/modules.txt" | git hash-object --stdin
         )
         _btms_mutated_hash=$(cat \
             "$WORKDIR/tlci-mutation-stage1.source-hash")
@@ -735,10 +821,16 @@ bootstrap_step() {
 }
 
 bootstrap_step_errexit() {
+    _bse_rc=0
     (
         set -e
+        bootstrap_bg_install_traps
         "$@"
-    )
+    ) &
+    BOOTSTRAP_BG_CHILD_PID=$!
+    wait "$BOOTSTRAP_BG_CHILD_PID" || _bse_rc=$?
+    BOOTSTRAP_BG_CHILD_PID=
+    return "$_bse_rc"
 }
 
 bootstrap_mutation_step() {
@@ -760,6 +852,29 @@ bootstrap_build_stage4() {
 # images stay here: each one is the include-bin input of the next self-host
 # compile (src/compiler_embedded_stdlib_tlci_payload.tl), so the payload a stage
 # embeds is the one its predecessor built.
+BOOTSTRAP_DEFER_FINAL_MUTATION_IMAGE=0
+
+bootstrap_stage3_compile() {
+    bootstrap_step stage2 compile run_bootstrap_compile_only "stage2 -> stage3.s" "$STAGE2_BIN" compile "$BOOTSTRAP_SRC" -o "$STAGE3_ASM" --target "$BOOTSTRAP_TARGET" $(native_target_cfg_args) $(bootstrap_extra_cfg_args) --cfg compiler-build-identity --cfg embedded-stdlib-tlci --stdlib-root "$BOOTSTRAP_COMPILER_ROOT" --opt-level 2 --no-prebuilt-stdlib
+}
+
+bootstrap_stage3_join_bg() {
+    bootstrap_join_bg "stage2 witness/smoke/image" "$_s2_aux_timing" "$_s2_aux_out" "$_s2_aux_err"
+}
+
+bootstrap_stage3_sync_image() {
+    sync_bootstrap_embedded_dir "$1" "$2"
+}
+
+bootstrap_stage3_after_sync() {
+    bootstrap_mutation_step stage2 snapshot \
+        bootstrap_tlci_mutation_snapshot stage2 "$STAGE2_BIN"
+}
+
+bootstrap_stage3_record() {
+    record_bootstrap_compile "stage2 -> stage3.s" "$STAGE2_BIN" compile "$BOOTSTRAP_SRC" -o "$STAGE3_ASM" --target "$BOOTSTRAP_TARGET" $(native_target_cfg_args) $(bootstrap_extra_cfg_args) --cfg compiler-build-identity --cfg embedded-stdlib-tlci --stdlib-root "$BOOTSTRAP_COMPILER_ROOT" --opt-level 2 --no-prebuilt-stdlib
+}
+
 bootstrap_compiler_phase() {
     echo "[bootstrap] stage0 -> stage1.s"
     bootstrap_step stage0 compile run_bootstrap_compile "stage0 -> stage1.s" "$COMPILER" compile "$BOOTSTRAP_SRC" -o "$STAGE1_ASM" --target "$BOOTSTRAP_TARGET" $(native_target_cfg_args) $(bootstrap_extra_cfg_args) --cfg compiler-build-identity --stdlib-root "$BOOTSTRAP_STDLIB_ROOT" --stdlib-root "$BOOTSTRAP_COMPILER_ROOT" --opt-level 2
@@ -767,33 +882,87 @@ bootstrap_compiler_phase() {
     bootstrap_step stage1 link assemble_seed_output_and_link "$COMPILER" "stage1" "$STAGE1_ASM" "$STAGE1_OBJ" "$STAGE1_BIN"
 
     if [ "$BOOTSTRAP_SKIP_CLI_SMOKE" -eq 0 ]; then
-        bootstrap_step stage1 cli-smoke check_stage1_compile_cli
+        _s1_smoke_timing="$WORKDIR/bg-stage1-cli-smoke.timing"
+        _s1_smoke_out="$WORKDIR/bg-stage1-cli-smoke.stdout"
+        _s1_smoke_err="$WORKDIR/bg-stage1-cli-smoke.stderr"
+        : > "$_s1_smoke_timing"
+        (
+            bootstrap_bg_install_traps
+            if ci_timing_enabled; then
+                TYPELISP_CI_TIMING_FILE=$_s1_smoke_timing
+            fi
+            bootstrap_step stage1 cli-smoke check_stage1_compile_cli
+        ) > "$_s1_smoke_out" 2> "$_s1_smoke_err" &
+        BOOTSTRAP_BG_PID=$!
     fi
 
     bootstrap_step stage1 image build_bootstrap_embedded_stdlib "$STAGE1_BIN"
-    bootstrap_mutation_step stage1 snapshot \
-        bootstrap_tlci_mutation_snapshot stage1 "$STAGE1_BIN"
-    bootstrap_mutation_step stage1 witness bootstrap_tlci_mutation_source_route
+
+    if [ "$BOOTSTRAP_SKIP_CLI_SMOKE" -eq 0 ]; then
+        bootstrap_join_bg "stage1 cli-smoke" "$_s1_smoke_timing" "$_s1_smoke_out" "$_s1_smoke_err"
+    fi
+
+    # Stage1 snapshot and interpreted-source mutation witness only read the
+    # freshly built stage1 image and source tree, so overlap them beside
+    # stage1 -> stage2.s (one tiny check process beside one compiler build).
+    if [ "$BOOTSTRAP_TLCI_MUTATION" -eq 1 ]; then
+        _s1_mut_timing="$WORKDIR/bg-stage1-mutation.timing"
+        _s1_mut_out="$WORKDIR/bg-stage1-mutation.stdout"
+        _s1_mut_err="$WORKDIR/bg-stage1-mutation.stderr"
+        : > "$_s1_mut_timing"
+        (
+            bootstrap_bg_install_traps
+            if ci_timing_enabled; then
+                TYPELISP_CI_TIMING_FILE=$_s1_mut_timing
+            fi
+            bootstrap_mutation_step stage1 snapshot \
+                bootstrap_tlci_mutation_snapshot stage1 "$STAGE1_BIN"
+            bootstrap_mutation_step stage1 witness bootstrap_tlci_mutation_source_route
+        ) > "$_s1_mut_out" 2> "$_s1_mut_err" &
+        BOOTSTRAP_BG_PID=$!
+    fi
 
     echo "[bootstrap] stage1 -> stage2.s"
     bootstrap_step stage1 compile run_bootstrap_compile "stage1 -> stage2.s" "$STAGE1_BIN" compile "$BOOTSTRAP_SRC" -o "$STAGE2_ASM" --target "$BOOTSTRAP_TARGET" $(native_target_cfg_args) $(bootstrap_extra_cfg_args) --cfg compiler-build-identity --cfg embedded-stdlib-tlci --stdlib-root "$BOOTSTRAP_STDLIB_ROOT" --stdlib-root "$BOOTSTRAP_COMPILER_ROOT" --opt-level 2 --no-prebuilt-stdlib
 
-    bootstrap_step stage2 link assemble_and_link_stage2
-    bootstrap_mutation_step stage2 witness bootstrap_tlci_mutation_native_route
-
-    if [ "$BOOTSTRAP_SKIP_CLI_SMOKE" -eq 0 ]; then
-        bootstrap_step stage2 cli-smoke check_stage2_embedded_stdlib
+    if [ "$BOOTSTRAP_TLCI_MUTATION" -eq 1 ]; then
+        bootstrap_join_bg "stage1 mutation snapshot/witness" "$_s1_mut_timing" "$_s1_mut_out" "$_s1_mut_err"
     fi
 
-    bootstrap_step stage2 image build_bootstrap_stage2_image
-    bootstrap_mutation_step stage2 snapshot \
-        bootstrap_tlci_mutation_snapshot stage2 "$STAGE2_BIN"
+    bootstrap_step stage2 link assemble_and_link_stage2
+
+    # Overlap stage2 witness, CLI smoke, and the stage2 embedded-stdlib image
+    # build (isolated workdir) concurrently with stage2 -> stage3.s (at most 2
+    # concurrent compiler builds inside the 6,400 MiB gate budget). stage2 ->
+    # stage3.s reads the untouched stage1 image; once both finish we verify
+    # byte equality with stage2's image and recompile stage2 -> stage3.s if the
+    # embedded image bytes ever changed, recording stage3 once for the final
+    # stage3.s.
+    _s2_img_dir="$WORKDIR/stage2-image-build"
+    _s2_img_out="$_s2_img_dir/stdlib.tlci"
+    mkdir -p "$_s2_img_dir"
+    _s2_aux_timing="$WORKDIR/bg-stage2-aux.timing"
+    _s2_aux_out="$WORKDIR/bg-stage2-aux.stdout"
+    _s2_aux_err="$WORKDIR/bg-stage2-aux.stderr"
+    : > "$_s2_aux_timing"
+    (
+        bootstrap_bg_install_traps
+        if ci_timing_enabled; then
+            TYPELISP_CI_TIMING_FILE=$_s2_aux_timing
+        fi
+        bootstrap_mutation_step stage2 witness bootstrap_tlci_mutation_native_route
+        if [ "$BOOTSTRAP_SKIP_CLI_SMOKE" -eq 0 ]; then
+            bootstrap_step stage2 cli-smoke check_stage2_embedded_stdlib
+        fi
+        bootstrap_step stage2 image build_bootstrap_stage2_image "$_s2_img_dir" "$_s2_img_out"
+    ) > "$_s2_aux_out" 2> "$_s2_aux_err" &
+    BOOTSTRAP_BG_PID=$!
 
     echo "[bootstrap] stage2 -> stage3.s"
     # stage2+ compile with the embedded stdlib (no stdlib root): the byte-equal
     # fixpoint against stage2.s (built from the on-disk stdlib) is the parity
     # gate for the embedded source payload and the native macro route.
-    bootstrap_step stage2 compile run_bootstrap_compile "stage2 -> stage3.s" "$STAGE2_BIN" compile "$BOOTSTRAP_SRC" -o "$STAGE3_ASM" --target "$BOOTSTRAP_TARGET" $(native_target_cfg_args) $(bootstrap_extra_cfg_args) --cfg compiler-build-identity --cfg embedded-stdlib-tlci --stdlib-root "$BOOTSTRAP_COMPILER_ROOT" --opt-level 2 --no-prebuilt-stdlib
+    bootstrap_run_stage3_speculative "$_s2_img_dir" "$_s2_img_out"
 
     bootstrap_step stage3 link assemble_compiler_output_and_link "$STAGE2_BIN" "stage3" "$STAGE3_ASM" "$STAGE3_OBJ" "$STAGE3_BIN"
 
@@ -803,11 +972,13 @@ bootstrap_compiler_phase() {
         stage4) bootstrap_step stage4 object-parity cmp "$STAGE3_OBJ" "$STAGE4_OBJ" || return $? ;;
     esac
     echo "[bootstrap] converged objects are identical"
-    bootstrap_mutation_step "$BOOTSTRAP_COMPILER_STAGE" image \
-        build_bootstrap_embedded_stdlib "$BOOTSTRAP_COMPILER_BIN"
-    bootstrap_mutation_step "$BOOTSTRAP_COMPILER_STAGE" snapshot \
-        bootstrap_tlci_mutation_snapshot \
-        "$BOOTSTRAP_COMPILER_STAGE" "$BOOTSTRAP_COMPILER_BIN"
+    if [ "$BOOTSTRAP_DEFER_FINAL_MUTATION_IMAGE" -eq 0 ]; then
+        bootstrap_mutation_step "$BOOTSTRAP_COMPILER_STAGE" image \
+            build_bootstrap_embedded_stdlib "$BOOTSTRAP_COMPILER_BIN"
+        bootstrap_mutation_step "$BOOTSTRAP_COMPILER_STAGE" snapshot \
+            bootstrap_tlci_mutation_snapshot \
+            "$BOOTSTRAP_COMPILER_STAGE" "$BOOTSTRAP_COMPILER_BIN"
+    fi
 
     write_stage1_path
     publish_bootstrap_stage2_image
@@ -855,8 +1026,39 @@ case "$BOOTSTRAP_PHASE" in
     compiler) bootstrap_compiler_phase ;;
     parity) bootstrap_parity_phase ;;
     *)
+        if [ "$BOOTSTRAP_TLCI_MUTATION" -eq 1 ]; then
+            BOOTSTRAP_DEFER_FINAL_MUTATION_IMAGE=1
+        fi
         bootstrap_compiler_phase
-        bootstrap_parity_phase
+        if [ "$BOOTSTRAP_DEFER_FINAL_MUTATION_IMAGE" -eq 1 ]; then
+            _sfinal_img_dir="$WORKDIR/$BOOTSTRAP_COMPILER_STAGE-image-build"
+            _sfinal_img_out="$_sfinal_img_dir/stdlib.tlci"
+            mkdir -p "$_sfinal_img_dir"
+            _sfinal_timing="$WORKDIR/bg-$BOOTSTRAP_COMPILER_STAGE-mutation-image.timing"
+            _sfinal_out="$WORKDIR/bg-$BOOTSTRAP_COMPILER_STAGE-mutation-image.stdout"
+            _sfinal_err="$WORKDIR/bg-$BOOTSTRAP_COMPILER_STAGE-mutation-image.stderr"
+            : > "$_sfinal_timing"
+            (
+                bootstrap_bg_install_traps
+                if ci_timing_enabled; then
+                    TYPELISP_CI_TIMING_FILE=$_sfinal_timing
+                fi
+                bootstrap_mutation_step "$BOOTSTRAP_COMPILER_STAGE" image \
+                    build_bootstrap_embedded_stdlib "$BOOTSTRAP_COMPILER_BIN" \
+                    "$_sfinal_img_dir" "$_sfinal_img_out"
+                bootstrap_mutation_step "$BOOTSTRAP_COMPILER_STAGE" snapshot \
+                    bootstrap_tlci_mutation_snapshot \
+                    "$BOOTSTRAP_COMPILER_STAGE" "$BOOTSTRAP_COMPILER_BIN" \
+                    "$_sfinal_img_dir" "$_sfinal_img_out"
+            ) > "$_sfinal_out" 2> "$_sfinal_err" &
+            BOOTSTRAP_BG_PID=$!
+            bootstrap_parity_phase
+            bootstrap_join_bg "$BOOTSTRAP_COMPILER_STAGE mutation image/snapshot" \
+                "$_sfinal_timing" "$_sfinal_out" "$_sfinal_err"
+            sync_bootstrap_embedded_dir "$_sfinal_img_dir" "$_sfinal_img_out"
+        else
+            bootstrap_parity_phase
+        fi
         ;;
 esac
 echo "bootstrap fixpoint check passed"

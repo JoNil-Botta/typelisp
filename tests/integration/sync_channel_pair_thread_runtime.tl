@@ -64,28 +64,30 @@
 (define (sync-pair-integration-producer [ctx : i64]) : i64
   (match (sync-pair-integration-share-from-ctx ctx)
     [(ShareErr) -1]
-    [(Shared channel)
-      (let
-        [base : i64
-          (sync-pair-integration-read-i64 ctx (pairs.raw-field-count))]
-        [count : i64
-          (sync-pair-integration-read-i64 ctx (+ (pairs.raw-field-count) 1))]
-        [i : i64 0]
-        [sum : i64 0]
-        [ok : bool true]
-        (while (and ok (< i count))
-          (let
-            [message : Pair (Pair (+ base i) i)]
-            [value : i64 (sync-pair-integration-message-sum message)]
-            (if (sync-pair-integration-send-ok?
-              (pairs.send (& channel) message))
-              (begin
-                (set! sum (+ sum value))
-                (set! i (+ i 1)))
-              (set! ok false))))
-        (if ok
-          sum
-          -1))]))
+    [(Shared channel-owned)
+      (with
+        ([channel channel-owned pairs.release])
+        (let
+          [base : i64
+            (sync-pair-integration-read-i64 ctx (pairs.raw-field-count))]
+          [count : i64
+            (sync-pair-integration-read-i64 ctx (+ (pairs.raw-field-count) 1))]
+          [i : i64 0]
+          [sum : i64 0]
+          [ok : bool true]
+          (while (and ok (< i count))
+            (let
+              [message : Pair (Pair (+ base i) i)]
+              [value : i64 (sync-pair-integration-message-sum message)]
+              (if (sync-pair-integration-send-ok?
+                (pairs.send (& channel) message))
+                (begin
+                  (set! sum (+ sum value))
+                  (set! i (+ i 1)))
+                (set! ok false))))
+          (if ok
+            sum
+            -1)))]))
 
 (define (sync-pair-integration-join-code [result : ThreadJoinResult]) : i64
   (match result
@@ -203,4 +205,7 @@
 (define (main) : i64
   (match (pairs.create 8)
     [(CreateErr _) 1]
-    [(CreateOk channel) (sync-pair-integration-run (& channel))]))
+    [(CreateOk channel-owned)
+      (with
+        ([channel channel-owned pairs.release])
+        (sync-pair-integration-run (& channel)))]))

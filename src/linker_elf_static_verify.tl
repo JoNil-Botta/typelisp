@@ -1,4 +1,5 @@
 ;; Read back the serialized headers before granting the caller executable bytes.
+(import linker_elf_static_dwarf_profile as dwarf)
 (import linker_elf_static_layout as layout)
 (import linker_elf_static_build_id as build_id)
 (import linker_elf_static_input as input)
@@ -6,6 +7,7 @@
 (import stdlib.byte_reader as reader)
 (import stdlib.byte_le as le)
 (import stdlib.iterator)
+(import stdlib.string)
 
 (define (load-span?
   [p : (& p layout.Plan)]
@@ -50,8 +52,12 @@
         (= (le.read-u16 image 54) 56)
         (= (le.read-u16 image 56) p.headers)
         (= (le.read-u16 image 58) 64)
-        (= (le.read-u16 image 60) 10)
-        (= (le.read-u16 image 62) 9))
+        (=
+          (le.read-u16 image 60)
+          (+ (+ (layout.last-class p) 4) (array-length p.debug)))
+        (=
+          (le.read-u16 image 62)
+          (+ (+ (layout.last-class p) 3) (array-length p.debug))))
       (return (Err "invalid static ELF header")))
     (let
       [sh : i64 (le.read-u64 image 40)]
@@ -63,7 +69,9 @@
         (and
           (or (= p.headers 6) (= p.headers 7))
           (reader.range-present? n note build_id.note-size)
-          (= sh (- n 640))
+          (=
+            sh
+            (- n (* 64 (+ (+ (layout.last-class p) 4) (array-length p.debug)))))
           (>= sh (+ note build_id.note-size))
           (= (% sh 8) 0))
         (return (Err "invalid static ELF header table span")))
@@ -139,7 +147,7 @@
                     (= file 0)
                     (= mem (- tls.end tls.start)))
                   (return (Err "invalid PT_TLS"))))])))
-      (for [i (iterator.range 1 7)]
+      (for [i (iterator.range 1 (+ (layout.last-class p) 1))]
         (let
           [at : i64 (+ sh (* i 64))]
           [r : (& p layout.Range) (& (array-ref p.ranges i))]
@@ -147,8 +155,8 @@
             (if (> r.alignment 0)
               r.alignment
               1)]
-          [file-backed : bool (< i input.bss)]
-          [perms : (Array i64 7) (array 0 6 2 2 3 3 1027)]
+          [file-backed : bool (and (!= i input.bss) (!= i input.tbss))]
+          [perms : (Array i64 10) (array 0 6 2 2 3 3 1027 2 2 2)]
           (unless
             (and
               (=
@@ -169,7 +177,10 @@
             (return (Err "invalid static ELF allocated section")))
           (let
             [segment : i64
-              (cond [(= i input.code) 2] [(>= i input.data) 3] [else 1])]
+              (cond
+                [(= i input.code) 2]
+                [(and (>= i input.data) (<= i input.tbss)) 3]
+                [else 1])]
             [ph : i64 (+ 64 (* segment 56))]
             [base : i64 (- (le.read-u64 image (+ ph 16)) layout.image-base)]
             [size : i64
@@ -184,8 +195,9 @@
               (and (>= r.start base) (<= r.end (+ base size)))
               (return (Err "ELF section outside load segment"))))))
       (let
-        [sym : i64 (+ sh 512)]
-        [str : i64 (+ sh 576)]
+        [sym : i64
+          (+ sh (* 64 (+ (+ (layout.last-class p) 2) (array-length p.debug))))]
+        [str : i64 (+ sym 64)]
         [so : i64 (le.read-u64 image (+ sym 24))]
         [sz : i64 (le.read-u64 image (+ sym 32))]
         [st : i64 (le.read-u64 image (+ str 24))]
@@ -193,7 +205,9 @@
         (unless
           (and
             (= (le.read-u32 image (+ sym 4)) 2)
-            (= (le.read-u32 image (+ sym 40)) 9)
+            (=
+              (le.read-u32 image (+ sym 40))
+              (+ (+ (layout.last-class p) 3) (array-length p.debug)))
             (= (le.read-u64 image (+ sym 56)) 24)
             (= (% sz 24) 0)
             (> sz 0)
@@ -206,6 +220,40 @@
             (= (le.byte-le-at image st) 0)
             (= (le.byte-le-at image (- (+ st ss) 1)) 0))
           (return (Err "invalid static ELF symbol tables")))
+        (let
+          [cursor (array-ref p.ranges input.data).end]
+          (for [i (iterator.range 0 (array-length p.debug))]
+            (let
+              [at (+ sh (* 64 (+ (+ (layout.last-class p) 2) i)))]
+              [part : (& p layout.DebugSection) (& (array-ref p.debug i))]
+              [size (array-length part.bytes)]
+              [name (dwarf.name part.slot)]
+              [key (le.read-u32 image at)]
+              [len (string-length (& name))]
+              (unless
+                (and
+                  (= (le.read-u32 image (+ at 4)) 1)
+                  (= (le.read-u64 image (+ at 8)) 0)
+                  (= (le.read-u64 image (+ at 16)) 0)
+                  (= (le.read-u64 image (+ at 24)) cursor)
+                  (= (le.read-u64 image (+ at 32)) size)
+                  (= (le.read-u64 image (+ at 40)) 0)
+                  (= (le.read-u64 image (+ at 48)) 1)
+                  (= (le.read-u64 image (+ at 56)) 0)
+                  (reader.range-present? so cursor size)
+                  (reader.range-present? ss key (+ len 1))
+                  (= (le.byte-le-at image (+ st (+ key len))) 0))
+                (return (Err "invalid DWARF section header")))
+              (for [j (iterator.range 0 len)]
+                (unless
+                  (=
+                    (le.byte-le-at image (+ st (+ key j)))
+                    (cast (string.char-at (& name) j) : i64))
+                  (return (Err "invalid DWARF section name"))))
+              (+= cursor size)))
+          (unless
+            (= so (layout.align cursor 8))
+            (return (Err "invalid ELF metadata extent"))))
         (let
           [first : i64 (le.read-u32 image (+ sym 44))]
           (unless
@@ -226,7 +274,7 @@
                     (and (= index 0) (= value 0))
                     (return (Err "invalid ELF null symbol")))]
                 [(= index 65521) unit]
-                [(and (>= index 1) (<= index 6))
+                [(and (>= index 1) (<= index (layout.last-class p)))
                   (let
                     [r : (& p layout.Range) (& (array-ref p.ranges index))]
                     [base : i64

@@ -666,10 +666,11 @@ binding's type, interned in lowering order into a job-owned
 in `compiler_ir_types.tl`) are dense and preordered: scalars; structs and
 tuples with field offsets and register-resident words; enums with an i64 tag
 at offset 0 and variants in declaration (tag) order with payload offsets;
-fixed arrays; pointers; `{data, len}` views for borrowed Slices and bytes;
-handles to a `{data, len}` header for String, str, dynamic arrays and borrows
-of str or a dynamic array; function pointers; and forward nodes, so a nominal
-type reached again while its own layout is being built never forms a cycle.
+fixed arrays; pointers; inline `{data, len}` descriptors for `String`, dynamic
+arrays, and borrowed Slices and bytes; function pointers; and forward nodes.
+A forward node prevents cycles when building a recursive nominal type.
+The `String` descriptor records a `Ptr u8` at byte 0 and an `i64` at byte 8.
+A borrow of `str` points to that descriptor layout.
 Every struct and enum layout comes from `tc-inline-aggregate-layout-for-id`,
 and tuple offsets follow lowering's own addressing. `--debug --verify-ir`
 re-checks each node against independent typechecker queries (type size and
@@ -2027,7 +2028,10 @@ unchanged, including when same-value coalescing admits overlapping members.
 
 A parameter's incoming-register pin is revalidated against the coalesced
 class's exclusions as well as its live ranges. A blocked outgoing argument
-cannot inherit a parameter pin through a phi or copy. Tail calls have no
+cannot inherit a parameter pin through a phi or copy. A memory-rule argument
+stays out of its source's coalesce class, so its phi or copy stores the source
+into the argument's own frame slot before the call is marshalled, and the
+source parameter may keep its pin. Tail calls have no
 live-after survival constraint, but their argument marshalling must still read
 each source before an argument-register write can destroy it.
 A one-instruction all-GP tail forwarder shares ordinary calls' bounded
@@ -2078,8 +2082,11 @@ as function boundaries, using the same closing-line classifier as abort-stub
 placement. Outlined blocks remain inside the function's debug and unwind range.
 The Linux opt0 assembler places parameter locations only after entry spills.
 It resolves their rbp-relative homes against the same CFA row used for
-unwinding, and excludes the instructions after each frame teardown. The CU
-declaration files and line rows use the same path index, including remapping.
+unwinding, and excludes the instructions after each frame teardown. Source
+type graph IDs survive ABI lowering alongside physical parameter order.
+Struct DIEs take member offsets from that graph. Their locations use the
+same stack slots as the prologue, including two-piece groups and pointer
+slots that still address a by-value source binding. The CU declaration files and line rows use the same path index, including remapping.
 Final scavenger intervals still describe the
 final emitted IR at instruction precision. Call-hole retry context retains its
 edge-precise liveness while candidate rewrites still consume it. These lifetimes

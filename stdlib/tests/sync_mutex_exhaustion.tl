@@ -7,7 +7,9 @@
 (define (create-fails?) : bool
   (match (mutex_i64.create 1)
     [(CreateErr _) true]
-    [(CreateOk _) false]))
+    [(CreateOk unexpected)
+      (mutex_i64.release unexpected)
+      false]))
 
 (define (poison! [states : (MutPtr i64)] [capacity : i64]) : unit
   (unsafe

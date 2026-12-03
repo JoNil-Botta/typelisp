@@ -575,7 +575,8 @@
 (define (ir-text-callee-symbol! [cur : (&mut cur IrTextCursor)]) : i64
   (ir-text-symbol (ir-text-word! cur "(")))
 
-;; The vector and mask families: `vector_<binop>`, `vector_prefix_<op>`,
+;; The vector and mask families: `vector_<binop>`, `vector_<unop>`,
+;; `vector_prefix_<op>`,
 ;; `vector_reduce_<op>`, `vector_compare_<binop>`, `mask_<op>`.
 (define (ir-text-lane-instr!
   [cur : (&mut cur IrTextCursor)]
@@ -629,6 +630,15 @@
                 rhs
                 lanes
                 ty)))))]
+    [(and
+        (string.is-string-prefix-at op "vector_" 0)
+        (>= (ir-text-unop-index (& (ir-text-after op "vector_"))) 0))
+      (let
+        [un-op : ir.CompilerIrUnOp
+          (ir-text-unop (ir-text-unop-index (& (ir-text-after op "vector_"))))]
+        [src : ir.CompilerIrValue (ir-text-value! cur)]
+        [lanes : i64 (ir-text-lanes! cur)]
+        (ir.ir-instr-vector-un-op dst un-op src lanes (ir-text-typed! cur)))]
     [(string.is-string-prefix-at op "vector_" 0)
       (let
         [name : String (ir-text-after op "vector_")]

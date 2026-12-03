@@ -20,6 +20,7 @@
 (import stdlib.fs)
 (import stdlib.io)
 (import stdlib.process)
+(import stdlib.process_harness as harness)
 (import stdlib.random)
 (import stdlib.hashmap)
 (import (hashmap.hashmap i64 i64) as tltest_name_map)
@@ -31,6 +32,7 @@
 (import build_run_core)
 (import compiler_ast_types as ast)
 (import compiler_builtin_ids as cbi)
+(import compiler_parse_core as parser)
 (import compiler_check_core)
 (import compiler_diagnostic as cdiag)
 (import compiler_driver_core as driver)
@@ -47,9 +49,13 @@
 (import compiler_typecheck_api)
 (import compiler_typecheck_core as tc_core)
 (import stdlib.string)
+(import stdlib.time)
 (import source_text_core as source_text)
 (import stdlib.str_cat_runtime as str_cat)
 (import sym_i64_env)
+
+(include-str tltest-protocol-source "../stdlib/process_harness_record.tl")
+(include-str tltest-child-source "test_harness_child.tl")
 
 (defenum TestMode
   (Run)
@@ -91,7 +97,19 @@
 (clone_gen.gen-clone InlineTestSelection)
 
 (defenum InlineTest
-  (Case String String i64 i64 i64 i64 String i64 i64 InlineTestSelection))
+  (Case
+    String
+    String
+    i64
+    i64
+    i64
+    i64
+    String
+    i64
+    i64
+    InlineTestSelection
+    i64
+    String))
 
 (clone_gen.gen-clone InlineTest)
 
@@ -99,7 +117,7 @@
   (Collect ast.AstDeclList ast.AstDeclPathList (__tl_dyn-array InlineTest)))
 
 (defenum InlineHarness
-  (Harness ast.AstProgram ast.AstDeclPathList i64))
+  (Harness ast.AstProgram ast.AstDeclPathList i64 (__tl_dyn-array InlineTest)))
 
 (defenum InlineRuntimeDecls
   (Decls ast.AstDeclList ast.AstDeclPathList))
@@ -139,9 +157,26 @@
   (graph-debug bool)
   (paths cli_option.CompilerInvocationPaths))
 
+(defenum TestOutputPolicy
+  (Failures)
+  (All)
+  (None))
+
+(defstruct TestExecutionSettings
+  (isolation-set bool)
+  (in-process bool)
+  (timeout-ms i64)
+  (suite-timeout-ms i64)
+  (suite-start-ms i64)
+  (output-policy-set bool)
+  (output-policy TestOutputPolicy)
+  (fail-fast bool)
+  (halted bool))
+
 (defstruct TestInvocation
   (tool TestToolSettings)
-  (compiler TestCompilerInputs))
+  (compiler TestCompilerInputs)
+  (execution TestExecutionSettings))
 
 (define (tltest-invocation-with-paths
   [paths : cli_option.CompilerInvocationPaths]) : TestInvocation
@@ -165,7 +200,8 @@
       (cli_svec.new)
       (cli_svec.new)
       false
-      paths)))
+      paths)
+    (TestExecutionSettings false false 0 0 0 false Failures false false)))
 
 (define (tltest-invocation) : TestInvocation
   (tltest-invocation-with-paths (cli_option.compiler-invocation-paths)))
@@ -200,6 +236,67 @@
     (if ok
       (Ok value)
       (Err "test: --seed expects an unsigned 64-bit decimal integer"))))
+
+(define (tltest-execution-option!
+  [settings : (&mut TestExecutionSettings)]
+  [args : (&mut cli_option.CliArgs)])
+  (:cold) : bool
+  (cond
+    [(string.eq args.name "--isolation")
+      (let
+        [value : String (cli_option.cli-args-value args)]
+        (cond
+          [settings.isolation-set
+            (cli_option.cli-args-fail! args "test: duplicate --isolation")]
+          [(or (string.eq value "process") (string.eq value "in-process"))
+            (set! settings.isolation-set true)
+            (set! settings.in-process (string.eq value "in-process"))]
+          [else
+            (cli_option.cli-args-fail!
+              args
+              "test: --isolation expects process or in-process")]))
+      true]
+    [(or
+      (string.eq args.name "--timeout-ms")
+      (string.eq args.name "--suite-timeout-ms"))
+      (let
+        [suite? : bool (string.eq args.name "--suite-timeout-ms")]
+        [milliseconds : i64
+          (parser.parse-positive-test-timeout-ms
+            (cli_option.cli-args-value args))]
+        (cond
+          [(= milliseconds 0)
+            (cli_option.cli-args-fail!
+              args
+              "test: timeout must be a positive signed 64-bit integer")]
+          [(if suite?
+              (> settings.suite-timeout-ms 0)
+              (> settings.timeout-ms 0))
+            (cli_option.cli-args-fail! args "test: duplicate timeout option")]
+          [suite? (set! settings.suite-timeout-ms milliseconds)]
+          [else (set! settings.timeout-ms milliseconds)]))
+      true]
+    [(string.eq args.name "--show-output")
+      (let
+        [value : String (cli_option.cli-args-value args)]
+        (cond
+          [settings.output-policy-set
+            (cli_option.cli-args-fail! args "test: duplicate --show-output")]
+          [(string.eq value "failures") (set! settings.output-policy Failures)]
+          [(string.eq value "all") (set! settings.output-policy All)]
+          [(string.eq value "none") (set! settings.output-policy None)]
+          [else
+            (cli_option.cli-args-fail!
+              args
+              "test: --show-output expects failures, all, or none")])
+        (set! settings.output-policy-set true))
+      true]
+    [(string.eq args.name "--fail-fast")
+      (if settings.fail-fast
+        (cli_option.cli-args-fail! args "test: duplicate --fail-fast")
+        (set! settings.fail-fast true))
+      true]
+    [else false]))
 
 (define (tltest-u64-decimal [value : u64])
   (:cold) : String
@@ -345,6 +442,10 @@
 (define (tltest-runtime-suite-begin-id)
   (:cold) : i64
   (ci.intern "runtime-test-suite-begin!"))
+
+(define (tltest-runtime-suite-output-id)
+  (:cold) : i64
+  (ci.intern "runtime-test-suite-begin-with-output!"))
 
 (define (tltest-runtime-case-begin-id)
   (:cold) : i64
@@ -544,7 +645,8 @@
           "--stdlib-root <dir> --cfg <name> --target <target> --debug|-g|--backtrace --opt-level <0|1|2|s> -Os
            --check --list --filter <substring> --exact <name> --include-ignored
            --include-slow --shuffle --seed <u64> --backend-mode <mode>
-           --manifest-path <file> --batch <file> --combined --prefix-cache-stats "
+           --manifest-path <file> --batch <file> --combined --prefix-cache-stats
+           --isolation <mode> --timeout-ms <ms> --suite-timeout-ms <ms> --show-output <policy> --fail-fast "
           (cli_option.cli-package-profile-options)
           (tli_cli.tli-sysroot-cli-options))
         start
@@ -562,6 +664,8 @@
         [(cli_option.cli-package-profile-option! (&mut options) (&mut args))
           unit]
         [(cli_option.cli-compile-option! (&mut options) (&mut args)) unit]
+        [(tltest-execution-option! (&mut invocation.execution) (&mut args))
+          unit]
         [(string.eq args.name "--check")
           (if invocation.tool.list-only
             (cli_option.cli-args-fail!
@@ -674,6 +778,13 @@
           [(Some _) true]
           [(No) false]))
       (cli_option.cli-option-validate-target-cfg! (&mut args) (& options) false))
+    (when
+      (and
+        invocation.execution.in-process
+        (> invocation.execution.timeout-ms 0))
+      (cli_option.cli-args-fail!
+        (&mut args)
+        "test: --timeout-ms requires process isolation"))
     (if args.failed
       (Err args.error)
       (tltest-config-finish
@@ -729,7 +840,7 @@
       true)))
 
 (define (tltest-test-selection-with
-  [metadata : ast.AstTestMetadata]
+  [metadata : (& ast.AstTestMetadata)]
   [include-ignored : bool]
   [include-slow : bool])
   (:cold) : InlineTestSelection
@@ -746,7 +857,7 @@
         Run)]))
 
 (define (tltest-test-selection
-  [metadata : ast.AstTestMetadata]
+  [metadata : (& ast.AstTestMetadata)]
   [invocation : (& TestInvocation)])
   (:cold) : InlineTestSelection
   (tltest-test-selection-with
@@ -883,7 +994,9 @@
                         private-name
                         private-id
                         (tltest-private-call-id current-module private-id)
-                        (tltest-test-selection metadata invocation))))
+                        (tltest-test-selection metadata invocation)
+                        (ast.ast-test-metadata-timeout-ms metadata)
+                        (ast.ast-test-metadata-should-fail metadata))))
                   unit)]
               [(Module name)
                 (set! current-module name)
@@ -939,16 +1052,19 @@
 (define (tltest-list-line [test : InlineTest])
   (:cold) : String
   (match test
-    [(Case name path _ _ line _ _ _ _ selection)
+    [(Case name path _ _ line _ _ _ _ selection _ expected)
       (str_cat.str-cat
         name
         " "
         (tltest-location (& path) line)
         " "
         (match selection
-          [(Run) "[run]\n"]
-          [(SlowSkipped) "[slow-skipped]\n"]
-          [(Ignored reason) (str_cat.str-cat "[ignored: " reason "]\n")]))]))
+          [(Run) "[run]"]
+          [(SlowSkipped) "[slow-skipped]"]
+          [(Ignored reason) (str_cat.str-cat "[ignored: " reason "]")])
+        (if (string.eq expected "")
+          "\n"
+          (str_cat.str-cat " [should-fail: " expected "]\n")))]))
 
 (define (tltest-list-tests-from [tests : (__tl_dyn-array InlineTest)])
   (:cold) : i64
@@ -1027,7 +1143,7 @@
 (define (tltest-running-line [test : (& InlineTest)])
   (:cold) : String
   (match test
-    [(Case name path _ _ line _ _ _ _ _)
+    [(Case name path _ _ line _ _ _ _ _ _ _)
       (str_cat.str-cat
         "test "
         (string.copy name)
@@ -1038,13 +1154,13 @@
 (define (tltest-ok-line [test : (& InlineTest)])
   (:cold) : String
   (match test
-    [(Case name _ _ _ _ _ _ _ _ _)
+    [(Case name _ _ _ _ _ _ _ _ _ _ _)
       (str_cat.str-cat "ok " (string.copy name) "\n")]))
 
 (define (tltest-failed-line [test : (& InlineTest)])
   (:cold) : String
   (match test
-    [(Case name path _ _ line _ _ _ _ _)
+    [(Case name path _ _ line _ _ _ _ _ _ _)
       (str_cat.str-cat
         "FAILED "
         (string.copy name)
@@ -1332,6 +1448,234 @@
       [(Windows)
         (tltest-paths-with-print-runtime-count 4 runtime-path-id paths)])))
 
+(define (tltest-protocol-module-id)
+  (:cold) : i64
+  (ci.intern-generated-canonical-name "__tl_test_protocol"))
+
+(define (tltest-protocol-call-id [name : (& str)])
+  (:cold) : i64
+  (let
+    [owner : i64 (tltest-protocol-module-id)]
+    [leaf : i64 (ci.intern (string.copy name))]
+    (ci.intern-generated-canonical-qualified-name
+      (tc_core.tc-hygiene-global-context-name
+        (ci.intern-str owner)
+        (ci.intern-str leaf))
+      owner
+      leaf)))
+
+(define (tltest-add-protocol
+  [program : ast.AstProgram]
+  [paths : ast.AstDeclPathList]
+  [cfgs : sym_i64_env.SymI64Env])
+  (:cold) : InlineRuntimeDecls
+  (match (parser.parse-ast-source-with-cfg
+    (&
+      (str_cat.str-cat
+        (string.copy (& tltest-protocol-source))
+        (string.copy (& tltest-child-source))))
+    (cfg_core.compiler-cfg-enable cfgs "test-harness-fragment"))
+    [(Err message)
+      (io.panic
+        (str_cat.str-cat "test: invalid embedded harness protocol: " message))]
+    [(Ok parsed)
+      (match parsed
+        [(Program protocol)
+          (match program
+            [(Program program-decls)
+              (let
+                [decls : ast.AstDeclList (deref program-decls)]
+                [out-paths : ast.AstDeclPathList paths]
+                [module-id : i64 (tltest-protocol-module-id)]
+                (ast.ast-decl-list-push
+                  (&mut decls)
+                  (ast.ast-decl-module-id module-id))
+                (ast.ast-decl-list-append-from
+                  (&mut decls)
+                  (& (deref protocol))
+                  0)
+                (for [_i
+                  (iterator.range
+                    0
+                    (+ 1 (ast.ast-decl-list-len (& (deref protocol)))))]
+                  (ast.ast-decl-path-list-push-with-owner-and-provenance-id
+                    (&mut out-paths)
+                    "<generated test protocol>"
+                    module-id
+                    (tltest-generated-harness-provenance-id)))
+                (Decls decls out-paths))])])]))
+
+(define (tltest-int-expr [value : i64])
+  (:cold) : i64
+  (ast.ast-node-push (Literal (ast.ast-lit-int value))))
+
+(define (tltest-call-unary [name : i64] [arg : i64])
+  (:cold) : i64
+  (ast.ast-expr-call
+    (ast.ast-node-push (Var name))
+    (ast.ast-expr-cons arg (& (ast.ast-expr-list-new)))))
+
+(define (tltest-select-local [name : i64] [expr : i64] [body : i64])
+  (:cold) : i64
+  (ast.ast-expr-let
+    (ast.ast-let-binding-cons
+      (& (ast.ast-let-binding-id name (Some (I64)) expr))
+      (& (ast.ast-let-binding-list-new)))
+    body))
+
+;; The selected child writes a status only after the case and assertion
+;; boundary both return. Running names and summaries are coordinator output.
+(define (tltest-selected-case-expr [call-id : i64])
+  (:cold) : i64
+  (let
+    [begin-output : i64
+      (ast.ast-expr-call
+        (ast.ast-node-push
+          (Var (tltest-runtime-call-id (tltest-runtime-suite-output-id))))
+        (ast.ast-expr-cons
+          (tltest-call-expr-id (tltest-protocol-call-id "case-message-address"))
+          (&
+            (ast.ast-expr-cons
+              (tltest-call-expr-id
+                (tltest-protocol-call-id "case-message-capacity"))
+              (& (ast.ast-expr-list-new))))))]
+    [retain-output : i64
+      (ast.ast-expr-call
+        (ast.ast-node-push
+          (Var (tltest-protocol-call-id "retain-case-message!")))
+        (ast.ast-expr-cons
+          (tltest-runtime-call-expr-id
+            (ci.intern "runtime-test-output-byte-count"))
+          (&
+            (ast.ast-expr-cons
+              (tltest-runtime-call-expr-id
+                (ci.intern "runtime-test-output-exceeded?"))
+              (& (ast.ast-expr-list-new))))))]
+    [case-status : i64
+      (ast.ast-expr-if
+        (tltest-runtime-call-expr-id (tltest-runtime-case-finish-id))
+        (tltest-int-expr 1)
+        (tltest-int-expr 0))]
+    [body : ast.AstExprList (ast.ast-expr-list-new)]
+    (ast.ast-expr-list-push
+      (&mut body)
+      (ast.ast-node-push
+        (Unsafe (ast.ast-expr-cons begin-output (& (ast.ast-expr-list-new))))))
+    (ast.ast-expr-list-push (&mut body) (tltest-call-expr-id call-id))
+    (ast.ast-expr-list-push
+      (&mut body)
+      (tltest-runtime-call-expr-id (ci.intern "runtime-test-seal-output!")))
+    (ast.ast-expr-list-push (&mut body) retain-output)
+    (ast.ast-expr-list-push (&mut body) case-status)
+    (ast.ast-node-push (Begin body))))
+
+(define (tltest-selected-case-tree
+  [tests : (& (__tl_dyn-array InlineTest))]
+  [ordinal : i64]
+  [lo : i64]
+  [hi : i64])
+  (:cold) : i64
+  (cond
+    [(>= lo hi) (tltest-int-expr 2)]
+    [(= (+ lo 1) hi)
+      (match (& (array-ref tests lo))
+        [(Case _ _ _ _ _ _ _ _ call selection _ _)
+          (match selection
+            [(Run)
+              (ast.ast-expr-if
+                (ast.ast-expr-binary (Eq) ordinal (tltest-int-expr lo))
+                (tltest-selected-case-expr call)
+                (tltest-int-expr 2))]
+            [_ (tltest-int-expr 2)])])]
+    [else
+      (let
+        [mid : i64 (+ lo (/ (- hi lo) 2))]
+        (ast.ast-expr-if
+          (ast.ast-expr-binary (Lt) ordinal (tltest-int-expr mid))
+          (tltest-selected-case-tree tests ordinal lo mid)
+          (tltest-selected-case-tree tests ordinal mid hi)))]))
+
+(define (tltest-legacy-exprs-from
+  [tests : (& (__tl_dyn-array InlineTest))]
+  [ordinal : i64]
+  [out : ast.AstExprList])
+  (:cold) : ast.AstExprList
+  (if (< ordinal 0)
+    out
+    (match (& (array-ref tests ordinal))
+      [(Case _ _ _ _ _ _ _ _ call selection _ expected)
+        (match selection
+          [(Run)
+            (let
+              [index : i64 (tltest-int-expr ordinal)]
+              [start : i64
+                (tltest-call-unary
+                  (tltest-protocol-call-id "begin-legacy-case!")
+                  index)]
+              [finish : i64
+                (ast.ast-expr-call
+                  (ast.ast-node-push
+                    (Var (tltest-protocol-call-id "finish-legacy-case!")))
+                  (ast.ast-expr-cons
+                    index
+                    (&
+                      (ast.ast-expr-cons
+                        (tltest-selected-case-expr call)
+                        (&
+                          (ast.ast-expr-cons
+                            (ast.ast-node-push
+                              (Literal (Bool (not (string.eq expected "")))))
+                            (& (ast.ast-expr-list-new))))))))]
+              [body : i64
+                (ast.ast-node-push
+                  (Begin
+                    (ast.ast-expr-cons
+                      start
+                      (& (ast.ast-expr-cons finish (& (ast.ast-expr-list-new)))))))]
+              (tltest-legacy-exprs-from
+                tests
+                (- ordinal 1)
+                (ast.ast-expr-cons
+                  (ast.ast-expr-if
+                    (tltest-call-expr-id
+                      (tltest-protocol-call-id "legacy-halted?"))
+                    (ast.ast-node-push (Literal (Unit)))
+                    body)
+                  (& out))))]
+          [_ (tltest-legacy-exprs-from tests (- ordinal 1) out)])])))
+
+(define (tltest-legacy-exprs [tests : (& (__tl_dyn-array InlineTest))])
+  (:cold) : i64
+  (ast.ast-node-push
+    (Begin
+      (tltest-legacy-exprs-from
+        tests
+        (- (array-length tests) 1)
+        (ast.ast-expr-cons
+          (tltest-call-expr-id (tltest-protocol-call-id "legacy-status"))
+          (& (ast.ast-expr-list-new)))))))
+
+(define (tltest-file-runner-expr [tests : (& (__tl_dyn-array InlineTest))])
+  (:cold) : i64
+  (let
+    [name : i64 (ci.intern-generated-name "__tl_inline_ordinal")]
+    [ordinal : i64 (ast.ast-node-push (Var name))]
+    (tltest-select-local
+      name
+      (tltest-call-expr-id (tltest-protocol-call-id "selected-ordinal"))
+      (ast.ast-expr-if
+        (ast.ast-expr-binary (Eq) ordinal (tltest-int-expr -1))
+        (tltest-legacy-exprs tests)
+        (tltest-selected-case-tree tests ordinal 0 (array-length tests))))))
+
+(define (tltest-executable-main [body : i64])
+  (:cold) : ast.AstDecl
+  (ast.ast-decl-def-fn-id
+    (tltest-main-id)
+    (ast.ast-param-list-new)
+    (I64)
+    (tltest-call-unary (tltest-protocol-call-id "commit-status!") body)))
+
 (define (tltest-main-exprs-from
   [tests : (& (__tl_dyn-array InlineTest))]
   [index : i64]
@@ -1340,7 +1684,7 @@
   (if (< index 0)
     out
     (match (& (array-ref tests index))
-      [(Case _ _ _ _ _ _ _ _ call-id selection)
+      [(Case _ _ _ _ _ _ _ _ call-id selection _ _)
         (match selection
           [(Run)
             (tltest-main-exprs-from
@@ -1375,7 +1719,7 @@
     [count : i64 0]
     (for [index (iterator.range 0 (array-length tests))]
       (match (owned_view.compiler-owned-element-view tests index)
-        [(Case _ _ _ _ _ _ _ _ _ selection)
+        [(Case _ _ _ _ _ _ _ _ _ selection _ _)
           (let
             [kind : i64
               (match selection
@@ -1420,7 +1764,7 @@
   (if (< index 0)
     out
     (match (& (array-ref tests index))
-      [(Case _ _ module-id _ _ body _ private-id _ _)
+      [(Case _ _ module-id _ _ body _ private-id _ _ _ _)
         (tltest-test-decls-onto
           tests
           (- index 1)
@@ -1434,7 +1778,9 @@
                 body)
               out)))])))
 
-(define (tltest-main-decls [tests : (& tests (__tl_dyn-array InlineTest))])
+(define (tltest-main-decls
+  [tests : (& tests (__tl_dyn-array InlineTest))]
+  [executable? : bool])
   (:cold) : ast.AstDeclList
   (ast.ast-decl-cons
     (& (ast.ast-decl-module-id (tltest-empty-name-id)))
@@ -1451,7 +1797,18 @@
               (box (ast.ast-decl-span-fallback)))))
         (&
           (ast.ast-decl-cons
-            (& (tltest-main-decl tests))
+            (&
+              (if executable?
+                (tltest-executable-main
+                  (ast.ast-expr-if
+                    (ast.ast-expr-binary
+                      (Eq)
+                      (tltest-call-expr-id
+                        (tltest-protocol-call-id "selected-file"))
+                      (tltest-int-expr 0))
+                    (tltest-file-runner-expr tests)
+                    (tltest-int-expr 2)))
+                (tltest-main-decl tests)))
             (& (ast.ast-decl-list-new))))))))
 
 (define (tltest-main-paths [source : String])
@@ -1470,12 +1827,14 @@
         (tltest-generated-harness-provenance-id)
         (ast.ast-decl-path-list-new)))))
 
-(define (tltest-generated-test-decls [tests : (__tl_dyn-array InlineTest)])
+(define (tltest-generated-test-decls
+  [tests : (& (__tl_dyn-array InlineTest))]
+  [executable? : bool])
   (:cold) : ast.AstDeclList
   (tltest-test-decls-onto
-    (& tests)
+    tests
     (- (array-length tests) 1)
-    (tltest-main-decls (& tests))))
+    (tltest-main-decls tests executable?)))
 
 (define (tltest-generated-typecheck-decls
   [tests : (& tests (__tl_dyn-array InlineTest))])
@@ -1487,10 +1846,10 @@
 
 (define (tltest-generated-test-paths
   [source : String]
-  [tests : (__tl_dyn-array InlineTest)])
+  [tests : (& (__tl_dyn-array InlineTest))])
   (:cold) : ast.AstDeclPathList
   (tltest-test-paths-onto
-    (& tests)
+    tests
     (- (array-length tests) 1)
     (tltest-main-paths source)))
 
@@ -1510,7 +1869,7 @@
   (if (< index 0)
     out
     (match (& (array-ref tests index))
-      [(Case _ path module-id provenance-id _ _ _ _ _ _)
+      [(Case _ path module-id provenance-id _ _ _ _ _ _ _ _)
         (tltest-test-paths-onto
           tests
           (- index 1)
@@ -1866,7 +2225,7 @@
       (let
         [body : i64
           (match (& (array-ref tests i))
-            [(Case _ _ _ _ _ b _ _ _ _) b])]
+            [(Case _ _ _ _ _ b _ _ _ _ _ _) b])]
         (set! result (tltest-reach-mark-expr session body result))))
     result))
 
@@ -1919,7 +2278,17 @@
   (tltest-reach-mark-name-id
     (tltest-reach-mark-name-id
       (tltest-reach-mark-name-id
-        (tltest-reach-mark-name-id names (tltest-runtime-suite-begin-id))
+        (tltest-reach-mark-name-id
+          (tltest-reach-mark-name-id
+            (tltest-reach-mark-name-id
+              (tltest-reach-mark-name-id
+                (tltest-reach-mark-name-id
+                  names
+                  (tltest-runtime-suite-output-id))
+                (ci.intern "runtime-test-seal-output!"))
+              (ci.intern "runtime-test-output-byte-count"))
+            (ci.intern "runtime-test-output-exceeded?"))
+          (tltest-runtime-suite-begin-id))
         (tltest-runtime-case-begin-id))
       (tltest-runtime-case-finish-id))
     (tltest-runtime-suite-finish-id)))
@@ -2322,7 +2691,8 @@
   [source : String]
   [decls : ast.AstDeclList]
   [paths : ast.AstDeclPathList]
-  [invocation : (& TestInvocation)])
+  [invocation : (& TestInvocation)]
+  [executable? : bool])
   (:cold) : InlineHarness
   (match (tltest-collect source decls paths invocation)
     [(Collect runtime-decls runtime-paths tests)
@@ -2339,13 +2709,12 @@
               (ast.ast-program
                 (compiler_load.compiler-load-decl-list-append
                   (& pruned-decls)
-                  (&
-                    (tltest-generated-test-decls
-                      (owned_view.compiler-owned-shared-view tests)))))
+                  (& (tltest-generated-test-decls (& tests) executable?))))
               (compiler_load.compiler-load-decl-path-list-append
                 (& pruned-paths)
-                (& (tltest-generated-test-paths source tests)))
-              count))])]))
+                (& (tltest-generated-test-paths source (& tests))))
+              count
+              tests))])]))
 
 ;; Standalone tltest runs serially. Keep the active-session capture at this
 ;; outer adapter; every reachability predicate below it receives and validates
@@ -2366,7 +2735,22 @@
     source
     decls
     paths
-    invocation))
+    invocation
+    false))
+
+(define (tltest-build-executable-harness
+  [source : String]
+  [decls : ast.AstDeclList]
+  [paths : ast.AstDeclPathList]
+  [invocation : (& TestInvocation)])
+  (:cold) : InlineHarness
+  (tltest-build-harness-with-session
+    (tltest-active-structural-session)
+    source
+    decls
+    paths
+    invocation
+    true))
 
 (define (tltest-inline-typecheck-cfgs [cfgs : sym_i64_env.SymI64Env])
   (:cold) : sym_i64_env.SymI64Env
@@ -2413,7 +2797,7 @@
                 (tltest_name_map.with-capacity (* 2 (array-length tests)))]
               (for [index (iterator.range 0 (array-length tests))]
                 (match (& (array-ref tests index))
-                  [(Case _ _ _ _ _ _ _ private-id _ _)
+                  [(Case _ _ _ _ _ _ _ private-id _ _ _ _)
                     (tltest_name_map.insert-ref!
                       (&mut index-by-name)
                       private-id
@@ -3012,9 +3396,9 @@
       (TestFailure)
       (string.concat3-borrowed "test: inline test failed in " source "\n"))))
 
-(define (tltest-report-child-status [output : process.ProcessOutput])
+(define (tltest-report-child-status [status : i64] [stderr : String])
   (:cold) : unit
-  (if (tltest-stderr-ends-with-newline? (process.output-stderr output))
+  (if (tltest-stderr-ends-with-newline? stderr)
     unit
     (io.print-error "\n"))
   (io.print-error
@@ -3022,7 +3406,7 @@
       (TestHarness)
       (str_cat.str-cat
         "typelisp test: test executable exited with exit status: "
-        (string.int->string (process.output-status output))
+        (string.int->string status)
         "\n"))))
 
 (define (tltest-diagnostic-with-source-fallback
@@ -3149,6 +3533,636 @@
 ;; Test harnesses use the driver's target/backend mode pairing, just like
 ;; compile/build/run. A target-neutral Scalar lower mode misses target ABI
 ;; rules, including Win64's caller copy for by-value aggregates (#8009).
+(defenum TlTestChildOutcome
+  (Exited process.ProcessCapturedOutput harness.Completion)
+  (TimedOut process.ProcessCapturedOutput harness.Completion)
+  (OutputLimited process.ProcessCapturedOutput harness.Completion)
+  (InfrastructureFailed String))
+
+(define (tltest-capture-failure [failure : process.ProcessCaptureFailure])
+  (:cold) : String
+  (match failure
+    [(ProcessCaptureProcessFailed error) (process.error-message error)]
+    [(ProcessCaptureObservationFailed _ code)
+      (str_cat.str-cat
+        "capture size query failed ("
+        (string.int->string code)
+        ")")]
+    [(ProcessCaptureReadbackFailed _ _) "capture readback failed"]))
+
+;; A timeout transfers the live authority once. Settle the owned tree and
+;; release its section before returning to the coordinator.
+(define (tltest-await-harness
+  [child : (&mut process.ProcessChild)]
+  [channel : (& harness.ParentChannel)]
+  [milliseconds : i64])
+  (:cold) : TlTestChildOutcome
+  (match (process.wait-for-capture child milliseconds)
+    [(ProcessCaptureReady output)
+      (let
+        [completion : harness.Completion
+          (harness.parent-completion channel output.status)]
+        (Exited output completion))]
+    [(ProcessCaptureOutputLimit output)
+      (let
+        [completion : harness.Completion
+          (harness.parent-completion channel output.status)]
+        (OutputLimited output completion))]
+    [(ProcessCaptureTimeout running)
+      (with
+        ([pending running process.cleanup-process-child])
+        (match (process.terminate-and-wait-capture (&mut pending))
+          [(ProcessCaptureReady output)
+            (let
+              [completion : harness.Completion
+                (harness.parent-completion channel output.status)]
+              (TimedOut output completion))]
+          [(ProcessCaptureOutputLimit output)
+            (let
+              [completion : harness.Completion
+                (harness.parent-completion channel output.status)]
+              (OutputLimited output completion))]
+          [(ProcessCaptureWaitErr failure)
+            (InfrastructureFailed (tltest-capture-failure failure))]
+          [(ProcessCaptureTimeout live)
+            (with
+              ([_child live process.cleanup-process-child])
+              (InfrastructureFailed
+                "process: termination did not settle the test child"))]))]
+    [(ProcessCaptureWaitErr failure)
+      (process.cleanup-process-capture-wait-result
+        (process.terminate-and-wait-capture child))
+      (InfrastructureFailed (tltest-capture-failure failure))]))
+
+(define (tltest-run-harness-child
+  [command : process.ProcessCommand]
+  [file : i64]
+  [ordinal : i64]
+  [legacy-count : i64]
+  [fail-fast : bool]
+  [milliseconds : i64])
+  (:cold) : TlTestChildOutcome
+  (let
+    [start : i64 (time.ms-or (time.monotonic-ms) -1)]
+    (when
+      (< start 0)
+      (return (InfrastructureFailed "monotonic clock unavailable")))
+    (match (process.capture-limits 1048576 1048576 (process.FailAndTerminate))
+      [(ErrProcessCaptureLimits error)
+        (InfrastructureFailed (process.error-message error))]
+      [(OkProcessCaptureLimits limits)
+        (with
+          ([channel
+              (harness.open-parent-channel file ordinal legacy-count fail-fast)
+              harness.cleanup-parent-channel])
+          (match (unsafe
+            (process.start-test-harness command (&mut channel) (& limits)))
+            [(ErrProcessChild error)
+              (InfrastructureFailed (process.error-message error))]
+            [(OkProcessChild started)
+              (with
+                ([child started process.cleanup-process-child])
+                (let
+                  [remaining : i64 (tltest-time-remaining start milliseconds)]
+                  (if (< remaining 0)
+                    (begin
+                      (process.cleanup-process-capture-wait-result
+                        (process.terminate-and-wait-capture (&mut child)))
+                      (InfrastructureFailed "monotonic clock unavailable"))
+                    (tltest-await-harness (&mut child) (& channel) remaining))))]))])))
+
+(define (tltest-run-command
+  [files : (& build_run_core.SourceToolTempFiles)]
+  [target : be_state.CompilerBackendTarget]
+  [source : (& str)])
+  (:cold) : process.ProcessCommand
+  (build_run_core.source-tool-command-for-target
+    target
+    (process.command-with-env-list
+      (process.command (string.copy (& files.bin)) (process.args-empty))
+      (if (tltest-stdlib-env-fixture-source? source)
+        (tltest-stdlib-env-fixture-env target)
+        (process.env-empty)))))
+
+(define (tltest-time-remaining [start : i64] [budget : i64])
+  (:cold) : i64
+  (let
+    [now : i64 (time.ms-or (time.monotonic-ms) -1)]
+    (if (< now start)
+      -1
+      (let
+        [elapsed : i64 (- now start)]
+        (if (>= elapsed budget)
+          0
+          (- budget elapsed))))))
+
+(define (tltest-suite-remaining [settings : (& TestExecutionSettings)])
+  (:cold) : i64
+  (if (= settings.suite-timeout-ms 0)
+    0x7fffffffffffffff
+    (tltest-time-remaining settings.suite-start-ms settings.suite-timeout-ms)))
+
+(define (tltest-case-milliseconds
+  [settings : (& TestExecutionSettings)]
+  [override : i64]
+  [suite-remaining : i64])
+  (:cold) : i64
+  (let
+    [limit : i64
+      (cond
+        [(> override 0) override]
+        [(> settings.timeout-ms 0) settings.timeout-ms]
+        [else 60000])]
+    (if (< limit suite-remaining)
+      limit
+      suite-remaining)))
+
+(define (tltest-show-case-output?
+  [settings : (& TestExecutionSettings)]
+  [failure? : bool])
+  (:cold) : bool
+  (match (& settings.output-policy)
+    [(Failures) failure?]
+    [(All) true]
+    [(None) false]))
+
+(define (tltest-forward-case-streams
+  [output : (& process.ProcessCapturedOutput)])
+  (:cold) : unit
+  (cli_option.cli-tool-check-stdout
+    (events.write-bytes-guarded 1 (byte_buf.as-bytes (& output.stdout.bytes))))
+  (io.stderr-write (byte_buf.as-bytes (& output.stderr.bytes))))
+
+(define (tltest-output-limit-message
+  [output : (& process.ProcessCapturedOutput)])
+  (:cold) : String
+  (str_cat.str-cat
+    "output limit exceeded (stdout "
+    (string.int->string output.stdout.observed)
+    " bytes, stderr "
+    (string.int->string output.stderr.observed)
+    " bytes)"))
+
+(defenum TlTestCaseResult
+  (Passed)
+  (Expected)
+  (Failed)
+  (Timeout))
+
+(define (tltest-print-case-failure [test : (& InlineTest)] [reason : String])
+  (:cold) : unit
+  (io.print-error (tltest-failed-line test))
+  (unless
+    (string.eq reason "")
+    (io.print-error (str_cat.str-cat "  " reason "\n"))))
+
+(define (tltest-report-case-start [test : (& InlineTest)])
+  (:cold) : unit
+  (io.print-error (tltest-running-line test))
+  (match test
+    [(Case _ _ _ _ _ _ _ _ _ _ _ expected)
+      (unless
+        (string.eq expected "")
+        (io.print-error
+          (str_cat.str-cat "  should-fail: " (string.copy expected) "\n")))]))
+
+(define (tltest-case-expects-failure? [test : (& InlineTest)])
+  (:cold) : bool
+  (match test
+    [(Case _ _ _ _ _ _ _ _ _ _ _ expected) (not (string.eq expected ""))]))
+
+(define (tltest-report-completed-case
+  [test : (& InlineTest)]
+  [status : i64]
+  [message : (& str)]
+  [exceeded? : bool])
+  (:cold) : TlTestCaseResult
+  (let
+    [expected? : bool (tltest-case-expects-failure? test)]
+    (cond
+      [exceeded?
+        (tltest-print-case-failure
+          test
+          "assertion diagnostic output limit exceeded")
+        (Failed)]
+      [(!= (= status 1) expected?)
+        (tltest-print-case-failure
+          test
+          (if expected?
+            "unexpected pass"
+            ""))
+        (io.stderr-write (byte_buf.str-as-bytes message))
+        (match test
+          [(Case _ path _ _ _ _ _ _ _ _ _ _)
+            (tltest-report-inline-failure path)])
+        (Failed)]
+      [expected?
+        (match test
+          [(Case name _ _ _ _ _ _ _ _ _ _ _)
+            (io.print-error
+              (str_cat.str-cat "expected failure " (string.copy name) "\n"))])
+        (io.stderr-write (byte_buf.str-as-bytes message))
+        (Expected)]
+      [else
+        (io.print-error (tltest-ok-line test))
+        (Passed)])))
+
+(define (tltest-run-selected-case
+  [test : (& InlineTest)]
+  [files : (& build_run_core.SourceToolTempFiles)]
+  [target : be_state.CompilerBackendTarget]
+  [source : (& str)]
+  [file : i64]
+  [ordinal : i64]
+  [milliseconds : i64]
+  [settings : (& TestExecutionSettings)])
+  (:cold) : TlTestCaseResult
+  (tltest-report-case-start test)
+  (match (tltest-run-harness-child
+    (tltest-run-command files target source)
+    file
+    ordinal
+    0
+    false
+    milliseconds)
+    [(Exited output completion)
+      (let
+        [status : i64 output.status]
+        (match completion
+          [(Complete message exceeded?)
+            (when
+              (tltest-show-case-output?
+                settings
+                (or
+                  exceeded?
+                  (!= (= status 1) (tltest-case-expects-failure? test))))
+              (tltest-forward-case-streams (& output)))
+            (tltest-report-completed-case test status (& message) exceeded?)]
+          [_
+            (when
+              (tltest-show-case-output? settings true)
+              (tltest-forward-case-streams (& output)))
+            (tltest-print-case-failure
+              test
+              (str_cat.str-cat
+                "missing or invalid completion (exit "
+                (string.int->string status)
+                ")"))
+            (tltest-report-child-status status "")
+            (Failed)]))]
+    [(TimedOut output _)
+      (when
+        (tltest-show-case-output? settings true)
+        (tltest-forward-case-streams (& output)))
+      (tltest-print-case-failure
+        test
+        (str_cat.str-cat
+          "timed out after "
+          (string.int->string milliseconds)
+          " ms"))
+      (Timeout)]
+    [(OutputLimited output _)
+      (when
+        (tltest-show-case-output? settings true)
+        (tltest-forward-case-streams (& output)))
+      (tltest-print-case-failure test (tltest-output-limit-message (& output)))
+      (Failed)]
+    [(InfrastructureFailed message)
+      (tltest-print-case-failure test message)
+      (Failed)]))
+
+(defstruct TlTestCaseTotals
+  (passed i64)
+  (failed i64)
+  (expected i64)
+  (ignored i64)
+  (slow-skipped i64)
+  (timed-out i64)
+  (not-run i64))
+
+(define (tltest-case-summary [totals : (& TlTestCaseTotals)] [count : i64])
+  (:cold) : unit
+  (io.print-error
+    (str_cat.str-cat
+      "TypeLisp tests: "
+      (string.int->string totals.passed)
+      " passed; "
+      (string.int->string totals.failed)
+      " failed; "
+      (string.int->string totals.ignored)
+      " ignored; "
+      (string.int->string totals.slow-skipped)
+      " slow-skipped; "
+      (string.int->string count)
+      " total\nTypeLisp test outcomes: "
+      (string.int->string totals.expected)
+      " expected-failed; "
+      (string.int->string totals.timed-out)
+      " timed-out; "
+      (string.int->string totals.not-run)
+      " not-run\n")))
+
+(define (tltest-count-case!
+  [totals : (&mut TlTestCaseTotals)]
+  [result : TlTestCaseResult])
+  (:cold) : unit
+  (match result
+    [(Passed) (+= totals.passed 1)]
+    [(Expected) (+= totals.expected 1)]
+    [(Failed) (+= totals.failed 1)]
+    [(Timeout) (+= totals.timed-out 1)]))
+
+;; Terminal capture and the parent view are released before rewinding.
+;; Only the scalar counters survive this case's reporting allocations.
+(define (tltest-run-selected-case-in-arena
+  [test : (& InlineTest)]
+  [files : (& build_run_core.SourceToolTempFiles)]
+  [target : be_state.CompilerBackendTarget]
+  [source : (& str)]
+  [file : i64]
+  [ordinal : i64]
+  [milliseconds : i64]
+  [settings : (& TestExecutionSettings)]
+  [totals : (&mut TlTestCaseTotals)])
+  (:cold) : unit
+  (let
+    [mark : arena.ArenaMark (arena.mark)]
+    (match (tltest-run-selected-case
+      test
+      files
+      target
+      source
+      file
+      ordinal
+      milliseconds
+      settings)
+      [(Passed) (+= totals.passed 1)]
+      [(Expected) (+= totals.expected 1)]
+      [(Failed) (+= totals.failed 1)]
+      [(Timeout) (+= totals.timed-out 1)])
+    (unsafe
+      (arena.rewind mark))))
+
+(define (tltest-run-selected-file
+  [tests : (& tests (__tl_dyn-array InlineTest))]
+  [files : (& build_run_core.SourceToolTempFiles)]
+  [target : be_state.CompilerBackendTarget]
+  [source : (& str)]
+  [file : i64]
+  [settings : (& TestExecutionSettings)])
+  (:cold) : i64
+  (let
+    [totals : TlTestCaseTotals (TlTestCaseTotals 0 0 0 0 0 0 0)]
+    [count : i64 (array-length tests)]
+    [budget-exhausted? : bool false]
+    (for [ordinal (iterator.range 0 count)]
+      (let
+        [test : (& tests InlineTest) (& (array-ref tests ordinal))]
+        (match test
+          [(Case _ _ _ _ _ _ _ _ _ selection override _)
+            (match selection
+              [(Ignored _) (+= totals.ignored 1)]
+              [(SlowSkipped) (+= totals.slow-skipped 1)]
+              [(Run)
+                (let
+                  [remaining : i64 (tltest-suite-remaining settings)]
+                  (cond
+                    [(<= remaining 0)
+                      (set! budget-exhausted? true)
+                      (+= totals.not-run 1)]
+                    [(and
+                        settings.fail-fast
+                        (> (+ totals.failed totals.timed-out) 0))
+                      (+= totals.not-run 1)]
+                    [else
+                      (tltest-run-selected-case-in-arena
+                        test
+                        files
+                        target
+                        source
+                        file
+                        ordinal
+                        (tltest-case-milliseconds settings override remaining)
+                        settings
+                        (&mut totals))]))])])))
+    (when
+      budget-exhausted?
+      (io.print-error "test: suite budget exhausted or clock unavailable\n"))
+    (tltest-case-summary (& totals) count)
+    (if (or budget-exhausted? (> (+ totals.failed totals.timed-out) 0))
+      1
+      0)))
+
+(define (tltest-report-legacy-cases
+  [tests : (& tests (__tl_dyn-array InlineTest))]
+  [cases : (& cases (__tl_dyn-array harness.LegacyCaseResult))]
+  [active : i64]
+  [termination : (& str)]
+  [timed-out? : bool])
+  (:cold) : i64
+  (let
+    [count : i64 (array-length tests)]
+    [totals : TlTestCaseTotals (TlTestCaseTotals 0 0 0 0 0 0 0)]
+    (for [ordinal (iterator.range 0 count)]
+      (let
+        [test : (& tests InlineTest) (& (array-ref tests ordinal))]
+        (match test
+          [(Case _ _ _ _ _ _ _ _ _ selection _ _)
+            (match selection
+              [(Ignored _) (+= totals.ignored 1)]
+              [(SlowSkipped) (+= totals.slow-skipped 1)]
+              [(Run)
+                (cond
+                  [(= ordinal active)
+                    (tltest-report-case-start test)
+                    (tltest-print-case-failure test (string.copy termination))
+                    (if timed-out?
+                      (+= totals.timed-out 1)
+                      (+= totals.failed 1))]
+                  [(and
+                      (< ordinal (array-length cases))
+                      (> (array-ref cases ordinal).status 0))
+                    (let
+                      [result : (& cases harness.LegacyCaseResult)
+                        (& (array-ref cases ordinal))]
+                      (tltest-report-case-start test)
+                      (tltest-count-case!
+                        (&mut totals)
+                        (tltest-report-completed-case
+                          test
+                          (- result.status 1)
+                          (& result.message)
+                          result.message-overflow)))]
+                  [else (+= totals.not-run 1)])])])))
+    (when
+      (and (< active 0) (not (string.eq termination "")))
+      (io.print-error (str_cat.str-cat "test: " (string.copy termination) "\n")))
+    (tltest-case-summary (& totals) count)
+    (if (or
+      (> (+ totals.failed totals.timed-out) 0)
+      (not (string.eq termination "")))
+      1
+      (if (> totals.not-run 0)
+        (begin
+          (io.print-error
+            "test: completed in-process suite omitted selected cases\n")
+          2)
+        0))))
+
+(define (tltest-finish-legacy-file
+  [tests : (& (__tl_dyn-array InlineTest))]
+  [completion : harness.Completion]
+  [termination : (& str)]
+  [timed-out? : bool])
+  (:cold) : i64
+  (match completion
+    [(LegacyComplete results)
+      (tltest-report-legacy-cases tests (& results) -1 termination timed-out?)]
+    [(LegacyIncomplete active results)
+      (tltest-report-legacy-cases
+        tests
+        (& results)
+        active
+        termination
+        timed-out?)]
+    [_
+      (tltest-report-legacy-cases
+        tests
+        (& (__tl_make-array harness.LegacyCaseResult 0))
+        -1
+        termination
+        timed-out?)]))
+
+(define (tltest-run-legacy-file
+  [tests : (& tests (__tl_dyn-array InlineTest))]
+  [files : (& build_run_core.SourceToolTempFiles)]
+  [target : be_state.CompilerBackendTarget]
+  [source : (& str)]
+  [file : i64]
+  [settings : (& TestExecutionSettings)])
+  (:cold) : i64
+  (for [ordinal (iterator.range 0 (array-length tests))]
+    (match (& (array-ref tests ordinal))
+      [(Case _ _ _ _ _ _ _ _ _ (Run) override _)
+        (when
+          (> override 0)
+          (tltest-print-case-failure
+            (& (array-ref tests ordinal))
+            ":timeout-ms requires process isolation")
+          (return 1))]
+      [_ unit]))
+  (let
+    [remaining : i64 (tltest-suite-remaining settings)]
+    (when
+      (<= remaining 0)
+      (return
+        (tltest-finish-legacy-file
+          tests
+          (Missing)
+          "suite budget exhausted or clock unavailable"
+          false)))
+    (match (tltest-run-harness-child
+      (tltest-run-command files target source)
+      file
+      -1
+      (array-length tests)
+      settings.fail-fast
+      remaining)
+      [(Exited output completion)
+        (let
+          [status : i64 output.status]
+          [completed? : bool
+            (match (& completion)
+              [(LegacyComplete _) true]
+              [_ false])]
+          (when
+            (tltest-show-case-output?
+              settings
+              (or (not completed?) (!= status 0)))
+            (tltest-forward-case-streams (& output)))
+          (if completed?
+            (tltest-finish-legacy-file tests completion "" false)
+            (let
+              [message : String
+                (str_cat.str-cat
+                  "missing or invalid completion (exit "
+                  (string.int->string status)
+                  ")")]
+              (tltest-finish-legacy-file tests completion (& message) false)
+              (tltest-report-child-status status "")
+              2)))]
+      [(TimedOut output completion)
+        (when
+          (tltest-show-case-output? settings true)
+          (tltest-forward-case-streams (& output)))
+        (tltest-finish-legacy-file
+          tests
+          completion
+          "in-process suite timed out"
+          true)]
+      [(OutputLimited output completion)
+        (when
+          (tltest-show-case-output? settings true)
+          (tltest-forward-case-streams (& output)))
+        (let
+          [message : String (tltest-output-limit-message (& output))]
+          (tltest-finish-legacy-file tests completion (& message) false))]
+      [(InfrastructureFailed message)
+        (tltest-finish-legacy-file tests (Missing) (& message) false)
+        2])))
+
+(define (tltest-summarize-not-run [tests : (& (__tl_dyn-array InlineTest))])
+  (:cold) : i64
+  (let
+    [count : i64 (array-length tests)]
+    [ignored : i64 (tltest-ignored-count tests)]
+    [slow-skipped : i64 (tltest-slow-skipped-count tests)]
+    [totals : TlTestCaseTotals
+      (TlTestCaseTotals
+        0
+        0
+        0
+        ignored
+        slow-skipped
+        0
+        (- (- count ignored) slow-skipped))]
+    (tltest-case-summary (& totals) count)
+    0))
+
+(define (tltest-run-linked-file
+  [tests : (& tests (__tl_dyn-array InlineTest))]
+  [files : (& build_run_core.SourceToolTempFiles)]
+  [target : be_state.CompilerBackendTarget]
+  [source : (& str)]
+  [file : i64]
+  [invocation : (&mut TestInvocation)])
+  (:cold) : i64
+  (if invocation.execution.halted
+    (tltest-summarize-not-run tests)
+    (let
+      [status : i64
+        (if invocation.execution.in-process
+          (tltest-run-legacy-file
+            tests
+            files
+            target
+            source
+            file
+            (& invocation.execution))
+          (tltest-run-selected-file
+            tests
+            files
+            target
+            source
+            file
+            (& invocation.execution)))]
+      (when
+        (and invocation.execution.fail-fast (!= status 0))
+        (set! invocation.execution.halted true))
+      (if invocation.execution.halted
+        1
+        status))))
+
 (define (tltest-harness-lower-mode
   [target : be_state.CompilerBackendTarget]
   [backend-mode : be_state.CompilerBackendMode])
@@ -3167,8 +4181,9 @@
   [opt-level : i64]
   [backend-mode : be_state.CompilerBackendMode]
   [inline-harness : bool]
+  [tests : (& (__tl_dyn-array InlineTest))]
   [temp-dir : String]
-  [invocation : (& TestInvocation)])
+  [invocation : (&mut TestInvocation)])
   (:cold) : i64
   (let
     [files : build_run_core.SourceToolTempFiles
@@ -3201,53 +4216,61 @@
           [link-inputs : build_run_core.SourceToolLinkInputs
             (build_run_core.source-tool-link-inputs-with-hydrated-archives
               (build_run_core.source-tool-link-inputs-empty))]
-          (match (build_run_core.source-tool-link-and-run
+          (match (build_run_core.source-tool-link-program
             (build_run_core.SourceToolLinkRequest
-              (owned_view.compiler-owned-shared-view source)
-              (Lowered hydrated-ir spans lower-state)
+              (string.copy (& source))
+              (Lowered hydrated-ir spans lower-state inline-harness)
               target
               opt-level
               backend-mode
               invocation.compiler.debug
               link-inputs
-              (owned_view.compiler-owned-shared-view files)
-              "test: failed to write assembly artifact")
-            (process.args-empty)
-            (if (tltest-stdlib-env-fixture-source? (& source))
-              (tltest-stdlib-env-fixture-env target)
-              (process.env-empty))
-            false)
-            [(LinkFailed message)
+              (build_run_core.SourceToolTempFiles
+                (string.copy (& files.dir))
+                (string.copy (& files.asm))
+                (string.copy (& files.obj))
+                (string.copy (& files.bin)))
+              "test: failed to write assembly artifact"))
+            [(Err message)
               (io.print-error
                 (cdiag.compiler-diagnostic-tool-message (TestHarness) message))
               (build_run_core.source-tool-clean-temp-files files true)
               failed]
-            [(Ran output)
-              (let
-                [status : i64 (process.output-status output)]
-                (driver.compiler-driver-reset-analysis-state!)
-                (build_run_core.source-tool-forward-output output)
-                (if (or (= status 0) (and inline-harness (= status 1)))
-                  unit
-                  (tltest-report-child-status output))
-                (build_run_core.source-tool-clean-temp-files files true)
-                (cond
-                  [(= status 0) 0]
-                  [(and inline-harness (= status 1))
-                    (tltest-report-inline-failure (& source))
-                    1]
-                  [else failed]))]
-            ;; Keep the artifacts of a harness that would not start.
-            [(SpawnFailed error)
+            [(Ok)
               (driver.compiler-driver-reset-analysis-state!)
-              (io.print-error
-                (cdiag.compiler-diagnostic-tool-message
-                  (TestHarness)
-                  (tltest-run-executable-error-message
-                    files.bin
-                    files.dir
-                    error)))
-              failed]))]
+              (if inline-harness
+                (let
+                  [status : i64
+                    (tltest-run-linked-file
+                      tests
+                      (& files)
+                      target
+                      (& source)
+                      0
+                      invocation)]
+                  (build_run_core.source-tool-clean-temp-files files true)
+                  status)
+                (match (process.output
+                  (tltest-run-command (& files) target (& source)))
+                  [(OkProcessOutput output)
+                    (build_run_core.source-tool-forward-output output)
+                    (build_run_core.source-tool-clean-temp-files files true)
+                    (if (process.success? (& output))
+                      0
+                      (begin
+                        (tltest-report-child-status
+                          (process.output-status (& output))
+                          (process.output-stderr (& output)))
+                        1))]
+                  [(ErrProcessOutput error)
+                    (io.print-error
+                      (cdiag.compiler-diagnostic-tool-message
+                        (TestHarness)
+                        (tltest-run-executable-error-message
+                          files.bin
+                          files.dir
+                          error)))
+                    failed]))]))]
       [(Err diag)
         (compiler_load.compiler-load-tli-release!)
         (io.print-error
@@ -3271,8 +4294,9 @@
   [opt-level : i64]
   [backend-mode : be_state.CompilerBackendMode]
   [inline-harness : bool]
+  [tests : (& (__tl_dyn-array InlineTest))]
   [temp-dir : String]
-  [invocation : (& TestInvocation)])
+  [invocation : (&mut TestInvocation)])
   (:cold) : i64
   (let
     [lower-state : lower.CompilerLowerState (lower.compiler-lower-state-new)]
@@ -3289,6 +4313,7 @@
         opt-level
         backend-mode
         inline-harness
+        tests
         temp-dir
         invocation)]
     (lower.compiler-lower-state-reset! lower-state)
@@ -3307,8 +4332,12 @@
   [opt-level : i64]
   [backend-mode : be_state.CompilerBackendMode]
   [inline-harness : bool]
-  [invocation : (& TestInvocation)])
+  [tests : (& (__tl_dyn-array InlineTest))]
+  [invocation : (&mut TestInvocation)])
   (:cold) : i64
+  (when
+    (and inline-harness invocation.execution.halted)
+    (return (tltest-summarize-not-run tests)))
   (match (build_run_core.source-tool-parse-target
     (owned_view.compiler-owned-shared-view target))
     [(Err message)
@@ -3318,19 +4347,33 @@
     [(Ok backend-target)
       (match (build_run_core.source-tool-create-temp-dir "typelisp-test")
         [(Ok temp-dir)
-          (tltest-run-harness-in-temp
-            source
-            entry-path
-            diagnostic-source
-            (tltest-program-with-print-runtime program backend-target)
-            (tltest-paths-with-print-runtime backend-target paths)
-            roots
-            backend-target
-            opt-level
-            backend-mode
-            inline-harness
-            temp-dir
-            invocation)]
+          (let
+            [with-runtime : ast.AstProgram
+              (tltest-program-with-print-runtime program backend-target)]
+            [runtime-paths : ast.AstDeclPathList
+              (tltest-paths-with-print-runtime backend-target paths)]
+            (match (if inline-harness
+              (tltest-add-protocol
+                with-runtime
+                runtime-paths
+                (tltest-cfgs backend-target invocation))
+              (match with-runtime
+                [(Program decls) (Decls (deref decls) runtime-paths)]))
+              [(Decls decls compiled-paths)
+                (tltest-run-harness-in-temp
+                  source
+                  entry-path
+                  diagnostic-source
+                  (ast.ast-program decls)
+                  compiled-paths
+                  roots
+                  backend-target
+                  opt-level
+                  backend-mode
+                  inline-harness
+                  tests
+                  temp-dir
+                  invocation)]))]
         [(Err message)
           (io.print-error
             (cdiag.compiler-diagnostic-tool-message
@@ -3346,7 +4389,8 @@
   [target : String]
   [opt-level : i64]
   [backend-mode : be_state.CompilerBackendMode]
-  [invocation : (& TestInvocation)])
+  [tests : (& (__tl_dyn-array InlineTest))]
+  [invocation : (&mut TestInvocation)])
   (:cold) : i64
   (tltest-run-direct-with-entry
     (owned_view.compiler-owned-shared-view source)
@@ -3359,6 +4403,7 @@
     opt-level
     backend-mode
     true
+    tests
     invocation))
 
 (define (tltest-no-tests-check
@@ -3400,7 +4445,7 @@
   [roots : cli_svec.Vec]
   [opt-level : i64]
   [backend-mode : be_state.CompilerBackendMode]
-  [invocation : (& TestInvocation)])
+  [invocation : (&mut TestInvocation)])
   (:cold) : i64
   ;; `test --check` owns source typechecking. Run the zero-test harness built
   ;; from the pruned runtime declarations so backend-emitted allocator calls
@@ -3414,6 +4459,7 @@
     target
     opt-level
     backend-mode
+    (& (__tl_make-array InlineTest 0))
     invocation))
 
 (define (tltest-source-prefix-space? [c : char]) : bool
@@ -3646,14 +4692,16 @@
   [backend-target : be_state.CompilerBackendTarget]
   [decls : ast.AstDeclList]
   [paths : ast.AstDeclPathList]
-  [invocation : (& TestInvocation)])
+  [invocation : (&mut TestInvocation)])
   (:cold) : ResultTestPackageTotals
-  (match (tltest-build-harness
+  (match (tltest-build-harness-with-session
+    (tltest-active-structural-session)
     (owned_view.compiler-owned-shared-view source)
     (owned_view.compiler-owned-shared-view decls)
     (owned_view.compiler-owned-shared-view paths)
-    invocation)
-    [(Harness program harness-paths count)
+    invocation
+    (not (tltest-check-mode? test-mode)))
+    [(Harness program harness-paths count tests)
       (if invocation.tool.list-only
         (let
           [listed : i64 (tltest-list-loaded source decls paths invocation)]
@@ -3706,6 +4754,7 @@
                       opt-level
                       backend-mode
                       true
+                      (& tests)
                       invocation)])]
               (if (= status 0)
                 (Ok 1 count)
@@ -3799,7 +4848,7 @@
   [backend-mode : be_state.CompilerBackendMode]
   [decls : ast.AstDeclList]
   [paths : ast.AstDeclPathList]
-  [invocation : (& TestInvocation)])
+  [invocation : (&mut TestInvocation)])
   (:cold) : ResultTestPackageTotals
   (cli_option.cli-tool-write-report
     (tltest-package-integration-line
@@ -3818,6 +4867,7 @@
           opt-level
           backend-mode
           false
+          (& (__tl_make-array InlineTest 0))
           invocation)]
       (if (= status 0)
         (Ok 1 1)
@@ -3840,7 +4890,7 @@
   [manifest-dir : String]
   [package-owner : String]
   [deps : compiler_load.CompilerPkgDeps]
-  [invocation : (& TestInvocation)])
+  [invocation : (&mut TestInvocation)])
   (:cold) : ResultTestPackageTotals
   (if (tltest-package-integration-selected? source invocation)
     (if invocation.tool.list-only
@@ -3999,7 +5049,7 @@
   [manifest-dir : String]
   [package-owner : String]
   [deps : compiler_load.CompilerPkgDeps]
-  [invocation : (& TestInvocation)])
+  [invocation : (&mut TestInvocation)])
   (:cold) : i64
   (let
     [entry : TlTestEntry (tltest-entry-new)]
@@ -4035,7 +5085,7 @@
   [manifest-dir : String]
   [package-owner : String]
   [deps : compiler_load.CompilerPkgDeps]
-  [invocation : (& TestInvocation)])
+  [invocation : (&mut TestInvocation)])
   (:cold) : ResultTestPackageTotals
   (if (tltest-source-has-inline-tests? (& source))
     (let
@@ -4113,7 +5163,7 @@
   [manifest-dir : String]
   [package-owner : String]
   [deps : compiler_load.CompilerPkgDeps]
-  [invocation : (& TestInvocation)])
+  [invocation : (&mut TestInvocation)])
   (:cold) : i64
   (let
     [entry : TlTestEntry (tltest-entry-new)]
@@ -4153,7 +5203,7 @@
   [file-count : i64]
   [test-count : i64]
   [failed-file-count : i64]
-  [invocation : (& TestInvocation)])
+  [invocation : (&mut TestInvocation)])
   (:cold) : ResultTestPackageTotals
   (for [index (iterator.range 0 (cli_svec.len (& sources)))]
     (let
@@ -4208,7 +5258,7 @@
   [deps : compiler_load.CompilerPkgDeps]
   [file-count : i64]
   [test-count : i64]
-  [invocation : (& TestInvocation)])
+  [invocation : (&mut TestInvocation)])
   (:cold) : ResultTestPackageTotals
   (tltest-package-run-sources-from
     sources
@@ -4242,7 +5292,7 @@
   [file-count : i64]
   [test-count : i64]
   [failed-file-count : i64]
-  [invocation : (& TestInvocation)])
+  [invocation : (&mut TestInvocation)])
   (:cold) : ResultTestPackageTotals
   (for [index (iterator.range 0 (cli_svec.len (& sources)))]
     (let
@@ -4299,7 +5349,7 @@
   [deps : compiler_load.CompilerPkgDeps]
   [file-count : i64]
   [test-count : i64]
-  [invocation : (& TestInvocation)])
+  [invocation : (&mut TestInvocation)])
   (:cold) : ResultTestPackageTotals
   (let
     [selected-sources : cli_svec.Vec
@@ -4373,7 +5423,7 @@
   [inline-file-count : i64]
   [inline-test-count : i64]
   [inline-failed-file-count : i64]
-  [invocation : (& TestInvocation)])
+  [invocation : (&mut TestInvocation)])
   (:cold) : i64
   (match (tltest-package-run-integration-sources
     integration-sources
@@ -4654,7 +5704,7 @@
     (owned_view.compiler-owned-shared-view decls)
     (owned_view.compiler-owned-shared-view paths)
     invocation)
-    [(Harness program harness-paths count)
+    [(Harness program harness-paths count _)
       (cli_option.cli-tool-write-report
         (tltest-package-source-line
           (owned_view.compiler-owned-shared-view source)
@@ -4736,14 +5786,14 @@
   [backend-mode : be_state.CompilerBackendMode]
   [decls : ast.AstDeclList]
   [paths : ast.AstDeclPathList]
-  [invocation : (& TestInvocation)])
+  [invocation : (&mut TestInvocation)])
   (:cold) : ResultTestFileCheck
-  (match (tltest-build-harness
+  (match (tltest-build-executable-harness
     (owned_view.compiler-owned-shared-view source)
     decls
     paths
     invocation)
-    [(Harness program harness-paths count)
+    [(Harness program harness-paths count tests)
       (cli_option.cli-tool-write-report
         (tltest-package-source-line
           (owned_view.compiler-owned-shared-view source)
@@ -4768,6 +5818,7 @@
               target
               opt-level
               backend-mode
+              (& tests)
               invocation))]
         (if (= status 0)
           (Ok count)
@@ -4782,7 +5833,7 @@
   [opt-level : i64]
   [backend-mode : be_state.CompilerBackendMode]
   [backend-target : be_state.CompilerBackendTarget]
-  [invocation : (& TestInvocation)])
+  [invocation : (&mut TestInvocation)])
   (:cold) : ResultTestFileCheck
   (let
     [source-roots : cli_svec.Vec (tltest-source-roots (& source) roots)]
@@ -4984,7 +6035,7 @@
   [opt-level : i64]
   [backend-mode : be_state.CompilerBackendMode]
   [backend-target : be_state.CompilerBackendTarget]
-  [invocation : (& TestInvocation)])
+  [invocation : (&mut TestInvocation)])
   (:cold) : i64
   ;; Keep every entry's loader pools, harness AST, lowered IR, backend scratch,
   ;; and captured child output inside one destroyable arena. Only the scalar
@@ -5014,7 +6065,7 @@
   [opt-level : i64]
   [backend-mode : be_state.CompilerBackendMode]
   [backend-target : be_state.CompilerBackendTarget]
-  [invocation : (& TestInvocation)])
+  [invocation : (&mut TestInvocation)])
   (:cold) : i64
   (let
     [count : i64 (cli_svec.len (& paths))]
@@ -5737,7 +6788,9 @@
                                 (tltest-private-call-id
                                   current-module
                                   private-id)
-                                (tltest-test-selection metadata invocation)))
+                                (tltest-test-selection metadata invocation)
+                                (ast.ast-test-metadata-timeout-ms metadata)
+                                (ast.ast-test-metadata-should-fail metadata)))
                             (__tl_array-push! test-file-indices file-idx))))]
                     [_ unit])]
                 [(= kind 1)
@@ -5770,169 +6823,6 @@
   (ci.intern-generated-name
     (& (str_cat.str-cat "__tl_inline_file_" (string.int->string file-index)))))
 
-(define (tltest-combined-parse-index-decl [parse-fn-id : i64])
-  (:cold) : ast.AstDecl
-  (let
-    [p-id : i64 (ci.intern-generated-name "__tl_comb_p")]
-    [idx-id : i64 (ci.intern-generated-name "__tl_comb_idx")]
-    [acc-id : i64 (ci.intern-generated-name "__tl_comb_acc")]
-    [done-id : i64 (ci.intern-generated-name "__tl_comb_done")]
-    [bad-id : i64 (ci.intern-generated-name "__tl_comb_bad")]
-    [b-id : i64 (ci.intern-generated-name "__tl_comb_b")]
-    [u8-ptr-ty : ast.AstType
-      (ast.AstType.Ptr (ast.ty-node-push (& (ast.AstType.U8))))]
-    [read-argv1 : i64
-      (ast.ast-node-push
-        (Unsafe
-          (ast.ast-expr-cons
-            (ast.ast-expr-ptr-read
-              (ast.ast-expr-ptr-offset
-                (ast.ast-node-push (ProgramArgv))
-                (ast.ast-node-push (Literal (ast.ast-lit-int 1)))))
-            (& (ast.ast-expr-list-new)))))]
-    [read-byte : i64
-      (ast.ast-node-push
-        (Unsafe
-          (ast.ast-expr-cons
-            (ast.ast-expr-ptr-read
-              (ast.ast-expr-ptr-offset
-                (ast.ast-node-push (Var p-id))
-                (ast.ast-node-push (Var idx-id))))
-            (& (ast.ast-expr-list-new)))))]
-    [digit-cond : i64
-      (ast.ast-expr-binary
-        (And)
-        (ast.ast-expr-binary
-          (Ge)
-          (ast.ast-expr-cast (ast.ast-node-push (Var b-id)) (& (I64)))
-          (ast.ast-node-push (Literal (ast.ast-lit-int 48))))
-        (ast.ast-expr-binary
-          (Le)
-          (ast.ast-expr-cast (ast.ast-node-push (Var b-id)) (& (I64)))
-          (ast.ast-node-push (Literal (ast.ast-lit-int 57)))))]
-    [digit-step : i64
-      (ast.ast-node-push
-        (Begin
-          (ast.ast-expr-cons
-            (ast.ast-expr-set-id
-              acc-id
-              (ast.ast-expr-binary
-                (Add)
-                (ast.ast-expr-binary
-                  (Mul)
-                  (ast.ast-node-push (Var acc-id))
-                  (ast.ast-node-push (Literal (ast.ast-lit-int 10))))
-                (ast.ast-expr-binary
-                  (Sub)
-                  (ast.ast-expr-cast (ast.ast-node-push (Var b-id)) (& (I64)))
-                  (ast.ast-node-push (Literal (ast.ast-lit-int 48))))))
-            (&
-              (ast.ast-expr-cons
-                (ast.ast-expr-set-id
-                  idx-id
-                  (ast.ast-expr-binary
-                    (Add)
-                    (ast.ast-node-push (Var idx-id))
-                    (ast.ast-node-push (Literal (ast.ast-lit-int 1)))))
-                (& (ast.ast-expr-list-new)))))))]
-    [bad-step : i64
-      (ast.ast-node-push
-        (Begin
-          (ast.ast-expr-cons
-            (ast.ast-expr-set-id
-              bad-id
-              (ast.ast-node-push (Literal (Bool true))))
-            (&
-              (ast.ast-expr-cons
-                (ast.ast-expr-set-id
-                  done-id
-                  (ast.ast-node-push (Literal (Bool true))))
-                (& (ast.ast-expr-list-new)))))))]
-    [loop-body : i64
-      (ast.ast-expr-let
-        (ast.ast-let-binding-cons
-          (& (ast.ast-let-binding-id b-id (Some (U8)) read-byte))
-          (& (ast.ast-let-binding-list-new)))
-        (ast.ast-expr-if
-          (ast.ast-expr-binary
-            (Eq)
-            (ast.ast-node-push (Var b-id))
-            (ast.ast-expr-cast
-              (ast.ast-node-push (Literal (ast.ast-lit-int 0)))
-              (& (U8))))
-          (ast.ast-expr-set-id
-            done-id
-            (ast.ast-node-push (Literal (Bool true))))
-          (ast.ast-expr-if digit-cond digit-step bad-step)))]
-    [loop-expr : i64
-      (ast.ast-node-push
-        (While
-          (ast.ast-expr-binary
-            (Eq)
-            (ast.ast-node-push (Var done-id))
-            (ast.ast-node-push (Literal (Bool false))))
-          (ast.ast-expr-cons loop-body (& (ast.ast-expr-list-new)))))]
-    [result-expr : i64
-      (ast.ast-expr-if
-        (ast.ast-expr-binary
-          (Or)
-          (ast.ast-node-push (Var bad-id))
-          (ast.ast-expr-binary
-            (Eq)
-            (ast.ast-node-push (Var idx-id))
-            (ast.ast-node-push (Literal (ast.ast-lit-int 0)))))
-        (ast.ast-node-push (Literal (ast.ast-lit-int -1)))
-        (ast.ast-node-push (Var acc-id)))]
-    [parse-body : i64
-      (ast.ast-expr-if
-        (ast.ast-expr-binary
-          (Lt)
-          (ast.ast-node-push (ProgramArgc))
-          (ast.ast-node-push (Literal (ast.ast-lit-int 2))))
-        (ast.ast-node-push (Literal (ast.ast-lit-int -1)))
-        (ast.ast-expr-let
-          (ast.ast-let-binding-cons
-            (& (ast.ast-let-binding-id p-id (Some u8-ptr-ty) read-argv1))
-            (&
-              (ast.ast-let-binding-cons
-                (&
-                  (ast.ast-let-binding-id
-                    idx-id
-                    (Some (I64))
-                    (ast.ast-node-push (Literal (ast.ast-lit-int 0)))))
-                (&
-                  (ast.ast-let-binding-cons
-                    (&
-                      (ast.ast-let-binding-id
-                        acc-id
-                        (Some (I64))
-                        (ast.ast-node-push (Literal (ast.ast-lit-int 0)))))
-                    (&
-                      (ast.ast-let-binding-cons
-                        (&
-                          (ast.ast-let-binding-id
-                            done-id
-                            (Some (Bool))
-                            (ast.ast-node-push (Literal (Bool false)))))
-                        (&
-                          (ast.ast-let-binding-cons
-                            (&
-                              (ast.ast-let-binding-id
-                                bad-id
-                                (Some (Bool))
-                                (ast.ast-node-push (Literal (Bool false)))))
-                            (& (ast.ast-let-binding-list-new)))))))))))
-          (ast.ast-node-push
-            (Begin
-              (ast.ast-expr-cons
-                loop-expr
-                (& (ast.ast-expr-cons result-expr (& (ast.ast-expr-list-new)))))))))]
-    (ast.ast-decl-def-fn-id
-      parse-fn-id
-      (ast.ast-param-list-new)
-      (I64)
-      parse-body)))
-
 (define (tltest-combined-dispatch-tree
   [sel-id : i64]
   [runner-ids : (& (__tl_dyn-array i64))]
@@ -5960,31 +6850,22 @@
           (tltest-combined-dispatch-tree sel-id runner-ids mid hi))))))
 
 (define (tltest-combined-main-decl
-  [parse-fn-id : i64]
   [runner-ids : (& (__tl_dyn-array i64))]
   [file-count : i64])
   (:cold) : ast.AstDecl
   (let
-    [sel-id : i64 (ci.intern-generated-name "__tl_comb_sel")]
-    (ast.ast-decl-def-fn-id
-      (tltest-main-id)
-      (ast.ast-param-list-new)
-      (I64)
-      (ast.ast-expr-let
-        (ast.ast-let-binding-cons
-          (&
-            (ast.ast-let-binding-id
-              sel-id
-              (Some (I64))
-              (tltest-call-expr-id parse-fn-id)))
-          (& (ast.ast-let-binding-list-new)))
-        (tltest-combined-dispatch-tree sel-id runner-ids 0 file-count)))))
+    [name : i64 (ci.intern-generated-name "__tl_comb_sel")]
+    (tltest-executable-main
+      (tltest-select-local
+        name
+        (tltest-call-expr-id (tltest-protocol-call-id "selected-file"))
+        (tltest-combined-dispatch-tree name runner-ids 0 file-count)))))
 
 (define (tltest-combined-compile-in-entry
   [paths : (& cli_svec.Vec)]
   [roots : (& cli_svec.Vec)]
   [files : (& build_run_core.SourceToolTempFiles)]
-  [file-counts : (&mut (__tl_dyn-array i64))]
+  [per-file-tests : (&mut (__tl_dyn-array (__tl_dyn-array InlineTest)))]
   [opt-level : i64]
   [backend-mode : be_state.CompilerBackendMode]
   [backend-target : be_state.CompilerBackendTarget]
@@ -5992,6 +6873,7 @@
   (:cold) : i64
   (let
     [file-count : i64 (cli_svec.len paths)]
+    [file-counts : (__tl_dyn-array i64) (__tl_make-array i64 file-count)]
     [cwd : String (string.copy (& invocation.compiler.paths.cwd))]
     [effective-roots : cli_svec.Vec
       (tltest-combined-effective-roots paths roots)]
@@ -6103,9 +6985,6 @@
                               (let
                                 [harness-decls : ast.AstDeclList out-decls]
                                 [harness-paths : ast.AstDeclPathList out-paths]
-                                [parse-fn-id : i64
-                                  (ci.intern-generated-name
-                                    "__tl_test_parse_index")]
                                 [runner-ids : (__tl_dyn-array i64)
                                   (__tl_make-array i64 file-count)]
                                 [harness-path : String
@@ -6126,6 +7005,8 @@
                                         body
                                         _
                                         private-id
+                                        _
+                                        _
                                         _
                                         _)
                                         (ast.ast-decl-list-push
@@ -6202,27 +7083,19 @@
                                           runner-id
                                           (ast.ast-param-list-new)
                                           (I64)
-                                          (ast.ast-node-push
-                                            (Begin
-                                              (tltest-main-exprs (& file-tests)))))))
+                                          (tltest-file-runner-expr
+                                            (& file-tests)))))
+                                    (set!
+                                      (array-ref per-file-tests f)
+                                      file-tests)
                                     (ast.ast-decl-path-list-push-with-owner-and-provenance-id
                                       (&mut harness-paths)
                                       file-source
                                       cbi.compiler-builtin-id-fix-empty
                                       (tltest-generated-harness-provenance-id))))
-                                ;; Emit argv index parser and dispatched main.
-                                (ast.ast-decl-list-push
-                                  (&mut harness-decls)
-                                  (tltest-combined-parse-index-decl parse-fn-id))
-                                (ast.ast-decl-path-list-push-with-owner-and-provenance-id
-                                  (&mut harness-paths)
-                                  (string.copy (& harness-path))
-                                  cbi.compiler-builtin-id-fix-empty
-                                  (tltest-generated-harness-provenance-id))
                                 (ast.ast-decl-list-push
                                   (&mut harness-decls)
                                   (tltest-combined-main-decl
-                                    parse-fn-id
                                     (& runner-ids)
                                     file-count))
                                 (ast.ast-decl-path-list-push-with-owner-and-provenance-id
@@ -6231,11 +7104,11 @@
                                   cbi.compiler-builtin-id-fix-empty
                                   (tltest-generated-harness-provenance-id))
                                 (let
-                                  [full-program : ast.AstProgram
+                                  [base-program : ast.AstProgram
                                     (tltest-program-with-print-runtime
                                       (ast.ast-program harness-decls)
                                       backend-target)]
-                                  [full-paths : ast.AstDeclPathList
+                                  [base-paths : ast.AstDeclPathList
                                     (tltest-paths-with-print-runtime
                                       backend-target
                                       harness-paths)]
@@ -6246,66 +7119,72 @@
                                   [first-source : String
                                     (cli_svec.get paths 0 "")]
                                   [status : i64
-                                    (match (lower.lower-compiler-program-with-decl-paths-mode-cache-and-state
-                                      lower-state
-                                      (string.copy (& first-source))
-                                      full-program
-                                      full-paths
-                                      (tltest-harness-lower-mode
-                                        backend-target
-                                        backend-mode)
-                                      (cli_svec.clone-vec (& legacy-roots))
-                                      cfgs
-                                      (compiler_typecheck_api.compiler-typecheck-prefix-cache-scope
-                                        "typecheck-prefix-test-cli"
-                                        legacy-roots
-                                        cfgs))
-                                      [(Err diag)
-                                        (io.print-error
-                                          (str_cat.str-cat
-                                            "test: --combined diagnostic: "
-                                            (driver.compiler-driver-render-source-diagnostic
-                                              (tltest-harness-compile-diagnostic
-                                                (deref diag)))
-                                            "\n"))
-                                        2]
-                                      [(Ok ir spans lowered-state)
-                                        (let
-                                          [hydrated-ir : ir.CompilerIrProgram
-                                            (tltest-hydrate-and-finish-tli-serial!
-                                              ir
-                                              opt-level)]
-                                          [link-inputs : build_run_core.SourceToolLinkInputs
-                                            (build_run_core.source-tool-link-inputs-with-hydrated-archives
-                                              (build_run_core.source-tool-link-inputs-empty))]
-                                          (match (build_run_core.source-tool-link-program
-                                            (build_run_core.SourceToolLinkRequest
-                                              (string.copy (& first-source))
-                                              (Lowered
-                                                hydrated-ir
-                                                spans
-                                                lowered-state)
-                                              backend-target
-                                              opt-level
-                                              backend-mode
-                                              invocation.compiler.debug
-                                              link-inputs
-                                              (build_run_core.SourceToolTempFiles
-                                                (string.copy (& files.dir))
-                                                (string.copy (& files.asm))
-                                                (string.copy (& files.obj))
-                                                (string.copy (& files.bin)))
-                                              "test: failed to write assembly artifact"))
-                                            [(Ok) 0]
-                                            [(Err msg)
-                                              (io.print-error
-                                                (cdiag.compiler-diagnostic-tool-message
-                                                  (TestHarness)
-                                                  (str_cat.str-cat
-                                                    "test: --combined link error: "
-                                                    msg
-                                                    "\n")))
-                                              3]))])]
+                                    (match (tltest-add-protocol
+                                      base-program
+                                      base-paths
+                                      cfgs)
+                                      [(Decls compiled-decls compiled-paths)
+                                        (match (lower.lower-compiler-program-with-decl-paths-mode-cache-and-state
+                                          lower-state
+                                          (string.copy (& first-source))
+                                          (ast.ast-program compiled-decls)
+                                          compiled-paths
+                                          (tltest-harness-lower-mode
+                                            backend-target
+                                            backend-mode)
+                                          (cli_svec.clone-vec (& legacy-roots))
+                                          cfgs
+                                          (compiler_typecheck_api.compiler-typecheck-prefix-cache-scope
+                                            "typecheck-prefix-test-cli"
+                                            legacy-roots
+                                            cfgs))
+                                          [(Err diag)
+                                            (io.print-error
+                                              (str_cat.str-cat
+                                                "test: --combined diagnostic: "
+                                                (driver.compiler-driver-render-source-diagnostic
+                                                  (tltest-harness-compile-diagnostic
+                                                    (deref diag)))
+                                                "\n"))
+                                            2]
+                                          [(Ok ir spans lowered-state)
+                                            (let
+                                              [hydrated-ir : ir.CompilerIrProgram
+                                                (tltest-hydrate-and-finish-tli-serial!
+                                                  ir
+                                                  opt-level)]
+                                              [link-inputs : build_run_core.SourceToolLinkInputs
+                                                (build_run_core.source-tool-link-inputs-with-hydrated-archives
+                                                  (build_run_core.source-tool-link-inputs-empty))]
+                                              (match (build_run_core.source-tool-link-program
+                                                (build_run_core.SourceToolLinkRequest
+                                                  (string.copy (& first-source))
+                                                  (Lowered
+                                                    hydrated-ir
+                                                    spans
+                                                    lowered-state
+                                                    true)
+                                                  backend-target
+                                                  opt-level
+                                                  backend-mode
+                                                  invocation.compiler.debug
+                                                  link-inputs
+                                                  (build_run_core.SourceToolTempFiles
+                                                    (string.copy (& files.dir))
+                                                    (string.copy (& files.asm))
+                                                    (string.copy (& files.obj))
+                                                    (string.copy (& files.bin)))
+                                                  "test: failed to write assembly artifact"))
+                                                [(Ok) 0]
+                                                [(Err msg)
+                                                  (io.print-error
+                                                    (cdiag.compiler-diagnostic-tool-message
+                                                      (TestHarness)
+                                                      (str_cat.str-cat
+                                                        "test: --combined link error: "
+                                                        msg
+                                                        "\n")))
+                                                  3]))])])]
                                   (lower.compiler-lower-state-reset!
                                     lower-state)
                                   (lower.compiler-lower-arena-state-release!
@@ -6323,6 +7202,43 @@
     [(= code 3) "assemble/link failed"]
     [else "harness compile failed"]))
 
+(define (tltest-run-combined-files
+  [paths : (& cli_svec.Vec)]
+  [per-file-tests : (& files (__tl_dyn-array (__tl_dyn-array InlineTest)))]
+  [files : (& build_run_core.SourceToolTempFiles)]
+  [target : be_state.CompilerBackendTarget]
+  [invocation : (&mut TestInvocation)])
+  (:cold) : i64
+  (let
+    [file-count : i64 (cli_svec.len paths)]
+    [failed-files : i64 0]
+    [total-tests : i64 0]
+    (for [file (iterator.range 0 file-count)]
+      (let
+        [source : String (cli_svec.get paths file "")]
+        [tests : (& files (__tl_dyn-array InlineTest))
+          (& (array-ref per-file-tests file))]
+        [count : i64 (array-length tests)]
+        (cli_option.cli-tool-write-report
+          (tltest-package-source-line (string.copy (& source)) count))
+        (+= total-tests count)
+        (when
+          (!=
+            (tltest-run-linked-file
+              tests
+              files
+              target
+              (& source)
+              file
+              invocation)
+            0)
+          (+= failed-files 1))))
+    (cli_option.cli-tool-write-report
+      (tltest-batch-run-summary-line file-count total-tests failed-files))
+    (if (= failed-files 0)
+      0
+      1)))
+
 (define (tltest-run-batch-run-paths-combined
   [paths : cli_svec.Vec]
   [target : String]
@@ -6330,7 +7246,7 @@
   [opt-level : i64]
   [backend-mode : be_state.CompilerBackendMode]
   [backend-target : be_state.CompilerBackendTarget]
-  [invocation : (& TestInvocation)])
+  [invocation : (&mut TestInvocation)])
   (:cold) : i64
   (let
     [count : i64 (cli_svec.len (& paths))]
@@ -6358,123 +7274,81 @@
                 temp-dir
                 "combined_harness.tl"
                 backend-target)]
-            [file-counts : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+            [run-arena : arena.Arena (arena.make)]
+            [outer-per-file-tests : (__tl_dyn-array (__tl_dyn-array InlineTest))
+              (in-arena
+                run-arena
+                (__tl_make-array (__tl_dyn-array InlineTest) count))]
             [entry : TlTestEntry (tltest-entry-new)]
             [entry-result : i64
               (in-arena
                 entry.owner
-                (tltest-combined-compile-in-entry
-                  (& paths)
-                  (& roots)
-                  (& files)
-                  (&mut file-counts)
+                (let
+                  [per-file-tests : (__tl_dyn-array (__tl_dyn-array InlineTest))
+                    (__tl_make-array (__tl_dyn-array InlineTest) count)]
+                  [compiled : i64
+                    (tltest-combined-compile-in-entry
+                      (& paths)
+                      (& roots)
+                      (& files)
+                      (&mut per-file-tests)
+                      opt-level
+                      backend-mode
+                      backend-target
+                      invocation)]
+                  (when
+                    (= compiled 0)
+                    (in-arena
+                      run-arena
+                      (for [f (iterator.range 0 count)]
+                        (let
+                          [src-tests : (&
+                            per-file-tests
+                            (__tl_dyn-array InlineTest))
+                            (& (array-ref per-file-tests f))]
+                          [n : i64 (array-length src-tests)]
+                          [dst-tests : (__tl_dyn-array InlineTest)
+                            (__tl_make-array InlineTest 0)]
+                          (for [t (iterator.range 0 n)]
+                            (__tl_array-push!
+                              dst-tests
+                              (clone-inline-test (& (array-ref src-tests t)))))
+                          (set! (array-ref outer-per-file-tests f) dst-tests)))))
+                  compiled))]
+            [compile-status : i64 (tltest-entry-finish entry entry-result)]
+            [result : i64
+              (if (= compile-status 0)
+                (-
+                  0
+                  (+
+                    1
+                    (tltest-run-combined-files
+                      (& paths)
+                      (& outer-per-file-tests)
+                      (& files)
+                      backend-target
+                      invocation)))
+                compile-status)]
+            (unsafe
+              (arena.destroy run-arena))
+            (build_run_core.source-tool-clean-temp-files files true)
+            (cond
+              [(< result 0) (- (- 0 result) 1)]
+              [(= result 4) 1]
+              [else
+                (io.print-error
+                  (str_cat.str-cat
+                    "test: --combined fallback to single-file mode ("
+                    (tltest-combined-failure-label result)
+                    ")\n"))
+                (tltest-run-batch-run-paths
+                  paths
+                  target
+                  roots
                   opt-level
                   backend-mode
                   backend-target
-                  invocation))]
-            [compile-status : i64 (tltest-entry-finish entry entry-result)]
-            (if (= compile-status 4)
-              (begin
-                (build_run_core.source-tool-clean-temp-files files true)
-                (driver.compiler-driver-reset-file-state!)
-                1)
-              (if (not (= compile-status 0))
-                (begin
-                  (build_run_core.source-tool-clean-temp-files files true)
-                  (driver.compiler-driver-reset-file-state!)
-                  (io.print-error
-                    (str_cat.str-cat
-                      "test: --combined fallback to single-file mode ("
-                      (tltest-combined-failure-label compile-status)
-                      ")\n"))
-                  (tltest-run-batch-run-paths
-                    paths
-                    target
-                    roots
-                    opt-level
-                    backend-mode
-                    backend-target
-                    invocation))
-                (let
-                  [cursor : i64 0]
-                  [ran-files : i64 0]
-                  [ran-tests : i64 0]
-                  [failed-files : i64 0]
-                  [fatal-status : i64 0]
-                  [preserve-artifacts : bool false]
-                  (while (and (= fatal-status 0) (< cursor count))
-                    (let
-                      [source : String (cli_svec.get (& paths) cursor "")]
-                      [file-test-count : i64 (array-ref file-counts cursor)]
-                      (cli_option.cli-tool-write-report
-                        (tltest-package-source-line
-                          (string.copy (& source))
-                          file-test-count))
-                      (let
-                        [command : process.ProcessCommand
-                          (build_run_core.source-tool-command-for-target
-                            backend-target
-                            (process.command-with-env-list
-                              (process.command
-                                (string.copy (& files.bin))
-                                (process.args-single
-                                  (string.int->string cursor)))
-                              (if (tltest-stdlib-env-fixture-source? (& source))
-                                (tltest-stdlib-env-fixture-env backend-target)
-                                (process.env-empty))))]
-                        (match (process.output command)
-                          [(OkProcessOutput output)
-                            (let
-                              [status : i64 (process.output-status output)]
-                              (build_run_core.source-tool-forward-output output)
-                              (cond
-                                [(= status 0)
-                                  (+= ran-files 1)
-                                  (+= ran-tests file-test-count)
-                                  (+= cursor 1)]
-                                [(and (> file-test-count 0) (= status 1))
-                                  (tltest-report-inline-failure (& source))
-                                  (+= ran-files 1)
-                                  (+= ran-tests file-test-count)
-                                  (+= failed-files 1)
-                                  (+= cursor 1)]
-                                [else
-                                  (tltest-report-child-status output)
-                                  (io.print-error
-                                    (str_cat.str-cat
-                                      "\ntest: batch source failed: "
-                                      source
-                                      "\n"))
-                                  (set! fatal-status 2)]))]
-                          [(ErrProcessOutput error)
-                            (set! preserve-artifacts true)
-                            (io.print-error
-                              (cdiag.compiler-diagnostic-tool-message
-                                (TestHarness)
-                                (tltest-run-executable-error-message
-                                  (string.copy (& files.bin))
-                                  (string.copy (& files.dir))
-                                  error)))
-                            (io.print-error
-                              (str_cat.str-cat
-                                "\ntest: batch source failed: "
-                                source
-                                "\n"))
-                            (set! fatal-status 2)]))))
-                  (unless
-                    preserve-artifacts
-                    (build_run_core.source-tool-clean-temp-files files true))
-                  (if (= fatal-status 0)
-                    (begin
-                      (cli_option.cli-tool-write-report
-                        (tltest-batch-run-summary-line
-                          ran-files
-                          ran-tests
-                          failed-files))
-                      (if (= failed-files 0)
-                        0
-                        1))
-                    fatal-status)))))]))))
+                  invocation)]))]))))
 
 (define (tltest-run-batch-run
   [paths : cli_svec.Vec]
@@ -6482,7 +7356,7 @@
   [roots : cli_svec.Vec]
   [opt-level : i64]
   [backend-mode : be_state.CompilerBackendMode]
-  [invocation : (& TestInvocation)])
+  [invocation : (&mut TestInvocation)])
   (:cold) : i64
   (compiler_load.compiler-load-session-cache-enable!)
   (compiler_load.compiler-load-session-program-cache-disable!)
@@ -6599,12 +7473,14 @@
                             (cli_option.cli-tool-write-report
                               (tltest-list-summary-line count))
                             0)
-                          (match (tltest-build-harness
+                          (match (tltest-build-harness-with-session
+                            (tltest-active-structural-session)
                             (owned_view.compiler-owned-shared-view source)
                             (owned_view.compiler-owned-shared-view decls)
                             (owned_view.compiler-owned-shared-view paths)
-                            invocation)
-                            [(Harness program harness-paths count)
+                            invocation
+                            (not (tltest-check-mode? test-mode)))
+                            [(Harness program harness-paths count tests)
                               (if (= count 0)
                                 (match test-mode
                                   [(Check)
@@ -6648,6 +7524,7 @@
                                       target
                                       opt-level
                                       backend-mode
+                                      (& tests)
                                       invocation)]))]))]
                       [(Err diag)
                         (io.print-error
@@ -6751,7 +7628,17 @@
     (owned_view.compiler-owned-shared-view config)
     invocation)
     (if (tltest-prepare-shuffle! invocation)
-      (tltest-run-config-ready config invocation)
+      (begin
+        (when
+          (> invocation.execution.suite-timeout-ms 0)
+          (set!
+            invocation.execution.suite-start-ms
+            (time.ms-or (time.monotonic-ms) -1))
+          (when
+            (< invocation.execution.suite-start-ms 0)
+            (io.print-error "test: monotonic clock unavailable\n")
+            (return 1)))
+        (tltest-run-config-ready config invocation))
       1)
     1))
 

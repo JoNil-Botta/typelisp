@@ -23,7 +23,7 @@
       [(= path 0)
         (match input.result
           [(SecretFixedOk value) (secret.close-fixed value)]
-          [_ unit])]
+          [(SecretFixedErr _) unit])]
       [(= path 1) (secret.close-fixed-result input.result)]
       [else
         (let
@@ -49,7 +49,7 @@
       [(= path 0)
         (match input.result
           [(SecretBytesOk value) (secret.close-bytes value)]
-          [_ unit])]
+          [(SecretBytesErr _) unit])]
       [(= path 1) (secret.close-bytes-result input.result)]
       [else
         (let

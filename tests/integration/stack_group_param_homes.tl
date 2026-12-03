@@ -45,6 +45,34 @@
         (set! total (+ total (* scale (array-ref view i)))))
       (+ total (sum-view a b c d e f view 1)))))
 
+;; A cold reader that keeps more values live across its calls than there are
+;; callee-saved registers, so its spill slots anchor the frame at %rbp.
+(define (wide-view-cold
+  [a : i64]
+  [b : i64]
+  [c : i64]
+  [d : i64]
+  [e : i64]
+  [f : i64]
+  [view : (& (Slice i64))]
+  [scale : i64])
+  (:cold) : i64
+  (if (< scale 0)
+    (+ 1 (wide-view-cold a b c d e f view (+ scale 1)))
+    (let
+      [lo : i64 (array-ref view 0)]
+      [hi : i64 (array-ref view (- (length view) 1))]
+      [first : i64 (sum-view a b c d e f view scale)]
+      [second : i64 (sum-view f e d c b a view lo)]
+      [third : i64 (sum-view b c d e f a view hi)]
+      (+
+        (* a first)
+        (+
+          (* b second)
+          (+
+            (* c third)
+            (+ (* d lo) (+ (* e hi) (+ f (* scale (length view)))))))))))
+
 (define (reassigned
   [a : i64]
   [b : i64]
@@ -126,6 +154,7 @@
     (unless (= (sum-view 1 2 3 4 5 6 (& xs) 2) 33) (set! ok false))
     (unless (= (sum-view 1 2 3 4 5 6 (& xs) -1) 22) (set! ok false))
     (unless (= (sum-view-cold 1 2 3 4 5 6 (& xs) -1) 49) (set! ok false))
+    (unless (= (wide-view-cold 1 2 3 4 5 6 (& xs) -1) 218) (set! ok false))
     (unless (= (reassigned 0 0 0 0 0 (& xs) (& ys) 1) 172) (set! ok false))
     (unless (= (reassigned 0 0 0 0 0 (& xs) (& ys) 0) 113) (set! ok false))
     (unless (= (borrowed 0 0 0 0 0 span 5) 496) (set! ok false))

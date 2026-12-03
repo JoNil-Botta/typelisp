@@ -149,6 +149,7 @@ crypto_ghash_core.tl
 crypto_hkdf_sha256.tl
 crypto_hmac_sha256.tl
 crypto_p256.tl
+crypto_p256_ecdh.tl
 crypto_p256_ecdsa.tl
 crypto_p256_secret.tl
 crypto_rsa_core.tl
@@ -227,6 +228,8 @@ option.tl
 pem.tl
 process.tl
 process_borrowed.tl
+process_harness.tl
+process_harness_record.tl
 process_runtime.tl
 profile.tl
 queue.tl

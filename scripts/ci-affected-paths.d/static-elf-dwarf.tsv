@@ -1,0 +1,3 @@
+path	required	advisory	reason
+scripts/verify-static-elf-dwarf.sh	stage2-static-elf-link	-	Exercises native DWARF relocation and dead contribution removal with ELF and debugger oracles.
+scripts/verify-dwarf-struct-values.sh	stage2-static-elf-link,stage2-dwarf-parameters	-	Shared struct parameter debugger and DWARF oracle.

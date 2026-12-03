@@ -35,7 +35,7 @@
     [g : graph.Graph (graph.new)]
     [groups : names.Map (names.with-capacity 8)]
     [raw : (__tl_dyn-array u8) (byte_buf.to-array (io.read-file object))]
-    (try (input.add-object! (&mut g) (&mut groups) (& raw)))
+    (try (input.add-object! (&mut g) (&mut groups) (& raw) false))
     (let
       [bytes : (__tl_dyn-array u8) (try (image.render! (&mut g)))]
       [p : layout.Plan

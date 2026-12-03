@@ -91,17 +91,18 @@
         (close-okm-storage (ptr-read storage))))))
 
 ;: Immediate checked crypto access. Only HKDF can populate the backing storage.
-;: The unsafe snapshot copies only the checked metadata, retaining the original
-;: cleanup owner at the call site. It neither closes it nor creates a new lifetime.
+;: It reads through the nominal state's checked identity, copied out of the
+;: storage the PRK wrapper keeps owning; it neither closes it nor creates a
+;: new lifetime.
 (unsafe
-  (define (prk-storage-read [snapshot : HkdfSha256PrkStorage]) : secret.SecretReadResult
+  (define (prk-storage-read [handle : (& handle secret.SecretNominalHandle)]) : secret.SecretReadResult
     ;; A checked refusal for 33 bytes proves the initialized length is exactly
     ;; 32. The probe reads no bytes; oversized state is invalid for this PRK.
     (match (unsafe
-      (secret.nominal-read-pointer (& snapshot.value) 0 33))
+      (secret.nominal-handle-read-pointer handle 0 33))
       [(SecretReadErr (SecretRange 0 33 32))
         (unsafe
-          (secret.nominal-read-pointer (& snapshot.value) 0 32))]
+          (secret.nominal-handle-read-pointer handle 0 32))]
       [(SecretReadErr error) (secret.SecretReadErr error)]
       [(SecretReadOk _) (secret.SecretReadErr (secret.SecretClosed))])))
 
@@ -110,8 +111,12 @@
   (define (prk-read-pointer [prk : (& prk HkdfSha256Prk)]) : secret.SecretReadResult
     (if (ptr-null? prk.storage)
       (secret.SecretReadErr (secret.SecretClosed))
-      (unsafe
-        (prk-storage-read (ptr-read prk.storage))))))
+      (let
+        [handle : secret.SecretNominalHandle
+          (unsafe
+            (deref prk.storage).value.handle)]
+        (unsafe
+          (prk-storage-read (& handle)))))))
 
 ;: Direct checked output access for crypto implementations, never a safe view.
 (unsafe

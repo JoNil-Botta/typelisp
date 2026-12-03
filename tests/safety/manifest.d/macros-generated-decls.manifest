@@ -34,7 +34,7 @@ generated_module_literal_narrowing_reject|check-fail|tests/safety/generated_modu
 generated_module_bool_arithmetic_reject|check-fail|tests/safety/generated_module_bool_arithmetic_reject.tl|-|typecheck: integer operator expects matching integer operands
 generated_module_uncloneable_clone_reject|check-fail|tests/safety/generated_module_uncloneable_clone_reject.tl|-|gen-clone: unsupported type fn_1_13_i643_i64 at clone.deep
 generated_module_equality_ok|check-ok|tests/safety/generated_module_equality_ok.tl|-|-
-generated_module_cleanup_ownership_reject|check-fail|tests/safety/generated_module_cleanup_ownership_reject.tl|-|field value stores cleanup-owning type FileHandle without :owned
+generated_module_cleanup_ownership_reject|check-fail|tests/safety/generated_module_cleanup_ownership_reject.tl|-|field value holds cleanup owners through FileHandle but the struct has no :cleanup; give the struct (:cleanup fn)
 generated_module_reflection_fixed_shape_reject|check-fail|tests/safety/generated_module_reflection_fixed_shape_reject.tl|-|typecheck: array elements must have same type: expected i64, found bool
 generated_module_nested_unused_invalid_reject|check-fail|tests/safety/generated_module_nested_unused_invalid_reject.tl|-|typecheck: integer literal 300 does not fit expected type u8
 generated_module_fixed_callee_reject|check-fail|tests/safety/generated_module_fixed_callee_reject.tl|-|typecheck: call `fixed-callee-only-i64` argument 1 (parameter `x`) type mismatch: expected i64, found u8

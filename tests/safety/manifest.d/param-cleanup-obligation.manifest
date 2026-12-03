@@ -1,0 +1,25 @@
+# Safety corpus cases: a by-value parameter of a cleanup-owning type owns its obligation like a let owner; a struct whose cleanup only releases owned parts (or forwarding hooks) is discharged part by part; a match can take an enum owner's shell over; a store counts as a transfer only into a container's own storage (#6947).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+param_obligation_sink_reject|check-fail|tests/safety/param_obligation_sink_reject.tl|tests/safety/param_obligation_sink_reject.tl:7:3|error[E0211]: typecheck: cleanup obligation of `c` is not discharged at the end of its function
+param_obligation_cleaned_ok|run-exit|tests/safety/param_obligation_cleaned_ok.tl|41|-
+param_obligation_one_branch_reject|check-fail|tests/safety/param_obligation_one_branch_reject.tl|tests/safety/param_obligation_one_branch_reject.tl:14:5|error[E0211]: typecheck: cleanup obligation of `t` is discharged on only some paths through this branch
+param_obligation_let_pass_ok|run-exit|tests/safety/param_obligation_let_pass_ok.tl|0|-
+shell_taken_let_ok|run-exit|tests/safety/shell_taken_let_ok.tl|41|-
+shell_wildcard_partial_reject|check-fail|tests/safety/shell_wildcard_partial_reject.tl|tests/safety/shell_wildcard_partial_reject.tl:15:3|error[E0211]: typecheck: cleanup obligation of `two` is only partly discharged at the end of its let scope
+shell_payload_dropped_reject|check-fail|tests/safety/shell_payload_dropped_reject.tl|tests/safety/shell_payload_dropped_reject.tl:16:3|error[E0211]: typecheck: cleanup obligation of `_token` is not discharged at the end of its let scope
+container_raw_write_reject|check-fail|tests/safety/container_raw_write_reject.tl|tests/safety/container_raw_write_reject.tl:12:5|error[E0211]: typecheck: cleanup obligation of `token` is lost where it is moved without being discharged
+let_obligation_partial_hook_reject|check-fail|tests/safety/let_obligation_partial_hook_reject.tl|tests/safety/let_obligation_partial_hook_reject.tl:16:3|error[E0211]: typecheck: cleanup obligation of `p` is only partly discharged at the end of its let scope
+let_obligation_box_hook_reject|check-fail|tests/safety/let_obligation_box_hook_reject.tl|tests/safety/let_obligation_box_hook_reject.tl:22:3|error[E0211]: typecheck: cleanup obligation of `w` is only partly discharged at the end of its let scope
+shell_box_hook_reject|check-fail|tests/safety/shell_box_hook_reject.tl|tests/safety/shell_box_hook_reject.tl:28:16|error[E0211]: typecheck: cleanup obligation of `slot` is discharged on only some paths through this match
+shell_wildcard_empty_plans_ok|run-exit|tests/safety/shell_wildcard_empty_plans_ok.tl|70|-
+shell_wildcard_owned_reject|check-fail|tests/safety/shell_wildcard_owned_reject.tl|tests/safety/shell_wildcard_owned_reject.tl:21:8|error[E0211]: typecheck: cleanup obligation of `r` is discharged on only some paths through this match
+let_obligation_box_hook_extra_reject|check-fail|tests/safety/let_obligation_box_hook_extra_reject.tl|tests/safety/let_obligation_box_hook_extra_reject.tl:23:3|error[E0211]: typecheck: cleanup obligation of `w` is only partly discharged at the end of its let scope
+let_obligation_box_hook_other_reject|check-fail|tests/safety/let_obligation_box_hook_other_reject.tl|tests/safety/let_obligation_box_hook_other_reject.tl:23:3|error[E0211]: typecheck: cleanup obligation of `w` is only partly discharged at the end of its let scope
+let_obligation_box_hook_forward_ok|run-exit|tests/safety/let_obligation_box_hook_forward_ok.tl|42|-
+forwarding_hook_xmod_field_reject|check-fail|tests/safety/forwarding_hook_xmod_field_reject.tl|tests/safety/forwarding_hook_xmod_field_reject.tl:13:3|error[E0211]: typecheck: cleanup obligation of `w` is only partly discharged at the end of its let scope
+forwarding_hook_xmod_payload_reject|check-fail|tests/safety/forwarding_hook_xmod_payload_reject.tl|tests/safety/forwarding_hook_xmod_payload_reject.tl:17:16|error[E0211]: typecheck: cleanup obligation of `slot` is discharged on only some paths through this match
+forwarding_hook_lookalike_field_reject|check-fail|tests/safety/forwarding_hook_lookalike_field_reject.tl|tests/safety/forwarding_hook_lookalike_field_reject.tl:17:3|error[E0211]: typecheck: cleanup obligation of `w` is only partly discharged at the end of its let scope
+forwarding_hook_lookalike_payload_reject|check-fail|tests/safety/forwarding_hook_lookalike_payload_reject.tl|tests/safety/forwarding_hook_lookalike_payload_reject.tl:21:16|error[E0211]: typecheck: cleanup obligation of `slot` is discharged on only some paths through this match
+forwarding_hook_macro_body_run|run-exit|tests/safety/forwarding_hook_macro_body_run.tl|1|-
+forwarding_hook_macro_body_reject|check-fail|tests/safety/forwarding_hook_macro_body_reject.tl|tests/safety/forwarding_hook_macro_body_reject.tl:24:3|error[E0211]: typecheck: cleanup obligation of `w` is only partly discharged at the end of its let scope

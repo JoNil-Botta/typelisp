@@ -141,7 +141,15 @@ file crash.tl
 (import stdlib.io)
 (test crashes (io.panic "child crashed"))
 end-file
+step process-crash
 run test "{{dir}}/crash.tl" --target {{host-target}}
+exit 1
+stdout empty
+stderr contains child crashed
+stderr contains missing or invalid completion (exit 134)
+stderr contains error[E0609]: typelisp test: test executable exited
+step in-process-crash
+run test "{{dir}}/crash.tl" --isolation in-process --target {{host-target}}
 exit 2
 stdout empty
 stderr contains child crashed
@@ -274,9 +282,14 @@ exec sh -c 'exec "$@" >/dev/full' fixture "{{compiler}}" test --list "{{dir}}/so
 exit 134
 stderr contains error[E0604]: failed to write stdout
 step test-child-stdout
-exec sh -c 'exec "$@" >/dev/full' fixture "{{compiler}}" test "{{dir}}/source.tl" --target {{host-target}}
+exec sh -c 'exec "$@" >/dev/full' fixture "{{compiler}}" test "{{dir}}/source.tl" --target {{host-target}} --show-output all
 exit 134
 stderr contains error[E0604]: failed to write stdout
+step test-child-stdout-hidden
+exec sh -c 'exec "$@" >/dev/full' fixture "{{compiler}}" test "{{dir}}/source.tl" --target {{host-target}}
+exit 0
+stderr contains TypeLisp tests: 1 passed; 0 failed
+stderr not-contains error[E0604]
 step lint-report
 exec sh -c 'exec "$@" >/dev/full' fixture "{{compiler}}" lint "{{dir}}/source.tl"
 exit 134

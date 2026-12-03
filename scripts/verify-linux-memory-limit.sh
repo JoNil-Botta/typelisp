@@ -150,67 +150,58 @@ exercise_backend() {
 # RSS collection, and that collection waits for its kernel OOM before returning.
 # A separate RSS-only case keeps the fallback termination path mandatory.
 exercise_sampled_observation_races() (
-    TYPELISP_MEMORY_RACE_PS=$(command -v ps)
-    TYPELISP_MEMORY_RACE_AWK=$(command -v awk)
-    export TYPELISP_MEMORY_RACE_PS TYPELISP_MEMORY_RACE_AWK
-    mkdir -p "$WORKDIR/rss-race-bin"
-    cat > "$WORKDIR/rss-race-bin/ps" <<'EOF'
+    cat > "$WORKDIR/rss-race-measure.sh" <<'EOF'
 #!/bin/sh
 set -eu
-[ "$*" = '-eL -o pid= -o ppid= -o pgid= -o rss= -o s= -o f= -o wchan:32=' ] || exec "$TYPELISP_MEMORY_RACE_PS" "$@"
-while read -r line; do
-    case $line in 0::*) cgroup="/sys/fs/cgroup${line#0::}" ;; esac
-done < /proc/self/cgroup
-case $cgroup in */sampler) workload="$cgroup/../workload/tlmem-run" ;; *) exit 1 ;; esac
-if mkdir "$TYPELISP_MEMORY_RACE_DIR/first-sample" 2>/dev/null; then
-    # Process-group publication can precede the gated child's cgroup move.
-    placement=0
-    while ! read -r pid < "$workload/cgroup.procs"; do
-        [ "$placement" -lt 100 ] || exit 1
-        placement=$((placement + 1))
+root=$1
+limit_bytes=$2
+metrics_file=$3
+shift 3
+. "$root/scripts/lib-linux-memory-limit.sh"
+TYPELISP_LINUX_MEMORY_LIMIT_METRICS_FILE=$metrics_file
+export TYPELISP_LINUX_MEMORY_LIMIT_METRICS_FILE
+linux_memory_limit_read_process_group_rss_kib() {
+    _race_group=$1
+    _race_workload=$2
+    _race_leaf="$_race_workload/tlmem-run"
+    if [ ! -e "$TYPELISP_MEMORY_RACE_DIR/first-sample-done" ]; then
+        linux_memory_limit_cgroup_group_rss_kib "$_race_group" "$_race_workload" || return 1
+        if [ "$_linux_memory_limit_rss_kib" -gt 0 ]; then
+            : > "$TYPELISP_MEMORY_RACE_DIR/first-sample-done"
+        fi
+        return 0
+    fi
+    : > "$TYPELISP_MEMORY_RACE_DIR/start"
+    _race_attempt=0
+    while :; do
+        _race_kills=0
+        while read -r _race_key _race_val; do
+            [ "$_race_key" != oom_kill ] || _race_kills=$_race_val
+        done < "$_race_leaf/memory.events"
+        if [ "$TYPELISP_MEMORY_RACE_MODE" != kernel ] || [ "$_race_kills" -gt 0 ]; then
+            break
+        fi
+        [ "$_race_attempt" -lt 200 ] || return 1
+        _race_attempt=$((_race_attempt + 1))
         sleep 0.01
     done
-    "$TYPELISP_MEMORY_RACE_PS" -o pgid= -p "$pid" | awk 'NR == 1 { print $1 }' \
-        > "$TYPELISP_MEMORY_RACE_DIR/pgid"
-    exec "$TYPELISP_MEMORY_RACE_PS" "$@"
-fi
-: > "$TYPELISP_MEMORY_RACE_DIR/start"
-attempt=0
-while :; do
-    kills=0
-    while read -r key value; do
-        [ "$key" != oom_kill ] || kills=$value
-    done < "$workload/memory.events"
-    if [ "$TYPELISP_MEMORY_RACE_MODE" != kernel ] || [ "$kills" -gt 0 ]; then break; fi
-    [ "$attempt" -lt 200 ] || exit 1
-    attempt=$((attempt + 1))
-    sleep 0.01
-done
-cat "$workload/memory.events" > "$TYPELISP_MEMORY_RACE_DIR/events"
-if [ "$TYPELISP_MEMORY_RACE_MODE" = sampling-error ] &&
-    [ -e "$TYPELISP_MEMORY_RACE_DIR/excess-sampled" ]; then
-    : > "$TYPELISP_MEMORY_RACE_DIR/fail-sample"
-fi
-read -r pgid < "$TYPELISP_MEMORY_RACE_DIR/pgid"
-if [ "$TYPELISP_MEMORY_RACE_MODE" = transient ] &&
-    [ -e "$TYPELISP_MEMORY_RACE_DIR/excess-sampled" ]; then
-    printf '%s 1 %s 0 S 0 -\n' "$pgid" "$pgid"
-else
+    cat "$_race_leaf/memory.events" > "$TYPELISP_MEMORY_RACE_DIR/events"
+    if [ -e "$TYPELISP_MEMORY_RACE_DIR/excess-sampled" ]; then
+        case $TYPELISP_MEMORY_RACE_MODE in
+            sampling-error) return 1 ;;
+            transient)
+                _linux_memory_limit_rss_kib=0
+                return 0
+                ;;
+        esac
+    fi
     : > "$TYPELISP_MEMORY_RACE_DIR/excess-sampled"
-    printf '%s 1 %s 65536 S 0 -\n' "$pgid" "$pgid"
-fi
-EOF
-    cat > "$WORKDIR/rss-race-bin/awk" <<'EOF'
-#!/bin/sh
-set -eu
-case "$*" in
-    '-v group='*)
-        cat > "$TYPELISP_MEMORY_RACE_DIR/sample-input"
-        [ ! -e "$TYPELISP_MEMORY_RACE_DIR/fail-sample" ] || exit 1
-        exec "$TYPELISP_MEMORY_RACE_AWK" "$@" < "$TYPELISP_MEMORY_RACE_DIR/sample-input"
-        ;;
-    *) exec "$TYPELISP_MEMORY_RACE_AWK" "$@" ;;
-esac
+    _linux_memory_limit_rss_kib=65536
+    return 0
+}
+measure_status=0
+linux_memory_limit_sample_process_group "$limit_bytes" "$@" || measure_status=$?
+exit "$measure_status"
 EOF
     cat > "$WORKDIR/rss-race-workload.sh" <<'EOF'
 #!/bin/sh
@@ -221,16 +212,16 @@ case $TYPELISP_MEMORY_RACE_MODE in
     rss | transient | sampling-error) exec sleep 30 ;;
 esac
 EOF
-    chmod +x "$WORKDIR/rss-race-bin/ps" "$WORKDIR/rss-race-bin/awk"
-    PATH="$WORKDIR/rss-race-bin:$PATH"
-    export PATH
     for TYPELISP_MEMORY_RACE_MODE in kernel rss transient sampling-error; do
         TYPELISP_MEMORY_RACE_DIR="$WORKDIR/rss-race-$TYPELISP_MEMORY_RACE_MODE"
         export TYPELISP_MEMORY_RACE_MODE TYPELISP_MEMORY_RACE_DIR
         mkdir "$TYPELISP_MEMORY_RACE_DIR"
         status=0
-        "$ROOT/scripts/run-memory-bounded.sh" --limit-mib 32 --timeout-seconds 5 \
-            --report "$TYPELISP_MEMORY_RACE_DIR/report" -- \
+        TYPELISP_LINUX_MEMORY_LIMIT_METRICS_FILE="$TYPELISP_MEMORY_RACE_DIR/report.memory" \
+            linux_memory_limit_run_sampled 33554432 \
+            timeout --signal=TERM --kill-after=5s 5 \
+            sh "$WORKDIR/rss-race-measure.sh" "$ROOT" 33554432 \
+            "$TYPELISP_MEMORY_RACE_DIR/report.memory" \
             sh "$WORKDIR/rss-race-workload.sh" \
             > "$TYPELISP_MEMORY_RACE_DIR/stdout" 2> "$TYPELISP_MEMORY_RACE_DIR/stderr" || status=$?
         [ "$status" -eq 137 ] || {
@@ -253,6 +244,61 @@ EOF
         fi
     done
     echo '[linux-memory-limit] kernel/RSS observation race and RSS-only termination passed'
+)
+
+# Prove the cgroup v2 sampler hot path never invokes host-wide `ps -eL` (or any
+# `ps` subprocess) during normal polling or OOM termination.
+exercise_no_host_ps_polling() (
+    mkdir -p "$WORKDIR/no-ps-bin"
+    TYPELISP_NO_PS_LOG="$WORKDIR/no-ps-invocations.log"
+    export TYPELISP_NO_PS_LOG
+    : > "$TYPELISP_NO_PS_LOG"
+    cat > "$WORKDIR/no-ps-bin/ps" <<'EOF'
+#!/bin/sh
+printf 'unexpected ps invocation: %s\n' "$*" >> "$TYPELISP_NO_PS_LOG"
+exit 99
+EOF
+    chmod +x "$WORKDIR/no-ps-bin/ps"
+    PATH="$WORKDIR/no-ps-bin:$PATH"
+    export PATH
+
+    status=0
+    "$ROOT/scripts/run-memory-bounded.sh" --limit-mib 64 --timeout-seconds 10 \
+        --report "$WORKDIR/no-ps-sleep.report" -- sh -c 'sleep 0.35' \
+        > "$WORKDIR/no-ps-sleep.stdout" 2> "$WORKDIR/no-ps-sleep.stderr" || status=$?
+    [ "$status" -eq 0 ] || {
+        cat "$WORKDIR/no-ps-sleep.stderr" >&2 || true
+        cat "$TYPELISP_NO_PS_LOG" >&2 || true
+        fail "cgroup sampler sleep fixture failed without ps (status $status)"
+    }
+    grep -Fxq 'reason=success' "$WORKDIR/no-ps-sleep.report" ||
+        fail "cgroup sampler sleep fixture lost reason=success"
+    peak=$(sed -n 's/^peak_memory_bytes=//p' "$WORKDIR/no-ps-sleep.report")
+    case "$peak" in
+        '' | *[!0-9]* | 0) fail "cgroup sampler sleep fixture lost peak_memory_bytes" ;;
+    esac
+
+    status=0
+    "$ROOT/scripts/run-memory-bounded.sh" --limit-mib 32 --timeout-seconds 10 \
+        --report "$WORKDIR/no-ps-oom.report" -- \
+        awk 'BEGIN { s = "x"; while (1) s = s s }' \
+        > "$WORKDIR/no-ps-oom.stdout" 2> "$WORKDIR/no-ps-oom.stderr" || status=$?
+    [ "$status" -eq 137 ] || {
+        cat "$WORKDIR/no-ps-oom.stderr" >&2 || true
+        cat "$TYPELISP_NO_PS_LOG" >&2 || true
+        fail "cgroup sampler OOM fixture expected 137 without ps, got $status"
+    }
+    grep -Fxq 'reason=memory-limit' "$WORKDIR/no-ps-oom.report" ||
+        fail "cgroup sampler OOM fixture lost reason=memory-limit"
+    peak=$(sed -n 's/^peak_memory_bytes=//p' "$WORKDIR/no-ps-oom.report")
+    [ "${peak:-0}" -ge 33554432 ] ||
+        fail "cgroup sampler OOM fixture underreported peak: ${peak:-0}"
+
+    if [ -s "$TYPELISP_NO_PS_LOG" ]; then
+        cat "$TYPELISP_NO_PS_LOG" >&2
+        fail "cgroup sampler hot path invoked ps unexpectedly"
+    fi
+    echo '[linux-memory-limit] cgroup v2 sampler hot path zero-ps regression passed'
 )
 
 exercise_delayed_process_group() (
@@ -1255,6 +1301,7 @@ EOF
 
 exercise_backend systemd-user-cgroup
 exercise_sampled_observation_races
+exercise_no_host_ps_polling
 exercise_delayed_process_group
 exercise_sampled_backend
 exercise_vfork_rss_accounting

@@ -10,26 +10,28 @@
     [round : i64 0]
     (match (texts.create 1)
       [(CreateErr _) 1]
-      [(CreateOk channel)
-        (while (< round 1)
-          (set! round (+ round 1))
-          (with-escape
-            owner
-            (begin
-              (match (texts.send
-                (& channel)
-                (in-arena owner (string.append "abcdefgh" "ijklmnop")))
-                [(SendOk) unit]
-                [_ unit])
-              (break))))
-        (let
-          [junk : i64
+      [(CreateOk channel-owned)
+        (with
+          ([channel channel-owned texts.release])
+          (while (< round 1)
+            (set! round (+ round 1))
             (with-escape
               owner
-              (string.string-length (string.append "XXXXXXXX" "YYYYYYYY")))]
-          (match (texts.recv (& channel))
-            [(RecvOk message)
-              (if (string.eq message "abcdefghijklmnop")
-                42
-                (+ 100 junk))]
-            [_ 4]))])))
+              (begin
+                (match (texts.send
+                  (& channel)
+                  (in-arena owner (string.append "abcdefgh" "ijklmnop")))
+                  [(SendOk) unit]
+                  [_ unit])
+                (break))))
+          (let
+            [junk : i64
+              (with-escape
+                owner
+                (string.string-length (string.append "XXXXXXXX" "YYYYYYYY")))]
+            (match (texts.recv (& channel))
+              [(RecvOk message)
+                (if (string.eq message "abcdefghijklmnop")
+                  42
+                  (+ 100 junk))]
+              [_ 4])))])))

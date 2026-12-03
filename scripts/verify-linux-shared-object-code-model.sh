@@ -90,7 +90,7 @@ awk -v host=linux -f "$ROOT/scripts/expand-integration-manifest.awk" \
 EXPECTED_RAW_THREADS="$ROOT/tests/shared-object/raw-thread-cases.expected"
 REJECTED="$WORKDIR/rejected.txt"
 : > "$REJECTED"
-thread_diagnostic='error: backend: raw TypeLisp thread creation is unsupported in the shared-object code model; use host-created threads'
+thread_diagnostic='error[E0723]: backend: raw TypeLisp thread creation is unsupported in the shared-object code model; use host-created threads'
 
 expect_thread_diagnostic() {
     _output=$1

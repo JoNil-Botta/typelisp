@@ -1343,6 +1343,10 @@ native-link-v1 {
       },
       {
         "dll": "kernel32.dll",
+        "symbol": "CreateFileW"
+      },
+      {
+        "dll": "kernel32.dll",
         "symbol": "CreateJobObjectA"
       },
       {
@@ -1455,7 +1459,15 @@ native-link-v1 {
       },
       {
         "dll": "kernel32.dll",
+        "symbol": "GetFileType"
+      },
+      {
+        "dll": "kernel32.dll",
         "symbol": "GetFullPathNameW"
+      },
+      {
+        "dll": "kernel32.dll",
+        "symbol": "GetHandleInformation"
       },
       {
         "dll": "kernel32.dll",

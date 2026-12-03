@@ -1,0 +1,3 @@
+path	required	advisory	reason
+stdlib/net/http_body_source.tl	stage2-inline-typelisp-tests,stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels,stage2-opt1-opt2-build-invariance,stage2-stdlib-modules-and-fixtures	@stdlib	HTTP request body source lifecycle and exchange integration on both supported targets.
+tests/integration/manifest.d/http-body-source.manifest	stage2-native-integration-corpus-opt-levels	@corpus	The source and exchange consumer run natively at each optimization level.

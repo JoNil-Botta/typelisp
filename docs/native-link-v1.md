@@ -195,7 +195,7 @@ Windows preserves console and 256 MiB stack reserve with no CRT or SDK import
 archives. The historical 12-function list predates the closed PE linker. The
 profile carries its current named provider map. There are 14 compiler runtime
 bindings, including `GetLastError` and the startup-profile-only
-`QueryPerformanceCounter`. The PE linker also admits 82 named kernel32
+`QueryPerformanceCounter`. The PE linker also admits 85 named kernel32
 providers for the stdlib, CLI and TLCI runtime. These include the process
 containment APIs, `GetFileSizeEx` for bounded capture,
 `GetFileInformationByHandle` for locked checkout verification, and

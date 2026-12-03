@@ -172,6 +172,15 @@
 (define (redirect-approval-matches? [plan : (& HttpRedirectExchange)]) : bool
   (and
     (= plan.body-action plan.approval.action)
+    (match plan.body-action
+      [(HttpRedirectBodyEmptyFixed)
+        (match (& plan.request.body-plan)
+          [(HttpRequestPlanFixed 0) true]
+          [_ false])]
+      [_
+        (match (& plan.request.body-plan)
+          [(HttpRequestPlanNone) true]
+          [_ false])])
     (string.eq
       plan.approval.identity
       (redirect-identity (& plan.request.method) (& plan.request.url)))))

@@ -1,0 +1,1 @@
+format_debug_derive_bytes|all|0,1,2|tests/integration/format_debug_derive_bytes.tl|42|-|-|stdlib/byte_buf.tl stdlib/debug.tl stdlib/format.tl stdlib/str_cat.tl stdlib/string.tl|stage-stdlib

@@ -40,29 +40,20 @@
 (define (compiler-embedded-stdlib-tlci-frames-record-bytes) : i64
   (codec.compiler-embedded-stdlib-tlci-codec-record-bytes))
 
-(define (compiler-embedded-stdlib-tlci-frames-group-bytes) : i64
-  (codec.compiler-embedded-stdlib-tlci-codec-group-bytes))
-
 (define (compiler-embedded-stdlib-tlci-frames-group-record [group : i64]) : i64
   (+
     (codec.compiler-embedded-stdlib-tlci-codec-group-table)
-    (* group (compiler-embedded-stdlib-tlci-frames-group-bytes))))
-
-(define (compiler-embedded-stdlib-tlci-frames-record-at
-  [directory : i64]
-  [index : i64]) : i64
-  (+ directory (* index (compiler-embedded-stdlib-tlci-frames-record-bytes))))
+    (* group (codec.compiler-embedded-stdlib-tlci-codec-group-bytes))))
 
 (define (compiler-embedded-stdlib-tlci-frames-group-of [index : i64]) : i64
   (codec.compiler-embedded-stdlib-tlci-codec-group-of index))
 
-(define (compiler-embedded-stdlib-tlci-frames-group-first [group : i64]) : i64
-  (codec.compiler-embedded-stdlib-tlci-codec-group-first group))
-
 (define (compiler-embedded-stdlib-tlci-frames-record
   [catalog : (& catalog CompilerEmbeddedStdlibTlciFrames)]
   [index : i64]) : i64
-  (compiler-embedded-stdlib-tlci-frames-record-at catalog.directory index))
+  (+
+    catalog.directory
+    (* index (compiler-embedded-stdlib-tlci-frames-record-bytes))))
 
 (define (compiler-embedded-stdlib-tlci-frames-index-hash
   [payload : (& payload (__tl_dyn-array u8))]
@@ -194,14 +185,18 @@
               "embedded stdlib tlci frames: group ranges do not cover the stream"))))
       (let
         [name-cursor : i64
-          (compiler-embedded-stdlib-tlci-frames-record-at directory count)]
+          (+
+            directory
+            (* count (compiler-embedded-stdlib-tlci-frames-record-bytes)))]
         [total : i64 0]
         [previous-name : i64 0]
         [previous-len : i64 0]
         (for [index (iterator.range 0 count)]
           (let
             [record : i64
-              (compiler-embedded-stdlib-tlci-frames-record-at directory index)]
+              (+
+                directory
+                (* index (compiler-embedded-stdlib-tlci-frames-record-bytes)))]
             [name : i64 (tlci.tlci-read-u64 payload record)]
             [name-len : i64 (tlci.tlci-read-u64 payload (+ record 8))]
             [raw-offset : i64 (tlci.tlci-read-u64 payload (+ record 16))]
@@ -434,7 +429,8 @@
               (& dictionary)
               0
               model))]
-        [first : i64 (compiler-embedded-stdlib-tlci-frames-group-first group)]
+        [first : i64
+          (codec.compiler-embedded-stdlib-tlci-codec-group-first group)]
         [last : i64
           (let
             [end : i64

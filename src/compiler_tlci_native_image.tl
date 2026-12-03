@@ -1,6 +1,5 @@
 ;; Lay out the final assembler's sections and relocations in one TLCI code
 ;; region. The loader fills callback slots and rebases absolute data pointers.
-(import compiler_owned_view as owned_view)
 (import stdlib.iterator)
 (import stdlib.byte_buf_core)
 (import stdlib.str_cat_runtime as str_cat)
@@ -469,17 +468,15 @@
     [error : String ""]
     (while (and (= (string.string-length error) 0) (< index count))
       (let
-        [import-name : String
-          (owned_view.compiler-owned-array-element-shared-view
-            layout.import-names
-            index)]
+        [import-name (& (array-ref layout.import-names index))]
         [name : String (compiler-tlci-native-host-import-name import-name)]
         (if (= (string.string-length name) 0)
           (set!
             error
-            (str_cat.str-cat-scoped
+            (string.concat3-borrowed
               "tlci native image: unknown host import "
-              import-name))
+              import-name
+              ""))
           (begin
             (+= names-len (string.string-length name))
             (set! (array-ref names index) name)
@@ -503,10 +500,7 @@
                 (+
                   tlci_core.tlci-section-import-header-size
                   (* index tlci_core.tlci-section-import-record-size))]
-              [name : String
-                (owned_view.compiler-owned-array-element-shared-view
-                  names
-                  index)]
+              [name (& (array-ref names index))]
               [name-len : i64 (string.string-length name)]
               (tlci_core.tlci-set-u64!
                 (&mut out)

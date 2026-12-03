@@ -12,7 +12,10 @@
   (text String))
 
 (define (consume [owner : Owner]) : i64
-  (string.string-length (& owner.text)))
+  (let
+    [n : i64 (string.string-length (& owner.text))]
+    (cleanup-owner owner)
+    n))
 
 (define (main) : i64
   (let

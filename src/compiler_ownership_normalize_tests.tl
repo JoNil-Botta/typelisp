@@ -1898,7 +1898,8 @@
         0
         0
         -1
-        (__tl_make-array bool 2))]
+        (__tl_make-array bool 2)
+        (norm.normalize-filled-i64s 2 -1))]
     [name : i64 1]
     (while (<= name 5)
       (norm.normalize-node-add! (&mut nodes) 0 name)
@@ -2118,7 +2119,7 @@
       [new : norm.NormalizeRegionEdges
         (norm.normalize-region-edges-empty 1000000 1000000)]
       (normalize-test-flat-reborrow! (&mut old) nodes shapes 0 fs 1 to ts)
-      (norm.normalize-relate-reborrow! (&mut new) nodes shapes 0 fs 1 ts)
+      (norm.normalize-relate-reborrow! (&mut new) nodes shapes 0 fs 1 ts -1)
       (unless (normalize-test-edges-same? (& old) (& new)) (set! ok false)))
     (let
       [old : norm.NormalizeRegionEdges

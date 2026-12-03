@@ -10,8 +10,8 @@
   (:cleanup cleanup-token)
   (digit i64 (:cleanup record)))
 
-;; A parameter does not take over an obligation (#6947): passing an array of
-;; owners by value loses it.
+;; A parameter takes over an obligation (#6947): passing an array of owners by
+;; value to a function that drains it cleans each exactly once.
 (define (drain-tokens [tokens : (Array Token 2)]) : unit
   (for [token tokens]
     (cleanup-token token)))

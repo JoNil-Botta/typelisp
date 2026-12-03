@@ -7928,7 +7928,10 @@
   ;; A binding or-pattern's later candidate binds the first candidate's
   ;; binders by name, from these slots; -1 otherwise.
   (shared-start i64)
-  (shared-end i64))
+  (shared-end i64)
+  ;; The arm takes its enum owner's shell over (`tc-selected-match-shell?`):
+  ;; its binders of cleanup-carrying payloads own their obligations.
+  (shell? bool))
 
 (defenum TcSelectedMaybePlace
   (Some typed.TypedPlaceId)
@@ -8177,7 +8180,7 @@
           store
           lease
           ty
-          typed.TypedPattern.Wildcard
+          (typed.TypedPattern.Wildcard (and top? cursor.shell?))
           children
           source)]
       [(ast.AstPattern.Literal literal)
@@ -8199,7 +8202,7 @@
                 store
                 lease
                 ty
-                (typed.TypedPattern.Variant variant.ordinal)
+                (typed.TypedPattern.Variant variant.ordinal cursor.shell?)
                 children
                 source)))
           (if (>= cursor.shared-start 0)
@@ -8546,7 +8549,9 @@
             store
             lease
             ty
-            (typed.TypedPattern.Variant variant.ordinal)
+            (typed.TypedPattern.Variant
+              variant.ordinal
+              (and top? cursor.shell?))
             children
             source))]
       [(ast.AstPattern.Tuple args-box)
@@ -9104,8 +9109,8 @@
       (let
         [candidate : TcSelectedPatternCursor
           (if (= index 0)
-            (TcSelectedPatternCursor start -1 -1)
-            (TcSelectedPatternCursor end start end))]
+            (TcSelectedPatternCursor start -1 -1 false)
+            (TcSelectedPatternCursor end start end false))]
         (match (tc-selected-pattern!
           ctx
           (tc-global-shared-view ty)
@@ -9162,19 +9167,20 @@
         (return TcSelectedPatternResult.Unsupported))]
     [handle? : bool (tc-selected-handle-type? ctx (& entry.ty))]
     ;; A binder that takes a part carrying a cleanup obligation out of a box,
-    ;; array or tuple owner takes the part's share of it, and owns it as a
+    ;; array or tuple owner, or a payload out of an enum owner whose shell
+    ;; its arm takes over, takes the part's share of it, and owns it as a
     ;; `let` binding does (SPEC 4.7.1).
     [kind : typed.TypedBinderKind
       (if (and
-        (match position
-          [(TcSelectedMaybePlace.Some place)
-            (tc-selected-parts-owner-place? store lease place)]
-          [(TcSelectedMaybePlace.No) false])
+        (or
+          cursor.shell?
+          (match position
+            [(TcSelectedMaybePlace.Some place)
+              (tc-selected-parts-owner-place? store lease place)]
+            [(TcSelectedMaybePlace.No) false]))
         (tc-type-reaches-cleanup? ctx (ast.clone-ast-type (& entry.ty))))
         (typed.TypedBinderKind.Owner
-          (tc-cleanup-owning-aggregate-type?
-            ctx
-            (ast.clone-ast-type (& entry.ty))))
+          (tc-whole-cleanup-owner-type? ctx (ast.clone-ast-type (& entry.ty))))
         typed.TypedBinderKind.Local)]
     (set! cursor.slot (+ slot 1))
     (match (tc-selected-binding-note-at!
@@ -9251,10 +9257,298 @@
   (Ok TcSelectedOccurrence (TcSelectedSink store lease intern bind))
   (Err String (TcSelectedSink store lease intern bind)))
 
+;; --- Taking an enum owner's shell over (SPEC 4.7.1) -------------------------
+;;
+;; A by-value match on a whole binder owning a cleanup-owning enum moves its
+;; cleanup-carrying payloads out into the arm's binders. An arm whose pattern
+;; leaves the matched variant's cleanup plan empty takes the shell over: it
+;; owes nothing more, and the binders of those payloads own their
+;; obligations. This holds only when some arm moves a payload out (a match
+;; that moves nothing leaves the owner whole, to be discharged after it). A
+;; payload with a `(:cleanup f)` hook, whose hook must still run whatever its
+;; type, or an `(:owned)` payload ignored with `_` or matched further, keeps
+;; the shell obligated. A `_` arm takes the shell over when every variant it
+;; receives has an empty plan (`tc-selected-wildcard-shell`). (A struct whose
+;; plan is only its owned parts is discharged part by part instead:
+;; `tc-whole-cleanup-owner-type?`.)
+;; How one payload of the matched variant, matched by `arg`, leaves the plan:
+;; `cleanup` is 0 for a payload without cleanup metadata, 1 `(:owned)`, 2 a
+;; `(:cleanup f)` hook on a payload of type `ty`. -1 obligated, 0 nothing
+;; moved out, 1 moved into a binder (an `(:owned)` payload, whose binder takes
+;; its obligation, or a move-only one without cleanup).
+(define (tc-selected-shell-part
+  [ctx : TcContext]
+  [cleanup : i64]
+  [ty : ast.AstType]
+  [arg : ast.AstPattern]) : i64
+  (let
+    [bound? : bool
+      (match arg
+        [(or (ast.AstPattern.Binding _) (ast.AstPattern.Var _ _)) true]
+        [_ false])]
+    (cond
+      [(= cleanup 0)
+        (if (and bound? (tc-type-move-only? ctx ty))
+          1
+          0)]
+      [(= cleanup 2) -1]
+      [bound? 1]
+      [else -1])))
+
+;; How an arm's top pattern `pattern` leaves the shell of a matched value of
+;; enum `enum-name` (-1 for another type): -1 obligated, 0 an empty plan
+;; moving nothing out, 1 an empty plan once its cleanup-carrying payloads move
+;; into its binders.
+(define (tc-selected-variant-shell
+  [ctx : TcContext]
+  [enum-name : i64]
+  [pattern : (& pattern ast.AstPattern)]) : i64
+  (let
+    [name : i64
+      (match pattern
+        [(ast.AstPattern.Binding name) name]
+        [(ast.AstPattern.Variant name _) name]
+        [_ -1])]
+    [variant : TcSelectedVariant
+      (if (< name 0)
+        (TcSelectedVariant -1 -1 -1)
+        (tc-selected-variant ctx enum-name name))]
+    (if (or (< enum-name 0) (< variant.ordinal 0))
+      -1
+      (match (csym.compiler-symbols-decl-at-index
+        (tc-context-symbols ctx)
+        variant.declaration)
+        [(parser.ResultAstDecl.Ok decl)
+          (match decl
+            [(or (ast.AstDecl.DefEnum _ _ cleanup variants)
+                 (ast.AstDecl.DefEnumLifetimes _ _ _ cleanup variants))
+              (if (ast.ast-enum-cleanup? cleanup)
+                (match (ast.ast-variant-def-list-get
+                  (& variants)
+                  variant.ordinal
+                  (ast.ast-variant-def-fallback))
+                  [(ast.AstVariantDef.Def _ types hooks)
+                    (match pattern
+                      [(ast.AstPattern.Variant _ args-box)
+                        (tc-selected-payload-shell
+                          ctx
+                          enum-name
+                          (& types)
+                          (& hooks)
+                          (& (deref args-box)))]
+                      [_
+                        (if (= (ast.ast-type-list-len (& types)) 0)
+                          0
+                          -1)])])
+                -1)]
+            [_ -1])]
+        [(parser.ResultAstDecl.Err _) -1]))))
+
+;; `tc-selected-variant-shell` over one variant's payloads, each with its
+;; cleanup metadata, matched by `args`.
+(define (tc-selected-payload-shell
+  [ctx : TcContext]
+  [enum-name : i64]
+  [types : (& types ast.AstTypeList)]
+  [hooks : (& hooks ast.AstVariantPayloadCleanupList)]
+  [args : (& args ast.AstPatternList)]) : i64
+  (let
+    [index : i64 0]
+    [moved : i64 0]
+    (unless (= args.len (ast.ast-type-list-len types)) (return -1))
+    (while (< index args.len)
+      (let
+        [ty : ast.AstType
+          (tc-context-type-get
+            ctx
+            (ast.ast-type-list-get types index (ast.ast-type-id-fallback)))]
+        [part : i64
+          (tc-selected-shell-part
+            ctx
+            (match (if (<
+              index
+              (ast.ast-variant-payload-cleanup-list-len hooks))
+              (ast.ast-variant-payload-cleanup-list-get
+                hooks
+                index
+                (ast.ast-variant-payload-cleanup-fallback))
+              ast.AstVariantPayloadCleanup.No)
+              [(ast.AstVariantPayloadCleanup.No) 0]
+              [(ast.AstVariantPayloadCleanup.Owned) 1]
+              [(ast.AstVariantPayloadCleanup.Fn hook)
+                (if (tc-forwarding-cleanup-hook?
+                  ctx
+                  enum-name
+                  hook
+                  (ast.clone-ast-type (& ty)))
+                  1
+                  2)])
+            ty
+            (ast.ast-pattern-list-get args index (ast.ast-pattern-fallback)))]
+        (when (< part 0) (return -1))
+        (when (> part 0) (set! moved 1)))
+      (set! index (+ index 1)))
+    moved))
+
+;; How a `_` arm leaves the shell of a matched value of enum `enum-name`.
+;; No arm may follow it, so it receives exactly the variants that no other arm
+;; takes whole: 0 when each of those has an empty cleanup plan, else -1.
+(define (tc-selected-wildcard-shell
+  [ctx : TcContext]
+  [enum-name : i64]
+  [arms : (& arms ast.AstMatchArmList)]) : i64
+  (match (tc-enum-decl-id ctx enum-name)
+    [(Ok decl)
+      (match decl
+        [(TcEnumDecl cleanup variants)
+          (let
+            [ordinal : i64 0]
+            (unless (ast.ast-enum-cleanup? cleanup) (return -1))
+            (while (< ordinal (ast.ast-variant-def-list-len (& variants)))
+              (match (ast.ast-variant-def-list-get
+                (& variants)
+                ordinal
+                (ast.ast-variant-def-fallback))
+                [(ast.AstVariantDef.Def _ _ hooks)
+                  (unless
+                    (or
+                      (tc-selected-empty-plan? (& hooks))
+                      (tc-selected-arms-take-variant?
+                        ctx
+                        enum-name
+                        arms
+                        ordinal))
+                    (return -1))])
+              (set! ordinal (+ ordinal 1)))
+            0)])]
+    [(Err _) -1]))
+
+;; Whether a variant with these payload cleanups has nothing to clean.
+(define (tc-selected-empty-plan?
+  [hooks : (& hooks ast.AstVariantPayloadCleanupList)]) : bool
+  (let
+    [index : i64 0]
+    (while (< index (ast.ast-variant-payload-cleanup-list-len hooks))
+      (match (ast.ast-variant-payload-cleanup-list-get
+        hooks
+        index
+        (ast.ast-variant-payload-cleanup-fallback))
+        [(ast.AstVariantPayloadCleanup.No) unit]
+        [_ (return false)])
+      (set! index (+ index 1)))
+    true))
+
+;; Whether some arm matches every value of variant `ordinal`: its pattern names
+;; the variant and binds or ignores each payload.
+(define (tc-selected-arms-take-variant?
+  [ctx : TcContext]
+  [enum-name : i64]
+  [arms : (& arms ast.AstMatchArmList)]
+  [ordinal : i64]) : bool
+  (let
+    [index : i64 0]
+    (while (< index arms.len)
+      (match (ast.ast-match-arm-list-get
+        arms
+        index
+        (ast.ast-match-arm-fallback))
+        [(ast.AstMatchArm.Arm arm _)
+          (match arm
+            [(ast.AstPattern.Variant name args-box)
+              (when
+                (and
+                  (= (tc-selected-variant ctx enum-name name).ordinal ordinal)
+                  (tc-selected-patterns-irrefutable? (& (deref args-box))))
+                (return true))]
+            [_ unit])])
+      (set! index (+ index 1)))
+    false))
+
+(define (tc-selected-patterns-irrefutable? [args : (& args ast.AstPatternList)]) : bool
+  (let
+    [index : i64 0]
+    (while (< index args.len)
+      (match (ast.ast-pattern-list-get args index (ast.ast-pattern-fallback))
+        [(or (ast.AstPattern.Wildcard) (ast.AstPattern.Binding _)
+             (ast.AstPattern.Var _ _))
+          unit]
+        [_ (return false)])
+      (set! index (+ index 1)))
+    true))
+
+;; Whether place `id` holds an obligation of its own: a whole binder owning
+;; a cleanup function's obligation (a `let` owner or a by-value parameter of a
+;; cleanup-owning type), or a part of an owner discharged part by part.
+(define (tc-selected-shell-owner-place?
+  [store : (&mut store typed.TypedStore)]
+  [lease : (& lease (typed.TypedBodyLease intern))]
+  [id : (& id typed.TypedPlaceId)]) : bool
+  (let
+    [binder : typed.TypedBinderId
+      (match (typed.typed-place-get!
+        store
+        lease
+        (typed.TypedPlaceId (typed.typed-handle-copy (& id.handle))))
+        [(typed.TypedPlaceView.Ok row)
+          (match (& row.kind)
+            [(typed.TypedPlaceKind.Root binder)
+              (typed.TypedBinderId (typed.typed-handle-copy (& binder.handle)))]
+            [(typed.TypedPlaceKind.Projection _ _)
+              (return (tc-selected-parts-owner-place? store lease id))])]
+        [(typed.TypedPlaceView.Err _) (return false)])]
+    (match (typed.typed-binder-get! store lease binder)
+      [(typed.TypedBinderView.Ok row)
+        (match (& row.kind)
+          [(typed.TypedBinderKind.Owner declared?) declared?]
+          [(typed.TypedBinderKind.OwnerParameter declared?) declared?]
+          [_ false])]
+      [(typed.TypedBinderView.Err _) false])))
+
+;; Whether this arm of a by-value match at `position`, of type `ty`, takes
+;; its enum owner's shell over.
+(define (tc-selected-match-shell?
+  [ctx : TcContext]
+  [ty : (& ty ast.AstType)]
+  [pattern : (& pattern ast.AstPattern)]
+  [arms : (& arms ast.AstMatchArmList)]
+  [position : (& position TcSelectedMaybePlace)]
+  [store : (&mut store typed.TypedStore)]
+  [lease : (& lease (typed.TypedBodyLease intern))]) : bool
+  (let
+    [index : i64 0]
+    [moves? : bool false]
+    [enum-name : i64
+      (match (tc-selected-layout-type ctx (ast.clone-ast-type ty))
+        [(or (ast.AstType.Enum name) (ast.AstType.EnumArgs name _)) name]
+        [_ -1])]
+    (unless
+      (and
+        (>=
+          (match pattern
+            [(ast.AstPattern.Wildcard)
+              (tc-selected-wildcard-shell ctx enum-name arms)]
+            [_ (tc-selected-variant-shell ctx enum-name pattern)])
+          0)
+        (match position
+          [(TcSelectedMaybePlace.Some place)
+            (tc-selected-shell-owner-place? store lease place)]
+          [(TcSelectedMaybePlace.No) false]))
+      (return false))
+    (while (and (not moves?) (< index arms.len))
+      (match (ast.ast-match-arm-list-get
+        arms
+        index
+        (ast.ast-match-arm-fallback))
+        [(ast.AstMatchArm.Arm arm _)
+          (set! moves? (= (tc-selected-variant-shell ctx enum-name (& arm)) 1))])
+      (set! index (+ index 1)))
+    moves?))
+
 (define (tc-selected-match-pattern
   [ctx : TcContext]
   [env : TcTypeEnv]
   [pattern : ast.AstPattern]
+  [arms : (& arms ast.AstMatchArmList)]
   [slot : i64]
   [rows : (& rows TcSelectedMatchRows)]
   [source : (& source ownership.OwnershipSource)]
@@ -9264,14 +9558,27 @@
     intern
     bind)
   (match rows
-    [(TcSelectedMatchRows.Rows top-ty _ position _ _)
+    [(TcSelectedMatchRows.Rows top-ty borrowed? position _ _)
       (match sink
         [(TcSelectedSink.Capture store lease bindings)
           (let
             [carrier : TcTypeEnvScopedCarrier
               (tc-type-env-scoped-runtime-current env)]
             [cursor : TcSelectedPatternCursor
-              (TcSelectedPatternCursor slot -1 -1)]
+              (TcSelectedPatternCursor
+                slot
+                -1
+                -1
+                (and
+                  (not borrowed?)
+                  (tc-selected-match-shell?
+                    ctx
+                    top-ty
+                    (& pattern)
+                    arms
+                    (& position)
+                    store
+                    lease)))]
             [result : TcSelectedPatternResult
               (if (< slot 0)
                 TcSelectedPatternResult.Unsupported
@@ -9414,6 +9721,7 @@
                 ctx
                 arm-env
                 pattern
+                (& walk.arms)
                 slot
                 rows
                 (& walk.source)
@@ -13828,7 +14136,7 @@
       store
       lease
       enum-ty
-      (typed.TypedPattern.Variant variant.ordinal)
+      (typed.TypedPattern.Variant variant.ordinal false)
       children
       source)))
 
@@ -23129,8 +23437,9 @@
             [(typed.TypedProjectionView.Err _) false])
           (tc-selected-owned-source-place? ctx store lease (& parent)))])))
 
-;; Whether place `id` lies in a box, array or tuple owner (SPEC 4.7.1): a
-;; binding with no cleanup function of its own, discharged part by part.
+;; Whether place `id` lies in an owner discharged part by part (SPEC 4.7.1): a
+;; box, array or tuple, or a struct whose plan is only its parts' obligations
+;; (`tc-whole-cleanup-owner-type?`), held by a `let` or a by-value parameter.
 (define (tc-selected-parts-owner-place?
   [store : (&mut store typed.TypedStore)]
   [lease : (& lease (typed.TypedBodyLease intern))]
@@ -23158,7 +23467,9 @@
         (match (typed.typed-binder-get! store lease binder)
           [(typed.TypedBinderView.Ok row)
             (match (& row.kind)
-              [(typed.TypedBinderKind.Owner declared?) (not declared?)]
+              [(or (typed.TypedBinderKind.Owner declared?)
+                   (typed.TypedBinderKind.OwnerParameter declared?))
+                (not declared?)]
               [_ false])]
           [(typed.TypedBinderView.Err _) false])]
       [(typed.TypedPlaceKind.Projection parent _)
@@ -46771,23 +47082,27 @@
       [modules : tc_i64_i64_map.Map (deref index).modules]
       (tc_i64_i64_map.get-value-or (& modules) module-id -1))))
 
-(define (tc-decl-list-module-imports-stdlib-string?
+;; Whether an import declared in module `target-module-id` matches `name`:
+;; with `name` below 0, it imports a stdlib string module; otherwise it may
+;; bind bare value name `name` in that module. Fail-closed for the latter: a
+;; wildcard or declaration-macro import always may, and so may any import
+;; when the module is not indexed.
+(define (tc-decl-list-module-import-matches?
   [state : TcMacroState]
   [decls : ast.AstDeclList]
   [target-module-id : i64]
-  [current-module-id : i64]) : bool
+  [name : i64]) : bool
   (unsafe
     (let
       [module-index : (MutPtr TcModuleDeclIndexStateData)
         (tc-module-decl-index-state-ptr state)]
       [_ensure : unit (tc-module-decl-index-ensure! state decls)]
-      [_unused-module-id : i64 current-module-id]
       [slot : i64
         (tc-module-decl-index-slot
           (ptr-cast module-index : (Ptr TcModuleDeclIndexStateData))
           target-module-id)]
       (if (< slot 0)
-        false
+        (>= name 0)
         (let
           [j : i64 (array-ref (deref module-index).starts slot)]
           [end : i64 (array-ref (deref module-index).ends slot)]
@@ -46797,26 +47112,48 @@
               [at : i64
                 (+ decls.offset (array-ref (deref module-index).positions j))]
               (match (owned_view.compiler-owned-element-view decls.slots at)
-                [(Import decl-meta (Spec _ _ (Some import-module) _ _))
-                  (if (tc-stdlib-string-module-name?
-                    (ci.intern-str import-module))
+                [(Import decl-meta (Spec kind _ (Some import-module) alias _))
+                  (if (if (< name 0)
+                    (tc-stdlib-string-module-name?
+                      (ci.intern-str import-module))
+                    (tc-import-may-bind-name? kind alias name))
                     (set! found true)
                     unit)]
                 [_ unit]))
             (+= j 1))
           found)))))
 
+;; Whether an import of `kind`, renamed by `alias`, may bind bare value name
+;; `name`. A module import binds only qualified names.
+(define (tc-import-may-bind-name?
+  [kind : ast.AstImportKind]
+  [alias : ast.AstMaybeImportAlias]
+  [name : i64]) : bool
+  (match kind
+    [(ast.AstImportKind.Module) false]
+    [(or (ast.AstImportKind.ModuleItem item) (ast.AstImportKind.Macro item _))
+      (or
+        (= item name)
+        (match alias
+          [(ast.AstMaybeImportAlias.Some bound) (= bound name)]
+          [(ast.AstMaybeImportAlias.No) false]))]
+    [_ true]))
+
 (define (tc-context-imports-stdlib-string? [ctx : TcContext]) : bool
-  (let
-    [program : ast.AstProgram (tc-context-program ctx)]
-    [module-id : i64 (tc-context-module-id ctx)]
-    (match program
-      [(Program decls-box)
-        (tc-decl-list-module-imports-stdlib-string?
-          (tc-context-macro-state ctx)
-          (ast.ast-decl-list-box-shared-view decls-box)
-          module-id
-          cbi.compiler-builtin-id-fix-empty)])))
+  (tc-context-module-import-matches? ctx (tc-context-module-id ctx) -1))
+
+;; `tc-decl-list-module-import-matches?` over the whole program.
+(define (tc-context-module-import-matches?
+  [ctx : TcContext]
+  [module-id : i64]
+  [name : i64]) : bool
+  (match (tc-context-program ctx)
+    [(Program decls-box)
+      (tc-decl-list-module-import-matches?
+        (tc-context-macro-state ctx)
+        (ast.ast-decl-list-box-shared-view decls-box)
+        module-id
+        name)]))
 
 (define (tc-stdlib-string-helper-visible-or-wrapper-id?
   [ctx : TcContext]
@@ -56770,6 +57107,18 @@
                 (try
                   (tc-selected-unit
                     (typed.typed-arena-region-note! store lease invalidates)))))]
+          ;; A by-value parameter of a type that carries a cleanup
+          ;; obligation owns it, as a `let` binding does (SPEC 4.7.1).
+          [kind : typed.TypedBinderKind
+            (cond
+              [(>= invalidates 0)
+                (typed.TypedBinderKind.InvalidateParameter invalidates)]
+              [(tc-type-reaches-cleanup? ctx (ast.clone-ast-type (& resolved)))
+                (typed.TypedBinderKind.OwnerParameter
+                  (tc-whole-cleanup-owner-type?
+                    ctx
+                    (ast.clone-ast-type (& resolved))))]
+              [else typed.TypedBinderKind.Parameter])]
           [_recorded : unit
             (try
               (tc-selected-unit
@@ -56779,9 +57128,7 @@
                   bindings
                   (& next)
                   resolved
-                  (if (>= invalidates 0)
-                    (typed.TypedBinderKind.InvalidateParameter invalidates)
-                    typed.TypedBinderKind.Parameter)
+                  kind
                   (& source))))]
           ;; A committed lender site (`TypedStore.lender-sites`).
           [_lender : unit
@@ -73280,7 +73627,7 @@
                         [with? (typed.TypedBinderKind.WithOwner cleanup)]
                         [owner?
                           (typed.TypedBinderKind.Owner
-                            (tc-cleanup-owning-aggregate-type?
+                            (tc-whole-cleanup-owner-type?
                               ctx
                               (tc-global-shared-view binding-ty)))]
                         [(tc-selected-affine-binding?
@@ -86036,49 +86383,6 @@
                     (LifetimeMismatch)
                     "typecheck: borrow lifetime mismatch"))))]))]))
 
-;; A view binder (a value read through a reference, region-tagged with that
-;; reference's lifetime: `tc-borrow-place-var-by-value`) whose value names
-;; that region too, borrowed whole, is a fresh borrow for the binder's own
-;; scope, as a plain local's is, not one for the view's region. A borrow typed
-;; with that region would hold the binder for all of it (Rust's
-;; `&'r mut T<'r>`): every later use of the binder would keep the loan live
-;; (#10400). The view's region outlives the binder's scope, so the borrow
-;; still cannot outlive the viewed place. A view whose value does not name the
-;; region keeps it (a view alias returned at it, #9288).
-(define (tc-borrow-view-binder-place
-  [ctx : TcContext]
-  [expr-bases : i64]
-  [env : TcTypeEnv]
-  [place-expr : (& ast.AstExpr)]
-  [place : TcBorrowPlace]) : TcBorrowPlace
-  (match (ast.ast-expr-unspan-with-segment-bases expr-bases place-expr)
-    [(ast.AstExpr.Var raw-name)
-      (let
-        [name : i64 (macro-expression-probe-name-id ctx env raw-name)]
-        (if (>= (tc-dotted-place-root-source-id ctx env name) 0)
-          place
-          (match (tc-lookup-visible-id ctx env name)
-            [(ResultTcType.Ok ty)
-              (match (& ty)
-                [(ast.AstType.Region region inner)
-                  (if (or
-                    (tc-selected-arena-region? env region)
-                    (match (tc-type-strip-region (ast.ty-node-get inner))
-                      [(or (ast.AstType.Ref _ _) (ast.AstType.MutRef _ _)) true]
-                      [_ false])
-                    (not
-                      (tc-name-id-list-contains
-                        (tc-type-collect-reference-lifetimes
-                          (ast.ty-node-get inner))
-                        region)))
-                    place
-                    (match place
-                      [(TcBorrowPlace _ referent shared through-ref)
-                        (TcBorrowPlace name referent shared through-ref)]))]
-                [_ place])]
-            [(ResultTcType.Err _) place])))]
-    [_ place]))
-
 (define (tc-borrow-expr-with-policy
   [ctx : TcContext]
   [expr-bases : i64]
@@ -86094,21 +86398,12 @@
     env
     mutable
     (tc-global-shared-view place-expr))
-    [(Ok borrowed)
-      (let
-        [place : TcBorrowPlace
-          (tc-borrow-view-binder-place
-            ctx
-            expr-bases
-            env
-            (& place-expr)
-            borrowed)]
-        (if (and mutable (not allow-mut-by-value-borrow))
-          (let
-            [_
-              (try (tc-mut-borrow-non-call-place-ok ctx env place-expr source))]
-            (tc-borrow-place-result-type mutable lifetime place source))
-          (tc-borrow-place-result-type mutable lifetime place source)))]
+    [(Ok place)
+      (if (and mutable (not allow-mut-by-value-borrow))
+        (let
+          [_ (try (tc-mut-borrow-non-call-place-ok ctx env place-expr source))]
+          (tc-borrow-place-result-type mutable lifetime place source))
+        (tc-borrow-place-result-type mutable lifetime place source))]
     [(Err message)
       ;; A successfully typed place cannot be a temporary. Direct call
       ;; arguments recover temporary borrows from this error; other positions
@@ -137334,6 +137629,253 @@
     [(or (Enum enum-name) (EnumArgs enum-name _))
       (tc-enum-name-cleanup-owning? ctx enum-name)]
     [_ false]))
+
+;; An owner of this type is discharged whole, by its declared cleanup function
+;; or a whole move (a `let` owner of kind 1): a cleanup-owning struct or enum,
+;; except a struct whose cleanup plan is only its parts' own obligations. Such
+;; a struct's owner is discharged part by part, as a box, array or tuple
+;; owner is (SPEC 4.7.1).
+(define (tc-whole-cleanup-owner-type? [ctx : TcContext] [ty : ast.AstType]) : bool
+  (match (tc-type-strip-region (tc-resolve-type ctx ty))
+    [(or (Struct struct-name) (StructArgs struct-name _))
+      (and
+        (tc-struct-name-cleanup-owning? ctx struct-name)
+        (not (tc-parts-cleanup-struct-name? ctx struct-name)))]
+    [(or (Enum enum-name) (EnumArgs enum-name _))
+      (tc-enum-name-cleanup-owning? ctx enum-name)]
+    [_ false]))
+
+;; Whether `(:cleanup hook)` on a field or payload of type `ty`, declared by
+;; nominal `owner-name`, only runs that value's own declared cleanup, so it
+;; counts as `(:owned)`: moving the value out leaves the hook nothing to do
+;; (SPEC 4.7.1). Strictly syntactic and fail-closed: the hook, `owner-name`,
+;; the value's type `T` and `T`'s declared cleanup are all declared in one
+;; module; the hook has one parameter and its body is exactly one call
+;; `(cleanup-T p)` or, for a `(Box T)`, `(cleanup-T (deref p))`, spelling
+;; `cleanup-T` as a bare name that resolves, by symbol identity, to that
+;; declared cleanup and that no import of the module may bind.
+(define (tc-forwarding-cleanup-hook?
+  [ctx : TcContext]
+  [owner-name : i64]
+  [hook : ci.InternSyntaxId]
+  [ty : ast.AstType]) : bool
+  (let
+    [module : i64 (tc-forwarding-type-module ctx owner-name)]
+    [handle : i64
+      (tc-forwarding-hook-handle
+        ctx
+        owner-name
+        (ci.intern-syntax-id-value hook))]
+    [boxed? : bool false]
+    [target : i64
+      (match (tc-type-strip-region
+        (tc-resolve-type ctx (ast.clone-ast-type (& ty))))
+        [(ast.AstType.Box inner)
+          (set! boxed? true)
+          (tc-declared-cleanup-handle ctx (ast.ty-node-get inner) module)]
+        [_ (tc-declared-cleanup-handle ctx ty module)])]
+    (when
+      (or
+        (< module 0)
+        (< target 0)
+        (not (= (tc-forwarding-symbol-module ctx handle) module)))
+      (return false))
+    (let
+      [owner-ctx : TcContext
+        (tc-context-with-nominal-owner-index-module
+          ctx
+          (csym.compiler-symbol-handle-index handle))]
+      (match (csym.compiler-symbols-decl-at-index
+        (tc-context-symbols owner-ctx)
+        (csym.compiler-symbol-handle-index handle))
+        [(parser.ResultAstDecl.Ok decl)
+          (match decl
+            [(ast.AstDecl.DefFn _ _ params _ body _)
+              (and
+                (= params.len 1)
+                (match (array-ref params.slots 0)
+                  [(ast.AstParam.Param name _ _)
+                    (tc-forwarding-hook-body?
+                      owner-ctx
+                      owner-name
+                      body
+                      name
+                      boxed?
+                      target)]))]
+            [_ false])]
+        [(parser.ResultAstDecl.Err _) false]))))
+
+;; The module declaring symbol `handle`, with the root module as
+;; `fix-empty`; -1 when `handle` is not found.
+(define (tc-forwarding-symbol-module [ctx : TcContext] [handle : i64]) : i64
+  (if (csym.compiler-symbols-handle-found? handle)
+    (let
+      [module : i64
+        (csym.compiler-symbols-owner-module-id-at-index-or
+          (tc-context-symbols ctx)
+          (csym.compiler-symbol-handle-index handle)
+          (csym.compiler-symbol-root-module-id))]
+      (if (csym.compiler-symbol-root-module-id? module)
+        cbi.compiler-builtin-id-fix-empty
+        module))
+    -1))
+
+;; The module declaring nominal type `name`, as `tc-forwarding-symbol-module`
+;; reports it.
+(define (tc-forwarding-type-module [ctx : TcContext] [name : i64]) : i64
+  (tc-forwarding-symbol-module
+    ctx
+    (csym.compiler-symbols-lookup-type-id-or
+      (tc-context-symbols ctx)
+      name
+      (csym.compiler-symbols-missing-handle))))
+
+;; The symbol `name`, as cleanup metadata of nominal `owner-name` spells it,
+;; names; not found when no visible declaration has it or `name` is not a
+;; plain source name.
+(define (tc-forwarding-hook-handle
+  [ctx : TcContext]
+  [owner-name : i64]
+  [name : i64]) : i64
+  (if (tc-forwarding-plain-name? ctx name)
+    (csym.compiler-symbols-lookup-value-id-or
+      (tc-context-symbols ctx)
+      (tc-cleanup-field-helper-name ctx owner-name name)
+      (csym.compiler-symbols-missing-handle))
+    (csym.compiler-symbols-missing-handle)))
+
+;; Whether `name` is a source name as written: inside the intern pool and not
+;; renamed by macro hygiene, so it renders and resolves as spelled. Any other
+;; name never takes part in a forwarding hook.
+(define (tc-forwarding-plain-name? [ctx : TcContext] [name : i64]) : bool
+  (let
+    [session : cis.InternStructuralSessionHandle
+      (tc-context-structural-session ctx)]
+    (and
+      (>= name 0)
+      (< name (ci.intern-pool-len))
+      (not (tc-hygiene-local-name-id? session name))
+      (not (tc-hygiene-global-name-id? session name)))))
+
+;; The symbol of the declared cleanup of a cleanup-owning struct or enum type,
+;; when the type and that cleanup are both declared in `module`; or -1.
+(define (tc-declared-cleanup-handle
+  [ctx : TcContext]
+  [ty : ast.AstType]
+  [module : i64]) : i64
+  (let
+    [name : i64 -1]
+    [cleanup : i64 -1]
+    (match (tc-type-strip-region (tc-resolve-type ctx ty))
+      [(or (ast.AstType.Struct struct-name)
+           (ast.AstType.StructArgs struct-name _))
+        (match (tc-struct-decl-id ctx struct-name)
+          [(Ok (TcStructDecl _ (ast.AstStructCleanup.Fn found) _))
+            (set! name struct-name)
+            (set! cleanup (ci.intern-syntax-id-value found))]
+          [_ unit])]
+      [(or (ast.AstType.Enum enum-name) (ast.AstType.EnumArgs enum-name _))
+        (match (tc-enum-decl-id ctx enum-name)
+          [(Ok (TcEnumDecl (ast.AstEnumCleanup.Fn found) _))
+            (set! name enum-name)
+            (set! cleanup (ci.intern-syntax-id-value found))]
+          [_ unit])]
+      [_ unit])
+    (if (or (< cleanup 0) (not (= (tc-forwarding-type-module ctx name) module)))
+      -1
+      (let
+        [handle : i64 (tc-forwarding-hook-handle ctx name cleanup)]
+        (if (= (tc-forwarding-symbol-module ctx handle) module)
+          handle
+          -1)))))
+
+;; Whether hook body `body` is exactly one call of symbol `target`, spelled as
+;; a plain bare name no import of the context's module may bind, on parameter
+;; `param`, dereferenced when `boxed?`. A hygiene-renamed callee, as a macro
+;; expansion leaves it, fails before anything renders it.
+(define (tc-forwarding-hook-body?
+  [ctx : TcContext]
+  [owner-name : i64]
+  [body : i64]
+  [param : i64]
+  [boxed? : bool]
+  [target : i64]) : bool
+  (match (tc-selected-call-unwrap ctx (tc-context-expr-get ctx body))
+    [(ast.AstExpr.Call callee args)
+      (and
+        (= (ast.ast-expr-list-len (& args)) 1)
+        (match (tc-selected-call-unwrap ctx (tc-context-expr-get ctx callee))
+          [(ast.AstExpr.Var name)
+            (and
+              (tc-forwarding-plain-name? ctx name)
+              (not (= name param))
+              (not
+                (tc-name-qualified-id? (tc-context-structural-session ctx) name))
+              (not
+                (tc-source-slash-qualified-id?
+                  (tc-context-structural-session ctx)
+                  (ci.intern-str name)
+                  name))
+              (= (tc-forwarding-hook-handle ctx owner-name name) target)
+              (not
+                (tc-context-module-import-matches?
+                  ctx
+                  (tc-context-module-id ctx)
+                  name)))]
+          [_ false])
+        (let
+          [arg : ast.AstExpr
+            (tc-selected-call-unwrap
+              ctx
+              (tc-context-expr-get ctx (ast.ast-expr-list-get (& args) 0 -1)))]
+          (if boxed?
+            (match arg
+              [(ast.AstExpr.BoxTake inner)
+                (tc-forwarding-hook-param? ctx inner param)]
+              [_ false])
+            (match arg
+              [(ast.AstExpr.Var name) (= name param)]
+              [_ false]))))]
+    [_ false]))
+
+(define (tc-forwarding-hook-param? [ctx : TcContext] [expr : i64] [param : i64]) : bool
+  (match (tc-selected-call-unwrap ctx (tc-context-expr-get ctx expr))
+    [(ast.AstExpr.Var name) (= name param)]
+    [_ false]))
+
+;; A cleanup-owning struct with at least one field carrying cleanup metadata,
+;; each of which is `(:owned)` or a forwarding hook: moving those fields out
+;; leaves nothing for its cleanup to do. Any other `(:cleanup f)` hook must
+;; still run, whatever its type.
+(define (tc-parts-cleanup-struct-name? [ctx : TcContext] [struct-name : i64]) : bool
+  (match (tc-struct-decl-id ctx struct-name)
+    [(Ok decl)
+      (match decl
+        [(TcStructDecl _ cleanup fields)
+          (let
+            [index : i64 0]
+            [parts : i64 0]
+            (unless (ast.ast-struct-cleanup? cleanup) (return false))
+            (while (< index (ast.ast-field-def-list-len (& fields)))
+              (match (ast.ast-field-def-list-get
+                (& fields)
+                index
+                (ast.ast-field-def-fallback))
+                [(ast.AstFieldDef.Def _ field-ty field-cleanup _)
+                  (match field-cleanup
+                    [(ast.AstFieldCleanup.No) unit]
+                    [(ast.AstFieldCleanup.Owned) (set! parts (+ parts 1))]
+                    [(ast.AstFieldCleanup.Fn hook)
+                      (if (tc-forwarding-cleanup-hook?
+                        ctx
+                        struct-name
+                        hook
+                        field-ty)
+                        (set! parts (+ parts 1))
+                        (return false))])])
+              (set! index (+ index 1)))
+            (> parts 0))])]
+    [(Err _) false]))
 
 (define (tc-cleanup-owning-aggregate-type? [ctx : TcContext] [ty : ast.AstType]) : bool
   (or

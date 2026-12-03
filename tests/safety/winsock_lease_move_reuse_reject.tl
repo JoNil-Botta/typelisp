@@ -1,7 +1,7 @@
 (import stdlib.net_windows_winsock as winsock)
 
-(define (consume [_lease : winsock.WinsockLease]) : unit
-  unit)
+(define (consume [lease : winsock.WinsockLease]) : unit
+  (winsock.cleanup-winsock-lease lease))
 
 (define (main) : i64
   (with

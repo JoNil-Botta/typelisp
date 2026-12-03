@@ -722,6 +722,8 @@
           (secret.storage-live?
             input.value.handle.storage
             input.value.handle.generation)))
+      ;; Closing a stale handle releases nothing, but discharges the key.
+      (secret.close-fixed input.value)
       (return (secret.SecretBytesErr (secret.SecretClosed))))
     (with
       ([key input.value secret.close-fixed])

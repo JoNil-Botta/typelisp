@@ -672,6 +672,9 @@
             detail
             "WaitForSingleObject(job member) failed (258)")
           "bounded wait reports the outstanding member")]
+      [(process.ProcessCaptureTimeout child)
+        (process.cleanup-process-child child)
+        (io.panic "expected recoverable bounded Job drain timeout")]
       [_ (io.panic "expected recoverable bounded Job drain timeout")])))
 
 (cfg

@@ -16,8 +16,8 @@
 (define (take [_t : Token]) : unit
   unit)
 
-;; An element moved out of an array owner carries its obligation: a plain
-;; parameter would lose it.
+;; An element moved out of an array owner carries its obligation into the
+;; parameter, which must discharge it.
 (define (main) : i64
   (let
     [a (make-tokens)]

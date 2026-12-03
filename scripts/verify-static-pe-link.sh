@@ -182,7 +182,7 @@ ASM
 clang --target=x86_64-pc-windows-msvc -c "$RUN/unused-member.s" -o "$RUN/unused-member.obj"
 clang --target=x86_64-pc-windows-msvc -c "$RUN/tls-start.s" -o "$RUN/tls-start.obj"
 clang --target=x86_64-pc-windows-msvc -Wa,-defsym,archive_tls=1 \
-    -c tools/pe-static-oracle/static-tls.s -o "$RUN/tls-member.obj"
+    -c tools/pe-static-oracle/static-tls.s -o "$RUN/tls-archive-member.obj"
 # Some llvm-lib versions write a GNU archive even for COFF objects. Check
 # for Microsoft's second "/" member independently of the TypeLisp reader.
 write_coff_archive() (
@@ -190,9 +190,9 @@ write_coff_archive() (
     cd "$RUN" || return 1
     rm -f tls.lib
     if "$prefix"llvm-ar --help 2>/dev/null | grep -q '=coff'; then
-        "$prefix"llvm-ar --format=coff rcsD tls.lib tls-member.obj unused-member.obj
+        "$prefix"llvm-ar --format=coff rcsD tls.lib tls-archive-member.obj unused-member.obj
     elif command -v "$prefix"llvm-lib >/dev/null 2>&1; then
-        MSYS2_ARG_CONV_EXCL='/out:' "$prefix"llvm-lib /out:tls.lib tls-member.obj unused-member.obj
+        MSYS2_ARG_CONV_EXCL='/out:' "$prefix"llvm-lib /out:tls.lib tls-archive-member.obj unused-member.obj
     else
         return 1
     fi || return 1
@@ -221,8 +221,8 @@ fi
 "$RUN/oracle.exe" "$RUN/tls-start.obj" "$RUN/tls-archive.exe" "$RUN/tls.lib"
 llvm-readobj --coff-tls-directory --sections "$RUN/tls-archive.exe" > "$RUN/tls-archive.txt"
 grep -E 'AddressOfCallBacks: 0x[1-9a-fA-F]' "$RUN/tls-archive.txt" >/dev/null
-# Two prevailing slots and the terminator occupy exactly 24 bytes.
-awk '/Name: \.CRT / { crt=1; next } crt && /VirtualSize:/ { ok=($2=="0x18"); crt=0 } END { exit !ok }' "$RUN/tls-archive.txt"
+# Three prevailing slots and the terminator occupy exactly 32 bytes.
+awk '/Name: \.CRT / { crt=1; next } crt && /VirtualSize:/ { ok=($2=="0x20"); crt=0 } END { exit !ok }' "$RUN/tls-archive.txt"
 execute "$RUN/tls-archive.exe"
 
 # Both SDK members come from the same kernel32 import library. Only the

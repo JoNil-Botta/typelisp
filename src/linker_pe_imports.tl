@@ -38,13 +38,15 @@
   (iat-size i64))
 
 ;; Additional kernel32 functions declared by the Windows stdlib, CLI and TLCI runtime.
-(define stdlib-kernel-functions : (Array String 66)
+(define stdlib-kernel-functions : (Array String 80)
   (array
     "AreFileApisANSI"
     "CloseHandle"
     "CompareStringOrdinal"
     "CreateDirectoryA"
     "CreateFileA"
+    "CreateFileMappingW"
+    "CreateJobObjectA"
     "CreatePipe"
     "CreateProcessA"
     "CreateSemaphoreA"
@@ -68,6 +70,7 @@
     "GetFileAttributesA"
     "GetFileAttributesExA"
     "GetFileInformationByHandle"
+    "GetFileSizeEx"
     "GetFullPathNameW"
     "GetModuleFileNameW"
     "GetProcAddress"
@@ -76,36 +79,51 @@
     "GetSystemTimeAsFileTime"
     "GetTempFileNameA"
     "GetTempPathA"
+    "GetTickCount64"
     "HeapAlloc"
     "HeapFree"
     "InitializeProcThreadAttributeList"
+    "IsProcessInJob"
     "LoadLibraryA"
     "LoadLibraryExW"
     "LockFileEx"
+    "MapViewOfFile"
     "MoveFileExA"
     "MultiByteToWideChar"
+    "OpenProcess"
+    "QueryInformationJobObject"
     "QueryPerformanceFrequency"
+    "ReOpenFile"
     "ReadFile"
     "ReleaseSemaphore"
     "RemoveDirectoryA"
+    "ResumeThread"
     "RtlCaptureStackBackTrace"
     "SetEnvironmentVariableA"
     "SetFileInformationByHandle"
     "SetFilePointerEx"
     "SetHandleInformation"
+    "SetInformationJobObject"
     "SetLastError"
     "SetNamedPipeHandleState"
     "Sleep"
     "SwitchToThread"
+    "TerminateJobObject"
     "TerminateProcess"
     "TlsAlloc"
     "TlsGetValue"
     "TlsSetValue"
     "UnlockFileEx"
+    "UnmapViewOfFile"
     "UpdateProcThreadAttribute"
     "VirtualProtect"
+    "VirtualQuery"
     "WaitForSingleObject"
     "WideCharToMultiByte"))
+
+;; Additional ntdll functions declared by the Windows stdlib and test harness.
+(define stdlib-ntdll-functions : (Array String 1)
+  (array "NtMapViewOfSection"))
 
 (define (profile [text : (& str)]) : State
   (let
@@ -138,6 +156,11 @@
         (&mut s.providers)
         (string.copy (& (array-ref stdlib-kernel-functions i)))
         0))
+    (for [i (iterator.range 0 (array-length stdlib-ntdll-functions))]
+      (names.insert-ref!
+        (&mut s.providers)
+        (string.copy (& (array-ref stdlib-ntdll-functions i)))
+        1))
     s))
 
 (define (symbol!

@@ -1,6 +1,7 @@
 ;; Publication target is a new private build/run path supplied by the driver.
 (import linker_elf_static_image as image)
 (import linker_elf_static_input as input)
+(import linker_ar_dialect_reader as ar)
 (import linker_static_graph as graph)
 (import stdlib.hashmap)
 (import (hashmap.hashmap String i64) as names)
@@ -40,29 +41,42 @@
   [g : (&mut graph.Graph)]
   [object : (& str)]
   [archive : (& str)]
-  [path : (& str)]) : graph.Status
+  [path : (& str)]
+  [strip-debug : bool]) : graph.Status
   (let
     [groups : names.Map (names.with-capacity 32)]
     (when
-      (or
-        (> (fs.file-size-status object) input.max-input)
-        (and
-          (not (string.eq archive ""))
-          (> (fs.file-size-status archive) input.max-input)))
+      (> (fs.file-size-status object) input.max-input)
       (return
         (Err (graph.capacity! g "static ELF input exceeds reader capacity"))))
     (match (io.try-read-file object)
       [(ErrIoBytes e) (return (Err (io.error-message e)))]
       [(OkIoBytes contents)
         (try
-          (input.add-object! g (&mut groups) (& (byte_buf.to-array contents))))])
+          (input.add-object!
+            g
+            (&mut groups)
+            (& (byte_buf.to-array contents))
+            strip-debug))])
     (unless
       (string.eq archive "")
+      (when
+        (> (fs.file-size-status archive) input.max-input)
+        (return
+          (Err
+            (graph.capacity!
+              g
+              (ar.diagnostic archive -1 -1 0 "archive exceeds input limit")))))
       (match (io.try-read-file archive)
         [(ErrIoBytes e) (return (Err (io.error-message e)))]
         [(OkIoBytes contents)
           (try
-            (input.extract! g (&mut groups) (& (byte_buf.to-string contents))))]))
+            (input.extract!
+              g
+              (&mut groups)
+              archive
+              (& (byte_buf.to-string contents))
+              strip-debug))]))
     (let
       [out : byte_buf.ByteBuf (byte_buf.from-array (try (image.render! g)))]
       (publish path (byte_buf.as-bytes (& out))))))
@@ -77,7 +91,7 @@
 (define (link [object : (& str)] [archive : (& str)] [path : (& str)]) : LinkResult
   (let
     [g : graph.Graph (graph.new)]
-    (match (link-graph (&mut g) object archive path)
+    (match (link-graph (&mut g) object archive path false)
       [(Ok) (Linked)]
       [(Err reason)
         (if g.capacity-exceeded

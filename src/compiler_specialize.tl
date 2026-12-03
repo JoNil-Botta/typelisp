@@ -2938,6 +2938,12 @@
   [b : (& b ast.AstTestMetadata)]) : bool
   (and
     (= (ast.ast-test-metadata-slow? a) (ast.ast-test-metadata-slow? b))
+    (=
+      (ast.ast-test-metadata-timeout-ms a)
+      (ast.ast-test-metadata-timeout-ms b))
+    (string.eq
+      (ast.ast-test-metadata-should-fail a)
+      (ast.ast-test-metadata-should-fail b))
     (match (ast.ast-test-metadata-ignore-reason a)
       [(No)
         (match (ast.ast-test-metadata-ignore-reason b)

@@ -1,0 +1,16 @@
+# A standalone module preserves the seal and open symbols. The receive
+# entry also exercises the inlined open through inner-plaintext publication.
+case tls-record-protection-shape
+source stdlib/tls_record.tl
+args --no-entry --no-prebuilt-stdlib --stdlib-root {{root}}/stdlib
+target linux-x86_64 windows-x86_64
+opt 2
+in fn _tl_tls_record_protect_preflighted_bang
+order fill_nonce_bang || gcm_seal || wipe_bytes_bang
+in fn _tl_tls_record_open_record_bang
+order fill_nonce_bang || ghash_core_authenticate_bang || gcm_gctr_bang || wipe_bytes_bang
+in fn _tl_tls_record_unprotect_input
+order fill_nonce_bang || ghash_core_authenticate_bang || gcm_gctr_bang || wipe_bytes_bang || inner_type_valid_question || note_handshake_bang
+in fn _tl_tls_record_wipe_bytes_bang
+contains call tl_memcpy
+match ^[[:space:]]+movl %[a-z0-9]+, \(%[a-z0-9]+,%[a-z0-9]+,1\)$

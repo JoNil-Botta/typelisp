@@ -476,7 +476,25 @@
         (process-api-exact-command (process-api-env2 "DUP" "1" "DUP" "2")))
       "process: exact environment repeats a variable name")))
 
+(define (assert-process-capture-limit-validation) : unit
+  (match (process.capture-limits 0 2147483647 (process.FailAndTerminate))
+    [(process.OkProcessCaptureLimits _) unit]
+    [_ (io.panic "zero and the maximum retained byte count are valid")])
+  (match (process.capture-limits -1 0 (process.FailAndTerminate))
+    [(process.ErrProcessCaptureLimits (process.ProcessInvalidCommand _)) unit]
+    [_ (io.panic "reject negative stdout cap")])
+  (match (process.capture-limits 0 2147483648 (process.FailAndTerminate))
+    [(process.ErrProcessCaptureLimits (process.ProcessInvalidCommand _)) unit]
+    [_ (io.panic "reject implementation-impossible stderr cap")])
+  (match (process.capture-limits
+    9223372036854775807
+    0
+    (process.FailAndTerminate))
+    [(process.ErrProcessCaptureLimits (process.ProcessInvalidCommand _)) unit]
+    [_ (io.panic "reject overflowing stdout cap")]))
+
 (define (main) : i64
+  (assert-process-capture-limit-validation)
   (let
     [args : process.ProcessStringList
       (process.args-cons

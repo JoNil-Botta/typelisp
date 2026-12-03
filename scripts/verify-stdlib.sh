@@ -149,6 +149,7 @@ crypto_ghash_core.tl
 crypto_hkdf_sha256.tl
 crypto_hmac_sha256.tl
 crypto_p256.tl
+crypto_p256_ecdh.tl
 crypto_p256_ecdsa.tl
 crypto_p256_secret.tl
 crypto_rsa_core.tl
@@ -183,11 +184,13 @@ hashmap.tl
 leb128.tl
 net/dns/wire.tl
 net/http_auth.tl
+net/http_auth_wire.tl
 net/http_body_decode.tl
 net/http_body_encode.tl
 net/http_collect.tl
 net/http_exchange.tl
 net/http_head_codec.tl
+net/http_origin_auth.tl
 net/http_redirect.tl
 net/http_trailer.tl
 net/http_trailer_policy.tl
@@ -202,6 +205,7 @@ net/resolver_config_linux.tl
 net/resolver_policy.tl
 net/tls_transcript.tl
 net/tls_wire.tl
+tls_record.tl
 tls_schedule.tl
 net/url.tl
 net_idna.tl
@@ -209,7 +213,13 @@ net_idna_x509.tl
 net_windows_socket.tl
 net_windows_udp.tl
 net_windows_winsock.tl
+ssh_channel_bodies.tl
+ssh_codec.tl
+ssh_kex.tl
+ssh_key_blob.tl
 ssh_known_hosts_parse.tl
+ssh_message_fields.tl
+ssh_userauth.tl
 ssh_wire_core.tl
 json.tl
 local_ipc.tl
@@ -225,6 +235,8 @@ option.tl
 pem.tl
 process.tl
 process_borrowed.tl
+process_harness.tl
+process_harness_record.tl
 process_runtime.tl
 profile.tl
 queue.tl
@@ -331,6 +343,7 @@ stdlib/tests/net_tls_transcript_api.tl|42|-|-|-
 stdlib/tests/net_tls_transcript_parity.tl|42|-|-|-
 stdlib/tests/net_tls_wire_encode_reject.tl|134|-|printf:tl: array index out of bounds\n|-
 stdlib/tests/net_url_api.tl|42|-|-|-
+stdlib/tests/ssh_codec_api.tl|42|-|-|-
 stdlib/tests/ssh_known_hosts_parse_api.tl|42|-|-|-
 stdlib/tests/ssh_wire_core_api.tl|42|-|-|-
 stdlib/tests/format_negative_dynamic_precision.tl|134|-|literal:format: precision count must be nonnegative|-

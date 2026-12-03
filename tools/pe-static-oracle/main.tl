@@ -108,12 +108,42 @@
     (Ok)))
 
 (define (reject-index-tail [raw : (& str)]) : graph.Status
-  (match (resolve.index! (&mut (resolve.new)) raw 0)
+  (match (resolve.index! (&mut (resolve.new)) "padding.lib" raw)
     [(Err e)
-      (if (string.eq (& e) "inconsistent COFF archive linker members")
+      (if (and
+        (string.is-string-prefix-at (& e) "padding.lib member 1 at byte " 0)
+        (string.contains (& e) "invalid archive index padding"))
         (Ok)
         (Err e))]
     [(Ok) (Err "invalid COFF archive index padding accepted")]))
+
+(define (check-member-order
+  [path : (& str)]
+  [raw : (& str)]
+  [index-start : i64]) : graph.Status
+  (let
+    [bytes (buf.to-array (buf.from-string (string.copy raw)))]
+    [first (+ index-start 4)]
+    [second (+ first 4)]
+    [count-at (+ second 4)]
+    [count (le.read-u32 (& bytes) count-at)]
+    [first-offset (le.read-u32 (& bytes) first)]
+    (unless
+      (= (le.read-u32 (& bytes) index-start) 2)
+      (return (Err "LLVM COFF fixture needs two ordinary members")))
+    ;; Preserve the symbol map while permuting the linker member's offset table,
+    ;; as Microsoft's SDK import libraries do.
+    (le.set-u32! (&mut bytes) first (le.read-u32 (& bytes) second))
+    (le.set-u32! (&mut bytes) second first-offset)
+    (for [i (iterator.range 0 count)]
+      (let
+        [at (+ (+ count-at 4) (* 2 i))]
+        [ordinal (le.read-u16 (& bytes) at)]
+        (le.set-u16! (&mut bytes) at (- 3 ordinal))))
+    (resolve.index!
+      (&mut (resolve.new))
+      path
+      (& (buf.to-string (buf.from-array bytes))))))
 
 (define (archive-padding [path : (& str)]) : graph.Status
   (let
@@ -166,7 +196,8 @@
               (str_cat.str-cat
                 "!<arch>\n/                                               4         `\n"
                 (buf.to-string (buf.from-array (__tl_make-array u8 4))))]
-            (try (resolve.index! (&mut (resolve.new)) (& canonical) 0))
+            (try (resolve.index! (&mut (resolve.new)) path (& canonical)))
+            (try (check-member-order path (& raw) second.payload-offset))
             (try (reject-index-tail (& nonzero)))
             (try
               (reject-index-tail

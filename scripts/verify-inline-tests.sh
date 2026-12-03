@@ -118,11 +118,14 @@ show_streams() {
 }
 
 # Write `<dir>/chunk-NNN.list` files and the pool queue (`chunk-NNN|<cap MiB>`).
-# Compatible `src/`, `src/tests/`, `stdlib/`, and compiler-importing
-# `tests/inline/` sources are grouped by shared large-module dependency closure
-# into combined chunks (`<dir>/chunk-NNN.combined`) so each chunk compiles its
+# Compatible `src/`, `src/tests/`, `stdlib/`, compiler-importing
+# `tests/inline/`, and module-free stdlib-only `tests/inline/`,
+# `tests/integration/`, `tools/`, and `examples/` sources are grouped into
+# combined chunks (`<dir>/chunk-NNN.combined`) so each chunk compiles its
 # shared module closure once and executes every source in its own fresh
-# subprocess. Remaining standalone sources use the single-file LPT batch planner.
+# subprocess. Remaining standalone sources (explicit `(module ...)`, generated
+# module imports, and non-stdlib/local imports) use the single-file LPT batch
+# planner.
 inline_test_plan_chunks() {
     _plan_sources=$1
     _plan_dir=$2
@@ -173,6 +176,8 @@ inline_test_plan_chunks() {
             sdef_cnt[path] = 0
             edef_cnt[path] = 0
             has_explicit_mod[path] = 0
+            has_gen_import[path] = 0
+            has_local_import[path] = 0
             in_str = 0
             while ((getline line < path) > 0) {
                 n++
@@ -198,6 +203,9 @@ inline_test_plan_chunks() {
                         }
                     }
                     if (line ~ /^[[:space:]]*(\(cfg[[:space:]]+[^()]+[[:space:]]+)?\(import[[:space:]]+/) {
+                        if (line ~ /^[[:space:]]*(\(cfg[[:space:]]+[^()]+[[:space:]]+)?\(import[[:space:]]+\(/) {
+                            has_gen_import[path] = 1
+                        }
                         mod = line
                         sub(/^[[:space:]]*(\(cfg[[:space:]]+[^()]+[[:space:]]+)?\(import[[:space:]]+\(?/, "", mod)
                         sub(/[[:space:]\)\r].*/, "", mod)
@@ -206,6 +214,9 @@ inline_test_plan_chunks() {
                             if (dep != "" && dep != path) {
                                 deg[path]++
                                 edge[path, deg[path]] = dep
+                            }
+                            if (mod !~ /^stdlib(\.|$)/) {
+                                has_local_import[path] = 1
                             }
                         }
                     }
@@ -493,6 +504,8 @@ inline_test_plan_chunks() {
                     } else {
                         light_files[++nlight] = f
                     }
+                } else if (f ~ /^(tests\/inline|tests\/integration|tools|examples)\// && !has_explicit_mod[f] && !has_gen_import[f] && !has_local_import[f] && !imports_src[f]) {
+                    plain_combined_files[++nplain_combined] = f
                 } else {
                     plain_files[++nplain] = f
                 }
@@ -518,6 +531,7 @@ inline_test_plan_chunks() {
             }
             plan_contiguous_combined(light_files, nlight, light_chunks, light_cap, 1, 0)
             plan_contiguous_combined(inline_light_files, ninline_light, 1, light_cap, 1, 0)
+            plan_contiguous_combined(plain_combined_files, nplain_combined, 1, light_cap, 1, 0)
             # Source-stdlib tests share their own runtime and always use a
             # no-prebuilt harness. Keep that cohort together under the light cap.
             plan_contiguous_combined(std_files, nstd, 1, light_cap, 0, 1)
@@ -853,24 +867,42 @@ inline_test_self_test_chunks() {
     fi
 
     _comb_dir=$(mktemp -d "$INLINE_TEST_SELF_TEST_ROOT/combined.XXXXXX")
-    mkdir -p "$_comb_dir/src" "$_comb_dir/stdlib"
+    mkdir -p "$_comb_dir/src" "$_comb_dir/stdlib" "$_comb_dir/tests/inline" "$_comb_dir/tests/integration" "$_comb_dir/tools" "$_comb_dir/examples"
     printf '(defstruct Item (v i64))\n(test a unit)\n' > "$_comb_dir/src/a.tl"
     printf '(defstruct Other (v i64))\n(test b unit)\n' > "$_comb_dir/src/b.tl"
     printf '(defenum Item (V))\n(test c unit)\n' > "$_comb_dir/src/c.tl"
     printf '(test s1 unit)\n' > "$_comb_dir/stdlib/s1.tl"
     printf '(test s2 unit)\n' > "$_comb_dir/stdlib/s2.tl"
+    printf '(import stdlib.test)\n(test p1 unit)\n' > "$_comb_dir/tests/inline/p1.tl"
+    printf '(import stdlib.test)\n(test p2 unit)\n' > "$_comb_dir/tests/integration/p2.tl"
+    printf '(import stdlib.test)\n(test p3 unit)\n' > "$_comb_dir/tools/p3.tl"
+    printf '(import stdlib.test)\n(test p4 unit)\n' > "$_comb_dir/examples/p4.tl"
+    printf '(module m)\n(test m1 unit)\n' > "$_comb_dir/tests/inline/mod.tl"
+    printf '(import (vector.vector i64) as iv)\n(test g1 unit)\n' > "$_comb_dir/tests/inline/gen.tl"
+    printf '(import local_sibling)\n(test l1 unit)\n' > "$_comb_dir/tests/integration/loc.tl"
+    printf '(import a)\n(test ts1 unit)\n' > "$_comb_dir/tools/src_imp.tl"
     (
         cd "$_comb_dir" || exit 1
-        printf '%s\n' src/a.tl src/b.tl src/c.tl stdlib/s1.tl stdlib/s2.tl > discovered.txt
+        printf '%s\n' \
+            src/a.tl src/b.tl src/c.tl \
+            stdlib/s1.tl stdlib/s2.tl \
+            tests/inline/p1.tl tests/integration/p2.tl tools/p3.tl examples/p4.tl \
+            tests/inline/mod.tl tests/inline/gen.tl tests/integration/loc.tl tools/src_imp.tl \
+            > discovered.txt
         INLINE_TEST_COMBINED_LIGHT_CHUNKS=1
         inline_test_plan_chunks discovered.txt "$_comb_dir" "$_comb_dir/queue"
     )
     if [ ! -f "$_comb_dir/chunk-001.combined" ] ||
         [ -f "$_comb_dir/chunk-001.no-prebuilt-stdlib" ] ||
         [ ! -f "$_comb_dir/chunk-002.combined" ] ||
-        [ ! -f "$_comb_dir/chunk-002.no-prebuilt-stdlib" ] ||
-        [ -f "$_comb_dir/chunk-003.list" ] ||
-        [ "$(cat "$_comb_dir"/chunk-*.list | LC_ALL=C sort)" != "$(printf '%s\n' src/a.tl src/b.tl src/c.tl stdlib/s1.tl stdlib/s2.tl)" ]; then
+        [ -f "$_comb_dir/chunk-002.no-prebuilt-stdlib" ] ||
+        [ ! -f "$_comb_dir/chunk-003.combined" ] ||
+        [ ! -f "$_comb_dir/chunk-003.no-prebuilt-stdlib" ] ||
+        [ -f "$_comb_dir/chunk-004.combined" ] ||
+        [ -f "$_comb_dir/chunk-005.list" ] ||
+        [ "$(LC_ALL=C sort "$_comb_dir/chunk-002.list")" != "$(printf '%s\n' examples/p4.tl tests/inline/p1.tl tests/integration/p2.tl tools/p3.tl)" ] ||
+        [ "$(LC_ALL=C sort "$_comb_dir/chunk-004.list")" != "$(printf '%s\n' tests/inline/gen.tl tests/inline/mod.tl tests/integration/loc.tl tools/src_imp.tl)" ] ||
+        [ "$(cat "$_comb_dir"/chunk-*.list | LC_ALL=C sort)" != "$(printf '%s\n' examples/p4.tl src/a.tl src/b.tl src/c.tl stdlib/s1.tl stdlib/s2.tl tests/inline/gen.tl tests/inline/mod.tl tests/inline/p1.tl tests/integration/loc.tl tests/integration/p2.tl tools/p3.tl tools/src_imp.tl)" ]; then
         echo "inline test chunk self-test: combined chunk planner did not group and partition sources" >&2
         exit 1
     fi

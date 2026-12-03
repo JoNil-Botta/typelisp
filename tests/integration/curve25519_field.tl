@@ -194,41 +194,43 @@
 (define (check-owner [capacity : i64]) : unit
   (match (secret.bytes-new capacity)
     [(secret.SecretBytesErr _) (expect false)]
-    [(secret.SecretBytesOk owner)
-      (unsafe
-        (match (fe.with-secret-field! (&mut owner) secret-product)
-          [(secret.SecretOk) (expect false)]
-          [(secret.SecretErr _) (expect (= callback-count 0))])
-        (match (secret.bytes-write-pointer (&mut owner) 0 capacity)
-          [(secret.SecretWriteErr _) (expect false)]
-          [(secret.SecretWriteOk base)
-            (ptr-write! base (cast 3 : u8))
-            (ptr-write! (ptr-offset base 32) (cast 5 : u8))
-            (let
-              [i : i64 96]
-              (while (< i capacity)
-                (ptr-write! (ptr-offset base i) (cast 255 : u8))
-                (set! i (+ i 1))))])
-        (match (secret.bytes-set-length! (&mut owner) 64)
-          [(secret.SecretOk) unit]
-          [(secret.SecretErr _) (expect false)])
-        (match (fe.with-secret-field! (&mut owner) secret-product)
-          [(secret.SecretErr _)
-            (expect (and (= capacity 1135) (= callback-count 0)))]
-          [(secret.SecretOk)
-            (expect (and (= capacity 1136) (= callback-count 1)))
-            (match (secret.bytes-set-length! (&mut owner) capacity)
-              [(secret.SecretOk) unit]
-              [(secret.SecretErr _) (expect false)])
-            (match (secret.bytes-read-pointer (& owner) 0 capacity)
-              [(secret.SecretReadErr _) (expect false)]
-              [(secret.SecretReadOk base)
-                (expect (= (ptr-read (ptr-offset base 64)) (cast 15 : u8)))
-                (let
-                  [i : i64 65]
-                  (while (< i capacity)
-                    (expect (= (ptr-read (ptr-offset base i)) (cast 0 : u8)))
-                    (set! i (+ i 1))))])]))]))
+    [(secret.SecretBytesOk owner-owned)
+      (with
+        ([owner owner-owned secret.close-bytes])
+        (unsafe
+          (match (fe.with-secret-field! (&mut owner) secret-product)
+            [(secret.SecretOk) (expect false)]
+            [(secret.SecretErr _) (expect (= callback-count 0))])
+          (match (secret.bytes-write-pointer (&mut owner) 0 capacity)
+            [(secret.SecretWriteErr _) (expect false)]
+            [(secret.SecretWriteOk base)
+              (ptr-write! base (cast 3 : u8))
+              (ptr-write! (ptr-offset base 32) (cast 5 : u8))
+              (let
+                [i : i64 96]
+                (while (< i capacity)
+                  (ptr-write! (ptr-offset base i) (cast 255 : u8))
+                  (set! i (+ i 1))))])
+          (match (secret.bytes-set-length! (&mut owner) 64)
+            [(secret.SecretOk) unit]
+            [(secret.SecretErr _) (expect false)])
+          (match (fe.with-secret-field! (&mut owner) secret-product)
+            [(secret.SecretErr _)
+              (expect (and (= capacity 1135) (= callback-count 0)))]
+            [(secret.SecretOk)
+              (expect (and (= capacity 1136) (= callback-count 1)))
+              (match (secret.bytes-set-length! (&mut owner) capacity)
+                [(secret.SecretOk) unit]
+                [(secret.SecretErr _) (expect false)])
+              (match (secret.bytes-read-pointer (& owner) 0 capacity)
+                [(secret.SecretReadErr _) (expect false)]
+                [(secret.SecretReadOk base)
+                  (expect (= (ptr-read (ptr-offset base 64)) (cast 15 : u8)))
+                  (let
+                    [i : i64 65]
+                    (while (< i capacity)
+                      (expect (= (ptr-read (ptr-offset base i)) (cast 0 : u8)))
+                      (set! i (+ i 1))))])])))]))
 
 (define (main) : i64
   (let

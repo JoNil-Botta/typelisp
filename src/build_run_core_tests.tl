@@ -7,6 +7,7 @@
 (import stdlib.vector)
 (import (vector.vector String) as cli_svec)
 (import compiler_parse_core as parser)
+(import compiler_ast_types as ast)
 (import stdlib.process)
 (import stdlib.string)
 (import build_run_core as build_run)
@@ -54,7 +55,7 @@
         [(Ok (Program decls))
           (build_run.source-tool-link-inputs-from-decls
             (& (deref decls))
-            (build_run.source-tool-link-inputs-empty))]
+            (& (ast.ast-decl-path-list-new)))]
         [_ (return false)])]
     [explicit-inputs : build_run.SourceToolLinkInputs
       (build_run.source-tool-link-inputs-add-raw-arg

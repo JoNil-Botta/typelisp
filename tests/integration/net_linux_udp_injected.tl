@@ -227,7 +227,11 @@
             (test.assert-true
               (and
                 (= b 1)
+                (= d 0)
+                (= e 0)
+                (= f 0)
                 (= c wait-ms)
+                (= pollfd.fd 17)
                 (= pollfd.revents 0)
                 (= pollfd.events 1))
               "bounded clean poll")
@@ -513,14 +517,14 @@
 ;: dispatch another claim and close before the winning closer resumes.
 (define (revoked-before-handoff) : unit
   (let
-    [storage : (Array i64 1024) (make-array i64 1024)]
+    [storage : (Array i64 1280) (make-array i64 1280)]
     [slot
       (unsafe
         (ptr-cast (ptr-addr-of storage) : (MutPtr i64)))]
     [backend (host)]
     [token
       (match (unsafe
-        (linux.publish backend slot 17 4))
+        (linux.publish backend slot 17 4 (net.Datagram)))
         [(Created t) t]
         [_ (io.panic "interleaving publication")])]
     [base (* (/ token 256) 8)]

@@ -41,6 +41,8 @@
 ;: and an explicit fix/applicability decision. `lint-no-span` denotes generated
 ;: expressions with no editable source location.
 (defstruct LintFinding
+  ;; Collector-owned spelling for named findings, independent of presentation.
+  (subject String)
   (message String)
   (rule-id String)
   (depth i64)
@@ -49,6 +51,7 @@
 
 (define (clone-lint-finding [source : (& LintFinding)]) : LintFinding
   (LintFinding
+    (string.copy (& source.subject))
     (string.copy (& source.message))
     (string.copy (& source.rule-id))
     source.depth
@@ -877,6 +880,7 @@
   [depth : i64]
   [span : ast.AstSourceSpan]) : LintFinding
   (LintFinding
+    ""
     (lint-if-ladder-message then-branch else-branch)
     (lint-rule-nested-if-ladder-id)
     depth
@@ -885,6 +889,7 @@
 
 (define (lint-nested-let-finding [span : ast.AstSourceSpan]) : LintFinding
   (LintFinding
+    ""
     (lint-rule-message (lint-rule-nested-let-id))
     (lint-rule-nested-let-id)
     0
@@ -893,6 +898,7 @@
 
 (define (lint-single-begin-finding [span : ast.AstSourceSpan]) : LintFinding
   (LintFinding
+    ""
     (lint-rule-message (lint-rule-single-begin-id))
     (lint-rule-single-begin-id)
     0
@@ -903,6 +909,7 @@
   [depth : i64]
   [span : ast.AstSourceSpan]) : LintFinding
   (LintFinding
+    ""
     (lint-rule-message (lint-rule-return-path-chain-id))
     (lint-rule-return-path-chain-id)
     depth
@@ -913,6 +920,7 @@
   [then-unit : bool]
   [span : ast.AstSourceSpan]) : LintFinding
   (LintFinding
+    ""
     (if then-unit
       "unit guard if: unit then-branch; prefer when/unless"
       "unit guard if: unit else-branch; prefer when/unless")
@@ -923,6 +931,7 @@
 
 (define (lint-no-effect-finding [span : ast.AstSourceSpan]) : LintFinding
   (LintFinding
+    ""
     (lint-rule-message (lint-rule-no-effect-id))
     (lint-rule-no-effect-id)
     0
@@ -931,6 +940,7 @@
 
 (define (lint-unreachable-code-finding [span : ast.AstSourceSpan]) : LintFinding
   (LintFinding
+    ""
     (lint-rule-message (lint-rule-unreachable-code-id))
     (lint-rule-unreachable-code-id)
     0
@@ -939,6 +949,7 @@
 
 (define (lint-redundant-divergence-padding-finding [span : ast.AstSourceSpan]) : LintFinding
   (LintFinding
+    ""
     (lint-rule-message (lint-rule-redundant-divergence-padding-id))
     (lint-rule-redundant-divergence-padding-id)
     0
@@ -947,6 +958,7 @@
 
 (define (lint-dead-code-finding [name : String] [span : ast.AstSourceSpan]) : LintFinding
   (LintFinding
+    (string.copy (& name))
     (str_cat.str-cat
       "dead code: top-level declaration "
       name
@@ -960,6 +972,7 @@
   [name : String]
   [span : ast.AstSourceSpan]) : LintFinding
   (LintFinding
+    (string.copy (& name))
     (str_cat.str-cat
       "unused assignment: value assigned to "
       name
@@ -974,6 +987,7 @@
   [field : String]
   [span : ast.AstSourceSpan]) : LintFinding
   (LintFinding
+    (string.copy (& name))
     (str_cat.str-cat
       "copy-on-update struct mutation: "
       name
@@ -989,6 +1003,7 @@
   [name : String]
   [span : ast.AstSourceSpan]) : LintFinding
   (LintFinding
+    (string.copy (& name))
     (str_cat.str-cat
       "single-element array scalar cell: "
       name
@@ -1002,6 +1017,7 @@
   [name : String]
   [span : ast.AstSourceSpan]) : LintFinding
   (LintFinding
+    (string.copy (& name))
     (str_cat.str-cat
       "hand-filled private dynamic buffer: "
       name
@@ -1015,6 +1031,7 @@
   [name : String]
   [span : ast.AstSourceSpan]) : LintFinding
   (LintFinding
+    (string.copy (& name))
     (str_cat.str-cat "unused variable: " name " is never used")
     (lint-rule-unused-variable-id)
     0
@@ -1023,6 +1040,7 @@
 
 (define (lint-unused-unsafe-finding [span : ast.AstSourceSpan]) : LintFinding
   (LintFinding
+    ""
     (lint-rule-message (lint-rule-unused-unsafe-id))
     (lint-rule-unused-unsafe-id)
     0
@@ -1031,6 +1049,7 @@
 
 (define (lint-raw-arena-op-finding [span : ast.AstSourceSpan]) : LintFinding
   (LintFinding
+    ""
     (lint-rule-message (lint-rule-raw-arena-op-id))
     (lint-rule-raw-arena-op-id)
     0
@@ -1049,6 +1068,7 @@
         (string.substring name (+ module-len 1) (- name-len (+ module-len 1)))
         (owned_view.compiler-owned-shared-view name))]
     (LintFinding
+      (string.copy (& name))
       (str_cat.str-cat
         "redundant function name: "
         name
@@ -1374,6 +1394,7 @@
   [suggested : String]
   [span : ast.AstSourceSpan]) : LintFinding
   (LintFinding
+    (string.copy (& name))
     (lint-name-case-message
       (lint-rule-message (owned_view.compiler-owned-shared-view rule-id))
       name
@@ -1554,6 +1575,7 @@
   [in-chain : bool]
   [span : ast.AstSourceSpan]) : LintFinding
   (LintFinding
+    ""
     (if in-loop
       "deprecated string concatenation in loop: use text_buf for incremental building"
       (if in-chain
@@ -1616,6 +1638,7 @@
   [bare : String]
   [span : ast.AstSourceSpan]) : LintFinding
   (LintFinding
+    ""
     (str_cat.str-cat
       "transitional core macro qualifier: use "
       bare
@@ -1878,6 +1901,7 @@
   [args : (& args ast.AstExprList)]
   [span : ast.AstSourceSpan]) : LintFinding
   (LintFinding
+    ""
     (str_cat.str-cat
       "cascading "
       (owned_view.compiler-owned-shared-view op)
@@ -1890,6 +1914,7 @@
 
 (define (lint-nested-str-cat-finding [span : ast.AstSourceSpan]) : LintFinding
   (LintFinding
+    ""
     (lint-rule-nested-str-cat-message)
     (lint-rule-nested-str-cat-id)
     0
@@ -2308,6 +2333,7 @@
         close-line
         (+ close-col 1)))
     (LintFinding
+      ""
       (lint-rule-redundant-begin-message)
       (lint-rule-redundant-begin-id)
       0
@@ -3283,6 +3309,7 @@
   [subject : String]
   [span : ast.AstSourceSpan]) : LintFinding
   (LintFinding
+    (string.copy (& subject))
     (str_cat.str-cat
       "unused import: "
       subject
@@ -3296,6 +3323,7 @@
 
 (define (lint-redundant-import-alias-finding [span : ast.AstSourceSpan]) : LintFinding
   (LintFinding
+    ""
     (lint-rule-redundant-import-alias-message)
     (lint-rule-redundant-import-alias-id)
     0

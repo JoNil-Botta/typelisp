@@ -5284,6 +5284,7 @@
         (ir.CompilerIrInstr.Return (Some (Var 3)))))))
 
 (define (compiler-optimize-aggregate-split-self-test) : i64
+  (cbi.compiler-builtin-initialize-for-parse!)
   (let
     [join-split : ir.CompilerIrFunction
       (opt-agsplit-split (opt-agsplit-join-blocks) 12)]
@@ -19455,14 +19456,27 @@
       (opt.opt-inline-checked-wrapper-shaped?
         (& (opt-inline-pos-blocks 10))
         (opt.opt-inline-checked-pos-dispatch)))
-    ;; ...and a spine block that CALLS is no spine: the arms below it stop being
-    ;; free to reach, and the floor stands for both of them.
-    (= (opt-inline-pos-site 11 4 "d_arm3") (opt.opt-inline-checked-pos-none))
-    (= (opt-inline-pos-site 11 3 "d_arm2") (opt.opt-inline-checked-pos-none))
+    ;; ...and a spine block that CALLS is still spine: the arm below it runs at
+    ;; most once per invocation whatever the routing calls, and the verdict
+    ;; prices the merged path (`jp-skip-ws` ahead of `jp-parse-value`'s cond).
+    (=
+      (opt-inline-pos-site 11 4 "d_arm3")
+      (opt.opt-inline-checked-pos-dispatch))
+    (=
+      (opt-inline-pos-site 11 3 "d_arm2")
+      (opt.opt-inline-checked-pos-dispatch))
+    ;; ...except in a FIXED-WORK caller, the stdlib crypto namespace, which
+    ;; keeps the call-free spine and so its audited shape.
+    (opt.opt-inline-checked-fixed-work-caller?
+      (ir.compiler-ir-symbol
+        "stdlib/crypto_aes_core.tl::stdlib.crypto_aes_core/encrypt-checked!"))
+    (not
+      (opt.opt-inline-checked-fixed-work-caller?
+        (ir.compiler-ir-symbol "bench.tl::jp-parse-value")))
     ;; SW-SPINE: the selector spelled as the `switch` the cond lowering emits
     ;; for literal compares on one value (`sccp-normalize-const`'s class
     ;; dispatch). Every case target and the default is an arm; the arm reading
-    ;; has no branch to read; and a call in the switch block unmakes the spine
+    ;; has no branch to read; and a call in the switch block keeps the spine
     ;; exactly as it does the branch one.
     (=
       (opt-inline-pos-site 14 1 "s_arm1")
@@ -19480,8 +19494,12 @@
           blocks
           (ir.compiler-ir-label "entry")
           (ir.compiler-ir-label "s_arm1"))))
-    (= (opt-inline-pos-site 15 1 "s_arm1") (opt.opt-inline-checked-pos-none))
-    (= (opt-inline-pos-site 15 3 "s_arm3") (opt.opt-inline-checked-pos-none))
+    (=
+      (opt-inline-pos-site 15 1 "s_arm1")
+      (opt.opt-inline-checked-pos-dispatch))
+    (=
+      (opt-inline-pos-site 15 3 "s_arm3")
+      (opt.opt-inline-checked-pos-dispatch))
     ;; ...and the `(or a b)` spelling: jump blocks feeding the phi merge that
     ;; selects are walked through, so the arms below the merge are dispatch
     ;; arms -- the first of them is what the post-arm reading refuses (its
@@ -59681,6 +59699,195 @@ done:
         26]
       [else 42])))
 
+;; 32-bit load_combine fixtures: a little-endian u32 compose of the four bytes
+;; at base+at .. base+at+3, xor'ed with `len`, stored back as four byte-split
+;; u8 stores of the same value.
+;;   mode 0: exact shape -> one u32 load and one u32 store
+;;   mode 1: a byte load between the second and third store -> stores stay
+;;   mode 2: big-endian store order (byte i at offset 3-i) -> stores stay
+;;   mode 3: a bounds check between the stores -> stores stay
+;;   mode 4: byte 1's `bit_and` also feeds a dead mov -> the stores still
+;;           fold; that `bit_and` and its `shr` stay
+;;   mode 5: a pure add reading an address-taken local between the stores
+;;           (a load of its storage) -> stores stay
+;;   mode 6: a mov from a global cell between the stores -> stores stay
+(define (opt-sc-test-store-text [mode : i64] [byte : i64] [off : String]) : String
+  (let
+    [v : String
+      (if (= byte 0)
+        "%30"
+        (str_cat.str-cat "%4" (string.int->string byte)))]
+    (str_cat.str-cat
+      (if (= byte 0)
+        ""
+        (str_cat.str-cat
+          "%4"
+          (string.int->string byte)
+          " = shr %30, "
+          (string.int->string (* 8 byte))
+          " : u32\n"))
+      (if (= byte 3)
+        ""
+        (str_cat.str-cat
+          "%5"
+          (string.int->string byte)
+          " = bit_and "
+          v
+          ", 255 : u32\n"))
+      (if (and (= mode 4) (= byte 1))
+        "%60 = mov %51 : u8\n"
+        "")
+      "%6"
+      (string.int->string byte)
+      "1 = gep %0, "
+      off
+      " : u8\n"
+      "store_ptr %6"
+      (string.int->string byte)
+      "1, "
+      (if (= byte 3)
+        "%43"
+        (str_cat.str-cat "%5" (string.int->string byte)))
+      " : u8\n"
+      (if (and (= mode 1) (= byte 1))
+        "%62 = load %0 : u8\n"
+        "")
+      (if (and (= mode 3) (= byte 1))
+        "bounds_check %1, %2 message \"sc_b\"\n"
+        "")
+      (if (and (= mode 5) (= byte 1))
+        "%72 = add %70, 1 : u32\n"
+        "")
+      (if (and (= mode 6) (= byte 1))
+        "%73 = mov @sc_g : u32\n"
+        ""))))
+
+(define (opt-sc-test-store-offset [mode : i64] [byte : i64]) : String
+  (let
+    [k : i64
+      (if (= mode 2)
+        (- 3 byte)
+        byte)]
+    (if (= k 0)
+      "%1"
+      (str_cat.str-cat "%10" (string.int->string k)))))
+
+(define (opt-sc-test-blocks [mode : i64]) : ir.CompilerIrBlockList
+  (irt.blocks
+    (str_cat.str-cat
+      "sc_main:\n"
+      (if (= mode 5)
+        "%70 = mov 7 : u32\n%71 = addr_of %70\n"
+        "")
+      "%10 = gep %0, %1 : u8\n%11 = load %10 : u8\n%12 = cast %11 : u8 to u32\n"
+      "%101 = add %1, 1 : i64\n%13 = gep %0, %101 : u8\n%14 = load %13 : u8\n"
+      "%15 = cast %14 : u8 to u32\n%16 = shl %15, 8 : u32\n%17 = bit_or %12, %16 : u32\n"
+      "%102 = add %1, 2 : i64\n%18 = gep %0, %102 : u8\n%19 = load %18 : u8\n"
+      "%20 = cast %19 : u8 to u32\n%21 = shl %20, 16 : u32\n%22 = bit_or %17, %21 : u32\n"
+      "%103 = add %1, 3 : i64\n%23 = gep %0, %103 : u8\n%24 = load %23 : u8\n"
+      "%25 = cast %24 : u8 to u32\n%26 = shl %25, 24 : u32\n%27 = bit_or %22, %26 : u32\n"
+      "%30 = bit_xor %27, %2 : u32\n"
+      (opt-sc-test-store-text mode 0 (opt-sc-test-store-offset mode 0))
+      (opt-sc-test-store-text mode 1 (opt-sc-test-store-offset mode 1))
+      (opt-sc-test-store-text mode 2 (opt-sc-test-store-offset mode 2))
+      (opt-sc-test-store-text mode 3 (opt-sc-test-store-offset mode 3))
+      "return %1")))
+
+;; Stores of byte width `width` (1 or 4) and loads of that width in `blocks`.
+(define (opt-sc-test-count
+  [blocks : (& blocks ir.CompilerIrBlockList)]
+  [store? : bool]
+  [width : i64]) : i64
+  (let
+    [n : i64 0]
+    (match blocks
+      [(Array seq)
+        (for [b (iterator.range 0 (ir.compiler-ir-block-seq-count seq))]
+          (match (ir.compiler-ir-block-seq-borrow seq b)
+            [(Block _ instrs)
+              (for [index
+                (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
+                (let
+                  [w : i64
+                    (match (ir.compiler-ir-instr-seq-borrow instrs index)
+                      [(StorePtr _ _ ty)
+                        (if store?
+                          (match ty
+                            [(U8) 1]
+                            [(U32) 4]
+                            [_ 0])
+                          0)]
+                      [(Load _ _ ty)
+                        (if store?
+                          0
+                          (match ty
+                            [(U8) 1]
+                            [(U32) 4]
+                            [_ 0]))]
+                      [_ 0])]
+                  (when (= w width) (+= n 1))))]))])
+    n))
+
+(define (opt-sc-test-run [mode : i64]) : ir.CompilerIrBlockList
+  (opt.opt-load-combine-blocks
+    700
+    (opt-test-addr-taken-blocks 700 (opt-sc-test-blocks mode))))
+
+(define (opt-sc-test-verifies? [blocks : ir.CompilerIrBlockList]) : bool
+  (opt.opt-verify-ok?
+    (&
+      (opt.opt-verify-function
+        (&
+          (Function
+            (opt-test-symbol "sc_fixture")
+            (opt-lc-test-params)
+            (I64)
+            700
+            blocks
+            Ordinary
+            false))))))
+
+(define (compiler-optimize-load-store-combine-32-self-test) : i64
+  (let
+    [m0 : ir.CompilerIrBlockList (opt-sc-test-run 0)]
+    [m1 : ir.CompilerIrBlockList (opt-sc-test-run 1)]
+    [m2 : ir.CompilerIrBlockList (opt-sc-test-run 2)]
+    [m3 : ir.CompilerIrBlockList (opt-sc-test-run 3)]
+    [m4 : ir.CompilerIrBlockList (opt-sc-test-run 4)]
+    [m5 : ir.CompilerIrBlockList (opt-sc-test-run 5)]
+    [m6 : ir.CompilerIrBlockList (opt-sc-test-run 6)]
+    (cond
+      ;; The u32 compose is one u32 load; the four byte stores one u32 store
+      ;; through the byte-0 gep, and the shr/bit_and extraction is gone.
+      [(not (= (opt-sc-test-count (& m0) false 4) 1)) 1]
+      [(not (= (opt-sc-test-count (& m0) false 1) 0)) 2]
+      [(not (= (opt-sc-test-count (& m0) true 4) 1)) 3]
+      [(not (= (opt-sc-test-count (& m0) true 1) 0)) 4]
+      [(not
+          (=
+            (opt-lc-test-block-instr-count m0 (ir.compiler-ir-label "sc_main"))
+            15))
+        6]
+      [(not (opt-sc-test-verifies? m0)) 5]
+      ;; A load, a big-endian order, or a check between the stores keeps the
+      ;; four byte stores (the compose still folds).
+      [(not (= (opt-sc-test-count (& m1) true 1) 4)) 7]
+      [(not (= (opt-sc-test-count (& m1) false 4) 1)) 8]
+      [(not (= (opt-sc-test-count (& m2) true 1) 4)) 9]
+      [(not (= (opt-sc-test-count (& m3) true 1) 4)) 10]
+      ;; An extraction element with a second reader stays with its inner shr;
+      ;; the stores still fold and the result verifies.
+      [(not (= (opt-sc-test-count (& m4) true 4) 1)) 11]
+      [(not (= (opt-sc-test-count (& m4) true 1) 0)) 12]
+      [(not (opt-sc-test-verifies? m4)) 13]
+      ;; A read of an address-taken local or of a global cell between the
+      ;; stores is a memory read: the four byte stores stay.
+      [(not (= (opt-sc-test-count (& m5) true 1) 4)) 14]
+      [(not (= (opt-sc-test-count (& m5) true 4) 0)) 15]
+      [(not (= (opt-sc-test-count (& m6) true 1) 4)) 16]
+      [(not (= (opt-sc-test-count (& m6) true 4) 0)) 17]
+      [else 42])))
+
 (define (compiler-optimize-unroll-const-pipeline-self-test) : i64
   (let
     [func : ir.CompilerIrFunction
@@ -59953,6 +60160,13 @@ done:
     (compiler-optimize-unroll-const-self-test)
     42
     "constant-trip loops fully unroll; over-16-trip, non-literal-bound, and store loops stay rolled"))
+
+(test
+  load-store-combine-32
+  (test.assert-i64-eq
+    (compiler-optimize-load-store-combine-32-self-test)
+    42
+    "4-byte little-endian compose folds to one u32 load; byte-split stores to one u32 store"))
 
 (test
   load-combine-byte-compose
@@ -78150,8 +78364,11 @@ done:
 ;; single `movzbq`. The reversed pair spells `not c`: when `c` is the comparison
 ;; the source branched on, read by nothing else, the pass flips its predicate
 ;; and emits that same cast, so the negation costs one `setcc`; an integer pair
-;; over any other condition keeps its branch. Two vars become a `Select` only
-;; in the contiguous diamond under a header phi. Arms holding
+;; over any other condition keeps its branch. Two vars become a `Select` on
+;; either join when the condition is a compare only the branch reads; a join
+;; opening with up to three such phis takes one select per phi, each behind its
+;; own copy of the compare, unless the compare is a bit test or some phi's
+;; select cannot read its flags (a float compare carrying an integer). Arms holding
 ;; INSTRUCTIONS are still refused: the pass never moves work above the branch,
 ;; so it never speculates.
 (define (opt-ifc-instr-kind [instr : (& ir.CompilerIrInstr)]) : i64
@@ -78308,12 +78525,9 @@ done:
        %11 = phi [%12, then], [%0, else] : i64
        return %11"))
 
-;; (f) Two vars, both already computed above the branch, on a join only the
-;; generalised pass can see -- a triangle. It is deliberately NOT folded: this
-;; backend's select lowering re-materialises the mask instead of reusing the
-;; compare's flags, so trading the branch for a cmov here spends more
-;; instructions than it saves. The constant forms have no such trade, so they
-;; convert on exactly this shape.
+;; (f) Two vars, both already computed above the branch, on a triangle whose
+;; source opens with no phi. The compare has no other reader, so the select
+;; lowers off its flags (one `cmov`) and the join folds.
 (define (opt-ifc-var-arms-blocks) : ir.CompilerIrBlockList
   (irt.blocks
     "entry:
@@ -78371,6 +78585,125 @@ done:
        %13 = add %11, %12 : i64
        return %13"))
 
+;; (h) A min chain as inlining leaves it: the first diamond's source opens with
+;; its compare, and the second branches from the first join. Both fold, so the
+;; chain is two selects and no phi.
+(define (opt-ifc-chain-blocks) : ir.CompilerIrBlockList
+  (irt.blocks
+    "entry:
+       %10 = lt %0, %1 : i64
+       branch %10, then, else
+     then:
+       jump merge
+     else:
+       jump merge
+     merge:
+       %11 = phi [%0, then], [%1, else] : i64
+       %12 = gt %11, %1 : i64
+       branch %12, then2, else2
+     then2:
+       jump merge2
+     else2:
+       jump merge2
+     merge2:
+       %13 = phi [%1, then2], [%11, else2] : i64
+       return %13"))
+
+;; (i) A triangle whose arm loads its value. The load could trap on the path
+;; that never wanted it, so the branch stays.
+(define (opt-ifc-load-arm-blocks) : ir.CompilerIrBlockList
+  (irt.blocks
+    "entry:
+       %10 = lt %0, %1 : i64
+       branch %10, arm, merge
+     arm:
+       %12 = load %0 : i64
+       jump merge
+     merge:
+       %11 = phi [%12, arm], [%1, entry] : i64
+       return %11"))
+
+;; (j) Two vars over a compare the join also reads. The bool stays
+;; materialised, the select could only test it, so the branch stays.
+(define (opt-ifc-var-read-again-blocks) : ir.CompilerIrBlockList
+  (irt.blocks
+    "entry:
+       %10 = lt %0, %1 : i64
+       branch %10, arm, merge
+     arm:
+       jump merge
+     merge:
+       %11 = phi [%0, arm], [%1, entry] : i64
+       %12 = cast %10 : bool to i64
+       %13 = add %11, %12 : i64
+       return %13"))
+
+;; (k) The running maximum: one compare, a join carrying the value AND its
+;; index. Both phis become selects, each behind its own copy of the compare.
+(define (opt-ifc-two-phi-blocks) : ir.CompilerIrBlockList
+  (irt.blocks
+    "entry:
+       %10 = lt %0, %1 : i64
+       branch %10, arm, merge
+     arm:
+       jump merge
+     merge:
+       %11 = phi [%1, arm], [%0, entry] : i64
+       %12 = phi [%0, arm], [%1, entry] : i64
+       %13 = add %11, %12 : i64
+       return %13"))
+
+;; ... over a float compare: two phis of the compare's width take the
+;; `mins`/`maxs` or mask-blend select, so both convert.
+(define (opt-ifc-two-float-phi-blocks) : ir.CompilerIrBlockList
+  (irt.blocks
+    "entry:
+       %20 = cast %0 : i64 to f64
+       %21 = cast %1 : i64 to f64
+       %10 = gt %20, %21 : f64
+       branch %10, arm, merge
+     arm:
+       jump merge
+     merge:
+       %11 = phi [%20, arm], [%21, entry] : f64
+       %12 = phi [%21, arm], [%20, entry] : f64
+       %13 = add %11, %12 : f64
+       %14 = cast %13 : f64 to i64
+       return %14"))
+
+;; ... and the float running maximum carrying an integer index: the i64
+;; select could not read the float compare's flags, so the branch stays.
+(define (opt-ifc-mixed-phi-blocks) : ir.CompilerIrBlockList
+  (irt.blocks
+    "entry:
+       %20 = cast %0 : i64 to f64
+       %21 = cast %1 : i64 to f64
+       %10 = gt %20, %21 : f64
+       branch %10, arm, merge
+     arm:
+       jump merge
+     merge:
+       %11 = phi [%20, arm], [%21, entry] : f64
+       %12 = phi [%0, arm], [%1, entry] : i64
+       %13 = cast %11 : f64 to i64
+       %14 = add %13, %12 : i64
+       return %14"))
+
+;; (l) The same join over a bit test. Its selects could not lower off the
+;; test's flags, so every copy would materialise the bool: the branch stays.
+(define (opt-ifc-two-phi-bit-test-blocks) : ir.CompilerIrBlockList
+  (irt.blocks
+    "entry:
+       %10 = bit_test_ne %0, %1 : i64
+       branch %10, arm, merge
+     arm:
+       jump merge
+     merge:
+       %11 = phi [%1, arm], [%0, entry] : i64
+       %12 = phi [%0, arm], [%1, entry] : i64
+       %13 = add %11, %12 : i64
+       return %13"))
+
 ;; Returns 42 only when every conversion and every refusal holds.
 (define (compiler-optimize-join-select-self-test) : i64
   (let
@@ -78385,6 +78718,17 @@ done:
     [legacy : ir.CompilerIrBlockList (opt-ifc-run (opt-ifc-legacy-blocks))]
     [read-again : ir.CompilerIrBlockList
       (opt-ifc-run (opt-ifc-read-again-blocks))]
+    [chain : ir.CompilerIrBlockList (opt-ifc-run (opt-ifc-chain-blocks))]
+    [load-arm : ir.CompilerIrBlockList (opt-ifc-run (opt-ifc-load-arm-blocks))]
+    [var-read-again : ir.CompilerIrBlockList
+      (opt-ifc-run (opt-ifc-var-read-again-blocks))]
+    [two-phi : ir.CompilerIrBlockList (opt-ifc-run (opt-ifc-two-phi-blocks))]
+    [two-phi-bit-test : ir.CompilerIrBlockList
+      (opt-ifc-run (opt-ifc-two-phi-bit-test-blocks))]
+    [two-float-phi : ir.CompilerIrBlockList
+      (opt-ifc-run (opt-ifc-two-float-phi-blocks))]
+    [mixed-phi : ir.CompilerIrBlockList
+      (opt-ifc-run (opt-ifc-mixed-phi-blocks))]
     (cond
       ;; (a) `phi [1, then], [0, else]` is the condition itself: one cast, no
       ;; select, no phi, no negation, and the predicate untouched.
@@ -78427,11 +78771,10 @@ done:
       [(not (= (opt-ifc-count (ir.compiler-ir-block-list-view legacy) 2) 1)) 21]
       [(not (= (opt-ifc-count (ir.compiler-ir-block-list-view legacy) 3) 1)) 22]
       [(not (= (opt-ifc-count (ir.compiler-ir-block-list-view legacy) 1) 0)) 23]
-      ;; (f) the same two computed vars on a newly visible join stay a branch:
-      ;; the select is not widened past the shapes it already covered.
-      [(not (= (opt-ifc-count (ir.compiler-ir-block-list-view vars) 2) 0)) 24]
+      ;; (f) two computed vars on a phi-less triangle fold to one select.
+      [(not (= (opt-ifc-count (ir.compiler-ir-block-list-view vars) 2) 1)) 24]
       [(not (= (opt-ifc-count (ir.compiler-ir-block-list-view vars) 1) 0)) 25]
-      [(not (= (opt-ifc-count (ir.compiler-ir-block-list-view vars) 3) 1)) 26]
+      [(not (= (opt-ifc-count (ir.compiler-ir-block-list-view vars) 3) 0)) 26]
       ;; (g) a comparison the join also reads keeps its predicate, so the
       ;; reversed integer pair keeps its branch: the phi is still there, and
       ;; the source's own comparison is still the untouched `lt`.
@@ -78441,6 +78784,54 @@ done:
         28]
       [(not (= (opt-ifc-count (ir.compiler-ir-block-list-view read-again) 7) 0))
         29]
+      ;; (h) both links of the chain fold.
+      [(not (= (opt-ifc-count (ir.compiler-ir-block-list-view chain) 2) 2)) 30]
+      [(not (= (opt-ifc-count (ir.compiler-ir-block-list-view chain) 3) 0)) 31]
+      ;; (i) a loading arm is refused: the phi stays and no select appears.
+      [(not (= (opt-ifc-count (ir.compiler-ir-block-list-view load-arm) 3) 1))
+        32]
+      [(not (= (opt-ifc-count (ir.compiler-ir-block-list-view load-arm) 2) 0))
+        33]
+      ;; (j) a compare the join also reads keeps the var/var branch.
+      [(not
+          (=
+            (opt-ifc-count (ir.compiler-ir-block-list-view var-read-again) 3)
+            1))
+        34]
+      [(not
+          (=
+            (opt-ifc-count (ir.compiler-ir-block-list-view var-read-again) 2)
+            0))
+        35]
+      ;; (k) two selects, two compares, no phi.
+      [(not (= (opt-ifc-count (ir.compiler-ir-block-list-view two-phi) 2) 2))
+        36]
+      [(not (= (opt-ifc-count (ir.compiler-ir-block-list-view two-phi) 6) 2))
+        37]
+      [(not (= (opt-ifc-count (ir.compiler-ir-block-list-view two-phi) 3) 0))
+        38]
+      ;; (l) the bit-test join keeps both phis and grows no select.
+      [(not
+          (=
+            (opt-ifc-count (ir.compiler-ir-block-list-view two-phi-bit-test) 3)
+            2))
+        39]
+      [(not
+          (=
+            (opt-ifc-count (ir.compiler-ir-block-list-view two-phi-bit-test) 2)
+            0))
+        40]
+      ;; (k) over a float compare: two f64 phis convert, f64 + i64 stays.
+      [(not
+          (= (opt-ifc-count (ir.compiler-ir-block-list-view two-float-phi) 2) 2))
+        41]
+      [(not
+          (= (opt-ifc-count (ir.compiler-ir-block-list-view two-float-phi) 3) 0))
+        43]
+      [(not (= (opt-ifc-count (ir.compiler-ir-block-list-view mixed-phi) 3) 2))
+        44]
+      [(not (= (opt-ifc-count (ir.compiler-ir-block-list-view mixed-phi) 2) 0))
+        45]
       [else 42])))
 
 (test
@@ -78448,7 +78839,7 @@ done:
   (test.assert-i64-eq
     (compiler-optimize-join-select-self-test)
     42
-    "join selection finds the arms and the merge through the CFG index rather than the block layout, folds the triangle as well as the diamond, and spells a literal 1/0 join as a bool zero-extension, with the reversed pair flipping a single-use comparison's predicate; computed vars still fold to a select in the lowered-if diamond, a comparison the join also reads is never flipped, and an arm holding an instruction is still refused"))
+    "join selection finds the arms and the merge through the CFG index rather than the block layout, folds the triangle as well as the diamond, and spells a literal 1/0 join as a bool zero-extension, with the reversed pair flipping a single-use comparison's predicate; computed vars fold to a select on either join when only the branch reads the compare, a join of several phis takes one select and one compare copy per phi unless the compare is a bit test or a phi's select cannot read the compare's flags, a comparison the join also reads is never flipped, and an arm holding an instruction or a load is still refused"))
 
 ;; --- T2-2: load-CSE precision (MF-1 keys, MF-4 call filtering, MF-5 cells) ---
 ;;

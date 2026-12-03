@@ -18,24 +18,82 @@
   (end i64)
   (alignment i64))
 
+(defstruct DebugSection
+  (slot i64)
+  (bytes (__tl_dyn-array u8)))
+
 (defstruct Plan
-  (ranges (Array Range 7))
+  (ranges (Array Range 10))
   (headers i64)
-  (entry i64))
+  (entry i64)
+  (debug (__tl_dyn-array DebugSection)))
 
 (defenum ResultPlan
   (Ok Plan)
   (Err String))
 
+(define (last-class [p : (& Plan)]) : i64
+  (cond
+    [(> (array-ref p.ranges input.unwind).alignment 0) input.unwind]
+    [(> (array-ref p.ranges input.backtrace-map).alignment 0)
+      input.backtrace-strings]
+    [else input.tbss]))
+
+(define (boundary-class [section : i64]) : i64
+  (cond
+    [(or (= section input.first-row) (= section input.past-rows))
+      input.abort-rows]
+    [(or (= section input.first-map) (= section input.past-map))
+      input.backtrace-map]
+    [(or (= section input.first-string) (= section input.past-string))
+      input.backtrace-strings]
+    [else 0]))
+
+(define (boundary-address [p : (& Plan)] [section : i64]) : i64
+  (let
+    [r : Range (array-ref p.ranges (boundary-class section))]
+    (+
+      image-base
+      (if (or
+        (= section input.first-row)
+        (= section input.first-map)
+        (= section input.first-string))
+        r.start
+        r.end))))
+
 (define (align [n : i64] [a : i64]) : i64
   (layout.compiler-object-layout-align-offset n a))
 
+(defenum Placement
+  (Ok i64)
+  (Err String))
+
+(define (place-class! [g : (&mut graph.Graph)] [class : i64] [start : i64]) : Placement
+  (let
+    [cursor : i64 start]
+    (for [i (iterator.range 0 g.sections.len)]
+      (when
+        (and
+          (array-ref g.sections.slots i).live
+          (= (array-ref g.sections.slots i).class class))
+        (set! cursor (align cursor (array-ref g.sections.slots i).alignment))
+        (set! (array-ref g.sections.slots i).offset cursor)
+        (+= cursor (array-ref g.sections.slots i).size)
+        (when
+          (> cursor max-image)
+          (return
+            (Err (graph.capacity! g "static ELF image exceeds layout limit"))))))
+    (Ok cursor)))
+
 (define (plan! [g : (&mut g graph.Graph)] [entry : i64]) : ResultPlan
   (let
-    [p : Plan (Plan (make-array Range 7) 6 0)]
-    [order : (Array i64 6)
+    [p : Plan (Plan (make-array Range 10) 6 0 (__tl_make-array DebugSection 0))]
+    [order : (Array i64 9)
       (array
         input.rodata
+        input.backtrace-map
+        input.backtrace-strings
+        input.unwind
         input.abort-rows
         input.code
         input.data
@@ -47,7 +105,7 @@
         (when
           s.live
           (when
-            (= s.class 0)
+            (or (<= s.class 0) (>= s.class (array-length p.ranges)))
             (return
               (Err
                 (cat.str-cat
@@ -59,7 +117,7 @@
     (when (> (array-ref p.ranges input.tbss).alignment 0) (+= p.headers 1))
     (let
       [cursor : i64 (+ 112 (* 56 p.headers))]
-      (for [pos (iterator.range 0 6)]
+      (for [pos (iterator.range 0 9)]
         (let
           [class : i64 (array-ref order pos)]
           [a : i64 (array-ref p.ranges class).alignment]
@@ -68,21 +126,7 @@
             (set! cursor (align cursor page)))
           (set! cursor (align cursor a))
           (set! (array-ref p.ranges class).start cursor)
-          (for [i (iterator.range 0 g.sections.len)]
-            (when
-              (and
-                (array-ref g.sections.slots i).live
-                (= (array-ref g.sections.slots i).class class))
-              (set!
-                cursor
-                (align cursor (array-ref g.sections.slots i).alignment))
-              (set! (array-ref g.sections.slots i).offset cursor)
-              (+= cursor (array-ref g.sections.slots i).size)
-              (when
-                (> cursor max-image)
-                (return
-                  (Err
-                    (graph.capacity! g "static ELF image exceeds layout limit"))))))
+          (when (> a 0) (set! cursor (try (place-class! g class cursor))))
           (set! (array-ref p.ranges class).end cursor))))
     (let
       [s : (& g graph.LinkSymbol) (& (array-ref g.symbols.slots entry))]

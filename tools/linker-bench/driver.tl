@@ -10,6 +10,7 @@
 (import linker_elf_static_tables as tables)
 (import linker_elf_static_verify as verify)
 (import linker_static_graph as graph)
+(import native_link_manifest_types as native)
 (import stdlib.byte_buf)
 (import stdlib.byte_buf_core as buf)
 (import stdlib.fs)

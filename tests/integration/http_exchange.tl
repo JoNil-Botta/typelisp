@@ -3,6 +3,8 @@
 (import stdlib.iterator)
 (import stdlib.net.http_body_decode as body)
 (import stdlib.net.http_body_encode as encode)
+(import stdlib.net.http_body_source as source)
+(import stdlib.net.http_head_codec as head)
 (import stdlib.net.http_exchange as exchange)
 (import stdlib.net.http_trailer_policy as policy)
 (import stdlib.net.http_types as http)
@@ -1462,6 +1464,267 @@
       scenario)
     (test.assert-i64-eq script-close-calls 1 "terminal upload closes once")))
 
+;; Once a finish is accepted, poll until the terminal wire frame and response
+;; head have passed through the real exchange.
+(define (drive-source-finish
+  [pending : exchange.HttpExchangePending]
+  [trailers : (& input source.HttpBodyTrailers)]
+  [steps-left : i64]) : exchange.HttpExchangeBody
+  (test.assert-true (> steps-left 0) "terminal exchange progress")
+  (let
+    [input : (exchange.HttpExchangeUploadInput input)
+      (if (exchange.exchange-upload-finish-accepted? (& pending))
+        (exchange.HttpExchangeUploadPoll)
+        (exchange.HttpExchangeUploadFinish
+          (source.body-trailer-fields trailers)))]
+    (match (exchange.exchange-upload-step
+      pending
+      (exchange.HttpExchangeContinue)
+      input)
+      [(HttpExchangeHeadPending _ next)
+        (drive-source-finish next trailers (- steps-left 1))]
+      [(HttpExchangeResponse stream) stream]
+      [_ (io.panic "source finish did not reach a response")])))
+
+(define (drive-source
+  [pending : exchange.HttpExchangePending]
+  [live : (&mut (source.HttpBodySource input))]
+  [stage : (&mut staging byte_buf.ByteBuf)]
+  [need-input? : bool]
+  [staged-size : i64]
+  [steps-left : i64]) : exchange.HttpExchangeBody
+  (test.assert-true (> steps-left 0) "source exchange progress")
+  (let
+    [counts (exchange.exchange-head-counts (& pending))]
+    [progress (source.source-counts live)]
+    [remaining : i64 (- progress.produced counts.request-payload-consumed)]
+    (test.assert-true
+      (and (>= remaining 0) (<= remaining staged-size))
+      "committed bytes still staged")
+    (let
+      [new-size : i64
+        (if (and (= remaining 0) need-input?)
+          (begin
+            (test.assert-i64-eq
+              counts.request-payload-consumed
+              counts.request-payload-accepted
+              "wire frame drained before refill")
+            (match (source.body-fill!
+              live
+              (byte_buf.as-mut-bytes stage)
+              (source.body-cancellation false))
+              [(HttpBodyFillOk size) size]
+              [(HttpBodyFillEnd)
+                (match (source.body-finish!
+                  live
+                  (& (trailer-policy))
+                  (source.body-cancellation false))
+                  [(HttpBodyFinished trailers (HttpBodyClosed))
+                    (return
+                      (drive-source-finish
+                        pending
+                        (& trailers)
+                        (- steps-left 1)))]
+                  [_ (io.panic "source finalization failed")])]
+              [_ (io.panic "source fill failed")]))
+          staged-size)]
+      [unsent : i64
+        (if (and (= remaining 0) need-input?)
+          new-size
+          remaining)]
+      [input : (exchange.HttpExchangeUploadInput staging)
+        (if (= unsent 0)
+          (exchange.HttpExchangeUploadPoll)
+          (exchange.HttpExchangeUploadPush
+            (byte_buf.bytes-slice-view
+              (byte_buf.as-bytes stage)
+              (- new-size unsent)
+              unsent)))]
+      (match (exchange.exchange-upload-step
+        pending
+        (exchange.HttpExchangeContinue)
+        input)
+        [(HttpExchangeHeadPending interest next)
+          (drive-source
+            next
+            live
+            stage
+            (match interest
+              [(HttpExchangeUploadInput) true]
+              [_ false])
+            new-size
+            (- steps-left 1))]
+        [(HttpExchangeResponse stream) stream]
+        [_ (io.panic "source upload did not reach a response")]))))
+
+(define (source-wire-fixture
+  [attempt : (source.HttpBodySource input)]
+  [headers : http.HttpHeaders]
+  [intent : http.HttpRequestBodyIntent]
+  [expected : String]
+  [stage-cap : i64]
+  [frame-cap : i64]
+  [write-cap : i64]
+  [early-at : i64]
+  [expected-finalizes : i64]) : unit
+  ;; Obtain the authoritative framing plan using the same pre-serialization
+  ;; checks the exchange uses. No producer callback has run at this point.
+  (match (head.validate-request-headers
+    (& headers)
+    0
+    (& (http.default-head-limits)))
+    [(HttpRequestHeaderFactsOk facts)
+      (match (head.prepare-request facts intent 0)
+        [(HttpPreparedRequestOk plan)
+          (test.assert-true
+            (source.body-matches-plan?
+              (& (source.source-descriptor (& attempt)))
+              (& plan.body-plan))
+            "source descriptor matches prepared framing")]
+        [_ (io.panic "source request planning failed")])]
+    [_ (io.panic "source request headers failed")])
+  (reset-script "HTTP/1.1 204 No Content\r\n\r\n" 0)
+  (set!
+    script-final-after-bytes
+    (if (> early-at 0)
+      early-at
+      (string-length expected)))
+  (set! script-write-limit write-cap)
+  (when (> early-at 0) (set! script-max-offer 1))
+  (unless (> early-at 0) (set! script-final-blocks 4))
+  (let
+    [scratch : byte_buf.ByteBuf
+      (byte_buf.from-array (__tl_make-array u8 stage-cap))]
+    [stream : exchange.HttpExchangeBody
+      (drive-source
+        (started (start-upload headers intent frame-cap))
+        (&mut attempt)
+        (&mut scratch)
+        false
+        0
+        512)]
+    [progress (source.source-counts (& attempt))]
+    (test.assert-i64-eq
+      progress.finalizes
+      expected-finalizes
+      "terminal source callback count")
+    (source.body-wipe! (byte_buf.as-mut-bytes (&mut scratch)))
+    (match (source.body-close attempt)
+      [(HttpBodyClosed)
+        (test.assert-i64-eq
+          expected-finalizes
+          0
+          "early response closes the live attempt")]
+      [(HttpBodyAlreadyClosed)
+        (test.assert-i64-eq
+          expected-finalizes
+          1
+          "finished attempt was already closed")]
+      [_ (io.panic "source close failed")])
+    (exchange.exchange-abandon-body stream)
+    (test.assert-i64-eq script-close-calls 1 "source exchange closes once")
+    (assert-request expected)))
+
+(define (source-upload-fixtures) : unit
+  (let
+    [fixed-head : String
+      "POST / HTTP/1.1\r\nHost: example.test\r\nContent-Length: 5\r\n\r\n"]
+    [empty-head : String
+      "POST / HTTP/1.1\r\nHost: example.test\r\nContent-Length: 0\r\n\r\n"]
+    [data : String "hello"]
+    [limits (source.default-source-limits)]
+    [zero (http.HttpRequestPlanFixed 0)]
+    [trailer-name : String "x-check"]
+    [names
+      (http.header-name-set-add
+        (http.header-name-set-empty)
+        (byte_buf.str-as-bytes (& trailer-name)))]
+    [chunked (http.HttpRequestPlanChunked (http.Http11ChunkedAuthorized) names)]
+    [steps : (Array source.HttpBodyScriptStep 2)
+      (array
+        (source.HttpBodyScriptRun (cast 97 : u8) 2)
+        (source.HttpBodyScriptRun (cast 98 : u8) 1))]
+    [terminal
+      (source.HttpBodyProducerTrailers
+        (http.headers-append
+          (http.headers-empty)
+          (http.HttpHeaderField
+            (http.HttpHeaderName (byte_buf.from-string "x-check"))
+            (http.HttpHeaderValue (byte_buf.from-string "v"))
+            (http.HttpHeaderSensitive))))]
+    (match (source.body-empty
+      (source.body-descriptor (& zero) limits (http.HttpHeaderPublic)))
+      [(HttpBodySourceReady attempt)
+        (source-wire-fixture
+          attempt
+          (request-headers)
+          (http.HttpRequestBodyFixed 0)
+          empty-head
+          1
+          4
+          1
+          0
+          1)]
+      [_ (io.panic "empty body source rejected")])
+    (for [stage-cap (iterator.range 1 7)]
+      (for [write-cap (iterator.range 1 6)]
+        (match (source.body-bytes
+          (byte_buf.str-as-bytes (& data))
+          limits
+          (http.HttpHeaderPublic))
+          [(HttpBodySourceReady attempt)
+            (source-wire-fixture
+              attempt
+              (request-headers)
+              (http.HttpRequestBodyFixed 5)
+              "POST / HTTP/1.1\r\nHost: example.test\r\nContent-Length: 5\r\n\r\nhello"
+              stage-cap
+              2
+              write-cap
+              0
+              1)]
+          [_ (io.panic "borrowed byte source rejected")])))
+    (for [stage-cap (iterator.range 1 6)]
+      (for [write-cap (iterator.range 1 6)]
+        (match (source.body-script
+          (source.body-descriptor (& chunked) limits (http.HttpHeaderSensitive))
+          (source.HttpBodyScript
+            (slice-view steps 0 2)
+            (& terminal)
+            (cast 0 : u16)))
+          [(HttpBodySourceReady attempt)
+            (source-wire-fixture
+              attempt
+              (http.headers-append
+                (request-headers)
+                (header "Trailer" "x-check"))
+              (http.HttpRequestBodyChunked (http.Http11ChunkedAuthorized))
+              (if (= stage-cap 1)
+                "POST / HTTP/1.1\r\nHost: example.test\r\nTransfer-Encoding: chunked\r\nTrailer: x-check\r\n\r\n1\r\na\r\n1\r\na\r\n1\r\nb\r\n0\r\nx-check: v\r\n\r\n"
+                "POST / HTTP/1.1\r\nHost: example.test\r\nTransfer-Encoding: chunked\r\nTrailer: x-check\r\n\r\n2\r\naa\r\n1\r\nb\r\n0\r\nx-check: v\r\n\r\n")
+              stage-cap
+              32
+              write-cap
+              0
+              1)]
+          [_ (io.panic "scripted chunked source rejected")])))
+    (match (source.body-bytes
+      (byte_buf.str-as-bytes (& data))
+      limits
+      (http.HttpHeaderSensitive))
+      [(HttpBodySourceReady attempt)
+        (source-wire-fixture
+          attempt
+          (request-headers)
+          (http.HttpRequestBodyFixed 5)
+          "POST / HTTP/1.1\r\nHost: example.test\r\nContent-Length: 5\r\n\r\nh"
+          5
+          2
+          1
+          (+ (string-length fixed-head) 1)
+          0)]
+      [_ (io.panic "early-response source rejected")])))
+
 (define (main) : i64
   (layout-fixtures)
   (completion-fixtures)
@@ -1494,4 +1757,5 @@
   (upload-wire-fixture true true 256)
   (upload-wire-fixture true true 3)
   (upload-terminal-fixtures)
+  (source-upload-fixtures)
   42)

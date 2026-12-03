@@ -1,0 +1,11 @@
+http_body_source_live_bytes_reject|check-fail|tests/safety/http_body_source_live_bytes_reject.tl|-|cannot assign to borrowed place
+http_body_factory_live_bytes_reject|check-fail|tests/safety/http_body_factory_live_bytes_reject.tl|-|cannot assign to borrowed place
+http_body_source_escape_reject|check-fail|tests/safety/http_body_source_escape_reject.tl|-|reference value would escape lexical scope
+http_body_factory_escape_reject|check-fail|tests/safety/http_body_factory_escape_reject.tl|-|reference value would escape lexical scope
+http_body_source_reuse_reject|check-fail|tests/safety/http_body_source_reuse_reject.tl|-|use of moved value
+http_body_source_callback_abi_reject|check-fail|tests/safety/http_body_source_callback_abi_reject.tl|-|argument 3 type mismatch
+http_body_source_scratch_escape_reject|check-fail|tests/safety/http_body_source_scratch_escape_reject.tl|-|source lifetime `output` does not outlive required lifetime `input`
+http_body_source_clone_reject|check-fail|tests/safety/http_body_source_clone_reject.tl|-|unsupported cleanup-owning type
+http_body_factory_storage_reject|check-fail|tests/safety/http_body_factory_storage_reject.tl|-|holds cleanup owners
+http_body_source_format_reject|check-fail|tests/safety/http_body_source_format_reject.tl|-|format: unsupported nominal type
+http_body_replay_rebind_reject|check-fail|tests/safety/http_body_replay_rebind_reject.tl|-|with an opaque field outside its module family

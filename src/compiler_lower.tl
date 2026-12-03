@@ -16520,8 +16520,9 @@
             [name-str : String (tc_core.tc-env-key-name-text name-id)]
             [resolved : ast.AstType (tc_core.tc-resolve-type ctx ty)]
             [offset : i64
-              (tc_core.tc-inline-aggregate-layout-field-offset-id
-                (lower-global-shared-view layout)
+              (tc_core.tc-inline-aggregate-layout-field-offset-at
+                (& layout)
+                field-index
                 name-id)]
             (if (< offset 0)
               (Err
@@ -18785,8 +18786,9 @@
           [name-str : String (tc_core.tc-env-key-name-text name-id)]
           [resolved : ast.AstType (tc_core.tc-resolve-type ctx ty)]
           [offset : i64
-            (tc_core.tc-inline-aggregate-layout-field-offset-id
-              (lower-global-shared-view layout)
+            (tc_core.tc-inline-aggregate-layout-field-offset-at
+              (& layout)
+              index
               name-id)]
           (when
             (< offset 0)
@@ -20632,32 +20634,78 @@
             (+ index 1)
             rest-types))))))
 
+(define (lower-field-def-name-text?
+  [fields : (& fields ast.AstFieldDefList)]
+  [index : i64]
+  [field-name : (& field-name str)]) : bool
+  (match (ast.ast-field-def-list-get fields index (ast.ast-field-def-fallback))
+    [(Def name _ _ _)
+      (string.eq
+        (tc_core.tc-env-key-name-text (ci.intern-syntax-id-value name))
+        field-name)]))
+
+;; The declaration index of the field spelled `field-name`, or -1. The field
+;; registry answers in O(1) for an interned spelling; anything it cannot
+;; confirm falls back to the scan in declaration order.
+(define (lower-struct-field-index
+  [ctx : tc_core.TcContext]
+  [struct-id : i64]
+  [fields : (& fields ast.AstFieldDefList)]
+  [field-name : (& field-name str)]) : i64
+  (let
+    [handle : i64
+      (match (ci.intern-lookup (string.copy field-name))
+        [(InternLookupFound name-id)
+          (csym.compiler-registries-lookup-struct-field-id-or
+            (tc_core.tc-context-registries ctx)
+            struct-id
+            name-id
+            (csym.compiler-symbols-missing-handle))]
+        [(InternLookupMissing) (csym.compiler-symbols-missing-handle)])]
+    [hinted : i64
+      (if (csym.compiler-symbols-handle-found? handle)
+        (csym.compiler-registry-handle-child-index handle)
+        -1)]
+    (if (and
+      (>= hinted 0)
+      (< hinted fields.len)
+      (lower-field-def-name-text? fields hinted field-name))
+      hinted
+      (begin
+        (for [index (iterator.range 0 fields.len)]
+          (when
+            (lower-field-def-name-text? fields index field-name)
+            (return index)))
+        -1))))
+
 (define (lower-field-info-from-list-at
   [ctx : tc_core.TcContext]
   [struct-id : i64]
   [fields : (& fields ast.AstFieldDefList)]
   [field-name : String]) : ResultLowerFieldInfo
-  (for [index (iterator.range 0 fields.len)]
+  (let
+    [index : i64 (lower-struct-field-index ctx struct-id fields (& field-name))]
+    (when
+      (< index 0)
+      (return
+        (Err
+          (lower-err
+            (str_cat.str-cat "lower: unknown struct field " field-name)))))
     (match (ast.ast-field-def-list-get
       fields
       index
       (ast.ast-field-def-fallback))
       [(Def name ty _ _)
-        (when
-          (string.eq
-            (tc_core.tc-env-key-name-text (ci.intern-syntax-id-value name))
-            field-name)
-          (return
-            (match (tc_core.tc-inline-aggregate-layout-for-id ctx struct-id)
-              [(Ok layout)
-                (Ok
-                  (Info
-                    (tc_core.tc-inline-aggregate-layout-field-offset-id
-                      layout
-                      (ci.intern-syntax-id-value name))
-                    (tc_core.tc-resolve-type ctx ty)))]
-              [(Err message) (Err (lower-err message))])))]))
-  (Err (lower-err (str_cat.str-cat "lower: unknown struct field " field-name))))
+        (match (tc_core.tc-inline-aggregate-layout-for-id ctx struct-id)
+          [(Ok layout)
+            (Ok
+              (Info
+                (tc_core.tc-inline-aggregate-layout-field-offset-at
+                  (& layout)
+                  index
+                  (ci.intern-syntax-id-value name))
+                (tc_core.tc-resolve-type ctx ty)))]
+          [(Err message) (Err (lower-err message))])])))
 
 ;; A struct field's offset, from the one inline aggregate layout that also
 ;; answers `offset-of` (default and `(:repr c)` structs alike, including

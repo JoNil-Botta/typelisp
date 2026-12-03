@@ -81960,12 +81960,12 @@
     [(Field _ _ offset) offset]))
 
 (define (tc-inline-field-layout-list-offset-id
-  [fields : TcInlineFieldLayoutList]
+  [fields : (& fields TcInlineFieldLayoutList)]
   [name-id : i64]) : i64
   (tc-inline-field-layout-list-offset-id-at fields name-id 0))
 
 (define (tc-inline-field-layout-list-offset-id-at
-  [fields : TcInlineFieldLayoutList]
+  [fields : (& fields TcInlineFieldLayoutList)]
   [name-id : i64]
   [index : i64]) : i64
   (if (>= index (tc-inline-field-layout-list-count fields))
@@ -82325,7 +82325,28 @@
   [layout : TcInlineAggregateLayout]
   [name-id : i64]) : i64
   (match layout
-    [(Struct _ _ fields) (tc-inline-field-layout-list-offset-id fields name-id)]
+    [(Struct _ _ fields)
+      (tc-inline-field-layout-list-offset-id (& fields) name-id)]
+    [(Enum _ _ _) -1]))
+
+;; The offset of field `name-id` when the caller knows its declaration index:
+;; a struct layout's fields are in declaration order, so the slot at `index`
+;; answers in O(1); any other slot falls back to the scan by name.
+(define (tc-inline-aggregate-layout-field-offset-at
+  [layout : (& layout TcInlineAggregateLayout)]
+  [index : i64]
+  [name-id : i64]) : i64
+  (match layout
+    [(Struct _ _ fields)
+      (if (and
+        (>= index 0)
+        (< index (tc-inline-field-layout-list-count fields)))
+        (match (& (array-ref fields.slots index))
+          [(Field name _ offset)
+            (if (= name name-id)
+              offset
+              (tc-inline-field-layout-list-offset-id fields name-id))])
+        (tc-inline-field-layout-list-offset-id fields name-id))]
     [(Enum _ _ _) -1]))
 
 (define (tc-inline-aggregate-layout-variant-payload-offset-id

@@ -6577,11 +6577,32 @@
         (match (& (array-ref state.body.places index).projection)
           [(own.OwnershipProjection.Field owner number)
             (when
-              (and (= owner.index parent) (= number ordinal))
-              (set! found index))]
+              (= owner.index parent)
+              ;; `normalize-field-places!` appends a parent's fields together
+              ;; in ordinal order, so its first field locates the rest.
+              (let
+                [target : i64 (+ index (- ordinal number))]
+                (if (= number ordinal)
+                  (set! found index)
+                  (when
+                    (and
+                      (> target index)
+                      (< target state.place-count)
+                      (normalize-field-place-at? state target parent ordinal))
+                    (set! found target)))))]
           [_ unit])
         (set! index (+ index 1))))
     found))
+
+(define (normalize-field-place-at?
+  [state : (& state NormalizeState)]
+  [index : i64]
+  [parent : i64]
+  [ordinal : i64]) : bool
+  (match (& (array-ref state.body.places index).projection)
+    [(own.OwnershipProjection.Field owner number)
+      (and (= owner.index parent) (= number ordinal))]
+    [_ false]))
 
 ;; Whether typed type `container` is an owned box (its class has contents).
 (define (normalize-box-class?

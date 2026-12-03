@@ -1,0 +1,9 @@
+path	required	advisory	reason
+src/lint_baseline_cli.tl	lint-baseline	@compiler	Lint finding identity and ratchet implementation.
+src/lint_baseline_core.tl	lint-baseline	@compiler	Lint finding identity and ratchet implementation.
+src/lint_baseline_identity.tl	lint-baseline	@compiler	Lint finding identity and ratchet implementation.
+src/lint_driver_core.tl	lint-baseline	@compiler	Lint finding identity and ratchet implementation.
+src/lint_policy_core.tl	lint-baseline	@compiler	Lint finding identity and ratchet implementation.
+src/tests/lint_baseline_tests.tl	lint-baseline	-	Public CLI and canonical artifact regression fixtures.
+scripts/check-lint-baseline.sh	lint-baseline	-	Public CLI and canonical artifact regression fixtures.
+tests/fixtures/lint-baseline/golden.jsonl	lint-baseline	-	Public CLI and canonical artifact regression fixtures.

@@ -2023,6 +2023,7 @@
     [span : ast.AstSourceSpan (ast.AstSourceSpan 2 3 2 13)]
     [finding : lint_core.LintFinding
       (lint_core.LintFinding
+        ""
         (lint_core.lint-rule-single-begin-message)
         (lint_core.lint-rule-single-begin-id)
         0

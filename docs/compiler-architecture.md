@@ -204,6 +204,17 @@ Its [MSF packer and read-back](../src/linker_pdb_msf.tl) bound the image to 64 M
 and validate the directory, block ownership, active free map and stream bytes.
 The oracle writes the ordinary verified PE alongside the PDB.
 
+A public `--debug` build for windows-x86_64 uses the same packer through
+[`link-debug`](../src/linker_pe_static.tl). It reserves the CodeView debug
+directory entry before layout, then binds the PDB's GUID and age 1 into an RSDS
+record that names the PDB by its published basename. The driver writes the PDB
+and then the image beside its staging path, and
+[checks the read-back pair](../src/linker_pe_pair.tl). Publication replaces the
+PDB before the image and restores the previous PDB if the image cannot follow.
+Debug information alone never selects a host linker. A link that needs the host
+for native libraries, search directories or raw arguments passes it `/DEBUG`
+and `/PDBALTPATH`.
+
 Optimizer, backend, driver/CLI and LSP implementations consume shared IR; its
 supporting import closure must not depend back on them. AST, intern/identity
 and explicit standard-library support remain legitimate dependencies. The

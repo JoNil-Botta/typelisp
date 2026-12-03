@@ -6,10 +6,10 @@
 (import linker_pe_imports as imp)
 (import linker_pe_resolve as resolve)
 (import linker_pe_codeview as cv)
-(import linker_pe_pdb as pdb)
 (import msf_checks)
 (import linker_pe_rsds as rsds)
 (import pair_files)
+(import linker_pe_pair as pe_pair)
 (import linker_static_graph as graph)
 (import compiler_archive as archives)
 (import linker_archive_core as ar)
@@ -276,10 +276,6 @@
             row.column-start
             row.column-end))))))
 
-(defenum DebugDirectory
-  (NoDirectory)
-  (CodeView rsds.Request))
-
 (define (codeview-lines [make-pdb : bool] [pair : bool]) : graph.Status
   (let
     [first-lib : i64
@@ -302,56 +298,47 @@
       [g
         (try
           (linker.resolve-graph (io.arg 2) (& libs) (&mut state) (&mut inspect)))]
-      [request : DebugDirectory
+      [request : linker.DebugDirectory
         (if pair
-          (CodeView (try (rsds.reserve! (&mut g) (io.arg 4))))
-          NoDirectory)]
+          (linker.DebugDirectory.CodeView
+            (try (rsds.reserve! (&mut g) (io.arg 4))))
+          linker.DebugDirectory.NoDirectory)]
       [image (try (linker.image! g (& state) true))]
-      (match (& image.selection)
-        [(Selected selected)
-          (let
-            [out
-              (try
-                (cv.project
-                  (& inspect)
-                  (& (deref selected).graph)
-                  (& (deref selected).plan)))]
-            (when
-              make-pdb
-              (let
-                [raw
-                  (try
-                    (pdb.build
-                      (& out)
-                      (& image.bytes.slots)
-                      (& (deref selected).graph)
-                      (& (deref selected).plan)))]
-                [owner (buf.from-array raw)]
-                (match (& request)
-                  [(NoDirectory) unit]
-                  [(CodeView record)
-                    (try
-                      (rsds.bind!
-                        (&mut image.bytes.slots)
-                        (& (deref selected).graph)
-                        (& (deref selected).plan)
-                        record
-                        (& owner.slots)))
-                    (try
-                      (pair_files.publish
-                        (io.arg 3)
-                        (& record.basename)
-                        (& image.bytes)
-                        (& owner)))
-                    (dump-lines (& out) (& (deref selected).graph))
-                    (return (Ok))])
-                (match (io.try-write-file (io.arg 4) (buf.as-bytes (& owner)))
-                  [(ErrIoUnit e) (return (Err (io.error-message e)))]
-                  [(OkIoUnit) unit])))
-            (try (write-image (& image) (io.arg 3)))
-            (dump-lines (& out) (& (deref selected).graph))
-            (Ok))]
-        [(Omitted) (Err "missing PE oracle selection")]))))
+      (unless
+        make-pdb
+        (match (& image.selection)
+          [(Selected selected)
+            (let
+              [out
+                (try
+                  (cv.project
+                    (& inspect)
+                    (& (deref selected).graph)
+                    (& (deref selected).plan)))]
+              (try (write-image (& image) (io.arg 3)))
+              (dump-lines (& out) (& (deref selected).graph))
+              (return (Ok)))]
+          [(Omitted) (return (Err "missing PE oracle selection"))]))
+      (let
+        [info (try (linker.debug-info! (&mut image) (& inspect) (& request)))]
+        (match (& request)
+          [(NoDirectory)
+            (match (io.try-write-file (io.arg 4) (buf.as-bytes (& info.pdb)))
+              [(ErrIoUnit e) (return (Err (io.error-message e)))]
+              [(OkIoUnit) unit])
+            (try (write-image (& image) (io.arg 3)))]
+          [(CodeView record)
+            (try
+              (pair_files.publish
+                (io.arg 3)
+                (& record.basename)
+                (& image.bytes)
+                (& info.pdb)))])
+        (match (& image.selection)
+          [(Selected selected)
+            (dump-lines (& info.lines) (& (deref selected).graph))
+            (Ok)]
+          [(Omitted) (Err "missing PE oracle selection")])))))
 
 (define (main) : i64
   (match (cond
@@ -361,7 +348,7 @@
     [(string.eq (io.arg 1) "--rsds") (codeview-lines true true)]
     [(string.eq (io.arg 1) "--check-pair")
       (if (= (io.arg-count) 4)
-        (pair_files.check (io.arg 2) (io.arg 3))
+        (pe_pair.check (io.arg 2) (io.arg 3))
         (graph.Status.Err "expected image and PDB paths"))]
     [(string.eq (io.arg 1) "--pdb") (codeview-lines true false)]
     [(string.eq (io.arg 1) "--msf-checks") (msf_checks.run)]

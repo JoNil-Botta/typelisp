@@ -272,7 +272,8 @@
         "app.obj"
         "app.exe"
         (native.source-tool-link-inputs-empty)
-        false)]
+        false
+        "")]
     (load.compiler-command-session-finish saved 0)
     (config-test-restore-env (& linux-name) saved-linux)
     (config-test-restore-env (& windows-name) saved-windows)

@@ -55,17 +55,21 @@ execute() {
 
 # A closed package dependency supplies a real indexed .lib in the normal
 # package transaction. A fresh build must reuse the verified output.
-check_package() {
-    mkdir -p "$RUN/pkg/src" "$RUN/pkg/dep/src"
-    cat > "$RUN/pkg/typelisp.pkg" <<'PKG'
+write_package() {
+    mkdir -p "$1/src" "$1/dep/src"
+    cat > "$1/typelisp.pkg" <<'PKG'
 (package (name "pe_app") (version "0.1.0") (kind "bin") (entry "src/app.tl")
   (dependencies (dep "dep")))
 PKG
-    cat > "$RUN/pkg/dep/typelisp.pkg" <<'PKG'
+    cat > "$1/dep/typelisp.pkg" <<'PKG'
 (package (name "pe_dep") (version "0.1.0") (kind "lib") (entry "src/lib.tl"))
 PKG
-    printf '%s\n' '(define (answer [x : i64]) : i64 (+ x 1))' > "$RUN/pkg/dep/src/lib.tl"
-    printf '%s\n' '(import dep.src.lib as dep)' '(define (main) : i64 (dep.answer 41))' > "$RUN/pkg/src/app.tl"
+    printf '%s\n' '(define (answer [x : i64]) : i64 (+ x 1))' > "$1/dep/src/lib.tl"
+    printf '%s\n' '(import dep.src.lib as dep)' '(define (main) : i64 (dep.answer 41))' > "$1/src/app.tl"
+}
+
+check_package() {
+    write_package "$RUN/pkg"
     build package --manifest-path "$RUN/pkg/typelisp.pkg" --no-prebuilt-stdlib
     execute "$RUN/pkg/target/dev/pe_app.exe"
     PATH="$ROOT/$RUN/no-tools" TYPELISP_WINDOWS_LINK=__typelisp_denied_linker__.exe "$TL" build \
@@ -104,11 +108,31 @@ check_generations() (
     cmp "$RUN/gen1.exe" "$RUN/gen2.exe"
 )
 
+# --debug alone links internally: build() denies every host linker and
+# requires the typelisp-static-pe-v1 event.
+cat > "$RUN/debug.tl" <<'SRC'
+(define (answer [x : i64]) : i64
+  (+ x 1))
+(define (main) : i64 (answer 41))
+SRC
+check_debug() {
+    dir=$1
+    shift
+    mkdir -p "$RUN/$dir"
+    build "$dir" "$RUN/debug.tl" --no-prebuilt-stdlib --debug -o "$RUN/$dir/app.exe" "$@"
+}
+
 bounded_pool_run_job() {
     {
         case "$1" in
             main | again) build "$1" tests/integration/hello.tl --no-prebuilt-stdlib -o "$RUN/$1.exe" ;;
             package) check_package ;;
+            debug-a | debug-b) check_debug "$1" ;;
+            debug-o2) check_debug "$1" --opt-level 2 ;;
+            debug-package)
+                write_package "$RUN/pkgd"
+                build "$1" --manifest-path "$RUN/pkgd/typelisp.pkg" --no-prebuilt-stdlib --release --debug
+                ;;
             sysroot) scripts/build-stdlib-sysroot.sh "$TL" "$sysroot" --target windows-x86_64 --jobs 4 ;;
             hydrated) check_hydrated ;;
             generations) check_generations ;;
@@ -127,7 +151,8 @@ if [ "$windows" = 1 ]; then
 elif [ -n "$sysroot" ]; then
     printf '%s\n' 'hydrated|512' >> "$PE_QUEUE"
 fi
-printf '%s\n' 'oracle|1024' 'main|256' 'again|256' 'package|512' >> "$PE_QUEUE"
+printf '%s\n' 'oracle|1024' 'main|256' 'again|256' 'package|512' \
+    'debug-a|256' 'debug-b|256' 'debug-o2|256' 'debug-package|512' >> "$PE_QUEUE"
 bounded_pool_init "$RUN/pool" 6144 "$PE_QUEUE"
 bounded_pool_start "$RUN/pool" 4
 pool_status=0
@@ -141,6 +166,30 @@ done < "$PE_QUEUE"
 
 cmp "$RUN/main.exe" "$RUN/again.exe"
 execute "$RUN/main.exe"
+scripts/verify-pe-debug-build.sh "$ROOT/$RUN"
+# The PDB is replaced first. When the image cannot follow, the previous PDB
+# returns, or the new one goes when there was none.
+for previous in old ''; do
+    rm -rf "$RUN/blocked"
+    mkdir -p "$RUN/blocked/app.exe"
+    : > "$RUN/blocked/app.exe/occupied"
+    [ -z "$previous" ] || printf '%s\n' "$previous" > "$RUN/blocked/app.pdb"
+    if PATH="$ROOT/$RUN/no-tools" TYPELISP_WINDOWS_LINK=__typelisp_denied_linker__.exe "$TL" build \
+        "$RUN/debug.tl" --no-prebuilt-stdlib --debug --target windows-x86_64 -o "$RUN/blocked/app.exe" \
+        > "$RUN/blocked.log" 2>&1; then
+        echo 'debug build replaced a blocked image' >&2
+        exit 1
+    fi
+    if [ -n "$previous" ]; then
+        [ "$(cat "$RUN/blocked/app.pdb")" = "$previous" ]
+    else
+        test ! -e "$RUN/blocked/app.pdb"
+    fi
+    if ls -A "$RUN/blocked" | grep -F .typelisp-link; then exit 1; fi
+done
+execute "$RUN/debug-a/app.exe"
+execute "$RUN/debug-o2/app.exe"
+execute "$RUN/pkgd/target/release/pe_app.exe"
 llvm-readobj --file-headers --unwind --coff-imports --coff-resources "$RUN/main.exe" > "$RUN/readobj"
 grep -F 'RuntimeFunction {' "$RUN/readobj" >/dev/null
 grep -F 'Name: kernel32.dll' "$RUN/readobj" >/dev/null

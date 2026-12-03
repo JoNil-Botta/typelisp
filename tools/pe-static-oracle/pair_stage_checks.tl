@@ -1,5 +1,6 @@
 ;; The shell gate edits files on disk between writing and publishing them.
 (import pair_files as pair)
+(import linker_pe_pair as pe_pair)
 (import linker_static_graph as graph)
 (import linker_pe_input as input)
 (import stdlib.byte_buf as buf)
@@ -34,8 +35,10 @@
     (try (collision-check "pe-oracle" "stage-pe"))
     (return (collision-check "stage-pe" "pe-oracle")))
   (let
-    [image (buf.from-array (try (pair.read-file (io.arg 1) input.max-bytes)))]
-    [raw (buf.from-array (try (pair.read-file (io.arg 2) pair.pdb-limit)))]
+    [image
+      (buf.from-array (try (pe_pair.read-file (io.arg 1) input.max-bytes)))]
+    [raw
+      (buf.from-array (try (pe_pair.read-file (io.arg 2) pe_pair.pdb-limit)))]
     (pair.publish-staged
       (io.arg 3)
       (io.arg 4)

@@ -7,6 +7,9 @@
 (import linker_pe_imports as imp)
 (import linker_pe_layout as layout)
 (import linker_pe_verify as verify)
+(import linker_pe_codeview as cv)
+(import linker_pe_pdb as pdb)
+(import linker_pe_rsds as rsds)
 (import stdlib.process)
 (import stdlib.fs)
 (import stdlib.io)
@@ -278,6 +281,95 @@
       (&mut s)
       (&mut (resolve.inspection false)))
       [(Ok image) (Linked image)]
+      [(Err message)
+        (if s.needs-host
+          (NeedsHost message)
+          (Failed message))])))
+
+(defenum DebugDirectory
+  (NoDirectory)
+  (CodeView rsds.Request))
+
+(defstruct DebugInfo
+  (lines cv.Projection)
+  (pdb buf.ByteBuf))
+
+(defenum ResultDebugInfo
+  (Ok DebugInfo)
+  (Err String))
+
+;; Pack the selected image's C13 lines into a PDB. A reserved CodeView
+;; directory receives the matching RSDS record in the image bytes.
+(define (debug-info!
+  [image : (&mut VerifiedImage)]
+  [inspect : (& resolve.Inspection)]
+  [request : (& DebugDirectory)]) : ResultDebugInfo
+  (match (& image.selection)
+    [(Selected selected)
+      (let
+        [lines
+          (try
+            (cv.project
+              inspect
+              (& (deref selected).graph)
+              (& (deref selected).plan)))]
+        [raw
+          (buf.from-array
+            (try
+              (pdb.build
+                (& lines)
+                (& image.bytes.slots)
+                (& (deref selected).graph)
+                (& (deref selected).plan))))]
+        (match request
+          [(NoDirectory) unit]
+          [(CodeView record)
+            (try
+              (rsds.bind!
+                (&mut image.bytes.slots)
+                (& (deref selected).graph)
+                (& (deref selected).plan)
+                record
+                (& raw.slots)))])
+        (Ok (DebugInfo lines raw)))]
+    [(Omitted) (Err "missing PE debug selection")]))
+
+(defstruct DebugImage
+  (image VerifiedImage)
+  (pdb buf.ByteBuf))
+
+(defenum ResultDebugImage
+  (Ok DebugImage)
+  (Err String))
+
+(define (resolve-debug-image
+  [object : (& str)]
+  [libraries : (& process.ProcessStringList)]
+  [s : (&mut imp.State)]
+  [pdb-name : (& str)]) : ResultDebugImage
+  (let
+    [inspect (resolve.inspection true)]
+    [g (try (resolve-graph object libraries s (&mut inspect)))]
+    [request (CodeView (try (rsds.reserve! (&mut g) pdb-name)))]
+    [image (try (image! g s true))]
+    [info (try (debug-info! (&mut image) (& inspect) (& request)))]
+    (Ok (DebugImage image info.pdb))))
+
+(defenum ResultDebugLink
+  (Linked DebugImage)
+  (NeedsHost String)
+  (Failed String))
+
+;; The image's RSDS record names `pdb-name`, which the caller places beside
+;; the image.
+(define (link-debug
+  [object : (& str)]
+  [libraries : (& process.ProcessStringList)]
+  [pdb-name : (& str)]) : ResultDebugLink
+  (let
+    [s (imp.new)]
+    (match (resolve-debug-image object libraries (&mut s) pdb-name)
+      [(Ok pair) (Linked pair)]
       [(Err message)
         (if s.needs-host
           (NeedsHost message)

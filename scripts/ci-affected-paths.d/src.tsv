@@ -78,7 +78,7 @@ src/doc_expand.tl	stage2-selfhost-compile-manifest	@compiler	Direct tracked inpu
 src/doc_extract.tl	stage2-selfhost-compile-manifest,stage2-deterministic-assembly	@compiler	Direct tracked input named by its owning verifier or compile manifest.
 src/doc_html.tl	stage2-selfhost-compile-manifest,stage2-deterministic-assembly	@compiler	Direct tracked input named by its owning verifier or compile manifest.
 src/doc_render.tl	stage2-selfhost-compile-manifest,stage2-deterministic-assembly	@compiler	Direct tracked input named by its owning verifier or compile manifest.
-src/doc_test.tl	stage2-selfhost-compile-manifest,stage2-public-tool-cli-transcripts-4	@compiler	Shared doctest event producer and compile manifest module.
+src/doc_test.tl	stage2-selfhost-compile-manifest,stage2-public-tool-cli-transcripts-3,stage2-public-tool-cli-transcripts-4	@compiler	Shared doctest event producer and compile manifest module.
 src/format_cst.tl	stage2-selfhost-compile-manifest	@compiler	Direct tracked input named by its owning verifier or compile manifest.
 src/format_render_buf.tl	stage2-selfhost-compile-manifest	@compiler	Direct tracked input named by its owning verifier or compile manifest.
 src/format_rules.tl	stage2-selfhost-compile-manifest	@compiler	Direct tracked input named by its owning verifier or compile manifest.

@@ -62,3 +62,5 @@ tests/fixtures/format-rust-reference/*.rs text eol=lf
 tests/fixtures/format-rust-reference/*.tsv text eol=lf
 tests/fixtures/format-rust-reference/provenance.txt text eol=lf
 tests/fixtures/format-rust-reference/*.expected binary
+
+tests/fixtures/lint-baseline/golden.jsonl text eol=lf

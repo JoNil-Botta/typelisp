@@ -18,12 +18,15 @@ count = 2 ^[[:space:]]+jmp [.]L[^ ]*__unroll_guard2$
 after ^[[:space:]]+[.]p2align 4,,10$
 next-line ^[.]L[^ ]*_while_body[.]4:$
 
-# The preheader falls into the loop top: padding there would execute.
+# The preheader falls into the loop top: padding there would execute. The
+# Windows window stops at the unwind end, before the next function's entry
+# padding.
 case loop-align-fallthrough-top
 source tests/integration/bce_binary_interval.tl
 target linux-x86_64 windows-x86_64
 opt 2
 in fn _tl_bce_binary_interval_search_div
+narrow seh-endproc
 not-contains .p2align 4
 after ^[.]L[^ ]*_while_body[.]1__bce_fast__preheader:$
 next-line ^[[:space:]]+movq [$]-1, %r[a-z0-9]+$

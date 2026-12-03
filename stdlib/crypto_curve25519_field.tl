@@ -520,6 +520,47 @@
               (with-field-storage! (ptr-cast base : (MutPtr u64)) action))
             (secret.SecretOk)])])))
 
+;: Like with-secret-field!, with four additional disjoint tight operands.
+;: The callback borrows the handle array. Its codecs occupy bytes 0..95.
+(unsafe
+  (define (with-secret-field-quad!
+    [owner : (&mut secret.SecretBytes)]
+    [action
+      : (->
+        FieldWorkspace
+        (& (Array Tight 4))
+        (MutPtr u8)
+        (MutPtr u8)
+        (MutPtr u8)
+        unit)]) : secret.SecretStatus
+    (match (unsafe
+      (secret.bytes-read-pointer owner 0 64))
+      [(secret.SecretReadErr error) (secret.SecretErr error)]
+      [(secret.SecretReadOk _)
+        (match (unsafe
+          (secret.bytes-write-pointer owner 0 1456))
+          [(secret.SecretWriteErr error) (secret.SecretErr error)]
+          [(secret.SecretWriteOk base)
+            (unsafe
+              (let
+                [work (ptr-offset (ptr-cast base : (MutPtr u64)) 12)]
+                [extra
+                  (array
+                    (Tight (ptr-offset work 130))
+                    (Tight (ptr-offset work 140))
+                    (Tight (ptr-offset work 150))
+                    (Tight (ptr-offset work 160)))]
+                (secret.wipe-words! (ptr-offset work 90) 80)
+                (action
+                  (FieldWorkspace work)
+                  (& extra)
+                  base
+                  (ptr-offset base 32)
+                  (ptr-offset base 64))
+                (secret.wipe-words! work 170)))
+            (scrub.tree!)
+            (secret.SecretOk)])])))
+
 ;: Public callbacks receive the same layout in an aligned stack array.
 (unsafe
   (define (with-public-field!

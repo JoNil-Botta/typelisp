@@ -1,5 +1,6 @@
 ;; doc_html_smoke.tl - Runnable golden smoke for doc_html.tl.
 (import stdlib.vector)
+(import stdlib.io)
 (import doc_html)
 (import doc_render)
 (import doc_extract)
@@ -71,7 +72,8 @@
       (not (string.contains public-doc "private-tag"))
       (not (string.contains public-doc "private detail"))
       (string.contains public-doc "(final-slot i64)")
-      (string.contains search "(defstruct Mixed (public-word i64))")
+      (string.contains search "\"signature\":\"(defstruct Mixed)\"")
+      (string.contains search "\"signature\":\"(defenum State)\"")
       (not (string.contains search "private-word"))
       (not (string.contains search "PrivateVariant"))
       (not (string.contains search "private-tag"))
@@ -150,8 +152,8 @@
         "doc-html: empty item message missing")
       (doc_html.doc-html-require-contains
         search-records
-        "\"href\":\"smoke.html#tl-smoke_3c_26_3e_2etl.define.answer\""
-        "doc-html: declaration search href missing")
+        "\"href\":\"smoke.html#tl-smoke_3c_26_3e_2etl.define.answer\",\"signature\":\"(define answer : i64)\""
+        "doc-html: global search href or signature missing")
       (doc_html.doc-html-require-contains
         search-records
         "\"sourceLine\":6"
@@ -159,9 +161,45 @@
       (doc_html.doc-html-require-contains
         search-records
         "Global docs for answer mention \\u003canswer\\u003e, \\u0026 value"
-        "doc-html: declaration search docs escaping missing"))
+        "doc-html: declaration search docs escaping missing")
+      (doc_html.doc-html-require-contains
+        search-records
+        "{\"identity\":\"tl-smoke_3c_26_3e_2etl.define-function.add-one\",\"kind\":\"define-function\",\"label\":\"add-one\",\"module\":\"smoke\\u003c\\u0026\\u003e.tl\",\"href\":\"smoke.html#tl-smoke_3c_26_3e_2etl.define-function.add-one\",\"signature\":\"(define (add-one [x : i64]) : i64)\",\"docs\":\"Function docs with `tick` and [arg].\",\"sourceLine\":9}"
+        "doc-html: function search record differs"))
       42
       0)))
+
+(test
+  doc-html-search-signatures
+  (let
+    [docs : doc_extract.DocExtraction
+      (doc_extract.doc-extract-source
+        ";: Typed function.
+(define (pair [values : (Array i64 2)]) (:cold)
+  : (Tuple i64 i64)
+  (tuple (array-ref values 0) (array-ref values 1)))
+;: Implicit return type.
+(define (ping)
+  (print \"ping\"))
+;: Macro with a body.
+(defmacro (wrap [value : Expr]) : Expr
+  (quote (begin (unquote value))))
+")]
+    [search : String
+      (doc_html.doc-html-search-records-for-module
+        "test.html"
+        (Module "test.tl" docs))]
+    (unless
+      (and
+        (string.contains
+          search
+          "\"signature\":\"(define (pair [values : (Array i64 2)]) (:cold)\\n  : (Tuple i64 i64))\"")
+        (string.contains search "\"signature\":\"(define (ping))\"")
+        (string.contains
+          search
+          "\"signature\":\"(defmacro (wrap [value : Expr]) : Expr)\""))
+      (io.panic
+        "doc-html: search signatures must stop after the declaration header"))))
 
 (define (doc-html-syntax-smoke) : bool
   (let

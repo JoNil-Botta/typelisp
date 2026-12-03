@@ -120,6 +120,11 @@ if ($forward.Status -ne 23 -or $forward.Report.reason -ne 'command-failure' -or
 
 # The allocating process is a grandchild of the wrapper. Reaching the job-wide
 # cap proves descendants inherit containment instead of escaping the limit.
+# The intermediate parent must be tiny: two powershell.exe processes together
+# exhaust the 96 MiB job during the grandchild's .NET startup (surfacing as a
+# StackOverflowException, 0x800703E9) before any allocation runs, so the case
+# would measure startup instead of retained descendant memory. cmd.exe /c keeps
+# the allocator a real descendant and returns its exit code unchanged.
 # The grandchild is a fresh session, so it sets Stop itself: a failed
 # allocation must end it nonzero instead of looping until the deadline. A typed
 # List[byte[]] keeps each 1 MiB array as its own root (`+=` on an object array
@@ -150,27 +155,9 @@ try {
 '@
 $grandchildScript = $grandchildScript.Replace('__PROGRESS__', $memoryProgress.Replace("'", "''"))
 $encodedGrandchild = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($grandchildScript))
-$escapedMemoryProgress = $memoryProgress.Replace("'", "''")
-# The wrapper's native command line drops embedded double quotes on Windows
-# PowerShell 5.1, so this -Command text must not contain any.
-$childMemoryScript = @"
-`$ErrorActionPreference = 'Stop'
-[IO.File]::WriteAllText('$escapedMemoryProgress', 'parent-start pid=' + `$PID + [char]10)
-`$child = Start-Process powershell.exe -NoNewWindow -PassThru -ArgumentList @(
-  '-NoProfile', '-EncodedCommand', '$encodedGrandchild')
-`$null = `$child.Handle
-[IO.File]::AppendAllText('$escapedMemoryProgress', 'grandchild-started pid=' + `$child.Id + [char]10)
-`$child.WaitForExit()
-`$code = `$child.ExitCode
-[IO.File]::AppendAllText('$escapedMemoryProgress', 'grandchild-exit code=' + `$code + [char]10)
-if (`$null -eq `$code) {
-  [Console]::Error.WriteLine('child-memory grandchild exit code unavailable')
-  exit 2
-}
-exit `$code
-"@
 $memory = Invoke-BoundedCase 'child-memory' 96 30 @(
-    'powershell.exe', '-NoProfile', '-Command', $childMemoryScript) @($memoryProgress)
+    'cmd.exe', '/d', '/c', 'powershell.exe', '-NoProfile', '-NonInteractive',
+    '-EncodedCommand', $encodedGrandchild) @($memoryProgress)
 if ($memory.Status -ne 137 -or $memory.Report.reason -ne 'memory-limit' -or
     [uint64]$memory.Report.peak_memory_bytes -lt 90000000) {
     Fail "child-process memory cap was not enforced: exit=$($memory.Status) reason=$($memory.Report.reason)" $memory

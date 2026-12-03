@@ -1,0 +1,4 @@
+path	required	advisory	reason
+stdlib/git_checkout_unicode_key.tl	stage2-native-integration-corpus	@stdlib	Exercises the checkout comparison key against Unicode 17 on both hosts.
+tests/integration/git_checkout_unicode17/key_*.tl	stage2-native-integration-corpus	@corpus	The offline normalization and scalar corpus runs on both native hosts.
+tests/integration/manifest.d/git-checkout-unicode-key.manifest	stage2-native-integration-corpus	@corpus	Selects the Unicode key conformance case on both hosts.

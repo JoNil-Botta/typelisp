@@ -6102,19 +6102,27 @@
               head)))))))
 
 (define (lsp-completion-record-owns-rendered-type?
+  [index : (& index compiler_semantic_index.CompilerSemanticSourceIndex)]
   [record : (& record compiler_semantic_index.CompilerSemanticRecord)]
   [owner-name : (& owner-name str)])
   (:cold) : bool
+  (when (string.eq owner-name record.display-name) (return true))
+  ;; Module IDs are local to the analysis that produced this index.
   (let
-    [module : String (tc.macro-decl-module-display record.symbol.module-id)]
-    [module-len : i64 (string.string-length module)]
-    [display-len : i64 (string.string-length record.display-name)]
-    (or
-      (string.eq owner-name record.display-name)
+    [owner : i64
+      (compiler_semantic_index.compiler-semantic-module-index-find
+        (& index.modules)
+        index.module-len
+        record.symbol.module-id)]
+    (when (< owner 0) (return false))
+    (let
+      [module : (& index str) (& (array-ref index.modules owner).name)]
+      [module-len : i64 (string.string-length module)]
+      [display-len : i64 (string.string-length record.display-name)]
       (and
         (> module-len 0)
         (= (string.string-length owner-name) (+ module-len (+ display-len 1)))
-        (string.is-string-prefix-at owner-name (& module) 0)
+        (string.is-string-prefix-at owner-name module 0)
         (or
           (= (string.string-ref owner-name module-len) '/')
           (= (string.string-ref owner-name module-len) '.'))
@@ -6150,7 +6158,10 @@
             (match record.kind
               [(Enum) true]
               [_ false]))
-          (lsp-completion-record-owns-rendered-type? (& record) owner-name))
+          (lsp-completion-record-owns-rendered-type?
+            index
+            (& record)
+            owner-name))
           (set! found record-index)
           unit)
         (+= record-index 1)))
@@ -8822,6 +8833,13 @@
     (& values.cfgs)
     values.debug))
 
+(define (lsp-begin-semantic-check!
+  [values : (& compiler_load.ResolvedCompilerValues)]) : sym_i64_env.SymI64Env
+  ;; Rewind names interned while expanding the previous document to the
+  ;; loader's cached import floor. Bind cfg names in the new generation.
+  (compiler_check_core.compiler-check-reset-interns!)
+  (lsp-resolved-cfgs values))
+
 (define (lsp-resolve-uri-compiler-config
   [workspace : (& lsp_vector_families.LspWorkspaceIndex)]
   [uri : (& str)]
@@ -8918,7 +8936,7 @@
                       (lsp-global-shared-view source.path)
                       text
                       (lsp_svec.clone-vec (& resolved.stdlib-bindings))
-                      (lsp-resolved-cfgs (& resolved.values))
+                      (lsp-begin-semantic-check! (& resolved.values))
                       (& project))
                       [(Ok _ index) index]
                       [(Partial _ index) index]
@@ -13888,7 +13906,7 @@
                 (& state.workspace.options))])]
         [cfgs : sym_i64_env.SymI64Env
           (match (& config-error)
-            [(None) (lsp-resolved-cfgs (& config.values))]
+            [(None) (lsp-begin-semantic-check! (& config.values))]
             [(Rejected _) (sym_i64_env.sym-i64-empty)])]
         (cond
           [(string.eq method "textDocument/didOpen")
@@ -13969,7 +13987,7 @@
                 text
                 version
                 (lsp_svec.clone-vec (& config.stdlib-bindings))
-                (lsp-resolved-cfgs (& config.values))
+                (lsp-begin-semantic-check! (& config.values))
                 (& (LspConfigDiagnostic.None))
                 (& project))]
             [(Err error)

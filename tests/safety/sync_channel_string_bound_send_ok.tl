@@ -8,10 +8,12 @@
     [owner : arena.Arena (arena.make-atomic)]
     (match (texts.create 1)
       [(texts.CreateErr _) 1]
-      [(texts.CreateOk channel)
-        (let
-          [message (in-arena owner (string.append "atom" "ic"))]
-          (match (texts.send (& channel) message)
-            [(texts.SendOk) 42]
-            [(texts.SendCommittedPoisoned) 42]
-            [(texts.SendErr _ _) 2]))])))
+      [(texts.CreateOk channel-owned)
+        (with
+          ([channel channel-owned texts.release])
+          (let
+            [message (in-arena owner (string.append "atom" "ic"))]
+            (match (texts.send (& channel) message)
+              [(texts.SendOk) 42]
+              [(texts.SendCommittedPoisoned) 42]
+              [(texts.SendErr _ _) 2])))])))

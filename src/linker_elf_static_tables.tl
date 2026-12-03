@@ -1,5 +1,6 @@
 ;; One section per output class. String offsets in symbols and section headers
 ;; refer to the same table. Input locals precede the resolved global winners.
+(import linker_elf_static_dwarf_profile as dwarf)
 (import linker_elf_static_layout as layout)
 (import linker_elf_static_build_id as build_id)
 (import linker_elf_static_input as input)
@@ -57,15 +58,9 @@
               (- s.offset (array-ref p.ranges input.tbss).start)
               (+ layout.image-base s.offset))))]
       [(= section graph.absolute) (set! index 65521)]
-      [(or (= section input.first-row) (= section input.past-rows))
-        (set! index input.abort-rows)
-        (set!
-          value
-          (+
-            layout.image-base
-            (if (= section input.first-row)
-              (array-ref p.ranges index).start
-              (array-ref p.ranges index).end)))]
+      [(> (layout.boundary-class section) 0)
+        (set! index (layout.boundary-class section))
+        (set! value (layout.boundary-address p section))]
       [else (return unit)])
     (let
       [name : i64 (intern! (&mut t.names) (& sym.name))]
@@ -87,9 +82,19 @@
         0
         0
         0)]
-    [names : (Array String 7)
-      (array "" ".text" ".rodata" "tl_abort_sites" ".data" ".bss" ".tbss")]
-    [flags : (Array i64 7) (array 0 6 2 2 3 3 1027)]
+    [names : (Array String 10)
+      (array
+        ""
+        ".text"
+        ".rodata"
+        "tl_abort_sites"
+        ".data"
+        ".bss"
+        ".tbss"
+        "tl_backtrace_map_data"
+        "tl_backtrace_string_data"
+        ".eh_frame")]
+    [flags : (Array i64 10) (array 0 6 2 2 3 3 1027 2 2 2)]
     [first-global : i64 0]
     (buf.byte-buf-builder-push (&mut t.names) (cast 0 : u8))
     (obj.compiler-object-layout-push-zeroes! (&mut t.headers) 64)
@@ -100,16 +105,14 @@
         (when
           (= (array-ref g.symbols.slots i).global (= pass 1))
           (symbol! (&mut t) g p i))))
-    (set! t.sym-off (layout.align (array-ref p.ranges input.data).end 8))
-    (set! t.str-off (+ t.sym-off t.symbols.len))
-    (for [i (iterator.range 1 7)]
+    (for [i (iterator.range 1 (+ 1 (layout.last-class p)))]
       (let
         [range : (& p layout.Range) (& (array-ref p.ranges i))]
         [a : i64
           (if (> range.alignment 0)
             range.alignment
             1)]
-        [nobits? : bool (>= i input.bss)]
+        [nobits? : bool (or (= i input.bss) (= i input.tbss))]
         [offset : i64
           (if nobits?
             (layout.align (array-ref p.ranges input.data).end a)
@@ -146,6 +149,27 @@
         0
         build_id.note-alignment
         0)
+      (let
+        [cursor (array-ref p.ranges input.data).end]
+        (for [i (iterator.range 0 (array-length p.debug))]
+          (let
+            [part : (& p layout.DebugSection) (& (array-ref p.debug i))]
+            [n (array-length part.bytes)]
+            (elf.compiler-object-elf-push-section-header!
+              (&mut t.headers)
+              (intern! (&mut t.names) (& (dwarf.name part.slot)))
+              1
+              0
+              0
+              cursor
+              n
+              0
+              0
+              1
+              0)
+            (+= cursor n)))
+        (set! t.sym-off (layout.align cursor 8))
+        (set! t.str-off (+ t.sym-off t.symbols.len)))
       (elf.compiler-object-elf-push-section-header!
         (&mut t.headers)
         sym-name
@@ -154,7 +178,7 @@
         0
         t.sym-off
         t.symbols.len
-        9
+        (+ (+ (layout.last-class p) 3) (array-length p.debug))
         first-global
         8
         24)
@@ -178,11 +202,27 @@
         (Err (graph.capacity! g "static ELF metadata exceeds layout limit"))))
     (Ok t)))
 
-(define (install! [out : (&mut (__tl_dyn-array u8))] [t : (& Tables)]) : unit
+(define (install!
+  [out : (&mut (__tl_dyn-array u8))]
+  [t : (& Tables)]
+  [p : (& p layout.Plan)]) : unit
+  (let
+    [cursor (array-ref p.ranges input.data).end]
+    (for [i (iterator.range 0 (array-length p.debug))]
+      (let
+        [part : (& p layout.DebugSection) (& (array-ref p.debug i))]
+        [n (array-length part.bytes)]
+        (buf.byte-buf-builder-copy-array-range-into
+          out
+          cursor
+          (& part.bytes)
+          0
+          n)
+        (+= cursor n))))
   (le.set-u64! out 40 t.sh-off)
   (le.set-u16! out 58 64)
-  (le.set-u16! out 60 10)
-  (le.set-u16! out 62 9)
+  (le.set-u16! out 60 (/ t.headers.len 64))
+  (le.set-u16! out 62 (- (/ t.headers.len 64) 1))
   (buf.byte-buf-builder-copy-array-range-into
     out
     t.sym-off

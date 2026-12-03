@@ -522,12 +522,17 @@
           (Default))
           [(Err _) false]
           [(Ok pass)
-            (and
-              (build.build-package-graph-worker-list-empty? (& pass.workers))
-              (not
-                (build.build-package-node-scheduled?
-                  pass.scheduled
-                  "root/app/typelisp.pkg")))]))
+            (let
+              [ok : bool
+                (and
+                  (build.build-package-graph-worker-list-empty?
+                    (& pass.workers))
+                  (not
+                    (build.build-package-node-scheduled?
+                      pass.scheduled
+                      "root/app/typelisp.pkg")))]
+              (build.cleanup-build-package-schedule-pass pass)
+              ok)]))
       (let
         [dep : load.CompilerPkgDep (load.CompilerPkgDep "runtime" "../runtime")]
         [deps : load.CompilerPkgDepList

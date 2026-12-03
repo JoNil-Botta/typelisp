@@ -2697,7 +2697,7 @@
 (define (compiler-parse-inline-test-metadata-ok?) : bool
   (and
     (match (parser.parse-ast-source
-      "(test parser-metadata (:ignore \"not on CI\") (:slow) unit)")
+      "(test parser-metadata (:ignore \"not on CI\") (:slow) (:timeout-ms 60) (:should-fail \"assertion\") unit)")
       [(Ok (Program decls-box))
         (let
           [decls : ast.AstDeclList (deref decls-box)]
@@ -2707,6 +2707,10 @@
                 (= name (reader.stable-symbol-id "parser-metadata"))
                 (= (ast.ast-source-span-start-line span) 1)
                 (ast.ast-test-metadata-slow? metadata)
+                (= (ast.ast-test-metadata-timeout-ms metadata) 60)
+                (string.eq
+                  (ast.ast-test-metadata-should-fail metadata)
+                  "assertion")
                 (match (ast.ast-test-metadata-ignore-reason metadata)
                   [(Some reason) (string.eq reason "not on CI")]
                   [_ false]))]

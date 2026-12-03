@@ -2769,14 +2769,20 @@
 (defstruct FileHandle
   (:cleanup cleanup-file-handle)
   (fd i64 (:cleanup close-fd)))
+(defstruct Handles
+  (items (__tl_dyn-array FileHandle))
+  (live (__tl_dyn-array bool)))
 (define (take-item [items : (__tl_dyn-array i64)] [live : (__tl_dyn-array bool)] [i : i64]) : (Tuple bool i64)
   (__tl_array-take! items live i))
-(define (take-handle [items : (__tl_dyn-array FileHandle)] [live : (__tl_dyn-array bool)] [i : i64]) : (Tuple bool FileHandle)
-  (__tl_array-take! items live i))
-(define (main [items : (__tl_dyn-array i64)] [live : (__tl_dyn-array bool)] [handles : (__tl_dyn-array FileHandle)] [handle-live : (__tl_dyn-array bool)] [i : i64]) : i64
+(define (take-handle [handles : (&mut handles Handles)] [i : i64]) : bool
+  (let [taken : (Tuple bool FileHandle) (__tl_array-take! handles.items handles.live i)]
+    (if (tuple-ref taken 0)
+      (begin (cleanup-file-handle (tuple-ref taken 1)) true)
+      false)))
+(define (main [items : (__tl_dyn-array i64)] [live : (__tl_dyn-array bool)] [handles : (&mut handles Handles)] [i : i64]) : i64
   (begin
     (take-item items live i)
-    (if (tuple-ref (take-handle handles handle-live i) 0) 1 0)))")
+    (if (take-handle handles i) 1 0)))")
 
 ;; Fixed-array access lowers against inline array storage rather than the
 ;; dynamic-array fat `{ptr, len}` layout.
@@ -15322,6 +15328,8 @@
 ;; an eviction/miss rather than a stale read.
 (define (compiler-lower-spmd-function-state-isolation-ok?) : bool
   (let
+    [source-id : i64
+      (ci.intern-generated-name "lower-function-state-isolation-temp")]
     [owner-a : lower.CompilerLowerState (lower.compiler-lower-state-new)]
     [owner-b : lower.CompilerLowerState (lower.compiler-lower-state-new)]
     [idle-a : i64 (compiler-lower-state-function-memo-retained-bytes owner-a)]
@@ -15341,8 +15349,6 @@
         (lower.compiler-lower-function-state-new owner-b)]
       [retained-b : i64
         (compiler-lower-state-function-memo-retained-bytes owner-b)]
-      [source-id : i64
-        (ci.intern-generated-name "lower-function-state-isolation-temp")]
       [symbol : i64 81173]
       [interns-a : ci.InternCompatState
         (lower.compiler-lower-state-interns owner-a)]

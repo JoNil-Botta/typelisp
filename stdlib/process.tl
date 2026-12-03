@@ -34,6 +34,7 @@
 (import stdlib.io)
 (import stdlib.iterator)
 (import stdlib.process_runtime)
+(import stdlib.process_harness as harness)
 (import (vector.vector String) as svec)
 
 ;: Immutable sequence of process argument strings in argv order. Every backing
@@ -939,7 +940,9 @@
 (define (child-result-invalid-command? [result : ResultProcessChild]) : bool
   (match (result-child-normalize result)
     [(ErrProcessChild error) (error-invalid-command? error)]
-    [(OkProcessChild _) false]))
+    [(OkProcessChild child)
+      (cleanup-process-child child)
+      false]))
 
 ;: Return a child result error message, or `fallback` when it is ok.
 (define (child-result-error-message-or
@@ -947,7 +950,9 @@
   [fallback : String]) : String
   (match (result-child-normalize result)
     [(ErrProcessChild error) (error-message error)]
-    [(OkProcessChild _) fallback]))
+    [(OkProcessChild child)
+      (cleanup-process-child child)
+      fallback]))
 
 ;: Return `error` through the aggregate return path so stage0 can match it in
 ;: modules that import other modules.
@@ -1409,7 +1414,13 @@
 (define (start-bounded
   [command : ProcessCommand]
   [limits : (& ProcessCaptureLimits)]) : ResultProcessChild
-  (match (start-contained command)
+  (apply-capture-limits (start-contained command) limits))
+
+;: Attach validated stdout and stderr capture limits to a started contained child.
+(define (apply-capture-limits
+  [started : ResultProcessChild]
+  [limits : (& ProcessCaptureLimits)]) : ResultProcessChild
+  (match started
     [(OkProcessChild child)
       (if (unsafe
         (process_runtime.bind-child-capture-limits
@@ -1417,9 +1428,31 @@
           limits.stdout-bytes
           limits.stderr-bytes))
         (OkProcessChild child)
-        (child-error-public
-          (ProcessSpawnFailed "process: could not attach capture limits")))]
+        (begin
+          ;; The tree is already running: stop and reap it before reporting.
+          (cleanup-process-child child)
+          (child-error-public
+            (ProcessSpawnFailed "process: could not attach capture limits"))))]
     [(ErrProcessChild error) (child-error-public error)]))
+
+;: Start an isolated test-harness child wired to a parent result channel and
+;: bounded stdout/stderr capture limits.
+(unsafe
+  (define (start-test-harness
+    [command : ProcessCommand]
+    [channel : (&mut harness.ParentChannel)]
+    [limits : (& ProcessCaptureLimits)]) : ResultProcessChild
+    (let
+      [validation : ProcessMaybeStringInfo
+        (maybe-string-info (command-validation-error command))]
+      (if (maybe-string-info-present? validation)
+        (child-error-public
+          (error-from-runtime-kind 0 (maybe-string-info-value validation)))
+        (apply-capture-limits
+          (child-from-runtime
+            (unsafe
+              (process_runtime.start-harness (runtime-command command) channel)))
+          limits)))))
 
 ;: Move both owned byte prefixes into the public output record.
 (define (captured-output-from-runtime

@@ -118,7 +118,7 @@
           [_ (test.assert-true false "live exact-length OKM")])
         (secret.close-bytes expected))
       (hkdf.close-okm output)]
-    [_ (test.assert-true false "Expand succeeds")]))
+    [(HkdfSha256ExpandErr _) (test.assert-true false "Expand succeeds")]))
 
 ;: RFC 5869 Appendix A.1/A.2/A.3, exact PRK and exact-length OKM.
 (define (rfc-vector

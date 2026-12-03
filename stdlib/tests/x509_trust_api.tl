@@ -49,6 +49,7 @@
 (define (kind-name [kind : (& trust.FailureKind)]) : String
   (match kind
     [(trust.InvalidLimit) "invalid-limit"]
+    [(trust.InvalidRestriction) "invalid-restriction"]
     [(trust.Unavailable) "unavailable"]
     [(trust.PermissionDenied) "denied"]
     [(trust.Unreadable _) "unreadable"]
@@ -298,34 +299,50 @@
         "diagnostic names the source without bytes"))
     unit))
 
-;; Restrictions: OID-list helpers, and a duplicate gaining the restrictions of
-;; a later copy without changing the first source.
+;; The RSA fixture as an anchor labelled `label` carrying `items`, via `add`.
+(define (add-restricted
+  [label : String]
+  [items : restrictions.Vec]
+  [limits : trust.Limits]) : trust.Result
+  (let
+    [rsa : byte_buf.ByteBuf (fixture 0)]
+    (match (x509.parse-der (byte_buf.as-bytes (& rsa)) limits.certificate)
+      [(x509.CertificateOk certificate)
+        (trust.add
+          (trust.empty)
+          (trust.Anchor certificate (trust.Explicit label) items)
+          limits)]
+      [(x509.CertificateErr error)
+        (trust.AnchorsErr
+          (trust.LoadError (trust.Malformed error 0) (trust.Explicit label)))])))
+
+;; `trust.oid-list-valid?` on hex-encoded bytes.
+(define (oid-list-hex? [hex : (& str)]) : bool
+  (let
+    [list : byte_buf.ByteBuf (hex-bytes hex)]
+    (trust.oid-list-valid? (byte_buf.as-bytes (& list)))))
+
+(define (eku-allow [hex : (& str)]) : trust.Restriction
+  (trust.EkuAllow (hex-bytes hex)))
+
+(define (eku-deny [hex : (& str)]) : trust.Restriction
+  (trust.EkuDeny (hex-bytes hex)))
+
+;; Restrictions: OID-list validation, a duplicate gaining only the new
+;; restrictions of a later copy without changing the first source, the
+;; per-anchor cap, and rejection of malformed EKU lists on input.
 (define (restriction-tests) : unit
   (let
     [limits : trust.Limits (trust.default-limits)]
     [rsa : byte_buf.ByteBuf (fixture 0)]
-    [allow : byte_buf.ByteBuf (hex-bytes "300a06082b06010505070301")]
-    [server : byte_buf.ByteBuf (hex-bytes "2b06010505070301")]
-    [client : byte_buf.ByteBuf (hex-bytes "2b06010505070302")]
-    [junk : byte_buf.ByteBuf (hex-bytes "0500")]
-    [kept : restrictions.Vec (restrictions.with-capacity 0)]
-    (test.assert-true
-      (trust.oid-list-valid? (byte_buf.as-bytes (& allow)))
-      "OID list")
-    (test.assert-false
-      (trust.oid-list-valid? (byte_buf.as-bytes (& junk)))
-      "not an OID list")
-    (test.assert-true
-      (trust.oid-list-has?
-        (byte_buf.as-bytes (& allow))
-        (byte_buf.as-bytes (& server)))
-      "serverAuth listed")
-    (test.assert-false
-      (trust.oid-list-has?
-        (byte_buf.as-bytes (& allow))
-        (byte_buf.as-bytes (& client)))
-      "clientAuth not listed")
-    (restrictions.push! kept (trust.EkuAllow allow))
+    [server : String "300a06082b06010505070301"]
+    [client : String "300a06082b06010505070302"]
+    [kept : restrictions.Vec (restrictions.with-capacity 2)]
+    (test.assert-true (oid-list-hex? (& server)) "OID list")
+    (test.assert-true (oid-list-hex? "3000") "empty OID list")
+    (test.assert-false (oid-list-hex? "0500") "not an OID list")
+    (restrictions.push! kept (eku-allow (& server)))
+    (restrictions.push! kept (eku-allow (& server)))
     (let
       [plain : trust.Anchors
         (expect-count
@@ -336,19 +353,15 @@
             limits)
           1
           "unrestricted copy")]
-      [restricted : trust.Anchors (trust.empty)]
-      (match (x509.parse-der (byte_buf.as-bytes (& rsa)) limits.certificate)
-        [(x509.CertificateOk certificate)
-          (set!
-            restricted
-            (expect-count
-              (trust.add
-                (trust.empty)
-                (trust.Anchor certificate (trust.Explicit "restricted") kept)
-                limits)
-              1
-              "restricted copy"))]
-        [(x509.CertificateErr _) (test.assert-true false "fixture parses")])
+      [restricted : trust.Anchors
+        (expect-count
+          (add-restricted "restricted" kept limits)
+          1
+          "restricted copy")]
+      (test.assert-i64-eq
+        (anchor-restrictions (& restricted) 0)
+        1
+        "add keeps one copy of a repeated restriction")
       (let
         [merged : trust.Anchors
           (expect-count
@@ -362,7 +375,89 @@
         (test.assert-string-eq
           (& (anchor-source (& merged) 0))
           "explicit:plain"
-          "first source kept")))
+          "first source kept")
+        (let
+          [again : trust.Anchors
+            (expect-count
+              (trust.union merged (& restricted) limits)
+              1
+              "repeated duplicate merges")]
+          (test.assert-i64-eq
+            (anchor-restrictions (& again) 0)
+            1
+            "repeated merge adds no duplicate restriction")
+          (let
+            [copy : trust.Anchors
+              (expect-count
+                (trust.union (trust.empty) (& again) limits)
+                1
+                "copy")]
+            [self : trust.Anchors
+              (expect-count (trust.union copy (& again) limits) 1 "self-union")]
+            (test.assert-i64-eq
+              (anchor-restrictions (& self) 0)
+              1
+              "self-union adds no restriction")
+            (let
+              [deny : restrictions.Vec (restrictions.with-capacity 1)]
+              (restrictions.push! deny (eku-deny (& client)))
+              (let
+                [denied : trust.Anchors
+                  (expect-count
+                    (add-restricted "denied" deny limits)
+                    1
+                    "deny copy")]
+                [wider : trust.Anchors
+                  (expect-count
+                    (trust.union self (& denied) limits)
+                    1
+                    "distinct restriction merges")]
+                (test.assert-i64-eq
+                  (anchor-restrictions (& wider) 0)
+                  2
+                  "distinct restriction appended")
+                (let
+                  [one : trust.Limits (trust.default-limits)]
+                  (set! one.max-restrictions 1)
+                  (expect-error
+                    (trust.union restricted (& denied) one)
+                    "limit"
+                    "explicit:denied"
+                    "merge past the restriction cap"))))))))
+    (let
+      [one : trust.Limits (trust.default-limits)]
+      [two : restrictions.Vec (restrictions.with-capacity 2)]
+      (set! one.max-restrictions 1)
+      (restrictions.push! two (eku-allow (& server)))
+      (restrictions.push! two (eku-deny (& client)))
+      (expect-error
+        (add-restricted "two" two one)
+        "limit"
+        "explicit:two"
+        "add past the restriction cap"))
+    (let
+      [bad-allow : restrictions.Vec (restrictions.with-capacity 1)]
+      [bad-deny : restrictions.Vec (restrictions.with-capacity 2)]
+      (restrictions.push! bad-allow (eku-allow "0500"))
+      (restrictions.push! bad-deny (trust.DisallowedAfter 0))
+      (restrictions.push! bad-deny (eku-deny "300406012a"))
+      (match (add-restricted "bad-allow" bad-allow limits)
+        [(trust.AnchorsOk _)
+          (test.assert-true false "malformed EKU allow-list loaded")]
+        [(trust.AnchorsErr error)
+          (test.assert-string-eq
+            (& (kind-name (& error.kind)))
+            "invalid-restriction"
+            "malformed EKU allow-list rejected")
+          (test.assert-string-eq
+            (& (trust.error-message (& error)))
+            "explicit anchor bad-allow: malformed usage restriction"
+            "invalid restriction diagnostic")])
+      (expect-error
+        (add-restricted "bad-deny" bad-deny limits)
+        "invalid-restriction"
+        "explicit:bad-deny"
+        "truncated EKU deny-list rejected"))
     unit))
 
 ;; Fake bundle files. Decimal digit i of `scenario` (from the left, four
@@ -473,7 +568,10 @@
             (> (trust.count (& set)) 0)
             "host system bundle has anchors")]
         [(trust.AnchorsErr error)
-          (test.assert-true false (trust.error-message (& error)))]))
+          (match error.kind
+            ;; An image without ca-certificates has no bundle.
+            [(trust.Unavailable) unit]
+            [_ (test.assert-true false (trust.error-message (& error)))])]))
     unit))
 
 (define (main) : i64

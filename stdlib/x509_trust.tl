@@ -9,8 +9,9 @@
 ;# To replace system anchors, do not load them. No source wins implicitly.
 ;#
 ;# Sets deduplicate by exact DER: the first copy keeps its source and gains the
-;# restrictions of every later copy. Each restriction applies on its own, so a
-;# duplicate never widens trust. Loads are atomic: an error returns no set.
+;# restrictions of every later copy that it does not already carry. Each
+;# restriction applies on its own, so a duplicate never widens trust. Loads are
+;# atomic: an error returns no set.
 ;# Diagnostics name the source label or path and never contain certificate
 ;# bytes. Trust-anchor parsing admits a zero serial (`x509.Limits.zero-serial`)
 ;# because deployed roots use it; every other strict DER rule still applies.
@@ -41,14 +42,17 @@
 (import stdlib.x509)
 (import (vector.vector pem.Block core) as pem_blocks)
 
-;: Certificate parse limits, anchor count, per-input bytes and total DER bytes.
+;: Certificate parse limits, anchor count, per-input bytes, total DER bytes
+;: and distinct restrictions per anchor.
 (defstruct Limits
   (certificate x509.Limits)
   (max-anchors i64)
   (max-input-bytes i64)
-  (max-total-bytes i64))
+  (max-total-bytes i64)
+  (max-restrictions i64))
 
-;: 1024 anchors, 8 MiB per input and 16 MiB of anchor DER in total.
+;: 1024 anchors, 8 MiB per input, 16 MiB of anchor DER in total and 16
+;: restrictions per anchor.
 (define (default-limits) : Limits
   (let
     [certificate : x509.Limits (x509.default-limits)]
@@ -56,7 +60,7 @@
     (set! certificate.pem.max-certificates 1024)
     (set! certificate.pem.max-input-bytes 8388608)
     (set! certificate.pem.max-total-bytes 8388608)
-    (Limits certificate 1024 8388608 16777216)))
+    (Limits certificate 1024 8388608 16777216 16)))
 
 ;: Validate every budget before any input is read.
 (define (limits-valid? [limits : Limits]) : bool
@@ -64,7 +68,8 @@
     (x509.limits-valid? limits.certificate)
     (>= limits.max-anchors 0)
     (>= limits.max-input-bytes 0)
-    (>= limits.max-total-bytes 0)))
+    (>= limits.max-total-bytes 0)
+    (>= limits.max-restrictions 0)))
 
 ;: Where an anchor or error came from: a caller label, a caller file path, or
 ;: a Linux system bundle path.
@@ -74,7 +79,8 @@
   (LinuxBundle String))
 
 ;: Store-attached usage restrictions; an anchor with none is unrestricted.
-;: Explicit and Linux bundle anchors carry none; a store reader attaches them.
+;: Explicit and Linux bundle anchors carry none; a store reader or a caller of
+;: `add` attaches them. An anchor holds each distinct restriction once.
 ;: `EkuAllow` holds the exact DER `SEQUENCE OF OBJECT IDENTIFIER` of an allow
 ;: list (empty allows nothing). `EkuDeny` lists usages the anchor must not
 ;: serve. `DisallowedAfter` is a Windows FILETIME (100 ns ticks since
@@ -107,8 +113,11 @@
 ;: Load failure categories. `Unavailable` means no store exists; a store that
 ;: exists but is `Empty` is a different result. `Malformed` carries the DER
 ;: error and the zero-based certificate index (-1 for framing).
+;: `InvalidRestriction` is an EKU restriction that is not a DER
+;: `SEQUENCE OF OBJECT IDENTIFIER`.
 (defenum FailureKind
   (InvalidLimit)
+  (InvalidRestriction)
   (Unavailable)
   (PermissionDenied)
   (Unreadable i64)
@@ -210,27 +219,6 @@
           (when (not inner.failed) (der.oid! list (&mut inner) oid))))
       (and (not state.failed) (not inner.failed)))))
 
-;: True when a validated SEQUENCE OF OID contains the OID content bytes `oid`.
-(define (oid-list-has? [list : (& bytes)] [oid : (& bytes)]) : bool
-  (let
-    [state : der.Cursor (der.cursor 0 (byte_buf.bytes-length list))]
-    [outer : der.Tlv (der.read! list (&mut state))]
-    [inner : der.Cursor (der.cursor outer.content outer.end)]
-    (while (and
-      (not state.failed)
-      (not inner.failed)
-      (< inner.position inner.end))
-      (let
-        [entry : der.Range (der.contents (der.read! list (&mut inner)))]
-        (when
-          (and
-            (not inner.failed)
-            (bytes-equal?
-              (byte_buf.bytes-slice-view list entry.start entry.length)
-              oid))
-          (return true))))
-    false))
-
 ;: Index of the anchor whose certificate DER equals `der-bytes`, or -1.
 (define (find-der [set : (& set Anchors)] [der-bytes : (& bytes)]) : i64
   (let
@@ -243,8 +231,60 @@
         (return index)))
     -1))
 
+;: Structural equality of two restrictions.
+(define (restriction-equal? [left : (& Restriction)] [right : (& Restriction)]) : bool
+  (match left
+    [(EkuAllow a)
+      (match right
+        [(EkuAllow b)
+          (bytes-equal? (byte_buf.as-bytes a) (byte_buf.as-bytes b))]
+        [_ false])]
+    [(EkuDeny a)
+      (match right
+        [(EkuDeny b) (bytes-equal? (byte_buf.as-bytes a) (byte_buf.as-bytes b))]
+        [_ false])]
+    [(DisallowedAfter a)
+      (match right
+        [(DisallowedAfter b) (= a b)]
+        [_ false])]
+    [(Unrecognised a-id a)
+      (match right
+        [(Unrecognised b-id b)
+          (and
+            (= a-id b-id)
+            (bytes-equal? (byte_buf.as-bytes a) (byte_buf.as-bytes b)))]
+        [_ false])]))
+
+;: True when every EKU restriction in `items` is a valid OID list.
+(define (restrictions-valid? [items : (& r restrictions.Vec)]) : bool
+  (for [item items]
+    (match item
+      [(EkuAllow list)
+        (unless (oid-list-valid? (byte_buf.as-bytes list)) (return false))]
+      [(EkuDeny list)
+        (unless (oid-list-valid? (byte_buf.as-bytes list)) (return false))]
+      [_ unit]))
+  true)
+
+;: Append copies of the restrictions of `extra` that `target` lacks. Returns
+;: false when `target` would hold more than `cap` restrictions.
+(define (merge-restrictions!
+  [target : (&mut t restrictions.Vec)]
+  [extra : (& e restrictions.Vec)]
+  [cap : i64]) : bool
+  (for [item extra]
+    (let
+      [present : bool false]
+      (for [kept (& target)]
+        (when (restriction-equal? kept item) (set! present true)))
+      (unless
+        present
+        (when (>= (restrictions.len (& target)) cap) (return false))
+        (restrictions.push-ref! target (copy-restriction item)))))
+  true)
+
 ;: Add `anchor`, merging restrictions into an existing exact-DER duplicate.
-;: Returns false when a count or byte cap would be exceeded.
+;: Returns false when a count, byte or restriction cap would be exceeded.
 (define (insert! [set : (&mut set Anchors)] [anchor : Anchor] [limits : Limits]) : bool
   (let
     [size : i64 (byte_buf.len (& anchor.certificate.der))]
@@ -253,18 +293,27 @@
       (>= found 0)
       (let
         [items : (&mut set (Slice Anchor)) (anchors.view-mut (&mut set.items))]
-        (for [item (& anchor.restrictions)]
-          (restrictions.push!
-            (array-ref items found).restrictions
-            (copy-restriction item))))
-      (return true))
-    (when
-      (or
-        (>= (anchors.len (& set.items)) limits.max-anchors)
-        (> size (- limits.max-total-bytes set.total-bytes)))
-      (return false))
-    (set! set.total-bytes (+ set.total-bytes size))
-    (anchors.push! set.items anchor)
+        (return
+          (merge-restrictions!
+            (&mut (array-ref items found).restrictions)
+            (& anchor.restrictions)
+            limits.max-restrictions))))
+    (let
+      [owned : Anchor anchor]
+      [distinct : restrictions.Vec (restrictions.with-capacity 0)]
+      (when
+        (or
+          (>= (anchors.len (& set.items)) limits.max-anchors)
+          (> size (- limits.max-total-bytes set.total-bytes))
+          (not
+            (merge-restrictions!
+              (&mut distinct)
+              (& owned.restrictions)
+              limits.max-restrictions)))
+        (return false))
+      (set! owned.restrictions distinct)
+      (set! set.total-bytes (+ set.total-bytes size))
+      (anchors.push! set.items owned))
     true))
 
 ;: Own a copy of one restriction.
@@ -287,13 +336,16 @@
 (define (fail [kind : FailureKind] [source : Source]) : Result
   (AnchorsErr (LoadError kind source)))
 
-;: Add one parsed anchor, or fail with LimitExceeded naming its source.
+;: Add one parsed anchor with caller restrictions. Fails with
+;: InvalidRestriction for a malformed EKU list and LimitExceeded past a cap.
 (define (add [set : Anchors] [anchor : Anchor] [limits : Limits]) : Result
   (let
     [source : Source (copy-source (& anchor.source))]
-    (if (insert! (&mut set) anchor limits)
-      (AnchorsOk set)
-      (fail (LimitExceeded) source))))
+    (cond
+      [(not (restrictions-valid? (& anchor.restrictions)))
+        (fail (InvalidRestriction) source)]
+      [(insert! (&mut set) anchor limits) (AnchorsOk set)]
+      [else (fail (LimitExceeded) source)])))
 
 ;: Add one strict DER root from caller bytes, labelled for diagnostics.
 (define (load-der
@@ -404,6 +456,9 @@
         (let
           [anchor : (& extra Anchor) (& (array-ref items index))]
           [copied : restrictions.Vec (restrictions.with-capacity 0)]
+          (unless
+            (restrictions-valid? (& anchor.restrictions))
+            (return (fail (InvalidRestriction) (copy-source (& anchor.source)))))
           (for [item (& anchor.restrictions)]
             (restrictions.push! copied (copy-restriction item)))
           ;; Certificates are move-only, so the copy re-parses the exact DER.
@@ -439,7 +494,8 @@
 (define (denied-status? [status : i64]) : bool
   (cfg windows (= status 5) (= status 13)))
 
-;: Read `path` through the host filesystem, refusing files over `cap` bytes.
+;: Read `path` through the host filesystem, refusing files over `cap` bytes
+;: and anything that is not a regular file (a FIFO would block the read).
 ;: Symlinks are followed as by a normal open.
 (define (host-read [path : String] [cap : i64]) : FileRead
   (let
@@ -448,6 +504,7 @@
       [(io.status-expected-absence? probe.status) (FileMissing)]
       [(denied-status? probe.status) (FileDenied)]
       [(!= probe.status 0) (FileFailed probe.status)]
+      [(!= probe.kind fs.fs-file-kind-regular-code) (FileFailed -1)]
       [(> probe.size cap) (FileTooLarge)]
       [else
         (match (io.try-read-file (& path))
@@ -511,6 +568,7 @@
     [what : String
       (match (& error.kind)
         [(InvalidLimit) "invalid limits"]
+        [(InvalidRestriction) "malformed usage restriction"]
         [(Unavailable) "unavailable"]
         [(PermissionDenied) "permission denied"]
         [(Unreadable _) "unreadable"]

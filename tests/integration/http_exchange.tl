@@ -1469,7 +1469,7 @@
 (define (drive-source-finish
   [pending : exchange.HttpExchangePending]
   [trailers : (& input source.HttpBodyTrailers)]
-  [steps-left : i64]) : exchange.HttpExchangeBody
+  [steps-left : i64]) : exchange.HttpExchangeHeadStep
   (test.assert-true (> steps-left 0) "terminal exchange progress")
   (let
     [input : (exchange.HttpExchangeUploadInput input)
@@ -1483,8 +1483,9 @@
       input)
       [(HttpExchangeHeadPending _ next)
         (drive-source-finish next trailers (- steps-left 1))]
-      [(HttpExchangeResponse stream) stream]
-      [_ (io.panic "source finish did not reach a response")])))
+      [(HttpExchangeResponse stream) (exchange.HttpExchangeResponse stream)]
+      [(HttpExchangeHeadFailed error) (exchange.HttpExchangeHeadFailed error)]
+      [_ (io.panic "unexpected informational response at source finish")])))
 
 (define (drive-source
   [pending : exchange.HttpExchangePending]
@@ -1492,12 +1493,20 @@
   [stage : (&mut staging byte_buf.ByteBuf)]
   [need-input? : bool]
   [staged-size : i64]
-  [steps-left : i64]) : exchange.HttpExchangeBody
+  [cancel-after-first-byte? : bool]
+  [steps-left : i64]) : exchange.HttpExchangeHeadStep
   (test.assert-true (> steps-left 0) "source exchange progress")
   (let
     [counts (exchange.exchange-head-counts (& pending))]
     [progress (source.source-counts live)]
     [remaining : i64 (- progress.produced counts.request-payload-consumed)]
+    (when
+      (and cancel-after-first-byte? (= counts.request-payload-accepted 1))
+      (return
+        (exchange.exchange-upload-step
+          pending
+          (exchange.HttpExchangeCancel)
+          (exchange.HttpExchangeUploadPoll))))
     (test.assert-true
       (and (>= remaining 0) (<= remaining staged-size))
       "committed bytes still staged")
@@ -1553,9 +1562,11 @@
               [(HttpExchangeUploadInput) true]
               [_ false])
             new-size
+            cancel-after-first-byte?
             (- steps-left 1))]
-        [(HttpExchangeResponse stream) stream]
-        [_ (io.panic "source upload did not reach a response")]))))
+        [(HttpExchangeResponse stream) (exchange.HttpExchangeResponse stream)]
+        [(HttpExchangeHeadFailed error) (exchange.HttpExchangeHeadFailed error)]
+        [_ (io.panic "unexpected informational response during source upload")]))))
 
 (define (source-wire-fixture
   [attempt : (source.HttpBodySource input)]
@@ -1595,13 +1606,14 @@
   (let
     [scratch : byte_buf.ByteBuf
       (byte_buf.from-array (__tl_make-array u8 stage-cap))]
-    [stream : exchange.HttpExchangeBody
+    [result : exchange.HttpExchangeHeadStep
       (drive-source
         (started (start-upload headers intent frame-cap))
         (&mut attempt)
         (&mut scratch)
         false
         0
+        false
         512)]
     [progress (source.source-counts (& attempt))]
     (test.assert-i64-eq
@@ -1621,9 +1633,117 @@
           1
           "finished attempt was already closed")]
       [_ (io.panic "source close failed")])
-    (exchange.exchange-abandon-body stream)
+    (match result
+      [(HttpExchangeResponse stream) (exchange.exchange-abandon-body stream)]
+      [_ (io.panic "source upload did not reach a response")])
     (test.assert-i64-eq script-close-calls 1 "source exchange closes once")
     (assert-request expected)))
+
+(define source-close-calls : i64
+  0)
+
+(define (failure-source-fill [_context : i64] [output : (&mut bytes)]) : source.HttpBodyProducerFill
+  (let
+    [data (byte_buf.str-as-bytes "hello")]
+    (test.assert-i64-eq
+      (byte_buf.bytes-mut-length output)
+      5
+      "source fill offer")
+    (for [index (iterator.range 0 5)]
+      (byte_buf.bytes-set! output index (byte_buf.bytes-ref data index)))
+    (source.HttpBodyProduced 5)))
+
+(define (failure-source-finish [_context : i64]) : source.HttpBodyProducerFinish
+  (io.panic "interrupted source must never finalize"))
+
+(define (failure-source-close [context : i64]) : u16
+  (test.assert-i64-eq context 17 "source close context")
+  (set! source-close-calls (+ source-close-calls 1))
+  (cast 73 : u16))
+
+(define (source-failure-fixture [canceled? : bool]) : unit
+  (reset-script "" 0)
+  (set! source-close-calls 0)
+  (set! script-final-after-bytes 256)
+  (set! script-write-limit 1)
+  (let
+    [plan (http.HttpRequestPlanFixed 5)]
+    [prefix : String
+      "POST / HTTP/1.1\r\nHost: example.test\r\nContent-Length: 5\r\n\r\nh"]
+    [scratch (byte_buf.from-string "dirty")]
+    (unless
+      canceled?
+      (set! script-write-event-at (+ (string-length prefix) 1))
+      (set!
+        script-write-event
+        (exchange.HttpExchangeTerminal (body.HttpBodyIoFailure))))
+    (match (unsafe
+      (source.body-custom
+        (source.body-descriptor
+          (& plan)
+          (source.default-source-limits)
+          (http.HttpHeaderSensitive))
+        17
+        failure-source-fill
+        failure-source-finish
+        failure-source-close))
+      [(HttpBodySourceReady attempt)
+        (match (drive-source
+          (started
+            (start-upload (request-headers) (http.HttpRequestBodyFixed 5) 2))
+          (&mut attempt)
+          (&mut scratch)
+          false
+          0
+          canceled?
+          512)
+          [(HttpExchangeHeadFailed error)
+            (test.assert-true
+              (match error.phase
+                [(HttpExchangeRequestBody) true]
+                [_ false])
+              "interrupted in the request body")
+            (test.assert-true
+              (match error.cause
+                [(HttpExchangeTransport (HttpBodyCancelled)) canceled?]
+                [(HttpExchangeTransport (HttpBodyIoFailure)) (not canceled?)]
+                [_ false])
+              "expected primary interruption")
+            (test.assert-i64-eq
+              error.counts.request-payload-accepted
+              1
+              "one payload byte accepted")
+            (test.assert-i64-eq
+              error.counts.request-payload-consumed
+              2
+              "second payload byte remained queued")
+            (test.assert-true
+              (match error.retry-evidence
+                [(HttpExchangeBytesMayBeObserved) true]
+                [_ false])
+              "accepted prefix remains visible")
+            (let
+              [progress (source.source-counts (& attempt))]
+              (test.assert-i64-eq progress.fills 1 "no refill after acceptance")
+              (test.assert-i64-eq
+                progress.finalizes
+                0
+                "interruption skips finish"))
+            (assert-bytes (byte_buf.as-bytes (& scratch)) "hello")
+            (source.body-wipe! (byte_buf.as-mut-bytes (&mut scratch)))
+            (for [index (iterator.range 0 (byte_buf.len (& scratch)))]
+              (test.assert-i64-eq
+                (cast (byte_buf.ref (& scratch) index) : i64)
+                0
+                "interrupted source staging wiped"))
+            (match (source.body-close attempt)
+              [(HttpBodyCloseError 73) unit]
+              [_ (io.panic "expected the source cleanup error")])]
+          [_ (io.panic "expected an interrupted source exchange")])]
+      [_ (io.panic "failure source rejected")])
+    (assert-request prefix)
+    (test.assert-i64-eq source-close-calls 1 "source closes once")
+    (test.assert-i64-eq script-close-calls 1 "failed exchange closes once")))
 
 (define (source-upload-fixtures) : unit
   (let
@@ -1758,4 +1878,6 @@
   (upload-wire-fixture true true 3)
   (upload-terminal-fixtures)
   (source-upload-fixtures)
+  (source-failure-fixture true)
+  (source-failure-fixture false)
   42)

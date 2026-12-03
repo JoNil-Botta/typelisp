@@ -45,6 +45,7 @@
     [limits (body.default-source-limits)]
     [none (body.body-descriptor (& absent) limits (http.HttpHeaderPublic))]
     [empty (body.body-descriptor (& zero) limits (http.HttpHeaderPublic))]
+    [nonempty (body.body-descriptor (& exact) limits (http.HttpHeaderPublic))]
     [chunked (body.body-descriptor (& unknown) limits (http.HttpHeaderPublic))]
     [steps : (Array body.HttpBodyScriptStep 1) (array (body.HttpBodyScriptEnd))]
     [done (body.HttpBodyProducerTrailers (http.headers-empty))]
@@ -71,11 +72,27 @@
       [(HttpBodyNoBody) unit]
       [_ (io.panic "missing no-body capability")])
     (match (body.body-one-shot empty)
-      [(HttpBodyTrivialZero _) unit]
+      [(HttpBodyTrivialZero) unit]
       [_ (io.panic "missing exact-zero capability")])
+    (match (body.body-one-shot nonempty)
+      [(HttpBodyOneShot descriptor)
+        (test.assert-true
+          (body.body-matches-plan? (& descriptor) (& exact))
+          "nonempty exact descriptor stays one shot")]
+      [_ (io.panic "nonempty exact body must be one shot")])
     (match (body.body-one-shot chunked)
       [(HttpBodyOneShot _) unit]
       [_ (io.panic "missing one-shot capability")])
+    (match (body.body-bytes-factory
+      (buf.str-as-bytes "")
+      limits
+      (http.HttpHeaderPublic)
+      1)
+      [(HttpBodyFactoryReady factory (HttpBodyTrivialZero))
+        (match (body.body-factory-close factory)
+          [(HttpBodyClosed) unit]
+          [_ (io.panic "empty bytes factory close failed")])]
+      [_ (io.panic "empty bytes factory must yield exact-zero capability")])
     (with
       ([a (ready (body.body-empty none)) body.cleanup-body-source]
         [b (ready (body.body-empty empty)) body.cleanup-body-source]
@@ -179,25 +196,37 @@
   (set! callback-order 0)
   (set! callback-creates 0))
 
-(define (assert-scrubbed [output : (& buf.ByteBuf)]) : unit
+(define (assert-staging-prefix [output : (& buf.ByteBuf)] [cleared : i64]) : unit
   (for [index (iterator.range 0 (buf.len output))]
     (test.assert-i64-eq
       (cast (buf.ref output index) : i64)
-      0
-      "uncommitted sensitive bytes wiped")))
+      (if (< index cleared)
+        0
+        (cast (buf.bytes-ref (buf.str-as-bytes "dirty") index) : i64))
+      "only the offered sensitive bytes are wiped")))
 
 (define (failed-fill-fixtures) : unit
   (let
     [plan (http.HttpRequestPlanFixed 1)]
+    [longer (http.HttpRequestPlanFixed 3)]
+    [limits (body.default-source-limits)]
     [descriptor
-      (body.body-descriptor
-        (& plan)
-        (body.default-source-limits)
-        (http.HttpHeaderSensitive))]
+      (body.body-descriptor (& plan) limits (http.HttpHeaderSensitive))]
+    [capped
+      (begin
+        (set! limits.max-fill-bytes 2)
+        (body.body-descriptor (& longer) limits (http.HttpHeaderSensitive)))]
     (for [mode (iterator.range 0 9)]
       (reset-callback mode)
       (with
-        ([live (ready (open-custom descriptor 1)) body.cleanup-body-source])
+        ([live
+            (ready
+              (open-custom
+                (if (= mode 4)
+                  capped
+                  descriptor)
+                1))
+            body.cleanup-body-source])
         (let
           [out (buf.from-string "dirty")]
           [signal
@@ -232,9 +261,11 @@
                   (test.assert-true
                     (and (>= mode 5) (<= mode 7))
                     "cancellation")]
-                [_ (io.panic "wrong source error")])
-              (unless (= mode 5) (assert-scrubbed (& out)))]
+                [_ (io.panic "wrong source error")])]
             [_ (io.panic "unexpected fill result")])
+          (assert-staging-prefix
+            (& out)
+            (cond [(= mode 4) 2] [(= mode 5) 0] [else 1]))
           (test.assert-i64-eq
             callback-fills
             (cond [(= mode 1) 2] [(= mode 5) 0] [else 1])
@@ -254,6 +285,26 @@
         callback-order
         1
         "explicit and lexical cleanup run once"))))
+
+(define (sensitive-eof-probe-fixture) : unit
+  (reset-callback 1)
+  (let
+    [plan (http.HttpRequestPlanFixed 1)]
+    [descriptor
+      (body.body-descriptor
+        (& plan)
+        (body.default-source-limits)
+        (http.HttpHeaderSensitive))]
+    [out (buf.from-string "dirty")]
+    (with
+      ([live (ready (open-custom descriptor 1)) body.cleanup-body-source])
+      (match (fill (&mut live) (&mut out))
+        [(HttpBodyFillOk 1) unit]
+        [_ (io.panic "expected the exact byte before probing")])
+      (set! callback-mode 0)
+      (match (fill (&mut live) (&mut out))
+        [(HttpBodyFillEnd) (assert-staging-prefix (& out) 1)]
+        [_ (io.panic "expected a sensitive EOF probe")]))))
 
 (define (leave-early [source : (body.HttpBodySource input)]) : i64
   (with
@@ -823,6 +874,7 @@
 (define (main) : i64
   (empty-fixtures)
   (failed-fill-fixtures)
+  (sensitive-eof-probe-fixture)
   (terminal-fixtures)
   (check-factory-errors)
   (check-factory-cleanup)

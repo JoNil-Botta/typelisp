@@ -409,7 +409,8 @@
       [(BodyBackendClosed) (HttpBodyProducerFailure (cast 0 : u16))])))
 
 ;: Fill caller-owned, empty staging. The source retains no scratch borrow.
-;: A positive result commits exactly that prefix. No fill follows explicit end.
+;: A positive result commits exactly that prefix. On sensitive fills, discarded
+;: bytes are cleared within the offered prefix. No fill follows explicit end.
 (define (body-fill!
   [source : (&mut (HttpBodySource input))]
   [output : (&mut output bytes)]
@@ -464,7 +465,9 @@
                   (if (and (>= exact 0) (< produced exact))
                     (HttpBodyUnderproduced)
                     (begin
-                      (source-wipe-uncommitted! sensitivity output)
+                      (source-wipe-uncommitted!
+                        sensitivity
+                        (buf.bytes-mut-slice-view output 0 offered))
                       (set! source.phase (BodyEnding))
                       (return (HttpBodyFillEnd))))]
                 [(HttpBodyProduced count)
@@ -483,7 +486,9 @@
                           (- offered count)))
                       (set! source.counts.produced (+ produced count))
                       (return (HttpBodyFillOk count))])])])]
-        (source-wipe-uncommitted! sensitivity output)
+        (source-wipe-uncommitted!
+          sensitivity
+          (buf.bytes-mut-slice-view output 0 offered))
         (source-fill-error source error)))))
 
 ;: A terminal trailer list with no implicit formatting path.
@@ -662,10 +667,11 @@
   replay.descriptor)
 
 ;: Body policy can carry a replay token and descriptor without invoking a producer.
+;: HttpBodyTrivialZero denotes exact-length-zero framing and carries no descriptor.
 (defenum HttpBodyCapability
   (:lifetimes input)
   (HttpBodyNoBody)
-  (HttpBodyTrivialZero (HttpBodyDescriptor input))
+  (HttpBodyTrivialZero)
   (HttpBodyOneShot (HttpBodyDescriptor input))
   (HttpBodyReplay (HttpBodyReplayPolicy input)))
 
@@ -674,7 +680,7 @@
     input)
   (match (& descriptor.framing)
     [(HttpBodyNone) (HttpBodyNoBody)]
-    [(HttpBodyExact 0) (HttpBodyTrivialZero descriptor)]
+    [(HttpBodyExact 0) (HttpBodyTrivialZero)]
     [_ (HttpBodyOneShot descriptor)]))
 
 ;: Raw context and cleanup for an exclusively adopted replay factory.
@@ -792,7 +798,7 @@
         (HttpBodyFactory descriptor backend generation 0 max-creates)
         (match (& descriptor.framing)
           [(HttpBodyNone) (HttpBodyNoBody)]
-          [(HttpBodyExact 0) (HttpBodyTrivialZero descriptor)]
+          [(HttpBodyExact 0) (HttpBodyTrivialZero)]
           [_
             (HttpBodyReplay
               (HttpBodyReplayPolicy (HttpBodyReplayToken generation) descriptor))])))))

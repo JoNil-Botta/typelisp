@@ -20458,10 +20458,6 @@
       (+= index 1))
     ok))
 
-;; `rotateLoop`. Innermost loops first, so an outer rotation moves whole inner
-;; runs. Each loop's run is rotated left past its exiting block, which lands
-;; that block at the bottom and makes the old bottom -- the latch -- adjacent to
-;; the header.
 ;; May a block that ends in its own `jmp` go at position `p`, between the
 ;; blocks now at p - 1 and p, without costing a fall-through? Not when the left
 ;; one falls through with no terminator or names the right one as a successor.
@@ -20474,47 +20470,80 @@
       (not (= (array-ref st.term-kind left) 0))
       (not (compiler-backend-placement-succ? st left (array-ref st.order p))))))
 
+;; The block a gather may move, given as its jump target, or -1: a block of
+;; moves ending in a `jmp` (kind 1) whose target lies earlier, is not the
+;; header -- so a latch is never one -- and has the same innermost loop.
+(define (compiler-backend-placement-gather-target
+  [st : (& st CompilerBackendPlacement)]
+  [b : i64]) : i64
+  (let
+    [h : i64 (array-ref st.inner b)]
+    [off : i64 (array-ref st.succ-off b)]
+    (if (and
+      (>= h 0)
+      (= (array-ref st.term-kind b) 1)
+      (= (- (array-ref st.succ-off (+ b 1)) off) 1))
+      (let
+        [t : i64 (array-ref st.succ-buf off)]
+        (if (and (< t b) (not (= t h)) (= (array-ref st.inner t) h))
+          t
+          (- 0 1)))
+      (- 0 1))))
+
 ;; Bring a loop member the front end left outside its loop's run back into it:
-;; a block of moves ending in a `jmp` (kind 1) -- the boundary block a
-;; register-allocation rewrite such as loop parking splices onto an edge and
-;; appends to the function -- whose jump target is in the same innermost loop.
-;; Without this the loop is not one run and rotation leaves its latch jumping
-;; back to the header. Layout is free here: the register plan is already
-;; fixed, and the emitter places a `jmp` wherever a target is not the next
-;; block.
+;; a `gather-target` block -- the boundary block a register-allocation rewrite
+;; such as loop parking splices onto an edge and appends to the function --
+;; that comes after every other member of its loop except blocks of that same
+;; shape. Without this the loop is not one run and rotation leaves its latch
+;; jumping back to the header. Layout is free here: the register plan is
+;; already fixed, and the emitter places a `jmp` wherever a target is not the
+;; next block.
 ;;
-;; The block goes just before its target, after any gathered there already,
-;; so that it, or the last of them, falls into it. When that slot would cost
-;; the block before it its fall-through, it goes into the first free slot after
-;; the target that still follows a block of the same loop. A candidate is a
-;; block whose left neighbour is outside its loop -- a latch, which jumps back
-;; from inside the run, is never one -- that jumps backward to a block other
-;; than the header, and is past the shrink-wrap prefix [0, pinned). Runs
-;; first, on the identity order.
+;; The block goes just before its target, ahead of any gathered there already,
+;; so that the last of them falls into it. When that slot would cost the block
+;; before it its fall-through, it goes into the first free slot after the
+;; target that still follows a block of the same loop. Neither end may be in
+;; the shrink-wrap prefix [0, pinned), and the block before the mover must not
+;; fall into it. Runs first, on the identity order; its member walks stamp the
+;; generations above `generation-base`.
 (define (compiler-backend-placement-gather!
   [st : (&mut st CompilerBackendPlacement)]
+  [nest : (& nest compiler_regalloc.CompilerRegLoopNest)]
+  [header-count : i64]
+  [generation-base : i64]
   [pinned : i64]) : unit
   (let
     [n : i64 st.count]
+    ;; per header: its last member in the input order that is not itself a
+    ;; block a gather would move
+    [last : (__tl_dyn-array i64) (__tl_make-array i64 n)]
+    (for [i (iterator.range 0 header-count)]
+      (let
+        [h : i64 (compiler_regalloc.compiler-reg-loop-nest-header nest i)]
+        [total : i64
+          (compiler_regalloc.compiler-reg-loop-nest-header-members!
+            nest
+            h
+            (+ generation-base i 1))]
+        (set! (array-ref last h) h)
+        (for [m (iterator.range 0 total)]
+          (let
+            [q : i64 (array-ref nest.members m)]
+            (when
+              (and
+                (> q (array-ref last h))
+                (< (compiler-backend-placement-gather-target st q) 0))
+              (set! (array-ref last h) q))))))
     (for [b (iterator.range 1 n)]
       (let
         [h : i64 (array-ref st.inner b)]
-        [off : i64 (array-ref st.succ-off b)]
+        [t : i64 (compiler-backend-placement-gather-target st b)]
         (when
-          (and
-            (>= h 0)
-            (= (array-ref st.term-kind b) 1)
-            (= (- (array-ref st.succ-off (+ b 1)) off) 1))
+          (and (>= t 0) (> t pinned) (> b (array-ref last h)))
           (let
-            [t : i64 (array-ref st.succ-buf off)]
             [from : i64 (array-ref st.pos b)]
             (when
               (and
-                (> t pinned)
-                (< t b)
-                (not (= t h))
-                (= (array-ref st.inner t) h)
-                (not (= (array-ref st.inner (array-ref st.order (- from 1))) h))
                 (not
                   (= (array-ref st.term-kind (array-ref st.order (- from 1))) 0))
                 (not
@@ -20549,6 +20578,10 @@
                   (set! (array-ref st.pos b) dest)
                   (set! (array-ref st.gathered b) true))))))))))
 
+;; `rotateLoop`. Innermost loops first, so an outer rotation moves whole inner
+;; runs. Each loop's run is rotated left past its exiting block, which lands
+;; that block at the bottom and makes the old bottom -- the latch -- adjacent to
+;; the header.
 (define (compiler-backend-placement-rotate!
   [st : (&mut st CompilerBackendPlacement)]
   [nest : (& nest compiler_regalloc.CompilerRegLoopNest)]
@@ -20842,14 +20875,19 @@
       (&mut sorted)
       size
       header-count)
+    ;; Each walk stamps the nest with its own generations: loop-info! [1, 2h],
+    ;; exit sinking (2h, 4h] -- its sink point's spans, then its own walk --
+    ;; rotation (4h, 6h), gathering above 6h.
     (when
       rotate?
       (for [i (iterator.range 0 st.count)]
         (set! (array-ref st.pos i) i))
-      (compiler-backend-placement-gather! (&mut st) pinned))
-    ;; Each walk stamps the nest with its own generations: loop-info! [1, 2h],
-    ;; exit sinking (2h, 4h] -- its sink point's spans, then its own walk --
-    ;; rotation above 4h.
+      (compiler-backend-placement-gather!
+        (&mut st)
+        nest
+        header-count
+        (* 6 (+ header-count 1))
+        pinned))
     (when
       sink?
       (compiler-backend-placement-sink-exits!

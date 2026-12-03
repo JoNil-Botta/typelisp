@@ -6,9 +6,10 @@ set -eu
 # them side by side instead of one 35+ minute gate:
 #
 #   affected-map       the tests/cli/ci-affected map audit (Linux)
-#   cli-transcripts-1  the tests/cli/public-*.cases transcripts, groups 1 to 3;
+#   cli-transcripts-1  the tests/cli/public-*.cases transcripts, groups 1 to 4;
 #   cli-transcripts-2  together they cover every public-*.cases file exactly
 #   cli-transcripts-3  once (cli_transcripts_inventory)
+#   cli-transcripts-4
 #   corpora            package artifact freshness, the LSP and REPL corpora of
 #                      tests/public-tools, and the SPEC.md metadata examples
 #
@@ -21,7 +22,8 @@ usage() {
     cat >&2 <<'EOF'
 usage: scripts/verify-public-tools.sh PART
 PART is one of the gate parts of scripts/ci-gates.d/*.tsv: affected-map,
-cli-transcripts-1, cli-transcripts-2, cli-transcripts-3 or corpora.
+cli-transcripts-1, cli-transcripts-2, cli-transcripts-3, cli-transcripts-4 or
+corpora.
 EOF
     exit 2
 }
@@ -85,34 +87,37 @@ cli_transcripts_files() {
             ;;
         3)
             printf '%s\n' \
-                tests/cli/public-check.cases \
-                tests/cli/public-parse-budget.cases \
-                tests/cli/public-loader-import-identity.cases \
-                tests/cli/public-cold-generated-import.cases \
-                tests/cli/public-target-cfg.cases \
-                tests/cli/public-compile-events.cases \
-                tests/cli/public-cli-events.cases \
-                tests/cli/public-compiler-telemetry.cases \
-                tests/cli/public-doc-events.cases \
-                tests/cli/public-package-operation-events.cases \
-                tests/cli/public-run-events.cases \
-                tests/cli/public-root-read.cases \
-                tests/cli/public-include-permission.cases \
-                tests/cli/public-fmt-doc.cases \
-                tests/cli/public-tool-diagnostic-codes.cases \
-                tests/cli/public-lint.cases \
-                tests/cli/public-lint-extra-tli.cases \
-                tests/cli/public-lint-extra-tli-errors.cases \
-                tests/cli/public-help.cases \
-                tests/cli/public-prebuilt-stdlib.cases \
-                tests/cli/public-extra-tli-generated.cases \
-                tests/cli/public-extra-tli-replay-owner.cases \
-                tests/cli/public-lsp.cases \
-                tests/cli/public-config-show.cases \
-                tests/cli/public-cache-query.cases \
+                tests/cli/public-check.cases
+            ;;
+        4)
+            printf '%s\n' \
                 tests/cli/public-resolved-config.cases \
+                tests/cli/public-config-show.cases \
+                tests/cli/public-prebuilt-stdlib.cases \
+                tests/cli/public-run-events.cases \
+                tests/cli/public-extra-tli-generated.cases \
+                tests/cli/public-loader-import-identity.cases \
+                tests/cli/public-lint.cases \
+                tests/cli/public-tool-diagnostic-codes.cases \
                 tests/cli/public-expand.cases \
-                tests/cli/public-test-name.cases
+                tests/cli/public-include-permission.cases \
+                tests/cli/public-cli-events.cases \
+                tests/cli/public-doc-events.cases \
+                tests/cli/public-target-cfg.cases \
+                tests/cli/public-compiler-telemetry.cases \
+                tests/cli/public-compile-events.cases \
+                tests/cli/public-cache-query.cases \
+                tests/cli/public-lint-extra-tli.cases \
+                tests/cli/public-root-read.cases \
+                tests/cli/public-cold-generated-import.cases \
+                tests/cli/public-extra-tli-replay-owner.cases \
+                tests/cli/public-fmt-doc.cases \
+                tests/cli/public-lint-extra-tli-errors.cases \
+                tests/cli/public-test-name.cases \
+                tests/cli/public-parse-budget.cases \
+                tests/cli/public-package-operation-events.cases \
+                tests/cli/public-help.cases \
+                tests/cli/public-lsp.cases
             ;;
         *) usage ;;
     esac
@@ -122,7 +127,7 @@ cli_transcripts_files() {
 # that joins no group must fail here instead of leaving CI silently.
 cli_transcripts_inventory() {
     for _cli_file in tests/cli/public-*.cases; do
-        _cli_parts=$({ cli_transcripts_files 1; cli_transcripts_files 2; cli_transcripts_files 3; } |
+        _cli_parts=$({ cli_transcripts_files 1; cli_transcripts_files 2; cli_transcripts_files 3; cli_transcripts_files 4; } |
             grep -cxF "$_cli_file" || true)
         [ "$_cli_parts" = 1 ] ||
             fail "$_cli_file belongs to $_cli_parts transcript groups; a public-*.cases file belongs to exactly one cli-transcripts part"
@@ -144,7 +149,7 @@ verify_cli_transcripts() {
 if [ "$PART" != corpora ]; then
     case "$PART" in
         affected-map) verify_affected_map ;;
-        cli-transcripts-1 | cli-transcripts-2 | cli-transcripts-3)
+        cli-transcripts-1 | cli-transcripts-2 | cli-transcripts-3 | cli-transcripts-4)
             verify_cli_transcripts "${PART#cli-transcripts-}" ;;
         *) usage ;;
     esac

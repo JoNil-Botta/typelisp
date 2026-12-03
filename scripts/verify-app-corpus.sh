@@ -24,6 +24,8 @@ ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"
 GATE_FAIL_PREFIX="app-corpus: "
 . "$ROOT/scripts/lib-gate.sh"
+. "$ROOT/scripts/lib-bounded-pool.sh"
+BOUNDED_POOL_LABEL=app-corpus
 
 if [ -z "${TYPELISP_BIN:-}" ]; then
     fail "TYPELISP_BIN must name the compiler under test"
@@ -44,6 +46,15 @@ esac
 MANIFEST=tests/apps/scenarios.tsv
 OUT=${APP_CORPUS_OUT:-$ROOT/target/app-corpus}
 SCENARIO_MEMORY_MIB=${APP_CORPUS_SCENARIO_MEMORY_MIB:-1024}
+APP_CORPUS_WORKERS=${APP_CORPUS_WORKERS:-4}
+case "$SCENARIO_MEMORY_MIB" in
+    "" | *[!0-9]* | 0*) fail "invalid APP_CORPUS_SCENARIO_MEMORY_MIB: $SCENARIO_MEMORY_MIB" ;;
+esac
+case "$APP_CORPUS_WORKERS" in
+    1 | 2 | 3 | 4 | 5 | 6 | 7 | 8) ;;
+    *) fail "invalid APP_CORPUS_WORKERS: $APP_CORPUS_WORKERS (expected 1-8)" ;;
+esac
+APP_CORPUS_POOL_BUDGET_MIB=$((APP_CORPUS_WORKERS * SCENARIO_MEMORY_MIB))
 rm -rf "$OUT"
 mkdir -p "$OUT"
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/typelisp-apps.XXXXXX")
@@ -114,8 +125,71 @@ report_field() {
     sed -n "s/^$1=//p" "$2" 2>/dev/null | head -n 1
 }
 
+# Resolve and build (if needed) the native codegen-cases runner once before
+# starting the scenario pool so each pooled scenario skips re-hashing the
+# runner and stdlib source trees.
+unset CODEGEN_CASES_RUNNER_BIN || true
+CODEGEN_CASES_RUNNER_BIN=$(sh scripts/verify-codegen-cases.sh --print-runner-bin)
+[ -n "$CODEGEN_CASES_RUNNER_BIN" ] && [ -x "$CODEGEN_CASES_RUNNER_BIN" ] ||
+    fail "verify-codegen-cases.sh --print-runner-bin returned no executable"
+export CODEGEN_CASES_RUNNER_BIN
+
+MANIFEST_ROWS="$WORK/manifest.rows"
+manifest_rows > "$MANIFEST_ROWS"
+POOL_DIR="$WORK/pool"
+POOL_QUEUE="$WORK/pool.queue"
+mkdir -p "$POOL_DIR/meta" "$POOL_DIR/status" "$POOL_DIR/timing"
+: > "$POOL_QUEUE"
+
+while IFS='	' read -r scenario app hosts _workflows _owners; do
+    if [ "$hosts" != all ] && [ "$hosts" != "$HOST" ]; then
+        continue
+    fi
+    printf '%s\n' "$app" > "$POOL_DIR/meta/$scenario.app"
+    printf '%s|%s\n' "$scenario" "$SCENARIO_MEMORY_MIB" >> "$POOL_QUEUE"
+done < "$MANIFEST_ROWS"
+
+bounded_pool_run_job() {
+    _ac_scenario=$1
+    _ac_cap=$2
+    IFS= read -r _ac_app < "$POOL_DIR/meta/$_ac_scenario.app"
+    _ac_log="$OUT/$_ac_scenario.log"
+    _ac_report="$OUT/$_ac_scenario.memory"
+    _ac_replay="env -u TYPELISP_STDLIB_ROOT TYPELISP_BIN='$REPLAY_COMPILER' sh scripts/verify-codegen-cases.sh --only '$_ac_scenario' 'tests/apps/$_ac_app.cases'"
+    printf 'replay: %s\n' "$_ac_replay" > "$_ac_log"
+    _ac_status=0
+    if [ "${TYPELISP_CI_TIMING:-0}" = 1 ] && [ -n "${TYPELISP_CI_TIMING_FILE:-}" ]; then
+        scripts/run-memory-bounded.sh --limit-mib "$_ac_cap" --report "$_ac_report" -- \
+            env CODEGEN_CASES_WORKDIR="$WORK/$_ac_scenario" \
+            TYPELISP_CODEGEN_CASES_WORKERS=1 \
+            TYPELISP_CI_TIMING_FILE="$POOL_DIR/timing/$_ac_scenario.tsv" \
+            sh scripts/verify-codegen-cases.sh --only "$_ac_scenario" "tests/apps/$_ac_app.cases" \
+            >> "$_ac_log" 2>&1 < /dev/null || _ac_status=$?
+    else
+        scripts/run-memory-bounded.sh --limit-mib "$_ac_cap" --report "$_ac_report" -- \
+            env CODEGEN_CASES_WORKDIR="$WORK/$_ac_scenario" \
+            TYPELISP_CODEGEN_CASES_WORKERS=1 \
+            sh scripts/verify-codegen-cases.sh --only "$_ac_scenario" "tests/apps/$_ac_app.cases" \
+            >> "$_ac_log" 2>&1 < /dev/null || _ac_status=$?
+    fi
+    printf '%s\n' "$_ac_status" > "$POOL_DIR/status/$_ac_scenario"
+}
+
+if [ -s "$POOL_QUEUE" ]; then
+    POOL_STATE="$POOL_DIR/state"
+    bounded_pool_init "$POOL_STATE" "$APP_CORPUS_POOL_BUDGET_MIB" "$POOL_QUEUE" || {
+        KEEP_WORK=1
+        fail "scenario pool could not start"
+    }
+    bounded_pool_start "$POOL_STATE" "$APP_CORPUS_WORKERS"
+    if ! bounded_pool_join "$POOL_STATE"; then
+        KEEP_WORK=1
+        fail "scenario pool did not complete every scenario"
+    fi
+fi
+
 printf 'scenario\tapp\thost\tstatus\twall_ms\tpeak_memory_bytes\n' > "$OUT/results.tsv"
-manifest_rows | while IFS='	' read -r scenario app hosts _workflows _owners; do
+while IFS='	' read -r scenario app hosts _workflows _owners; do
     if [ "$hosts" != all ] && [ "$hosts" != "$HOST" ]; then
         printf '%s\t%s\t%s\tnot-applicable\t-\t-\n' "$scenario" "$app" "$HOST" >> "$OUT/results.tsv"
         echo "[app-corpus] n/a  $scenario (hosts: $hosts)"
@@ -124,12 +198,15 @@ manifest_rows | while IFS='	' read -r scenario app hosts _workflows _owners; do
     log="$OUT/$scenario.log"
     report="$OUT/$scenario.memory"
     replay="env -u TYPELISP_STDLIB_ROOT TYPELISP_BIN='$REPLAY_COMPILER' sh scripts/verify-codegen-cases.sh --only '$scenario' 'tests/apps/$app.cases'"
-    printf 'replay: %s\n' "$replay" > "$log"
-    status=0
-    scripts/run-memory-bounded.sh --limit-mib "$SCENARIO_MEMORY_MIB" --report "$report" -- \
-        env CODEGEN_CASES_WORKDIR="$WORK/$scenario" \
-        sh scripts/verify-codegen-cases.sh --only "$scenario" "tests/apps/$app.cases" \
-        >> "$log" 2>&1 < /dev/null || status=$?
+    if [ "${TYPELISP_CI_TIMING:-0}" = 1 ] && [ -n "${TYPELISP_CI_TIMING_FILE:-}" ] &&
+        [ -s "$POOL_DIR/timing/$scenario.tsv" ]; then
+        cat "$POOL_DIR/timing/$scenario.tsv" >> "$TYPELISP_CI_TIMING_FILE"
+    fi
+    if [ -f "$POOL_DIR/status/$scenario" ]; then
+        IFS= read -r status < "$POOL_DIR/status/$scenario" || status=1
+    else
+        status=1
+    fi
     passes=$(grep -c "^\[codegen-cases\] PASS $scenario \[" "$log" || true)
     if [ "$status" -eq 0 ] && [ "$passes" -eq 1 ] \
         && ! grep -q "^\[codegen-cases\] skip $scenario " "$log"; then
@@ -164,7 +241,7 @@ manifest_rows | while IFS='	' read -r scenario app hosts _workflows _owners; do
         mkdir -p "$OUT/$scenario.io"
         cp "$@" "$OUT/$scenario.io/"
     fi
-done
+done < "$MANIFEST_ROWS"
 
 failures=$(awk -F '\t' 'NR > 1 && $4 == "fail"' "$OUT/results.tsv" | wc -l | tr -d ' ')
 passed=$(awk -F '\t' 'NR > 1 && $4 == "pass"' "$OUT/results.tsv" | wc -l | tr -d ' ')

@@ -75013,6 +75013,44 @@
             (ResourceOwnership)
             "typecheck: with cleanup function type mismatch"))])))
 
+;; A cleanup's formal resource type FORMAL instantiated against the resource
+;; type ACTUAL it cleans up, as a call instantiates its callee's signature
+;; lifetimes (#8116): a declared cleanup's lifetimes other than `program` are
+;; its own, whatever a binding or lifetime at the use is spelled; a locally
+;; bound callable (VALUE?) owns only those no scope fixes. The others compare
+;; as they are.
+(define (tc-cleanup-param-for
+  [ctx : TcContext]
+  [env : TcTypeEnv]
+  [value? : bool]
+  [formal : (& formal ast.AstType)]
+  [actual : (& actual ast.AstType)]) : ast.AstType
+  (let
+    [collected : TcNameIdList
+      (tc-name-id-list-without-program
+        (tc-type-collect-reference-lifetimes (ast.clone-ast-type formal)))]
+    [lifetimes : ast.AstLifetimeList
+      (tc-name-id-list-to-lifetime-list
+        (if value?
+          (tc-call-value-owned-lifetimes env collected)
+          collected))]
+    (if (ast.ast-lifetime-list-empty? (& lifetimes))
+      (ast.clone-ast-type formal)
+      (match (tc-infer-call-argument-lifetime-subst
+        ctx
+        env
+        (ast.clone-ast-lifetime-list (& lifetimes))
+        Nil
+        (ast.clone-ast-type formal)
+        (ast.clone-ast-type actual)
+        false)
+        [(Ok log)
+          (tc-lifetime-subst-type
+            (tc-call-lifetime-solve env (& lifetimes) log)
+            (ast.clone-ast-type formal))]
+        ;; The shapes differ: the resource check reports it.
+        [(Err _) (ast.clone-ast-type formal)]))))
+
 (define (tc-resource-bindings
   [ctx : TcContext]
   [env : TcTypeEnv]
@@ -75084,13 +75122,21 @@
     ;; Arena ends validate the branded operand at the scope exit.
     (when
       (= end-kind (tc-arena-safe-call-kind-none))
-      (try
-        (tc-expect
-          (ast.clone-ast-type (& cleanup-param))
-          (tc-type-without-regions (tc-global-shared-view init-ty))
-          (tc-kind-message
-            (ResourceOwnership)
-            "typecheck: with cleanup function type mismatch"))))
+      (let
+        [resource-ty : ast.AstType
+          (tc-type-without-regions (tc-global-shared-view init-ty))]
+        (try
+          (tc-expect
+            (tc-cleanup-param-for
+              ctx
+              env
+              (= (tc-selected-cleanup-callee-id ctx env cleanup-box) -2)
+              (& cleanup-param)
+              (& resource-ty))
+            resource-ty
+            (tc-kind-message
+              (ResourceOwnership)
+              "typecheck: with cleanup function type mismatch")))))
     (tc-with-resource-arena-store-note!
       ctx
       env
@@ -137492,11 +137538,29 @@
     [cleanup-ty (try (tc-lookup-visible-id ctx env lookup-name))]
     [cleanup-display : String
       (ci.intern-syntax-name-text-or cleanup-name-id "<structural-name>")]
+    [resource-ty : ast.AstType (tc-type-without-regions field-ty)]
+    ;; The hook's signature lifetimes are chosen from the field (#8116).
+    [instantiated-ty : ast.AstType
+      (match (& cleanup-ty)
+        [(Func params ret)
+          (if (= (ast.ast-type-list-len params) 1)
+            (tc-fn1
+              (tc-cleanup-param-for
+                ctx
+                env
+                false
+                (&
+                  (ast.ty-node-get
+                    (ast.ast-type-list-get params 0 (ast.ast-type-id-fallback))))
+                (& resource-ty))
+              (ast.ty-node-get ret))
+            (ast.clone-ast-type (& cleanup-ty)))]
+        [_ (ast.clone-ast-type (& cleanup-ty))])]
     [_
       (try
         (tc-expect
-          cleanup-ty
-          (tc-fn1 (tc-type-without-regions field-ty) (Unit))
+          instantiated-ty
+          (tc-fn1 resource-ty (Unit))
           (tc-struct-field-cleanup-fn-mismatch-message
             (tc-global-shared-view struct-name)
             (tc-global-shared-view field-name)
@@ -140827,6 +140891,7 @@
   [lease : (& lease (typed.TypedBodyLease intern))]
   [table : (& table TcSelectedTypeTable)]
   [container : ast.AstType]
+  [view? : bool]
   [name : i64]
   [lifetimes : ast.AstLifetimeList]
   [declaration : i64]) : ownership_normalize.OwnershipNormalizeProduct
@@ -140867,7 +140932,9 @@
             [(ResultTcField.Err _) (return empty)])]
         ;; A field of a view is itself a view (a Copy part of the view's
         ;; copy, or a view of a move-only part); a part a view cannot tag
-        ;; keeps the struct unshaped.
+        ;; keeps the struct unshaped. A container whose class carries no loan
+        ;; (an arena region tag, which the graph erases) is the owned struct,
+        ;; whose parts are its own (#9509).
         [field-ty : ast.AstType
           (tc-project-from-region-container
             (tc-global-shared-view container)
@@ -140875,6 +140942,7 @@
         [_view-part : unit
           (when
             (and
+              view?
               (match (& container)
                 [(ast.AstType.Region _ _) true]
                 [_ false])
@@ -141034,6 +141102,8 @@
       (match (typed.typed-type-value-at! store lease container)
         [(typed.TypedTypeValueResult.Ok value) (tc-resolve-type ctx value)]
         [(typed.TypedTypeValueResult.Err _) ast.AstType.Never])]
+    ;; Whether the container's class carries loans (a reference, view or holder).
+    [view? : bool (> (array-ref table.classes container).reference 0)]
     ;; A region-tagged view of a struct has the struct's fields as views.
     [stripped : ast.AstType
       (tc-selected-layout-type ctx (tc-global-shared-view ty))]
@@ -141045,6 +141115,7 @@
           lease
           table
           (tc-global-shared-view ty)
+          view?
           name
           (ast.ast-lifetime-list-new)
           declaration)]
@@ -141055,6 +141126,7 @@
           lease
           table
           (tc-global-shared-view ty)
+          view?
           name
           (ast.ast-lifetime-list-box-shared-view lifetimes)
           declaration)]

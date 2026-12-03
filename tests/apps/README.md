@@ -20,7 +20,7 @@ Linux and Windows.
 | App | What it is | Workflows |
 | --- | --- | --- |
 | `samplegate` | Subtracts the batch mean from signed sensor readings and clamps values below the mean to zero. | Local C pointer-plus-length provider, package `build` and `run --`, SSE2 full gangs and masked tails |
-| `csvstat` | Summarizes the columns of a CSV file from a path or stdin. It reports malformed input as `PATH:LINE:COL: error: ...`. | check, fmt, lint, inline tests, doctests, docs site, build, file, stdin and CRLF input, `run --`, bad-input diagnostics and exit codes, no-op rebuild, clean, byte-identical rebuild from clean, edit and rebuild, type-error recovery, paths with spaces |
+| `csvstat` | Summarizes the columns of a CSV file from a path or stdin. It reports malformed input as `PATH:LINE:COL: error: ...`. | check, fmt, lint, inline tests, doctests, docs site, build, file, stdin and CRLF input, `run --`, bad-input diagnostics and exit codes, no-op rebuild, clean, byte-identical rebuild from clean, edit and rebuild, type-error recovery, paths with spaces, build interrupted in flight, no process surviving an interrupted `run` |
 | `dimmer` | Converts a sequence of lighting cue digits to 8-bit PWM duty cycles. The app computes the limit at comptime and stores the converted values in a generated vector. The local `levels` static library supplies the scalar conversion. | check, fmt, lint, inline test, package doctest and docs site, build and run from outside the package with a spaced manifest path, empty and boundary input, input diagnostics, no-op build, missing dependency recovery, dependency edit and repair |
 
 ## Running
@@ -57,6 +57,24 @@ replays it. To replay one scenario by hand:
 TYPELISP_BIN=target/dev/typelisp sh scripts/verify-codegen-cases.sh \
     --only csvstat-build-run tests/apps/csvstat.cases
 ```
+
+### Interruption
+
+`csvstat-interrupted-build` and `csvstat-leaked-child` source
+`lib-interrupt.sh`. It runs a workflow under the process-tree containment of
+`scripts/run-memory-bounded.sh` and lets the 10-second containment timeout
+end the whole tree. The workflow's stdout and stderr go to one pipe, so the
+pipe closes only after every process of the tree has exited. The helper
+fails if the pipe stays open after the wrapper returns. Each scenario first
+checks the helper against a deliberately leaked `sleep`.
+
+The build is paused at a fixed point (`TYPELISP_PACKAGE_LOCK_TEST_PAUSE=after-admission`,
+reached in milliseconds), so the timeout always interrupts it there and the
+outcome does not depend on timing. The scenario then requires that the previous
+executable and every other file under `target/` are unchanged, and that a
+following `build` and `run --` print the edited output. For `run --`, a feeder
+writes more than a pipe buffer to the app's stdin and keeps stdin open. Its
+marker shows that the app child was alive and reading when the tree ended.
 
 ### samplegate
 

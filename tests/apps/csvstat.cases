@@ -286,3 +286,63 @@ cwd my apps/csv stat
 exec "{{dir}}/my apps/csv stat/target/dev/csvstat{{exe}}" "data/no such file.csv"
 exit 2
 stderr match ^csvstat: cannot read data/no such file\.csv:
+
+# Interrupted build: the compiler pauses at its after-admission test point
+# (it writes <release>.ready and holds while the release file exists) and the
+# process-tree containment's timeout ends it there. The previous executable and
+# every other output stay byte-identical, and the next build and run recover.
+case csvstat-interrupted-build
+sh cp -R "{{root}}/tests/apps/csvstat" "{{dir}}/csvstat"
+sh rm -rf "{{dir}}/csvstat/target"
+cwd csvstat
+sh . "{{root}}/tests/apps/lib-interrupt.sh"
+step leak-self-check
+sh app_tree_self_check "{{dir}}"
+step first-build
+run build
+stdout match ^Built .*csvstat
+sh cp "{{dir}}/csvstat/target/dev/csvstat{{exe}}" "{{dir}}/good{{exe}}"
+sh find "{{dir}}/csvstat/target" -type f -exec cksum {} + | LC_ALL=C sort > "{{dir}}/target.before"
+step edit
+sh sed 's/"rows\\t"/"records\\t"/' "{{dir}}/csvstat/src/main.tl" > "{{dir}}/main.tl.edited"
+sh cp "{{dir}}/main.tl.edited" "{{dir}}/csvstat/src/main.tl"
+sh sed 's/^rows	/records	/' "{{dir}}/csvstat/expected/scores.stdout" > "{{dir}}/edited.stdout"
+test -n "$(grep '^records	4$' "{{dir}}/edited.stdout")"
+step interrupt
+sh : > "{{dir}}/release" && CCV_release=$(cc_native_path "{{dir}}/release")
+sh app_interrupt_contained "{{root}}" "{{dir}}/csvstat" "{{dir}}/interrupted" 10 -- env TYPELISP_PACKAGE_LOCK_TEST_PAUSE=after-admission TYPELISP_PACKAGE_LOCK_TEST_RELEASE_FILE="{{release}}" "{{compiler}}" build
+test -f "{{dir}}/release.ready"
+sh rm "{{dir}}/release"
+sh find "{{dir}}/csvstat/target" -type f -exec cksum {} + | LC_ALL=C sort > "{{dir}}/target.after"
+same "{{dir}}/target.before" "{{dir}}/target.after"
+same "{{dir}}/good{{exe}}" "{{dir}}/csvstat/target/dev/csvstat{{exe}}"
+step recover
+run build
+stdout match ^Built .*csvstat
+not-match ^Fresh .*csvstat
+run run -- data/scores.csv
+stderr empty
+same "{{stdout}}" "{{dir}}/edited.stdout"
+
+# Leaked child: `run` starts the app as a child process. A feeder writes more
+# than any pipe buffer to its stdin, marks that the app consumed it, then keeps
+# stdin open, so the app is alive and blocked when the containment's timeout
+# ends the tree. No process of that tree may survive.
+case csvstat-leaked-child
+sh cp -R "{{root}}/tests/apps/csvstat" "{{dir}}/csvstat"
+sh rm -rf "{{dir}}/csvstat/target"
+cwd csvstat
+sh . "{{root}}/tests/apps/lib-interrupt.sh"
+step leak-self-check
+sh app_tree_self_check "{{dir}}"
+step build
+run build
+stdout match ^Built .*csvstat
+step interrupt-run
+sh awk 'BEGIN { print "name,score"; for (i = 0; i < 6000; i++) printf "reading-%08d-%032d,%d\n", i, i, i }' > "{{dir}}/big.csv"
+sh app_interrupt_contained "{{root}}" "{{dir}}/csvstat" "{{dir}}/interrupted" 10 -- sh -c '{ cat "$1" && : > "$2"; exec sleep 60; } | "$3" run -- -' sh "{{dir}}/big.csv" "{{dir}}/consumed" "{{compiler}}"
+test -f "{{dir}}/consumed"
+step recover
+run run -- data/scores.csv
+stderr empty
+same "{{stdout}}" "{{dir}}/csvstat/expected/scores.stdout"

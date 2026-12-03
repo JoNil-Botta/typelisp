@@ -1,0 +1,7 @@
+path	required	advisory	reason
+tests/integration/ed25519_sign_corpus.tl	stage2-native-integration-corpus-opt-levels	@corpus	Wycheproof seed re-signing at all three optimization levels.
+tests/integration/ed25519_sign_vectors.bin	stage2-native-integration-corpus-opt-levels	@corpus	Checked-in Wycheproof seed, key, signature and message records.
+tests/integration/manifest.d/ed25519-sign.manifest	stage2-native-integration-corpus-opt-levels	@corpus	Ed25519 signing corpus integration at all three optimization levels.
+tests/safety/ed25519_signer_*.tl	stage2-safety-corpus	@corpus	Importer safety cases for the opaque move-only signer.
+tests/safety/manifest.d/ed25519-signer.manifest	stage2-safety-corpus	@corpus	Ed25519 signer safety inventory.
+tests/codegen/asm-shape.d/ed25519-sign.cases	stage2-regalloc-backend-asm-shape-gates	@corpus	Fixed-work rows for the secret fixed-base kernel, table select and secret wide field.

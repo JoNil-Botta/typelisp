@@ -1,0 +1,39 @@
+# Ed25519 seed signing (#7385): the secret fixed-base kernel keeps its fixed
+# schedule, the table select reads every entry through a mask, the secret
+# wide field wipes its words, and a failed pairwise check wipes the candidate
+# and closes the signer. The kernel and select compare only public loop
+# counts against immediates, and use no set/cmov or RIP-relative table.
+case ed25519-sign-fixed-work
+source stdlib/crypto_ed25519.tl
+args --no-entry --stdlib-root {{root}}/stdlib --no-prebuilt-stdlib
+target linux-x86_64 windows-x86_64
+opt 1 2
+repeatable
+in fn _tl_crypto_ed25519_fixed_base_callback
+contains $64,
+count = 4 call .*crypto_ed25519_point_double_bang$
+count = 2 call .*crypto_ed25519_point_add_bang$
+count = 1 call .*crypto_ed25519_point_encode$
+not-match ^[[:space:]]+(set[a-z]+|cmov[a-z]+|test[a-z]*)[[:space:]]
+not-match ^[[:space:]]+cmp[a-z]*[[:space:]]+[^$]
+not-match \(%rip\)
+in fn _tl_crypto_ed25519_table_select_bang
+contains $16,
+not-match ^[[:space:]]+(set[a-z]+|cmov[a-z]+|test[a-z]*)[[:space:]]
+not-match ^[[:space:]]+cmp[a-z]*[[:space:]]+[^$]
+not-match \(%rip\)
+match ^[[:space:]]+andq[[:space:]]
+match ^[[:space:]]+orq[[:space:]]
+in fn _tl_stdlib_crypto_curve25519_field_stdlib_crypto_curve25519_field_with_secret_field_wide_bang
+order $280, || call * || $370, || crypto_stack_scrub_tree_bang
+after ^[[:space:]]+movl [$]280, %e(si|dx)$
+next-line ^[[:space:]]+call .*crypto_secret_wipe_words_bang$
+after ^[[:space:]]+movl [$]370, %e(si|dx)$
+next-line ^[[:space:]]+call .*crypto_secret_wipe_words_bang$
+in fn _tl___tl_lambda_crypto_ed25519_sign_0
+order call _tl_crypto_ed25519_verify || crypto_secret_nominal_handle_close
+count = 2 call .*crypto_secret_wipe_words_bang$
+after ^[[:space:]]+movl [$]8, %e(si|dx)$
+next-line ^[[:space:]]+call .*crypto_secret_wipe_words_bang$
+in fn _tl___tl_lambda_crypto_ed25519_signer_from_openssh_0
+count = 3 call .*crypto_secret_difference_bits$

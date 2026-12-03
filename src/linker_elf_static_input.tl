@@ -56,6 +56,13 @@
       (ptr-offset (__tl_array-data (deref bytes)) span.offset)
       span.size)))
 
+(define (has-dwarf-cu? [g : (& graph.Graph)]) : bool
+  (for [i (iterator.range 0 g.sections.len)]
+    (when
+      (= (array-ref g.sections.slots i).class (+ dwarf.first dwarf.info))
+      (return true)))
+  false)
+
 (define (debug-name? [name : (& str)]) : bool
   (or
     (string.is-string-prefix-at name ".debug_" 0)

@@ -185,7 +185,7 @@ outputs, compiler `_tl_start`, and explicit compiler runtime contracts. They
 have no roots, startup/end/default files, C runtime archives or interpreter.
 
 Linux identifies compiler startup, TypeLisp runtime and Linux syscalls. The
-closed executable route uses the existing ELF image-content build ID and
+closed executable route uses the v1 semantic ELF build ID and
 section collection policy. The manifest orders the generated object first,
 then the optional hydrated stdlib archive. Both use compiler-assigned logical
 file identities. The driver binds their physical files and output path for the

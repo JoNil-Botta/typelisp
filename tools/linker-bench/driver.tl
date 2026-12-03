@@ -3,6 +3,7 @@
 ;; per-phase monotonic timing via --phase-profile.
 (import linker_elf_object_reader as elf)
 (import linker_elf_static as linker)
+(import native_link_manifest_types as native)
 (import linker_elf_static_build_id as build_id)
 (import linker_elf_static_image as image)
 (import linker_elf_static_input as input)
@@ -10,7 +11,8 @@
 (import linker_elf_static_tables as tables)
 (import linker_elf_static_verify as verify)
 (import linker_static_graph as graph)
-(import native_link_manifest_types as native)
+(import native_link_manifest_builder as builder)
+(import native_link_manifest_core as manifest)
 (import stdlib.byte_buf)
 (import stdlib.byte_buf_core as buf)
 (import stdlib.fs)
@@ -306,10 +308,81 @@
     (= (cast (byte_buf.bytes-ref raw 2) : i64) 76)
     (= (cast (byte_buf.bytes-ref raw 3) : i64) 70)))
 
+(define (benchmark-input-origin [index : i64] [archive? : bool]) : native.NativeLinkProvenance
+  (native.ArtifactOrigin
+    "linker-bench"
+    (if archive?
+      "archive-input"
+      "object-input")
+    (cast index : u64)))
+
 (define (benchmark-input-origins) : linker.LinkInputOrigins
   (linker.LinkInputOrigins
-    (native.ArtifactOrigin "linker-bench" "object-input" (cast 0 : u64))
-    (native.ArtifactOrigin "linker-bench" "archive-input" (cast 1 : u64))))
+    (benchmark-input-origin 0 false)
+    (benchmark-input-origin 1 true)))
+
+(define (record-input!
+  [events : (&mut builder.NativeEventBuilder)]
+  [index : i64]
+  [archive? : bool]) : unit
+  ;; Preserve the closed link's logical identities for the first object
+  ;; and optional archive. Additional inputs use their invocation ordinal.
+  (if archive?
+    (linker.append-closed-input!
+      events
+      (benchmark-input-origin index true)
+      (if (= index 1)
+        "archive.a"
+        (cat.str-cat "archive-" (string.int->string index)))
+      (native.StaticArchiveFile))
+    (linker.append-closed-input!
+      events
+      (benchmark-input-origin index false)
+      (if (= index 0)
+        "program.o"
+        (cat.str-cat "object-" (string.int->string index)))
+      (native.ObjectFile))))
+
+(defstruct BenchmarkImageInput
+  (entry String)
+  (id linker.BuildIdInput))
+
+(defenum BenchmarkImageInputResult
+  (Ok BenchmarkImageInput)
+  (Err String))
+
+(define (prepare-image-input
+  [events : builder.NativeEventBuilder]
+  [dwarf? : bool]) : BenchmarkImageInputResult
+  (let
+    [limits (manifest.default-limits)]
+    [profile (linker.closed-profile dwarf?)]
+    [entry
+      (match (& profile.entry)
+        [(native.CompilerEntry name) (string.copy (& name))]
+        [_ (return (Err "static ELF benchmark requires a compiler entry"))])]
+    [plan (try (linker.finish-closed-plan events (& profile) (& limits)))]
+    ;; These rows use fixed controls and unique logical input identities
+    ;; assigned from the reader's input order. The builder bounds the record.
+    [semantic (native.NativeLinkSemanticInput plan profile)]
+    [manifest-frame
+      (try (linker.encode-build-id-manifest (& semantic.manifest) (& limits)))]
+    [profile-frame (byte_buf.new)]
+    [validation (manifest.new-validation (& limits))]
+    (manifest.profile-identity!
+      (&mut validation)
+      (& semantic.manifest)
+      (& semantic.profile)
+      (& limits)
+      (&mut profile-frame))
+    (unless
+      validation.ok
+      (return
+        (Err (string.copy (& (array-ref validation.diagnostics 0).detail)))))
+    (Ok
+      (BenchmarkImageInput
+        entry
+        (linker.build-id-input (& semantic) manifest-frame profile-frame)))))
 
 (define (link-normal [cfg : (& c LinkConfig)]) : graph.Status
   ;; Fast path for the canonical single-object (+ optional archive) row.
@@ -343,6 +416,7 @@
   (let
     [g : graph.Graph (graph.new)]
     [groups : names.Map (names.with-capacity 64)]
+    [events (builder.event-builder (+ cfg.inputs.len 16))]
     (for [i (iterator.range 0 cfg.inputs.len)]
       (let
         [path : (& c str) (& (array-ref cfg.inputs.slots i))]
@@ -358,6 +432,7 @@
           [(OkIoBytes contents)
             (cond
               [(bytes-is-archive? (byte_buf.as-bytes (& contents)))
+                (record-input! (&mut events) i true)
                 (try
                   (input.extract!
                     (&mut g)
@@ -366,6 +441,7 @@
                     (& (byte_buf.to-string contents))
                     cfg.strip-debug))]
               [(bytes-is-elf? (byte_buf.as-bytes (& contents)))
+                (record-input! (&mut events) i false)
                 (try
                   (input.add-object!
                     (&mut g)
@@ -379,8 +455,20 @@
                       "unsupported input file (not ELF object or GNU archive): "
                       (string.copy path))))])])))
     (let
+      [settings
+        (try
+          (prepare-image-input
+            events
+            (and (not cfg.strip-debug) (input.has-dwarf-cu? (& g)))))]
       [out : byte_buf.ByteBuf
-        (byte_buf.from-array (try (image.render! (&mut g) "_tl_start")))]
+        (byte_buf.from-array
+          (try
+            (image.render!
+              (&mut g)
+              (& settings.entry)
+              settings.id.policy
+              (byte_buf.as-bytes (& settings.id.manifest))
+              (byte_buf.as-bytes (& settings.id.profile)))))]
       (linker.publish (& cfg.out-path) (byte_buf.as-bytes (& out))))))
 
 (define (ticks->ms-text [ticks : i64] [tps : i64]) : String
@@ -413,6 +501,7 @@
     [ns-extract-archives : i64 0]
     [g : graph.Graph (graph.new)]
     [groups : names.Map (names.with-capacity 64)]
+    [events (builder.event-builder (+ cfg.inputs.len 16))]
     (for [i (iterator.range 0 cfg.inputs.len)]
       (let
         [path : (& c str) (& (array-ref cfg.inputs.slots i))]
@@ -433,6 +522,7 @@
                 (cond
                   [(bytes-is-archive? (byte_buf.as-bytes (& contents)))
                     (+= ns-io-read-archives (- t1 t0))
+                    (record-input! (&mut events) i true)
                     (let
                       [t2 : i64 (profile.now-ticks)]
                       (try
@@ -445,6 +535,7 @@
                       (+= ns-extract-archives (- (profile.now-ticks) t2)))]
                   [(bytes-is-elf? (byte_buf.as-bytes (& contents)))
                     (+= ns-io-read-objs (- t1 t0))
+                    (record-input! (&mut events) i false)
                     (let
                       [raw : (__tl_dyn-array u8) (byte_buf.to-array contents)]
                       [t2 : i64 (profile.now-ticks)]
@@ -477,8 +568,16 @@
                           "unsupported input file (not ELF object or GNU archive): "
                           (string.copy path))))]))]))))
     (let
+      [t-prepare-start : i64 (profile.now-ticks)]
+      [settings
+        (try
+          (prepare-image-input
+            events
+            (and (not cfg.strip-debug) (input.has-dwarf-cu? (& g)))))]
+      [manifest-bytes (byte_buf.as-bytes (& settings.id.manifest))]
+      [profile-bytes (byte_buf.as-bytes (& settings.id.profile))]
       [t-render-start : i64 (profile.now-ticks)]
-      [entry : i64 (graph.global (& g) "_tl_start")]
+      [entry : i64 (graph.global (& g) (& settings.entry))]
       (when (< entry 0) (return (Err "missing ELF entry _tl_start")))
       (let
         [section : i64 (array-ref g.symbols.slots entry).section]
@@ -500,11 +599,21 @@
         (let
           [t-after-verify : i64 (profile.now-ticks)]
           [ns-verify-structure : i64 (- t-after-verify t-after-emit)]
-          (try (image.write-build-id! (&mut out) (& p)))
+          (try
+            (build_id.seal-semantic!
+              (&mut out)
+              settings.id.policy
+              manifest-bytes
+              profile-bytes))
           (let
             [t-after-bid-write : i64 (profile.now-ticks)]
             [ns-build-id-write : i64 (- t-after-bid-write t-after-verify)]
-            (try (build_id.verify-content (& out)))
+            (try
+              (build_id.verify-semantic
+                (& out)
+                settings.id.policy
+                manifest-bytes
+                profile-bytes))
             (let
               [t-after-bid-verify : i64 (profile.now-ticks)]
               [ns-build-id-verify : i64
@@ -525,6 +634,10 @@
                 (emit-phase "graph_consume_objs" ns-graph-consume-objs tps)
                 (emit-phase "io_read_archives" ns-io-read-archives tps)
                 (emit-phase "extract_archives" ns-extract-archives tps)
+                (emit-phase
+                  "build_id_prepare"
+                  (- t-render-start t-prepare-start)
+                  tps)
                 (emit-phase "gc_select" ns-gc-select tps)
                 (emit-phase "layout_plan" ns-layout-plan tps)
                 (emit-phase "tables_build" ns-tables-build tps)

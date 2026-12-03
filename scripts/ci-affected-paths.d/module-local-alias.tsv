@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/integration/module_local_alias/*	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@corpus	Entry and dependency files for module-local alias resolution in both import orders.

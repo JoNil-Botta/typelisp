@@ -1897,6 +1897,9 @@
 (define (source-tool-archive-profile [target : be_state.CompilerBackendTarget]) : String
   (archive.profile-name target))
 
+(define source-tool-archive-route : String
+  "in-process-assembler-exports")
+
 (define (source-tool-archive-member-name
   [asm-name : (& str)]
   [target : be_state.CompilerBackendTarget]) : String

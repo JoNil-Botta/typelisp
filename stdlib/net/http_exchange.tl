@@ -202,7 +202,21 @@
 ;: Select bodyless setup or supply the upload intent and encoder limits.
 (defenum HttpExchangeRequestMode
   (ExchangeBodyless)
+  (ExchangeEmptyFixed)
   (ExchangeUpload http.HttpRequestBodyIntent encode.HttpRequestBodyLimits))
+
+;: Retain the checked request framing needed when deciding whether to retry.
+(defenum HttpExchangeRequestFraming
+  (ExchangeFramingAbsent)
+  (ExchangeFramingEmptyFixed)
+  (ExchangeFramingRequiresReplay))
+
+;: Classify framing without keeping the upload encoder or trailer names.
+(define (request-framing [plan : (& http.HttpRequestBodyPlan)]) : HttpExchangeRequestFraming
+  (match plan
+    [(HttpRequestPlanNone) (ExchangeFramingAbsent)]
+    [(HttpRequestPlanFixed 0) (ExchangeFramingEmptyFixed)]
+    [_ (ExchangeFramingRequiresReplay)]))
 
 ;: Borrow a payload slice or trailers for this step, or drive without input.
 (defenum HttpExchangeUploadInput
@@ -229,6 +243,7 @@
 (defstruct HttpExchangeHeadCursor
   (:cleanup close-head-cursor)
   (identity String (:opaque))
+  (request-framing HttpExchangeRequestFraming (:opaque))
   (connection HttpExchangeConnection (:opaque) (:owned))
   (state HttpExchangeHeadState (:opaque))
   (upload HttpExchangeUploadState (:opaque))
@@ -250,6 +265,7 @@
 (defstruct HttpExchangeBodyCursor
   (:cleanup close-body-cursor)
   (identity String (:opaque))
+  (request-framing HttpExchangeRequestFraming (:opaque))
   (trailer-policy policy.HttpTrailerPolicy (:opaque))
   (connection HttpExchangeConnection (:opaque) (:owned))
   (head http.HttpResponseHead (:opaque))
@@ -405,6 +421,8 @@
 ;: Validated public wire head and the policy needed to receive its response.
 (defstruct HttpPreparedExchange
   (identity String (:opaque))
+  (destination String (:opaque))
+  (request-framing HttpExchangeRequestFraming (:opaque))
   (wire byte_buf.ByteBuf (:opaque))
   (upload HttpExchangeUploadState (:opaque))
   (limits HttpExchangeLimits (:opaque))
@@ -422,6 +440,25 @@
 ;: exchange.
 (define (prepared-wire [request : (& r HttpPreparedExchange)]) : (& r bytes)
   (byte_buf.as-bytes (& request.wire)))
+
+;: Compare the transport's canonical destination attestation to the prepared
+;: URL. Preparations without a URL cannot bind a destination.
+(define (prepared-destination-matches?
+  [request : (& HttpPreparedExchange)]
+  [destination : (& str)]) : bool
+  (and
+    (> (string-length request.destination) 0)
+    (string.eq request.destination destination)))
+
+;: Check the prepared wire framing against the request that is being retried.
+(define (prepared-framing-matches?
+  [request : (& HttpPreparedExchange)]
+  [framing : HttpExchangeRequestFraming]) : bool
+  (match (& request.request-framing)
+    [(ExchangeFramingAbsent) (= framing (ExchangeFramingAbsent))]
+    [(ExchangeFramingEmptyFixed) (= framing (ExchangeFramingEmptyFixed))]
+    [(ExchangeFramingRequiresReplay)
+      (= framing (ExchangeFramingRequiresReplay))]))
 
 ;: Validate and serialize before acquiring a transport.
 (define (prepare-request
@@ -477,6 +514,7 @@
     [intent : http.HttpRequestBodyIntent
       (match (& mode)
         [(ExchangeBodyless) (http.HttpRequestBodyNone)]
+        [(ExchangeEmptyFixed) (http.HttpRequestBodyFixed 0)]
         [(ExchangeUpload intent _) intent])]
     (when
       (>=
@@ -500,9 +538,11 @@
             (HttpPreparationRejected (HttpExchangeUnsupportedUpgrade))]
           [else
             (let
+              [framing (request-framing (& request.body-plan))]
               [upload : HttpExchangeUploadState
                 (match mode
-                  [(ExchangeBodyless) (ExchangeNoUpload)]
+                  [(or (ExchangeBodyless) (ExchangeEmptyFixed))
+                    (ExchangeNoUpload)]
                   [(ExchangeUpload _ upload-limits)
                     (when
                       (> upload-limits.max-frame-bytes 65536)
@@ -527,6 +567,8 @@
               (HttpPrepared
                 (HttpPreparedExchange
                   ""
+                  ""
+                  framing
                   request.bytes
                   upload
                   limits
@@ -542,6 +584,7 @@
   (HttpExchangePending
     (HttpExchangeHeadCursor
       request.identity
+      request.request-framing
       connection
       (HttpExchangeSending request.wire)
       request.upload
@@ -582,12 +625,13 @@
 
 ;: Serialize the target from its URL and bind the method and canonical origin
 ;: to that wire request. Only URL-prepared responses can authorize a retry.
-(define (prepare-url-bodyless
+(define (prepare-url-request
   [method : http.HttpMethod]
   [destination : (& url.HttpUrl)]
   [headers : http.HttpHeaders]
   [limits : HttpExchangeLimits]
-  [trailers : policy.HttpTrailerPolicy]) : HttpExchangePreparation
+  [trailers : policy.HttpTrailerPolicy]
+  [mode : HttpExchangeRequestMode]) : HttpExchangePreparation
   (let
     [name : String "host"]
     [identity (redirect.redirect-identity (& method) destination)]
@@ -606,17 +650,34 @@
             (byte_buf.bytes-to-string (http.header-value-bytes (& field.value)))
             (redirect.redirect-host-value destination))
           (return (HttpPreparationRejected (HttpExchangeInvalidAuthority))))))
-    (match (prepare-bodyless
+    (match (prepare-request
       method
       (http.HttpRequestTarget
         (byte_buf.from-string (url.http-url-request-target destination)))
       headers
       limits
-      trailers)
+      trailers
+      mode)
       [(HttpPrepared prepared)
         (set! prepared.identity identity)
+        (set! prepared.destination (url.http-url-identity-key destination))
         (HttpPrepared prepared)]
       [(HttpPreparationRejected reason) (HttpPreparationRejected reason)])))
+
+;: Prepare a URL-bound request without upload input.
+(define (prepare-url-bodyless
+  [method : http.HttpMethod]
+  [destination : (& url.HttpUrl)]
+  [headers : http.HttpHeaders]
+  [limits : HttpExchangeLimits]
+  [trailers : policy.HttpTrailerPolicy]) : HttpExchangePreparation
+  (prepare-url-request
+    method
+    destination
+    headers
+    limits
+    trailers
+    (ExchangeBodyless)))
 
 ;: Check the identity recorded by URL-based preparation against a retry plan.
 (define (response-matches?
@@ -625,6 +686,13 @@
   (string.eq
     response.cursor.identity
     (redirect.redirect-identity (& plan.request.method) (& plan.request.url))))
+
+;: Get the framing of the checked request that produced this response.
+(define (response-request-framing [response : (& HttpExchangeBody)]) : HttpExchangeRequestFraming
+  (match (& response.cursor.request-framing)
+    [(ExchangeFramingAbsent) (ExchangeFramingAbsent)]
+    [(ExchangeFramingEmptyFixed) (ExchangeFramingEmptyFixed)]
+    [(ExchangeFramingRequiresReplay) (ExchangeFramingRequiresReplay)]))
 
 ;: Copy the response trailer policy for the next exchange in this request.
 (define (response-trailer-policy [response : (& HttpExchangeBody)]) : policy.HttpTrailerPolicy
@@ -846,6 +914,7 @@
               (HttpExchangeBody
                 (HttpExchangeBodyCursor
                   pending.identity
+                  pending.request-framing
                   pending.trailer-policy
                   pending.connection
                   response

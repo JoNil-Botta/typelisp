@@ -82924,20 +82924,64 @@
 ;; gives every caller the same cycle/error propagation behavior.
 (define (tc-inline-aggregate-type-list-layout
   [ctx : TcContext]
+  [memo : (&mut memo tc_i64_i64_map.Map)]
   [types : ast.AstTypeList]
   [cursor : i64]
   [max-align : i64]
   [stack : TcStringList]) : ResultTcLayoutInfo
   (tc-inline-aggregate-type-list-layout-at
     ctx
+    memo
     (& types)
     0
     cursor
     max-align
     stack))
 
+;; A tuple type is a DAG of pool ids: `(Tuple t t)` reaches `t` twice. `memo`
+;; maps a nested tuple's id to its size (key `id`) and align (key `-1 - id`), so
+;; one layout visits each distinct tuple once instead of the whole tree. Only
+;; Ok layouts are memoized, and those do not depend on `stack`.
+(define (tc-inline-aggregate-type-id-layout
+  [ctx : TcContext]
+  [memo : (&mut memo tc_i64_i64_map.Map)]
+  [id : i64]
+  [stack : TcStringList]) : ResultTcLayoutInfo
+  (match (tc-context-type-get ctx id)
+    [(Tuple types)
+      (match (tc_i64_i64_map.get (& memo) id)
+        [(LookupFound size)
+          (Ok
+            (TcLayoutInfo
+              size
+              (tc_i64_i64_map.get-value-or (& memo) (- -1 id) 1)))]
+        [(LookupMissing)
+          (let
+            [info : TcLayoutInfo
+              (try
+                (tc-inline-aggregate-type-list-layout-at
+                  ctx
+                  memo
+                  (& (deref types))
+                  0
+                  0
+                  0
+                  stack))]
+            (tc_i64_i64_map.insert-ref! memo id (tc-layout-info-size info))
+            (tc_i64_i64_map.insert-ref!
+              memo
+              (- -1 id)
+              (tc-layout-info-align info))
+            (Ok info))])]
+    [_
+      (tc-inline-aggregate-type-layout-with-stack
+        ctx
+        (tc-context-type-get ctx id)
+        stack)]))
+
 (define (tc-inline-aggregate-type-list-layout-at
   [ctx : TcContext]
+  [memo : (&mut memo tc_i64_i64_map.Map)]
   [types : (& types ast.AstTypeList)]
   [index : i64]
   [cursor : i64]
@@ -82946,15 +82990,12 @@
   (if (>= index (ast.ast-type-list-len types))
     (tc-inline-aggregate-finish-layout cursor max-align)
     (let
-      [ty : ast.AstType
-        (tc-context-type-get
-          ctx
-          (ast.ast-type-list-get types index (ast.ast-type-id-fallback)))]
       [info
         (try
-          (tc-inline-aggregate-type-layout-with-stack
+          (tc-inline-aggregate-type-id-layout
             ctx
-            ty
+            memo
+            (ast.ast-type-list-get types index (ast.ast-type-id-fallback))
             (tc-global-shared-view stack)))]
       [field-align : i64 (tc-layout-info-align info)]
       [field-size : i64 (tc-layout-info-size info)]
@@ -82964,6 +83005,7 @@
       (when (< next-cursor 0) (return (Err (tc-inline-layout-range-message))))
       (tc-inline-aggregate-type-list-layout-at
         ctx
+        memo
         types
         (+ index 1)
         next-cursor
@@ -83476,12 +83518,19 @@
       (Err
         "typecheck: bytes has no by-value layout; use (& lifetime bytes) or (&mut lifetime bytes)")]
     [(Tuple types)
-      (tc-inline-aggregate-type-list-layout
-        ctx
-        (ast.ast-type-list-box-shared-view types)
-        0
-        0
-        stack)]
+      (let
+        [memo : tc_i64_i64_map.Map
+          (tc_i64_i64_map.Map
+            (__tl_make-array tc_i64_i64_map.GeneratedHashmapSlot 0)
+            0
+            0)]
+        (tc-inline-aggregate-type-list-layout
+          ctx
+          (&mut memo)
+          (ast.ast-type-list-box-shared-view types)
+          0
+          0
+          stack))]
     [(Array elem count)
       (let
         [elem-info : TcLayoutInfo

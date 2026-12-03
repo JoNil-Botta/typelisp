@@ -4,7 +4,7 @@
 ;; model as the Markdown renderer. Anchors intentionally reuse `doc-render-anchor`
 ;; so standalone item links remain compatible with existing Markdown anchors.
 (import stdlib.iterator)
-(import compiler_owned_view as owned_view)
+(import stdlib.text_buf)
 (import stdlib.io)
 (import stdlib.vector)
 (import doc_render)
@@ -91,7 +91,7 @@
   (:cold) : String
   "</body>\n</html>\n")
 
-(define (doc-html-header [title : String] [subtitle : String])
+(define (doc-html-header [title : (& str)] [subtitle : (& str)])
   (:cold) : String
   (str_cat.str-cat
     "<header class=\"tl-doc-header\">\n<h1>"
@@ -102,8 +102,8 @@
 
 (define (doc-html-doc-block
   [class-name : String]
-  [doc-text : String]
-  [empty-text : String])
+  [doc-text : (& str)]
+  [empty-text : (& str)])
   (:cold) : String
   (if (= (string.string-length doc-text) 0)
     (str_cat.str-cat
@@ -117,7 +117,7 @@
       (doc-html-escape-text doc-text)
       "</p></div>\n")))
 
-(define (doc-html-code-block-meta-attr [meta : String])
+(define (doc-html-code-block-meta-attr [meta : (& str)])
   (:cold) : String
   (if (= (string.string-length meta) 0)
     ""
@@ -358,25 +358,25 @@
               start)]))
       start)))
 
-(define (doc-html-syntax-list-member? [items : String] [token : String])
+(define (doc-html-syntax-list-member? [items : (& str)] [token : (& str)])
   (:cold) : bool
   (let
-    [needle : String (str_cat.str-cat "|" token "|")]
-    (string.contains (& items) (& needle))))
+    [needle : String (string.concat3-borrowed "|" token "|")]
+    (string.contains items needle)))
 
-(define (doc-html-syntax-keyword? [token : String])
+(define (doc-html-syntax-keyword? [token : (& str)])
   (:cold) : bool
   (doc-html-syntax-list-member?
     "|comptime|defdispatch|defstruct|defmacro|defenum|define|include-str|include-bin|spmd-shuffle|spmd-broadcast|spmd-reduce|with-arena|with-escape|with|unquote-splicing|unquote|quasiquote|quote|foreach|unsafe|return|export|extern|import|module|lambda|begin|while|match|unless|when|cond|cast|test|try|set!|type|init|ann|let|and|or|if|"
     token))
 
-(define (doc-html-syntax-builtin? [token : String])
+(define (doc-html-syntax-builtin? [token : (& str)])
   (:cold) : bool
   (doc-html-syntax-list-member?
     "|ptr-addr-of|ptr-offset|ptr-write!|ptr-null?|ptr-null|ptr-read|ptr-cast|ptr->int|int->ptr|array-ref|tuple-ref|deref|string-from-bytes|string-data|program-argc|program-argv|program-envp|cpuid-eax|cpuid-ebx|cpuid-ecx|cpuid-edx|xgetbv|syscall|box|array|tuple|"
     token))
 
-(define (doc-html-syntax-operator? [token : String])
+(define (doc-html-syntax-operator? [token : (& str)])
   (:cold) : bool
   (doc-html-syntax-list-member?
     "|->|!=|<=|>=|+|-|*|/|%|=|<|>|bit-and|bit-or|bit-xor|bit-not|shl|shr|not|neg|&mut|&|"
@@ -386,7 +386,7 @@
   (:cold) : bool
   (or (string.eq token "true") (string.eq token "false")))
 
-(define (doc-html-syntax-type? [token : String])
+(define (doc-html-syntax-type? [token : (& str)])
   (:cold) : bool
   (doc-html-syntax-list-member?
     "|i64|i32|i16|i8|u64|u32|u16|u8|f64|f32|bool|char|String|str|unit|never|Array|Tuple|CFunc|Box|MutPtr|Ptr|"
@@ -451,39 +451,26 @@
 (define (doc-html-syntax-token-class
   [source : (& source str)]
   [start : i64]
-  [token : String])
+  [token : (& str)])
   (:cold) : String
   (let
     [head : bool (doc-html-syntax-head-position? source start)]
     [before : i64 (doc-html-syntax-skip-back-spaces source (- start 1))]
     (cond
-      [(and
-          head
-          (doc-html-syntax-keyword?
-            (owned_view.compiler-owned-shared-view token)))
-        "tl-syn-keyword"]
-      [(and
-          head
-          (doc-html-syntax-builtin?
-            (owned_view.compiler-owned-shared-view token)))
-        "tl-syn-builtin"]
-      [(and
-          head
-          (doc-html-syntax-operator?
-            (owned_view.compiler-owned-shared-view token)))
-        "tl-syn-operator"]
+      [(and head (doc-html-syntax-keyword? token)) "tl-syn-keyword"]
+      [(and head (doc-html-syntax-builtin? token)) "tl-syn-builtin"]
+      [(and head (doc-html-syntax-operator? token)) "tl-syn-operator"]
       [(doc-html-syntax-definition-name? source start) "tl-syn-definition"]
       [(and (>= before 0) (= (string.string-ref source before) '['))
         "tl-syn-binding"]
       [(doc-html-syntax-boolean? token) "tl-syn-boolean"]
-      [(doc-html-syntax-type? (owned_view.compiler-owned-shared-view token))
-        "tl-syn-type"]
+      [(doc-html-syntax-type? token) "tl-syn-type"]
       [(doc-html-syntax-upper? (string.string-ref token 0)) "tl-syn-type"]
       [(and head (doc-html-syntax-ident-start? (string.string-ref token 0)))
         "tl-syn-call"]
       [else ""])))
 
-(define (doc-html-syntax-language? [language : String])
+(define (doc-html-syntax-language? [language : (& str)])
   (:cold) : bool
   (or (string.eq language "typelisp") (string.eq language "tl")))
 
@@ -549,11 +536,7 @@
             (let
               [end : i64 (doc-html-syntax-token-end source i)]
               [token : String (string.substring source i (- end i))]
-              [class-name : String
-                (doc-html-syntax-token-class
-                  source
-                  i
-                  (owned_view.compiler-owned-shared-view token))]
+              [class-name : String (doc-html-syntax-token-class source i token)]
               (byte_buf.byte-buf-builder-append-string
                 (&mut out)
                 (if (= (string.string-length class-name) 0)
@@ -568,9 +551,9 @@
     (byte_buf.byte-buf-builder-finish-string (& out))))
 
 (define (doc-html-code-block-with-info
-  [language : String]
-  [meta : String]
-  [source : String])
+  [language : (& str)]
+  [meta : (& str)]
+  [source : (& str)])
   (:cold) : String
   (str_cat.str-cat
     "<pre><code class=\"language-"
@@ -583,53 +566,34 @@
       (doc-html-escape source))
     "</code></pre>\n"))
 
-(define (doc-html-code-block [source : String])
+(define (doc-html-code-block [source : (& str)])
   (:cold) : String
   (doc-html-code-block-with-info "typelisp" "" source))
 
-(define (doc-html-item-nav-entry [path : String] [item : doc_extract.DocItem])
+(define (doc-html-item-nav
+  [path : (& str)]
+  [items : (& items doc_item_vec.Vec)])
   (:cold) : String
-  (let
-    [name : String
-      (doc_extract.doc-item-name (owned_view.compiler-owned-shared-view item))]
-    [anchor : String (doc_render.doc-render-item-anchor path item)]
-    (str_cat.str-cat
-      "<li><a href=\"#"
-      anchor
-      "\"><code>"
-      (doc-html-escape name)
-      "</code></a></li>\n")))
-
-(define (doc-html-item-nav-entries-from
-  [path : String]
-  [items : doc_item_vec.Vec]
-  [index : i64]
-  [count : i64])
-  (:cold) : String
-  (if (>= index count)
+  (if (= (doc_item_vec.len items) 0)
     ""
-    (str_cat.str-cat
-      (doc-html-item-nav-entry
-        (owned_view.compiler-owned-shared-view path)
-        (doc_extract.doc-item-list-ref items index))
-      (doc-html-item-nav-entries-from path items (+ index 1) count))))
-
-(define (doc-html-item-nav-entries [path : String] [items : doc_item_vec.Vec])
-  (:cold) : String
-  (doc-html-item-nav-entries-from
-    path
-    (owned_view.compiler-owned-shared-view items)
-    0
-    (doc_extract.doc-item-list-count items)))
-
-(define (doc-html-item-nav [path : String] [items : doc_item_vec.Vec])
-  (:cold) : String
-  (if (= (doc_extract.doc-item-list-count items) 0)
-    ""
-    (str_cat.str-cat
-      "<nav class=\"tl-doc-item-nav\" aria-label=\"Declarations\">\n<h3>Declarations</h3>\n<ul>\n"
-      (doc-html-item-nav-entries path items)
-      "</ul>\n</nav>\n")))
+    (let
+      [out : text_buf.TextBuf (text_buf.empty)]
+      (text_buf.append!
+        out
+        "<nav class=\"tl-doc-item-nav\" aria-label=\"Declarations\">\n<h3>Declarations</h3>\n<ul>\n")
+      (for [item (doc_item_vec.view items)]
+        (match item
+          [(Item _ name _ _ _)
+            (text_buf.append!
+              out
+              (str_cat.str-cat
+                "<li><a href=\"#"
+                (doc_render.doc-render-item-anchor path item)
+                "\"><code>"
+                (doc-html-escape name)
+                "</code></a></li>\n"))]))
+      (text_buf.append! out "</ul>\n</nav>\n")
+      (text_buf.render out))))
 
 (define (doc-html-source-link [source-url : (& source-url str)] [line : i64])
   (:cold) : String
@@ -648,96 +612,51 @@
       "</a></dd>")))
 
 (define (doc-html-item
-  [path : String]
-  [source-url : (& source-url str)]
-  [item : doc_extract.DocItem]
+  [path : (& str)]
+  [source-url : (& str)]
+  [item : (& doc_extract.DocItem)]
   [show-representation? : bool])
   (:cold) : String
-  (let
-    [name : String
-      (doc_extract.doc-item-name (owned_view.compiler-owned-shared-view item))]
-    [anchor : String
-      (doc_render.doc-render-item-anchor
-        path
-        (owned_view.compiler-owned-shared-view item))]
-    [kind : String
-      (doc_extract.doc-kind-name
-        (doc_extract.doc-item-kind (owned_view.compiler-owned-shared-view item)))]
-    (str_cat.str-cat
-      "<a id=\""
-      (owned_view.compiler-owned-shared-view anchor)
-      "\"></a>\n<section class=\"tl-doc-item\" data-doc-identity=\""
-      (owned_view.compiler-owned-shared-view anchor)
-      "\">\n<h3><a href=\"#"
-      anchor
-      "\">"
-      (doc-html-escape name)
-      "</a></h3>\n<dl class=\"tl-doc-meta\"><dt>Kind</dt><dd>"
-      (doc-html-escape kind)
-      "</dd>"
-      (doc-html-source-link
-        source-url
-        (doc_extract.doc-item-source-line
-          (owned_view.compiler-owned-shared-view item)))
-      "</dl>\n"
-      (doc-html-code-block
-        (if show-representation?
-          (doc_extract.doc-item-signature
-            (owned_view.compiler-owned-shared-view item))
-          (doc_extract.doc-item-public-signature (& item))))
-      (doc-html-doc-block
-        "tl-doc-item-text"
-        (doc_extract.doc-item-doc item)
-        "No item docs.")
-      "</section>\n")))
-
-(define (doc-html-item-list-from
-  [path : String]
-  [source-url : (& source-url str)]
-  [items : doc_item_vec.Vec]
-  [show-representation? : bool]
-  [index : i64]
-  [count : i64])
-  (:cold) : String
-  (if (>= index count)
-    ""
-    (str_cat.str-cat
-      (doc-html-item
-        (owned_view.compiler-owned-shared-view path)
-        source-url
-        (doc_extract.doc-item-list-ref items index)
-        show-representation?)
-      (doc-html-item-list-from
-        path
-        source-url
-        items
-        show-representation?
-        (+ index 1)
-        count))))
-
-(define (doc-html-item-list
-  [path : String]
-  [source-url : String]
-  [items : doc_item_vec.Vec]
-  [show-representation? : bool])
-  (:cold) : String
-  (doc-html-item-list-from
-    path
-    source-url
-    (owned_view.compiler-owned-shared-view items)
-    show-representation?
-    0
-    (doc_extract.doc-item-list-count items)))
+  (match item
+    [(Item kind name doc-text signature line)
+      (let
+        [anchor : String (doc_render.doc-render-item-anchor path item)]
+        (str_cat.str-cat
+          "<a id=\""
+          (string.copy (& anchor))
+          "\"></a>\n<section class=\"tl-doc-item\" data-doc-identity=\""
+          (string.copy (& anchor))
+          "\">\n<h3><a href=\"#"
+          anchor
+          "\">"
+          (doc-html-escape name)
+          "</a></h3>\n<dl class=\"tl-doc-meta\"><dt>Kind</dt><dd>"
+          (doc-html-escape (& (doc_extract.doc-kind-name kind)))
+          "</dd>"
+          (doc-html-source-link source-url line)
+          "</dl>\n"
+          (if show-representation?
+            (doc-html-code-block signature)
+            (doc-html-code-block
+              (& (doc_extract.doc-item-public-signature item))))
+          (doc-html-doc-block "tl-doc-item-text" doc-text "No item docs.")
+          "</section>\n"))]))
 
 (define (doc-html-items
-  [path : String]
-  [source-url : String]
-  [items : doc_item_vec.Vec]
+  [path : (& str)]
+  [source-url : (& str)]
+  [items : (& items doc_item_vec.Vec)]
   [show-representation? : bool])
   (:cold) : String
-  (if (= (doc_extract.doc-item-list-count items) 0)
+  (if (= (doc_item_vec.len items) 0)
     "<p class=\"tl-doc-empty\">No documented declarations.</p>\n"
-    (doc-html-item-list path source-url items show-representation?)))
+    (let
+      [out : text_buf.TextBuf (text_buf.empty)]
+      (for [item (doc_item_vec.view items)]
+        (text_buf.append!
+          out
+          (doc-html-item path source-url item show-representation?)))
+      (text_buf.render out))))
 
 (define (doc-html-json-escape-one [text : (& text str)] [idx : i64])
   (:cold) : String
@@ -770,22 +689,14 @@
     (byte_buf.byte-buf-builder-append-string (&mut out) "\"")
     (byte_buf.byte-buf-builder-finish-string (& out))))
 
-(define (doc-html-short-doc [doc-text : String])
-  (:cold) : String
-  (let
-    [n : i64 (string.string-length doc-text)]
-    (if (> n 240)
-      (string.substring doc-text 0 240)
-      doc-text)))
-
 (define (doc-html-search-record
-  [identity : String]
-  [kind : String]
-  [label : String]
-  [module-path : String]
-  [href : String]
-  [signature : String]
-  [doc-text : String]
+  [identity : (& str)]
+  [kind : (& str)]
+  [label : (& str)]
+  [module-path : (& str)]
+  [href : (& str)]
+  [signature : (& str)]
+  [doc-text : (& str)]
   [source-line : i64])
   (:cold) : String
   (str_cat.str-cat
@@ -802,48 +713,35 @@
     ",\"signature\":"
     (doc-html-json-string signature)
     ",\"docs\":"
-    (doc-html-json-string (doc-html-short-doc doc-text))
+    (doc-html-json-string
+      (string.substring-view
+        doc-text
+        0
+        (if (> (string.string-length doc-text) 240)
+          240
+          (string.string-length doc-text))))
     ",\"sourceLine\":"
     (string.int->string source-line)
     "}"))
 
 (define (doc-html-search-item-record
-  [page : String]
-  [path : String]
-  [item : doc_extract.DocItem])
+  [page : (& str)]
+  [path : (& str)]
+  [item : (& doc_extract.DocItem)])
   (:cold) : String
-  (let
-    [identity : String
-      (doc_render.doc-render-item-anchor
-        (owned_view.compiler-owned-shared-view path)
-        (owned_view.compiler-owned-shared-view item))]
-    (doc-html-search-record
-      (owned_view.compiler-owned-shared-view identity)
-      (doc_extract.doc-kind-name
-        (doc_extract.doc-item-kind (owned_view.compiler-owned-shared-view item)))
-      (doc_extract.doc-item-name (owned_view.compiler-owned-shared-view item))
-      path
-      (str_cat.str-cat page "#" identity)
-      (doc_extract.doc-item-public-signature (& item))
-      (doc_extract.doc-item-doc (owned_view.compiler-owned-shared-view item))
-      (doc_extract.doc-item-source-line item))))
-
-(define (doc-html-search-item-records-from
-  [page : String]
-  [path : String]
-  [items : doc_item_vec.Vec]
-  [index : i64]
-  [count : i64])
-  (:cold) : String
-  (if (>= index count)
-    ""
-    (str_cat.str-cat
-      ","
-      (doc-html-search-item-record
-        (owned_view.compiler-owned-shared-view page)
-        (owned_view.compiler-owned-shared-view path)
-        (doc_extract.doc-item-list-ref items index))
-      (doc-html-search-item-records-from page path items (+ index 1) count))))
+  (match item
+    [(Item kind name doc-text _ line)
+      (let
+        [identity : String (doc_render.doc-render-item-anchor path item)]
+        (doc-html-search-record
+          identity
+          (& (doc_extract.doc-kind-name kind))
+          name
+          path
+          (& (string.concat3-borrowed page "#" identity))
+          (& (doc_extract.doc-item-public-signature item))
+          doc-text
+          line))]))
 
 ;; Emit one module record followed by its declarations. The caller supplies
 ;; modules in deterministic site order and wraps the records in a JSON array.
@@ -851,75 +749,53 @@
   [page : String]
   [module : doc_render.DocModule])
   (:cold) : String
-  (let
-    [path : String
-      (doc_render.doc-module-path
-        (owned_view.compiler-owned-shared-view module))]
-    [docs : doc_extract.DocExtraction (doc_render.doc-module-docs module)]
-    [items : doc_item_vec.Vec
-      (doc_extract.doc-extraction-items
-        (owned_view.compiler-owned-shared-view docs))]
-    [item-count : i64 (doc_extract.doc-item-list-count items)]
-    (str_cat.str-cat
-      (doc-html-search-record
-        (doc_render.doc-render-anchor path)
-        "module"
-        (owned_view.compiler-owned-shared-view path)
-        (owned_view.compiler-owned-shared-view path)
-        (str_cat.str-cat
-          (owned_view.compiler-owned-shared-view page)
-          "#"
-          (doc_render.doc-render-anchor path))
-        ""
-        (doc_extract.doc-extraction-module-doc docs)
-        1)
-      (doc-html-search-item-records-from page path items 0 item-count))))
+  (match module
+    [(Module path docs)
+      (match docs
+        [(Extraction doc-text items)
+          (let
+            [anchor : String (doc_render.doc-render-anchor path)]
+            [out : text_buf.TextBuf (text_buf.empty)]
+            (text_buf.append!
+              out
+              (doc-html-search-record
+                anchor
+                "module"
+                path
+                path
+                (& (string.concat3-borrowed page "#" anchor))
+                ""
+                doc-text
+                1))
+            (for [item (doc_item_vec.view (& items))]
+              (text_buf.append! out ",")
+              (text_buf.append!
+                out
+                (doc-html-search-item-record page path item)))
+            (text_buf.render out))])]))
 
-(define (doc-html-module-nav-entry [module : doc_render.DocModule])
+(define (doc-html-module-nav [modules : (& modules doc_module_vec.Vec)])
   (:cold) : String
-  (let
-    [path : String
-      (doc_render.doc-module-path
-        (owned_view.compiler-owned-shared-view module))]
-    [anchor : String
-      (doc_render.doc-render-anchor (doc_render.doc-module-path module))]
-    (str_cat.str-cat
-      "<li><a href=\"#"
-      anchor
-      "\">"
-      (doc-html-escape path)
-      "</a></li>\n")))
-
-(define (doc-html-module-nav-entries-from
-  [modules : doc_module_vec.Vec]
-  [index : i64]
-  [count : i64])
-  (:cold) : String
-  (if (>= index count)
-    ""
-    (str_cat.str-cat
-      (doc-html-module-nav-entry
-        (doc_render.doc-module-list-ref (& modules) index))
-      (doc-html-module-nav-entries-from modules (+ index 1) count))))
-
-(define (doc-html-module-nav-entries [modules : doc_module_vec.Vec])
-  (:cold) : String
-  (doc-html-module-nav-entries-from
-    (owned_view.compiler-owned-shared-view modules)
-    0
-    (doc_render.doc-module-list-count modules)))
-
-(define (doc-html-module-nav [modules : doc_module_vec.Vec])
-  (:cold) : String
-  (if (=
-    (doc_render.doc-module-list-count
-      (owned_view.compiler-owned-shared-view modules))
-    0)
+  (if (= (doc_module_vec.len modules) 0)
     "<p class=\"tl-doc-empty\">No modules.</p>\n"
-    (str_cat.str-cat
-      "<nav class=\"tl-doc-module-nav\" aria-label=\"Modules\">\n<h2>Modules</h2>\n<ul>\n"
-      (doc-html-module-nav-entries modules)
-      "</ul>\n</nav>\n")))
+    (let
+      [out : text_buf.TextBuf (text_buf.empty)]
+      (text_buf.append!
+        out
+        "<nav class=\"tl-doc-module-nav\" aria-label=\"Modules\">\n<h2>Modules</h2>\n<ul>\n")
+      (for [module (doc_module_vec.view modules)]
+        (match module
+          [(Module path _)
+            (text_buf.append!
+              out
+              (str_cat.str-cat
+                "<li><a href=\"#"
+                (doc_render.doc-render-anchor path)
+                "\">"
+                (doc-html-escape path)
+                "</a></li>\n"))]))
+      (text_buf.append! out "</ul>\n</nav>\n")
+      (text_buf.render out))))
 
 (define (doc-html-module-section-with-source-url
   [module : doc_render.DocModule]
@@ -928,96 +804,63 @@
   (doc-html-module-section-render module source-url true))
 
 (define (doc-html-module-section-render
-  [module : doc_render.DocModule]
-  [source-url : String]
+  [module : (& doc_render.DocModule)]
+  [source-url : (& str)]
   [show-representation? : bool])
   (:cold) : String
+  (match module
+    [(Module path docs)
+      (match docs
+        [(Extraction doc-text items)
+          (let
+            [anchor : String (doc_render.doc-render-anchor path)]
+            [escaped-path : String (doc-html-escape path)]
+            (str_cat.str-cat
+              "<section class=\"tl-doc-module\" data-module-identity=\""
+              (string.copy (& escaped-path))
+              "\" id=\""
+              (string.copy (& anchor))
+              "\">\n<h2><a href=\"#"
+              anchor
+              "\">"
+              (string.copy (& escaped-path))
+              "</a></h2>\n<p class=\"tl-doc-source\">"
+              (if (= (string.string-length source-url) 0)
+                (str_cat.str-cat "<code>" escaped-path "</code>")
+                (str_cat.str-cat
+                  "<a class=\"tl-doc-source-link\" href=\""
+                  (doc-html-escape source-url)
+                  "\"><code>"
+                  escaped-path
+                  "</code></a>"))
+              "</p>\n"
+              (doc-html-doc-block
+                "tl-doc-module-text"
+                doc-text
+                "No module docs.")
+              (doc-html-item-nav path items)
+              (doc-html-items path source-url items show-representation?)
+              "</section>\n"))])]))
+
+(define (doc-html-module-sections [modules : (& modules doc_module_vec.Vec)])
+  (:cold) : String
   (let
-    [path : String
-      (doc_render.doc-module-path
-        (owned_view.compiler-owned-shared-view module))]
-    [docs : doc_extract.DocExtraction
-      (doc_render.doc-module-docs
-        (owned_view.compiler-owned-shared-view module))]
-    [anchor : String
-      (doc_render.doc-render-anchor (doc_render.doc-module-path module))]
-    (str_cat.str-cat
-      "<section class=\"tl-doc-module\" data-module-identity=\""
-      (doc-html-escape path)
-      "\" id=\""
-      (owned_view.compiler-owned-shared-view anchor)
-      "\">\n<h2><a href=\"#"
-      anchor
-      "\">"
-      (doc-html-escape path)
-      "</a></h2>\n<p class=\"tl-doc-source\">"
-      (if (= (string.string-length source-url) 0)
-        (str_cat.str-cat "<code>" (doc-html-escape path) "</code>")
-        (str_cat.str-cat
-          "<a class=\"tl-doc-source-link\" href=\""
-          (doc-html-escape source-url)
-          "\"><code>"
-          (doc-html-escape path)
-          "</code></a>"))
-      "</p>\n"
-      (doc-html-doc-block
-        "tl-doc-module-text"
-        (doc_extract.doc-extraction-module-doc
-          (owned_view.compiler-owned-shared-view docs))
-        "No module docs.")
-      (doc-html-item-nav
-        (owned_view.compiler-owned-shared-view path)
-        (doc_extract.doc-extraction-items
-          (owned_view.compiler-owned-shared-view docs)))
-      (doc-html-items
-        path
-        source-url
-        (doc_extract.doc-extraction-items docs)
-        show-representation?)
-      "</section>\n")))
-
-(define (doc-html-module-section [module : doc_render.DocModule])
-  (:cold) : String
-  (doc-html-module-section-with-source-url module ""))
-
-(define (doc-html-module-sections-from
-  [modules : doc_module_vec.Vec]
-  [index : i64]
-  [count : i64])
-  (:cold) : String
-  (if (>= index count)
-    ""
-    (str_cat.str-cat
-      (doc-html-module-section-render
-        (doc_render.doc-module-list-ref (& modules) index)
-        ""
-        false)
-      (doc-html-module-sections-from modules (+ index 1) count))))
-
-(define (doc-html-module-sections [modules : doc_module_vec.Vec])
-  (:cold) : String
-  (doc-html-module-sections-from
-    (owned_view.compiler-owned-shared-view modules)
-    0
-    (doc_render.doc-module-list-count modules)))
+    [out : text_buf.TextBuf (text_buf.empty)]
+    (for [module (doc_module_vec.view modules)]
+      (text_buf.append! out (doc-html-module-section-render module "" false)))
+    (text_buf.render out)))
 
 (define (doc-html-render-module-page
   [path : String]
   [docs : doc_extract.DocExtraction])
   (:cold) : String
   (let
-    [title : String
-      (str_cat.str-cat
-        "TypeLisp API: "
-        (owned_view.compiler-owned-shared-view path)
-        "")]
+    [title : String (string.concat3-borrowed "TypeLisp API: " path "")]
     (str_cat.str-cat
       (doc-html-page-open title)
-      (doc-html-header
-        "TypeLisp API"
-        (owned_view.compiler-owned-shared-view path))
+      (doc-html-header "TypeLisp API" path)
       "<main>\n"
-      (doc-html-module-section (Module path docs))
+      (doc-html-module-section-render (& (Module path docs)) "" true)
       "</main>\n"
       (doc-html-page-close))))
 
@@ -1030,7 +873,7 @@
   (str_cat.str-cat
     (doc-html-page-open "TypeLisp API")
     (doc-html-header "TypeLisp API" "module index")
-    (doc-html-module-nav (owned_view.compiler-owned-shared-view modules))
+    (doc-html-module-nav modules)
     "<main>\n"
     (doc-html-module-sections modules)
     "</main>\n"

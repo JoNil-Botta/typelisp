@@ -16,7 +16,6 @@
 (import stdlib.io)
 (import stdlib.byte_buf)
 (import stdlib.iterator)
-(import compiler_owned_view as owned_view)
 (import stdlib.str_cat_runtime as str_cat)
 (import cli_option_core as cli_option)
 (import stdlib.string)
@@ -135,28 +134,12 @@
       (doc-item-copy (& (array-ref view index))))
     (doc-item-fallback)))
 
-(define (doc-item-array-copy-to-list
-  [out : (&mut out doc_item_vec.Vec)]
-  [items : (__tl_dyn-array DocItem)]
-  [index : i64]
-  [count : i64])
-  (:cold) : unit
-  (unless
-    (>= index count)
-    (doc_item_vec.push-ref!
-      out
-      (owned_view.compiler-owned-array-element-shared-view items index))
-    (doc-item-array-copy-to-list out items (+ index 1) count)))
-
 (define (doc-item-array-to-list [items : (__tl_dyn-array DocItem)])
   (:cold) : doc_item_vec.Vec
   (let
     [out : doc_item_vec.Vec (doc_item_vec.with-capacity (array-length items))]
-    (doc-item-array-copy-to-list
-      (&mut out)
-      (owned_view.compiler-owned-shared-view items)
-      0
-      (array-length items))
+    (for [item (& items)]
+      (doc_item_vec.push-ref! (&mut out) (doc-item-copy item)))
     out))
 
 (define (doc-inline-space? [c : char])

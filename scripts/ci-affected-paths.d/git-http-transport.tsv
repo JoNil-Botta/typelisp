@@ -1,0 +1,5 @@
+path	required	advisory	reason
+src/git_http_transport_core.tl	stage2-inline-typelisp-tests,stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@compiler	Smart-HTTP Git adapter over the injected-I/O exchange on both hosts.
+src/git_http_transport_tests.tl	stage2-inline-typelisp-tests,stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@compiler	Real git http-backend captures over scripted exchanges, shared with the native driver.
+tests/integration/git_http_transport_smoke.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@corpus	Native smart-HTTP fetch driver at each optimization level.
+tests/integration/manifest.d/git-http-transport.manifest	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@corpus	Selects the smart-HTTP Git adapter case on both hosts.

@@ -149,7 +149,9 @@ windows-x86_64\tEmptyProbe\tfunction\t\talways
     [g (graph.new)]
     (test.assert-i64-eq
       (array-length imports)
-      (+ (array-length windows_imports.stdlib-kernel-functions) 2)
+      (+
+        (array-length (windows_imports.windows-system-imports-from-bindings ""))
+        2)
       "only exact Windows library providers enter the profile")
     (test.assert-true
       (and

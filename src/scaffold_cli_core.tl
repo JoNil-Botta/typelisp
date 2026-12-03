@@ -347,31 +347,30 @@ PERFORMANCE OF THIS SOFTWARE.
   (unsafe
     (let
       [bytes (io.c-string path)]
-      (cfg
-        windows
-        (let
-          [handle
-            (fs.fs-win-create-file
-              (io.array-const-ptr bytes)
-              (cast win.root-access : i64)
-              3
-              0
-              3
-              (if prefix?
-                0x02000000
-                0x02200000)
-              0)]
-          (scaffold-admit-dir handle))
-        (linuxfs.linux-rooted-raw-openat
-          fs.fs-linux-at-fdcwd
-          (io.array-const-ptr bytes)
-          (bit-or
-            linuxfs.fs-linux-rooted-o-path
-            linuxfs.fs-linux-rooted-o-directory
-            linuxfs.fs-linux-rooted-o-cloexec
+      [handle
+        (cfg
+          windows
+          (fs.fs-win-create-file
+            (io.array-const-ptr bytes)
+            (cast win.root-access : i64)
+            3
+            0
+            3
             (if prefix?
-              (cast 0 : u64)
-              linuxfs.fs-linux-rooted-o-nofollow)))))))
+              0x02000000
+              0x02200000)
+            0)
+          (linuxfs.linux-rooted-raw-openat
+            fs.fs-linux-at-fdcwd
+            (io.array-const-ptr bytes)
+            (bit-or
+              linuxfs.fs-linux-rooted-o-path
+              linuxfs.fs-linux-rooted-o-directory
+              linuxfs.fs-linux-rooted-o-cloexec
+              (if prefix?
+                (cast 0 : u64)
+                linuxfs.fs-linux-rooted-o-nofollow))))]
+      (cfg windows (scaffold-admit-dir handle) handle))))
 
 (cfg
   windows

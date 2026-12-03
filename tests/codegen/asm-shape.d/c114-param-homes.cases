@@ -1,27 +1,26 @@
 # A read-only slice parameter passed wholly in the caller's stack-argument area
 # (six scalar registers precede it on SysV and Win64) has no prologue copy:
-# the prologue goes straight from the register-parameter homes to the scalar
-# stack parameter, and the slice words are read in place.
-case c114-param-homes-linux
+# the slice words and the scalar stack parameter are loaded from the incoming
+# area straight into registers, and the six register parameters keep their
+# registers across the recursive call. The only frame stores are the call's
+# outgoing stack arguments (0, 8 and 16 off %rsp): no parameter register is
+# spilled and no incoming word is copied into a fresh slot.
+case c114-param-homes
 source tests/integration/stack_group_param_homes.tl
-target linux-x86_64
+target linux-x86_64 windows-x86_64
 in fn _tl_stack_group_param_homes_sum_view
-after ^[[:space:]]+movq %r9, [0-9]+\(%rsp\)$
-next-line ^[[:space:]]+movq [0-9]+\(%rsp\), %r12$
+count = 3 ^[[:space:]]+movq [0-9]+\(%rsp\), %r(1[2-5]|bx)$
+not-match ^[[:space:]]+movq %r(di|si|dx|cx|8|9), [0-9]+\(%rsp\)$
+not-match ^[[:space:]]+movq %[a-z0-9]+, (2[4-9]|[3-9][0-9]|[1-9][0-9]{2,})\(%rsp\)$
 
-case c114-param-homes-windows
-source tests/integration/stack_group_param_homes.tl
-target windows-x86_64
-in fn _tl_stack_group_param_homes_sum_view
-after ^[[:space:]]+movq %rdi, [0-9]+\(%rsp\)$
-next-line ^[[:space:]]+movq [0-9]+\(%rsp\), %r12$
-
-# The same in a cold function whose frame is anchored at %rbp: the incoming
-# slice words keep their caller-frame home under the %rbp-relative rebasing.
+# A cold reader that keeps more values live across its calls than there are
+# callee-saved registers anchors its frame at %rbp. The incoming slice words
+# keep their caller-frame home under the %rbp-relative rebasing: they are read
+# in place at positive %rbp offsets, for the body and for every outgoing copy.
 case c114-param-homes-rbp-frame
 source tests/integration/stack_group_param_homes.tl
 target linux-x86_64 windows-x86_64
-in fn _tl_stack_group_param_homes_sum_view_cold
-match ^[[:space:]]+leaq [0-9]+\(%rsp\), %rbp$
-after ^[[:space:]]+movq %r(9|di), -24\(%rbp\)$
-next-line ^[[:space:]]+movq [0-9]+\(%rbp\), %r12$
+in fn _tl_stack_group_param_homes_wide_view_cold
+after ^[[:space:]]+leaq [0-9]+\(%rsp\), %rbp$
+next-line ^[[:space:]]+movq %r(9|di), -[0-9]+\(%rbp\)$
+count >= 8 ^[[:space:]]+movq [0-9]+\(%rbp\), %r[a-z0-9]+$

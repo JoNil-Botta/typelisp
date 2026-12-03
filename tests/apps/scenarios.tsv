@@ -7,7 +7,7 @@
 # scripts/verify-app-corpus.sh fails when a case is missing here, declared
 # here but absent from the case file, declared twice, or does not report
 # exactly one pass on a host it names.
-samplegate-native-batch	samplegate	all	local C provider,build,run --,empty/full/tail masked batches	stage2-native-integration-corpus,stage2-spmd-simd-comparison,stage2-cli-build-run-and-chooser-smoke
+samplegate-native-batch	samplegate	all	local C provider,build,run --,opt levels 0/1/2,empty/full/tail masked batches,scalar cross-check	stage2-native-integration-corpus,stage2-spmd-simd-comparison,stage2-cli-build-run-and-chooser-smoke
 csvstat-check-fmt-lint	csvstat	all	check,fmt --check,lint --check	stage2-public-tool-cli-transcripts-3
 csvstat-test-doc	csvstat	all	inline tests (including owner Eq),doc --test,doc site	stage2-native-integration-corpus,stage2-public-tool-cli-transcripts-1,stage2-public-tool-cli-transcripts-3
 csvstat-build-run	csvstat	all	build,file/stdin/CRLF input,run --	stage2-cli-build-run-and-chooser-smoke
@@ -15,7 +15,7 @@ csvstat-bad-input	csvstat	all	malformed/truncated/missing input,usage exit codes
 csvstat-rebuild-clean	csvstat	all	no-op rebuild (Fresh),clean,rebuild from clean is byte-identical	stage2-public-tool-cli-transcripts-2
 csvstat-edit-rebuild	csvstat	all	source edit,rebuild,changed output	stage2-public-tool-cli-transcripts-2
 csvstat-type-error-recovery	csvstat	all	type error in check/build/run,no stale run,recovery	stage2-public-tool-cli-transcripts-2,stage2-public-tool-cli-transcripts-3
-csvstat-editor-quickfix	csvstat	all	edit,LSP diagnostic and applied quick fix,explain,recheck,save,build and run	stage2-public-tool-corpora,stage2-public-tool-cli-transcripts-3
+csvstat-editor-quickfix	csvstat	all	same-session LSP edit,E0201 publication,applied quick fix,empty republication,tl/check,hierarchical outline,prepareRename,explain,save,check,build and run	stage2-public-tool-corpora,stage2-public-tool-cli-transcripts-3
 csvstat-macro-diagnostic	csvstat	all	cond operand span and expansion frame,check recovery	stage2-public-tool-cli-transcripts-2
 csvstat-backtrace	csvstat	all	run --backtrace,fatal exit and app source frame,recovery	stage2-native-integration-corpus,stage2-cli-build-run-and-chooser-smoke
 csvstat-spaced-paths	csvstat	all	project and input paths with spaces,--manifest-path	stage2-cli-build-run-and-chooser-smoke

@@ -1,0 +1,71 @@
+# C108 / #8235. Map file slots by name before checking the two colliding
+# division sites and the remainder emitted after the nested expansion.
+source tests/integration/macro_instruction_locations/main.tl
+args --stdlib-root {{root}}/stdlib --stdlib-root {{root}}/src
+opt 2
+
+case macro-instruction-locations-dwarf
+target linux-x86_64
+args --debug
+in asm
+capture entry ^[[:space:]]+[.]file ([0-9]+) ".*[/]macro_instruction_locations[/]main[.]tl"$
+capture leaf ^[[:space:]]+[.]file ([0-9]+) ".*[/]macro_instruction_locations[/]leaf[.]tl"$
+capture outer ^[[:space:]]+[.]file ([0-9]+) ".*[/]macro_instruction_locations[/]outer[.]tl"$
+in fn main
+after ^[[:space:]]+[.]loc {{leaf}} 9 22$
+next-line ^[[:space:]]+movl [$]83, %eax$
+after ^[[:space:]]+[.]loc {{entry}} 9 22$
+next-line ^[[:space:]]+movl [$]84, %eax$
+after ^[[:space:]]+[.]loc {{outer}} 4 40$
+next-line ^[[:space:]]+movl [$]85, %eax$
+after ^[[:space:]]+[.]loc {{entry}} 6 9$
+next-line ^[[:space:]]+movl [$]87, %eax$
+
+case macro-instruction-locations-backtrace
+do none
+run run "{{root}}/tests/integration/macro_instruction_locations/main.tl" --backtrace --opt-level 0 --stdlib-root "{{root}}/stdlib" --stdlib-root "{{root}}/src" -- 0 2 2 2
+exit 135
+stderr contains macro_instruction_locations/leaf.tl:9:22: integer division or remainder error: dividend=83 divisor=0
+stderr contains stack backtrace:
+stderr contains main.tl::evaluate at
+stderr contains macro_instruction_locations/main.tl:9:3
+
+case macro-instruction-locations-codeview
+target windows-x86_64
+args --debug
+in asm
+capture entry ^[[:space:]]+[.]cv_file ([0-9]+) ".*[/]macro_instruction_locations[/]main[.]tl"$
+capture leaf ^[[:space:]]+[.]cv_file ([0-9]+) ".*[/]macro_instruction_locations[/]leaf[.]tl"$
+capture outer ^[[:space:]]+[.]cv_file ([0-9]+) ".*[/]macro_instruction_locations[/]outer[.]tl"$
+in fn main
+after ^[[:space:]]+[.]cv_loc [0-9]+ {{leaf}} 9 22$
+next-line ^[[:space:]]+movl [$]83, %eax$
+after ^[[:space:]]+[.]cv_loc [0-9]+ {{entry}} 9 22$
+next-line ^[[:space:]]+movl [$]84, %eax$
+after ^[[:space:]]+[.]cv_loc [0-9]+ {{outer}} 4 40$
+next-line ^[[:space:]]+movl [$]85, %eax$
+after ^[[:space:]]+[.]cv_loc [0-9]+ {{entry}} 6 9$
+next-line ^[[:space:]]+movl [$]87, %eax$
+
+case macro-instruction-locations-embedded
+do none
+file embedded.tl
+(define (add [seed : i64]) : i64
+  (let
+    [value : i64 seed]
+    (+= value seed)
+    value))
+end-file
+cwd {{dir}}
+run compile embedded.tl --target linux-x86_64 --debug --no-entry --no-prebuilt-stdlib --stdlib-root "{{root}}/src" -o embedded.s
+in file {{dir}}/embedded.s
+capture core ^[[:space:]]+[.]file ([0-9]+) "embedded:stdlib/core_macros[.]tl"$
+match ^[[:space:]]+[.]loc {{core}} 194 42$
+
+case macro-location-projected-debug-bindings
+do none
+run compile "{{root}}/tests/integration/macro_instruction_locations/projected.tl" --debug --dump-ir --opt-level 0 --stdlib-root "{{root}}/stdlib" --stdlib-root "{{root}}/src" -o "{{dir}}/projected.ir"
+in file {{dir}}/projected.ir
+capture outer ^  scope [0-9]+ function parent=-1 function=@outer.tl::outer/offset source=([0-9]+):23:3-23:13 at=entry:0$
+capture scope ^  scope ([0-9]+) let parent=[0-9]+ function=@main source={{outer}}:8:14-8:23 at=.*$
+match ^  binding [0-9]+ scope={{scope}} name=address type=.* source={{outer}}:8:14-8:23$

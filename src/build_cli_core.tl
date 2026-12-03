@@ -334,11 +334,6 @@
 
 (clone_gen.gen-clone BuildPackageLockPolicy)
 
-(defenum BuildPackageLockEntryStatus
-  (Matched package_lock_core.PackageLockEntry)
-  (Missing)
-  (Stale))
-
 (define build-package-commit-file-capacity : i64
   6)
 (define build-status-ok : i64
@@ -1035,9 +1030,11 @@
   [profile : pkg_profile.PackageProfile]
   [target : be_state.CompilerBackendTarget])
   (:cold) : String
-  (load.compiler-load-join-root-path
-    (build-package-output-dir-profile manifest-dir "" profile)
-    (build_run_core.source-tool-static-library-filename name target)))
+  (tli_cli.tli-package-archive-path
+    profile
+    (& manifest-dir)
+    (& name)
+    (build-package-target-cfg target)))
 
 (define (build-package-tli-path-profile
   [manifest-dir : String]
@@ -1665,19 +1662,19 @@
             (str_cat.str-cat "build: " message)))])))
 
 (define (build-package-lock-entry-matches?
-  [entry : package_lock_core.PackageLockEntry]
-  [alias : String]
+  [entry : (& package_lock_core.PackageLockEntry)]
+  [alias : (& str)]
   [dep : (& dep BuildGitDependency)])
   (:cold) : bool
-  (match (build-git-dep-pin-kind
-    (owned_view.compiler-owned-shared-view alias)
-    dep)
+  (match (build-git-dep-pin-kind (string.copy alias) dep)
     [(Err _) false]
     [(Ok kind)
       (and
         (string.eq (& entry.alias) alias)
         (string.eq (& entry.url) (& dep.remote))
-        (package_cache_core.package-cache-pin-kind-eq? entry.pin-kind kind)
+        (package_cache_core.package-cache-pin-kind-eq?
+          (package_lock_core.package-lock-pin-kind-copy (& entry.pin-kind))
+          kind)
         (string.eq (& entry.pin-value) (& dep.pin-value)))]))
 
 (define (build-package-lock-matching-entry
@@ -1688,27 +1685,34 @@
   (match (package_lock_core.package-lock-entry-list-lookup entries alias)
     [(No) (No)]
     [(Some entry)
-      (if (build-package-lock-entry-matches?
-        (owned_view.compiler-owned-shared-view entry)
-        alias
-        dep)
+      (if (build-package-lock-entry-matches? (& entry) (& alias) dep)
         (Some entry)
         (No))]))
 
-(define (build-package-lock-entry-status
-  [entries : package_lock_entry_vec.Vec]
-  [alias : String]
-  [dep : (& dep BuildGitDependency)])
-  (:cold) : BuildPackageLockEntryStatus
-  (match (package_lock_core.package-lock-entry-list-lookup entries alias)
-    [(No) (Missing)]
-    [(Some entry)
-      (if (build-package-lock-entry-matches?
-        (owned_view.compiler-owned-shared-view entry)
-        alias
-        dep)
-        (Matched entry)
-        (Stale))]))
+(define (build-package-require-lock-entry
+  [manifest-dir : (& str)]
+  [entries : (& package_lock_entry_vec.Vec)]
+  [alias : (& str)]
+  [dep : (& BuildGitDependency)])
+  (:cold) : ResultBuildPackageLockEntry
+  (let
+    [message : String
+      (match (package_lock_core.package-lock-entry-list-lookup entries alias)
+        [(No) (build-package-lock-missing-message (string.copy alias))]
+        [(Some entry)
+          (when
+            (and
+              (build-package-lock-entry-matches? (& entry) alias dep)
+              (or
+                (not (build-git-dep-rev? dep))
+                (string.eq (& entry.commit) (& dep.pin-value))))
+            (return (Ok entry)))
+          (build-package-lock-stale-message (string.copy alias))])]
+    (Err
+      (build-package-failure
+        LockMismatch
+        (build-package-lock-path (string.copy manifest-dir))
+        message))))
 
 (define (build-package-lock-missing-message [alias : String])
   (:cold) : String
@@ -2556,29 +2560,20 @@
       alias
       dep)
     (if (build-package-lock-policy-locked? lock-policy)
-      (match (build-package-lock-entry-status
-        lock-entries
-        (owned_view.compiler-owned-shared-view alias)
-        (& dep))
-        [(Matched entry)
-          (build-resolve-github-dependency-from-lock
-            sources
-            manifest-dir
-            alias
-            dep
-            entry)]
-        [(Missing)
-          (Err
-            (build-package-failure
-              LockMismatch
-              (build-package-lock-path (string.copy (& manifest-dir)))
-              (build-package-lock-missing-message alias)))]
-        [(Stale)
-          (Err
-            (build-package-failure
-              LockMismatch
-              (build-package-lock-path (string.copy (& manifest-dir)))
-              (build-package-lock-stale-message alias)))])
+      (let
+        [entry
+          (try
+            (build-package-require-lock-entry
+              (& manifest-dir)
+              (& lock-entries)
+              (& alias)
+              (& dep)))]
+        (build-resolve-github-dependency-from-lock
+          sources
+          manifest-dir
+          alias
+          dep
+          entry))
       (match (build-package-lock-matching-entry
         lock-entries
         (owned_view.compiler-owned-shared-view alias)
@@ -2640,73 +2635,44 @@
     [(Some entry)
       (package_lock_core.package-lock-entry-list-insert entries entry)]))
 
-(define (build-package-lock-list-has-exact-entry?
-  [entries : (& entries package_lock_entry_vec.Vec)]
-  [entry : (& entry package_lock_core.PackageLockEntry)])
-  (:cold) : bool
-  (package_lock_core.package-lock-list-has-entry?
-    entries
-    (string.copy (& entry.alias))
-    (string.copy (& entry.url))
-    (package_lock_core.package-lock-pin-kind-copy (& entry.pin-kind))
-    (string.copy (& entry.pin-value))
-    (string.copy (& entry.commit))))
-
-(define (build-package-lock-list-contains-all?
-  [haystack : package_lock_entry_vec.Vec]
-  [needles : (& needles package_lock_entry_vec.Vec)])
-  (:cold) : bool
-  (build-package-lock-list-contains-all-from haystack (& needles)))
-
-(define (build-package-lock-list-contains-all-from
-  [haystack : (& haystack package_lock_entry_vec.Vec)]
-  [needles : (& needles package_lock_entry_vec.Vec)])
-  (:cold) : bool
-  (let
-    [view : (& needles (Slice package_lock_core.PackageLockEntry))
-      (package_lock_entry_vec.view needles)]
-    (for [index (iterator.range 0 (array-length view))]
-      (unless
-        (build-package-lock-list-has-exact-entry?
-          haystack
-          (& (array-ref view index)))
-        (return false))
-      unit))
-  true)
-
-(define (build-package-lock-list-eq?
-  [left : package_lock_entry_vec.Vec]
-  [right : (& right package_lock_entry_vec.Vec)])
-  (:cold) : bool
-  (and
-    (=
-      (package_lock_entry_vec.len (& left))
-      (package_lock_entry_vec.len (& right)))
-    (build-package-lock-list-contains-all? left right)))
-
-(define (build-package-lock-policy-check
+(define (build-package-preflight-lock
   [policy : BuildPackageLockPolicy]
-  [lock-state : BuildPackageLockState]
-  [resolved : (& resolved BuildResolvedPkgDeps)])
+  [manifest-dir : (& str)]
+  [state : (& BuildPackageLockState)]
+  [deps : (& load.CompilerPkgDepList)])
   (:cold) : ResultBuildPackageString
-  (if (build-package-lock-policy-locked? policy)
-    (if (and resolved.has-remote (not lock-state.has-lock))
+  (unless (build-package-lock-policy-locked? policy) (return (Ok "")))
+  (let
+    [remote-count : i64 0]
+    (for [index (iterator.range 0 (load.compiler-pkg-dep-list-count deps))]
+      (let
+        [dep : load.CompilerPkgDep (load.compiler-pkg-dep-list-at deps index)]
+        (when
+          (load.compiler-load-github-dependency-path? (& dep.path))
+          (let
+            [git-dep
+              (try
+                (build-parse-git-dependency
+                  manifest-dir
+                  (string.copy (& dep.alias))
+                  dep.path))]
+            [_
+              (try
+                (build-package-require-lock-entry
+                  manifest-dir
+                  (& state.entries)
+                  (& dep.alias)
+                  (& git-dep)))]
+            (+= remote-count 1)))))
+    ;; Manifest and lock parsing both enforce unique aliases. Once each remote
+    ;; matched, any remaining lock row is surplus (including a local alias).
+    (if (= remote-count (package_lock_entry_vec.len (& state.entries)))
+      (Ok "")
       (Err
         (build-package-failure
           LockMismatch
-          (string.copy lock-state.path)
-          "build: --locked requires typelisp.lock for remote dependencies; run with --update-lock to refresh typelisp.lock"))
-      (if (and
-        lock-state.has-lock
-        (not
-          (build-package-lock-list-eq? lock-state.entries resolved.lock-entries)))
-        (Err
-          (build-package-failure
-            LockMismatch
-            (string.copy lock-state.path)
-            "build: package lock is stale; run with --update-lock to refresh typelisp.lock"))
-        (Ok "")))
-    (Ok "")))
+          (string.copy (& state.path))
+          "build: package lock is stale; run with --update-lock to refresh typelisp.lock")))))
 
 (define (build-package-maybe-write-lock
   [controls : (& lock_controls.PackageLockTestControls)]
@@ -2810,6 +2776,13 @@
               (& manifest-path)
               (& manifest.source-text)
               (& manifest.lock-input)))]
+        [_
+          (try
+            (build-package-preflight-lock
+              lock-policy
+              (& manifest-dir)
+              (& lock-state)
+              (& manifest.deps.ordered)))]
         [resolved
           (try
             (build-package-resolve-deps-with-lock
@@ -2819,12 +2792,6 @@
               lock-policy
               (load.compiler-pkg-deps-list manifest.deps)
               0))]
-        [_
-          (try
-            (build-package-lock-policy-check
-              lock-policy
-              (owned_view.compiler-owned-shared-view lock-state)
-              resolved))]
         (let
           [_
             (try
@@ -5082,53 +5049,41 @@
       (sha256.Sha256Digest (tli_extract.tli-extract-cfg-digest cfgs))]
     (sha256.to-hex (& digest))))
 
+(define (build-package-stdlib-transcript
+  [state : (& load.CompilerLoadSessionState)]) : String
+  (let
+    [digest : String
+      (load.compiler-load-session-state-hydrated-stdlib-sha256 state)]
+    [prebuilt? : bool (not (string.eq digest ""))]
+    (str_cat.str-cat
+      (build-package-transcript-field
+        "stdlib-mode"
+        (if prebuilt?
+          "prebuilt"
+          "source"))
+      (build-package-transcript-field
+        "stdlib-tli-sha256"
+        (if prebuilt?
+          digest
+          "none")))))
+
 (define (build-package-v3-extra-inputs
   [paths : (& cli_option.CompilerInvocationPaths)]
   [manifest-dir : (& str)]
   [manifest : (& load.CompilerPkgManifest)]
   [profile : pkg_profile.PackageProfile]
-  [target : be_state.CompilerBackendTarget]
   [cfg-digest : String]
   [stdlib-roots : (& cli_svec.Vec)]
   [sources : (& cli_svec.Vec)])
   (:cold) : ResultBuildString
   (let
     [out : text_buf.TextBuf (text_buf.empty)]
-    [sysroot : cli_option.TliSysrootOptions
-      (cli_option.tli-sysroot-options-clone (& paths.sysroot))]
-    [stdlib-mode : String
-      (cond
-        [sysroot.disabled "disabled"]
-        [(> (string.string-length (& sysroot.explicit-root)) 0)
-          (string.copy (& sysroot.explicit-root))]
-        [else "auto"])]
-    [stdlib-tli-digest : String
-      (match (tli_cli.tli-sysroot-discover
-        (& sysroot)
-        (build-package-target-cfg target))
-        [(Found dir)
-          (let
-            [bundle-path : String (tli_cli.tli-sysroot-bundle-path (& dir))]
-            (match (build-package-file-sha256-hex (& bundle-path))
-              [(Ok hex) hex]
-              [(Err _) "missing"]))]
-        [_ "none"])]
     [manifest-digest : String (string.copy (& manifest.source-digest))]
     (set!
       out
       (text_buf.append
         out
         (build-package-transcript-field "cfg-fingerprint-sha256" cfg-digest)))
-    (set!
-      out
-      (text_buf.append
-        out
-        (build-package-transcript-field "stdlib-mode" stdlib-mode)))
-    (set!
-      out
-      (text_buf.append
-        out
-        (build-package-transcript-field "stdlib-tli-sha256" stdlib-tli-digest)))
     (unless
       (string.eq paths.embedded-stdlib-source-manifest "")
       (set!
@@ -6720,6 +6675,8 @@
     (:cold) : i64
     (let
       [cfg-digest : String (build-package-runtime-cfg-digest cfgs)]
+      [stdlib-inputs : String
+        (build-package-stdlib-transcript (& scope.state.load-session))]
       [lowered : compiler_driver_core.ResultCompilerDriverLowered
         (events.compiler-phase
           "lower"
@@ -6784,11 +6741,10 @@
               manifest-dir
               manifest
               profile
-              target
               cfg-digest
               stdlib-roots
               (& sources))
-              [(Ok text) text]
+              [(Ok text) (str_cat.str-cat text stdlib-inputs)]
               [(Err _) ""])])]
       (match prepared
         [(Err message)
@@ -8182,7 +8138,11 @@
                 (load.compiler-load-session-state-source-provider-finish!
                   (&mut scope.state.load-session))]
               (build-package-lib-source-transcript
-                (& request.lib-input-transcript)
+                (&
+                  (str_cat.str-cat
+                    (string.copy (& request.lib-input-transcript))
+                    (build-package-stdlib-transcript
+                      (& scope.state.load-session))))
                 (& ledger)))
             "")]
         [verify-lib-deps? : bool
@@ -8204,6 +8164,11 @@
                 (deref diag)))
             (Finished 1)]
           [(Ok decls paths _ seen)
+            (events.compiler-cache-lookup!
+              "prebuilt-stdlib"
+              (& request.entry-path)
+              (load.compiler-load-session-state-tli-stdlib-hydrated?
+                (& scope.state.load-session)))
             (let
               [archive-digest : String
                 (if (and
@@ -8552,7 +8517,6 @@
                 (& manifest-dir)
                 (& manifest)
                 profile
-                target
                 (build-package-runtime-cfg-digest compile-cfgs)
                 (& resolved.stdlib-bindings)
                 (& lib-sources))
@@ -10365,10 +10329,18 @@
   [lock-policy : BuildPackageLockPolicy]
   [producer-identity : String]) : i64
   (let
+    [sysroot-error : String
+      (tli_cli.tli-build-sysroot-error
+        (& graph-options.paths.sysroot)
+        graph-options.target)]
     [target : be_state.CompilerBackendTarget
       (build_run_core.source-tool-backend-target graph-options.target)]
     [normalized-path : String
       (build-package-normalize-manifest-path manifest-path)]
+    (unless
+      (string.eq sysroot-error "")
+      (events.report-error sysroot-error)
+      (return 1))
     (match (build-package-resolve-manifest-deps
       (&mut graph-options.paths)
       (string.copy (& normalized-path))

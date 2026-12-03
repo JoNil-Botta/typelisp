@@ -1,0 +1,76 @@
+# Replay the examples printed by the compiler. Each code has a fresh directory.
+do none
+target -
+opt -
+
+file example.sh
+set -eu
+compiler=$1
+phase=$2
+called=0
+typelisp() { called=1; "$compiler" "$@"; }
+section() {
+    awk -v heading="$1:" '
+        $0 == heading { active = 1; next }
+        active && /^    / { print substr($0, 5); lines++; next }
+        active && !NF { print ""; next }
+        active { exit }
+        END { if (!lines) exit 1 }
+    ' entry
+}
+
+setup='Setup in an empty directory (shell)'
+if [ "$phase" = setup ]; then
+    if grep -Fqx "$setup:" entry; then
+        section "$setup" > setup.sh
+        . ./setup.sh
+    fi
+elif grep -Fqx "$setup:" entry; then
+    section "$phase" > example-step.sh
+    . ./example-step.sh
+    test "$called" = 1
+else
+    section "$phase" > main.tl
+    grep -q '^(' main.tl
+    typelisp check main.tl
+fi
+end-file
+
+case explain-worked-example
+each E0100 E0101 E0102 E0103 E0104 E0200 E0201 E0202 E0203 E0204 E0205 E0206 E0207 E0208 E0209 E0210 E0211 E0212 E0213 E0214 E0215 E0216 E0217 E0218 E0219 E0220 E0221 E0222 E0301 E0302 E0303 E0304 E0305 E0307 E0401 E0402 E0403 E0404 E0405 E0406 E0407 E0408 E0409 E0410 E0501 E0502 E0503 E0504 E0505 E0506 E0507 E0601 E0602 E0603 E0604 E0605 E0606 E0607 E0608 E0609 E0610 E0900 E0701 E0702 E0703 E0710 E0711 E0712 E0713 E0720 E0721 E0722 E0723 E0724 E0725 E0730
+cwd .
+step explanation
+exec "{{compiler}}" explain {{each}} > raw-entry
+stderr empty
+sh tr -d '\r' < "{{dir}}/raw-entry" > "{{dir}}/entry"
+step setup
+exec sh "{{work}}/example.sh" "{{compiler}}" setup
+exit 0
+step failure
+exec sh "{{work}}/example.sh" "{{compiler}}" 'Minimal failing example'
+exit nonzero
+sh awk -v expected="{{each}}" '{ sub(/^(dependency `[^`]+`: )?invalid package manifest: /, ""); sub(/^tl: [^[:cntrl:]]+:[0-9]+:[0-9]+: panic: /, ""); if (index($0, "error[" expected "]: ") == 1) found = 1 } END { exit !found }' "{{stderr}}"
+sh case "{{each}}" in E0603|E0604) CCV_expected_exit=134 ;; *) CCV_expected_exit=1 ;; esac
+test {{status}} -eq {{expected_exit}}
+sh case "{{each}}" in E0609) grep -F 'missing or invalid completion (exit 134)' "{{stderr}}" ;; esac
+sh awk -v expected="{{each}}" '/^error\[E0[12]00\]:/ && !index($0, "error[" expected "]:") { exit 1 }' "{{stderr}}"
+step repair
+exec sh "{{work}}/example.sh" "{{compiler}}" 'Corrected example'
+exit 0
+stderr not-contains error[
+sh case "{{each}}" in E0609|E0610) grep -F '1 passed; 0 failed' "{{stderr}}" ;; *) test ! -s "{{stderr}}" ;; esac
+
+case explain-corpus-inventory
+cwd .
+run explain --list > "{{dir}}/registry"
+stderr empty
+# Take every public registry row, including future code families.
+sh tr -d '\r' < "{{dir}}/registry" > "{{dir}}/listed"
+sh cut -d: -f1 "{{dir}}/listed" | LC_ALL=C sort > "{{dir}}/codes"
+test -s "{{dir}}/codes"
+sh sed -n 's/^each //p' "{{root}}/tests/cli/public-explain-examples.cases" | tr -d '\r' | tr ' ' '\n' | LC_ALL=C sort > "{{dir}}/examples"
+same "{{dir}}/codes" "{{dir}}/examples"
+sh sed -n 's/^(define (diagnostic-explain-e\([0-9][0-9][0-9][0-9]\))$/E\1/p' "{{root}}/src/explain_cli_core.tl" "{{root}}/src/diagnostic_explain_workflows.tl" | LC_ALL=C sort > "{{dir}}/entries"
+same "{{dir}}/codes" "{{dir}}/entries"
+sh awk -F ' [|] ' '/^Rows are in registry order/ { exit } /^\| E/ { sub(/^\| /, "", $1); print $1 ": " $3 }' "{{root}}/docs/diagnostic-codes.md" > "{{dir}}/documented"
+same "{{dir}}/listed" "{{dir}}/documented"

@@ -1,0 +1,6 @@
+path	required	advisory	reason
+stdlib/ssh_session.tl	stage2-native-integration-corpus-opt-levels,stage2-inline-typelisp-tests,stage2-stdlib-modules-and-fixtures,stage2-stdlib-selfhost-verifier,stage2-codegen-target-parity,stage2-safety-corpus	@stdlib	Single-channel engine, public transcript and move-only session witness.
+stdlib/tests/ssh_session_api.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels,stage2-inline-typelisp-tests,stage2-stdlib-modules-and-fixtures,stage2-stdlib-selfhost-verifier	@stdlib	RFC 4254 public transcripts, bounded model and state/event matrix.
+tests/integration/manifest.d/c129-ssh-session.manifest	stage2-native-integration-corpus-opt-levels	@corpus	Public SSH session fixture at all three optimization levels on Linux and Windows.
+tests/safety/ssh_session_owner_reuse_reject.tl	stage2-safety-corpus	@corpus	Consumed session handles cannot drive a second transition.
+tests/safety/manifest.d/c129-ssh-session.manifest	stage2-safety-corpus	@corpus	SSH session ownership failure inventory.

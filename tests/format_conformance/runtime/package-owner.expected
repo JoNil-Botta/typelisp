@@ -1,0 +1,7 @@
+item-display|direct|Item { name: "parcel", value: 42 }|Envelope {
+    item: Item {
+        name: "nested",
+        value: 0xF,
+    },
+}
+Some(2A)/None

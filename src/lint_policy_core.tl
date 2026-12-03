@@ -17,6 +17,7 @@
 (import stdlib.iterator)
 (import compiler_owned_view as owned_view)
 (import lint_core)
+(import stdlib.clone)
 (import stdlib.str_cat_runtime as str_cat)
 (import stdlib.hashmap)
 (import (hashmap.hashmap String i64) as lint_policy_string_i64_map)
@@ -25,7 +26,8 @@
 (defenum LintPolicyLayer
   (Builtin)
   (Project)
-  (TargetProfile)
+  (Profile)
+  (Target)
   (Cli)
   (ModuleItem)
   (Local))
@@ -34,16 +36,18 @@
   (match layer
     [(Builtin) 0]
     [(Project) 1]
-    [(TargetProfile) 2]
-    [(Cli) 3]
-    [(ModuleItem) 4]
-    [(Local) 5]))
+    [(Profile) 2]
+    [(Target) 3]
+    [(Cli) 4]
+    [(ModuleItem) 5]
+    [(Local) 6]))
 
 (define (lint-policy-layer-name [layer : LintPolicyLayer]) : String
   (match layer
     [(Builtin) "built-in"]
     [(Project) "project"]
-    [(TargetProfile) "target/profile"]
+    [(Profile) "profile"]
+    [(Target) "target"]
     [(Cli) "cli"]
     [(ModuleItem) "module/item"]
     [(Local) "local"]))
@@ -91,6 +95,12 @@
   (mode LintPolicyAssignmentMode)
   (selected bool)
   (origin LintPolicyOrigin))
+
+(clone.gen-clone LintPolicyOrigin)
+
+(clone.gen-clone LintPolicySubject)
+
+(clone.gen-clone LintPolicyAssignment)
 
 (defstruct LintPolicyAssignments
   (slots (__tl_dyn-array LintPolicyAssignment))
@@ -236,6 +246,7 @@
   (trace-entries i64))
 
 (defstruct LintPolicyResolution
+  (assignments LintPolicyAssignments)
   (decisions LintPolicyDecisions)
   (diagnostics LintPolicyDiagnostics)
   (trace LintPolicyTrace)
@@ -1143,7 +1154,7 @@
         (lint-policy-trace-with-capacity
           (+ 1 (* assignments.len (+ rule-count 1)))))]
     [state : LintPolicyApplyState (LintPolicyApplyState diagnostics trace 0)]
-    (for [layer (iterator.range 0 6)]
+    (for [layer (iterator.range 0 (+ 1 (lint-policy-layer-rank (& (Local)))))]
       (set!
         state
         (lint-policy-apply-layer-kind
@@ -1172,7 +1183,9 @@
           state)))
     (let
       [trace-count : i64 (lint-policy-trace-count state.trace)]
+      [assignment-count : i64 assignments.len]
       (LintPolicyResolution
+        assignments
         decisions
         state.diagnostics
         state.trace
@@ -1180,7 +1193,7 @@
           rule-count
           groups.len
           validation.member-count
-          assignments.len
+          assignment-count
           state.expanded-rule-updates
           trace-count)))))
 
@@ -1223,12 +1236,12 @@
 ;: monotonic at-least-warn floors, so they never lower project deny/forbid.
 ;: `--name-case` expands to its four current rules. The deprecated dotted-field
 ;: flag remains a no-op, and `--check` remains separate enforcement state.
-(define (lint-policy-legacy-resolution
+(define (lint-policy-legacy-assignments
   [deprecated-string-concat : bool]
   [redundant-function-name : bool]
   [redundant-begin : bool]
   [_prefer-dotted-field : bool]
-  [name-case : bool]) : LintPolicyResolution
+  [name-case : bool]) : LintPolicyAssignments
   (let
     [slots : (__tl_dyn-array LintPolicyAssignment)
       (__tl_make-array LintPolicyAssignment 7)]
@@ -1290,9 +1303,22 @@
           len
           (lint_core.lint-rule-type-name-case-id)
           "--name-case expands type-name-case at-least-warn")))
-    (lint-policy-resolve
-      (lint-policy-groups-empty)
-      (LintPolicyAssignments slots len))))
+    (LintPolicyAssignments slots len)))
+
+(define (lint-policy-legacy-resolution
+  [deprecated-string-concat : bool]
+  [redundant-function-name : bool]
+  [redundant-begin : bool]
+  [prefer-dotted-field : bool]
+  [name-case : bool]) : LintPolicyResolution
+  (lint-policy-resolve
+    (lint-policy-groups-empty)
+    (lint-policy-legacy-assignments
+      deprecated-string-concat
+      redundant-function-name
+      redundant-begin
+      prefer-dotted-field
+      name-case)))
 
 (defstruct LintPolicyResolvedFinding
   (finding lint_core.LintFinding)

@@ -97,6 +97,7 @@
   (last-source ChainSourceReport (:opaque))
   (factory-close ChainFactoryClose (:opaque)))
 
+;: Create shared chain state with one deadline-wrapped readiness callback.
 (define (new-state
   [redirect-policy : redirect.HttpRedirectPolicy]
   [trailers : policy.HttpTrailerPolicy]
@@ -237,6 +238,7 @@
     [(ChainFactory factory _)
       (FactoryClosed (source.body-factory-close factory))]))
 
+;: Record factory retirement while retaining cumulative chain progress.
 (define (retire-body!
   [state : (&mut ChainState)]
   [body : (ChainBodyInput input)]) : unit
@@ -244,6 +246,7 @@
     [(FactoryClosed result) (set! state.factory-close (FactoryClosed result))]
     [(NoFactoryClose) unit]))
 
+;: Retire the body owner before returning a terminal failure.
 (define (stop-chain
   [state : (&mut ChainState)]
   [history : redirect.HttpRedirectHistory]
@@ -252,6 +255,7 @@
   (retire-body! state body)
   (ChainStopped (progress state history) failure))
 
+;: Select upload setup for a live source, including explicit-zero framing.
 (define (sent-mode
   [state : (&mut state ChainState)]
   [request : (& redirect.HttpRedirectRequest)]
@@ -263,6 +267,7 @@
         (redirect.body-intent (& request.body-plan))
         (clone.deep state.upload-limits))]))
 
+;: Carry the current and approved history until the new transport is admitted.
 (defenum AttemptHistory
   (CurrentHistory redirect.HttpRedirectHistory)
   (PendingRedirect redirect.HttpRedirectHistory redirect.HttpRedirectHistory))
@@ -715,10 +720,12 @@
               (ChainStopped progress (ChainDriverStopped reason))]
             [(RoundResponse body) (follow-initial state (& request) body)]))])))
 
+;: Classify the initial request after checking its owned body capability.
 (defenum InitialBodyAction
   (InitialBodyAllowed redirect.HttpRedirectBodyAction)
   (InitialBodyRejected))
 
+;: Bind the initial action to the capability and checked body framing.
 (define (initial-capability-action
   [plan : (& http.HttpRequestBodyPlan)]
   [capability : (& (source.HttpBodyCapability input))]) : InitialBodyAction
@@ -732,6 +739,7 @@
       [(HttpBodyTrivialZero) (redirect.HttpRedirectBodyEmptyFixed)]
       [_ (redirect.HttpRedirectBodyNone)])))
 
+;: Validate the initial body ownership before preparing the request.
 (define (initial-body-action
   [request : (& r redirect.HttpRedirectRequest)]
   [owner : (& owner (ChainBodyInput input))]) : InitialBodyAction

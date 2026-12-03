@@ -167,6 +167,7 @@
     callbacks.control
     (&mut state.fuel)))
 
+;: Invoke the provider with borrowed metadata for the exact challenged target.
 (define (provider-call
   [origin : (& r url.HttpOrigin)]
   [method : (& r bytes)]
@@ -215,6 +216,7 @@
         (http.headers-find (& head.headers) (byte_buf.str-as-bytes (& name)))
         0))))
 
+;: Require the action and body capability to permit the same retry.
 (define (retry-action-matches?
   [action : (& redirect.HttpRedirectBodyAction)]
   [capability : (& (source.HttpBodyCapability input))]) : bool

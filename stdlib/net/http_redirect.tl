@@ -128,6 +128,7 @@
   (HttpRedirectBodyEmptyFixed)
   (HttpRedirectBodyReplay source.HttpBodyReplayToken))
 
+;: Compare actions, including the issuing factory generation when replaying.
 (define (same-body-action?
   [a : (& HttpRedirectBodyAction)]
   [b : (& HttpRedirectBodyAction)]) : bool

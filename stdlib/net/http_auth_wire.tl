@@ -239,7 +239,7 @@
     (unless
       (and (> headers.len 0) (<= headers.len (array-length headers.slots)))
       (return (UnapprovedTarget)))
-    (when (>= headers.len limits.head.max-fields) (return (HeaderLimit)))
+    (when (> headers.len limits.head.max-fields) (return (HeaderLimit)))
     (let
       [upload?
         (match (& mode)
@@ -413,6 +413,7 @@
       [(SecretReadOk ptr) (sink context ptr offer.count)]
       [_ (exchange.HttpExchangeTerminal (body.HttpBodyIoFailure))])))
 
+;: Keep the sensitive writer paired with its transport context.
 (defstruct AuthWriter
   (context i64 (:opaque))
   (emit
@@ -700,6 +701,7 @@
   (SourceInterrupted AuthFailure exchange.HttpExchangeSourceReport)
   (SourceFailed AuthFailure))
 
+;: Advance one live source exchange and pass through terminal ownership.
 (define (advance-source
   [step : (exchange.HttpExchangeSourceStep input)]
   [control : exchange.HttpExchangeControl]) : (exchange.HttpExchangeSourceStep

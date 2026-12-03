@@ -365,7 +365,7 @@
     [method (http.HttpMethod (byte_buf.from-string "POST"))]
     [provenance
       (redirect.HttpRedirectProvenance (HttpRedirectGenerated) false false)]
-    [sources (array provenance provenance)]
+    [sources (array provenance provenance provenance)]
     (http.headers-push!
       (&mut fields)
       (redirect.redirect-generated-field "Host" "unit.test"))
@@ -374,6 +374,14 @@
       (http.headers-push!
         (&mut fields)
         (redirect.redirect-generated-field "Trailer" "X-First, X-Second")))
+    (when
+      (= scenario (Zero))
+      (http.headers-push!
+        (&mut fields)
+        (redirect.redirect-generated-field "Content-Length" "0"))
+      (http.headers-push!
+        (&mut fields)
+        (redirect.redirect-generated-field "Content-Length" "0")))
     (match (codec.serialize-request-head
       (http.HttpMethod (byte_buf.from-string "POST"))
       (http.HttpRequestTarget (byte_buf.from-string "/start"))
@@ -413,6 +421,8 @@
     [limits (auth.default-driver-limits)]
     (set! policy.unsafe-mode (HttpRedirectAllowUnsafeMethods))
     (when (= scenario (Fuel)) (set! limits.operations 1))
+    ;; Canonical framing leaves space for Authorization even with a full input list.
+    (when (= scenario (Zero)) (set! limits.exchange.head.max-fields 3))
     (chain.start-owned
       request
       owner

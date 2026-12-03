@@ -170,9 +170,10 @@ predicate	stdlib/local_ipc_linux.tl	windows	target
 predicate	stdlib/math.tl	test	evidence
 predicate	stdlib/net/http_body_decode.tl	test	evidence
 predicate	stdlib/net/resolver_config_linux.tl	windows	target
+predicate	stdlib/net_windows.tl	test	evidence
+predicate	stdlib/net_windows.tl	windows	target
 predicate	stdlib/net_windows_socket.tl	windows	target
-predicate	stdlib/net_windows_udp.tl	test	evidence
-predicate	stdlib/net_windows_udp.tl	windows	target
+predicate	stdlib/net_windows_tcp.tl	windows	target
 predicate	stdlib/net_windows_winsock.tl	test	evidence
 predicate	stdlib/net_windows_winsock.tl	windows	target
 predicate	stdlib/option.tl	test	evidence
@@ -249,6 +250,7 @@ source	stdlib/crypto_sha1_git.tl
 source	stdlib/crypto_sha256.tl
 source	stdlib/crypto_sha512.tl
 source	stdlib/crypto_stack_scrub.tl
+source	stdlib/debug.tl
 source	stdlib/dense_list.tl
 source	stdlib/env.tl
 source	stdlib/eq.tl
@@ -262,6 +264,7 @@ source	stdlib/fs_rooted_windows.tl
 source	stdlib/generated/idna_unicode12_data.tl
 source	stdlib/git_checkout_unicode17.tl
 source	stdlib/git_checkout_unicode17_data.tl
+source	stdlib/git_checkout_unicode_key.tl
 source	stdlib/hash.tl
 source	stdlib/hashmap.tl
 source	stdlib/idna_unicode12.tl
@@ -283,11 +286,13 @@ source	stdlib/net/http_auth.tl
 source	stdlib/net/http_auth_wire.tl
 source	stdlib/net/http_body_decode.tl
 source	stdlib/net/http_body_encode.tl
+source	stdlib/net/http_body_source.tl
 source	stdlib/net/http_collect.tl
 source	stdlib/net/http_exchange.tl
 source	stdlib/net/http_head_codec.tl
 source	stdlib/net/http_origin_auth.tl
 source	stdlib/net/http_redirect.tl
+source	stdlib/net/http_redirect_chain.tl
 source	stdlib/net/http_trailer.tl
 source	stdlib/net/http_trailer_policy.tl
 source	stdlib/net/http_types.tl
@@ -306,7 +311,9 @@ source	stdlib/net_idna.tl
 source	stdlib/net_idna_x509.tl
 source	stdlib/net_linux.tl
 source	stdlib/net_linux_sys.tl
+source	stdlib/net_windows.tl
 source	stdlib/net_windows_socket.tl
+source	stdlib/net_windows_tcp.tl
 source	stdlib/net_windows_udp.tl
 source	stdlib/net_windows_winsock.tl
 source	stdlib/option.tl
@@ -324,12 +331,14 @@ source	stdlib/runtime.tl
 source	stdlib/serialize.tl
 source	stdlib/set.tl
 source	stdlib/sort.tl
+source	stdlib/ssh_aes128_gcm.tl
 source	stdlib/ssh_channel_bodies.tl
 source	stdlib/ssh_codec.tl
 source	stdlib/ssh_kex.tl
 source	stdlib/ssh_key_blob.tl
 source	stdlib/ssh_known_hosts_parse.tl
 source	stdlib/ssh_message_fields.tl
+source	stdlib/ssh_session.tl
 source	stdlib/ssh_userauth.tl
 source	stdlib/ssh_wire_core.tl
 source	stdlib/str_cat.tl

@@ -1,4 +1,5 @@
-;; Passing the owner by value to a function that does not discharge it loses the obligation.
+;; Passing the owner by value transfers its obligation to the parameter, which
+;; a function that does not discharge it leaves undischarged.
 (define (close-fd [_fd : i64]) : unit
   unit)
 

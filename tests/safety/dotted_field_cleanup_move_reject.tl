@@ -11,8 +11,8 @@
   (handle FileHandle (:owned))
   (size i64))
 
-(define (take-handle [_handle : FileHandle]) : unit
-  unit)
+(define (take-handle [handle : FileHandle]) : unit
+  (cleanup-file-handle handle))
 
 (define (main) : i64
   (with

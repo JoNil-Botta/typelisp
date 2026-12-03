@@ -912,6 +912,10 @@
                         (= first-body second-body)
                         (not (= first-body source-body))
                         (ast.ast-test-metadata-slow? metadata)
+                        (= (ast.ast-test-metadata-timeout-ms metadata) 777)
+                        (string.eq
+                          (ast.ast-test-metadata-should-fail metadata)
+                          "must survive compaction")
                         (match (ast.ast-test-metadata-ignore-reason metadata)
                           [(Some reason) (string.eq reason "compaction reason")]
                           [_ false])
@@ -1032,7 +1036,11 @@
                 (ast.ast-decl-test-metadata-id
                   same-name-id
                   source-body
-                  (ast.ast-test-metadata-new (Some "compaction reason") true)
+                  (ast.ast-test-metadata-new
+                    (Some "compaction reason")
+                    true
+                    777
+                    "must survive compaction")
                   (ast.ast-source-span 5 6 7 8)))
               (&
                 (ast.ast-decl-cons

@@ -221,8 +221,8 @@ fi
 "$RUN/oracle.exe" "$RUN/tls-start.obj" "$RUN/tls-archive.exe" "$RUN/tls.lib"
 llvm-readobj --coff-tls-directory --sections "$RUN/tls-archive.exe" > "$RUN/tls-archive.txt"
 grep -E 'AddressOfCallBacks: 0x[1-9a-fA-F]' "$RUN/tls-archive.txt" >/dev/null
-# Two prevailing slots and the terminator occupy exactly 24 bytes.
-awk '/Name: \.CRT / { crt=1; next } crt && /VirtualSize:/ { ok=($2=="0x18"); crt=0 } END { exit !ok }' "$RUN/tls-archive.txt"
+# Three prevailing slots and the terminator occupy exactly 32 bytes.
+awk '/Name: \.CRT / { crt=1; next } crt && /VirtualSize:/ { ok=($2=="0x20"); crt=0 } END { exit !ok }' "$RUN/tls-archive.txt"
 execute "$RUN/tls-archive.exe"
 
 # Both SDK members come from the same kernel32 import library. Only the

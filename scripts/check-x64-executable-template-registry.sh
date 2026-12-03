@@ -33,19 +33,19 @@ count_matches 3 'compiler-x64-template-render-assembly' src/compiler_backend.tl 
 # each of the two registered global-allocation leaves; runtime data exports
 # four global aliases (`__tl_argc`, `__tl_argv`, `__tl_envp`, `__tl_null_arena`)
 # so separately compiled library objects (`libstdlib.a`) never reference `.L_*`.
-count_matches 14 '\.globl' src/compiler_backend_runtime_common.tl
-count_matches 19 '(^|[^[:alnum:]_])ret([^[:alnum:]_]|$)' src/compiler_backend_runtime_common.tl
+count_matches 19 '\.globl' src/compiler_backend_runtime_common.tl
+count_matches 25 '(^|[^[:alnum:]_])ret([^[:alnum:]_]|$)' src/compiler_backend_runtime_common.tl
 count_matches 3 '(^|[^[:alnum:]_])call([^[:alnum:]_]|$)' src/compiler_backend_runtime_common.tl
-count_matches 7 '(^|[^[:alnum:]_])jmp([^[:alnum:]_]|$)' src/compiler_backend_runtime_common.tl
-count_matches 35 '\.globl' src/compiler_backend_runtime_linux.tl
-count_matches 46 '(^|[^[:alnum:]_])ret([^[:alnum:]_]|$)' src/compiler_backend_runtime_linux.tl
+count_matches 8 '(^|[^[:alnum:]_])jmp([^[:alnum:]_]|$)' src/compiler_backend_runtime_common.tl
+count_matches 30 '\.globl' src/compiler_backend_runtime_linux.tl
+count_matches 39 '(^|[^[:alnum:]_])ret([^[:alnum:]_]|$)' src/compiler_backend_runtime_linux.tl
 count_matches 12 '(^|[^[:alnum:]_])call([^[:alnum:]_]|$)' src/compiler_backend_runtime_linux.tl
-count_matches 18 '(^|[^[:alnum:]_])jmp([^[:alnum:]_]|$)' src/compiler_backend_runtime_linux.tl
-count_matches 28 '\.globl' src/compiler_backend_runtime_windows.tl
-count_matches 39 '(^|[^[:alnum:]_])ret([^[:alnum:]_]|$)' src/compiler_backend_runtime_windows.tl
-count_matches 95 '(^|[^[:alnum:]_])call([^[:alnum:]_]|$)' src/compiler_backend_runtime_windows.tl
+count_matches 13 '(^|[^[:alnum:]_])jmp([^[:alnum:]_]|$)' src/compiler_backend_runtime_linux.tl
+count_matches 23 '\.globl' src/compiler_backend_runtime_windows.tl
+count_matches 32 '(^|[^[:alnum:]_])ret([^[:alnum:]_]|$)' src/compiler_backend_runtime_windows.tl
+count_matches 65 '(^|[^[:alnum:]_])call([^[:alnum:]_]|$)' src/compiler_backend_runtime_windows.tl
 # argv decoding now has separate backslash-run and compacting-copy loops.
-count_matches 43 '(^|[^[:alnum:]_])jmp([^[:alnum:]_]|$)' src/compiler_backend_runtime_windows.tl
+count_matches 36 '(^|[^[:alnum:]_])jmp([^[:alnum:]_]|$)' src/compiler_backend_runtime_windows.tl
 
 # The optional sanitizer recipes replace fixed sites before the same runtime
 # composition gates; their sixteen target/profile/debug variants own distinct IDs.

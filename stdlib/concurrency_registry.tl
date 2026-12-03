@@ -1079,106 +1079,117 @@
   (match (unsafe
     (concurrency-register concurrency-test-family 2 71 73 0 0 0 0 0))
     [(ConcurrencyShareErr) (concurrency-test-assert false 60)]
-    [(ConcurrencyShared owner)
-      (let
-        [before : ConcurrencyStats (concurrency-stats)]
-        [variant : i64 0]
-        (while (< variant 5)
-          (match (concurrency-share (& owner) concurrency-test-family)
-            [(ConcurrencyShareErr) (concurrency-test-assert false 61)]
-            [(ConcurrencyShared alias)
-              (with
-                ([held alias cleanup-concurrency-authority])
-                (set!
-                  (deref held.token)
-                  (cond
-                    [(= variant 0) 0]
-                    [(= variant 1) 1]
-                    [(= variant 2) -1]
-                    [(= variant 3) (concurrency-authority-token (& owner))]
-                    [else
-                      (+
-                        (concurrency-authority-token (& held))
-                        concurrency-authority-capacity)])))])
-          (let
-            [after : ConcurrencyStats (concurrency-stats)]
-            (concurrency-test-assert
-              (= after.live-authorities before.live-authorities)
-              62)
-            (concurrency-test-assert
-              (= after.live-resources before.live-resources)
-              63))
-          (concurrency-test-assert (concurrency-test-acquire-ok (& owner)) 64)
-          ;; A forged Box carrying the owner's token must not revoke it.
-          (with
-            ([forged
-                (ConcurrencyAuthority
-                  (box (concurrency-authority-token (& owner))))
-                cleanup-concurrency-authority])
-            unit)
-          (concurrency-test-assert (concurrency-test-acquire-ok (& owner)) 65)
-          (set! variant (+ variant 1)))
-        (concurrency-test-assert (concurrency-test-close-ok (& owner)) 66))]))
+    [(ConcurrencyShared owner-owned)
+      (with
+        ([owner owner-owned cleanup-concurrency-authority])
+        (let
+          [before : ConcurrencyStats (concurrency-stats)]
+          [variant : i64 0]
+          (while (< variant 5)
+            (match (concurrency-share (& owner) concurrency-test-family)
+              [(ConcurrencyShareErr) (concurrency-test-assert false 61)]
+              [(ConcurrencyShared alias)
+                (with
+                  ([held alias cleanup-concurrency-authority])
+                  (set!
+                    (deref held.token)
+                    (cond
+                      [(= variant 0) 0]
+                      [(= variant 1) 1]
+                      [(= variant 2) -1]
+                      [(= variant 3) (concurrency-authority-token (& owner))]
+                      [else
+                        (+
+                          (concurrency-authority-token (& held))
+                          concurrency-authority-capacity)])))])
+            (let
+              [after : ConcurrencyStats (concurrency-stats)]
+              (concurrency-test-assert
+                (= after.live-authorities before.live-authorities)
+                62)
+              (concurrency-test-assert
+                (= after.live-resources before.live-resources)
+                63))
+            (concurrency-test-assert (concurrency-test-acquire-ok (& owner)) 64)
+            ;; A forged Box carrying the owner's token must not revoke it.
+            (with
+              ([forged
+                  (ConcurrencyAuthority
+                    (box (concurrency-authority-token (& owner))))
+                  cleanup-concurrency-authority])
+              unit)
+            (concurrency-test-assert (concurrency-test-acquire-ok (& owner)) 65)
+            (set! variant (+ variant 1)))
+          (concurrency-test-assert (concurrency-test-close-ok (& owner)) 66)))]))
 
 (test
   concurrency-registry-identity-and-lease
   (match (unsafe
     (concurrency-register concurrency-test-family 2 17 29 0 0 0 0 0))
     [(ConcurrencyShareErr) (concurrency-test-assert false 1)]
-    [(ConcurrencyShared authority)
-      (let
-        [wrong-family : ConcurrencyLease
-          (unsafe
-            (concurrency-acquire (& authority) concurrency-test-wrong-family 2))]
-        [wrong-count : ConcurrencyLease
-          (unsafe
-            (concurrency-acquire (& authority) concurrency-test-family 3))]
-        [lease : ConcurrencyLease
-          (unsafe
-            (concurrency-acquire (& authority) concurrency-test-family 2))]
-        (concurrency-test-assert (not wrong-family.ok) 2)
-        (concurrency-test-assert
-          (not
-            (concurrency-test-forged-acquire-ok
-              (concurrency-authority-token (& authority))))
-          3)
-        (concurrency-test-assert
-          (not (concurrency-test-forged-acquire-ok 0))
-          13)
-        (concurrency-test-assert
-          (not (concurrency-test-forged-acquire-ok 1))
-          14)
-        (concurrency-test-assert (not wrong-count.ok) 15)
-        (concurrency-test-assert lease.ok 4)
-        (concurrency-test-assert (= lease.field0 17) 5)
-        (concurrency-test-assert (= lease.field1 29) 6)
+    [(ConcurrencyShared authority-owned)
+      (with
+        ([authority authority-owned cleanup-concurrency-authority])
         (let
-          [before : ConcurrencyStats (concurrency-stats)]
+          [wrong-family : ConcurrencyLease
+            (unsafe
+              (concurrency-acquire
+                (& authority)
+                concurrency-test-wrong-family
+                2))]
+          [wrong-count : ConcurrencyLease
+            (unsafe
+              (concurrency-acquire (& authority) concurrency-test-family 3))]
+          [lease : ConcurrencyLease
+            (unsafe
+              (concurrency-acquire (& authority) concurrency-test-family 2))]
+          (concurrency-test-assert (not wrong-family.ok) 2)
           (concurrency-test-assert
-            (concurrency-test-share-and-drop (& authority))
-            16)
+            (not
+              (concurrency-test-forged-acquire-ok
+                (concurrency-authority-token (& authority))))
+            3)
+          (concurrency-test-assert
+            (not (concurrency-test-forged-acquire-ok 0))
+            13)
+          (concurrency-test-assert
+            (not (concurrency-test-forged-acquire-ok 1))
+            14)
+          (concurrency-test-assert (not wrong-count.ok) 15)
+          (concurrency-test-assert lease.ok 4)
+          (concurrency-test-assert (= lease.field0 17) 5)
+          (concurrency-test-assert (= lease.field1 29) 6)
           (let
-            [after : ConcurrencyStats (concurrency-stats)]
+            [before : ConcurrencyStats (concurrency-stats)]
             (concurrency-test-assert
-              (= after.live-authorities before.live-authorities)
-              17)))
-        (match (concurrency-share (& authority) concurrency-test-family)
-          [(ConcurrencyShareErr) (concurrency-test-assert false 7)]
-          [(ConcurrencyShared alias)
-            (concurrency-test-assert
-              (not (concurrency-test-close-ok (& alias)))
-              8)
-            (concurrency-test-assert
-              (unsafe
-                (concurrency-release lease))
-              9)
-            (concurrency-test-assert (concurrency-test-close-ok (& alias)) 10)
-            (concurrency-test-assert
-              (not (concurrency-test-close-ok (& authority)))
-              11)
-            (concurrency-test-assert
-              (not (concurrency-test-acquire-ok (& authority)))
-              12)]))]))
+              (concurrency-test-share-and-drop (& authority))
+              16)
+            (let
+              [after : ConcurrencyStats (concurrency-stats)]
+              (concurrency-test-assert
+                (= after.live-authorities before.live-authorities)
+                17)))
+          (match (concurrency-share (& authority) concurrency-test-family)
+            [(ConcurrencyShareErr) (concurrency-test-assert false 7)]
+            [(ConcurrencyShared alias-owned)
+              (with
+                ([alias alias-owned cleanup-concurrency-authority])
+                (concurrency-test-assert
+                  (not (concurrency-test-close-ok (& alias)))
+                  8)
+                (concurrency-test-assert
+                  (unsafe
+                    (concurrency-release lease))
+                  9)
+                (concurrency-test-assert
+                  (concurrency-test-close-ok (& alias))
+                  10)
+                (concurrency-test-assert
+                  (not (concurrency-test-close-ok (& authority)))
+                  11)
+                (concurrency-test-assert
+                  (not (concurrency-test-acquire-ok (& authority)))
+                  12))])))]))
 
 (test
   concurrency-registry-drop-original-authority
@@ -1187,7 +1198,9 @@
     [(ConcurrencyShareErr) (concurrency-test-assert false 40)]
     [(ConcurrencyShared original)
       (match (concurrency-share (& original) concurrency-test-family)
-        [(ConcurrencyShareErr) (concurrency-test-assert false 41)]
+        [(ConcurrencyShareErr)
+          (cleanup-concurrency-authority original)
+          (concurrency-test-assert false 41)]
         [(ConcurrencyShared successor)
           (let
             [lease : ConcurrencyLease
@@ -1211,31 +1224,36 @@
               42)
             (concurrency-test-assert
               (concurrency-test-close-ok (& successor))
-              44))])]))
+              44)
+            (cleanup-concurrency-authority successor))])]))
 
 (test
   concurrency-registry-thread-owner-cannot-share
   (match (unsafe
     (concurrency-register concurrency-family-thread 1 73 0 0 0 0 0 0))
     [(ConcurrencyShareErr) (concurrency-test-assert false 50)]
-    [(ConcurrencyShared owner)
-      (match (concurrency-share (& owner) concurrency-family-thread)
-        [(ConcurrencyShared _) (concurrency-test-assert false 51)]
-        [(ConcurrencyShareErr) unit])
-      (let
-        [lease : ConcurrencyLease
-          (unsafe
-            (concurrency-acquire (& owner) concurrency-family-thread 1))]
-        (concurrency-test-assert lease.ok 52)
-        (concurrency-test-assert (= lease.field0 73) 53)
-        (concurrency-test-assert
-          (unsafe
-            (concurrency-release lease))
-          54)
-        (concurrency-test-assert
-          (unsafe
-            (concurrency-close (& owner) concurrency-family-thread 1)).ok
-          55))]))
+    [(ConcurrencyShared owner-owned)
+      (with
+        ([owner owner-owned cleanup-concurrency-authority])
+        (match (concurrency-share (& owner) concurrency-family-thread)
+          [(ConcurrencyShared unexpected)
+            (cleanup-concurrency-authority unexpected)
+            (concurrency-test-assert false 51)]
+          [(ConcurrencyShareErr) unit])
+        (let
+          [lease : ConcurrencyLease
+            (unsafe
+              (concurrency-acquire (& owner) concurrency-family-thread 1))]
+          (concurrency-test-assert lease.ok 52)
+          (concurrency-test-assert (= lease.field0 73) 53)
+          (concurrency-test-assert
+            (unsafe
+              (concurrency-release lease))
+            54)
+          (concurrency-test-assert
+            (unsafe
+              (concurrency-close (& owner) concurrency-family-thread 1)).ok
+            55)))]))
 
 (test
   concurrency-registry-slot-reuse
@@ -1254,6 +1272,7 @@
               (concurrency-test-assert
                 (concurrency-test-close-ok (& current))
                 23)
+              (cleanup-concurrency-authority current)
               (concurrency-test-assert
                 (not (concurrency-test-acquire-ok (& stale)))
                 24)])
@@ -1262,7 +1281,8 @@
         [stats : ConcurrencyStats (concurrency-stats)]
         (concurrency-test-assert (= stats.live-resources 0) 25)
         (concurrency-test-assert (= stats.live-authorities 0) 26)
-        (concurrency-test-assert (= stats.active-leases 0) 27))]))
+        (concurrency-test-assert (= stats.active-leases 0) 27))
+      (cleanup-concurrency-authority stale)]))
 
 (test
   concurrency-registry-generation-exhaustion
@@ -1300,8 +1320,10 @@
     (match (unsafe
       (concurrency-register concurrency-test-family 2 41 43 0 0 0 0 0))
       [(ConcurrencyShareErr) (concurrency-test-assert false 32)]
-      [(ConcurrencyShared authority)
-        (concurrency-test-assert (concurrency-test-close-ok (& authority)) 33)])
+      [(ConcurrencyShared authority-owned)
+        (with
+          ([authority authority-owned cleanup-concurrency-authority])
+          (concurrency-test-assert (concurrency-test-close-ok (& authority)) 33))])
     (let
       [after : ConcurrencyStats (concurrency-stats)]
       (concurrency-test-assert

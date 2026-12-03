@@ -43,10 +43,20 @@
   (addend i64)
   (next i64))
 
+;; Associated metadata relocations describe a selected owner. They are applied
+;; after GC, and never participate in the ordinary relocation worklist.
+(defstruct AssociatedFixups
+  (owner i64)
+  (section i64)
+  (first-edge i64))
+
+(import (vector.vector AssociatedFixups core) as associations)
+
 (defstruct Graph
   (sections sections.Vec)
   (symbols symbols.Vec)
   (edges edges.Vec)
+  (associated associations.Vec)
   (globals names.Map)
   (capacity-exceeded bool))
 
@@ -68,6 +78,7 @@
     (sections.new)
     (symbols.new)
     (edges.new)
+    (associations.new)
     (names.with-capacity 256)
     false))
 
@@ -86,6 +97,21 @@
     [previous : i64 (array-ref g.sections.slots owner).first-child]
     (set! (array-ref g.sections.slots child).next-child previous)
     (set! (array-ref g.sections.slots owner).first-child child)))
+
+;; Ownership is per record for a contribution such as an ELF frame table.
+(define per-record-owner : i64
+  -1)
+
+(define (defer-associated! [g : (&mut Graph)] [owner : i64] [section : i64]) : unit
+  (associations.push-ref!
+    (&mut g.associated)
+    (AssociatedFixups
+      owner
+      section
+      (array-ref g.sections.slots section).first-edge))
+  (set! (array-ref g.sections.slots section).first-edge -1)
+  ;; A multi-owner section selects individual records after GC.
+  (when (>= owner 0) (associate! g owner section)))
 
 (define (add-edge! [g : (&mut Graph)] [source : i64] [edge : LinkEdge]) : unit
   (set! edge.next (array-ref g.sections.slots source).first-edge)

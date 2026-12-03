@@ -1,0 +1,26 @@
+.text
+.globl _tl_start
+_tl_start: ret
+.Llive_end:
+.section .text.dead,"ax",@progbits
+.Ldead: nop
+.Ldead_end:
+
+.section tl_backtrace_string_data,"a",@progbits
+.Ldead_name: .ascii "discarded-name"
+.Lname: .ascii "live-name"
+.Lpath: .ascii "live.tl"
+.section tl_backtrace_map_data,"ao",@progbits,.text
+.balign 8
+.quad _tl_start
+.quad .Llive_end
+.quad .Lname, 9
+.quad .Lpath, 7
+.quad 3, 5
+
+.section tl_backtrace_map_data,"ao",@progbits,.text.dead
+.balign 8
+.quad .Ldead, .Ldead_end
+.quad .Ldead_name, 14
+.quad .Lpath, 7
+.quad 8, 2

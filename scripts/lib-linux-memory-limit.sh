@@ -33,9 +33,10 @@
 #
 # linux_memory_limit_sample_process_group runs beside a capped workload node
 # in a delegated cgroup (see run-memory-bounded.sh). It launches the command
-# in a new process group and
-# samples the group's aggregate RSS from `ps` to report a trustworthy peak,
-# terminating the group if observed RSS crosses the same ceiling. A launch gate
+# in a new process group and samples its workload cgroup v2 subtree
+# (memory.current and cgroup.procs, using /proc/<pid>/statm only when needed)
+# to report a trustworthy peak without host-wide process scans, terminating
+# the group if observed RSS crosses the same ceiling. A launch gate
 # keeps user code suspended until process-group isolation and the first
 # successful memory sample are established. It never caps virtual address
 # space, which avoids the mmap-reservation failures RLIMIT_AS causes. Under
@@ -47,6 +48,7 @@ LINUX_MEMORY_LIMIT_BACKEND=${LINUX_MEMORY_LIMIT_BACKEND:-}
 LINUX_MEMORY_LIMIT_REASON=wrapper-failure
 _linux_memory_limit_sampled=0
 _linux_memory_limit_node_count=0
+_linux_memory_limit_page_kib=
 
 # Configure the new, empty cgroup $1 as a workload node: memory.max $2, no
 # swap, memory.oom.group $3, the memory controller for its children, and its
@@ -670,19 +672,322 @@ linux_memory_limit_read_current_kib() {
     esac
 }
 
-linux_memory_limit_process_group_rss_kib() {
+# Current memory.max of cgroup $1 in KiB (rounded up), in
+# _linux_memory_limit_max_kib, or 0 if unbounded or unavailable.
+linux_memory_limit_read_max_kib() {
+    _linux_memory_limit_max_kib=0
+    _linux_memory_limit_max_bytes=
+    if [ -n "${1:-}" ] && [ -r "$1/memory.max" ]; then
+        read -r _linux_memory_limit_max_bytes < "$1/memory.max" ||
+            _linux_memory_limit_max_bytes=
+    fi
+    case "$_linux_memory_limit_max_bytes" in
+        "" | *[!0-9]* | 0) _linux_memory_limit_max_kib=0 ;;
+        *) _linux_memory_limit_max_kib=$(((_linux_memory_limit_max_bytes + 1023) / 1024)) ;;
+    esac
+}
+
+linux_memory_limit_init_page_kib() {
+    [ -z "$_linux_memory_limit_page_kib" ] || return 0
+    _linux_memory_limit_pagesize=$(getconf PAGESIZE 2>/dev/null || printf '4096\n')
+    case "$_linux_memory_limit_pagesize" in
+        "" | *[!0-9]* | 0) _linux_memory_limit_pagesize=4096 ;;
+    esac
+    _linux_memory_limit_page_kib=$((_linux_memory_limit_pagesize / 1024))
+    [ "$_linux_memory_limit_page_kib" -gt 0 ] || _linux_memory_limit_page_kib=4
+}
+
+# Parse /proc/$1/stat using shell builtins only. Sets:
+#   _linux_memory_limit_proc_state, _linux_memory_limit_proc_ppid,
+#   _linux_memory_limit_proc_pgrp, _linux_memory_limit_proc_flags.
+linux_memory_limit_read_proc_stat() {
+    _linux_memory_limit_proc_state=
+    _linux_memory_limit_proc_ppid=
+    _linux_memory_limit_proc_pgrp=
+    _linux_memory_limit_proc_flags=
+    [ -r "/proc/$1/stat" ] || return 1
+    _linux_memory_limit_stat_line=
+    while IFS= read -r _linux_memory_limit_stat_part; do
+        if [ -n "$_linux_memory_limit_stat_line" ]; then
+            _linux_memory_limit_stat_line="$_linux_memory_limit_stat_line $_linux_memory_limit_stat_part"
+        else
+            _linux_memory_limit_stat_line=$_linux_memory_limit_stat_part
+        fi
+        case $_linux_memory_limit_stat_line in
+            *") "*) break ;;
+        esac
+    done < "/proc/$1/stat" 2>/dev/null || return 1
+    case $_linux_memory_limit_stat_line in
+        *") "*) ;;
+        *) return 1 ;;
+    esac
+    _linux_memory_limit_stat_after=${_linux_memory_limit_stat_line##*') '}
+    case $_linux_memory_limit_stat_after in
+        "" | *[!0-9A-Za-z' '-]*) return 1 ;;
+    esac
+    _linux_memory_limit_had_ifs=0
+    if [ "${IFS+set}" = set ]; then
+        _linux_memory_limit_had_ifs=1
+        _linux_memory_limit_saved_ifs=$IFS
+    fi
+    IFS=' '
+    # shellcheck disable=SC2086 # validated ASCII/digit/space-only stat tail
+    set -- $_linux_memory_limit_stat_after
+    if [ "$_linux_memory_limit_had_ifs" -eq 1 ]; then
+        IFS=$_linux_memory_limit_saved_ifs
+    else
+        unset IFS
+    fi
+    [ "$#" -ge 7 ] || return 1
+    _linux_memory_limit_proc_state=$1
+    _linux_memory_limit_proc_ppid=$2
+    _linux_memory_limit_proc_pgrp=$3
+    _linux_memory_limit_proc_flags=$7
+}
+
+# Return 0 if cgroup.procs file $2 contains a live (non-zombie) PID in process
+# group $1.
+linux_memory_limit_procs_file_has_group() {
+    _linux_memory_limit_pf_group=$1
+    [ -r "$2" ] || return 1
+    while read -r _linux_memory_limit_pf_pid; do
+        [ -n "$_linux_memory_limit_pf_pid" ] || continue
+        if linux_memory_limit_read_proc_stat "$_linux_memory_limit_pf_pid" &&
+            [ "$_linux_memory_limit_proc_pgrp" = "$_linux_memory_limit_pf_group" ] &&
+            [ "$_linux_memory_limit_proc_state" != Z ] &&
+            [ "$_linux_memory_limit_proc_state" != X ]; then
+            return 0
+        fi
+    done < "$2" 2>/dev/null || return 1
+    return 1
+}
+
+# Return 0 if cgroup subtree $2 contains any live (non-zombie) PID in process
+# group $1. Fast-paths tlmem-run/cgroup.procs before walking subdirectories.
+linux_memory_limit_cgroup_has_group() {
+    _linux_memory_limit_chg_group=$1
+    _linux_memory_limit_chg_root=$2
+    if linux_memory_limit_procs_file_has_group \
+        "$_linux_memory_limit_chg_group" "$_linux_memory_limit_chg_root/tlmem-run/cgroup.procs"; then
+        return 0
+    fi
+    if linux_memory_limit_procs_file_has_group \
+        "$_linux_memory_limit_chg_group" "$_linux_memory_limit_chg_root/cgroup.procs"; then
+        return 0
+    fi
+    set --
+    for _linux_memory_limit_chg_sub in "$_linux_memory_limit_chg_root"/*; do
+        [ -d "$_linux_memory_limit_chg_sub" ] || continue
+        set -- "$@" "$_linux_memory_limit_chg_sub"
+    done
+    while [ "$#" -gt 0 ]; do
+        _linux_memory_limit_chg_dir=$1
+        shift
+        if linux_memory_limit_procs_file_has_group \
+            "$_linux_memory_limit_chg_group" "$_linux_memory_limit_chg_dir/cgroup.procs"; then
+            return 0
+        fi
+        for _linux_memory_limit_chg_sub in "$_linux_memory_limit_chg_dir"/*; do
+            [ -d "$_linux_memory_limit_chg_sub" ] || continue
+            set -- "$@" "$_linux_memory_limit_chg_sub"
+        done
+    done
+    return 1
+}
+
+# Return 0 if any thread of PID $1 is blocked in vfork wait.
+linux_memory_limit_pid_in_vfork_wait() {
+    for _linux_memory_limit_task in "/proc/$1/task"/*; do
+        [ -d "$_linux_memory_limit_task" ] || continue
+        _linux_memory_limit_tstat=
+        while IFS= read -r _linux_memory_limit_tpart; do
+            if [ -n "$_linux_memory_limit_tstat" ]; then
+                _linux_memory_limit_tstat="$_linux_memory_limit_tstat $_linux_memory_limit_tpart"
+            else
+                _linux_memory_limit_tstat=$_linux_memory_limit_tpart
+            fi
+            case $_linux_memory_limit_tstat in
+                *") "*) break ;;
+            esac
+        done < "$_linux_memory_limit_task/stat" 2>/dev/null || continue
+        case $_linux_memory_limit_tstat in
+            *") "*) ;;
+            *) continue ;;
+        esac
+        _linux_memory_limit_tafter=${_linux_memory_limit_tstat##*') '}
+        case $_linux_memory_limit_tafter in
+            'D '*) ;;
+            *) continue ;;
+        esac
+        _linux_memory_limit_twchan=
+        read -r _linux_memory_limit_twchan < "$_linux_memory_limit_task/wchan" 2>/dev/null || continue
+        case $_linux_memory_limit_twchan in
+            wait_for_vfork_done | kernel_clone | _do_fork | do_fork | do_vfork)
+                return 0
+                ;;
+        esac
+    done
+    return 1
+}
+
+# Compute deduplicated process-group RSS in KiB from workload-subtree
+# cgroup.procs and /proc/<pid>/statm (no host-wide ps). Sets
+# _linux_memory_limit_statm_kib (0 if no live process in group).
+linux_memory_limit_cgroup_statm_rss_kib() {
+    _linux_memory_limit_sr_group=$1
+    _linux_memory_limit_sr_root=$2
+    _linux_memory_limit_sr_cgroup_kib=$3
+    _linux_memory_limit_statm_kib=0
+    linux_memory_limit_init_page_kib
+    _linux_memory_limit_sr_seen=' '
+    _linux_memory_limit_sr_entries=
+    _linux_memory_limit_sr_count=0
+
+    set -- "$_linux_memory_limit_sr_root"
+    while [ "$#" -gt 0 ]; do
+        _linux_memory_limit_sr_dir=$1
+        shift
+        if [ -r "$_linux_memory_limit_sr_dir/cgroup.procs" ]; then
+            while read -r _linux_memory_limit_sr_pid; do
+                [ -n "$_linux_memory_limit_sr_pid" ] || continue
+                case "$_linux_memory_limit_sr_seen" in
+                    *" $_linux_memory_limit_sr_pid "*) continue ;;
+                esac
+                linux_memory_limit_read_proc_stat "$_linux_memory_limit_sr_pid" || continue
+                [ "$_linux_memory_limit_proc_pgrp" = "$_linux_memory_limit_sr_group" ] || continue
+                [ "$_linux_memory_limit_proc_state" != Z ] &&
+                    [ "$_linux_memory_limit_proc_state" != X ] || continue
+                _linux_memory_limit_sr_res=0
+                if [ -r "/proc/$_linux_memory_limit_sr_pid/statm" ]; then
+                    read -r _linux_memory_limit_sr_vm _linux_memory_limit_sr_res \
+                        _linux_memory_limit_sr_rest \
+                        < "/proc/$_linux_memory_limit_sr_pid/statm" 2>/dev/null || continue
+                else
+                    continue
+                fi
+                case "$_linux_memory_limit_sr_res" in
+                    "" | *[!0-9]*) continue ;;
+                esac
+                _linux_memory_limit_sr_seen="${_linux_memory_limit_sr_seen}${_linux_memory_limit_sr_pid} "
+                _linux_memory_limit_sr_rss=$((_linux_memory_limit_sr_res * _linux_memory_limit_page_kib))
+                _linux_memory_limit_sr_forknoexec=$(((_linux_memory_limit_proc_flags / 64) % 2))
+                _linux_memory_limit_sr_entries="${_linux_memory_limit_sr_entries}${_linux_memory_limit_sr_pid}:${_linux_memory_limit_proc_ppid}:${_linux_memory_limit_sr_rss}:${_linux_memory_limit_sr_forknoexec} "
+                _linux_memory_limit_sr_count=$((_linux_memory_limit_sr_count + 1))
+            done < "$_linux_memory_limit_sr_dir/cgroup.procs" 2>/dev/null || true
+        fi
+        for _linux_memory_limit_sr_sub in "$_linux_memory_limit_sr_dir"/*; do
+            [ -d "$_linux_memory_limit_sr_sub" ] || continue
+            set -- "$@" "$_linux_memory_limit_sr_sub"
+        done
+    done
+
+    [ "$_linux_memory_limit_sr_count" -gt 0 ] || return 0
+
+    _linux_memory_limit_sr_base=0
+    _linux_memory_limit_sr_overlap=0
+    _linux_memory_limit_sr_had_ifs=0
+    if [ "${IFS+set}" = set ]; then
+        _linux_memory_limit_sr_had_ifs=1
+        _linux_memory_limit_sr_saved_ifs=$IFS
+    fi
+    IFS=' '
+    for _linux_memory_limit_sr_entry in $_linux_memory_limit_sr_entries; do
+        _linux_memory_limit_sr_rest=${_linux_memory_limit_sr_entry#*:}
+        _linux_memory_limit_sr_ppid=${_linux_memory_limit_sr_rest%%:*}
+        _linux_memory_limit_sr_rest=${_linux_memory_limit_sr_rest#*:}
+        _linux_memory_limit_sr_rss=${_linux_memory_limit_sr_rest%%:*}
+        _linux_memory_limit_sr_forknoexec=${_linux_memory_limit_sr_rest#*:}
+        if [ "$_linux_memory_limit_sr_forknoexec" -eq 1 ]; then
+            case "$_linux_memory_limit_sr_seen" in
+                *" $_linux_memory_limit_sr_ppid "*)
+                    if linux_memory_limit_pid_in_vfork_wait "$_linux_memory_limit_sr_ppid"; then
+                        continue
+                    fi
+                    _linux_memory_limit_sr_overlap=$((_linux_memory_limit_sr_overlap + _linux_memory_limit_sr_rss))
+                    continue
+                    ;;
+            esac
+        fi
+        _linux_memory_limit_sr_base=$((_linux_memory_limit_sr_base + _linux_memory_limit_sr_rss))
+    done
+    if [ "$_linux_memory_limit_sr_had_ifs" -eq 1 ]; then
+        IFS=$_linux_memory_limit_sr_saved_ifs
+    else
+        unset IFS
+    fi
+
+    _linux_memory_limit_statm_kib=$((_linux_memory_limit_sr_base + _linux_memory_limit_sr_overlap))
+    if [ "$_linux_memory_limit_sr_overlap" -gt 0 ] &&
+        [ "$_linux_memory_limit_sr_cgroup_kib" -gt 0 ]; then
+        _linux_memory_limit_sr_capped=$_linux_memory_limit_sr_base
+        if [ "$_linux_memory_limit_sr_cgroup_kib" -gt "$_linux_memory_limit_sr_capped" ]; then
+            _linux_memory_limit_sr_capped=$_linux_memory_limit_sr_cgroup_kib
+        fi
+        if [ "$_linux_memory_limit_statm_kib" -gt "$_linux_memory_limit_sr_capped" ]; then
+            _linux_memory_limit_statm_kib=$_linux_memory_limit_sr_capped
+        fi
+    fi
+}
+
+# Sample a process group's memory in KiB from its cgroup v2 subtree
+# (memory.current + workload-subtree cgroup.procs, using /proc/<pid>/statm
+# only when memory.current is 0 or exceeds memory.max). Never invokes ps.
+# Sets _linux_memory_limit_rss_kib.
+linux_memory_limit_cgroup_group_rss_kib() {
+    _linux_memory_limit_cg_group=$1
+    _linux_memory_limit_cg_dir=$2
+    _linux_memory_limit_rss_kib=0
+    [ -r "$_linux_memory_limit_cg_dir/memory.current" ] &&
+        [ -r "$_linux_memory_limit_cg_dir/cgroup.procs" ] || return 1
+    linux_memory_limit_read_current_kib "$_linux_memory_limit_cg_dir"
+    linux_memory_limit_read_max_kib "$_linux_memory_limit_cg_dir"
+    if [ "$_linux_memory_limit_current_kib" -gt 0 ] &&
+        { [ "$_linux_memory_limit_max_kib" -eq 0 ] ||
+            [ "$_linux_memory_limit_current_kib" -le "$_linux_memory_limit_max_kib" ]; }; then
+        if linux_memory_limit_cgroup_has_group \
+            "$_linux_memory_limit_cg_group" "$_linux_memory_limit_cg_dir"; then
+            _linux_memory_limit_rss_kib=$_linux_memory_limit_current_kib
+        fi
+        return 0
+    fi
+    linux_memory_limit_cgroup_statm_rss_kib \
+        "$_linux_memory_limit_cg_group" "$_linux_memory_limit_cg_dir" \
+        "$_linux_memory_limit_current_kib"
+    if [ "$_linux_memory_limit_statm_kib" -eq 0 ]; then
+        _linux_memory_limit_rss_kib=0
+        return 0
+    fi
+    if [ "$_linux_memory_limit_max_kib" -gt 0 ] &&
+        [ "$_linux_memory_limit_current_kib" -gt "$_linux_memory_limit_max_kib" ] &&
+        [ "$_linux_memory_limit_statm_kib" -le "$_linux_memory_limit_max_kib" ]; then
+        # memory.current briefly exceeded memory.max from reclaimable page
+        # cache while resident process RSS stayed within the cap.
+        _linux_memory_limit_rss_kib=$_linux_memory_limit_max_kib
+    else
+        _linux_memory_limit_rss_kib=$_linux_memory_limit_statm_kib
+    fi
+}
+
+linux_memory_limit_read_process_group_rss_kib() {
     _linux_memory_limit_group=$1
     _linux_memory_limit_cgroup_dir=${2:-}
+    if [ -n "$_linux_memory_limit_cgroup_dir" ] &&
+        [ -e "$_linux_memory_limit_cgroup_dir/cgroup.procs" ]; then
+        linux_memory_limit_cgroup_group_rss_kib \
+            "$_linux_memory_limit_group" "$_linux_memory_limit_cgroup_dir"
+        return $?
+    fi
     linux_memory_limit_read_current_kib "$_linux_memory_limit_cgroup_dir"
-    # Deduplicate threads (-L -> one RSS per PID) and exclude vfork() /
-    # clone(CLONE_VFORK|CLONE_VM) children sharing their parent's mm_struct:
-    # a vfork parent blocks in state D in kernel_clone/wait_for_vfork_done
-    # while the child still carries PF_FORKNOEXEC (ps flag bit 1) before
-    # execve or _exit. For any remaining pre-exec child (such as a PID-order
-    # race or clean COW fork), cap the shared overlap by cgroup v2
-    # memory.current when active so shared memory is never double-counted
-    # while distinct processes and dirty-COW allocations still enforce the cap.
-    ps -eL -o pid= -o ppid= -o pgid= -o rss= -o s= -o f= -o wchan:32= | awk \
+    # Non-cgroup fallback: deduplicate threads (-L -> one RSS per PID) and
+    # exclude vfork() / clone(CLONE_VFORK|CLONE_VM) children sharing their
+    # parent's mm_struct: a vfork parent blocks in state D in
+    # kernel_clone/wait_for_vfork_done while the child still carries
+    # PF_FORKNOEXEC (ps flag bit 1) before execve or _exit. For any remaining
+    # pre-exec child (such as a PID-order race or clean COW fork), cap the
+    # shared overlap by cgroup v2 memory.current when active so shared memory
+    # is never double-counted while distinct processes and dirty-COW
+    # allocations still enforce the cap.
+    _linux_memory_limit_rss_kib=$(ps -eL -o pid= -o ppid= -o pgid= -o rss= -o s= -o f= -o wchan:32= | awk \
         -v group="$_linux_memory_limit_group" \
         -v cgroup_kib="$_linux_memory_limit_current_kib" '
             $3 == group {
@@ -723,7 +1028,12 @@ linux_memory_limit_process_group_rss_kib() {
                 }
                 print total + 0
             }
-        '
+        ') || return 1
+}
+
+linux_memory_limit_process_group_rss_kib() {
+    linux_memory_limit_read_process_group_rss_kib "$@" || return $?
+    printf '%s\n' "$_linux_memory_limit_rss_kib"
 }
 
 linux_memory_limit_release_gate() {
@@ -739,8 +1049,10 @@ linux_memory_limit_release_gate() {
 linux_memory_limit_wait_for_process_group() {
     _linux_memory_limit_isolation_ms=0
     while :; do
-        _linux_memory_limit_pgid=$(ps -o pgid= -p "$_linux_memory_limit_pid" 2>/dev/null \
-            | awk 'NR == 1 { print $1 }')
+        _linux_memory_limit_pgid=
+        if linux_memory_limit_read_proc_stat "$_linux_memory_limit_pid"; then
+            _linux_memory_limit_pgid=$_linux_memory_limit_proc_pgrp
+        fi
         _linux_memory_limit_isolation_ms=$(awk \
             -v start="$1" \
             'NR == 1 { printf "%.0f\n", ($1 - start) * 1000 }' /proc/uptime) || return 1
@@ -759,7 +1071,8 @@ linux_memory_limit_sample_process_group() {
     _linux_memory_limit_bytes=$1
     shift
     _linux_memory_limit_kib=$(((_linux_memory_limit_bytes + 1023) / 1024))
-    _linux_memory_limit_poll=${TYPELISP_LINUX_MEMORY_LIMIT_POLL_SECONDS:-0.05}
+    _linux_memory_limit_poll=${TYPELISP_LINUX_MEMORY_LIMIT_POLL_SECONDS:-}
+    _linux_memory_limit_poll_ticks=0
     _linux_memory_limit_peak_rss=0
 
     # Domain controllers require an empty inner node. The sampler (and
@@ -858,16 +1171,22 @@ linux_memory_limit_sample_process_group() {
     _linux_memory_limit_sample_attempt=0
     _linux_memory_limit_rss=0
     while [ "$_linux_memory_limit_rss" -eq 0 ] \
-        && [ "$_linux_memory_limit_sample_attempt" -lt 20 ]; do
-        _linux_memory_limit_rss=$(linux_memory_limit_process_group_rss_kib \
-            "$_linux_memory_limit_pid" "$_linux_memory_limit_workload") || {
+        && [ "$_linux_memory_limit_sample_attempt" -lt 100 ]; do
+        linux_memory_limit_read_process_group_rss_kib \
+            "$_linux_memory_limit_pid" "$_linux_memory_limit_workload" || {
                 kill -TERM "-$_linux_memory_limit_pid" 2>/dev/null || true
                 wait "$_linux_memory_limit_pid" 2>/dev/null || true
                 linux_memory_limit_release_gate || true
                 echo "process-group sampler failed to read initial process memory" >&2
                 return 1
             }
+        _linux_memory_limit_rss=$_linux_memory_limit_rss_kib
         if [ "$_linux_memory_limit_rss" -eq 0 ]; then
+            if ! linux_memory_limit_read_proc_stat "$_linux_memory_limit_pid" ||
+                [ "$_linux_memory_limit_proc_state" = Z ] ||
+                [ "$_linux_memory_limit_proc_state" = X ]; then
+                break
+            fi
             sleep 0.01
         fi
         _linux_memory_limit_sample_attempt=$((_linux_memory_limit_sample_attempt + 1))
@@ -919,14 +1238,15 @@ linux_memory_limit_sample_process_group() {
             fi
             return 137
         fi
-        _linux_memory_limit_rss=$(linux_memory_limit_process_group_rss_kib \
-            "$_linux_memory_limit_pid" "$_linux_memory_limit_workload") || {
+        linux_memory_limit_read_process_group_rss_kib \
+            "$_linux_memory_limit_pid" "$_linux_memory_limit_workload" || {
                 kill -TERM "-$_linux_memory_limit_pid" 2>/dev/null || true
                 wait "$_linux_memory_limit_pid" 2>/dev/null || true
                 linux_memory_limit_release_gate || true
                 echo "process-group sampler failed to read process memory" >&2
                 return 1
             }
+        _linux_memory_limit_rss=$_linux_memory_limit_rss_kib
         if [ "$_linux_memory_limit_rss" -eq 0 ]; then
             break
         fi
@@ -940,7 +1260,18 @@ linux_memory_limit_sample_process_group() {
             sleep 0.05
             continue
         fi
-        sleep "$_linux_memory_limit_poll"
+        if [ -n "$_linux_memory_limit_poll" ]; then
+            sleep "$_linux_memory_limit_poll"
+        else
+            _linux_memory_limit_poll_ticks=$((_linux_memory_limit_poll_ticks + 1))
+            if [ "$_linux_memory_limit_poll_ticks" -le 4 ]; then
+                sleep 0.05
+            elif [ "$_linux_memory_limit_poll_ticks" -le 10 ]; then
+                sleep 0.1
+            else
+                sleep 0.2
+            fi
+        fi
     done
 
     if wait "$_linux_memory_limit_pid"; then

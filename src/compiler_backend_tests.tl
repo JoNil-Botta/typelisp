@@ -22841,7 +22841,7 @@ entry:
         "%ymm14"
         "%ymm7"
         "%ymm7"
-        (U32))
+        (& (ast.AstType.U32)))
       "    vpcmpeqd %ymm0, %ymm0, %ymm0\n    vpslld $31, %ymm0, %ymm0\n    vpxor %ymm0, %ymm7, %ymm1\n    vpxor %ymm0, %ymm14, %ymm7\n    vpcmpgtd %ymm7, %ymm1, %ymm7\n    vpcmpeqd %ymm0, %ymm0, %ymm0\n    vpxor %ymm0, %ymm7, %ymm7\n")
     (string.eq
       (be_simd.compiler-backend-avx2-emit-unsigned-int-compare-asm
@@ -22849,7 +22849,7 @@ entry:
         "%ymm14"
         "%ymm7"
         "%ymm7"
-        (U8))
+        (& (ast.AstType.U8)))
       "    vpcmpeqd %ymm0, %ymm0, %ymm0\n    vpsrlw $15, %ymm0, %ymm0\n    vpsllw $7, %ymm0, %ymm0\n    vpackuswb %ymm0, %ymm0, %ymm0\n    vpxor %ymm0, %ymm7, %ymm1\n    vpxor %ymm0, %ymm14, %ymm7\n    vpcmpgtb %ymm7, %ymm1, %ymm7\n    vpcmpeqd %ymm0, %ymm0, %ymm0\n    vpxor %ymm0, %ymm7, %ymm7\n")))
 
 (define (compiler-backend-avx2-data-pointer-cse-source) : String

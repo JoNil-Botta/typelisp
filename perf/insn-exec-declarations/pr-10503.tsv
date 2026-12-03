@@ -1,4 +1,4 @@
-benchmark/typelisp/sim_des_events	+200000	never-call blocks no longer pin the function's layout; des_schedule's loop chain gains a jmp: +190502 Ir (+0.045%) measured against the #10434 base (origin/main 036492bc7 + #10434); net -15.1M Ir over instruction-main
-benchmark/typelisp/proto_wire_codec	+60000	never-call blocks movable in layout; pw_decode_envelope loop layout: +52800 Ir (+0.016%) measured against the #10434 base (origin/main 036492bc7 + #10434)
-benchmark/typelisp/ray_bvh_trace	+100	runtime abort-path layout: +5 Ir measured against the #10434 base (origin/main 036492bc7 + #10434)
-benchmark/typelisp/spmd_image_conv	+50	runtime abort-path layout: +1 Ir measured against the #10434 base (origin/main 036492bc7 + #10434)
+benchmark/typelisp/sim_des_events	+200000	never-call blocks no longer pin the function's layout; des_schedule's loop chain gains a jmp: +190502 Ir (+0.045%) measured against origin/main c72f92e58 (includes #10434); net -15.1M Ir over instruction-main
+benchmark/typelisp/proto_wire_codec	+60000	never-call blocks movable in layout; pw_decode_envelope loop layout: +52800 Ir (+0.016%) measured against origin/main c72f92e58 (includes #10434)
+benchmark/typelisp/ray_bvh_trace	+100	runtime abort-path layout: +5 Ir measured against origin/main c72f92e58 (includes #10434)
+benchmark/typelisp/spmd_image_conv	+50	runtime abort-path layout: +1 Ir measured against origin/main c72f92e58 (includes #10434)

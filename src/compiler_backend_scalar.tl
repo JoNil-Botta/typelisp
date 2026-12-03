@@ -17150,8 +17150,8 @@
 ;; Thresholds:
 ;; - `-O2` in loop blocks: `>= 64 B` (with `<= 104 B` 2-setup-move copies kept
 ;;   inline to avoid per-iteration setup+call+ret overhead).
-;; - `-O2` outside loops: `>= 56 B` at multiplicity >= 2, and `32..52 B`
-;;   zero-setup copies at multiplicity >= 3.
+;; - `-O2` outside loops: `>= 32 B` at multiplicity >= 2, with a tighter
+;;   setup and byte-cost check for copies smaller than 56 B.
 ;; - `-Os` and `(:cold)` at `-O2`: `>= 32 B` (subject to per-site byte
 ;;   profitability and program-wide multiplicity >= 2).
 (define compiler-backend-copy-thunk-loop-min-bytes : i64
@@ -17285,11 +17285,8 @@
       (cond
         [(>= remaining compiler-backend-copy-thunk-loop-min-bytes) 2]
         [size-opt? 2]
-        [(>= remaining 56)
-          (if full-opt?
-            2
-            8)]
-        [full-opt? 3]
+        [full-opt? 2]
+        [(>= remaining 56) 8]
         [else 32])]
     (and
       (>= remaining (compiler-backend-copy-thunk-min-threshold backend-state))

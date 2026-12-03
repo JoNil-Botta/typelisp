@@ -26865,7 +26865,8 @@ entry:
         "    movups (%r13), %xmm2\n"
         "    movups %xmm2, (%r12)\n")
       (lacks "    movq %r13, " "    movq %r12, "))
-    ;; Non-loop 48 B stays inline at -O2 when setup-cost > 0.
+    ;; Warm non-loop copies with setup share a compact thunk when reuse
+    ;; covers its body. A small warm bucket and loop blocks stay inline.
     (asm-ok?
       (compiler-backend-copy-thunk-test-run
         "copy_bytes %0, %1, 48"
@@ -26873,9 +26874,52 @@ entry:
         3
         false
         false
-        200
+        8
         48)
-      (has "    movups (%r15), %xmm2\n")
+      (has
+        "    movq %r15, %rax\n"
+        "    movq %r14, %rcx\n"
+        "    call tl_copy_chunks_0\n"
+        "    movups 32(%rax), %xmm2\n"
+        "    movups %xmm2, 32(%rcx)\n")
+      (lacks "    movups (%r15), %xmm2\n"))
+    (asm-ok?
+      (compiler-backend-copy-thunk-test-run
+        "copy_bytes %0, %1, 32"
+        "%0=%r12 %1=%r13"
+        3
+        false
+        false
+        16
+        32)
+      (has
+        "    movq %r13, %rax\n"
+        "    movq %r12, %rcx\n"
+        "    call tl_copy_chunks_0\n"
+        "    movups 16(%rax), %xmm2\n"
+        "    movups %xmm2, 16(%rcx)\n")
+      (lacks "    movups 32(%rax), %xmm2\n"))
+    (asm-ok?
+      (compiler-backend-copy-thunk-test-run
+        "copy_bytes %0, %1, 32"
+        "%0=%r12 %1=%r13"
+        3
+        false
+        false
+        2
+        32)
+      (has "    movups (%r13), %xmm2\n")
+      (lacks "call tl_copy_chunks_"))
+    (asm-ok?
+      (compiler-backend-copy-thunk-test-run
+        "copy_bytes %0, %1, 32"
+        "%0=%r12 %1=%r13"
+        3
+        true
+        false
+        200
+        32)
+      (has "    movups (%r13), %xmm2\n")
       (lacks "call tl_copy_chunks_"))
     ;; Zero-compare against a register lowers to compact `test %r, %r`, while
     ;; memory operands keep `cmp $0, mem`.

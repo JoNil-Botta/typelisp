@@ -1,0 +1,3 @@
+path	required	advisory	reason
+stdlib/local_ipc_windows.tl	stage2-inline-typelisp-tests,stage2-stdlib-modules-and-fixtures	@stdlib	Windows local named-pipe adapter: name grammar, UTF-16 conversion and slot machinery run under scripted host calls on both hosts.
+stdlib/tests/local_ipc_windows_api.tl	stage2-inline-typelisp-tests,stage2-stdlib-modules-and-fixtures	@stdlib	Windows adapter inline tests: pure and scripted cases everywhere, hermetic named-pipe server cases on the Windows host.

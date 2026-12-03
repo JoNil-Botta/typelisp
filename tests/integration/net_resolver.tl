@@ -718,9 +718,11 @@
       (V4 (net.SocketAddrV4 (ip.ipv4 0 0 0 0) 0))
       (net.NetLimits (Deadline expiry) canceled 1024))
       [(UdpOk socket)
-        (expect
-          (net.status-ok? (net.udp-close! (&mut socket)))
-          "control socket close")]
+        (with
+          ([owned socket net.cleanup-udp-socket])
+          (expect
+            (net.status-ok? (net.udp-close! (&mut owned)))
+            "control socket close"))]
       [_ (io.panic "control socket bind")])
     (- (profile.alloc-live) before)))
 

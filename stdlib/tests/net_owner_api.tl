@@ -249,7 +249,9 @@
               (test.assert-true
                 (= failure.kind (AdapterCorrupt))
                 "invalid create reply")]
-            [(UdpOk _) (test.assert-true false "corrupt token published")])
+            [(UdpOk unexpected)
+              (net.cleanup-udp-socket unexpected)
+              (test.assert-true false "corrupt token published")])
           (test.assert-i64-eq
             rollback-closes
             expected

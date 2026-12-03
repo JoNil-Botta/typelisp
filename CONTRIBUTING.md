@@ -67,6 +67,11 @@ Rust-class usability, or complete SIMD coverage into claims that the current
 implementation already meets them. Describe implemented behavior as
 implemented and link remaining work to an open issue.
 
+When adding a public builtin or special form, follow the
+[public-language surface checklist](docs/public-language-surface.md#reviewing-changes).
+It records the decision against the goal pillars alongside the parser,
+typechecker, diagnostics, formatter, documentation and LSP evidence.
+
 ## Implementation Languages Rule
 
 **Implementation, tooling, tests, and build logic must be written in TypeLisp

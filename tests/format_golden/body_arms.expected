@@ -4,8 +4,7 @@
       (set! acc (+ acc n))
       acc]
     [(Neg) acc]
-    [_
-      ; reset
+    [_ ; reset
       (set! acc 0)
       acc]))
 

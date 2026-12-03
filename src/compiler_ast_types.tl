@@ -9708,10 +9708,12 @@
     (ast-node-pool-reader-type-get ,b)))
 
 (defmacro (ast-type-seg-ids-eq? [seg-bases : Expr] [a : Expr] [b : Expr]) : Expr
-  `(ast-type-eq-with-seg-bases?
-    ,seg-bases
-    (ast-type-segment-bases-get ,seg-bases ,a)
-    (ast-type-segment-bases-get ,seg-bases ,b)))
+  `(or
+    (= ,a ,b)
+    (ast-type-eq-with-seg-bases?
+      ,seg-bases
+      (ast-type-segment-bases-get ,seg-bases ,a)
+      (ast-type-segment-bases-get ,seg-bases ,b))))
 
 (define (ast-expr-for-owned-state
   [source-name : i64]

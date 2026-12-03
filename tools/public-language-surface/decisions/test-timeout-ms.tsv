@@ -1,0 +1,8 @@
+id	surface::timeout-ms
+rationale	The process test runner needs a validated positive deadline before starting the case. A function, typed Lisp macro, or comptime generation inside the test body cannot enforce a deadline when the body hangs or fails to start.
+diagnostic	tests/public-tools/lsp/surface-metadata.spec.json
+parser	src/compiler_parse_core_tests.tl
+typechecker	tests/cli/public-inline-isolation.cases
+formatter	tests/public-tools/lsp/surface-metadata.spec.json
+docs	SPEC.md
+lsp	tests/public-tools/lsp/surface-metadata.spec.json

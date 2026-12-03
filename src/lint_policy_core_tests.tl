@@ -628,10 +628,11 @@
               (Project)
               true
               "finding-policy"))))]
-    [resolved : LintPolicyResolvedFinding
-      (lint-policy-resolve-finding
+    [resolved : policy.LintPolicyResolvedFinding
+      (policy.lint-policy-resolve-finding
         resolution
         (lint_core.LintFinding
+          ""
           "nested let"
           "nested-let"
           2
@@ -643,7 +644,7 @@
         (= resolved.finding.depth 2)
         (= (lint_core.lint-level-rank resolved.decision.level) 2)
         (string.eq resolved.decision.origin.source "finding-policy")
-        (lint-policy-resolved-finding-enabled? resolved))
+        (policy.lint-policy-resolved-finding-enabled? resolved))
       "lint policy: resolved findings must carry effective level and origin")))
 
 (define (compiler-lint-policy-self-test) : i64
@@ -732,33 +733,3 @@
   [selected : bool]
   [origin : policy.LintPolicyOrigin]) : policy.LintPolicyAssignment
   (policy.LintPolicyAssignment (Group name) level layer mode selected origin))
-
-(defstruct LintPolicyResolvedFinding
-  (finding lint_core.LintFinding)
-  (decision policy.LintPolicyDecision))
-
-;: Attach the effective level and exact winning origin to a policy-neutral
-;: finding. Unknown collector rule ids fail closed to `allow`; registry-aware
-;: composition services should diagnose such collector bugs separately.
-(define (lint-policy-resolve-finding
-  [resolution : policy.LintPolicyResolution]
-  [finding : lint_core.LintFinding]) : LintPolicyResolvedFinding
-  (let
-    [rule-id : String (owned_view.compiler-owned-shared-view finding.rule-id)]
-    (match (policy.lint-policy-decision-find resolution rule-id)
-      [(Found decision) (LintPolicyResolvedFinding finding decision)]
-      [(NotFound)
-        (LintPolicyResolvedFinding
-          finding
-          (policy.LintPolicyDecision
-            rule-id
-            (Allow)
-            Builtin
-            -1
-            (policy.lint-policy-origin
-              "registry"
-              "unknown collector rule fails closed")))])))
-
-(define (lint-policy-resolved-finding-enabled?
-  [finding : LintPolicyResolvedFinding]) : bool
-  (policy.lint-policy-level-enabled? finding.decision.level))

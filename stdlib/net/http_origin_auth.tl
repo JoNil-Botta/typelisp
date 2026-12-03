@@ -215,6 +215,25 @@
         (http.headers-find (& head.headers) (byte_buf.str-as-bytes (& name)))
         0))))
 
+(define (retry-action-matches?
+  [action : (& redirect.HttpRedirectBodyAction)]
+  [capability : (& (source.HttpBodyCapability input))]) : bool
+  (match capability
+    [(HttpBodyNoBody)
+      (match action
+        [(or (HttpRedirectBodyNone) (HttpRedirectBodyDrop)) true]
+        [_ false])]
+    [(HttpBodyTrivialZero)
+      (match action
+        [(HttpRedirectBodyEmptyFixed) true]
+        [_ false])]
+    [(HttpBodyReplay replay)
+      (match action
+        [(HttpRedirectBodyReplay token)
+          (source.body-replay-token-eq? token (source.body-replay-token replay))]
+        [_ false])]
+    [_ false]))
+
 ;: Consume the challenge response before any callback. A retry frame can only
 ;: be created from a matching request identity, checked framing and replay evidence.
 (define (authorize
@@ -271,7 +290,9 @@
         [(UnapprovedTarget) (AuthReject (wire.TargetMismatch))]
         [(ReplayRequired) (AuthReject (wire.BodyReplayRequired))]
         [(Approved prepared)
-          (unless approved? (return (AuthReject (wire.TargetMismatch))))
+          (unless
+            (and approved? (retry-action-matches? action capability))
+            (return (AuthReject (wire.TargetMismatch))))
           (match (tuple-ref decision 1)
             [(ErrHttpAuthParse _) (AuthReject (wire.MalformedChallenges))]
             [(OkHttpAuthParse list)
@@ -318,6 +339,34 @@
                       [(InvalidCredential) (AuthReject (wire.InvalidValue))]
                       [(CredentialLimit) (AuthReject (wire.ValueTooLarge))]
                       [(FrameReady frame) (AuthRetry frame)])]))])]))))
+
+;: Send one checked source attempt using the session's shared fuel.
+(define (send-public-source
+  [state : (&mut AuthSession)]
+  [opened : wire.OpenResult]
+  [prepared : exchange.HttpPreparedExchange]
+  [attempt : (source.HttpBodySource input)]
+  [callbacks : (& AuthCallbacks)]) : wire.SourceRound
+  (wire.send-public-source
+    opened
+    prepared
+    attempt
+    callbacks.control
+    (&mut state.fuel)))
+
+;: Send one checked source attempt with the authorization frame.
+(define (send-source-approved
+  [state : (&mut AuthSession)]
+  [opened : wire.OpenResult]
+  [frame : wire.AuthFrame]
+  [attempt : (source.HttpBodySource input)]
+  [callbacks : (& AuthCallbacks)]) : wire.SourceRound
+  (wire.send-source-frame
+    frame
+    opened
+    attempt
+    callbacks.control
+    (&mut state.fuel)))
 
 ;: Send one approved bodyless retry with the session's shared fuel.
 (define (send-approved

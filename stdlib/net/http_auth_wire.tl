@@ -184,7 +184,8 @@
   (origin url.HttpOrigin (:opaque))
   (destination String (:opaque))
   (io-bytes i64 (:opaque))
-  (limits http.HttpHeadLimits (:opaque)))
+  (limits http.HttpHeadLimits (:opaque))
+  (upload? bool (:opaque)))
 
 ;: Return the prepared request or the reason replay, header capacity, or target
 ;: approval failed.
@@ -239,45 +240,51 @@
       (and (> headers.len 0) (<= headers.len (array-length headers.slots)))
       (return (UnapprovedTarget)))
     (when (>= headers.len limits.head.max-fields) (return (HeaderLimit)))
-    (match (exchange.prepare-url-request
-      (http.HttpMethod
-        (byte_buf.from-bytes (http.method-bytes (& request.method))))
-      (& request.url)
-      (http.clone-http-headers headers)
-      limits
-      trailers
-      mode)
-      [(HttpPrepared prepared)
-        (let
-          [plan (exchange.prepared-request-plan (& prepared))]
-          (unless
-            (redirect.same-body-plan? plan sent-plan)
-            (return (UnapprovedTarget)))
-          ;; Count the fields actually emitted. Framing may be synthesized.
+    (let
+      [upload?
+        (match (& mode)
+          [(ExchangeUpload _ _) true]
+          [_ false])]
+      (match (exchange.prepare-url-request
+        (http.HttpMethod
+          (byte_buf.from-bytes (http.method-bytes (& request.method))))
+        (& request.url)
+        (http.clone-http-headers headers)
+        limits
+        trailers
+        mode)
+        [(HttpPrepared prepared)
           (let
-            [count : i64
-              (match plan
-                [(HttpRequestPlanNone) 0]
-                [(HttpRequestPlanFixed _) 1]
-                [(HttpRequestPlanChunked _ names)
-                  (if (> names.len 0)
-                    2
-                    1)])]
-            (for [index (iterator.range 0 headers.len)]
-              (let
-                [field (http.headers-ref headers index)]
-                (unless
-                  (codec.request-field-replaced? (& field.name))
-                  (+= count 1))))
-            (when (>= count limits.head.max-fields) (return (HeaderLimit))))
-          (Approved
-            (ApprovedHead
-              prepared
-              (url.http-url-origin (& request.url))
-              (url.http-url-identity-key (& request.url))
-              limits.io-bytes
-              limits.head)))]
-      [_ (UnapprovedTarget)])))
+            [plan (exchange.prepared-request-plan (& prepared))]
+            (unless
+              (redirect.same-body-plan? plan sent-plan)
+              (return (UnapprovedTarget)))
+            ;; Count the fields actually emitted. Framing may be synthesized.
+            (let
+              [count : i64
+                (match plan
+                  [(HttpRequestPlanNone) 0]
+                  [(HttpRequestPlanFixed _) 1]
+                  [(HttpRequestPlanChunked _ names)
+                    (if (> names.len 0)
+                      2
+                      1)])]
+              (for [index (iterator.range 0 headers.len)]
+                (let
+                  [field (http.headers-ref headers index)]
+                  (unless
+                    (codec.request-field-replaced? (& field.name))
+                    (+= count 1))))
+              (when (>= count limits.head.max-fields) (return (HeaderLimit))))
+            (Approved
+              (ApprovedHead
+                prepared
+                (url.http-url-origin (& request.url))
+                (url.http-url-identity-key (& request.url))
+                limits.io-bytes
+                limits.head
+                upload?)))]
+        [_ (UnapprovedTarget)]))))
 
 ;: Own the complete sensitive request head and the response-decoding state for
 ;: its destination. Dropping the frame wipes its wire bytes.
@@ -286,7 +293,8 @@
   (bytes secret.SecretBytes (:opaque) (:owned))
   (destination String (:opaque))
   (io-bytes i64 (:opaque))
-  (prepared exchange.HttpPreparedExchange (:opaque)))
+  (prepared exchange.HttpPreparedExchange (:opaque))
+  (upload? bool (:opaque)))
 
 ;: Transfer a ready frame or report a scope, syntax, or size failure before
 ;: opening a transport.
@@ -375,7 +383,8 @@
                           frame
                           request.destination
                           request.io-bytes
-                          request.prepared))]
+                          request.prepared
+                          request.upload?))]
                     [_
                       (secret.close-bytes frame)
                       (InvalidCredential)]))]
@@ -404,6 +413,12 @@
       [(SecretReadOk ptr) (sink context ptr offer.count)]
       [_ (exchange.HttpExchangeTerminal (body.HttpBodyIoFailure))])))
 
+(defstruct AuthWriter
+  (context i64 (:opaque))
+  (emit
+    (-> i64 (& offer (SensitiveOffer frame)) i64 i64 exchange.HttpExchangeIo)
+    (:opaque)))
+
 ;: Trusted fresh transport. The opener attests to the exact canonical URL
 ;: identity it connected for. The dedicated writer handles only a synchronous
 ;: checked range and retains neither the owner nor a raw pointer.
@@ -411,10 +426,7 @@
   (:cleanup close-transport)
   (destination String (:opaque))
   (connection exchange.HttpExchangeConnection (:opaque) (:owned))
-  (context i64 (:opaque))
-  (write
-    (-> i64 (& offer (SensitiveOffer frame)) i64 i64 exchange.HttpExchangeIo)
-    (:opaque)))
+  (writer AuthWriter (:opaque)))
 
 ;: Bind a fresh adapter and its sensitive writer to the canonical destination
 ;: identity attested by the opener.
@@ -431,8 +443,7 @@
     destination
     (exchange.exchange-open
       (exchange.exchange-adapter context read write close transport))
-    context
-    writer))
+    (AuthWriter context writer)))
 
 ;: Transfer ownership of the fresh bound transport, or report that opening it
 ;: failed.
@@ -518,9 +529,7 @@
 ;: Write bounded offers from the cleanup-owned frame and wipe on every exit.
 (define (write-frame
   [input : secret.SecretBytes]
-  [context : i64]
-  [write
-    : (-> i64 (& offer (SensitiveOffer frame)) i64 i64 exchange.HttpExchangeIo)]
+  [writer : (& AuthWriter)]
   [io-bytes : i64]
   [control-poll
     : (-> exchange.HttpExchangeInterest exchange.HttpExchangeControl)]
@@ -544,7 +553,7 @@
           (let
             [offer : (SensitiveOffer frame)
               (SensitiveOffer (& frame) offset offered)]
-            (match (write context (& offer) offset offered)
+            (match (writer.emit writer.context (& offer) offset offered)
               [(HttpExchangeProgress n)
                 (unless
                   (exchange.valid-progress? n offered)
@@ -570,10 +579,14 @@
     (wipe-frame input)
     (close-transport transport)
     (return (RoundFailed (TargetMismatch))))
+  (when
+    input.upload?
+    (wipe-frame input)
+    (close-transport transport)
+    (return (RoundFailed (BodyReplayRequired))))
   (match (write-frame
     input.bytes
-    transport.context
-    transport.write
+    (& transport.writer)
     input.io-bytes
     control-poll
     fuel)
@@ -640,3 +653,178 @@
         (match error.cause
           [(HttpExchangeTransport signal) (transport-failure signal)]
           [_ (TransportFailure)]))]))
+
+;: A source attempt still needs stepping, or ended before transport I/O.
+(defenum SourceStart
+  (:lifetimes input)
+  (:cleanup drop-source-start)
+  (SourcePending (exchange.HttpExchangeSourcePending input) (:owned))
+  (SourceStartFailed AuthFailure)
+  (SourceStartRejected
+    exchange.HttpExchangeRejection
+    exchange.HttpExchangeSourceReport))
+
+;: Attest the transport destination and validate the source before any write.
+(define (begin-source
+  [transport : AuthTransport]
+  [prepared : exchange.HttpPreparedExchange]
+  [attempt : (source.HttpBodySource input)]) : (SourceStart input)
+  (unless
+    (exchange.prepared-destination-matches?
+      (& prepared)
+      (& transport.destination))
+    (close-transport transport)
+    (let
+      [_closed (source.body-close attempt)]
+      (return (SourceStartFailed (TargetMismatch)))))
+  (match (exchange.begin-prepared-source transport.connection prepared attempt)
+    [(HttpExchangeSourceStarted pending) (SourcePending pending)]
+    [(HttpExchangeSourceRejected reason report connection)
+      (exchange.exchange-close connection)
+      (SourceStartRejected reason report)]))
+
+;: The exchange driver transfers the unread final response and source report.
+(defenum SourceRound
+  (:cleanup drop-source-round)
+  (SourceResponse
+    exchange.HttpExchangeBody
+    (:owned)
+    exchange.HttpExchangeSourceReport)
+  (SourceRejected
+    exchange.HttpExchangeRejection
+    exchange.HttpExchangeSourceReport)
+  (SourceUploadFailed
+    exchange.HttpExchangeError
+    exchange.HttpExchangeSourceReport)
+  (SourceOpenFailed AuthFailure)
+  (SourceFailed AuthFailure))
+
+(define (advance-source
+  [step : (exchange.HttpExchangeSourceStep input)]
+  [control : exchange.HttpExchangeControl]) : (exchange.HttpExchangeSourceStep
+    input)
+  (match step
+    [(HttpExchangeSourcePendingStep _ next)
+      (exchange.exchange-source-step next control)]
+    [(HttpExchangeSourceInformational _ next)
+      (exchange.exchange-source-step next control)]
+    [(HttpExchangeSourceResponse stream report)
+      (exchange.HttpExchangeSourceResponse stream report)]
+    [(HttpExchangeSourceFailed error report)
+      (exchange.HttpExchangeSourceFailed error report)]))
+
+;: Step the production source driver under the same budget as public and
+;: sensitive request heads.
+(define (receive-source
+  [step : (exchange.HttpExchangeSourceStep input)]
+  [control-poll
+    : (-> exchange.HttpExchangeInterest exchange.HttpExchangeControl)]
+  [fuel : (&mut i64)]) : SourceRound
+  (while (match (& step)
+    [(or (HttpExchangeSourcePendingStep _ _)
+         (HttpExchangeSourceInformational _ _))
+      true]
+    [_ false])
+    (when
+      (<= (deref fuel) 0)
+      (exchange.exchange-drop-source-step step)
+      (return (SourceFailed (BudgetExhausted))))
+    (let
+      [interest
+        (match (& step)
+          [(HttpExchangeSourcePendingStep hint _) hint]
+          [_ (exchange.HttpExchangeAdvance)])]
+      [control (control-poll interest)]
+      (set! (deref fuel) (- (deref fuel) 1))
+      (match control
+        [(HttpExchangeCancel)
+          (exchange.exchange-drop-source-step step)
+          (return (SourceFailed (Cancelled)))]
+        [(HttpExchangeTimeout)
+          (exchange.exchange-drop-source-step step)
+          (return (SourceFailed (Expired)))]
+        [_ unit])
+      (set! step (advance-source step control))))
+  (match step
+    [(HttpExchangeSourceResponse stream report)
+      (match (control-poll (exchange.HttpExchangeAdvance))
+        [(HttpExchangeTimeout)
+          (exchange.exchange-abandon-body stream)
+          (SourceFailed (Expired))]
+        [(HttpExchangeCancel)
+          (exchange.exchange-abandon-body stream)
+          (SourceFailed (Cancelled))]
+        [_ (SourceResponse stream report)])]
+    [(HttpExchangeSourceFailed error report) (SourceUploadFailed error report)]
+    [(HttpExchangeSourcePendingStep _ next)
+      (exchange.exchange-abandon-source next)
+      (SourceFailed (TransportFailure))]
+    [(HttpExchangeSourceInformational _ next)
+      (exchange.exchange-abandon-source next)
+      (SourceFailed (TransportFailure))]))
+
+;: Send one checked public upload on the attested transport.
+(define (send-public-source
+  [opened : OpenResult]
+  [prepared : exchange.HttpPreparedExchange]
+  [attempt : (source.HttpBodySource input)]
+  [control-poll
+    : (-> exchange.HttpExchangeInterest exchange.HttpExchangeControl)]
+  [fuel : (&mut i64)]) : SourceRound
+  (match opened
+    [(OpenFailed)
+      (let
+        [_closed (source.body-close attempt)]
+        (SourceOpenFailed (TransportFailure)))]
+    [(Opened transport)
+      (match (begin-source transport prepared attempt)
+        [(SourceStartFailed reason) (SourceOpenFailed reason)]
+        [(SourceStartRejected reason report) (SourceRejected reason report)]
+        [(SourcePending pending)
+          (receive-source
+            (exchange.HttpExchangeSourcePendingStep
+              (exchange.HttpExchangeAdvance)
+              pending)
+            control-poll
+            fuel)])]))
+
+;: Adopt a fresh source before sending the checked sensitive head. The
+;: pending upload owns the same attested connection throughout the send.
+(define (send-source-frame
+  [input : AuthFrame]
+  [opened : OpenResult]
+  [attempt : (source.HttpBodySource input)]
+  [control-poll
+    : (-> exchange.HttpExchangeInterest exchange.HttpExchangeControl)]
+  [fuel : (&mut i64)]) : SourceRound
+  (match opened
+    [(OpenFailed)
+      (wipe-frame input)
+      (let
+        [_closed (source.body-close attempt)]
+        (SourceOpenFailed (TransportFailure)))]
+    [(Opened transport)
+      (let
+        [writer transport.writer]
+        [frame input.bytes]
+        [io-bytes input.io-bytes]
+        (match (begin-source transport input.prepared attempt)
+          [(SourceStartFailed reason)
+            (secret.close-bytes frame)
+            (SourceOpenFailed reason)]
+          [(SourceStartRejected reason report)
+            (secret.close-bytes frame)
+            (SourceRejected reason report)]
+          [(SourcePending pending)
+            (match (write-frame frame (& writer) io-bytes control-poll fuel)
+              [(FrameWriteFailed reason)
+                (exchange.exchange-abandon-source pending)
+                (SourceFailed reason)]
+              [(FrameAccepted size)
+                ;; begin-source checked the destination and adopted the actual
+                ;; connection before the writer accepted this exact frame.
+                (receive-source
+                  (unsafe
+                    (exchange.receive-after-source-send pending size))
+                  control-poll
+                  fuel)])]))]))

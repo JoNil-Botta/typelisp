@@ -150,23 +150,6 @@
         [(HttpRedirectBodyEmptyFixed) true]
         [_ false])]))
 
-;: Use the landed descriptor comparison for exact lengths and normalized
-;: trailer declarations.
-(define (same-body-plan?
-  [a : (& a http.HttpRequestBodyPlan)]
-  [b : (& http.HttpRequestBodyPlan)]) : bool
-  (let
-    [descriptor
-      (source.body-descriptor
-        a
-        (source.HttpBodySourceLimits
-          9223372036854775807
-          1
-          1
-          (http.default-head-limits))
-        (http.HttpHeaderPublic))]
-    (source.body-matches-plan? (& descriptor) b)))
-
 ;: Describe a request whose bytes are offered once by the caller.
 (define (manual-body-capability [plan : (& input http.HttpRequestBodyPlan)]) : (source.HttpBodyCapability
     input)
@@ -193,11 +176,22 @@
       (match plan
         [(HttpRequestPlanFixed 0) true]
         [_ false])]
-    [(HttpBodyOneShot descriptor) (source.body-matches-plan? descriptor plan)]
+    [(HttpBodyOneShot descriptor)
+      (and
+        (source.body-requires-producer? descriptor)
+        (source.body-matches-plan? descriptor plan))]
     [(HttpBodyReplay replay)
       (let
         [descriptor (source.body-replay-descriptor replay)]
         (source.body-matches-plan? (& descriptor) plan))]))
+
+;: Compare exact lengths and normalized trailer declarations.
+(define (same-body-plan?
+  [a : (& a http.HttpRequestBodyPlan)]
+  [b : (& http.HttpRequestBodyPlan)]) : bool
+  (let
+    [capability (manual-body-capability a)]
+    (capability-matches-plan? (& capability) b)))
 
 ;: Select the original body's checked framing or remove it completely.
 (define (body-intent [plan : (& http.HttpRequestBodyPlan)]) : http.HttpRequestBodyIntent

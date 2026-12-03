@@ -136,13 +136,10 @@
       (lambda () : i64
         (string.string-length (& worker-level-name))))
       [(thread-i64.I64SpawnErr _) 1]
-      [(thread-i64.I64SpawnOk (thread-i64.Handle worker))
+      [(thread-i64.I64SpawnOk worker)
         (let
           [worker-score : i64
-            (match (unsafe
-              (thread.join worker))
-              [(ThreadJoinOk value) value]
-              [(ThreadJoinErr _) -1])]
+            (thread-i64.join-value-or (thread-i64.join worker) -1)]
           [name-score : i64 (string.string-length (& level-name))]
           (arena.destroy-safe! level)
           (if (and (= worker-score name-score) (= name-score 11))

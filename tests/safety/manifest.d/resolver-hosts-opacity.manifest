@@ -1,0 +1,3 @@
+resolver_hosts_constructor_reject|check-fail|tests/safety/resolver_hosts_constructor_reject.tl|-|error[E0221]
+resolver_hosts_index_reject|check-fail|tests/safety/resolver_hosts_index_reject.tl|-|error[E0221]
+resolver_hosts_finalizer_reject|check-fail|tests/safety/resolver_hosts_finalizer_reject.tl|-|error[E0221]

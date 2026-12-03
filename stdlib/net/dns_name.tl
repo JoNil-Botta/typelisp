@@ -2,6 +2,7 @@
 ;# Values are immutable by API, like the other stdlib owned value collections.
 ;# A final dot is retained as identity separately from lowercase canonical text.
 (import stdlib.byte_buf)
+(import stdlib.clone)
 (import stdlib.string)
 
 ;: Validated lowercase LDH labels, excluding the optional final dot.
@@ -9,6 +10,8 @@
   (canonical String)
   (rooted bool)
   (labels i64))
+
+(clone.gen-clone DnsName)
 
 ;: Stable name validation failures, without retaining the input.
 (defenum DnsNameErrorKind

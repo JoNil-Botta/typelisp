@@ -28,6 +28,19 @@ case "$COMPILER" in
     *) [ "$HOST_OS" = windows ] && COMPILER="$COMPILER.exe" ;;
 esac
 gate_require_compiler
+BOUNDED_POOL_LABEL=stdlib-selfhost
+. "$ROOT/scripts/lib-bounded-pool.sh"
+
+STDLIB_SELFHOST_WORKERS=${TYPELISP_STDLIB_SELFHOST_WORKERS:-4}
+case "$STDLIB_SELFHOST_WORKERS" in
+    1 | 2 | 3 | 4 | 5 | 6 | 7 | 8) ;;
+    *)
+        echo "invalid TYPELISP_STDLIB_SELFHOST_WORKERS: $STDLIB_SELFHOST_WORKERS (expected 1-8)" >&2
+        exit 2
+        ;;
+esac
+STDLIB_SELFHOST_BUDGET_MIB=3584
+STDLIB_SELFHOST_JOB_CAP_MIB=896
 # Negative witnesses: the selfhost typechecker must REJECT these with the given
 # diagnostic substring. Every other witness must be accepted (parse + typecheck
 # clean). Keep this list in sync with the `expect-fail` rows of
@@ -311,32 +324,39 @@ reject_diag() {
     esac
 }
 
-# Each witness is checked once in a single `check --batch` stream (each entry
+# Each witness is checked once in a sharded `check --batch` stream (each entry
 # tears down its own arena and resets compiler state). A crash is a real
 # compiler bug, not a flake — do not retry it (see the no-retry policy in
 # scripts/ci-verify.sh).
 
 WORKDIR="$ROOT/target/stdlib-selfhost-verify"
 rm -rf "$WORKDIR"
-mkdir -p "$WORKDIR"
+mkdir -p "$WORKDIR/jobs"
 
-BATCH_LIST="$WORKDIR/witnesses.list"
+JOBS_DIR="$WORKDIR/jobs"
 BATCH_META="$WORKDIR/witnesses.meta"
-BATCH_OUT="$WORKDIR/batch.stdout"
-BATCH_ERR="$WORKDIR/batch.stderr"
-: > "$BATCH_LIST"
+TEST_CFG_LIST="$JOBS_DIR/test-cfg.list"
+TEST_CFG_META="$JOBS_DIR/test-cfg.meta"
+POOL_DIR="$WORKDIR/pool"
+POOL_QUEUE="$WORKDIR/pool.queue"
 : > "$BATCH_META"
+: > "$TEST_CFG_LIST"
+: > "$TEST_CFG_META"
+: > "$POOL_QUEUE"
 
 checked=0
+normal_count=0
+test_cfg_count=0
 for witness in stdlib/tests/*.tl; do
     checked=$((checked + 1))
+    expect="$(reject_diag "$witness")"
     if gate_stdlib_needs_test_cfg "$witness"; then
-        "$COMPILER" check "$witness" --target "$HOST_TARGET" \
-            --stdlib-root stdlib --no-prebuilt-stdlib --cfg test
+        test_cfg_count=$((test_cfg_count + 1))
+        printf '%s\n' "$witness" >> "$TEST_CFG_LIST"
+        printf '%s\t%s\n' "$witness" "$expect" >> "$TEST_CFG_META"
         continue
     fi
-    expect="$(reject_diag "$witness")"
-    printf '%s\n' "$witness" >> "$BATCH_LIST"
+    normal_count=$((normal_count + 1))
     printf '%s\t%s\n' "$witness" "$expect" >> "$BATCH_META"
 done
 
@@ -345,128 +365,211 @@ if [ "$checked" -eq 0 ]; then
     exit 1
 fi
 
-batch_list_host="$BATCH_LIST"
-if [ "$HOST_OS" = windows ] && command -v cygpath >/dev/null 2>&1; then
-    batch_list_host="$(cygpath -m "$BATCH_LIST")"
-fi
-
-if "$COMPILER" check --batch "$batch_list_host" \
-    --target "$HOST_TARGET" \
-    --stdlib-root stdlib \
-    < /dev/null > "$BATCH_OUT" 2> "$BATCH_ERR"; then
-    batch_rc=0
-else
-    batch_rc=$?
-fi
-
-if [ "$batch_rc" -ne 0 ] || [ -s "$BATCH_ERR" ]; then
-    echo "verify-stdlib-selfhost: check --batch failed (rc=$batch_rc)" >&2
-    if [ -s "$BATCH_ERR" ]; then
-        sed 's/^/  /' "$BATCH_ERR" >&2 || true
+shard_count="$STDLIB_SELFHOST_WORKERS"
+if [ "$normal_count" -gt 0 ]; then
+    if [ "$shard_count" -gt "$normal_count" ]; then
+        shard_count="$normal_count"
     fi
-    echo "verify-stdlib-selfhost: FAILED" >&2
-    exit 1
+    awk -F '\t' -v shards="$shard_count" -v dir="$JOBS_DIR" -v queue="$POOL_QUEUE" -v cap="$STDLIB_SELFHOST_JOB_CAP_MIB" '
+        {
+            bucket = ((NR - 1) % shards) + 1
+            job = sprintf("shard-%02d", bucket)
+            if (!seen[bucket]++) {
+                order[++n] = job
+            }
+            print $1 >> (dir "/" job ".list")
+            print $0 >> (dir "/" job ".meta")
+        }
+        END {
+            for (i = 1; i <= n; i++) {
+                close(dir "/" order[i] ".list")
+                close(dir "/" order[i] ".meta")
+                print order[i] "|" cap >> queue
+            }
+        }
+    ' "$BATCH_META"
+fi
+if [ "$test_cfg_count" -gt 0 ]; then
+    printf 'test-cfg|%s\n' "$STDLIB_SELFHOST_JOB_CAP_MIB" >> "$POOL_QUEUE"
 fi
 
-fail=0
-if ! awk -F '\t' -v meta_file="$BATCH_META" -v batch_file="$BATCH_OUT" '
-    BEGIN {
-        total = 0
-        while ((getline mline < meta_file) > 0) {
-            sub(/\r$/, "", mline)
-            tab = index(mline, "\t")
-            if (tab == 0) {
-                print "FAIL: malformed witness meta row: " mline > "/dev/stderr"
-                exit 1
-            }
-            m_wit[total] = substr(mline, 1, tab - 1)
-            m_exp[total] = substr(mline, tab + 1)
-            total++
-        }
-        close(meta_file)
-        if (total == 0) {
-            print "FAIL: empty witness list" > "/dev/stderr"
-            exit 1
-        }
-        failed = 0
-        for (i = 0; i < total; i++) {
-            if ((getline hdr < batch_file) <= 0) {
-                print "FAIL: batch stream truncated before entry " i " (" m_wit[i] ")" > "/dev/stderr"
-                exit 1
-            }
-            sub(/\r$/, "", hdr)
-            if (hdr !~ /^CHECK_BATCH_ENTRY\|[0-9]+\|[0-9]+\|[0-9]+\|[0-9]+\|/) {
-                print "FAIL: malformed batch header at entry " i ": " hdr > "/dev/stderr"
-                exit 1
-            }
-            split(hdr, hf, "|")
-            if ((hf[2] + 0) != i) {
-                print "FAIL: batch entry index mismatch: expected " i ", got " hf[2] > "/dev/stderr"
-                exit 1
-            }
-            code = hf[3] + 0
-            out_n = hf[4] + 0
-            err_n = hf[5] + 0
-            combined = ""
-            for (k = 1; k <= out_n; k++) {
-                if ((getline line < batch_file) <= 0) {
-                    print "FAIL: " m_wit[i] " truncated batch stdout" > "/dev/stderr"
+validate_check_batch_shard() {
+    _meta_file=$1
+    _batch_file=$2
+    awk -F '\t' -v meta_file="$_meta_file" -v batch_file="$_batch_file" '
+        BEGIN {
+            total = 0
+            while ((getline mline < meta_file) > 0) {
+                sub(/\r$/, "", mline)
+                tab = index(mline, "\t")
+                if (tab == 0) {
+                    print "FAIL: malformed witness meta row: " mline > "/dev/stderr"
                     exit 1
                 }
-                sub(/\r$/, "", line)
-                combined = (combined == "" ? line : combined "\n" line)
+                m_wit[total] = substr(mline, 1, tab - 1)
+                m_exp[total] = substr(mline, tab + 1)
+                total++
             }
-            for (k = 1; k <= err_n; k++) {
-                if ((getline line < batch_file) <= 0) {
-                    print "FAIL: " m_wit[i] " truncated batch stderr" > "/dev/stderr"
+            close(meta_file)
+            if (total == 0) {
+                print "FAIL: empty witness list" > "/dev/stderr"
+                exit 1
+            }
+            failed = 0
+            for (i = 0; i < total; i++) {
+                if ((getline hdr < batch_file) <= 0) {
+                    print "FAIL: batch stream truncated before entry " i " (" m_wit[i] ")" > "/dev/stderr"
                     exit 1
                 }
-                sub(/\r$/, "", line)
-                combined = (combined == "" ? line : combined "\n" line)
-            }
-            wit = m_wit[i]
-            expect = m_exp[i]
-            if (expect != "") {
-                if (code != 0 && index(combined, expect) > 0) {
-                    print "  ok (reject): " wit
-                } else {
-                    if (code == 0) {
-                        print "FAIL: " wit " expected selfhost rejection but it passed" > "/dev/stderr"
-                    } else {
-                        print "FAIL: " wit " rejected without expected diagnostic '\''" expect "'\''" > "/dev/stderr"
+                sub(/\r$/, "", hdr)
+                if (hdr !~ /^CHECK_BATCH_ENTRY\|[0-9]+\|[0-9]+\|[0-9]+\|[0-9]+\|/) {
+                    print "FAIL: malformed batch header at entry " i ": " hdr > "/dev/stderr"
+                    exit 1
+                }
+                split(hdr, hf, "|")
+                if ((hf[2] + 0) != i) {
+                    print "FAIL: batch entry index mismatch: expected " i ", got " hf[2] > "/dev/stderr"
+                    exit 1
+                }
+                code = hf[3] + 0
+                out_n = hf[4] + 0
+                err_n = hf[5] + 0
+                combined = ""
+                for (k = 1; k <= out_n; k++) {
+                    if ((getline line < batch_file) <= 0) {
+                        print "FAIL: " m_wit[i] " truncated batch stdout" > "/dev/stderr"
+                        exit 1
                     }
+                    sub(/\r$/, "", line)
+                    combined = (combined == "" ? line : combined "\n" line)
+                }
+                for (k = 1; k <= err_n; k++) {
+                    if ((getline line < batch_file) <= 0) {
+                        print "FAIL: " m_wit[i] " truncated batch stderr" > "/dev/stderr"
+                        exit 1
+                    }
+                    sub(/\r$/, "", line)
+                    combined = (combined == "" ? line : combined "\n" line)
+                }
+                wit = m_wit[i]
+                expect = m_exp[i]
+                if (expect != "") {
+                    if (code != 0 && index(combined, expect) > 0) {
+                        print "  ok (reject): " wit
+                    } else {
+                        if (code == 0) {
+                            print "FAIL: " wit " expected selfhost rejection but it passed" > "/dev/stderr"
+                        } else {
+                            print "FAIL: " wit " rejected without expected diagnostic '\''" expect "'\''" > "/dev/stderr"
+                        }
+                        printf "  got: %s\n", combined > "/dev/stderr"
+                        failed = 1
+                    }
+                } else if (code == 0) {
+                    print "  ok: " wit
+                } else {
+                    print "FAIL: " wit " expected to pass the selfhost frontend but was rejected (rc=" code ")" > "/dev/stderr"
                     printf "  got: %s\n", combined > "/dev/stderr"
                     failed = 1
                 }
-            } else if (code == 0) {
-                print "  ok: " wit
-            } else {
-                print "FAIL: " wit " expected to pass the selfhost frontend but was rejected (rc=" code ")" > "/dev/stderr"
-                printf "  got: %s\n", combined > "/dev/stderr"
-                failed = 1
             }
+            if ((getline end_hdr < batch_file) <= 0) {
+                print "FAIL: missing CHECK_BATCH_END trailer" > "/dev/stderr"
+                exit 1
+            }
+            sub(/\r$/, "", end_hdr)
+            if (end_hdr != ("CHECK_BATCH_END|" total)) {
+                print "FAIL: bad CHECK_BATCH_END trailer: " end_hdr > "/dev/stderr"
+                exit 1
+            }
+            if ((getline extra_line < batch_file) > 0) {
+                print "FAIL: unexpected trailing batch output: " extra_line > "/dev/stderr"
+                exit 1
+            }
+            close(batch_file)
+            if (failed) exit 1
         }
-        if ((getline end_hdr < batch_file) <= 0) {
-            print "FAIL: missing CHECK_BATCH_END trailer" > "/dev/stderr"
-            exit 1
-        }
-        sub(/\r$/, "", end_hdr)
-        if (end_hdr != ("CHECK_BATCH_END|" total)) {
-            print "FAIL: bad CHECK_BATCH_END trailer: " end_hdr > "/dev/stderr"
-            exit 1
-        }
-        if ((getline extra_line < batch_file) > 0) {
-            print "FAIL: unexpected trailing batch output: " extra_line > "/dev/stderr"
-            exit 1
-        }
-        close(batch_file)
-        if (failed) exit 1
-    }
-'; then
-    fail=1
-fi
+    '
+}
 
-if [ "$fail" -ne 0 ]; then
+bounded_pool_run_job() {
+    _job=$1
+    _list="$JOBS_DIR/$_job.list"
+    _meta="$JOBS_DIR/$_job.meta"
+    _out="$JOBS_DIR/$_job.stdout"
+    _err="$JOBS_DIR/$_job.stderr"
+    _report_out="$JOBS_DIR/$_job.report.stdout"
+    _report_err="$JOBS_DIR/$_job.report.stderr"
+    _status_file="$JOBS_DIR/$_job.status"
+    _list_host="$_list"
+    if [ "$HOST_OS" = windows ] && command -v cygpath >/dev/null 2>&1; then
+        _list_host="$(cygpath -m "$_list")"
+    fi
+    if [ "$_job" = test-cfg ]; then
+        if "$COMPILER" check --batch "$_list_host" \
+            --target "$HOST_TARGET" \
+            --stdlib-root stdlib \
+            --no-prebuilt-stdlib \
+            --cfg test \
+            < /dev/null > "$_out" 2> "$_err"; then
+            _batch_rc=0
+        else
+            _batch_rc=$?
+        fi
+    else
+        if "$COMPILER" check --batch "$_list_host" \
+            --target "$HOST_TARGET" \
+            --stdlib-root stdlib \
+            < /dev/null > "$_out" 2> "$_err"; then
+            _batch_rc=0
+        else
+            _batch_rc=$?
+        fi
+    fi
+    : > "$_report_out"
+    : > "$_report_err"
+    if [ "$_batch_rc" -ne 0 ] || [ -s "$_err" ]; then
+        {
+            echo "verify-stdlib-selfhost: $_job check --batch failed (rc=$_batch_rc)"
+            if [ -s "$_err" ]; then
+                sed 's/^/  /' "$_err" || true
+            fi
+        } > "$_report_err"
+        printf '%s\n' "1" > "$_status_file"
+        return 0
+    fi
+    if validate_check_batch_shard "$_meta" "$_out" > "$_report_out" 2> "$_report_err"; then
+        wc -l < "$_meta" | tr -d ' ' > "$JOBS_DIR/$_job.checked"
+        printf '%s\n' "0" > "$_status_file"
+    else
+        printf '%s\n' "1" > "$_status_file"
+    fi
+    return 0
+}
+
+bounded_pool_init "$POOL_DIR" "$STDLIB_SELFHOST_BUDGET_MIB" "$POOL_QUEUE" || exit 1
+bounded_pool_start "$POOL_DIR" "$STDLIB_SELFHOST_WORKERS"
+bounded_pool_join "$POOL_DIR" || exit 1
+
+fail=0
+verified=0
+while IFS='|' read -r _qjob _qcap; do
+    [ -n "$_qjob" ] || continue
+    [ ! -s "$JOBS_DIR/$_qjob.report.stdout" ] || cat "$JOBS_DIR/$_qjob.report.stdout"
+    [ ! -s "$JOBS_DIR/$_qjob.report.stderr" ] || cat "$JOBS_DIR/$_qjob.report.stderr" >&2
+    read -r _jstatus < "$JOBS_DIR/$_qjob.status"
+    if [ "$_jstatus" -ne 0 ]; then
+        fail=1
+    else
+        read -r _jcount < "$JOBS_DIR/$_qjob.checked"
+        verified=$((verified + _jcount))
+    fi
+done < "$POOL_QUEUE"
+
+if [ "$fail" -ne 0 ] || [ "$verified" -ne "$checked" ]; then
+    if [ "$fail" -eq 0 ] && [ "$verified" -ne "$checked" ]; then
+        echo "verify-stdlib-selfhost: verified $verified of $checked witnesses" >&2
+    fi
     echo "verify-stdlib-selfhost: FAILED" >&2
     exit 1
 fi

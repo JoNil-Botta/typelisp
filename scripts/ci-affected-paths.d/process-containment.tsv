@@ -1,4 +1,4 @@
 path	required	advisory	reason
-stdlib/process.tl	stage2-process-containment	@stdlib	Public owned-tree start.
+stdlib/process.tl	stage2-process-containment	@stdlib	Public owned-tree starts and bounded capture waits.
 tests/fixtures/process_containment.tl	stage2-process-containment	@corpus	Native process-tree and fault-injection fixture.
-scripts/verify-process-containment.sh	stage2-process-containment	@corpus	Builds and runs the cross-platform containment fixture.
+scripts/verify-process-containment.sh	stage2-process-containment	@corpus	Builds and runs native containment and bounded capture fixtures.

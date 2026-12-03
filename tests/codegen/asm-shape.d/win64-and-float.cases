@@ -51,11 +51,20 @@ source tests/fixtures/win64-seh/win64_seh_unwind.tl
 target windows-x86_64
 in fn tl_seh_victim_framed$typelisp
 contains movq %rsp, %rbp
-not-contains .seh_setframe
-match ^[[:space:]]+\.seh_savexmm %xmm6, [0-9]+$
-count = 2 ^[[:space:]]+\.seh_savereg %r[a-z0-9]+, [0-9]+$
-after ^[[:space:]]+\.seh_endprologue$
-next-line ^[[:space:]]+movq %rcx, %r[a-z0-9]+$
+capture framed_unwind ^[[:space:]]+\.rva tl_seh_victim_framed[$]typelisp, \.L_tl_seh_end_[0-9]+, (\.L_tl_xdata_[0-9]+)$
+not-contains .seh_
+count = 2 ^[[:space:]]+movq %r[a-z0-9]+, [0-9]+\(%rsp\)$
+match ^[[:space:]]+movq %rcx, %r[a-z0-9]+$
+in asm
+narrow ranges:^{{framed_unwind}}:$~^[[:space:]]+\.popsection$
+capture framed_prolog ^[[:space:]]+\.byte 1, ([1-9][0-9]*), [1-9][0-9]*, 0$
+not-contains UWOP_SET_FPREG
+after ^[[:space:]]+\.byte 1, {{framed_prolog}}, [1-9][0-9]*, 0$
+next-line ^[[:space:]]+\.byte {{framed_prolog}}, [0-9]+, [0-9]+, [0-9]+[[:space:]]+# UWOP_SAVE_NONVOL %r[a-z0-9]+, [0-9]+$
+match # UWOP_SAVE_XMM128 %xmm6, [0-9]+$
+count = 2 # UWOP_SAVE_NONVOL %r[a-z0-9]+, [0-9]+$
+match # UWOP_ALLOC_(SMALL|LARGE) [0-9]+$
+contains # UWOP_PUSH_NONVOL %rbp
 in fn tl_seh_victim_fpo$typelisp
 capture fpo_unwind ^[[:space:]]+\.rva tl_seh_victim_fpo[$]typelisp, \.L_tl_seh_end_[0-9]+, (\.L_tl_xdata_[0-9]+)$
 not-contains .seh_savereg
@@ -74,9 +83,13 @@ case win64-callee-saves-allocated
 source tests/integration/float_comparisons.tl
 target windows-x86_64
 in fn _tl_float_comparisons_return_f32
-match \.seh_stackalloc[ ]
-match ^[[:space:]]+\.seh_savexmm %xmm6, [0-9]+$
+capture return_f32_unwind ^[[:space:]]+\.rva _tl_float_comparisons_return_f32, \.L_tl_seh_end_[0-9]+, (\.L_tl_xdata_[0-9]+)$
+not-contains .seh_
 not-match -[0-9]+\(%rbp\)
+in asm
+narrow ranges:^{{return_f32_unwind}}:$~^[[:space:]]+\.popsection$
+match # UWOP_ALLOC_(SMALL|LARGE) [0-9]+$
+match # UWOP_SAVE_XMM128 %xmm6, [0-9]+$
 
 # All six predicates branch on UCOMIS flags. The opt2 layout takes the
 # opposite edge of the opt0/1 layout; both need the equality parity guards.

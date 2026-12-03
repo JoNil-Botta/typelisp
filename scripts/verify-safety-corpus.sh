@@ -42,9 +42,9 @@ case "$SAFETY_WORKERS" in
     1 | 2 | 3 | 4 | 5 | 6 | 7 | 8) ;;
     *) fail "invalid TYPELISP_SAFETY_WORKERS: $SAFETY_WORKERS (expected 1-8)" ;;
 esac
-SAFETY_CHECK_CHUNK_SIZE=${TYPELISP_SAFETY_CHECK_CHUNK_SIZE:-48}
+SAFETY_CHECK_CHUNK_SIZE=${TYPELISP_SAFETY_CHECK_CHUNK_SIZE:-128}
 SAFETY_RUN_CHUNK_SIZE=${TYPELISP_SAFETY_RUN_CHUNK_SIZE:-24}
-SAFETY_JOB_CAP_MIB=384
+SAFETY_JOB_CAP_MIB=448
 SAFETY_POOL_BUDGET_MIB=$((SAFETY_WORKERS * SAFETY_JOB_CAP_MIB))
 
 prepare_tools() {
@@ -855,20 +855,47 @@ plan_safety_pool() {
                 emit_job(ejob, "-")
             }
 
-            # 4. Remaining host check-ok / check-fail chunks.
+            # 4. Remaining host check-ok / check-fail chunks, LPT-sorted so
+            # compiler-importing and larger chunks start before light chunks.
             host_chunks = int((host_n + check_chunk_size - 1) / check_chunk_size)
             for (c = 1; c <= host_chunks; c++) {
                 job = sprintf("check-host-%02d", c)
                 start = (c - 1) * check_chunk_size + 1
                 end = c * check_chunk_size
                 if (end > host_n) end = host_n
+                w = 0
                 for (i = start; i <= end; i++) {
                     print host_rows[i] > (jobs_dir "/" job ".meta")
                     print host_srcs[i] > (jobs_dir "/" job ".list")
+                    src_file = host_srcs[i]
+                    while ((getline fline < src_file) > 0) {
+                        w += length(fline) + 1
+                        if (fline ~ /\(import[[:space:]]+compiler_/) {
+                            w += 50000
+                        } else if (fline ~ /\(import[[:space:]]+stdlib\./) {
+                            w += 1000
+                        } else if (fline ~ /\(import[[:space:]]/) {
+                            w += 500
+                        }
+                    }
+                    close(src_file)
                 }
                 close(jobs_dir "/" job ".meta")
                 close(jobs_dir "/" job ".list")
-                emit_job(job, "-")
+                host_job[c] = job
+                host_weight[c] = w
+                host_emitted[c] = 0
+            }
+            for (rank = 1; rank <= host_chunks; rank++) {
+                best = 0
+                for (c = 1; c <= host_chunks; c++) {
+                    if (host_emitted[c]) continue
+                    if (best == 0 || host_weight[c] > host_weight[best]) {
+                        best = c
+                    }
+                }
+                host_emitted[best] = 1
+                emit_job(host_job[best], "-")
             }
 
             printf "%d|%d|%d\n", depth_n + host_n, win_n, run_n > (jobs_dir "/plan.counts")

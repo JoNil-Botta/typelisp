@@ -24,6 +24,56 @@
 (cfg test (import stdlib.iterator))
 (cfg test (import stdlib.test))
 
+(cfg
+  test
+  (define (compiler-check-budget-test-count
+    [job : tc_core.TcJobState]
+    [query? : bool]) : i64
+    (let
+      [source : String (cdiag.compiler-diagnostic-repeat "(define)\n" 60)]
+      [project : check_core.CompilerCheckSourceProject (File)]
+      [result : check_core.ResultCompilerCheck
+        (if query?
+          (check_core.compiler-check-source-in-project
+            "query.tl"
+            source
+            (svec.new)
+            (check_core.compiler-check-language-cfgs)
+            (& project)
+            job)
+          (check_core.compiler-check-source-with-roots-and-cfg-and-job-state
+            "root.tl"
+            source
+            (svec.new)
+            (check_core.compiler-check-language-cfgs)
+            job))]
+      (match result
+        [(Err diagnostics _)
+          (cdiag.compiler-diagnostic-list-count (deref diagnostics))]
+        [(Ok _ _) 0]))))
+
+(test
+  recovery-budget-is-local-to-root
+  (let
+    [job-a : tc_core.TcJobState (tc_core.tc-job-state-new)]
+    [job-b : tc_core.TcJobState (tc_core.tc-job-state-new)]
+    (test.assert-i64-eq
+      (compiler-check-budget-test-count job-a false)
+      51
+      "first compiled root")
+    (test.assert-i64-eq
+      (compiler-check-budget-test-count job-b true)
+      60
+      "full recovery for a semantic query")
+    (test.assert-i64-eq
+      (compiler-check-budget-test-count job-b false)
+      51
+      "next compiled root on the query job")
+    (test.assert-i64-eq
+      (compiler-check-budget-test-count job-a false)
+      51
+      "next root on the first job")))
+
 (test
   fixed-array-reference-reborrow-and-replacement
   (test.assert-true

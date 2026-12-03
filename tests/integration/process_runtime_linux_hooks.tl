@@ -4,7 +4,7 @@
 (define no-injection : i64
   -9223372036854775808)
 (define counts : (__tl_dyn-array i64)
-  (__tl_make-array i64 21))
+  (__tl_make-array i64 22))
 (define fail-kind-a : i64
   0)
 (define fail-call-a : i64

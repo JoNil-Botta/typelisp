@@ -1319,3 +1319,33 @@
       redundant-begin
       prefer-dotted-field
       name-case)))
+
+(defstruct LintPolicyResolvedFinding
+  (finding lint_core.LintFinding)
+  (decision LintPolicyDecision))
+
+;: Attach the effective level and exact winning origin to a policy-neutral
+;: finding. Unknown collector rule ids fail closed to `allow`; registry-aware
+;: composition services should diagnose such collector bugs separately.
+(define (lint-policy-resolve-finding
+  [resolution : (& LintPolicyResolution)]
+  [finding : lint_core.LintFinding]) : LintPolicyResolvedFinding
+  (let
+    [rule-id : String (string.copy (& finding.rule-id))]
+    (match (lint-policy-decision-find resolution rule-id)
+      [(Found decision) (LintPolicyResolvedFinding finding decision)]
+      [(NotFound)
+        (LintPolicyResolvedFinding
+          finding
+          (LintPolicyDecision
+            rule-id
+            (Allow)
+            Builtin
+            -1
+            (lint-policy-origin
+              "registry"
+              "unknown collector rule fails closed")))])))
+
+(define (lint-policy-resolved-finding-enabled?
+  [finding : LintPolicyResolvedFinding]) : bool
+  (lint-policy-level-enabled? finding.decision.level))

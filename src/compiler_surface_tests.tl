@@ -1476,7 +1476,11 @@
         (ast.ast-decl-test-metadata-id
           test-id
           compact-body
-          (ast.ast-test-metadata-new (Some "surface reason") true)
+          (ast.ast-test-metadata-new
+            (Some "surface reason")
+            true
+            500
+            "expected assertion")
           (ast.ast-source-span 50 2 50 32)))
       (set!
         (array-ref decl-slots 3)
@@ -1805,6 +1809,14 @@
                                       50)
                                     (ast.ast-test-metadata-slow?
                                       hydrated-metadata)
+                                    (=
+                                      (ast.ast-test-metadata-timeout-ms
+                                        hydrated-metadata)
+                                      500)
+                                    (surface_identity.surface-identity-string-eq?
+                                      (ast.ast-test-metadata-should-fail
+                                        hydrated-metadata)
+                                      "expected assertion")
                                     (match (ast.ast-test-metadata-ignore-reason
                                       hydrated-metadata)
                                       [(Some reason)
@@ -1846,8 +1858,51 @@
 
 (cfg
   compiler-surface-selftest
+  (define (surface-ast-test-metadata-row-ok? [tag : i64] [valid : bool]) : bool
+    (let
+      [intern-state : ci.InternCompatState
+        (ci.intern-compat-state-capture-active)]
+      [structural-session : cis.InternStructuralSessionHandle
+        (cis.intern-structural-session-handle-from-source-names
+          (ci.intern-source-name-session-handle-from-state intern-state))]
+      [out : byte_buf_core.ByteBufBuilder (byte_buf_core.byte-buf-builder-new)]
+      ;; Tag 1 ends immediately after the slow flag. The next row owns 42.
+      (codec.surface-ast-write-i64! (&mut out) tag)
+      (codec.surface-ast-write-i64! (&mut out) 0)
+      (codec.surface-ast-write-i64! (&mut out) 1)
+      (when
+        (= tag 2)
+        (codec.surface-ast-write-i64! (&mut out) -1)
+        (codec.surface-ast-write-string! (&mut out) ""))
+      (codec.surface-ast-write-i64! (&mut out) 42)
+      (let
+        [reader : codec.SurfaceAstReader
+          (codec.surface-ast-reader-new
+            (& (byte_buf_core.byte-buf-builder-finish-array (& out)))
+            structural-session
+            (__tl_make-array i64 0))]
+        [metadata : ast.AstTestMetadata
+          (surface_ast.surface-ast-read-test-metadata! (&mut reader))]
+        (if valid
+          (and
+            (codec.surface-ast-reader-valid? (& reader))
+            (ast.ast-test-metadata-slow? metadata)
+            (= (ast.ast-test-metadata-timeout-ms metadata) 0)
+            (surface_identity.surface-identity-string-eq?
+              (ast.ast-test-metadata-should-fail metadata)
+              "")
+            (= (codec.surface-ast-read-i64! (&mut reader)) 42))
+          (not (codec.surface-ast-reader-valid? (& reader))))))))
+
+(cfg
+  compiler-surface-selftest
   (define (surface-ast-selftest-main) : i64
-    (if (and (surface-ast-decl-meta-tests-ok?) (surface-ast-tests-ok?))
+    (if (and
+      (surface-ast-decl-meta-tests-ok?)
+      (surface-ast-tests-ok?)
+      (surface-ast-test-metadata-row-ok? 1 true)
+      (surface-ast-test-metadata-row-ok? 2 false)
+      (surface-ast-test-metadata-row-ok? 3 false))
       42
       1)))
 

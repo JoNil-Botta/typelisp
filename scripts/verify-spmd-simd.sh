@@ -37,7 +37,9 @@ gate_require_compiler
 . "$ROOT/scripts/lib-ci-gate-runner.sh"
 . "$ROOT/scripts/lib-ci-timing.sh"
 
-SPMD_SIMD_WORKERS=${TYPELISP_SPMD_SIMD_WORKERS:-4}
+SPMD_SIMD_DEFAULT_WORKERS=4
+[ "$HOST_OS" != windows ] || SPMD_SIMD_DEFAULT_WORKERS=8
+SPMD_SIMD_WORKERS=${TYPELISP_SPMD_SIMD_WORKERS:-$SPMD_SIMD_DEFAULT_WORKERS}
 case "$SPMD_SIMD_WORKERS" in
     1 | 2 | 3 | 4 | 5 | 6 | 7 | 8) ;;
     *)
@@ -306,11 +308,12 @@ run_spmd_shapes() {
         sh "$ROOT/scripts/verify-codegen-cases.sh" tests/spmd/simd.d
 }
 
-# These assertions use their own workdir and producer. Let the independent
-# queues overlap on Linux when the matrix is configured for multiple workers.
+# These assertions use their own workdir ($WORKDIR/cases) and producer cache.
+# Let the independent queues overlap on both Linux and Windows when the matrix
+# is configured for multiple workers.
 shape_pid=
 shape_status=0
-if [ "$HOST_OS" = linux ] && [ "$SPMD_SIMD_WORKERS" -gt 1 ]; then
+if [ "$SPMD_SIMD_WORKERS" -gt 1 ]; then
     run_spmd_shapes > "$WORKDIR/shapes.log" 2>&1 &
     shape_pid=$!
 fi

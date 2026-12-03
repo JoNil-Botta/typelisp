@@ -131,18 +131,19 @@ so this section only maps the modules by area. Import a module with
   [`MATH_LICENSES.md`](MATH_LICENSES.md)), `random`, `crypto_random`, `time`.
 - Files, processes and the host: `io`, `io_core`, `io_caller_result`, `fs`,
   `fs_rooted`, `fs_rooted_linux`, `fs_rooted_windows`, `env`, `args`, `process`, `process_borrowed`,
-  `process_runtime`, `local_ipc`, `local_ipc_fake`, `local_ipc_linux`, `msvc`.
+  `process_harness`, `process_harness_record`, `process_runtime`, `local_ipc`, `local_ipc_fake`, `local_ipc_linux`, `msvc`.
 - Unicode protocol data: `idna_unicode12`, with immutable tables in
   `generated/idna_unicode12_data` ([offline generation and profile contract](../tools/idna-unicode12-data/README.md)).
 - Networking and security: `net` (host-free socket ownership and finite-progress
   I/O contracts, [surface mapping and adapter contract](../docs/net.md)),
-  `net_fake` (injected conformance support), `net/dns/wire`, `net_idna`
-  (with `net/idna_punycode`, `net/idna_nfc`, and `net/idna_rules`), `net_idna_x509`,
+  `net_linux` (Linux x86-64 TCP and UDP), `net_fake` (injected conformance support),
+  `net/dns/wire`, `net_idna` (with `net/idna_punycode`, `net/idna_nfc`, and
+  `net/idna_rules`), `net_idna_x509`,
   `net/http_types`, `net/http_head_codec`,
   `net/http_trailer`, `net/http_trailer_policy`, `net/ip`, `net/tls_wire`,
   `net/dns_name`, `net/resolver_config`, `net/resolver_config_linux`,
   `net/resolver_policy`,
-  `net/tls_transcript`,
+  `net/tls_transcript`, `tls_schedule`, `tls_record`,
   `net/url`, `net_windows_udp` (Windows x64 UDP capability),
   `net_windows_socket` (sockaddr and readiness), `net_windows_winsock`, `ssh_known_hosts_parse`, `ssh_wire_core`,
   `crypto_sha1_git`,
@@ -376,6 +377,15 @@ Temporary keys, HMAC state, rolling blocks and partial output are wiped at their
 cleanup boundaries. Wiped arena allocations remain retained until arena reset.
 HKDF does not slow password guessing and supplies no TLS label/schedule policy.
 
+
+On Linux x86-64, pass `(net_linux.adapter)` to `net.tcp-listener-bind`,
+`net.tcp-stream-connect`, or `net.udp-bind`. For example, binding
+`(net.V4 (net.SocketAddrV4 (ip.ipv4 127 0 0 1) 0))` lets the kernel choose a
+loopback port. Get the assigned endpoint with `net.tcp-listener-local-address!`
+and pass it to the client. Keep each socket in a `with` scope and pass a
+`NetLimits` value to connection, accept, and wait-capable I/O operations.
+TCP and UDP share a single-descriptor Linux poll call. Each wait is capped at
+100 ms, and retries recompute the time remaining until the original deadline.
 
 ## Backend Runtime Helper Ownership
 
@@ -626,6 +636,51 @@ prefer `with-arena` for scoped reclamation. Source-level `arena.set!`,
 `arena.destroy`, and `arena.rewind` require `(unsafe ...)`. `str` is specified as
 an immutable borrowed text referent, not a mutable buffer type; those policies
 should remain explicit when borrowed strings and mutable buffers are added.
+
+### TLS 1.3 protected records
+
+`stdlib.tls_record` protects complete `TLS_AES_128_GCM_SHA256` records. For the
+handshake, take each direction's one-time handoff from `tls_schedule` with
+`take-client-handshake-keys!` or `take-server-handshake-keys!`. Pass the handoff
+to `write-handshake` or `read-handshake`. For application traffic,
+`write-application` and `read-application` each consume one direction's
+`TlsApplicationTraffic` owner. The limit argument counts content, the type byte,
+and zero padding. The maximum is 16,385 plaintext bytes and 16,401 encrypted
+bytes, including the 16-byte tag.
+
+`protect!` returns a complete frame and advances the write sequence.
+`protect-into!` writes it to a reusable caller-owned buffer. Local validation
+failures preserve the buffer and sequence. `unprotect` takes one complete
+frame, including the header, and moves the read epoch into an authenticated
+event. Borrow its content with `event-content`, then use `continue-read` to
+recover the epoch for the next frame. A fatal receive alert consumes the epoch.
+Content is public after authentication and inner-plaintext validation.
+
+Keep one of the remaining write slots available for KeyUpdate. The sender
+budget includes the KeyUpdate itself. Pass an encoded KeyUpdate to
+`begin-key-update`, send `pending-bytes`, and advance it with `acknowledge!`
+after each successful transport write. `commit-key-update` yields the next
+writer after the final acknowledgement. Closing a pending update retires both
+epochs. A requested response is ignored at the local sending generation cap.
+
+The read epoch tracks the four-byte handshake header and the remaining body
+length across authenticated records. Ordinary messages and partial frames
+yield an `Authenticated` event. A complete KeyUpdate must end its record
+and pass the wire request decoder. It yields an `AuthenticatedKeyUpdate`
+owner that the driver can rotate with `accept-key-update` or retire with
+`close-peer-key-update`. A malformed update retires the reader with an alert.
+The driver can borrow the final record with `update-content` and inspect
+`update-request`, `update-generation` and `update-sequence` when checking
+message order and deciding whether to respond. Rotation starts the next
+read epoch at sequence zero. Sender usage and generation limits apply only
+to the write epoch.
+
+`protect!` allocates its returned ciphertext in the active arena. A read owner
+allocates one plaintext buffer at installation and reuses it across records
+and updates. Handshake framing uses three integer fields regardless of body size.
+Both paths reclaim their temporary AES-GCM workspace on return.
+Epoch owners wipe the expanded AES key, GHASH key, static IV, and application
+traffic secret on retirement or structured cleanup.
 
 ### File handles
 

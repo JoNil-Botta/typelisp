@@ -168,7 +168,7 @@ done >> "$work/inventory-owners.tsv"
 # map row that owns one of their inputs names the whole family, so every file
 # requires every part.
 for affected_inventory in tests/cli/public-*.cases; do
-    for public_tool_gate in stage2-public-tool-affected-map stage2-public-tool-cli-transcripts-1 stage2-public-tool-cli-transcripts-2 stage2-public-tool-cli-transcripts-3 stage2-public-tool-corpora; do
+    for public_tool_gate in stage2-public-tool-affected-map stage2-public-tool-cli-transcripts-1 stage2-public-tool-cli-transcripts-2 stage2-public-tool-cli-transcripts-3 stage2-public-tool-cli-transcripts-4 stage2-public-tool-corpora; do
         printf '%s\t%s\n' "$affected_inventory" "$public_tool_gate"
     done
 done >> "$work/inventory-owners.tsv"
@@ -334,89 +334,69 @@ cmp "$work/primary-inputs.tsv" "$work/primary-crlf.tsv" || fail 'Windows checkou
 # Check every declared edge without thousands of recursive planner calls.
 # Allowed map globs contain only literal characters, dots and stars, so this
 # matches the selector case patterns. The witnesses below also replay plans.
-awk -F '\t' '
-    FILENAME == ARGV[1] {
-        if (/^#/ || $1 == "path" || $2 == "-") next
-        pattern=$1; gsub(/\./, "\\.", pattern); gsub(/\*/, ".*", pattern)
-        patterns[++rows]="^" pattern "$"; gates[rows]="," $2 ","
-        next
-    }
-    FILENAME == ARGV[2] {directories[$0]=1; next}
-    {
-        path=($1 in directories ? $1 "/__ci_affected_directory_probe__.tl" : $1)
-        known=0; covered=0
-        for(i=1;i<=rows;i++) if(path ~ patterns[i] || patterns[i] == "^@always$") {
-            if(patterns[i] != "^@always$") known=1
-            if(gates[i] == ",*," || index(gates[i], "," $2 ",")) covered=1
+# Run the ownership audit beside the concurrent Linux and Windows host blocks.
+(
+    awk -F '\t' '
+        FILENAME == ARGV[1] {
+            if (/^#/ || $1 == "path" || $2 == "-") next
+            pattern=$1; gsub(/\./, "\\.", pattern); gsub(/\*/, ".*", pattern)
+            patterns[++rows]="^" pattern "$"; gates[rows]="," $2 ","
+            next
         }
-        if(known && !covered) {
-            print "missing required primary owner: " $1 " -> " $2 > "/dev/stderr"
-            failed=1
+        FILENAME == ARGV[2] {directories[$0]=1; next}
+        {
+            path=($1 in directories ? $1 "/__ci_affected_directory_probe__.tl" : $1)
+            known=0; covered=0
+            for(i=1;i<=rows;i++) if(path ~ patterns[i] || patterns[i] == "^@always$") {
+                if(patterns[i] != "^@always$") known=1
+                if(gates[i] == ",*," || index(gates[i], "," $2 ",")) covered=1
+            }
+            if(known && !covered) {
+                print "missing required primary owner: " $1 " -> " $2 > "/dev/stderr"
+                failed=1
+            }
         }
-    }
-    END {exit failed}
-' "$work/affected-paths.tsv" "$work/tracked-directories" "$work/primary-inputs.tsv" || fail 'primary inventory ownership is incomplete'
+        END {exit failed}
+    ' "$work/affected-paths.tsv" "$work/tracked-directories" "$work/primary-inputs.tsv"
+) > "$work/ownership.out" 2> "$work/ownership.err" &
+ownership_pid=$!
 
-for host in linux windows; do
+verify_host_plans() {
+    host=$1
     "$ROOT/scripts/ci-verify.sh" --list-gates "$host" > "$work/$host.table"
     sed '1d' "$work/$host.table" | cut -f 1 > "$work/$host.full"
-    # The literal-input, literal-reader and constructed-input replays below
-    # batch their single-path queries per host, so the selector loads the
-    # inventory, the reviewed map and each distinct dependency closure once
-    # instead of once per query.
+    # Batch the host's historical, trigger, literal-input, literal-reader,
+    # constructed-input and edge-case queries into one selector invocation so
+    # the host inventory, reviewed map and distinct dependency closures load
+    # once instead of once per query.
     batched=0
     : > "$work/$host-replay.batch"
     : > "$work/$host-replay.rows"
     while IFS=$TAB read -r pr run base head gate; do
         case "$pr" in \#* | pr) continue ;; esac
-        "$selector" --host "$host" --paths "$ROOT/tests/fixtures/ci-affected/$pr.paths" > "$work/$host-$pr.ids" 2> "$work/$host-$pr.log"
-        has_gate "$work/$host-$pr.ids" "$gate"
+        printf '@@\t%s\trequired\t%s\n' "$host" "$work/$host-$pr.ids" >> "$work/$host-replay.batch"
+        cat "$ROOT/tests/fixtures/ci-affected/$pr.paths" >> "$work/$host-replay.batch"
+        printf '\n' >> "$work/$host-replay.batch"
         # Check the captured original diff when history is available. Shallow
         # checkouts still run the regression offline from the committed fixture.
         if git cat-file -e "$base^{commit}" 2>/dev/null && git cat-file -e "$head^{commit}" 2>/dev/null; then
-            git diff --name-only --no-renames "$base...$head" > "$work/$pr.actual"
-            cmp "$work/$pr.actual" "$ROOT/tests/fixtures/ci-affected/$pr.paths" || fail "historical paths differ for #$pr run $run"
+            git diff --name-only --no-renames "$base...$head" > "$work/$host-$pr.actual"
+            cmp "$work/$host-$pr.actual" "$ROOT/tests/fixtures/ci-affected/$pr.paths" || fail "historical paths differ for #$pr run $run"
         fi
     done < "$ROOT/tests/fixtures/ci-affected/history.tsv"
 
     # Isolate the original triggering paths, so unrelated unmapped files in a
     # historical change cannot mask a missing compiler/stdlib map row.
+    trig_idx=0
     for path in src/compiler_backend_tests.tl src/compiler_backend.tl src/compiler_target_cfg.tl stdlib/json.tl tests/safety/division_by_zero_trap.tl; do
-        printf '%s\n' "$path" > "$work/paths"
-        "$selector" --host "$host" --paths "$work/paths" --tier advisory > "$work/trigger.ids"
-        has_gate "$work/trigger.ids" stage2-codegen-target-parity
-        has_gate "$work/trigger.ids" stage2-safety-corpus
-        has_gate "$work/trigger.ids" tlci-mutation-bootstrap-fixpoint
-        case "$path" in
-            src/*)
-                has_gate "$work/trigger.ids" x64-executable-template-registry-coverage
-                has_gate "$work/trigger.ids" compiler-state-schema-boundary ;;
-            tests/*)
-                has_gate "$work/trigger.ids" cross-mode-differential-oracle-self-tests
-                has_gate "$work/trigger.ids" integration-manifest-validator-self-tests ;;
-        esac
-        has_gate "$work/trigger.ids" zero-cons-fixture-and-embedded-source-invariant
-        missing=$(awk -F '\t' '
-            FILENAME == ARGV[1] { active[$0] = 1; next }
-            FILENAME == ARGV[2] { present[$0] = 1; next }
-            $6 != "-" && ($1 in active) && !($1 in present) { print $1; exit }
-        ' "$work/$host.full" "$work/trigger.ids" "$work/gates-full.tsv")
-        [ -z "$missing" ] || fail "missing $missing in $work/trigger.ids"
-        [ "$(wc -l < "$work/trigger.ids")" -lt "$(wc -l < "$work/$host.full")" ] || fail "source class selected the full table: $path"
-        if grep -Fx linux-resident-memory-limit-helper-self-tests "$work/trigger.ids" >/dev/null; then
-            fail 'source class includes unrelated memory-helper fixtures'
-        fi
-        "$selector" --host "$host" --paths "$work/paths" > "$work/required.ids"
-        has_gate "$work/required.ids" stage2-codegen-target-parity
-        case "$path" in stdlib/* | tests/safety/*) has_gate "$work/required.ids" stage2-safety-corpus ;; esac
-        LC_ALL=C sort "$work/required.ids" > "$work/required.sorted"
-        LC_ALL=C sort "$work/trigger.ids" > "$work/advisory.sorted"
-        LC_ALL=C comm -23 "$work/required.sorted" "$work/advisory.sorted" > "$work/missing-advisory.ids"
-        [ ! -s "$work/missing-advisory.ids" ] || fail 'required tier is not included in advisory'
+        trig_idx=$((trig_idx + 1))
+        printf '@@\t%s\tadvisory\t%s\n%s\n' "$host" "$work/$host-trig-$trig_idx.adv.ids" "$path" >> "$work/$host-replay.batch"
+        printf '@@\t%s\trequired\t%s\n%s\n' "$host" "$work/$host-trig-$trig_idx.req.ids" "$path" >> "$work/$host-replay.batch"
     done
+
     # Every literal corpus input in a canonical gate command has an owning
     # required trigger, independently of the advisory input classifications.
-    awk -F '\t' '{n = split($9, words, " "); for (i = 1; i <= n; i++) if (words[i] ~ /^tests\/[A-Za-z0-9._\/-]+$/) print words[i] "\t" $1}' "$work/gates-full.tsv" > "$work/literal-inputs.tsv"
+    awk -F '\t' '{n = split($9, words, " "); for (i = 1; i <= n; i++) if (words[i] ~ /^tests\/[A-Za-z0-9._\/-]+$/) print words[i] "\t" $1}' "$work/gates-full.tsv" > "$work/$host-literal-inputs.tsv"
     awk -F '\t' '
         FILENAME == ARGV[1] { active[$0] = 1; next }
         FILENAME == ARGV[2] { directory[$0] = 1; next }
@@ -424,12 +404,12 @@ for host in linux windows; do
             if ($1 in directory) $1 = $1 "/__ci_affected_directory_probe__.cases"
             print $1 "\t" $2
         }
-    ' "$work/$host.full" "$work/tracked-directories" "$work/literal-inputs.tsv" > "$work/literal-replay.tsv"
+    ' "$work/$host.full" "$work/tracked-directories" "$work/$host-literal-inputs.tsv" > "$work/$host-literal-replay.tsv"
     while IFS=$TAB read -r path gate; do
         batched=$((batched + 1))
         printf '@@\t%s\trequired\t%s\n%s\n' "$host" "$work/$host-replay.$batched.ids" "$path" >> "$work/$host-replay.batch"
         printf '%s\t%s\t%s\n' "$batched" "$path" "$gate" >> "$work/$host-replay.rows"
-    done < "$work/literal-replay.tsv"
+    done < "$work/$host-literal-replay.tsv"
     awk -F '\t' '
         FILENAME == ARGV[1] { active[$0] = 1; next }
         FILENAME == ARGV[2] { file[$0] = 1; next }
@@ -439,7 +419,7 @@ for host in linux windows; do
             if ($1 in file) print $1 "\t" $2 "\tfile"
             else if ($1 in directory) print $1 "\t" $2 "\tdirectory"
         }
-    ' "$work/$host.full" "$work/tracked-inputs" "$work/tracked-directories" "$work/script-inputs.tsv" > "$work/script-replay.tsv"
+    ' "$work/$host.full" "$work/tracked-inputs" "$work/tracked-directories" "$work/script-inputs.tsv" > "$work/$host-script-replay.tsv"
     while IFS=$TAB read -r path gate input_kind; do
         case "$path:$gate" in
             src/main.tl:*) continue ;; # Produced CLI workload: bootstrap plus advisory compiler consumers.
@@ -463,7 +443,7 @@ for host in linux windows; do
         batched=$((batched + 1))
         printf '@@\t%s\trequired\t%s\n%s\n' "$host" "$work/$host-replay.$batched.ids" "$path" >> "$work/$host-replay.batch"
         printf '%s\t%s\t%s\n' "$batched" "$path" "$gate" >> "$work/$host-replay.rows"
-    done < "$work/script-replay.tsv"
+    done < "$work/$host-script-replay.tsv"
     # Constructed script inputs and the reported independent source guards.
     for row in 'tests/spmd/package_callable/src/lib.tl package-native-tlci-dependency-macros' 'tests/spmd/package_consumer/src/main.tl package-native-tlci-dependency-macros' 'stdlib/tests/json_sequence_api.tl stage2-stdlib-selfhost-verifier' 'tests/integration/tail_call_stack_forward.tl stage2-regalloc-backend-asm-shape-gates' 'src/tests/compiler_typed_occurrence_smoke.tl stage2-native-integration-corpus' 'tests/safety/global_mut_borrow_deref_location_reject.tl stage2-public-tool-cli-transcripts-3' 'tests/safety/global_mut_borrow_field_overlap_reject.tl stage2-public-tool-cli-transcripts-3' 'tests/safety/global_mut_borrow_initializer_location_reject.tl stage2-public-tool-cli-transcripts-3' 'tests/safety/global_mut_borrow_noncall_location_reject.tl stage2-public-tool-cli-transcripts-3' 'tests/safety/global_mut_borrow_store_location_reject.tl stage2-public-tool-cli-transcripts-3' 'tests/safety/mut_borrow_forwarded_diagnostic_location_reject.tl stage2-public-tool-cli-transcripts-3' 'stdlib/json.tl stage2-docs-pages-build-path' 'stdlib/json.tl stage2-stdlib-documentation' 'stdlib/json.tl stage2-stdlib-modules-and-fixtures' 'stdlib/json.tl stage2-repository-doctests' 'src/build_cli_core.tl stage2-public-tool-corpora' 'src/compiler_driver_core.tl stage2-public-tool-corpora' 'src/compiler_lower.tl stage2-public-tool-corpora' 'src/lsp_frame_core.tl stage2-public-tool-corpora' 'src/main.tl cli-help-surface' 'src/compile_cli_core.tl cli-help-surface'; do
         path=${row% *}
@@ -473,7 +453,80 @@ for host in linux windows; do
         printf '@@\t%s\trequired\t%s\n%s\n' "$host" "$work/$host-replay.$batched.ids" "$path" >> "$work/$host-replay.batch"
         printf '%s\t%s\t%s\n' "$batched" "$path" "$gate" >> "$work/$host-replay.rows"
     done
-    "$selector" --batch "$work/$host-replay.batch"
+
+    # Batch advisory parity, dependency-closure, union, unmapped, advisory-only,
+    # harness, docs and large-source probes alongside the replay records above.
+    printf '@@\t%s\tadvisory\t%s\n%s\n' "$host" "$work/$host-batch-advisory.ids" docs/testing-guide.md >> "$work/$host-replay.batch"
+    sub_idx=0
+    for row in 'scripts/codegen-target-dispatch.d/compiler_backend.tsv stage2-codegen-target-parity' 'tools/embedded-stdlib-tlci/identity-fixtures.d/stdlib.clone.tsv embedded-stdlib-tlci-image,stage2-compile-profile-verifier'; do
+        sub_idx=$((sub_idx + 1))
+        path=${row% *}
+        printf '@@\t%s\trequired\t%s\n%s\n' "$host" "$work/$host-subset-$sub_idx.ids" "$path" >> "$work/$host-replay.batch"
+    done
+    printf '@@\t%s\trequired\t%s\n%s\n%s\n%s\n' "$host" "$work/$host-union.ids" \
+        tests/safety/manifest.d/arena-brands-phases.manifest \
+        scripts/codegen-target-dispatch.d/compiler_backend.tsv \
+        tests/safety/manifest.d/arena-brands-phases.manifest >> "$work/$host-replay.batch"
+    printf '@@\t%s\trequired\t%s\n%s\n' "$host" "$work/$host-unknown.ids" 'unmapped/new file.tl' >> "$work/$host-replay.batch"
+    adv_idx=0
+    for path in tests/unmapped-corpus-data.bin tests/unmapped-corpus-source.tl; do
+        for tier in required advisory; do
+            adv_idx=$((adv_idx + 1))
+            printf '@@\t%s\t%s\t%s\n%s\n' "$host" "$tier" "$work/$host-advisory-only-$adv_idx.ids" "$path" >> "$work/$host-replay.batch"
+        done
+    done
+    har_idx=0
+    for path in scripts/ci-verify.sh scripts/lib-ci-gates.sh scripts/lib-ci-local.sh scripts/ci-gates.d/bootstrap-compiler.tsv .github/workflows/ci.yml tests/public-tools/example.sh tests/fixtures/ci-affected/history.tsv; do
+        har_idx=$((har_idx + 1))
+        printf '@@\t%s\trequired\t%s\n%s\n' "$host" "$work/$host-harness-$har_idx.ids" "$path" >> "$work/$host-replay.batch"
+    done
+    printf '@@\t%s\tadvisory\t%s\n%s\n' "$host" "$work/$host-docs.ids" docs/testing-guide.md >> "$work/$host-replay.batch"
+    printf '@@\t%s\tadvisory\t%s\n%s\n' "$host" "$work/$host-one-source.ids" src/compiler_backend.tl >> "$work/$host-replay.batch"
+    printf '@@\t%s\tadvisory\t%s\n' "$host" "$work/$host-many-source.ids" >> "$work/$host-replay.batch"
+    awk 'BEGIN {for (i = 1; i <= 128; i++) print "src/compiler_large_" i ".tl"}' >> "$work/$host-replay.batch"
+
+    "$selector" --batch "$work/$host-replay.batch" 2> "$work/$host-replay.log"
+
+    while IFS=$TAB read -r pr run base head gate; do
+        case "$pr" in \#* | pr) continue ;; esac
+        has_gate "$work/$host-$pr.ids" "$gate"
+    done < "$ROOT/tests/fixtures/ci-affected/history.tsv"
+
+    trig_idx=0
+    for path in src/compiler_backend_tests.tl src/compiler_backend.tl src/compiler_target_cfg.tl stdlib/json.tl tests/safety/division_by_zero_trap.tl; do
+        trig_idx=$((trig_idx + 1))
+        trig_ids="$work/$host-trig-$trig_idx.adv.ids"
+        req_ids="$work/$host-trig-$trig_idx.req.ids"
+        has_gate "$trig_ids" stage2-codegen-target-parity
+        has_gate "$trig_ids" stage2-safety-corpus
+        has_gate "$trig_ids" tlci-mutation-bootstrap-fixpoint
+        case "$path" in
+            src/*)
+                has_gate "$trig_ids" x64-executable-template-registry-coverage
+                has_gate "$trig_ids" compiler-state-schema-boundary ;;
+            tests/*)
+                has_gate "$trig_ids" cross-mode-differential-oracle-self-tests
+                has_gate "$trig_ids" integration-manifest-validator-self-tests ;;
+        esac
+        has_gate "$trig_ids" zero-cons-fixture-and-embedded-source-invariant
+        missing=$(awk -F '\t' '
+            FILENAME == ARGV[1] { active[$0] = 1; next }
+            FILENAME == ARGV[2] { present[$0] = 1; next }
+            $6 != "-" && ($1 in active) && !($1 in present) { print $1; exit }
+        ' "$work/$host.full" "$trig_ids" "$work/gates-full.tsv")
+        [ -z "$missing" ] || fail "missing $missing in $trig_ids"
+        [ "$(wc -l < "$trig_ids")" -lt "$(wc -l < "$work/$host.full")" ] || fail "source class selected the full table: $path"
+        if grep -Fx linux-resident-memory-limit-helper-self-tests "$trig_ids" >/dev/null; then
+            fail 'source class includes unrelated memory-helper fixtures'
+        fi
+        has_gate "$req_ids" stage2-codegen-target-parity
+        case "$path" in stdlib/* | tests/safety/*) has_gate "$req_ids" stage2-safety-corpus ;; esac
+        LC_ALL=C sort "$req_ids" > "$work/$host-required.sorted"
+        LC_ALL=C sort "$trig_ids" > "$work/$host-advisory.sorted"
+        LC_ALL=C comm -23 "$work/$host-required.sorted" "$work/$host-advisory.sorted" > "$work/$host-missing-advisory.ids"
+        [ ! -s "$work/$host-missing-advisory.ids" ] || fail 'required tier is not included in advisory'
+    done
+
     missing=$(awk -F '\t' -v prefix="$work/$host-replay." '
         {
             file = prefix $1 ".ids"
@@ -486,54 +539,62 @@ for host in linux windows; do
     [ -z "$missing" ] || fail "$missing"
     # A batched record must match its single-query replay, in both tiers.
     IFS=$TAB read -r batched path gate < "$work/$host-replay.rows"
-    printf '%s\n' "$path" > "$work/paths"
-    "$selector" --host "$host" --paths "$work/paths" > "$work/single.ids"
-    cmp "$work/single.ids" "$work/$host-replay.$batched.ids" || fail "batched record differs from its replay: $path"
-    printf '@@\t%s\tadvisory\t%s\n%s\n' "$host" "$work/batch-advisory.ids" docs/testing-guide.md > "$work/batch-advisory.batch"
-    "$selector" --batch "$work/batch-advisory.batch"
-    printf '%s\n' docs/testing-guide.md > "$work/paths"
-    "$selector" --host "$host" --paths "$work/paths" --tier advisory > "$work/single-advisory.ids"
-    cmp "$work/batch-advisory.ids" "$work/single-advisory.ids" || fail 'batched advisory record differs from its replay'
+    printf '%s\n' "$path" > "$work/$host-paths"
+    "$selector" --host "$host" --paths "$work/$host-paths" > "$work/$host-single.ids"
+    cmp "$work/$host-single.ids" "$work/$host-replay.$batched.ids" || fail "batched record differs from its replay: $path"
+    printf '%s\n' docs/testing-guide.md > "$work/$host-paths"
+    "$selector" --host "$host" --paths "$work/$host-paths" --tier advisory > "$work/$host-single-advisory.ids"
+    cmp "$work/$host-batch-advisory.ids" "$work/$host-single-advisory.ids" || fail 'batched advisory record differs from its replay'
+    sub_idx=0
     for row in 'scripts/codegen-target-dispatch.d/compiler_backend.tsv stage2-codegen-target-parity' 'tools/embedded-stdlib-tlci/identity-fixtures.d/stdlib.clone.tsv embedded-stdlib-tlci-image,stage2-compile-profile-verifier'; do
+        sub_idx=$((sub_idx + 1))
         path=${row% *}
         gate=${row##* }
-        printf '%s\n' "$path" > "$work/paths"
-        "$selector" --host "$host" --paths "$work/paths" > "$work/subset.ids"
-        "$ROOT/scripts/ci-verify.sh" --list-gates "$host" --gates "bootstrap-compiler,bootstrap-fixpoint,shared-view-count-ratchet,typelisp-source-formatting,typelisp-source-lint,stage2-repository-doctests,$gate" > "$work/subset.table"
-        sed '1d' "$work/subset.table" | cut -f 1 > "$work/subset.expected"
-        cmp "$work/subset.ids" "$work/subset.expected" || fail "wrong dependency closure: $path"
+        "$ROOT/scripts/ci-verify.sh" --list-gates "$host" --gates "bootstrap-compiler,bootstrap-fixpoint,shared-view-count-ratchet,typelisp-source-formatting,typelisp-source-lint,stage2-repository-doctests,$gate" > "$work/$host-subset-$sub_idx.table"
+        sed '1d' "$work/$host-subset-$sub_idx.table" | cut -f 1 > "$work/$host-subset-$sub_idx.expected"
+        cmp "$work/$host-subset-$sub_idx.ids" "$work/$host-subset-$sub_idx.expected" || fail "wrong dependency closure: $path"
     done
-    printf '%s\n' tests/safety/manifest.d/arena-brands-phases.manifest scripts/codegen-target-dispatch.d/compiler_backend.tsv tests/safety/manifest.d/arena-brands-phases.manifest > "$work/paths"
-    "$selector" --host "$host" --paths "$work/paths" > "$work/union.ids"
-    has_gate "$work/union.ids" stage2-safety-corpus
-    has_gate "$work/union.ids" stage2-codegen-target-parity
-    [ "$(sort "$work/union.ids" | uniq -d | wc -l)" -eq 0 ] || fail 'duplicate gate IDs'
-    printf '%s\n' 'unmapped/new file.tl' > "$work/paths"
-    "$selector" --host "$host" --paths "$work/paths" > "$work/unknown.ids" 2> "$work/unknown.log"
-    cmp "$work/unknown.ids" "$work/$host.full" || fail 'unmapped path did not select full table'
+    has_gate "$work/$host-union.ids" stage2-safety-corpus
+    has_gate "$work/$host-union.ids" stage2-codegen-target-parity
+    [ "$(sort "$work/$host-union.ids" | uniq -d | wc -l)" -eq 0 ] || fail 'duplicate gate IDs'
+    cmp "$work/$host-unknown.ids" "$work/$host.full" || fail 'unmapped path did not select full table'
+    adv_idx=0
     for path in tests/unmapped-corpus-data.bin tests/unmapped-corpus-source.tl; do
-        printf '%s\n' "$path" > "$work/paths"
         for tier in required advisory; do
-            "$selector" --host "$host" --paths "$work/paths" --tier "$tier" > "$work/advisory-only.ids" 2> "$work/advisory-only.log"
-            cmp "$work/advisory-only.ids" "$work/$host.full" || fail 'advisory-only match omitted an unknown required consumer'
+            adv_idx=$((adv_idx + 1))
+            cmp "$work/$host-advisory-only-$adv_idx.ids" "$work/$host.full" || fail 'advisory-only match omitted an unknown required consumer'
         done
     done
+    har_idx=0
     for path in scripts/ci-verify.sh scripts/lib-ci-gates.sh scripts/lib-ci-local.sh scripts/ci-gates.d/bootstrap-compiler.tsv .github/workflows/ci.yml tests/public-tools/example.sh tests/fixtures/ci-affected/history.tsv; do
-        printf '%s\n' "$path" > "$work/paths"
-        "$selector" --host "$host" --paths "$work/paths" > "$work/harness.ids"
-        cmp "$work/harness.ids" "$work/$host.full" || fail "harness path did not select full table: $path"
+        har_idx=$((har_idx + 1))
+        cmp "$work/$host-harness-$har_idx.ids" "$work/$host.full" || fail "harness path did not select full table: $path"
     done
-    printf '%s\n' docs/testing-guide.md > "$work/paths"
-    "$selector" --host "$host" --paths "$work/paths" --tier advisory > "$work/docs.ids"
-    has_gate "$work/docs.ids" stage2-docs-pages-build-path
-    has_gate "$work/docs.ids" stage2-repository-doctests
-    if grep -Fx stage2-opt1-opt2-build-invariance "$work/docs.ids" >/dev/null; then fail 'prose selected build invariance'; fi
-    printf '%s\n' src/compiler_backend.tl > "$work/paths"
-    "$selector" --host "$host" --paths "$work/paths" --tier advisory > "$work/one-source.ids"
-    awk 'BEGIN {for (i = 1; i <= 128; i++) print "src/compiler_large_" i ".tl"}' > "$work/paths"
-    "$selector" --host "$host" --paths "$work/paths" --tier advisory > "$work/many-source.ids"
-    cmp "$work/one-source.ids" "$work/many-source.ids" || fail 'large source changes expanded duplicate requests'
-done
+    has_gate "$work/$host-docs.ids" stage2-docs-pages-build-path
+    has_gate "$work/$host-docs.ids" stage2-repository-doctests
+    if grep -Fx stage2-opt1-opt2-build-invariance "$work/$host-docs.ids" >/dev/null; then fail 'prose selected build invariance'; fi
+    cmp "$work/$host-one-source.ids" "$work/$host-many-source.ids" || fail 'large source changes expanded duplicate requests'
+}
+
+( verify_host_plans linux ) > "$work/linux.out" 2> "$work/linux.err" &
+linux_pid=$!
+( verify_host_plans windows ) > "$work/windows.out" 2> "$work/windows.err" &
+windows_pid=$!
+
+host_failed=0
+if ! wait "$linux_pid"; then
+    cat "$work/linux.err" >&2
+    host_failed=1
+fi
+if ! wait "$windows_pid"; then
+    cat "$work/windows.err" >&2
+    host_failed=1
+fi
+if ! wait "$ownership_pid"; then
+    cat "$work/ownership.err" >&2
+    fail 'primary inventory ownership is incomplete'
+fi
+[ "$host_failed" -eq 0 ] || fail 'host plan verification failed'
 
 # Exercise real Git diff discovery and the execution boundary in an isolated
 # repository. Only its ci-verify entry point is a recording stub; its listing

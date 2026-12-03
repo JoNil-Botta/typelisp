@@ -354,7 +354,12 @@ Options:
     --seed <u64>                   Replay `--shuffle` with an unsigned 64-bit decimal seed
     --list                         List selected test names, locations, and states without running them
     --batch <file>                 Read newline-separated inline-test input paths; runs them unless --check
-    --combined                     Compile a --batch run into one dispatched harness and run each file in its own subprocess
+    --combined                     Compile a --batch run into one dispatched harness
+    --isolation <process|in-process>  Run one child per case (default) or one suite per source
+    --timeout-ms <N>               Per-case deadline in process mode (default 60000)
+    --suite-timeout-ms <N>         Deadline for the whole inline test invocation
+    --show-output <failures|all|none>  Show captured test streams (default failures)
+    --fail-fast                    Stop launching cases after the first unexpected failure
     --prefix-cache-stats           Print typecheck prefix-cache stats for a batch
     --manifest-path <file>         Defaults to nearest typelisp.pkg upward when no file is provided
     --profile dev|release          Package profile (default dev)

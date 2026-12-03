@@ -13,8 +13,8 @@
 (define (take [_t : Token]) : unit
   unit)
 
-;; The contents moved out of a box owner carry its obligation: a plain
-;; parameter would lose it.
+;; The contents moved out of a box owner carry its obligation into the
+;; parameter, which must discharge it.
 (define (main) : i64
   (let
     [b (box (Token 1))]

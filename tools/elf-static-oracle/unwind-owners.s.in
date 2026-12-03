@@ -1,0 +1,22 @@
+# The first FDE is dead. The live FDE shares its CIE.
+.section .text.unused,"ax",@progbits
+unused:
+.cfi_startproc
+  nop
+  ret
+.cfi_endproc
+
+.text
+.globl _tl_start
+_tl_start:
+.cfi_startproc
+  call live_leaf
+  mov $60,%eax
+  xor %edi,%edi
+  syscall
+.cfi_endproc
+
+# Stripping this reference must not request the archive's duplicate _tl_start.
+.section .debug_unused,"",@progbits
+.quad metadata_only
+.section .note.GNU-stack,"",@progbits

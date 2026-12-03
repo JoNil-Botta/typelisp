@@ -1,0 +1,24 @@
+# The explicit fields also let the rejection cases change one fact at a time.
+.text
+.globl live_leaf
+live_leaf: ret
+.section .eh_frame,"a",@progbits
+.balign 8
+.Lcie:
+.long .Lcie_end-.Lcie-4
+.long 0
+.byte 1
+.asciz "zR"
+.byte 1, 0x78, 16, 1, 0x1b
+.byte 0x0c,7,8, 0x90,1
+.balign 8,0
+.Lcie_end:
+.Lfde:
+.long .Lend-.Lfde-4
+.long .-.Lcie
+.long live_leaf-.
+.long 1
+.byte 0
+.balign 8,0
+.Lend:
+.section .note.GNU-stack,"",@progbits

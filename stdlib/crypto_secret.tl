@@ -948,12 +948,22 @@
     [owner : (& owner SecretNominal)]
     [offset : i64]
     [count : i64]) : SecretReadResult
+    (unsafe
+      (nominal-handle-read-pointer (& owner.handle) offset count))))
+
+;: The same access through the checked identity of nominal state, for an
+;: implementation that reaches it through its own raw storage pointer.
+(unsafe
+  (define (nominal-handle-read-pointer
+    [handle : (& handle SecretNominalHandle)]
+    [offset : i64]
+    [count : i64]) : SecretReadResult
     (if (unsafe
-      (nominal-live? (& owner.handle)))
+      (nominal-live? handle))
       (let
         [inner : SecretHandle
           (unsafe
-            (deref owner.handle.storage).inner)]
+            (deref handle.storage).inner)]
         (unsafe
           (read-pointer inner.storage inner.generation offset count)))
       (SecretReadErr (SecretClosed)))))

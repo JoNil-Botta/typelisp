@@ -1,4 +1,4 @@
 path	required	advisory	reason
-src/lint_config_schema.tl	stage2-public-tool-cli-transcripts-3	@compiler	Source-spanned lint policy declarations accepted by package config.
-src/lint_config_core.tl	stage2-public-tool-cli-transcripts-3	@compiler	Artifact-local resolved lint settings and declaring-file baseline binding.
-tests/cli/public-lint-config.cases	stage2-public-tool-cli-transcripts-3	-	Linux and Windows CLI verification of policy precedence, origin and baseline paths.
+src/lint_config_schema.tl	stage2-public-tool-cli-transcripts-4	@compiler	Source-spanned lint policy declarations accepted by package config.
+src/lint_config_core.tl	stage2-public-tool-cli-transcripts-4	@compiler	Artifact-local resolved lint settings and declaring-file baseline binding.
+tests/cli/public-lint-config.cases	stage2-public-tool-cli-transcripts-4	-	Linux and Windows CLI verification of policy precedence, origin and baseline paths.

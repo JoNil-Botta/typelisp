@@ -3,9 +3,8 @@
 (import stdlib.io)
 (cfg windows (import stdlib.iterator))
 (import stdlib.process)
-(cfg
-  (any windows process-linux-test-hooks)
-  (import stdlib.process_runtime as runtime))
+(import stdlib.process_harness as harness)
+(import stdlib.process_runtime as runtime)
 (import stdlib.str_cat)
 (import stdlib.string)
 (import stdlib.test)
@@ -302,20 +301,48 @@
     (read-marker (marker name "release"))
     23))
 
-(define (launch [name : (& str)]) : process.ResultProcessChild
+(define (leader-command [name : (& str)]) : process.ProcessCommand
   (let
     [command : process.ProcessCommand
       (process.command
         (io.arg 0)
         (process.args-cons "leader" (process.args-single (string.copy name))))]
-    (process.start-contained
-      (if (or (string.eq name "forced") (string.eq name "bounded-forced"))
-        ;; More than a pipe's capacity. Neither the leader nor its descendants
-        ;; read stdin, so start must publish the owner independently of input.
-        (process.command-with-stdin
-          command
-          (byte_buf.to-string (byte_buf.from-array (__tl_make-array u8 262144))))
-        command))))
+    (if (or (string.eq name "forced") (string.eq name "bounded-forced"))
+      ;; More than a pipe's capacity. Neither the leader nor its descendants
+      ;; read stdin, so start must publish the owner independently of input.
+      (process.command-with-stdin
+        command
+        (byte_buf.to-string (byte_buf.from-array (__tl_make-array u8 262144))))
+      command)))
+
+(define (launch [name : (& str)]) : process.ResultProcessChild
+  (process.start-contained (leader-command name)))
+
+(define (launch-capture [name : (& str)] [stdout-cap : i64] [stderr-cap : i64]) : process.ResultProcessChild
+  (launch-capture-with-channel name stdout-cap stderr-cap false))
+
+(define (launch-capture-with-channel
+  [name : (& str)]
+  [stdout-cap : i64]
+  [stderr-cap : i64]
+  [private? : bool]) : process.ResultProcessChild
+  (match (process.capture-limits
+    stdout-cap
+    stderr-cap
+    (process.FailAndTerminate))
+    [(process.OkProcessCaptureLimits limits)
+      (if private?
+        (with
+          ([channel
+              (harness.open-parent-channel 0 0 0 false)
+              harness.cleanup-parent-channel])
+          (unsafe
+            (process.start-test-harness
+              (leader-command name)
+              (&mut channel)
+              (& limits))))
+        (process.start-bounded (leader-command name) (& limits)))]
+    [_ (io.panic "valid tree capture limits")]))
 
 (define (clear-markers [name : (& str)]) : unit
   (fs.remove-file-status (marker name "leader"))
@@ -633,6 +660,117 @@
       (clear-markers "partial"))))
 
 (cfg
+  process-windows-test-hooks
+  (define (assert-capture-drain-timeout
+    [result : process.ProcessCaptureWaitResult]) : unit
+    (match result
+      [(process.ProcessCaptureWaitErr
+          (process.ProcessCaptureProcessFailed
+            (process.ProcessWaitFailed detail)))
+        (test.assert-true
+          (string.contains
+            detail
+            "WaitForSingleObject(job member) failed (258)")
+          "bounded wait reports the outstanding member")]
+      [(process.ProcessCaptureTimeout child)
+        (process.cleanup-process-child child)
+        (io.panic "expected recoverable bounded Job drain timeout")]
+      [_ (io.panic "expected recoverable bounded Job drain timeout")])))
+
+(cfg
+  process-windows-test-hooks
+  (define (run-bounded-partial-drain
+    [limit? : bool]
+    [drop? : bool]
+    [private? : bool]) : unit
+    (let
+      [before : i64 (handle-count)]
+      (match (launch-capture-with-channel
+        "partial"
+        (if limit?
+          0
+          16384)
+        16384
+        private?)
+        [(process.OkProcessChild child)
+          (let
+            [leader : i64 (target-handle "partial" "leader")]
+            [worker : i64 (target-handle "partial" "worker")]
+            [grandchild : i64 (target-handle "partial" "grandchild")]
+            (with
+              ([owner child process.cleanup-process-child])
+              (runtime.windows-test-arm 48 2 0)
+              (assert-capture-drain-timeout
+                (if limit?
+                  (process.wait-for-capture (&mut owner) 0)
+                  (process.terminate-and-wait-capture (&mut owner))))
+              (runtime.windows-test-arm 48 1 0)
+              (unless
+                drop?
+                (assert-capture-drain-timeout
+                  (process.wait-for-capture (&mut owner) 0))
+                (let
+                  [output : process.ProcessCapturedOutput
+                    (match (process.wait-for-capture (&mut owner) 0)
+                      [(process.ProcessCaptureOutputLimit output)
+                        (test.assert-true
+                          limit?
+                          "preserve initial output limit")
+                        (test.assert-i64-eq
+                          output.stdout.retained
+                          0
+                          "zero stdout cap")
+                        (test.assert-true
+                          output.stdout.exceeded
+                          "stdout exceeded its cap")
+                        output]
+                      [(process.ProcessCaptureReady output)
+                        (test.assert-true
+                          (not limit?)
+                          "explicit termination preserves capture reason")
+                        (test.assert-i64-eq
+                          output.stdout.retained
+                          output.stdout.observed
+                          "retry retains complete stdout")
+                        (test.assert-true
+                          (string.contains
+                            (byte_buf.bytes-to-string
+                              (byte_buf.as-bytes (& output.stdout.bytes)))
+                            "grandchild")
+                          "retry retains grandchild stdout")
+                        output]
+                      [_ (io.panic "expected capture after retained Job drain")])]
+                  (test.assert-i64-eq
+                    output.status
+                    1
+                    "termination status survives drain")
+                  (test.assert-i64-eq
+                    output.stderr.retained
+                    output.stderr.observed
+                    "retry retains complete stderr")
+                  (test.assert-true
+                    (string.contains
+                      (byte_buf.bytes-to-string
+                        (byte_buf.as-bytes (& output.stderr.bytes)))
+                      "grandchild")
+                    "retry retains grandchild stderr"))
+                (assert-consumed (&mut owner))))
+            (assert-drained leader)
+            (assert-drained worker)
+            (assert-drained grandchild))]
+        [(process.ErrProcessChild error)
+          (io.panic (process.error-message error))])
+      (test.assert-i64-eq
+        runtime.windows-test-operation
+        0
+        "drop waits on retained member")
+      (test.assert-i64-eq
+        (handle-count)
+        before
+        "bounded partial drain releases resources")
+      (clear-markers "partial"))))
+
+(cfg
   (not windows)
   (unsafe
     (define (run-ignored-sigchld) : unit
@@ -712,6 +850,86 @@
     (clear-markers "late-drain")))
 
 (cfg
+  (not windows)
+  (define (run-capture-late-drain [private? : bool]) : unit
+    (let
+      [before : i64 (handle-count)]
+      (cfg
+        process-linux-test-hooks
+        (begin
+          (hooks.reset!)
+          (hooks.fail-on! runtime.process-linux-syscall-kill 1 1)))
+      (match (launch-capture-with-channel "late-drain" 16384 16384 private?)
+        [(process.OkProcessChild child)
+          (with
+            ([owner child process.cleanup-process-child])
+            (let
+              [worker : i64 (target-handle "late-drain" "worker")]
+              [grandchild : i64 (target-handle "late-drain" "grandchild")]
+              [active-handles : i64 (handle-count)]
+              (write-marker (marker "late-drain" "release") "go")
+              (cfg
+                process-linux-test-hooks
+                (match (process.wait-for-capture (&mut owner) 5000)
+                  [(process.ProcessCaptureWaitErr
+                      (process.ProcessCaptureProcessFailed
+                        (process.ProcessWaitFailed detail)))
+                    (test.assert-true
+                      (string.contains detail "terminate failed (-1)")
+                      "report rejected group kill after leader exit")]
+                  [_ (io.panic "expected retryable group kill failure")]))
+              (match (process.wait-for-capture (&mut owner) 5000)
+                [(process.ProcessCaptureWaitErr
+                    (process.ProcessCaptureProcessFailed
+                      (process.ProcessWaitFailed detail)))
+                  (test.assert-true
+                    (string.contains detail "containment drain failed (-110)")
+                    "bounded wait reports the retryable drain deadline")]
+                [_ (io.panic "expected recoverable bounded drain timeout")])
+              (assert-running grandchild)
+              (let
+                [sizes : runtime.ProcessCaptureSizes
+                  (match (process.capture-sizes (&mut owner))
+                    [(process.ProcessCaptureSizesReady sizes) sizes]
+                    [_ (io.panic "sample retained captures while draining")])]
+                (when
+                  private?
+                  (test.assert-i64-eq
+                    (handle-count)
+                    active-handles
+                    "retry retains the private launch handles"))
+                (write-marker (marker "late-drain" "release-late") "go")
+                (match (process.terminate-and-wait-capture (&mut owner))
+                  [(process.ProcessCaptureReady output)
+                    (test.assert-i64-eq
+                      output.status
+                      23
+                      "retry preserves direct status")
+                    (test.assert-true
+                      (and
+                        (>= output.stdout.observed sizes.stdout-bytes)
+                        (>= output.stderr.observed sizes.stderr-bytes))
+                      "retry includes bytes written during drain")
+                    (test.assert-true
+                      (and
+                        (= output.stdout.observed output.stdout.retained)
+                        (= output.stderr.observed output.stderr.retained))
+                      "both bounded captures are complete")]
+                  [_ (io.panic "expected completed capture after drain retry")]))
+              (assert-drained worker)
+              (assert-drained grandchild)
+              (assert-consumed (&mut owner))))]
+        [(process.ErrProcessChild error)
+          (io.panic (process.error-message error))])
+      (test.assert-i64-eq
+        (handle-count)
+        before
+        "bounded drain releases resources")
+      (fs.remove-file-status (marker "late-drain" "release-late"))
+      (clear-markers "late-drain")
+      (cfg process-linux-test-hooks (hooks.reset!)))))
+
+(cfg
   process-windows-test-hooks
   (unsafe
     (define (run-early-owner-exit) : unit
@@ -787,9 +1005,11 @@
 (cfg
   windows
   (unsafe
-    (define (run-held-writer) : unit
+    (define (run-held-writer [bounded? : bool]) : unit
       (unsafe
-        (match (launch "held-writer")
+        (match (if bounded?
+          (launch-capture "held-writer" 1 1)
+          (launch "held-writer"))
           [(process.OkProcessChild child)
             (with
               ([owner child process.cleanup-process-child])
@@ -816,14 +1036,26 @@
                     0)
                   "hold a capture writer outside the Job")
                 (test.assert-true (!= (close-handle source) 0) "close leader")
-                (match (process.terminate-and-wait (&mut owner))
-                  [(process.ErrProcessOutput (process.ProcessWaitFailed detail))
-                    (test.assert-true
-                      (string.contains
-                        detail
-                        "ReOpenFile(exclude capture writers) failed (32)")
-                      "outstanding writer prevents readback")]
-                  [_ (io.panic "expected capture sharing violation")])
+                (if bounded?
+                  (match (process.wait-for-capture (&mut owner) 5000)
+                    [(process.ProcessCaptureWaitErr
+                        (process.ProcessCaptureReadbackFailed
+                          (runtime.CaptureStdout)
+                          (runtime.CaptureWriterExclusionFailed code)))
+                      (test.assert-i64-eq
+                        code
+                        -32
+                        "leaked writer sharing violation")]
+                    [_ (io.panic "expected typed writer exclusion failure")])
+                  (match (process.terminate-and-wait (&mut owner))
+                    [(process.ErrProcessOutput
+                        (process.ProcessWaitFailed detail))
+                      (test.assert-true
+                        (string.contains
+                          detail
+                          "ReOpenFile(exclude capture writers) failed (32)")
+                        "outstanding writer prevents readback")]
+                    [_ (io.panic "expected capture sharing violation")]))
                 (test.assert-true
                   (!= (close-handle copy) 0)
                   "release retained writer")
@@ -919,6 +1151,51 @@
     (clear-markers "orphaned")
     (fs.remove-file-status (marker "orphaned" "release-owner"))
     unit))
+
+(define (run-capture-limit) : unit
+  (let
+    [before : i64 (handle-count)]
+    (match (launch-capture "tree-limit" 3 2)
+      [(process.OkProcessChild child)
+        (with
+          ([owner child process.cleanup-process-child])
+          (let
+            [leader : i64 (target-handle "tree-limit" "leader")]
+            [worker : i64 (target-handle "tree-limit" "worker")]
+            [grandchild : i64 (target-handle "tree-limit" "grandchild")]
+            (assert-running leader)
+            (assert-running worker)
+            (assert-running grandchild)
+            (match (process.wait-for-capture (&mut owner) 5000)
+              [(process.ProcessCaptureOutputLimit output)
+                (test.assert-i64-eq
+                  output.status
+                  (cfg windows 1 137)
+                  "tree leader forced status")
+                (test.assert-true
+                  (> output.stdout.observed 3)
+                  "descendant stdout exceeded bound")
+                (test.assert-true
+                  (> output.stderr.observed 2)
+                  "descendant stderr exceeded bound")
+                (test.assert-i64-eq
+                  (byte_buf.length (& output.stdout.bytes))
+                  3
+                  "tree stdout prefix")
+                (test.assert-i64-eq
+                  (byte_buf.length (& output.stderr.bytes))
+                  2
+                  "tree stderr prefix")]
+              [_ (io.panic "expected output limit on a live process tree")])
+            (assert-drained leader)
+            (assert-drained worker)
+            (assert-drained grandchild)))]
+      [(process.ErrProcessChild error) (io.panic (process.error-message error))])
+    (test.assert-i64-eq
+      (handle-count)
+      before
+      "tree capture releases all resources")
+    (clear-markers "tree-limit")))
 
 (cfg
   (any process-linux-test-hooks process-windows-test-hooks)
@@ -1276,7 +1553,8 @@
       (cfg
         windows
         (unsafe
-          (run-held-writer)))
+          (run-held-writer false)
+          (run-held-writer true)))
       (cfg
         windows
         (for [_attempt (iterator.range 0 6)]
@@ -1296,15 +1574,26 @@
         (unsafe
           (run-early-owner-exit)))
       (cfg (not windows) (run-late-drain))
+      (cfg (not windows) (run-capture-late-drain false))
+      (cfg process-linux-test-hooks (run-capture-late-drain true))
       (run-bounded "bounded-natural" false 0)
       (run-bounded "bounded-forced" true 25)
       (run-force-after-natural)
+      (run-capture-limit)
       (cfg
         (any process-linux-test-hooks process-windows-test-hooks)
         (begin
           (run-recoverable-faults)
           (run-partial-drain false)
           (run-partial-drain true)))
+      (cfg
+        process-windows-test-hooks
+        (begin
+          (run-bounded-partial-drain false false false)
+          (run-bounded-partial-drain true false false)
+          (run-bounded-partial-drain true true false)
+          (run-bounded-partial-drain false false true)
+          (run-bounded-partial-drain true true true)))
       (cfg
         (any process-linux-test-hooks process-windows-test-hooks)
         (check-stdin)

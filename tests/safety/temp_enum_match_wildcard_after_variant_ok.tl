@@ -10,14 +10,21 @@
   (:cleanup cleanup-token)
   (digit i64 (:cleanup record)))
 
-;; A parameter does not take over an obligation (#6947): passing an array of
-;; owners by value loses it.
-(define (drain-tokens [tokens : (Array Token 2)]) : unit
-  (for [token tokens]
-    (cleanup-token token)))
+(defenum Maybe
+  (:cleanup cleanup-maybe)
+  (Just Token (:owned))
+  (Nothing))
+
+(define (pick [n : i64]) : Maybe
+  (if (= n 0)
+    Maybe.Nothing
+    (Maybe.Just (Token n))))
 
 (define (main) : i64
-  (let
-    [tokens (array (Token 1) (Token 2))]
-    (drain-tokens tokens))
+  (match (pick 1)
+    [(Maybe.Just t) (cleanup-token t)]
+    [_ unit])
+  (match (pick 0)
+    [(Maybe.Just t) (cleanup-token t)]
+    [_ unit])
   cleaned)

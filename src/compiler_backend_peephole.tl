@@ -12724,7 +12724,7 @@
                             (return false)]
                           [(and
                               opt2-ext?
-                              (or (= reg 0) (= reg 8) (= reg 9))
+                              (or (= reg 0) (= reg 9))
                               (asm-prefix? data (+ me 1) rend "_tl_"))
                             (set! walking false)]
                           [(compiler-backend-peephole-rmw-callee-saved-reg? reg)

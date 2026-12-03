@@ -1,0 +1,1 @@
+self_compile/compile_cli_opt1	+4381.989	Extending non-loop copy thunks to 32–55 bytes trades smaller compiler binaries for +516698610 self-compile Ir in CI run 47104614791, relative to reference run 47101309470.

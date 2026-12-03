@@ -210,7 +210,13 @@ net_idna_x509.tl
 net_windows_socket.tl
 net_windows_udp.tl
 net_windows_winsock.tl
+ssh_channel_bodies.tl
+ssh_codec.tl
+ssh_kex.tl
+ssh_key_blob.tl
 ssh_known_hosts_parse.tl
+ssh_message_fields.tl
+ssh_userauth.tl
 ssh_wire_core.tl
 json.tl
 local_ipc.tl
@@ -334,6 +340,7 @@ stdlib/tests/net_tls_transcript_api.tl|42|-|-|-
 stdlib/tests/net_tls_transcript_parity.tl|42|-|-|-
 stdlib/tests/net_tls_wire_encode_reject.tl|134|-|printf:tl: array index out of bounds\n|-
 stdlib/tests/net_url_api.tl|42|-|-|-
+stdlib/tests/ssh_codec_api.tl|42|-|-|-
 stdlib/tests/ssh_known_hosts_parse_api.tl|42|-|-|-
 stdlib/tests/ssh_wire_core_api.tl|42|-|-|-
 stdlib/tests/format_negative_dynamic_precision.tl|134|-|literal:format: precision count must be nonnegative|-

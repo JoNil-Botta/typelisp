@@ -75,7 +75,12 @@
       (AdmissionError
         kind
         offset
-        (format.format-debug-string-core (string.slice-view text 0 shown))
+        (if (= shown size)
+          (format.format-debug-string-core text)
+          (with-scratch
+            (let
+              [prefix : String (string.substring text 0 shown)]
+              (format.format-debug-string-core (& prefix)))))
         (- size shown)))))
 
 (define (within? [requested : i64] [maximum : i64]) : bool
@@ -134,36 +139,37 @@
     (+ byte 32)
     byte))
 
-(define (ascii-fold-eq? [text : (& str)] [lowercase : (& str)]) : bool
+(define (ascii-fold-prefix-eq?
+  [text : (& str)]
+  [end : i64]
+  [lowercase : (& str)]) : bool
   (let
     [size : i64 (string.string-length lowercase)]
     (and
-      (= (string.string-length text) size)
+      (= end size)
       (all? [index (iterator.range 0 size)]
         (=
           (ascii-fold (cast (string.string-ref text index) : u8))
           (cast (string.string-ref lowercase index) : u8))))))
 
-(define (numbered-device? [base : (& spelling str)]) : bool
-  (let
-    [size : i64 (string.string-length base)]
-    (unless (or (= size 4) (= size 5)) (return false))
-    (let
-      [prefix : (& spelling str) (string.slice-view base 0 3)]
-      (and
-        (or (ascii-fold-eq? prefix "com") (ascii-fold-eq? prefix "lpt"))
-        (match (utf8.decode-at base 3)
-          [(utf8.Scalar digit next)
-            (and
-              (= next size)
-              (or
-                (and (>= digit.value 49) (<= digit.value 57))
-                (= digit.value 0xb9)
-                (= digit.value 0xb2)
-                (= digit.value 0xb3)))]
-          [_ false])))))
+(define (numbered-device? [text : (& str)] [end : i64]) : bool
+  (and
+    (or (= end 4) (= end 5))
+    (or
+      (ascii-fold-prefix-eq? text 3 "com")
+      (ascii-fold-prefix-eq? text 3 "lpt"))
+    (match (utf8.decode-at text 3)
+      [(utf8.Scalar digit next)
+        (and
+          (= next end)
+          (or
+            (and (>= digit.value 49) (<= digit.value 57))
+            (= digit.value 0xb9)
+            (= digit.value 0xb2)
+            (= digit.value 0xb3)))]
+      [_ false])))
 
-(define (device? [text : (& spelling str)]) : bool
+(define (device? [text : (& str)]) : bool
   (let
     [end : i64 0]
     [size : i64 (string.string-length text)]
@@ -171,16 +177,14 @@
       (+= end 1))
     (while (and (> end 0) (= (cast (string.string-ref text (- end 1)) : u8) 32))
       (-= end 1))
-    (let
-      [base : (& spelling str) (string.slice-view text 0 end)]
-      (or
-        (ascii-fold-eq? base "con")
-        (ascii-fold-eq? base "prn")
-        (ascii-fold-eq? base "aux")
-        (ascii-fold-eq? base "nul")
-        (ascii-fold-eq? base "conin$")
-        (ascii-fold-eq? base "conout$")
-        (numbered-device? base)))))
+    (or
+      (ascii-fold-prefix-eq? text end "con")
+      (ascii-fold-prefix-eq? text end "prn")
+      (ascii-fold-prefix-eq? text end "aux")
+      (ascii-fold-prefix-eq? text end "nul")
+      (ascii-fold-prefix-eq? text end "conin$")
+      (ascii-fold-prefix-eq? text end "conout$")
+      (numbered-device? text end))))
 
 ;: Admit exact Git bytes under v1 or a tightened profile. The key is an
 ;: opaque comparison value. Materialization must use the original spelling.

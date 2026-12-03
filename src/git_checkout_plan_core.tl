@@ -52,7 +52,7 @@
   (:opaque)
   (parent Parent)
   (path String)
-  (component-start i64)
+  (component-name String)
   (depth i64)
   (id git.GitObjectId)
   (kind inventory.GitInventoryKind)
@@ -159,10 +159,7 @@
   (& row.path))
 
 (define (entry-component [row : (& owner Entry)]) : (& owner str)
-  (string.slice-view
-    (& row.path)
-    row.component-start
-    (- (string.string-length (& row.path)) row.component-start)))
+  (& row.component-name))
 
 (define (entry-depth [row : (& Entry)]) : i64
   row.depth)
@@ -423,7 +420,9 @@
     [growth : i64
       (+
         (+ entry-bytes (id-allocation width))
-        (+ (collision.git-collision-allocation-size path-size) aligned-growth))]
+        (+
+          (collision.git-collision-allocation-size name-size)
+          (+ (collision.git-collision-allocation-size path-size) aligned-growth)))]
     (when
       (>
         names
@@ -525,7 +524,7 @@
         (if (= part-start 0)
           (string.copy component-name)
           (string.concat3-borrowed (& parent.path) "/" component-name))
-        part-start
+        (string.copy component-name)
         at.depth
         (git.git-object-id-copy (object-format (& at.id)) (& at.id))
         kind
@@ -741,7 +740,7 @@
       [(Root) (Root)]
       [(Directory n) (Directory n)])
     (string.copy (& row.path))
-    row.component-start
+    (string.copy (& row.component-name))
     row.depth
     (git.git-object-id-copy (object-format (& row.id)) (& row.id))
     (copy-kind row)

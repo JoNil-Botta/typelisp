@@ -58,9 +58,9 @@ payloads are capped at 256 MiB each and 2 GiB per logical checkout. Portable
 components have caps of 255 UTF-8 bytes, 255 UTF-16 units and 16,384 key bytes.
 The path cap is 4,096 bytes. Aggregate path and component bytes are capped
 at 64 MiB, collision key bytes at 128 MiB, and frozen allocation at 256 MiB.
-Frozen allocation counts aligned row, identity, path and inventory storage.
-A component is stored as a range within its row's path. The path and component
-budget charges both logical lengths.
+Frozen allocation counts aligned row, identity, path, component and inventory
+storage. Each row owns its exact component spelling and full path. The path
+and component budget charges both logical lengths.
 
 Each expansion and repeated blob reference consumes its full logical share of
 the corresponding byte budgets. The working collision index has an independent

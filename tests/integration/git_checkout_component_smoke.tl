@@ -206,6 +206,8 @@
         (reject-v1 (& lpt) "device" 0))))
   (accept "COM0" "com0" 4 (component.v1-limits))
   (accept "COM10" "com10" 5 (component.v1-limits))
+  (accept "COM1x.txt" "com1x.txt" 9 (component.v1-limits))
+  (accept "LPTé.txt" "lpté.txt" 8 (component.v1-limits))
   (accept "LPT0" "lpt0" 4 (component.v1-limits))
   (accept "CONIN" "conin" 5 (component.v1-limits))
   (accept "CONOUT" "conout" 6 (component.v1-limits))
@@ -319,6 +321,16 @@
       "bounded full Debug escape")
     (require (= (string.string-length (& bad.context)) 1022) "context maximum")
     (require (= bad.omitted-context-bytes 1) "oversize context omission count"))
+  (let
+    [prefix : String (repeated "a" 254)]
+    [input : String (string.concat (& prefix) "é!")]
+    [bad : component.AdmissionError
+      (reject (& input) "input" 255 (component.v1-limits))]
+    [expected : String (string.concat3-borrowed "\"" (& prefix) "\\xc3\"")]
+    (require
+      (string.eq (& bad.context) (& expected))
+      "diagnostic cutoff splits a scalar by byte")
+    (require (= bad.omitted-context-bytes 2) "split scalar omission count"))
   (accept "😀é" "😀é" 3 (component.Limits 6 3 6))
   (let
     [_ (reject "😀é" "input" 5 (component.Limits 5 0 0))]

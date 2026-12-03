@@ -1,5 +1,6 @@
 (import git_object_core as git)
 (import git_checkout_plan_core as plan)
+(import git_checkout_collision_core as collision)
 (import git_checkout_inventory_core as inventory)
 (import git_checkout_inventory_tests as golden)
 (import stdlib.byte_buf_core as buffer)
@@ -277,6 +278,24 @@
           [(Ok encoded)
             (check (string.eq bytes (& encoded)) "planner inventory round trip")])])))
 
+(define (component-borrow-address [view : (& str)]) : u64
+  ;; Native str borrows carry the address of their descriptor.
+  (unsafe
+    (ptr-read (ptr-cast (ptr-addr-of view) : (Ptr u64)))))
+
+(define (assert-component-borrows
+  [row : (& owner plan.Entry)]
+  [spelling : (& str)]) : unit
+  (let
+    [first : u64 (component-borrow-address (plan.entry-component row))]
+    (for [_ (iterator.range 0 64)]
+      (let
+        [view : (& owner str) (plan.entry-component row)]
+        (check (string.eq view spelling) "exact component spelling")
+        (check
+          (= (component-borrow-address view) first)
+          "component accessor must borrow the same stored descriptor")))))
+
 (define (assert-rows [result : (& planned plan.Plan)]) : unit
   (let
     [dir : (& planned plan.Entry) (plan.entry result 0)]
@@ -295,7 +314,24 @@
     (check
       (= (inventory.git-inventory-kind-tag (plan.entry-kind run)) 3)
       "executable kind")
-    (check (string.eq (plan.entry-component plain) "plain") "exact component")
+    (assert-component-borrows dir "dir")
+    (assert-component-borrows plain "plain")
+    (assert-component-borrows run "run")
+    (let
+      [used : (& planned plan.Usage) (plan.plan-usage result)]
+      [width : i64
+        (git.git-object-id-bytes (copy-format (plan.plan-root result)))]
+      [identities : i64 (* 5 (plan.id-allocation width))]
+      ;; The three paths occupy 8, 16 and 8 bytes after alignment.
+      [paths : i64 32]
+      [names : i64 (* 3 8)]
+      [wire : i64
+        (collision.git-collision-allocation-size used.inventory-bytes)]
+      (check
+        (=
+          used.frozen-bytes
+          (+ (* 3 plan.entry-bytes) identities paths names wire))
+        "frozen budget charges aligned component storage"))
     (check (string.eq (plan.entry-path plain) "dir/plain") "inventory path")
     (check
       (match (plan.entry-parent dir)
@@ -426,7 +462,14 @@
           [12 (-= low.frozen-bytes 1)]
           [_ (-= low.work 1)])
         (match (plan.build-plan commit low source)
-          [(Err _) unit]
+          [(Err failure)
+            (when
+              (= i 12)
+              (check
+                (match (& failure.class)
+                  [(FrozenLimit) true]
+                  [_ false])
+                "one byte below frozen usage rejects with FrozenLimit"))]
           [(Ok _) (io.panic "one-past limit accepted")])))))
 
 (define (test-mutation

@@ -66,7 +66,29 @@ bounded() {
 # $SANITIZED lives in $WORKDIR without a sibling sysroot while $COMPILER may
 # carry one; disable prebuilt stdlib on both so the assembly diff compares
 # identical compilation paths.
+#
+# build-instrumented alone peaks near 2.37 GiB, so selfhost-ordinary (~1.05 GiB)
+# cannot overlap with the opt2 compile inside the 2816 MiB gate reservation.
+# Instead, overlap assemble_and_link with selfhost-ordinary inside the cgroup:
+#   - Branch A: assemble_and_link -> selfhost-instrumented -> inline-test-batch
+#   - Branch B: selfhost-ordinary -> wait for $SANITIZED -> check-compiler
+READY_FILE="$WORKDIR/sanitized.ready"
+
+publish_sanitized_ready() {
+    printf '%s\n' "$1" > "$READY_FILE.tmp"
+    mv "$READY_FILE.tmp" "$READY_FILE"
+}
+
 run_instrumented_workloads() {
+    _sanitized_ok=0
+    trap '[ "$_sanitized_ok" -eq 1 ] || publish_sanitized_ready fail' EXIT
+    assemble_and_link "$COMPILER" arena-sanitizer-compiler "$WORKDIR/sanitized.s" \
+        "$WORKDIR/sanitized.$NL_OBJ_EXT" "$WORKDIR/sanitized$NL_BIN_EXT" \
+        > "$WORKDIR/link.stdout"
+    _sanitized_ok=1
+    publish_sanitized_ready ok
+    trap - EXIT
+
     # shellcheck disable=SC2046
     bounded selfhost-instrumented "$SANITIZED" compile src/main.tl \
         -o "$WORKDIR/selfhost-instrumented.s" --target "$NL_BOOTSTRAP_TARGET" \
@@ -87,19 +109,26 @@ run_instrumented_workloads() {
 }
 
 run_check_and_reference() {
-    bounded check-compiler "$SANITIZED" check src/main.tl \
-        --stdlib-root stdlib --stdlib-root src
-    grep -Fx 'Type checking passed!' "$WORKDIR/check-compiler.stdout" >/dev/null ||
-        fail "instrumented check of the compiler did not pass"
-
     # shellcheck disable=SC2046
     bounded selfhost-ordinary "$COMPILER" compile src/main.tl \
         -o "$WORKDIR/selfhost-ordinary.s" --target "$NL_BOOTSTRAP_TARGET" \
         $(native_target_cfg_args) --stdlib-root stdlib --stdlib-root src \
         --opt-level 1 --no-prebuilt-stdlib
+
+    while [ ! -f "$READY_FILE" ]; do
+        sleep 0.1
+    done
+    read -r _ready_state < "$READY_FILE" || _ready_state=fail
+    [ "$_ready_state" = ok ] || fail "instrumented compiler link failed before check-compiler"
+
+    bounded check-compiler "$SANITIZED" check src/main.tl \
+        --stdlib-root stdlib --stdlib-root src
+    grep -Fx 'Type checking passed!' "$WORKDIR/check-compiler.stdout" >/dev/null ||
+        fail "instrumented check of the compiler did not pass"
 }
 
 if [ "${1:-}" = --internal-overlap ]; then
+    rm -f "$READY_FILE" "$READY_FILE.tmp"
     run_instrumented_workloads &
     instrumented_pid=$!
     run_check_and_reference &
@@ -140,9 +169,6 @@ bounded build-instrumented "$COMPILER" compile src/main.tl \
     --stdlib-root stdlib --stdlib-root src --opt-level 2
 grep -F 'call tl_arena_sanitize_enable' "$WORKDIR/sanitized.s" >/dev/null ||
     fail "instrumented compiler does not enable the arena sanitizer"
-assemble_and_link "$COMPILER" arena-sanitizer-compiler "$WORKDIR/sanitized.s" \
-    "$WORKDIR/sanitized.$NL_OBJ_EXT" "$WORKDIR/sanitized$NL_BIN_EXT" \
-    > "$WORKDIR/link.stdout"
 
 # Both lanes already sample their individual workloads. Apply the aggregate
 # cap directly to their enclosing cgroup so a third sampler does not compete

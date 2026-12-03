@@ -103333,12 +103333,12 @@
 ;;          that returns a literal. The two arms together run on every path and
 ;;          the sibling does no work, so the boundary this site retires is one
 ;;          the caller pays once per invocation.
-;;   dispatch  the site's block hangs off a SPINE of call-free branch blocks
-;;          rooted at the entry -- a `cond` or a `match` over a tag. Exactly one
-;;          arm runs per invocation and the spine that chose it is compares and
-;;          branches, which is the two-arm reading's guarantee stated for n arms
-;;          rather than for two (opt-inline-checked-dispatch-arm-site?). Its own
-;;          clause is on the CALLEE rather than on the caller; see
+;;   dispatch  the site's block hangs off a SPINE of branch blocks rooted at
+;;          the entry -- a `cond` or a `match` over a tag. Exactly one arm runs
+;;          per invocation, which is the two-arm reading's guarantee stated
+;;          for n arms rather than for two
+;;          (opt-inline-checked-dispatch-arm-site?). Its own clause is on the
+;;          CALLEE rather than on the caller; see
 ;;          opt-inline-checked-dispatch-callee-ok?.
 ;;
 ;; The three widened readings walk the caller, so they are asked only of a
@@ -103361,7 +103361,7 @@
   3)
 
 ;; INL-9. An arm of a DISPATCH: the site's block hangs off a spine of
-;; branch-terminated CALL-FREE blocks rooted at the entry. See
+;; blocks rooted at the entry whose terminators stay in the function. See
 ;; opt-inline-checked-dispatch-arm-site? for the reading and the argument.
 (define (opt-inline-checked-pos-dispatch) : i64
   4)
@@ -103671,17 +103671,15 @@
 ;; of the entry block. Every other arm reads `none` because its block is not
 ;; entry-adjacent, not because a caller clause turned it down.
 ;;
-;; The generalisation is a SPINE. A spine block ends in a branch and holds NO
-;; CALL of its own: reaching it costs the caller nothing and decides only which
-;; arm runs. The spine is the least set containing the caller's entry block and
-;; closed under the successors of its own members that are themselves spine
-;; blocks; the ARMS are the blocks a spine block reaches that are not spine
-;; blocks. A site's block always holds at least the site's own call, so it is
-;; never a spine block, and "the site's block is reachable from the entry
-;; through spine blocks alone" is exactly "the site's block is an arm of the
-;; dispatch". At most one arm runs per invocation, and the whole spine that
-;; chose it is compares and branches -- which is the same guarantee the two-arm
-;; reading carries, stated for n arms instead of two.
+;; The generalisation is a SPINE. A spine block ends in a branch that stays in
+;; the function, and decides which arm runs. The spine is the least set
+;; containing the caller's entry block and closed under the successors of its
+;; own members that are themselves spine blocks; the ARMS are the blocks a
+;; spine block reaches that are not spine blocks. "The site's block is reachable from the entry through spine blocks
+;; alone" is "the site's block is an arm of the dispatch" (or a routing block
+;; of it). The site is depth 0, so at most one arm runs per invocation -- which
+;; is the same guarantee the two-arm reading carries, stated for n arms
+;; instead of two.
 ;;
 ;; What it does NOT carry is the two-arm reading's other half -- "the sibling
 ;; does no work". No caller clause can replace it, because a dispatch's every
@@ -103690,13 +103688,17 @@
 (define (opt-inline-checked-dispatch-max-rounds) : i64
   128)
 
-;; A SPINE block: it holds no call and its terminator stays inside the
-;; function -- a branch, a switch or a jump. Asked of the instruction sequence
+;; A SPINE block: its terminator stays inside the function -- a branch, a
+;; switch or a jump. Calls in it do not matter: the arm below it still runs at
+;; most once per invocation, and the verdict prices the merged path. A
+;; FIXED-WORK caller keeps the call-free spine; see
+;; opt-inline-checked-fixed-work-caller?. Asked of the instruction sequence
 ;; directly, so the fixpoint below pays no label lookup.
 ;;
 ;; SW-SPINE. The reading's argument is that reaching an arm costs nothing the
-;; caller did not already pay: every block between the entry and the arm is
-;; call-free and only routes. Nothing in that argument turns on the spelling
+;; caller did not already pay: every block between the entry and the arm
+;; routes to it, and a call there (`jp-skip-ws` before a parser's `cond`) runs
+;; whichever arm is taken. Nothing in that argument turns on the spelling
 ;; of the routing, and the two spellings a branch-only reading would refuse are
 ;; both what the front end emits for one `cond`. A `switch` is the selector
 ;; itself, which the `switch` pass makes of a chain of literal compares on one
@@ -103712,17 +103714,30 @@
 ;; only property the reading asserts, and the verdict prices what the path
 ;; costs. A block that leaves the function -- a return or a tail call -- is
 ;; where the walk stops, and that block is the arm.
+;; FIXED-WORK callers: stdlib crypto (`::stdlib.crypto_`, the namespace the
+;; backend's outliner, frame anchor and slot coloring already leave alone as
+;; `_tl_stdlib_crypto_`). Their emitted shape -- which preflight helpers stay
+;; calls, how many edges a checked entry has -- is an audited contract
+;; (tests/fixtures/crypto-aes/shape-review.md), so the dispatch reading keeps
+;; its call-free spine there and admits nothing it did not before.
+(define (opt-inline-checked-fixed-work-caller? [name : i64]) : bool
+  (let
+    [text : String (ir.compiler-ir-symbol-text name)]
+    (string.contains (& text) "::stdlib.crypto_")))
+
 (define (opt-inline-checked-spine-instrs?
-  [instrs : (& instrs ir.CompilerIrInstrSeq)]) : bool
+  [instrs : (& instrs ir.CompilerIrInstrSeq)]
+  [call-free? : bool]) : bool
   (and
-    (= (opt-inline-checked-instrs-call-count instrs) 0)
+    (or (not call-free?) (= (opt-inline-checked-instrs-call-count instrs) 0))
     (let
       [class : i64 (opt-inline-checked-term-class-of instrs)]
       (or (= class 5) (= class 6) (= class 4)))))
 
 (define (opt-inline-checked-spine-block-at?
   [blocks : (& blocks ir.CompilerIrBlockList)]
-  [label : i64]) : bool
+  [label : i64]
+  [call-free? : bool]) : bool
   (let
     [idx : i64 (opt-inline-checked-find-block-idx blocks label)]
     (if (< idx 0)
@@ -103730,12 +103745,14 @@
       (match blocks
         [(Array seq)
           (match (ir.compiler-ir-block-seq-borrow seq idx)
-            [(Block _ instrs) (opt-inline-checked-spine-instrs? instrs)])]))))
+            [(Block _ instrs)
+              (opt-inline-checked-spine-instrs? instrs call-free?)])]))))
 
 ;; One relaxation round of "reachable from the entry through spine blocks".
 (define (opt-inline-checked-dispatch-round!
   [blocks : (& blocks ir.CompilerIrBlockList)]
-  [generation : i64]) : bool
+  [generation : i64]
+  [call-free? : bool]) : bool
   (match blocks
     [(Array seq)
       (let
@@ -103746,7 +103763,7 @@
               (when
                 (and
                   (opt-inline-checked-reach-marked? label generation)
-                  (opt-inline-checked-spine-instrs? instrs))
+                  (opt-inline-checked-spine-instrs? instrs call-free?))
                 (set!
                   any?
                   (or
@@ -103760,17 +103777,24 @@
   [blocks : (& ir.CompilerIrBlockList)]
   [entry-label : i64]
   [label : i64]) : bool
-  (if (not (opt-inline-checked-spine-block-at? blocks entry-label))
-    false
-    (let
-      [generation : i64 (opt-inline-checked-reach-begin!)]
-      [_seed : bool (opt-inline-checked-reach-mark! entry-label generation)]
-      [rounds : i64 0]
-      [changed? : bool true]
-      (while (and changed? (< rounds (opt-inline-checked-dispatch-max-rounds)))
-        (set! changed? (opt-inline-checked-dispatch-round! blocks generation))
-        (+= rounds 1))
-      (and (not changed?) (opt-inline-checked-reach-marked? label generation)))))
+  (let
+    [call-free? : bool
+      (opt-inline-checked-fixed-work-caller? opt-inline-caller-name)]
+    (if (not (opt-inline-checked-spine-block-at? blocks entry-label call-free?))
+      false
+      (let
+        [generation : i64 (opt-inline-checked-reach-begin!)]
+        [_seed : bool (opt-inline-checked-reach-mark! entry-label generation)]
+        [rounds : i64 0]
+        [changed? : bool true]
+        (while (and
+          changed?
+          (< rounds (opt-inline-checked-dispatch-max-rounds)))
+          (set!
+            changed?
+            (opt-inline-checked-dispatch-round! blocks generation call-free?))
+          (+= rounds 1))
+        (and (not changed?) (opt-inline-checked-reach-marked? label generation))))))
 
 ;; THE DISPATCH ARM'S OWN CLAUSE, and it is on the CALLEE. An acyclic,
 ;; call-free body imported into an arm adds straight-line code to a path the
@@ -107134,7 +107158,20 @@
                                   (=
                                     raw-pos-class
                                     (opt-inline-checked-pos-none)))
-                                (set! opt-inline-checked-position-refused? true))
+                                (set! opt-inline-checked-position-refused? true)
+                                (opt-inline-static-trace-site!
+                                  cname
+                                  label
+                                  site-depth
+                                  frequency
+                                  0
+                                  0
+                                  lit-credit
+                                  0
+                                  0
+                                  summary.instr-count
+                                  added-blocks
+                                  "depth"))
                               (when
                                 (and
                                   (>=

@@ -165,6 +165,7 @@ git_checkout_unicode17.tl
 git_checkout_unicode17_data.tl
 idna_unicode12.tl
 dense_list.tl
+debug.tl
 git_checkout_unicode_key.tl
 io_core.tl
 io.tl

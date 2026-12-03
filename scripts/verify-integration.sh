@@ -5663,8 +5663,11 @@ integration_linux_manifest() {
     _linux_pool="$WORKDIR/.native-tail"
     mkdir -p "$_linux_pool" || return 1
     # Native assemble/link/run tail uses minimal RAM (<200 MiB/worker), so use
-    # 4 workers by default on Linux unless the caller pinned worker count.
-    if [ -n "${TYPELISP_INTEGRATION_WORKERS:-}" ]; then
+    # 4 workers by default on Linux unless the caller pinned worker count or
+    # standalone fallback compiles may run inside the tail.
+    if [ -n "${TYPELISP_INTEGRATION_WORKERS:-}" ] ||
+        [ "$INTEGRATION_BATCH_SIZE" -eq 0 ] ||
+        [ "$INTEGRATION_BATCH_FAILED_CHUNKS" -gt 0 ]; then
         _linux_workers=$INTEGRATION_POOL_WORKERS
     else
         _linux_workers=4

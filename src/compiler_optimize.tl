@@ -84839,13 +84839,17 @@
   (offset-src (__tl_dyn-array i64))
   (offset-uses (__tl_dyn-array i64)))
 
-;; `def-to` maps a rewritten constant-offset index `X = A +/- k` to the variant
-;; addend V that replaces A in its definition (-1 when X is not rewritten).
+;; A split constant-offset index `X = A +/- k` keeps its definition: a fresh
+;; `def-new[X] = V +/- k` (`def-to[X]` = V) is emitted right after it and the
+;; claimed Geps index on that instead, so a use of X the census did not see
+;; (one a dead Gep stood in for) still reads the old value. Both are -1 when X
+;; is not split.
 (defstruct OptGepOffsetPlan
   (gep-mark (__tl_dyn-array i64))
   (gep-base (__tl_dyn-array i64))
   (gep-index (__tl_dyn-array i64))
   (def-to (__tl_dyn-array i64))
+  (def-new (__tl_dyn-array i64))
   (cell (__tl_dyn-array i64)))
 
 (define (opt-gep-offset-census-blocks!
@@ -85215,11 +85219,11 @@
                       (set! (array-ref cand dst) 1))]
                   [(None) unit])])))]))
   ;; A constant-offset index `X = A +/- k` over a split `A = I + V` reads
-  ;; `I + (V +/- k)`: X joins I's family with X itself as the Gep index, and
-  ;; its definition is later rewritten to `V +/- k`. That changes X's value, so
-  ;; it is admitted only when its every use is a Gep (the census) and no
-  ;; earlier plan rewrote it; the assign step then claims all of those Geps in
-  ;; this plan, or none of them when a gate drops X first.
+  ;; `I + (V +/- k)`: X joins I's family, and its claimed Geps index on a fresh
+  ;; `V +/- k` emitted next to X. It is admitted only when its uses are all
+  ;; Geps (the census, so X dies once they move) and no earlier plan split it;
+  ;; the assign step then claims all of its Geps in this plan, or none of them
+  ;; when a gate drops X first.
   (for [bi (iterator.range 0 (array-length blocks))]
     (match (& (array-ref blocks bi))
       [(Block _ instrs)
@@ -85487,16 +85491,24 @@
                               out)))
                         (set! (array-ref plan.gep-mark dst) 1)
                         (set! (array-ref plan.gep-base dst) derived)
-                        (set!
-                          (array-ref plan.gep-index dst)
-                          (array-ref cand-var idx))
                         ;; `cand` is final here, so every Gep on an offset
-                        ;; index is claimed by this same walk
+                        ;; index is claimed by this same walk, onto the one
+                        ;; fresh `V +/- k` minted for it
                         (when
-                          (>= (array-ref cand-off idx) 0)
+                          (and
+                            (>= (array-ref cand-off idx) 0)
+                            (< (array-ref plan.def-new idx) 0))
                           (set!
                             (array-ref plan.def-to idx)
-                            (array-ref cand-off idx))))]
+                            (array-ref cand-off idx))
+                          (set!
+                            (array-ref plan.def-new idx)
+                            (opt-bce-version-alloc-var (&mut plan.cell))))
+                        (set!
+                          (array-ref plan.gep-index dst)
+                          (if (>= (array-ref cand-off idx) 0)
+                            (array-ref plan.def-new idx)
+                            (array-ref cand-var idx))))]
                     [_ unit]))]
               [_ unit]))]))
     out))
@@ -85611,21 +85623,8 @@
   [instr : ir.CompilerIrInstr]
   [gep-mark : (& gep-mark (__tl_dyn-array i64))]
   [gep-base : (& gep-base (__tl_dyn-array i64))]
-  [gep-index : (& gep-index (__tl_dyn-array i64))]
-  [def-to : (& def-to (__tl_dyn-array i64))]) : ir.CompilerIrInstr
+  [gep-index : (& gep-index (__tl_dyn-array i64))]) : ir.CompilerIrInstr
   (match (& instr)
-    [(BinOp dst op lhs rhs ty)
-      (if (and
-        (>= dst 0)
-        (< dst (array-length def-to))
-        (>= (array-ref def-to dst) 0))
-        (BinOp
-          dst
-          (ir.clone-compiler-ir-bin-op op)
-          (opt-gep-offset-retarget-operand lhs (array-ref def-to dst))
-          (opt-gep-offset-retarget-operand rhs (array-ref def-to dst))
-          (ast.clone-ast-type ty))
-        instr)]
     [(Gep dst _ _ elem-ty)
       (if (and
         (>= dst 0)
@@ -85644,7 +85643,8 @@
   [gep-mark : (& gep-mark (__tl_dyn-array i64))]
   [gep-base : (& gep-base (__tl_dyn-array i64))]
   [gep-index : (& gep-index (__tl_dyn-array i64))]
-  [def-to : (& def-to (__tl_dyn-array i64))]) : ir.CompilerIrInstrSeq
+  [def-to : (& def-to (__tl_dyn-array i64))]
+  [def-new : (& def-new (__tl_dyn-array i64))]) : ir.CompilerIrInstrSeq
   (let
     [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
     [builder : ir.CompilerIrInstrBuilder
@@ -85656,8 +85656,24 @@
           (ir.compiler-ir-instr-seq-ref instrs cursor)
           gep-mark
           gep-base
-          gep-index
-          def-to)))
+          gep-index))
+      ;; a split offset index keeps its definition; its `V +/- k` follows it
+      (match (ir.compiler-ir-instr-seq-borrow instrs cursor)
+        [(BinOp dst op lhs rhs ty)
+          (when
+            (and
+              (>= dst 0)
+              (< dst (array-length def-new))
+              (>= (array-ref def-new dst) 0))
+            (ir.compiler-ir-instr-builder-push!
+              (&mut builder)
+              (BinOp
+                (array-ref def-new dst)
+                (ir.clone-compiler-ir-bin-op op)
+                (opt-gep-offset-retarget-operand lhs (array-ref def-to dst))
+                (opt-gep-offset-retarget-operand rhs (array-ref def-to dst))
+                (ast.clone-ast-type ty))))]
+        [_ unit]))
     (ir.compiler-ir-instr-builder-to-seq builder)))
 
 ;; Append the derived Geps this label owns in plan order.
@@ -85728,7 +85744,8 @@
   [gep-mark : (& gep-mark (__tl_dyn-array i64))]
   [gep-base : (& gep-base (__tl_dyn-array i64))]
   [gep-index : (& gep-index (__tl_dyn-array i64))]
-  [def-to : (& def-to (__tl_dyn-array i64))]) : unit
+  [def-to : (& def-to (__tl_dyn-array i64))]
+  [def-new : (& def-new (__tl_dyn-array i64))]) : unit
   (for [bi (iterator.range 0 (array-length blocks))]
     (match (& (array-ref blocks bi))
       [(Block label instrs)
@@ -85743,7 +85760,8 @@
                 gep-mark
                 gep-base
                 gep-index
-                def-to))))])))
+                def-to
+                def-new))))])))
 
 (define (opt-gep-offset-derived-empty?
   [derived : (& derived OptGepOffsetDerivedList)]) : bool
@@ -85763,13 +85781,18 @@
     [cell : (__tl_dyn-array i64) (__tl_make-array i64 1)]
     [_seed : unit (set! (array-ref cell 0) frame)]
     [def-to : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
-    [_unset : unit (opt-gep-offset-fill! (&mut def-to) (- 0 1))]
+    [def-new : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
+    [_unset : unit
+      (begin
+        (opt-gep-offset-fill! (&mut def-to) (- 0 1))
+        (opt-gep-offset-fill! (&mut def-new) (- 0 1)))]
     [plan : OptGepOffsetPlan
       (OptGepOffsetPlan
         (__tl_make-array i64 frame)
         (__tl_make-array i64 frame)
         (__tl_make-array i64 frame)
         def-to
+        def-new
         cell)]
     [derived : OptGepOffsetDerivedList
       (let
@@ -85797,7 +85820,8 @@
           (& plan.gep-mark)
           (& plan.gep-base)
           (& plan.gep-index)
-          (& plan.def-to))
+          (& plan.def-to)
+          (& plan.def-new))
         (array-ref plan.cell 0)
         true))))
 

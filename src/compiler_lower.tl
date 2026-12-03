@@ -704,6 +704,12 @@
   [active-module-local-views
     : LowerModuleLocalViewStore
     (lower-module-local-view-store-empty)]
+  [module-overlay-arena : i64 0]
+  [module-overlay-decl-count : i64 -1]
+  [module-overlay-last-markers
+    : lower_i64_i64_map.Map
+    (lower_i64_i64_map.with-capacity 8)]
+  [module-overlay-epoch-arenas : (__tl_dyn-array i64) (__tl_make-array i64 0)]
   [active-loop-function : i64 -1]
   [active-loop-entry-var-limit : i64 -1]
   [alias-overlay-ids
@@ -1296,24 +1302,26 @@
 ;; IR vars allocated before an enclosing loop survive its backedge. Track the
 ;; active function too so lowering a nested lambda cannot mistake its fresh,
 ;; low-numbered vars for locals owned by the enclosing loop.
-(define (lower-module-phase-caches-reset! [state : CompilerLowerState]) : unit
-  (compiler-lower-state-set-active-module-name-caches!
-    state
-    (lower-module-name-cache-store-empty))
+(define (lower-module-views-reset! [state : CompilerLowerState]) : unit
   (compiler-lower-state-set-active-module-local-views!
     state
     (lower-module-local-view-store-empty))
   (compiler-lower-state-set-active-loop-function! state -1)
   (compiler-lower-state-set-active-loop-entry-var-limit! state -1))
 
+(define (lower-module-phase-caches-reset! [state : CompilerLowerState]) : unit
+  (lower-module-overlays-release! state)
+  (lower-module-views-reset! state))
+
 ;; Reset once per prune reach walk; lower-reach-process records each reachable
 ;; function body's source path so type-decl DCE can keep local support types.
+;; The walk's module overlays stay for decl lowering to reuse.
 (define (lower-reach-scratch-state-reset! [state : CompilerLowerState]) : unit
   (compiler-lower-state-set-active-global-name-cache!
     state
     (lower-empty-global-name-cache state.address))
   (compiler-lower-state-set-active-symbols-ready! state false)
-  (lower-module-phase-caches-reset! state)
+  (lower-module-views-reset! state)
   (compiler-lower-state-set-reach-active-runtime-paths!
     state
     (lower_i64_i64_map.with-capacity 8))
@@ -8198,7 +8206,8 @@
   [top-env : tc_core.TcTypeEnv]
   [name-cache : LowerNameCache]
   [module : (& module str)]
-  [module-id : i64]) : ResultLowerModuleLocalEnv
+  [module-id : i64]
+  [aliases? : bool]) : ResultLowerModuleLocalEnv
   (if (string.eq module "")
     (Ok top-env (tc_core.tc-empty-env) (Nil))
     (match (tc_core.tc-context-program ctx)
@@ -8212,11 +8221,13 @@
           ;; resolve through the shared cache's canonical module-qualified keys,
           ;; so copying every local declaration into the overlay is redundant.
           [local-alias-names : LowerNameEnv
-            (lower-name-env-with-import-aliases-in-module-cache
-              decls
-              (Nil)
-              name-cache
-              module-id)]
+            (if aliases?
+              (lower-name-env-with-import-aliases-in-module-cache
+                decls
+                (Nil)
+                name-cache
+                module-id)
+              (Nil))]
           (lower-module-local-envs-list
             top-env
             decls
@@ -8325,28 +8336,46 @@
       module-id
       view)))
 
+;; Decl lowering reuses prune's alias overlay for MODULE-ID when prune built
+;; one (`lower-module-overlays-release!`); otherwise it builds it here.
 (define (lower-module-local-view-build
   [lower-state : CompilerLowerState]
   [ctx : tc_core.TcContext]
   [top-env : tc_core.TcTypeEnv]
   [module : (& module str)]
-  [module-id : i64]) : ResultLowerModuleLocalView
-  (match (lower-module-local-envs
-    ctx
-    top-env
-    (compiler-lower-state-active-global-name-cache lower-state)
-    module
-    module-id)
-    [(Ok local-top-env local-type-env local-name-only)
-      (Ok
-        (LowerModuleLocalView
-          local-top-env
-          (lower-name-cache-overlay-ref
+  [module-id : i64]
+  [epoch : i64]) : ResultLowerModuleLocalView
+  (let
+    [reused : LowerMaybeModuleNameCache
+      (match (tc_core.tc-context-program ctx)
+        [(Program decls-box)
+          (lower-module-overlay-reusable
             lower-state
-            (& local-name-only)
-            module-id)
-          (lower-type-cache-overlay lower-state local-type-env)))]
-    [(Err message) (Err message)]))
+            (deref decls-box)
+            module-id
+            epoch)])]
+    (match (lower-module-local-envs
+      ctx
+      top-env
+      (compiler-lower-state-active-global-name-cache lower-state)
+      module
+      module-id
+      (match (& reused)
+        [(Some _) false]
+        [(No) true]))
+      [(Ok local-top-env local-type-env local-name-only)
+        (Ok
+          (LowerModuleLocalView
+            local-top-env
+            (match reused
+              [(Some cache) cache]
+              [(No)
+                (lower-name-cache-overlay-ref
+                  lower-state
+                  (& local-name-only)
+                  module-id)])
+            (lower-type-cache-overlay lower-state local-type-env)))]
+      [(Err message) (Err message)])))
 
 ;; The declaration loop's module views are released in epochs of consecutive
 ;; `(module ...)` markers, each at most `lower-module-view-epoch-markers` long.
@@ -8440,7 +8469,8 @@
             ctx
             top-env
             module
-            module-id)]
+            module-id
+            epoch)]
         [_leave : unit
           (unsafe
             (arena.tl_arena_set home))]
@@ -8499,6 +8529,7 @@
         (ast.compiler-arena-retire-protected-owner!
           (array-ref epochs.arenas epoch))
         (set! (array-ref epochs.arenas epoch) 0))
+      (lower-module-overlay-epoch-release! lower-state epoch)
       (set! epochs.released (+ epoch 1)))))
 
 (define (lower-id-set-empty) : LowerIdSet
@@ -8926,6 +8957,7 @@
   (lower-alias-overlay-reset! lower-state)
   (lower-alias-symbol-memo-release! lower-state)
   (lower-reach-scratch-state-reset! lower-state)
+  (lower-module-overlays-release! lower-state)
   (lower-module-decl-index-reset! lower-state)
   (lower-comptime-error-ids-reset! lower-state)
   (compiler-lower-state-set-debug-formals!
@@ -11024,6 +11056,110 @@
     (__tl_make-array LowerMaybeFunctionBody count)
     0))
 
+;; The per-module alias overlays prune builds outlive it, so decl lowering
+;; reuses them instead of rebuilding them (`lower-module-local-view-build`). An
+;; overlay holds only the module's import aliases: its bindings depend on the
+;; module's and its import targets' declarations, which prune and decl lowering
+;; read from the same specialized program, and never on the global cache they
+;; fall through to, which is resolved at lookup time. Each overlay lives in the
+;; arena of its module's view epoch (`lower-module-view-epochs-new`) over
+;; prune's declarations; decl lowering reuses it only when that is also the
+;; module's epoch there, and releases the arena with the epoch's views. The
+;; store indexing them, the epoch table and its arena handles live in the
+;; directory arena `module-overlay-arena`, released after decl lowering and
+;; whenever the lowering-phase caches are reset.
+(define (lower-module-overlays-release! [lower-state : CompilerLowerState]) : unit
+  (let
+    [handle : i64 (compiler-lower-state-module-overlay-arena lower-state)]
+    [epoch-arenas : (__tl_dyn-array i64)
+      (compiler-lower-state-module-overlay-epoch-arenas lower-state)]
+    (for [epoch (iterator.range 0 (array-length epoch-arenas))]
+      (lower-module-overlay-epoch-release! lower-state epoch))
+    (compiler-lower-state-set-active-module-name-caches!
+      lower-state
+      (lower-module-name-cache-store-empty))
+    (compiler-lower-state-set-module-overlay-last-markers!
+      lower-state
+      (lower_i64_i64_map.with-capacity 8))
+    (compiler-lower-state-set-module-overlay-epoch-arenas!
+      lower-state
+      (__tl_make-array i64 0))
+    (compiler-lower-state-set-module-overlay-decl-count! lower-state -1)
+    (unless
+      (= handle 0)
+      (unsafe
+        (arena.tl_arena_destroy handle))
+      (compiler-lower-state-set-module-overlay-arena! lower-state 0))))
+
+;; Release the arena of the overlays in view epoch EPOCH, if prune built any.
+(define (lower-module-overlay-epoch-release!
+  [lower-state : CompilerLowerState]
+  [epoch : i64]) : unit
+  (let
+    [epoch-arenas : (__tl_dyn-array i64)
+      (compiler-lower-state-module-overlay-epoch-arenas lower-state)]
+    (when
+      (and
+        (< epoch (array-length epoch-arenas))
+        (> (array-ref epoch-arenas epoch) 0))
+      (unsafe
+        (arena.tl_arena_destroy (array-ref epoch-arenas epoch)))
+      (set! (array-ref epoch-arenas epoch) 0)
+      (compiler-lower-state-set-module-overlay-epoch-arenas!
+        lower-state
+        epoch-arenas))))
+
+;; Start prune's overlay set over DECLS.
+(define (lower-module-overlays-begin!
+  [lower-state : CompilerLowerState]
+  [decls : (& ast.AstDeclList)]) : unit
+  (lower-module-overlays-release! lower-state)
+  (let
+    [handle : i64 (arena.tl_arena_make_small)]
+    (compiler-lower-state-set-module-overlay-arena! lower-state handle)
+    (compiler-lower-state-set-module-overlay-decl-count!
+      lower-state
+      (ast.ast-decl-list-len decls))
+    (in-arena
+      (unsafe
+        (arena.from-raw-handle handle))
+      (let
+        [epochs : LowerModuleViewEpochs (lower-module-view-epochs-new decls)]
+        (compiler-lower-state-set-module-overlay-last-markers!
+          lower-state
+          epochs.last-markers)
+        (compiler-lower-state-set-module-overlay-epoch-arenas!
+          lower-state
+          epochs.arenas)
+        (compiler-lower-state-set-active-module-name-caches!
+          lower-state
+          (lower-module-name-cache-store-empty))))))
+
+(define (lower-module-overlay-epoch
+  [lower-state : CompilerLowerState]
+  [module-id : i64]) : i64
+  (let
+    [last-markers : lower_i64_i64_map.Map
+      (compiler-lower-state-module-overlay-last-markers lower-state)]
+    (/
+      (lower_i64_i64_map.get-value-or (& last-markers) module-id 0)
+      lower-module-view-epoch-markers)))
+
+;; MODULE-ID's overlay from prune, when prune built one over a declaration list
+;; of DECLS' length and in the module's view epoch EPOCH there.
+(define (lower-module-overlay-reusable
+  [lower-state : CompilerLowerState]
+  [decls : (& ast.AstDeclList)]
+  [module-id : i64]
+  [epoch : i64]) : LowerMaybeModuleNameCache
+  (if (and
+    (=
+      (compiler-lower-state-module-overlay-decl-count lower-state)
+      (ast.ast-decl-list-len decls))
+    (= (lower-module-overlay-epoch lower-state module-id) epoch))
+    (lower-active-module-name-cache-lookup lower-state module-id)
+    (No)))
+
 ;; Build a small per-module overlay name cache holding only the module's
 ;; import aliases; module-owned declarations resolve through canonical
 ;; module-qualified keys in the shared global cache. Misses fall through to that
@@ -11049,15 +11185,35 @@
                 (Nil)
                 base-cache
                 module-id)]
+            [epoch-arenas : (__tl_dyn-array i64)
+              (compiler-lower-state-module-overlay-epoch-arenas lower-state)]
+            [epoch : i64 (lower-module-overlay-epoch lower-state module-id)]
+            [epoch-arena : i64
+              (if (> (array-ref epoch-arenas epoch) 0)
+                (array-ref epoch-arenas epoch)
+                (let
+                  [created : i64 (arena.tl_arena_make_small)]
+                  (set! (array-ref epoch-arenas epoch) created)
+                  (compiler-lower-state-set-module-overlay-epoch-arenas!
+                    lower-state
+                    epoch-arenas)
+                  created))]
             [cache : LowerNameCache
-              (lower-name-cache-overlay-ref
+              (in-arena
+                (unsafe
+                  (arena.from-raw-handle epoch-arena))
+                (lower-name-cache-overlay-ref
+                  lower-state
+                  (& alias-only-names)
+                  module-id))]
+            (in-arena
+              (unsafe
+                (arena.from-raw-handle
+                  (compiler-lower-state-module-overlay-arena lower-state)))
+              (lower-active-module-name-cache-insert!
                 lower-state
-                (& alias-only-names)
-                module-id)]
-            (lower-active-module-name-cache-insert!
-              lower-state
-              module-id
-              (lower-global-shared-view cache))
+                module-id
+                (lower-global-shared-view cache)))
             cache)]))))
 
 (define (lower-function-decl-count-one [decl : (& ast.AstDecl)]) : i64
@@ -11111,9 +11267,7 @@
   [paths : (& ast.AstDeclPathList)]
   [entry-path : (& str)]
   [count : i64]) : LowerFunctionBodyIndex
-  (compiler-lower-state-set-active-module-name-caches!
-    lower-state
-    (lower-module-name-cache-store-empty))
+  (lower-module-overlays-begin! lower-state decls)
   (let
     [base-cache : LowerNameCache
       (compiler-lower-state-active-global-name-cache lower-state)]
@@ -69339,6 +69493,7 @@
 
 (define (compiler-lower-state-release-arenas! [state : CompilerLowerState]) : unit
   (lower-canonical-path-memo-reset! state)
+  (lower-module-overlays-release! state)
   (compiler-lower-arena-state-release! (compiler-lower-state-arenas state)))
 
 (define (lower-function-seq-escape-to-ir-arena
@@ -72218,6 +72373,7 @@
       lower-state
       (&mut view-epochs)
       view-epochs.marker-count)
+    (lower-module-overlays-release! lower-state)
     (Ok
       (box
         (LowerDeclsSuccess

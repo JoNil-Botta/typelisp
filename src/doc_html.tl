@@ -824,7 +824,7 @@
       (doc_extract.doc-item-name (owned_view.compiler-owned-shared-view item))
       path
       (str_cat.str-cat page "#" identity)
-      (doc_extract.doc-item-public-signature (& item))
+      (doc_extract.doc-item-search-signature (& item))
       (doc_extract.doc-item-doc (owned_view.compiler-owned-shared-view item))
       (doc_extract.doc-item-source-line item))))
 

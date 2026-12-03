@@ -18339,6 +18339,70 @@ f:
             "    .long .Lf0_five\n")))]
     [(Err _) false]))
 
+;; A switch index that dies at the dispatch is rebased and replaced by the
+;; target address in its own register home; one that is live into a switch
+;; target (here the default arm reads `x`) must keep the scratch copy.
+(define (compiler-backend-switch-index-home-source) : String
+  "(define (sw-dies [x : i64] [a : i64] [b : i64]) : i64
+  (if (= x 3)
+    (+ a 1)
+    (if (= x 4)
+      (* a b)
+      (if (= x 5)
+        (- b a)
+        (if (= x 6)
+          (+ b 7)
+          (if (= x 7) (bit-xor a b) 0))))))
+(define (sw-live [x : i64] [a : i64] [b : i64]) : i64
+  (if (= x 3)
+    (+ a 1)
+    (if (= x 4)
+      (* a b)
+      (if (= x 5)
+        (- b a)
+        (if (= x 6)
+          (+ b 7)
+          (if (= x 7) (bit-xor a b) (* x a)))))))
+(define keep-dies : (-> i64 i64 i64 i64) sw-dies)
+(define keep-live : (-> i64 i64 i64 i64) sw-live)
+(define (main) : i64 0)")
+
+(define (compiler-backend-switch-index-home-reuse-ok?) : bool
+  (match (compiler-backend-emit-source-opt2-for-target
+    (compiler-backend-switch-index-home-source)
+    (be_state.CompilerBackendTarget.Linux))
+    [(Ok asm)
+      (let
+        [dies : String (compiler-backend-asm-function-body asm "_tl_sw_dies")]
+        [live : String (compiler-backend-asm-function-body asm "_tl_sw_live")]
+        (and
+          (asm-has?
+            dies
+            "    subq $3, %rdi\n"
+            "    cmpq $4, %rdi\n"
+            "_switch_table(,%rdi,4), %edi\n"
+            "    jmp *%rdi\n")
+          (asm-lacks? dies "    movq %rdi, %r8\n")
+          ;; `x` is live into the default target: the home is not reused.
+          (asm-has? live "    movq %rdi, %r8\n" "    subq $3, %r8\n")
+          (asm-lacks? live "    subq $3, %rdi\n" "    jmp *%rdi\n")))]
+    [(Err _) false]))
+
+(define (compiler-backend-switch-index-home-reuse-win64-ok?) : bool
+  (match (compiler-backend-emit-source-opt2-for-target
+    (compiler-backend-switch-index-home-source)
+    (be_state.CompilerBackendTarget.Windows))
+    [(Ok asm)
+      (let
+        [dies : String (compiler-backend-asm-function-body asm "_tl_sw_dies")]
+        [live : String (compiler-backend-asm-function-body asm "_tl_sw_live")]
+        (and
+          (asm-has? dies "    subq $3, %rcx\n" "    jmp *%rcx\n")
+          (asm-lacks? dies "    movq %rcx, %r8\n")
+          (asm-has? live "    movq %rcx, %r8\n" "    subq $3, %r8\n")
+          (asm-lacks? live "    subq $3, %rcx\n" "    jmp *%rcx\n")))]
+    [(Err _) false]))
+
 (define (compiler-backend-forwarded-total-switch-asm-ok?) : bool
   (match (backend.compiler-backend-emit-program-linux
     (compiler-backend-forwarded-total-switch-test-program))
@@ -18988,6 +19052,8 @@ f:
     (compiler-backend-total-switch-object-image-ok?)
     (compiler-backend-spoofed-total-switch-stays-checked?)
     (compiler-backend-total-switch-lowered-opt2-asm-ok?)
+    (compiler-backend-switch-index-home-reuse-ok?)
+    (compiler-backend-switch-index-home-reuse-win64-ok?)
     (compiler-backend-switch-base-asm-ok?)
     (compiler-backend-switch-shape-diagnostic-ok?)
     (compiler-backend-switch-phi-edge-copy-ok?)
@@ -26982,6 +27048,9 @@ entry:
     [_setup : unit
       (begin
         (backend.compiler-backend-copy-thunks-reset! backend-state)
+        (be_state.compiler-backend-state-set-scalar-registers-enabled!
+          backend-state
+          true)
         (be_state.compiler-backend-state-set-optimize-for-size!
           backend-state
           optimize-for-size?)
@@ -27123,8 +27192,20 @@ entry:
         3
         false
         true
-        3
+        2
         32)
+      (has "    call tl_copy_chunks_0\n")
+      (lacks "    movups (%r13), %xmm2\n"))
+    ;; Non-loop 56 B at -O2 thunks starting at multiplicity >=2.
+    (asm-ok?
+      (compiler-backend-copy-thunk-test-run
+        "copy_bytes %0, %1, 56"
+        "%0=%r12 %1=%r13"
+        3
+        false
+        false
+        2
+        56)
       (has "    call tl_copy_chunks_0\n")
       (lacks "    movups (%r13), %xmm2\n"))
     (asm-ok?
@@ -27185,7 +27266,63 @@ entry:
         200
         48)
       (has "    movups (%r15), %xmm2\n")
-      (lacks "call tl_copy_chunks_"))))
+      (lacks "call tl_copy_chunks_"))
+    ;; Zero-compare against a register lowers to compact `test %r, %r`, while
+    ;; memory operands keep `cmp $0, mem`.
+    (string.eq
+      (be_operand.compiler-backend-binop-cmp-reg-asm
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (I64)
+        "$0"
+        "%r13")
+      "    testq %r13, %r13\n")
+    (string.eq
+      (be_scalar.compiler-backend-binop-reg-asm 8 "cmp" "$0" "%rax")
+      "    testq %rax, %rax\n")
+    (string.eq
+      (be_scalar.compiler-backend-binop-reg-asm 8 "cmp" "$0" "-8(%rbp)")
+      "    cmpq $0, -8(%rbp)\n")
+    (string.eq
+      (be_scalar.compiler-backend-binop-divmod-core-asm
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (& (U64))
+        false
+        "%r8")
+      "    xorl %edx, %edx\n    divq %r8\n")
+    ;; Compact (-Os / :cold) u64 high-bit div/mod passes empty dividend-reg:
+    ;; 2^63 uses power-of-two lowering and > 2^63 falls back to compact divq.
+    (match (be_scalar.compiler-backend-constant-divmod-asm
+      (ast.ast-node-pool-reader-type-segment-bases)
+      (cast (shl (cast 1 : u64) 63) : i64)
+      (& (U64))
+      true
+      "%r8"
+      ""
+      ""
+      (be_scalar.CompilerBackendNoConstHoistHome)
+      true)
+      [(Some asm)
+        (asm-ok?
+          (be_state.ResultCompilerBackend.Ok asm)
+          (has "    andq %r8, %rax\n")
+          (lacks "divq" "movq %rax, \n" "movq , %rax"))]
+      [(No) false])
+    (match (be_scalar.compiler-backend-constant-divmod-asm
+      (ast.ast-node-pool-reader-type-segment-bases)
+      (- 0 5)
+      (& (U64))
+      true
+      "%r8"
+      ""
+      ""
+      (be_scalar.CompilerBackendNoConstHoistHome)
+      true)
+      [(Some asm)
+        (asm-ok?
+          (be_state.ResultCompilerBackend.Ok asm)
+          (has "    xorl %edx, %edx\n    divq %r8\n    movq %rdx, %rax\n")
+          (lacks "movq %rax, \n" "movq , %rax"))]
+      [(No) false])))
 
 (define (compiler-backend-scratch-staging-direct-home-shape-ok?) : bool
   (and

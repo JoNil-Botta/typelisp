@@ -77,7 +77,7 @@
   (let
     [kind : net.NetErrorKind
       (cond
-        [(= code 10035) (net.WouldBlock)]
+        [(or (= code 10035) (= code 10036) (= code 10037)) (net.WouldBlock)]
         [(= code 10004) (net.Interrupted)]
         [(= code 10013) (net.PermissionDenied)]
         [(= code 10040) (net.MessageTooLarge)]
@@ -85,7 +85,8 @@
         [(= code 10048) (net.AddressInUse)]
         [(= code 10049) (net.AddressNotAvailable)]
         [(or (= code 10051) (= code 10065)) (net.NetworkUnreachable)]
-        [(= code 10054) (net.ConnectionReset)]
+        [(or (= code 10053) (= code 10054)) (net.ConnectionReset)]
+        [(= code 10058) (net.BrokenPipe)]
         [(or (= code 10024) (= code 10055) (= code 10067))
           (net.ResourceExhausted)]
         [(= code 10056) (net.AlreadyConnected)]
@@ -120,12 +121,25 @@
         [(= rc 0) (net.Complete)]
         [else (corrupt)]))))
 
-;: select mutates every input set. A positive result must name our socket.
-(define (ready-result [rc : i32] [count : u32] [member : u64] [socket : u64]) : net.NetStep
+;: Each requested set can return zero or one matching descriptor. Winsock
+;: counts memberships, including a descriptor present in both sets.
+(define (ready-result
+  [rc : i32]
+  [count : u32]
+  [member : u64]
+  [exceptions : u32]
+  [exception-member : u64]
+  [socket : u64]) : net.NetStep
   (cond
-    [(and (= rc 0) (= count 0)) (net.Blocked)]
-    [(and (= rc 1) (= count 1) (= member socket)) (net.Complete)]
-    [else (corrupt)]))
+    [(or
+        (> count 1)
+        (> exceptions 1)
+        (and (= count 1) (!= member socket))
+        (and (= exceptions 1) (!= exception-member socket))
+        (!= rc (cast (+ count exceptions) : i32)))
+      (corrupt)]
+    [(= rc 0) (net.Blocked)]
+    [else (net.Complete)]))
 
 (cfg
   windows
@@ -134,16 +148,24 @@
       [table : ws.WinsockTable]
       [socket : u64]
       [read? : bool]
+      [exception? : bool]
       [ms : i64]) : net.NetStep
       (when
         (or (< ms 1) (> ms 100))
         (return (net.Failed (net.error (net.InvalidRange)))))
       (let
         [fds : ws.WinsockFdSet (ws.WinsockFdSet 1 (make-array u64 64))]
+        [except-set : ws.WinsockFdSet
+          (ws.WinsockFdSet
+            (if exception?
+              1
+              0)
+            (make-array u64 64))]
         [timeout : ws.WinsockTimeval
           (ws.WinsockTimeval 0 (cast (* ms 1000) : i32))]
         [none : (MutPtr ws.WinsockFdSet) (ptr-null : (MutPtr ws.WinsockFdSet))]
         (set! (array-ref fds.sockets 0) socket)
+        (set! (array-ref except-set.sockets 0) socket)
         (let
           [p : (MutPtr ws.WinsockFdSet)
             (unsafe
@@ -158,13 +180,21 @@
                 (if read?
                   none
                   p)
-                none
+                (if exception?
+                  (ptr-addr-of except-set)
+                  none)
                 (ptr-cast (ptr-addr-of timeout) : (Ptr ws.WinsockTimeval))))]
           (if (= rc -1)
             (failed
               (unsafe
                 (table.last-error)))
-            (ready-result rc fds.count (array-ref fds.sockets 0) socket)))))))
+            (ready-result
+              rc
+              fds.count
+              (array-ref fds.sockets 0)
+              except-set.count
+              (array-ref except-set.sockets 0)
+              socket)))))))
 
 ;: Each occupied slot holds one socket and one cleanup obligation. The tiny
 ;: independent arena keeps the lease Box valid even for direct adapter calls
@@ -182,7 +212,7 @@
     (arena-handle i64)
     (owner ws.WinsockAcquireResult (:owned))))
 
-;: Bound the number of live Windows UDP owners and the token slot modulus.
+;: Bound the number of live Windows socket owners and the token slot modulus.
 (cfg
   windows
   (define (capacity) : i64
@@ -196,7 +226,8 @@
     (counts (MutPtr i64) (:opaque))))
 
 ;: Each generation uses eight states. In the first word, base is free,
-;: base+1 reserved, base+2 published, and base+4 revoked. The second word
+;: base+1 reserved, base+2 published, and base+4 revoked. The low two bits
+;: of the generation encode socket kind. The separate claim word
 ;: starts at base+2. An exclusive operation adds one and the revoker adds
 ;: two. Whichever reaches base+4 performs cleanup before freeing the slot.
 (cfg
@@ -207,7 +238,7 @@
         (__tl_make-array
           u64
           (* (capacity) (/ (+ (comptime (size-of (type Slot))) 7) 8)))]
-      [counts : (__tl_dyn-array i64) (__tl_make-array i64 (capacity))]
+      [counts : (__tl_dyn-array i64) (__tl_make-array i64 (* 3 (capacity)))]
       (unsafe
         (Registry
           (ptr-cast (__tl_array-data words) : (MutPtr Slot))
@@ -324,6 +355,7 @@
 
 ;: Each live kernel socket owns a count until its final release. These cells
 ;: outlive the creating slot, which can be reused while a duplicate is live.
+;: The next two words track successfully shut down read and write halves.
 (cfg
   windows
   (unsafe
@@ -332,12 +364,15 @@
         (let
           [p : (MutPtr i64)
             (unsafe
-              (ptr-offset registry.counts i))]
+              (ptr-offset registry.counts (* 3 i)))]
           (when
             (=
               (unsafe
                 (atomic-cas! p 0 1))
               0)
+            (unsafe
+              (atomic-store! (ptr-offset p 1) 0)
+              (atomic-store! (ptr-offset p 2) 0))
             (return p))))
       (ptr-null : (MutPtr i64)))))
 
@@ -364,6 +399,7 @@
       [refs : (MutPtr i64)]
       [socket : u64]
       [family : i64]
+      [kind : i64]
       [lease : ws.WinsockLease]
       [home : i64]
       [table : ws.WinsockTable]) : net.NetStep
@@ -383,13 +419,14 @@
             (when
               (and
                 (= (% old 8) 0)
-                (< (/ old 8) (/ 9223372036854775807 (capacity)))
+                (< (/ old 8) (- (/ 9223372036854775807 (capacity)) 7))
                 (=
                   (unsafe
                     (atomic-cas! state old (+ old 1)))
                   old))
               (let
-                [live (+ old 10)]
+                [generation (+ (* (+ (/ old 32) 1) 4) kind)]
+                [live (+ (* generation 8) 2)]
                 (unsafe
                   (set! (deref p).socket socket)
                   (set! (deref p).refs refs)
@@ -469,7 +506,7 @@
 (cfg
   windows
   (defstruct BorrowedSocket
-    (slot (MutPtr Slot))
+    (refs (MutPtr i64))
     (socket u64)
     (family i64)
     (table ws.WinsockTable)))
@@ -552,7 +589,8 @@
               [(WinsockTableOk t)
                 (Owner
                   (BorrowedSocket
-                    p
+                    (unsafe
+                      (deref p).refs)
                     (unsafe
                       (deref p).socket)
                     (unsafe
@@ -588,7 +626,14 @@
             (unsafe
               (atomic-add! refs 1)
               (unlock p)
-              (publish refs socket family lease home table)))]))))
+              (publish
+                refs
+                socket
+                family
+                (% (/ token (capacity)) 4)
+                lease
+                home
+                table)))]))))
 
 ;: Poison first and release the startup reference even on ambiguous close.
 (cfg
@@ -613,3 +658,131 @@
           (retire (deref p).arena-handle)
           (atomic-store! (ptr-cast p : (MutPtr i64)) base))
         step))))
+
+;: Transfer a new descriptor and its lease to the last-owner close ledger.
+(cfg
+  windows
+  (unsafe
+    (define (publish-new
+      [socket : u64]
+      [family : i64]
+      [kind : net.SocketKind]
+      [lease : ws.WinsockLease]
+      [home : i64]
+      [table : ws.WinsockTable]) : net.NetStep
+      (let
+        [refs
+          (unsafe
+            (claim-count))]
+        (when
+          (ptr-null? refs)
+          (let
+            [_closed
+              (unsafe
+                (close-socket table socket))]
+            unit)
+          (ws.cleanup-winsock-lease lease)
+          (return (net.Failed (net.error (net.ResourceExhausted)))))
+        (unsafe
+          (publish refs socket family (net.kind-code kind) lease home table))))))
+
+;: TCP_NODELAY providers can return a single boolean byte in a DWORD buffer.
+;: All other supported options require a complete DWORD.
+(define (option-value [option : net.SocketOption] [value : i32] [size : i32]) : net.NetStep
+  (unless
+    (or
+      (= size 4)
+      (and
+        (= size 1)
+        (match option
+          [(NoDelay) true]
+          [_ false])))
+    (return (corrupt)))
+  (match option
+    [(NoDelay)
+      (if (or (= value 0) (= value 1))
+        (net.OptionValue (cast value : i64))
+        (corrupt))]
+    [(TakeError)
+      (when (< value 0) (return (corrupt)))
+      (if (= value 0)
+        (net.Complete)
+        (net.PendingError (wsa-error value)))]
+    [(Broadcast)
+      (net.OptionValue
+        (if (= value 0)
+          0
+          1))]
+    [(UnicastHopLimit)
+      (if (and (>= value 1) (<= value 255))
+        (net.OptionValue (cast value : i64))
+        (corrupt))]
+    [_ (corrupt)]))
+
+(cfg
+  windows
+  (unsafe
+    (define (option
+      [table : ws.WinsockTable]
+      [socket : u64]
+      [family : i64]
+      [req : net.NetRequest]) : net.NetStep
+      (let
+        [set? : bool
+          (match req.operation
+            [(SetOption) true]
+            [_ false])]
+        [level : i32
+          (match req.option
+            [(UnicastHopLimit)
+              (if (= family 4)
+                0
+                41)]
+            [(NoDelay) 6]
+            [_ 65535])]
+        [key : i32
+          (match req.option
+            [(UnicastHopLimit) 4]
+            [(Broadcast) 32]
+            [(NoDelay) 1]
+            [_ 4103])]
+        ;; Leave invalid sentinels in scalar outputs until the provider writes
+        ;; them. TCP_NODELAY may write just the low byte.
+        [value : i32
+          (if set?
+            (cast req.value : i32)
+            (match req.option
+              [(TakeError) -1]
+              [(NoDelay) 255]
+              [_ 0]))]
+        [size : i32 4]
+        (match (net.option-valid req.kind family req.option req.value set?)
+          [(Err e) (return (net.Failed e))]
+          [_ unit])
+        (let
+          [rc : i32
+            (unsafe
+              (if set?
+                (table.set-option
+                  socket
+                  level
+                  key
+                  (ptr-cast (ptr-addr-of value) : (Ptr u8))
+                  4)
+                (table.get-option
+                  socket
+                  level
+                  key
+                  (ptr-cast (ptr-addr-of value) : (MutPtr u8))
+                  (ptr-addr-of size))))]
+          (cond
+            [(!= rc 0)
+              (unsafe
+                (terminal-status table rc))]
+            [set? (net.Complete)]
+            [else
+              (option-value
+                req.option
+                (unsafe
+                  (ptr-read (ptr-addr-of value)))
+                size)]))))))

@@ -57836,7 +57836,41 @@
 ;; the function-body 32-bind compaction policy while the spine is still growing
 ;; repeatedly copies the whole prefix (and every cache payload array), turning a
 ;; large package top-env build into quadratic work. Nested module bodies call the
-;; raw list helper and inherit this outer scope.
+;; raw list helper and inherit this outer scope. Every other top-env extension
+;; (a module import marker's unqualified surface) takes the same scope: a
+;; function-body cache left in the top-env spine has no unresolved-signature
+;; tail for `tc-top-env-reresolve-caches!` (#10549).
+(defstruct TcTopEnvExplicitBuild
+  (state TcTopEnvMembershipState)
+  (saved-env-state TcTopEnvMembershipState)
+  (saved bool))
+
+(define (tc-topenv-explicit-build-begin! [ctx : TcContext] [env : TcTypeEnv]) : TcTopEnvExplicitBuild
+  (let
+    [state : TcTopEnvMembershipState
+      (tc-job-state-topenv-membership (tc-context-job-state ctx))]
+    [scope : TcTopEnvExplicitBuild
+      (TcTopEnvExplicitBuild
+        state
+        (tc-type-env-topenv-membership-state env)
+        (tc-topenv-explicit-build-active? state))]
+    (tc-type-env-set-topenv-membership-state! env state)
+    (tc-topenv-membership-set-explicit-build-active! state true)
+    scope))
+
+(define (tc-topenv-explicit-build-end!
+  [scope : TcTopEnvExplicitBuild]
+  [env : TcTypeEnv]
+  [result : ResultTcEnv]) : ResultTcEnv
+  (tc-topenv-membership-set-explicit-build-active! scope.state scope.saved)
+  (match result
+    [(Ok next-env)
+      (tc-type-env-set-topenv-membership-state! next-env scope.saved-env-state)
+      (Ok next-env)]
+    [(Err message)
+      (tc-type-env-set-topenv-membership-state! env scope.saved-env-state)
+      (Err message)]))
+
 (define (tc-build-top-env-list-explicit-in-module
   [ctx : TcContext]
   [decls : (& decls ast.AstDeclList)]
@@ -57844,22 +57878,11 @@
   [module : String]
   [module-id : i64]) : ResultTcEnv
   (let
-    [state : TcTopEnvMembershipState
-      (tc-job-state-topenv-membership (tc-context-job-state ctx))]
-    [saved-env-state : TcTopEnvMembershipState
-      (tc-type-env-topenv-membership-state env)]
-    [saved : bool (tc-topenv-explicit-build-active? state)]
-    (tc-type-env-set-topenv-membership-state! env state)
-    (tc-topenv-membership-set-explicit-build-active! state true)
-    (match (tc-build-top-env-list-in-module ctx decls env module module-id)
-      [(Ok next-env)
-        (tc-topenv-membership-set-explicit-build-active! state saved)
-        (tc-type-env-set-topenv-membership-state! next-env saved-env-state)
-        (Ok next-env)]
-      [(Err message)
-        (tc-topenv-membership-set-explicit-build-active! state saved)
-        (tc-type-env-set-topenv-membership-state! env saved-env-state)
-        (Err message)])))
+    [scope : TcTopEnvExplicitBuild (tc-topenv-explicit-build-begin! ctx env)]
+    (tc-topenv-explicit-build-end!
+      scope
+      env
+      (tc-build-top-env-list-in-module ctx decls env module module-id))))
 
 (define (tc-build-top-env-bind-decl-in-module
   [ctx : TcContext]
@@ -131253,28 +131276,35 @@
   [_module : String]
   [module-id : i64]) : ResultTcEnv
   ;; The marker publishes an import alias (or the unaliased module surface).
+  ;; The surface extends the top env, so it binds as an explicit top-env build.
   (tc-top-env-resolution-inputs-changed!)
   (match (ast.ast-decl-list-step decls)
     [(Cons decl _)
       (match decl
         [(Import decl-meta (Spec _ _ (Some target-module) (Some alias) _))
           (if (= alias cbi.compiler-builtin-id-fix-empty)
-            (if (macro-segmented-program-active? (tc-context-job-state ctx))
-              (macro-segmented-bind-import-alias-module
-                ctx
+            (let
+              [scope : TcTopEnvExplicitBuild
+                (tc-topenv-explicit-build-begin! ctx top-env)]
+              (tc-topenv-explicit-build-end!
+                scope
                 top-env
-                target-module
-                cbi.compiler-builtin-id-fix-empty
-                module-id
-                true)
-              (tc-bind-import-alias-module
-                ctx
-                all-decls
-                top-env
-                target-module
-                cbi.compiler-builtin-id-fix-empty
-                module-id
-                true))
+                (if (macro-segmented-program-active? (tc-context-job-state ctx))
+                  (macro-segmented-bind-import-alias-module
+                    ctx
+                    top-env
+                    target-module
+                    cbi.compiler-builtin-id-fix-empty
+                    module-id
+                    true)
+                  (tc-bind-import-alias-module
+                    ctx
+                    all-decls
+                    top-env
+                    target-module
+                    cbi.compiler-builtin-id-fix-empty
+                    module-id
+                    true))))
             (begin
               (tc-lazy-import-stub-record-for-job!
                 (tc-context-job-state ctx)

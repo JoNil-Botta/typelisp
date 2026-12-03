@@ -312,6 +312,25 @@
   (let
     [binding-count : i64 (comptime.expr-binding-clause-list-length bindings)]
     [body-count : i64 (comptime.expr-list-length body)]
+    [clause-index : i64 1]
+    (while (< clause-index binding-count)
+      (let
+        [name : String
+          (comptime.expr-binding-clause-name
+            (comptime.expr-binding-clause-list-nth bindings clause-index))]
+        [earlier : i64 0]
+        (while (< earlier clause-index)
+          (if (string-eq
+            name
+            (comptime.expr-binding-clause-name
+              (comptime.expr-binding-clause-list-nth bindings earlier)))
+            (comptime.comptime-error
+              (comptime.string-append
+                "typecheck: duplicate for binding name: "
+                name))
+            unit)
+          (set! earlier (+ earlier 1)))
+        (set! clause-index (+ clause-index 1))))
     (if (= binding-count 0)
       (comptime.comptime-error
         "typecheck: for expects at least one leading binding clause [name source] or [name : Type source]")

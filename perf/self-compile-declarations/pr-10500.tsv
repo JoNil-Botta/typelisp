@@ -1,0 +1,1 @@
+self_compile/compile_cli_opt1	+10326.044	The compiler now compiles the explicit ELF linker's backtrace, unwind and DWARF selection, validation and relocation code. Matched local Cachegrind measured 116347474309 Ir on fa0142414 and 117548883436 Ir on 5b848b9e1 (+1201409127 Ir).

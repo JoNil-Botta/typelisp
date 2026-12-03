@@ -205,3 +205,79 @@ cwd .
 exec bash -c 'exec 3> >(exit 0); wait $!; exec "$@" 2>&3' fixture "{{compiler}}" run --message-format json --help > events
 exit 0
 sh jq -e -s 'map(.kind) == ["command-status"] and .[0].command == "run" and .[0].exit_code == 0' "{{dir}}/events" >/dev/null
+
+case native-link-declarations
+file main.tl
+(import ffi)
+(define (main) : i64 0)
+end-file
+file ffi.tl
+(extern (unused-native) : i64 (:link-search "native") (:link-search "native"))
+end-file
+file typelisp.pkg
+(package (name "events-native") (version "0.1.0") (kind "bin") (entry "main.tl") (link (search-paths "package-native")))
+end-file
+file plan.jq
+def from_extern:
+  .kind == "search-path" and .value == "native" and
+  (.declared_by | startswith("extern `unused-native` (") and endswith("ffi.tl)"));
+def from_manifest:
+  .kind == "search-path" and (.value | endswith("package-native")) and
+  (.declared_by | startswith("package `events-native` (") and endswith("field `search-paths`"));
+def from_cli:
+  . == {kind:"search-path",value:"cli",declared_by:"--link-search"};
+
+[.[] | select(.kind == "link-plan")] as $plans |
+all(.[]; .schema_version == 1) and .[-1].kind == "command-status" and .[-1].exit_code == 0 and
+($plans | length == 1) and $plans[0].target == $target and
+($plans[0].inputs | length == 3 and
+  if $state == "source" then
+    (.[0] | from_extern) and .[0] == .[1] and (.[2] | from_cli)
+  else
+    (.[0] | from_manifest) and (.[1] | from_extern) and .[1] == .[2]
+  end) and
+any(.[]; .kind == "artifact" and .artifact_kind == "executable" and
+  .state == (if $state == "source" then "rebuilt" else $state end))
+end-file
+cwd .
+step source-build
+exec "{{compiler}}" build main.tl --link-search cli --message-format json -o main{{exe}} > build-events
+exit 0
+sh cd "{{dir}}" && jq -e -s --arg target "{{host-target}}" --arg state source -f plan.jq build-events >/dev/null
+step source-run
+exec "{{compiler}}" run main.tl --link-search cli --message-format json > run-events
+exit 0
+sh cd "{{dir}}" && jq -cs '[.[] | select(.kind == "link-plan")]' build-events > build-plan && jq -cs '[.[] | select(.kind == "link-plan")]' run-events > run-plan && cmp build-plan run-plan
+step failed-run
+exec "{{compiler}}" run main.tl --link-lib c128_missing --link-arg c128_missing.obj --link-lib c128_missing --message-format json > failed
+exit 1
+sh cd "{{dir}}" && jq -e -s '([.[] | select(.kind == "link-plan") | .inputs[2:] | map([.kind,.value,.declared_by])] == [[["library","c128_missing","--link-lib"],["arg","c128_missing.obj","--link-arg"],["library","c128_missing","--link-lib"]]]) and all(.[]; .schema_version == 1 and .kind != "artifact") and .[-1].kind == "command-status" and .[-1].exit_code == 1' failed >/dev/null
+step package-build
+exec "{{compiler}}" build --manifest-path typelisp.pkg --message-format json > rebuilt
+exit 0
+exec "{{compiler}}" build --manifest-path typelisp.pkg --message-format json > fresh
+exit 0
+sh cd "{{dir}}" && for stream in rebuilt fresh; do jq -e -s --arg target "{{host-target}}" --arg state "$stream" -f plan.jq "$stream" >/dev/null || exit 1; done
+
+case extern-private-cache-path
+file git/ssh_x3a__x2f__x2f_EXTERN_FIXTURE_x40_host_x2f_repo/rev/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/ffi.tl
+(extern (first) : i64 (:link-search "native"))
+(extern (second) : i64 (:link-search "native"))
+(define (main) : i64 0)
+end-file
+file private-plan.jq
+def origin($name):
+  .kind == "search-path" and .value == "native" and
+  (.declared_by | gsub("\\\\"; "/") |
+    startswith("extern `" + $name + "` (") and
+    endswith("git/<redacted-remote>/rev/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/ffi.tl)"));
+[.[] | select(.kind == "link-plan") | .inputs] as $plans |
+($plans | length == 1) and
+($plans[0] | length == 2 and (.[0] | origin("first")) and (.[1] | origin("second"))) and
+.[-1].kind == "command-status" and .[-1].exit_code == 0
+end-file
+cwd .
+exec "{{compiler}}" build git/ssh_x3a__x2f__x2f_EXTERN_FIXTURE_x40_host_x2f_repo/rev/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/ffi.tl --message-format json -o main{{exe}} > events
+exit 0
+sh ! grep -F EXTERN_FIXTURE "{{dir}}/events"
+sh cd "{{dir}}" && jq -es -f private-plan.jq events >/dev/null

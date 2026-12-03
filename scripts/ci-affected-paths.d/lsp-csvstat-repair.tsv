@@ -1,0 +1,3 @@
+path	required	advisory	reason
+scripts/test-lsp-csvstat-repair.sh	stage2-public-tool-cli-transcripts-4	@corpus	The csvstat repair replay drives an open LSP session over stdio.
+tests/apps/csvstat/*	stage2-public-tool-affected-map,stage2-public-tool-cli-transcripts-1,stage2-public-tool-cli-transcripts-2,stage2-public-tool-cli-transcripts-3,stage2-public-tool-cli-transcripts-4,stage2-public-tool-corpora	@corpus	The public LSP transcript opens this package and applies a returned workspace edit.

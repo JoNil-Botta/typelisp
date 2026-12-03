@@ -698,15 +698,7 @@
                           (if (= calls 0)
                             1
                             calls)))
-                      (match (if (and
-                        wait?
-                        (not waiting)
-                        (= calls 1)
-                        (match req.operation
-                          [(Accept) true]
-                          [_ false]))
-                        (transfer-retry-step result)
-                        result)
+                      (match result
                         [(Interrupt)
                           (if wait?
                             unit
@@ -726,19 +718,34 @@
                               (set! step result)
                               (set! done true)))]
                         [(Failed failure)
-                          (if (and
-                            wait?
-                            (not waiting)
-                            (match req.operation
-                              [(Accept) true]
-                              [_ false])
-                            (match failure.kind
-                              [(WouldBlock) true]
-                              [_ false]))
-                            (set! waiting true)
-                            (begin
-                              (set! step (Failed (checked-error failure)))
-                              (set! done true)))]
+                          (let
+                            [checked (checked-error failure)]
+                            ;; Only the initial accept call can request a retry.
+                            ;; A failure while preparing its child is terminal.
+                            [retry-accept?
+                              (and
+                                wait?
+                                (not waiting)
+                                (= calls 1)
+                                (match req.operation
+                                  [(Accept) true]
+                                  [_ false]))]
+                            (cond
+                              [(and
+                                  retry-accept?
+                                  (match checked.kind
+                                    [(WouldBlock) true]
+                                    [_ false]))
+                                (set! waiting true)]
+                              [(and
+                                  retry-accept?
+                                  (match (transfer-retry-step (Failed checked))
+                                    [(Interrupt) true]
+                                    [_ false]))
+                                unit]
+                              [else
+                                (set! step (Failed checked))
+                                (set! done true)]))]
                         [_
                           (if waiting
                             (set! step (Failed (error (AdapterCorrupt))))

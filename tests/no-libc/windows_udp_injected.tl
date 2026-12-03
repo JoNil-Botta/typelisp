@@ -115,6 +115,8 @@
   0)
 (define startup-failure : i64
   22)
+(define startup-in-progress : i64
+  27)
 (define recycle-socket : i64
   24)
 (define duplicate-pending : i64
@@ -128,6 +130,7 @@
   (:export-symbol "udp_test_startup") : i32
   (test.assert-true (= version 514) "Winsock 2.2")
   (when (= fault startup-failure) (return 10055))
+  (when (= fault startup-in-progress) (return 10036))
   (unsafe
     (set! (deref data).version version))
   (+= startups 1)
@@ -1475,8 +1478,27 @@
         [(AcceptError e)
           (test.assert-i64-eq e.code 10055 "accepted lease failed")]
         [_ (io.panic "missing accepted lease")])
+      (let
+        [before accepts]
+        [before-waits waits]
+        (set! fault startup-in-progress)
+        (match (net.tcp-listener-accept! (&mut listener) (script-limits))
+          [(AcceptError e)
+            (test.assert-i64-eq
+              e.code
+              10036
+              "accepted startup failure retained")]
+          [_ (io.panic "accepted without startup lease")])
+        (test.assert-i64-eq
+          accepts
+          (+ before 1)
+          "no second accept after child setup")
+        (test.assert-i64-eq
+          waits
+          before-waits
+          "child setup failure does not wait"))
       (set! fault 0)
-      (test.assert-i64-eq closes (+ closed 3) "provisional owners closed"))
+      (test.assert-i64-eq closes (+ closed 4) "provisional owners closed"))
     (set! script (AcceptRace))
     (set! accepts 0)
     (set! waits 0)

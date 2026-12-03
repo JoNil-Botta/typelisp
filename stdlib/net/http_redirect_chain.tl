@@ -474,6 +474,13 @@
             (attempt-history history true)
             retained
             (ChainDriverStopped reason))]
+        [(SourceInterrupted reason report)
+          (set! state.last-source (SourceReport report))
+          (stop-chain
+            state
+            (attempt-history history true)
+            retained
+            (ChainDriverStopped reason))]
         [(SourceRejected reason report)
           (set! state.last-source (SourceReport report))
           (stop-chain
@@ -784,19 +791,18 @@
               history
               body
               (ChainPreparationFailed (exchange.HttpExchangeInvalidSource))))])]
-    (let
-      [mode (sent-mode (&mut state) (& request) (& body))]
-      (match (prepare (&mut state) (& request) mode)
-        [(HttpPreparationRejected reason)
-          (stop-chain (&mut state) history body (ChainPreparationFailed reason))]
-        [(HttpPrepared prepared)
-          (run-attempt
-            (&mut state)
-            (& request)
-            (CurrentHistory history)
-            body
-            (& action)
-            (PublicHead prepared))]))))
+    [mode (sent-mode (&mut state) (& request) (& body))]
+    (match (prepare (&mut state) (& request) mode)
+      [(HttpPreparationRejected reason)
+        (stop-chain (&mut state) history body (ChainPreparationFailed reason))]
+      [(HttpPrepared prepared)
+        (run-attempt
+          (&mut state)
+          (& request)
+          (CurrentHistory history)
+          body
+          (& action)
+          (PublicHead prepared))])))
 
 ;: Present one upload input or poll. Once the final head arrives, the chain
 ;: automatically drives any approved bodyless follow-ups.

@@ -671,15 +671,32 @@
             (> names.len 0)
             (let
               [value (byte_buf.with-capacity 0)]
+              [limit policy.head-limits.max-value-bytes]
               (for [index (iterator.range 0 names.len)]
-                (when
-                  (> index 0)
-                  (set! value (byte_buf.append-string value ", ")))
-                (set!
-                  value
-                  (byte_buf.append-bytes
-                    value
-                    (http.header-name-set-ref names index))))
+                (let
+                  [name (http.header-name-set-ref names index)]
+                  [separator : i64
+                    (if (> index 0)
+                      2
+                      0)]
+                  (when
+                    (<
+                      (codec.bounded-length-add
+                        (codec.bounded-length-add
+                          (byte_buf.len (& value))
+                          separator
+                          limit)
+                        (byte_buf.bytes-length name)
+                        limit)
+                      0)
+                    (return
+                      (HttpRedirectRejected
+                        (HttpRedirectInvalidHead
+                          (http.local-error (http.HttpValueTooLong) 0)))))
+                  (when
+                    (> separator 0)
+                    (set! value (byte_buf.append-string value ", ")))
+                  (set! value (byte_buf.append-bytes value name))))
               (redirect-add-generated!
                 (&mut headers)
                 (&mut provenance)

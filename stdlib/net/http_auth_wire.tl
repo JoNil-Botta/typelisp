@@ -697,6 +697,7 @@
     exchange.HttpExchangeError
     exchange.HttpExchangeSourceReport)
   (SourceOpenFailed AuthFailure)
+  (SourceInterrupted AuthFailure exchange.HttpExchangeSourceReport)
   (SourceFailed AuthFailure))
 
 (define (advance-source
@@ -713,6 +714,23 @@
     [(HttpExchangeSourceFailed error report)
       (exchange.HttpExchangeSourceFailed error report)]))
 
+;: Retire an admitted source through the driver so its close result survives
+;: cancellation, deadline expiry, or rejection of the sensitive head.
+(define (interrupt-source
+  [step : (exchange.HttpExchangeSourceStep input)]
+  [reason : AuthFailure]) : SourceRound
+  (match (advance-source step (exchange.HttpExchangeCancel))
+    [(HttpExchangeSourceFailed _ report) (SourceInterrupted reason report)]
+    [(HttpExchangeSourceResponse stream report)
+      (exchange.exchange-abandon-body stream)
+      (SourceInterrupted reason report)]
+    [(HttpExchangeSourcePendingStep _ next)
+      (exchange.exchange-abandon-source next)
+      (SourceFailed reason)]
+    [(HttpExchangeSourceInformational _ next)
+      (exchange.exchange-abandon-source next)
+      (SourceFailed reason)]))
+
 ;: Step the production source driver under the same budget as public and
 ;: sensitive request heads.
 (define (receive-source
@@ -727,8 +745,7 @@
     [_ false])
     (when
       (<= (deref fuel) 0)
-      (exchange.exchange-drop-source-step step)
-      (return (SourceFailed (BudgetExhausted))))
+      (return (interrupt-source step (BudgetExhausted))))
     (let
       [interest
         (match (& step)
@@ -737,12 +754,8 @@
       [control (control-poll interest)]
       (set! (deref fuel) (- (deref fuel) 1))
       (match control
-        [(HttpExchangeCancel)
-          (exchange.exchange-drop-source-step step)
-          (return (SourceFailed (Cancelled)))]
-        [(HttpExchangeTimeout)
-          (exchange.exchange-drop-source-step step)
-          (return (SourceFailed (Expired)))]
+        [(HttpExchangeCancel) (return (interrupt-source step (Cancelled)))]
+        [(HttpExchangeTimeout) (return (interrupt-source step (Expired)))]
         [_ unit])
       (set! step (advance-source step control))))
   (match step
@@ -750,10 +763,10 @@
       (match (control-poll (exchange.HttpExchangeAdvance))
         [(HttpExchangeTimeout)
           (exchange.exchange-abandon-body stream)
-          (SourceFailed (Expired))]
+          (SourceInterrupted (Expired) report)]
         [(HttpExchangeCancel)
           (exchange.exchange-abandon-body stream)
-          (SourceFailed (Cancelled))]
+          (SourceInterrupted (Cancelled) report)]
         [_ (SourceResponse stream report)])]
     [(HttpExchangeSourceFailed error report) (SourceUploadFailed error report)]
     [(HttpExchangeSourcePendingStep _ next)
@@ -818,8 +831,11 @@
           [(SourcePending pending)
             (match (write-frame frame (& writer) io-bytes control-poll fuel)
               [(FrameWriteFailed reason)
-                (exchange.exchange-abandon-source pending)
-                (SourceFailed reason)]
+                (interrupt-source
+                  (exchange.HttpExchangeSourcePendingStep
+                    (exchange.HttpExchangeAdvance)
+                    pending)
+                  reason)]
               [(FrameAccepted size)
                 ;; begin-source checked the destination and adopted the actual
                 ;; connection before the writer accepted this exact frame.

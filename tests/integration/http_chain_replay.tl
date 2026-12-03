@@ -315,7 +315,9 @@
 (define (close-source [context : i64]) : u16
   (+= source-closes 1)
   (test.assert-i64-eq context source-closes "attempt closes exactly once")
-  (cast 0 : u16))
+  (if (and (= scenario (CancelSensitive)) (= context 3))
+    (cast 9 : u16)
+    (cast 0 : u16)))
 
 (define (close-factory [_context : i64]) : u16
   (+= factory-closes 1)
@@ -512,6 +514,11 @@
         200
         "final response")
       (assert-progress (& progress) hops 1 creates)
+      (test.assert-true
+        (match (& progress.factory-close)
+          [(FactoryClosed (HttpBodyClosed)) true]
+          [_ false])
+        "factory retirement remains visible after a successful chain")
       (test.assert-i64-eq
         closed
         (- connections 1)
@@ -576,22 +583,32 @@
           [_ false])
         "typed replay refusal")
       (when
-        (or (= mode (EarlyOneShot)) (= mode (EarlyOneShotAuth)))
+        (or
+          (= mode (EarlyOneShot))
+          (= mode (EarlyOneShotAuth))
+          (= mode (CancelSensitive)))
         (match (& progress.last-source)
           [(SourceReport report)
             (test.assert-i64-eq
               report.counts.produced
               0
-              "early final accepts no producer bytes")
+              "attempt accepts no producer bytes")
             (test.assert-i64-eq
               report.counts.finalizes
               0
-              "early final skips producer finalize")
+              "attempt skips producer finalize")
             (test.assert-i64-eq
               report.counts.closes
               1
-              "early final closes the source")]
-          [_ (io.panic "expected early-final source report")]))]
+              "attempt closes the source")
+            (when
+              (= mode (CancelSensitive))
+              (test.assert-true
+                (match (& report.close)
+                  [(HttpBodyCloseError code) (= code (cast 9 : u16))]
+                  [_ false])
+                "canceled send preserves the source close result"))]
+          [_ (io.panic "expected source report")]))]
     [_ (io.panic "expected owned replay refusal")])
   (test.assert-i64-eq
     opened

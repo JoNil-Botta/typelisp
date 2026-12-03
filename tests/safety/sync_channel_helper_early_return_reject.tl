@@ -16,7 +16,9 @@
     [text : String (string.append "default" "-arena")]
     (match (texts.create 1)
       [(CreateErr _) 1]
-      [(CreateOk channel)
-        (match (texts.send (& channel) (in-arena owner (launder text true)))
-          [(SendOk) 42]
-          [_ 2])])))
+      [(CreateOk channel-owned)
+        (with
+          ([channel channel-owned texts.release])
+          (match (texts.send (& channel) (in-arena owner (launder text true)))
+            [(SendOk) 42]
+            [_ 2]))])))

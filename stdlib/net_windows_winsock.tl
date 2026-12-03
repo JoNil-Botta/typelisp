@@ -1378,6 +1378,8 @@
       (>= slot 0))))
 
 ;: Generated cleanup of WinsockLease calls this exactly once for its Box.
+;: Only Windows issues leases, so other targets never balance a startup and
+;: import no Win32 symbol for it.
 (define (winsock-token-cleanup [token-box : (Box i64)]) : unit
   (let
     [identity : WinsockBoxIdentity (winsock-owned-box-identity token-box)]
@@ -1386,13 +1388,16 @@
         (winsock-revoke-lease-address identity.hint identity.address))]
     (when
       issued
-      (match (unsafe
-        (winsock-ensure-table))
-        [(WinsockTableOk table)
-          (unsafe
-            (winsock-call-cleanup table))
-          unit]
-        [(WinsockTableErr _) unit]))))
+      (cfg
+        windows
+        (match (unsafe
+          (winsock-ensure-table))
+          [(WinsockTableOk table)
+            (unsafe
+              (winsock-call-cleanup table))
+            unit]
+          [(WinsockTableErr _) unit])
+        unit))))
 
 ;: Only a checked live lease grants a copy of the immutable function table.
 ;: Calls through the table still require explicit unsafe at each native edge.

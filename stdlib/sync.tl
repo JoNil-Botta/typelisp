@@ -251,8 +251,12 @@
           (register-initial initial))
           [(registry.ConcurrencyShareErr) false]
           [(registry.ConcurrencyShared authority)
-            (unsafe
-              (sync.mutex-close (family) (& authority)))]))
+            (let
+              [closed : bool
+                (unsafe
+                  (sync.mutex-close (family) (& authority)))]
+              (registry.cleanup-concurrency-authority authority)
+              closed)]))
       (define (share [mutex : (& mutex Mutex)]) : ShareResult
         (match (registry.concurrency-share
           (& mutex.authority)

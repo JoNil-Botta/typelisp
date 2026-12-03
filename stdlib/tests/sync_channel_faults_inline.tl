@@ -104,20 +104,25 @@
   channel-faults-before-and-after-transfer
   (match (ch.create 2)
     [(CreateErr _) (require false)]
-    [(CreateOk channel) (rollback (& channel))]))
+    [(CreateOk channel-owned)
+      (with ([channel channel-owned ch.release]) (rollback (& channel)))]))
 
 (define (blocked-worker [direction : i64]) : i64
   (match (unsafe
     (ch.load-raw (& snapshot) 0))
     [(ShareErr) 1]
     [(Shared channel)
-      (if (= direction 1)
-        (match (ch.send (& channel) 99)
-          [(SendErr _ n) n]
-          [_ 2])
-        (match (ch.recv (& channel))
-          [(RecvErr _) 99]
-          [_ 3]))]))
+      (let
+        [status : i64
+          (if (= direction 1)
+            (match (ch.send (& channel) 99)
+              [(SendErr _ n) n]
+              [_ 2])
+            (match (ch.recv (& channel))
+              [(RecvErr _) 99]
+              [_ 3]))]
+        (ch.release channel)
+        status)]))
 
 (define (await-blocked) : unit
   (let
@@ -185,40 +190,52 @@
   queued-message-and-blocked-receiver-after-unlock-failure
   (match (ch.create 1)
     [(CreateErr _) (require false)]
-    [(CreateOk channel) (blocked-then-poisoned (& channel) false)]))
+    [(CreateOk channel-owned)
+      (with
+        ([channel channel-owned ch.release])
+        (blocked-then-poisoned (& channel) false))]))
 
 (test
   blocked-sender-after-unlock-failure
   (match (ch.create 1)
     [(CreateErr _) (require false)]
-    [(CreateOk channel) (blocked-then-poisoned (& channel) true)]))
+    [(CreateOk channel-owned)
+      (with
+        ([channel channel-owned ch.release])
+        (blocked-then-poisoned (& channel) true))]))
 
 (test
   channel-capacity-bounds
   (require
     (match (ch.create 0)
       [(CreateErr _) true]
-      [_ false]))
+      [(CreateOk unexpected)
+        (ch.release unexpected)
+        false]))
   (require
     (match (ch.create (+ 1 (ch.max-capacity)))
       [(CreateErr _) true]
-      [_ false])))
+      [(CreateOk unexpected)
+        (ch.release unexpected)
+        false])))
 
 (test
   channel-poisons-on-failed-rollback
   (match (ch.create 2)
     [(CreateErr _) (require false)]
-    [(CreateOk channel)
-      (require
-        (unsafe
-          (ch.store-raw! (& channel) (&mut snapshot) 0)))
-      (inject (bit-or (shl 1 2) (shl 1 5)))
-      (require
-        (match (ch.send (& channel) 42)
-          [(SendErr _ _) true]
-          [_ false]))
-      (verify-ring 0 0 0 1)
-      (require (ch.close (& channel)))]))
+    [(CreateOk channel-owned)
+      (with
+        ([channel channel-owned ch.release])
+        (require
+          (unsafe
+            (ch.store-raw! (& channel) (&mut snapshot) 0)))
+        (inject (bit-or (shl 1 2) (shl 1 5)))
+        (require
+          (match (ch.send (& channel) 42)
+            [(SendErr _ _) true]
+            [_ false]))
+        (verify-ring 0 0 0 1)
+        (require (ch.close (& channel))))]))
 
 (import stdlib.arena)
 (import stdlib.string)
@@ -253,24 +270,26 @@
     [owner : arena.Arena (arena.make-atomic)]
     (match (texts.create 1)
       [(CreateErr _) (require false)]
-      [(CreateOk channel)
-        (inject-text (& channel) 3)
-        (match (texts.send
-          (& channel)
-          (in-arena owner (string.int->string 314159)))
-          [(SendErr _ returned)
-            (require (string.eq returned "314159"))
-            (match (texts.send (& channel) returned)
-              [(SendOk)
-                (inject-text (& channel) 4)
-                (match (texts.recv (& channel))
-                  [(RecvCommittedPoisoned message)
-                    (require (string.eq message "314159"))]
-                  [_ (require false)])]
-              [_ (require false)])]
-          [_ (require false)])
-        (require
-          (match (texts.recv (& channel))
-            [(RecvErr _) true]
-            [_ false]))
-        (require (texts.close (& channel)))])))
+      [(CreateOk channel-owned)
+        (with
+          ([channel channel-owned texts.release])
+          (inject-text (& channel) 3)
+          (match (texts.send
+            (& channel)
+            (in-arena owner (string.int->string 314159)))
+            [(SendErr _ returned)
+              (require (string.eq returned "314159"))
+              (match (texts.send (& channel) returned)
+                [(SendOk)
+                  (inject-text (& channel) 4)
+                  (match (texts.recv (& channel))
+                    [(RecvCommittedPoisoned message)
+                      (require (string.eq message "314159"))]
+                    [_ (require false)])]
+                [_ (require false)])]
+            [_ (require false)])
+          (require
+            (match (texts.recv (& channel))
+              [(RecvErr _) true]
+              [_ false]))
+          (require (texts.close (& channel))))])))

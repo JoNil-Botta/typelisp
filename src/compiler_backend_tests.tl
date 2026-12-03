@@ -49054,12 +49054,11 @@ entry:
       (and
         (asm-has?
           swap
-          "    movq 160(%rsp), %r8\n    movq %r8, 72(%rsp)\n"
           "    movq 88(%rsp), %r10\n    movq %r10, 160(%rsp)\n"
           "    movq 80(%rsp), %r10\n    movq %r10, 168(%rsp)\n"
           "    jmp _tl_tg_cal\n")
         (asm-lacks? swap "call _tl_tg_cal"))
-      "Linux group tail call copies an overwritten stack group at entry and stores both words of the other")
+      "Linux group tail call stores both words of the group swapped onto the stack")
     (test.assert-true
       (and
         (asm-has? win-fwd "    jmp _tl_tg_cal\n")

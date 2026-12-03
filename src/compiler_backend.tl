@@ -15055,7 +15055,7 @@
 ;; is overwritten, whatever order the stores take. Control never returns past
 ;; T, so nothing later reads the area. Any other write drops exactly the
 ;; candidates covering that slot: a scalar or alias at that offset, a group
-;; at that offset or 8 below it (its aliases go with it). Returns -1 (drop
+;; at that offset or 8 below it (its aliases go with it). Returns 0 (drop
 ;; every candidate) when T's layout is not the Internal one this pass models.
 (define (compiler-backend-direct-stack-param-tail-clobbers!
   [type-segment-bases : i64]

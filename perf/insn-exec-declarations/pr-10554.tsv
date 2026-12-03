@@ -1,0 +1,7 @@
+benchmark/typelisp/crypto_chacha_sha256+8400Never-typed abort calls end their block; cc_bench register allocation changes and the hash accumulator is spilled: +8274 Ir vs main 4803218fe reference
+benchmark/typelisp/spmd_image_conv+400Never-typed abort calls end their block; one extra register copy per call in zero_row/copy_row: +354 Ir vs main reference
+benchmark/typelisp/hashmap_grow+150Never-typed abort calls end their block; grow! keeps values across tl_alloc in stack slots instead of callee-saved registers: +104 Ir vs main reference
+benchmark/typelisp/hashmap_churn+150Never-typed abort calls end their block; grow! keeps values across tl_alloc in stack slots instead of callee-saved registers: +96 Ir vs main reference
+benchmark/typelisp/btree_arena+100Abort block moves out of line and three register copies appear before spill stores in bt_bench: +42 Ir vs main reference
+benchmark/typelisp/regex_pikevm+50Register allocation/layout noise in rx_bench from never-terminated abort blocks: +8 Ir vs main reference
+benchmark/typelisp/read_sexpr+50Register allocation/layout noise in sexpr node pool grow from never-terminated abort blocks: +4 Ir vs main reference

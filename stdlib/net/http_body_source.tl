@@ -289,6 +289,14 @@
     input)
   source.descriptor)
 
+;: A source must be unused when transferred into a fresh exchange.
+(define (source-fresh? [source : (& (HttpBodySource input))]) : bool
+  (and
+    (= source.counts.fills 0)
+    (match source.phase
+      [(BodyFilling) true]
+      [_ false])))
+
 ;: Snapshot cumulative work and committed bytes.
 (define (source-counts [source : (& (HttpBodySource input))]) : HttpBodySourceCounts
   (HttpBodySourceCounts
@@ -500,6 +508,13 @@
     output
     http.HttpHeaders)
   (& trailers.fields))
+
+;: Clear finalized trailer values when the exchange releases its staging.
+(define (wipe-body-trailers! [trailers : (&mut HttpBodyTrailers)]) : unit
+  (for [index (iterator.range 0 trailers.fields.len)]
+    (body-wipe!
+      (buf.as-mut-bytes
+        (&mut (array-ref trailers.fields.slots index).value.bytes)))))
 
 ;: The close result accompanies either terminal outcome.
 (defenum HttpBodyFinish

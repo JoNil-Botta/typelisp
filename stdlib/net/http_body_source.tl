@@ -678,6 +678,12 @@
 (defstruct HttpBodyReplayToken
   (generation i64 (:opaque)))
 
+;: Compare opaque factory generations without exposing their numeric values.
+(define (body-replay-token-eq?
+  [a : HttpBodyReplayToken]
+  [b : HttpBodyReplayToken]) : bool
+  (= a.generation b.generation))
+
 ;: A copyable token and its factory-pinned metadata. Only a factory can pair them.
 (defstruct HttpBodyReplayPolicy
   (:lifetimes input)
@@ -871,6 +877,32 @@
 ;: Obtain the factory's policy token. Create performs the generation check.
 (define (body-factory-token [factory : (& (HttpBodyFactory input))]) : HttpBodyReplayToken
   (HttpBodyReplayToken factory.generation))
+
+;: Check that the capability published at construction belongs to this recipe.
+;: Trivial framing does not carry a generation.
+(define (body-factory-matches-capability?
+  [factory : (& (HttpBodyFactory input))]
+  [capability : (& (HttpBodyCapability evidence))]) : bool
+  (and
+    (> factory.generation 0)
+    (match capability
+      [(HttpBodyNoBody)
+        (match (& factory.descriptor.framing)
+          [(HttpBodyNone) true]
+          [_ false])]
+      [(HttpBodyTrivialZero)
+        (match (& factory.descriptor.framing)
+          [(HttpBodyExact 0) true]
+          [_ false])]
+      [(HttpBodyReplay replay)
+        (and
+          (body-replay-token-eq?
+            (body-replay-token replay)
+            (body-factory-token factory))
+          (let
+            [descriptor (body-replay-descriptor replay)]
+            (body-descriptors-eq? (& descriptor) (& factory.descriptor))))]
+      [_ false])))
 
 ;: Count callback attempts, including failures that produced no publishable source.
 (define (body-factory-creates [factory : (& (HttpBodyFactory input))]) : i64

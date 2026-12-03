@@ -9,6 +9,7 @@
 (import stdlib.net.http_types as http)
 (import stdlib.net.http_head_codec as codec)
 (import stdlib.net.http_body_decode as body)
+(import stdlib.net.http_body_source as source)
 (import stdlib.net.http_redirect as redirect)
 (import stdlib.net.http_trailer_policy as policy)
 (import stdlib.net.http_exchange as exchange)
@@ -177,8 +178,7 @@
             (+= pos 1)))
         (SyntaxError)))))
 
-;: Retain a validated bodyless request together with its canonical destination
-;: and the limits used to prepare it.
+;: Retain a checked request together with its canonical destination and limits.
 (defstruct ApprovedHead
   (prepared exchange.HttpPreparedExchange (:opaque))
   (origin url.HttpOrigin (:opaque))
@@ -194,61 +194,89 @@
   (ReplayRequired)
   (UnapprovedTarget))
 
-;: Re-derive authority and target from the planner URL. Revalidate the
-;: checked fields, including Host, rather than trusting cached serialized bytes.
-(define (approved-head
-  [plan : (& plan redirect.HttpRedirectExchange)]
-  [sent-framing : exchange.HttpExchangeRequestFraming]
-  [limits : exchange.HttpExchangeLimits]
-  [trailers : policy.HttpTrailerPolicy]) : ApprovedResult
-  (let
-    [retry-framing (exchange.request-framing (& plan.request.body-plan))]
-    (when
-      (or
-        (= sent-framing (exchange.ExchangeFramingRequiresReplay))
-        (= retry-framing (exchange.ExchangeFramingRequiresReplay)))
-      (return (ReplayRequired)))
-    (unless
-      (and
-        (= sent-framing retry-framing)
-        (redirect.redirect-approval-matches? plan))
-      (return (UnapprovedTarget))))
+;: Check the redirect planner's proof and the public origin and target fields.
+(define (approved-redirect? [plan : (& plan redirect.HttpRedirectExchange)]) : bool
   (let
     [origin (url.http-url-origin (& plan.request.url))]
     [target-text (url.http-url-request-target (& plan.request.url))]
-    [headers : (& plan http.HttpHeaders)
-      (redirect.redirect-request-headers (& plan.request))]
+    (and
+      (redirect.redirect-approval-matches? plan)
+      (url.http-origin-eq? (& origin) (& plan.origin))
+      (same-bytes?
+        (byte_buf.str-as-bytes (& target-text))
+        (http.request-target-bytes (& plan.target))))))
+
+;: Any preservation of a fixed nonzero or chunked body requires replay.
+(define (needs-replay? [plan : (& http.HttpRequestBodyPlan)]) : bool
+  (match plan
+    [(or (HttpRequestPlanNone) (HttpRequestPlanFixed 0)) false]
+    [_ true]))
+
+;: Validate replay and rebuild a retry from the checked public request fields.
+(define (approved-head
+  [request : (& r redirect.HttpRedirectRequest)]
+  [sent-plan : (& http.HttpRequestBodyPlan)]
+  [body : (& (source.HttpBodyCapability input))]
+  [limits : exchange.HttpExchangeLimits]
+  [trailers : policy.HttpTrailerPolicy]
+  [mode : exchange.HttpExchangeRequestMode]) : ApprovedResult
+  (when
+    (and
+      (or (needs-replay? sent-plan) (needs-replay? (& request.body-plan)))
+      (match body
+        [(HttpBodyReplay _) false]
+        [_ true]))
+    (return (ReplayRequired)))
+  (unless
+    (and
+      (redirect.same-body-plan? sent-plan (& request.body-plan))
+      (redirect.capability-matches-plan? body sent-plan))
+    (return (UnapprovedTarget)))
+  (let
+    [headers : (& r http.HttpHeaders)
+      (redirect.redirect-request-headers request)]
     (unless
-      (and
-        (url.http-origin-eq? (& origin) (& plan.origin))
-        (same-bytes?
-          (byte_buf.str-as-bytes (& target-text))
-          (http.request-target-bytes (& plan.target)))
-        (> headers.len 0)
-        (<= headers.len (array-length headers.slots)))
+      (and (> headers.len 0) (<= headers.len (array-length headers.slots)))
       (return (UnapprovedTarget)))
     (when (>= headers.len limits.head.max-fields) (return (HeaderLimit)))
     (match (exchange.prepare-url-request
       (http.HttpMethod
-        (byte_buf.from-bytes (http.method-bytes (& plan.request.method))))
-      (& plan.request.url)
+        (byte_buf.from-bytes (http.method-bytes (& request.method))))
+      (& request.url)
       (http.clone-http-headers headers)
       limits
       trailers
-      (match plan.request.body-plan
-        [(HttpRequestPlanFixed 0) (exchange.ExchangeEmptyFixed)]
-        [_ (exchange.ExchangeBodyless)]))
+      mode)
       [(HttpPrepared prepared)
-        (unless
-          (exchange.prepared-framing-matches? (& prepared) sent-framing)
-          (return (UnapprovedTarget)))
-        (Approved
-          (ApprovedHead
-            prepared
-            origin
-            (url.http-url-identity-key (& plan.request.url))
-            limits.io-bytes
-            limits.head))]
+        (let
+          [plan (exchange.prepared-request-plan (& prepared))]
+          (unless
+            (redirect.same-body-plan? plan sent-plan)
+            (return (UnapprovedTarget)))
+          ;; Count the fields actually emitted. Framing may be synthesized.
+          (let
+            [count : i64
+              (match plan
+                [(HttpRequestPlanNone) 0]
+                [(HttpRequestPlanFixed _) 1]
+                [(HttpRequestPlanChunked _ names)
+                  (if (> names.len 0)
+                    2
+                    1)])]
+            (for [index (iterator.range 0 headers.len)]
+              (let
+                [field (http.headers-ref headers index)]
+                (unless
+                  (codec.request-field-replaced? (& field.name))
+                  (+= count 1))))
+            (when (>= count limits.head.max-fields) (return (HeaderLimit))))
+          (Approved
+            (ApprovedHead
+              prepared
+              (url.http-url-origin (& request.url))
+              (url.http-url-identity-key (& request.url))
+              limits.io-bytes
+              limits.head)))]
       [_ (UnapprovedTarget)])))
 
 ;: Own the complete sensitive request head and the response-decoding state for
@@ -482,72 +510,84 @@
     [(HttpExchangeResponse body) (exchange.HttpExchangeResponse body)]
     [(HttpExchangeHeadFailed error) (exchange.HttpExchangeHeadFailed error)]))
 
-;: Close the transport after an interrupted or rejected write and return the
-;: supplied failure category.
-(define (fail-send [transport : AuthTransport] [reason : AuthFailure]) : Round
-  (close-transport transport)
-  (RoundFailed reason))
+;: An attested sensitive head was fully accepted, or its send ended early.
+(defenum FrameWrite
+  (FrameAccepted i64)
+  (FrameWriteFailed AuthFailure))
 
-;: Consume the frame and transport together. A positive write advances
-;: exactly its accepted count. Every return or abandoned owner wipes the frame.
+;: Write bounded offers from the cleanup-owned frame and wipe on every exit.
+(define (write-frame
+  [input : secret.SecretBytes]
+  [context : i64]
+  [write
+    : (-> i64 (& offer (SensitiveOffer frame)) i64 i64 exchange.HttpExchangeIo)]
+  [io-bytes : i64]
+  [control-poll
+    : (-> exchange.HttpExchangeInterest exchange.HttpExchangeControl)]
+  [fuel : (&mut i64)]) : FrameWrite
+  (with
+    ([frame input secret.close-bytes])
+    (let
+      [size (secret.bytes-length (& frame))]
+      [offset : i64 0]
+      [interest : exchange.HttpExchangeInterest (exchange.HttpExchangeAdvance)]
+      (while (< offset size)
+        (when (<= (deref fuel) 0) (return (FrameWriteFailed (BudgetExhausted))))
+        (set! (deref fuel) (- (deref fuel) 1))
+        (match (control-poll interest)
+          [(HttpExchangeCancel) (return (FrameWriteFailed (Cancelled)))]
+          [(HttpExchangeTimeout) (return (FrameWriteFailed (Expired)))]
+          [_ unit])
+        (let
+          [offered (math.i64-min (- size offset) io-bytes)]
+          (unless (> offered 0) (return (FrameWriteFailed (InvalidLimits))))
+          (let
+            [offer : (SensitiveOffer frame)
+              (SensitiveOffer (& frame) offset offered)]
+            (match (write context (& offer) offset offered)
+              [(HttpExchangeProgress n)
+                (unless
+                  (exchange.valid-progress? n offered)
+                  (return (FrameWriteFailed (TransportFailure))))
+                (+= offset n)
+                (set! interest (exchange.HttpExchangeAdvance))]
+              [(HttpExchangeWouldBlock)
+                (set! interest (exchange.HttpExchangeWritable))]
+              [(HttpExchangeTerminal signal)
+                (return (FrameWriteFailed (transport-failure signal)))]))))
+      (FrameAccepted offset))))
+
+;: Consume the frame and transport together. The same attested connection
+;: receives the response after the head's last byte is accepted.
 (define (send-frame
   [input : AuthFrame]
   [transport : AuthTransport]
   [control-poll
     : (-> exchange.HttpExchangeInterest exchange.HttpExchangeControl)]
   [fuel : (&mut i64)]) : Round
-  (let
-    [size (secret.bytes-length (& input.bytes))]
-    [io-bytes input.io-bytes]
-    [prepared input.prepared]
-    (with
-      ([frame input.bytes secret.close-bytes])
-      (unless
-        (string.eq input.destination transport.destination)
-        (return (fail-send transport (TargetMismatch))))
-      (let
-        [offset : i64 0]
-        [interest : exchange.HttpExchangeInterest
-          (exchange.HttpExchangeAdvance)]
-        (while (< offset size)
-          (when
-            (<= (deref fuel) 0)
-            (return (fail-send transport (BudgetExhausted))))
-          (set! (deref fuel) (- (deref fuel) 1))
-          (match (control-poll interest)
-            [(HttpExchangeCancel) (return (fail-send transport (Cancelled)))]
-            [(HttpExchangeTimeout) (return (fail-send transport (Expired)))]
-            [_ unit])
-          (let
-            [offered (math.i64-min (- size offset) io-bytes)]
-            (unless
-              (> offered 0)
-              (return (fail-send transport (InvalidLimits))))
-            (let
-              [offer : (SensitiveOffer frame)
-                (SensitiveOffer (& frame) offset offered)]
-              (match (transport.write
-                transport.context
-                (& offer)
-                offset
-                offered)
-                [(HttpExchangeProgress n)
-                  (unless
-                    (exchange.valid-progress? n offered)
-                    (return (fail-send transport (TransportFailure))))
-                  (+= offset n)
-                  (set! interest (exchange.HttpExchangeAdvance))]
-                [(HttpExchangeWouldBlock)
-                  (set! interest (exchange.HttpExchangeWritable))]
-                [(HttpExchangeTerminal signal)
-                  (return (fail-send transport (transport-failure signal)))]))))))
-    (receive-response
-      (unsafe
-        (exchange.receive-after-send
-          (exchange.begin-prepared transport.connection prepared)
-          size))
-      control-poll
-      fuel)))
+  (unless
+    (string.eq input.destination transport.destination)
+    (wipe-frame input)
+    (close-transport transport)
+    (return (RoundFailed (TargetMismatch))))
+  (match (write-frame
+    input.bytes
+    transport.context
+    transport.write
+    input.io-bytes
+    control-poll
+    fuel)
+    [(FrameWriteFailed reason)
+      (close-transport transport)
+      (RoundFailed reason)]
+    [(FrameAccepted size)
+      (receive-response
+        (unsafe
+          (exchange.receive-after-send
+            (exchange.begin-prepared transport.connection input.prepared)
+            size))
+        control-poll
+        fuel)]))
 
 ;: Spend one operation per pending head step, poll the indicated readiness
 ;: interest, and return the final response body to its caller.

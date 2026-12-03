@@ -90,6 +90,8 @@
 (defenum HttpChunkedAuthorization
   (Http11ChunkedAuthorized))
 
+(clone.gen-clone HttpChunkedAuthorization)
+
 ;: Caller-requested body shape before request-head validation.
 (defenum HttpRequestBodyIntent
   (HttpRequestBodyNone)
@@ -101,6 +103,8 @@
   (HttpRequestPlanNone)
   (HttpRequestPlanFixed i64)
   (HttpRequestPlanChunked HttpChunkedAuthorization HttpHeaderNameSet))
+
+(clone.gen-clone HttpRequestBodyPlan)
 
 ;: Request-method semantics needed while parsing a response head.
 (defenum HttpResponseRequestMethod

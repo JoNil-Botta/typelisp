@@ -215,19 +215,6 @@
   (ExchangeEmptyFixed)
   (ExchangeUpload http.HttpRequestBodyIntent encode.HttpRequestBodyLimits))
 
-;: Retain the checked request framing needed when deciding whether to retry.
-(defenum HttpExchangeRequestFraming
-  (ExchangeFramingAbsent)
-  (ExchangeFramingEmptyFixed)
-  (ExchangeFramingRequiresReplay))
-
-;: Classify framing without keeping the upload encoder or trailer names.
-(define (request-framing [plan : (& http.HttpRequestBodyPlan)]) : HttpExchangeRequestFraming
-  (match plan
-    [(HttpRequestPlanNone) (ExchangeFramingAbsent)]
-    [(HttpRequestPlanFixed 0) (ExchangeFramingEmptyFixed)]
-    [_ (ExchangeFramingRequiresReplay)]))
-
 ;: Borrow a payload slice or trailers for this step, or drive without input.
 (defenum HttpExchangeUploadInput
   (:lifetimes input)
@@ -268,7 +255,7 @@
 (defstruct HttpExchangeHeadCursor
   (:cleanup close-head-cursor)
   (identity String (:opaque))
-  (request-framing HttpExchangeRequestFraming (:opaque))
+  (request-plan http.HttpRequestBodyPlan (:opaque))
   (connection HttpExchangeConnection (:opaque) (:owned))
   (state HttpExchangeHeadState (:opaque))
   (upload HttpExchangeActiveUpload (:opaque) (:owned))
@@ -290,7 +277,7 @@
 (defstruct HttpExchangeBodyCursor
   (:cleanup close-body-cursor)
   (identity String (:opaque))
-  (request-framing HttpExchangeRequestFraming (:opaque))
+  (request-plan http.HttpRequestBodyPlan (:opaque))
   (trailer-policy policy.HttpTrailerPolicy (:opaque))
   (connection HttpExchangeConnection (:opaque) (:owned))
   (head http.HttpResponseHead (:opaque))
@@ -504,7 +491,7 @@
 (defstruct HttpPreparedExchange
   (identity String (:opaque))
   (destination String (:opaque))
-  (request-framing HttpExchangeRequestFraming (:opaque))
+  (request-plan http.HttpRequestBodyPlan (:opaque))
   (wire byte_buf.ByteBuf (:opaque))
   (upload HttpExchangeUploadState (:opaque))
   (limits HttpExchangeLimits (:opaque))
@@ -532,15 +519,11 @@
     (> (string-length request.destination) 0)
     (string.eq request.destination destination)))
 
-;: Check the prepared wire framing against the request that is being retried.
-(define (prepared-framing-matches?
-  [request : (& HttpPreparedExchange)]
-  [framing : HttpExchangeRequestFraming]) : bool
-  (match (& request.request-framing)
-    [(ExchangeFramingAbsent) (= framing (ExchangeFramingAbsent))]
-    [(ExchangeFramingEmptyFixed) (= framing (ExchangeFramingEmptyFixed))]
-    [(ExchangeFramingRequiresReplay)
-      (= framing (ExchangeFramingRequiresReplay))]))
+;: Borrow the exact checked framing that this preparation will emit.
+(define (prepared-request-plan [request : (& r HttpPreparedExchange)]) : (&
+    r
+    http.HttpRequestBodyPlan)
+  (& request.request-plan))
 
 ;: Validate and serialize before acquiring a transport.
 (define (prepare-request
@@ -620,7 +603,8 @@
             (HttpPreparationRejected (HttpExchangeUnsupportedUpgrade))]
           [else
             (let
-              [framing (request-framing (& request.body-plan))]
+              [framing
+                (http.clone-http-request-body-plan (& request.body-plan))]
               [upload : HttpExchangeUploadState
                 (match mode
                   [(or (ExchangeBodyless) (ExchangeEmptyFixed))
@@ -666,7 +650,7 @@
   (HttpExchangePending
     (HttpExchangeHeadCursor
       request.identity
-      request.request-framing
+      request.request-plan
       connection
       (HttpExchangeSending request.wire)
       (HttpExchangeActiveUpload request.upload)
@@ -761,20 +745,19 @@
     trailers
     (ExchangeBodyless)))
 
-;: Check the identity recorded by URL-based preparation against a retry plan.
+;: Check the method and URL recorded by the exchange that produced this response.
 (define (response-matches?
   [response : (& HttpExchangeBody)]
-  [plan : (& redirect.HttpRedirectExchange)]) : bool
+  [request : (& redirect.HttpRedirectRequest)]) : bool
   (string.eq
     response.cursor.identity
-    (redirect.redirect-identity (& plan.request.method) (& plan.request.url))))
+    (redirect.redirect-identity (& request.method) (& request.url))))
 
-;: Get the framing of the checked request that produced this response.
-(define (response-request-framing [response : (& HttpExchangeBody)]) : HttpExchangeRequestFraming
-  (match (& response.cursor.request-framing)
-    [(ExchangeFramingAbsent) (ExchangeFramingAbsent)]
-    [(ExchangeFramingEmptyFixed) (ExchangeFramingEmptyFixed)]
-    [(ExchangeFramingRequiresReplay) (ExchangeFramingRequiresReplay)]))
+;: Borrow the framing of the checked request that produced this response.
+(define (response-request-plan [response : (& r HttpExchangeBody)]) : (&
+    r
+    http.HttpRequestBodyPlan)
+  (& response.cursor.request-plan))
 
 ;: Copy the response trailer policy for the next exchange in this request.
 (define (response-trailer-policy [response : (& HttpExchangeBody)]) : policy.HttpTrailerPolicy
@@ -1110,7 +1093,7 @@
               (HttpExchangeBody
                 (HttpExchangeBodyCursor
                   pending.identity
-                  pending.request-framing
+                  pending.request-plan
                   pending.trailer-policy
                   pending.connection
                   response

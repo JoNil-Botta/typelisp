@@ -1,4 +1,4 @@
-;# Finite origin authentication for a redirect-approved bodyless request.
+;# Finite origin authentication for a checked request.
 ;# Pass the owned final exchange response. A 401 closes the old
 ;# transport before provider selection. Every retry obtains a fresh bound
 ;# transport and spends the same operation budget. The driver returns a final
@@ -8,6 +8,7 @@
 (import stdlib.iterator)
 (import stdlib.net.http_auth as auth)
 (import stdlib.net.http_auth_wire as wire)
+(import stdlib.net.http_body_source as source)
 (import stdlib.net.http_exchange as exchange)
 (import stdlib.net.http_redirect as redirect)
 (import stdlib.net.http_types as http)
@@ -166,10 +167,11 @@
     callbacks.control
     (&mut state.fuel)))
 
-;: Invoke the provider with the approved request metadata, ordered challenges
-;: and remaining budget.
 (define (provider-call
-  [plan : (& r redirect.HttpRedirectExchange)]
+  [origin : (& r url.HttpOrigin)]
+  [method : (& r bytes)]
+  [target : (& r bytes)]
+  [action : (& r redirect.HttpRedirectBodyAction)]
   [list : (& c auth.HttpAuthChallenges)]
   [attempt : i64]
   [limits : DriverLimits]
@@ -178,14 +180,14 @@
   (let
     [request : (ProviderRequest r c)
       (ProviderRequest
-        (& plan.origin)
-        (http.method-bytes (& plan.request.method))
-        (http.request-target-bytes (& plan.target))
+        origin
+        method
+        target
         list
         attempt
         limits.attempts
         fuel
-        (& plan.body-action)
+        action
         callbacks.control)]
     (callbacks.provide (& request))))
 
@@ -196,132 +198,183 @@
   [callbacks : (& AuthCallbacks)]) : wire.OpenResult
   (callbacks.open origin target))
 
-;: Open a fresh transport for an approved authentication retry.
-(define (open-for-plan
-  [plan : (& r redirect.HttpRedirectExchange)]
-  [callbacks : (& AuthCallbacks)]) : wire.OpenResult
-  (open-for-target
-    (& plan.origin)
-    (http.request-target-bytes (& plan.target))
-    callbacks))
+;: Decide whether a checked response can be returned or needs one retry.
+(defenum AuthDecision
+  (:cleanup drop-auth-decision)
+  (AuthReturn exchange.HttpExchangeBody (:owned))
+  (AuthRetry wire.AuthFrame (:owned))
+  (AuthReject wire.AuthFailure))
 
-;: Request one credential, validate and frame it, then check cancellation
-;: before opening and driving a fresh exchange.
-(define (retry-once
-  [plan : (& r redirect.HttpRedirectExchange)]
-  [request : wire.ApprovedHead]
-  [list : (& c auth.HttpAuthChallenges)]
-  [attempt : i64]
-  [fuel : (&mut i64)]
-  [limits : DriverLimits]
-  [callbacks : (& AuthCallbacks)]) : wire.Round
-  (match (provider-call plan list attempt limits (deref fuel) callbacks)
-    [(Decline) (RoundFailed (wire.Declined))]
-    [(ProviderFailed) (RoundFailed (wire.ProviderFailure))]
-    [(Supply value)
-      (match (wire.build-frame value list request limits.value-bytes)
-        [(CredentialScope) (RoundFailed (wire.ScopeMismatch))]
-        [(InvalidCredential) (RoundFailed (wire.InvalidValue))]
-        [(CredentialLimit) (RoundFailed (wire.ValueTooLarge))]
-        [(FrameReady frame)
-          (match (callbacks.control (exchange.HttpExchangeAdvance))
-            [(HttpExchangeCancel)
-              (wire.wipe-frame frame)
-              (RoundFailed (wire.Cancelled))]
-            [(HttpExchangeTimeout)
-              (wire.wipe-frame frame)
-              (RoundFailed (wire.Expired))]
-            [_
-              (match (open-for-plan plan callbacks)
-                [(OpenFailed)
-                  (wire.wipe-frame frame)
-                  (RoundFailed (wire.TransportFailure))]
-                [(Opened transport)
-                  (wire.send-frame frame transport callbacks.control fuel)])])])]))
+;: A proxy challenge is unsupported by the direct-origin driver.
+(define (proxy-response? [head : (& http.HttpResponseHead)]) : bool
+  (let
+    [name : String "proxy-authenticate"]
+    (or
+      (= head.status.code 407)
+      (>=
+        (http.headers-find (& head.headers) (byte_buf.str-as-bytes (& name)))
+        0))))
 
-;: Consume an unread 401/407 response before opening a fresh connection.
-;: Recursion only crosses a credential attempt (hard ceiling of sixteen).
-(define (authenticate
+;: Consume the challenge response before any callback. A retry frame can only
+;: be created from a matching request identity, checked framing and replay evidence.
+(define (authorize
   [state : (&mut state AuthSession)]
-  [plan : (& plan redirect.HttpRedirectExchange)]
+  [request : (& r redirect.HttpRedirectRequest)]
+  [action : (& r redirect.HttpRedirectBodyAction)]
+  [capability : (& (source.HttpBodyCapability input))]
+  [approved? : bool]
+  [mode : exchange.HttpExchangeRequestMode]
   [body : exchange.HttpExchangeBody]
-  [callbacks : (& AuthCallbacks)]) : AuthResult
+  [callbacks : (& AuthCallbacks)]) : AuthDecision
   (let
     [limits : DriverLimits (clone.deep state.limits)]
-    [status
-      (let
-        [head (exchange.exchange-response-head (& body))]
-        head.status.code)]
+    [head (exchange.exchange-response-head (& body))]
     (when
-      (= status 407)
+      (proxy-response? head)
       (exchange.exchange-abandon-body body)
-      (return (AuthStopped state.attempt (wire.ProxyUnsupported))))
-    (when (!= status 401) (return (AuthenticatedResponse state.attempt body)))
+      (return (AuthReject (wire.ProxyUnsupported))))
+    (when (!= head.status.code 401) (return (AuthReturn body)))
     (unless
-      (exchange.response-matches? (& body) plan)
+      (exchange.response-matches? (& body) request)
       (exchange.exchange-abandon-body body)
-      (return (AuthStopped state.attempt (wire.TargetMismatch))))
+      (return (AuthReject (wire.TargetMismatch))))
     (let
       [index state.recorded]
-      [trailers (exchange.response-trailer-policy (& body))]
-      [sent-framing (exchange.response-request-framing (& body))]
-      [parsed
+      [decision
         (with
           ([response body exchange.exchange-abandon-body])
           (when
             (>= state.attempt limits.attempts)
-            (return (AuthStopped state.attempt (wire.AttemptsExhausted))))
-          (auth.parse-challenges
-            (exchange.exchange-response-head (& response))
-            limits.parser))]
-      (set! state.attempt (+ state.attempt 1))
+            (return (AuthReject (wire.AttemptsExhausted))))
+          (let
+            [prepared
+              (wire.approved-head
+                request
+                (exchange.response-request-plan (& response))
+                capability
+                limits.exchange
+                (exchange.response-trailer-policy (& response))
+                mode)]
+            [parsed
+              (auth.parse-challenges
+                (exchange.exchange-response-head (& response))
+                limits.parser)]
+            (tuple prepared parsed)))]
+      (+= state.attempt 1)
       (match (callbacks.control (exchange.HttpExchangeAdvance))
-        [(HttpExchangeCancel)
-          (return (AuthStopped state.attempt (wire.Cancelled)))]
-        [(HttpExchangeTimeout)
-          (return (AuthStopped state.attempt (wire.Expired)))]
+        [(HttpExchangeCancel) (return (AuthReject (wire.Cancelled)))]
+        [(HttpExchangeTimeout) (return (AuthReject (wire.Expired)))]
         [_ unit])
-      (when
-        (<= state.fuel 0)
-        (return (AuthStopped state.attempt (wire.BudgetExhausted))))
-      (match (wire.approved-head plan sent-framing limits.exchange trailers)
-        [(HeaderLimit) (AuthStopped state.attempt (wire.ValueTooLarge))]
-        [(UnapprovedTarget) (AuthStopped state.attempt (wire.TargetMismatch))]
-        [(ReplayRequired) (AuthStopped state.attempt (wire.BodyReplayRequired))]
-        [(Approved request)
-          (match parsed
-            [(ErrHttpAuthParse _)
-              (AuthStopped state.attempt (wire.MalformedChallenges))]
+      (when (<= state.fuel 0) (return (AuthReject (wire.BudgetExhausted))))
+      (match (tuple-ref decision 0)
+        [(HeaderLimit) (AuthReject (wire.ValueTooLarge))]
+        [(UnapprovedTarget) (AuthReject (wire.TargetMismatch))]
+        [(ReplayRequired) (AuthReject (wire.BodyReplayRequired))]
+        [(Approved prepared)
+          (unless approved? (return (AuthReject (wire.TargetMismatch))))
+          (match (tuple-ref decision 1)
+            [(ErrHttpAuthParse _) (AuthReject (wire.MalformedChallenges))]
             [(OkHttpAuthParse list)
               (when
                 (= (auth.challenge-count (& list)) 0)
-                (return (AuthStopped state.attempt (wire.MalformedChallenges))))
+                (return (AuthReject (wire.MalformedChallenges))))
               (let
                 [target-key
                   (redirect.redirect-identity
-                    (& plan.request.method)
-                    (& plan.request.url))]
+                    (& request.method)
+                    (& request.url))]
                 (for [i (iterator.range 0 index)]
                   (when
                     (and
                       (string.eq target-key (array-ref state.targets i))
                       (same-challenges? (& (array-ref state.seen i)) (& list)))
-                    (return
-                      (AuthStopped state.attempt (wire.RepeatedChallenges)))))
+                    (return (AuthReject (wire.RepeatedChallenges)))))
                 (set! (array-ref state.targets index) target-key))
               (set! (array-ref state.seen index) list)
               (set! state.recorded (+ index 1))
-              (match (retry-once
-                plan
-                request
-                (& (array-ref state.seen index))
-                state.attempt
-                (&mut state.fuel)
-                limits
-                callbacks)
-                [(RoundFailed reason) (AuthStopped state.attempt reason)]
-                [(RoundResponse stream)
-                  (authenticate state plan stream callbacks)])])]))))
+              (let
+                [challenges (& (array-ref state.seen index))]
+                [origin (url.http-url-origin (& request.url))]
+                [target (url.http-url-request-target (& request.url))]
+                (match (provider-call
+                  (& origin)
+                  (http.method-bytes (& request.method))
+                  (byte_buf.str-as-bytes (& target))
+                  action
+                  challenges
+                  state.attempt
+                  limits
+                  state.fuel
+                  callbacks)
+                  [(Decline) (AuthReject (wire.Declined))]
+                  [(ProviderFailed) (AuthReject (wire.ProviderFailure))]
+                  [(Supply value)
+                    (match (wire.build-frame
+                      value
+                      challenges
+                      prepared
+                      limits.value-bytes)
+                      [(CredentialScope) (AuthReject (wire.ScopeMismatch))]
+                      [(InvalidCredential) (AuthReject (wire.InvalidValue))]
+                      [(CredentialLimit) (AuthReject (wire.ValueTooLarge))]
+                      [(FrameReady frame) (AuthRetry frame)])]))])]))))
+
+;: Send one approved bodyless retry with the session's shared fuel.
+(define (send-approved
+  [state : (&mut AuthSession)]
+  [request : (& r redirect.HttpRedirectRequest)]
+  [frame : wire.AuthFrame]
+  [callbacks : (& AuthCallbacks)]) : wire.Round
+  (match (callbacks.control (exchange.HttpExchangeAdvance))
+    [(HttpExchangeCancel)
+      (wire.wipe-frame frame)
+      (wire.RoundFailed (wire.Cancelled))]
+    [(HttpExchangeTimeout)
+      (wire.wipe-frame frame)
+      (wire.RoundFailed (wire.Expired))]
+    [_
+      (let
+        [origin (url.http-url-origin (& request.url))]
+        [target (url.http-url-request-target (& request.url))]
+        (match (open-for-target
+          (& origin)
+          (byte_buf.str-as-bytes (& target))
+          callbacks)
+          [(OpenFailed)
+            (wire.wipe-frame frame)
+            (wire.RoundFailed (wire.TransportFailure))]
+          [(Opened transport)
+            (wire.send-frame
+              frame
+              transport
+              callbacks.control
+              (&mut state.fuel))]))]))
+
+;: Consume an unread 401/407 response and drive approved bodyless retries.
+(define (authenticate
+  [state : (&mut AuthSession)]
+  [plan : (& plan redirect.HttpRedirectExchange)]
+  [body : exchange.HttpExchangeBody]
+  [callbacks : (& AuthCallbacks)]) : AuthResult
+  (let
+    [capability (redirect.manual-body-capability (& plan.request.body-plan))]
+    (match (authorize
+      state
+      (& plan.request)
+      (& plan.body-action)
+      (& capability)
+      (wire.approved-redirect? plan)
+      (match (& plan.request.body-plan)
+        [(HttpRequestPlanFixed 0) (exchange.ExchangeEmptyFixed)]
+        [_ (exchange.ExchangeBodyless)])
+      body
+      callbacks)
+      [(AuthReturn stream) (AuthenticatedResponse state.attempt stream)]
+      [(AuthReject reason) (AuthStopped state.attempt reason)]
+      [(AuthRetry frame)
+        (match (send-approved state (& plan.request) frame callbacks)
+          [(RoundFailed reason) (AuthStopped state.attempt reason)]
+          [(RoundResponse stream) (authenticate state plan stream callbacks)])])))
 
 ;: A version-one machine-event payload. Every text field is module-owned.
 ;: No API accepts a peer string, URL, credential, or provider message here.

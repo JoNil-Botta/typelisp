@@ -26658,6 +26658,9 @@ entry:
     [_setup : unit
       (begin
         (backend.compiler-backend-copy-thunks-reset! backend-state)
+        (be_state.compiler-backend-state-set-scalar-registers-enabled!
+          backend-state
+          true)
         (be_state.compiler-backend-state-set-optimize-for-size!
           backend-state
           optimize-for-size?)
@@ -26799,8 +26802,20 @@ entry:
         3
         false
         true
-        3
+        2
         32)
+      (has "    call tl_copy_chunks_0\n")
+      (lacks "    movups (%r13), %xmm2\n"))
+    ;; Non-loop 56 B at -O2 thunks starting at multiplicity >=2.
+    (asm-ok?
+      (compiler-backend-copy-thunk-test-run
+        "copy_bytes %0, %1, 56"
+        "%0=%r12 %1=%r13"
+        3
+        false
+        false
+        2
+        56)
       (has "    call tl_copy_chunks_0\n")
       (lacks "    movups (%r13), %xmm2\n"))
     (asm-ok?
@@ -26861,7 +26876,63 @@ entry:
         200
         48)
       (has "    movups (%r15), %xmm2\n")
-      (lacks "call tl_copy_chunks_"))))
+      (lacks "call tl_copy_chunks_"))
+    ;; Zero-compare against a register lowers to compact `test %r, %r`, while
+    ;; memory operands keep `cmp $0, mem`.
+    (string.eq
+      (be_operand.compiler-backend-binop-cmp-reg-asm
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (I64)
+        "$0"
+        "%r13")
+      "    testq %r13, %r13\n")
+    (string.eq
+      (be_scalar.compiler-backend-binop-reg-asm 8 "cmp" "$0" "%rax")
+      "    testq %rax, %rax\n")
+    (string.eq
+      (be_scalar.compiler-backend-binop-reg-asm 8 "cmp" "$0" "-8(%rbp)")
+      "    cmpq $0, -8(%rbp)\n")
+    (string.eq
+      (be_scalar.compiler-backend-binop-divmod-core-asm
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (& (U64))
+        false
+        "%r8")
+      "    xorl %edx, %edx\n    divq %r8\n")
+    ;; Compact (-Os / :cold) u64 high-bit div/mod passes empty dividend-reg:
+    ;; 2^63 uses power-of-two lowering and > 2^63 falls back to compact divq.
+    (match (be_scalar.compiler-backend-constant-divmod-asm
+      (ast.ast-node-pool-reader-type-segment-bases)
+      (cast (shl (cast 1 : u64) 63) : i64)
+      (& (U64))
+      true
+      "%r8"
+      ""
+      ""
+      (be_scalar.CompilerBackendNoConstHoistHome)
+      true)
+      [(Some asm)
+        (asm-ok?
+          (be_state.ResultCompilerBackend.Ok asm)
+          (has "    andq %r8, %rax\n")
+          (lacks "divq" "movq %rax, \n" "movq , %rax"))]
+      [(No) false])
+    (match (be_scalar.compiler-backend-constant-divmod-asm
+      (ast.ast-node-pool-reader-type-segment-bases)
+      (- 0 5)
+      (& (U64))
+      true
+      "%r8"
+      ""
+      ""
+      (be_scalar.CompilerBackendNoConstHoistHome)
+      true)
+      [(Some asm)
+        (asm-ok?
+          (be_state.ResultCompilerBackend.Ok asm)
+          (has "    xorl %edx, %edx\n    divq %r8\n    movq %rdx, %rax\n")
+          (lacks "movq %rax, \n" "movq , %rax"))]
+      [(No) false])))
 
 (define (compiler-backend-scratch-staging-direct-home-shape-ok?) : bool
   (and

@@ -411,7 +411,7 @@
                         bytes
                         image)]))])))])))
 
-(define (compiler-dependency-tlci-prepare-source-set!
+(define (compiler-dependency-tlci-prepare-source-set-borrowed!
   [state : load.CompilerLoadSessionState]
   [source-set : (& package_source.PackageSourceSet)]) : i64
   (let
@@ -422,6 +422,11 @@
       (unsafe
         (arena.from-raw-handle owner))
       (compiler-dependency-tlci-prepare-source-set-owned! state source-set))))
+
+(define (compiler-dependency-tlci-prepare-source-set!
+  [state : load.CompilerLoadSessionState]
+  [source-set : package_source.PackageSourceSet]) : i64
+  (compiler-dependency-tlci-prepare-source-set-borrowed! state (& source-set)))
 
 (define (compiler-dependency-tlci-prepare-dep-transitive!
   [state : load.CompilerLoadSessionState]
@@ -711,11 +716,11 @@
           (return (io.panic "dependency tlci: unable to write trusted image")))
         (let
           [first : i64
-            (compiler-dependency-tlci-prepare-source-set!
+            (compiler-dependency-tlci-prepare-source-set-borrowed!
               (owned_view.compiler-owned-shared-view state)
               (& source-set))]
           [second : i64
-            (compiler-dependency-tlci-prepare-source-set!
+            (compiler-dependency-tlci-prepare-source-set-borrowed!
               (owned_view.compiler-owned-shared-view state)
               (& source-set))]
           [observed : load.CompilerLoadDependencyCatalogObservation
@@ -758,7 +763,7 @@
         (unless
           (match (load.compiler-load-dependency-catalog-admitted-image
             opposite-state
-            (compiler-dependency-tlci-prepare-source-set!
+            (compiler-dependency-tlci-prepare-source-set-borrowed!
               (owned_view.compiler-owned-shared-view opposite-state)
               (& source-set)))
             [(TrustedMetadataOnly image)
@@ -786,7 +791,7 @@
         (unless
           (match (load.compiler-load-dependency-catalog-admitted-image
             stale-state
-            (compiler-dependency-tlci-prepare-source-set!
+            (compiler-dependency-tlci-prepare-source-set-borrowed!
               (owned_view.compiler-owned-shared-view stale-state)
               (& source-set)))
             [(Unavailable (StaleSource expected actual))
@@ -809,7 +814,7 @@
         (unless
           (match (load.compiler-load-dependency-catalog-admitted-image
             mismatch-state
-            (compiler-dependency-tlci-prepare-source-set!
+            (compiler-dependency-tlci-prepare-source-set-borrowed!
               (owned_view.compiler-owned-shared-view mismatch-state)
               (& source-set)))
             [(Unavailable (PackageMismatch expected-name _ actual-name _))
@@ -832,7 +837,7 @@
         (unless
           (match (load.compiler-load-dependency-catalog-admitted-image
             unsupported-state
-            (compiler-dependency-tlci-prepare-source-set!
+            (compiler-dependency-tlci-prepare-source-set-borrowed!
               (owned_view.compiler-owned-shared-view unsupported-state)
               (& source-set)))
             [(Unavailable (Unsupported _)) true]
@@ -855,7 +860,7 @@
         (unless
           (match (load.compiler-load-dependency-catalog-admitted-image
             malformed-state
-            (compiler-dependency-tlci-prepare-source-set!
+            (compiler-dependency-tlci-prepare-source-set-borrowed!
               (owned_view.compiler-owned-shared-view malformed-state)
               (& source-set)))
             [(Unavailable (Malformed _)) true]
@@ -868,7 +873,7 @@
         (unless
           (match (load.compiler-load-dependency-catalog-admitted-image
             missing-state
-            (compiler-dependency-tlci-prepare-source-set!
+            (compiler-dependency-tlci-prepare-source-set-borrowed!
               (owned_view.compiler-owned-shared-view missing-state)
               (& source-set)))
             [(Unavailable (Missing path)) (string.eq path artifact)]

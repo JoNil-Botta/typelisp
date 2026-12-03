@@ -5675,48 +5675,52 @@
     (set! intern-expansion-last-bytes frame.bytes)
     new-id))
 
+;; The frame `id` names in its segment, or null when `id` is not a live frame
+;; of this generation. A macro: `intern-expansion-bytes` is hot enough that a
+;; call here costs more than the lookup.
+(defmacro (intern-expansion-frame-ptr [id : Expr]) : Expr
+  `(let
+    [intern-expansion-frame-id : i64 ,id]
+    [intern-expansion-frame-index : i64
+      (- (bit-and intern-expansion-frame-id 4294967295) 1)]
+    (if (or
+      (<= intern-expansion-frame-id 0)
+      (!= (shr intern-expansion-frame-id 32) intern-expansion-generation)
+      (< intern-expansion-frame-index 0)
+      (>= intern-expansion-frame-index intern-expansion-count))
+      (ptr-null : (Ptr InternExpansionFrame))
+      (unsafe
+        (ptr-offset
+          (int->ptr
+            (cast
+              (array-ref
+                intern-expansion-segments
+                (/
+                  intern-expansion-frame-index
+                  intern-expansion-segment-capacity))
+              : u64)
+            : (Ptr InternExpansionFrame))
+          (% intern-expansion-frame-index intern-expansion-segment-capacity))))))
+
 (define (intern-expansion-at [id : i64]) : InternExpansionFrame
-  (if (or (<= id 0) (!= (shr id 32) intern-expansion-generation))
-    (InternExpansionFrame 0 0 0 0 0 0 0 0 0)
-    (let
-      [index : i64 (- (bit-and id 4294967295) 1)]
-      (if (or (< index 0) (>= index intern-expansion-count))
-        (InternExpansionFrame 0 0 0 0 0 0 0 0 0)
-        (let
-          [segment-index : i64 (/ index intern-expansion-segment-capacity)]
-          [offset : i64 (% index intern-expansion-segment-capacity)]
-          [segment : (Ptr InternExpansionFrame)
-            (unsafe
-              (int->ptr
-                (cast (array-ref intern-expansion-segments segment-index) : u64)
-                : (Ptr InternExpansionFrame)))]
-          (unsafe
-            (ptr-read (ptr-offset segment offset))))))))
+  (let
+    [frame : (Ptr InternExpansionFrame) (intern-expansion-frame-ptr id)]
+    (if (ptr-null? frame)
+      (InternExpansionFrame 0 0 0 0 0 0 0 0 0)
+      (unsafe
+        (ptr-read frame)))))
 
 ;; Reads `bytes` in place: copying the whole frame out of its segment costs more
 ;; than the lookup on this hot path.
 (define (intern-expansion-bytes [id : i64]) : i64
   (if (= id intern-expansion-last-id)
     intern-expansion-last-bytes
-    (if (or (<= id 0) (!= (shr id 32) intern-expansion-generation))
-      0
-      (let
-        [index : i64 (- (bit-and id 4294967295) 1)]
-        (if (or (< index 0) (>= index intern-expansion-count))
-          0
-          (let
-            [segment : (Ptr InternExpansionFrame)
-              (unsafe
-                (int->ptr
-                  (cast
-                    (array-ref
-                      intern-expansion-segments
-                      (/ index intern-expansion-segment-capacity))
-                    : u64)
-                  : (Ptr InternExpansionFrame)))]
-            (unsafe
-              (deref
-                (ptr-offset segment (% index intern-expansion-segment-capacity))).bytes)))))))
+    (let
+      [frame : (Ptr InternExpansionFrame) (intern-expansion-frame-ptr id)]
+      (if (ptr-null? frame)
+        0
+        (unsafe
+          (deref frame).bytes)))))
 
 (define (intern-expansion-equal? [left : i64] [right : i64]) : bool
   (if (= left right)

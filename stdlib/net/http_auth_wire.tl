@@ -580,7 +580,15 @@
         [_ unit])
       (set! step (advance-response step control))))
   (match step
-    [(HttpExchangeResponse body) (RoundResponse body)]
+    [(HttpExchangeResponse body)
+      (match (control-poll (exchange.HttpExchangeAdvance))
+        [(HttpExchangeTimeout)
+          (exchange.exchange-abandon-body body)
+          (RoundFailed (Expired))]
+        [(HttpExchangeCancel)
+          (exchange.exchange-abandon-body body)
+          (RoundFailed (Cancelled))]
+        [_ (RoundResponse body)])]
     [(HttpExchangeHeadPending _ next)
       (exchange.exchange-abandon-head next)
       (RoundFailed (TransportFailure))]

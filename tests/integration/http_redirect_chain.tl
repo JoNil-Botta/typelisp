@@ -32,6 +32,8 @@
   (ExpiredAfterWait)
   (ExpiredAfterProvider)
   (ExpiredOnFinalRead)
+  (ExpiredOnProxyRead)
+  (ExpiredOnRetryChallengeRead)
   (Cancelled)
   (WrongBinding))
 
@@ -134,7 +136,8 @@
             (= scenario (FixedZero))
             (= scenario (FuelInsideAuth))
             (= scenario (AuthLimit))
-            (= scenario (ExpiredOnFinalRead)))
+            (= scenario (ExpiredOnFinalRead))
+            (= scenario (ExpiredOnRetryChallengeRead)))
           (= hop 2)))
         "Authorization: Basic Zml4dHVyZQ==\r\n"
         "")]
@@ -183,15 +186,19 @@
           "HTTP/1.1 307 Temporary Redirect\r\nLocation: /next\r\nContent-Length: 2\r\n\r\nno"]
         [1
           (match scenario
+            [(ExpiredOnProxyRead)
+              "HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\n\r\n"]
             [(Loop)
               "HTTP/1.1 308 Permanent Redirect\r\nLocation: /start?x=1#ignored\r\nContent-Length: 0\r\n\r\n"]
             [(HopLimit)
               "HTTP/1.1 308 Permanent Redirect\r\nLocation: /last\r\nContent-Length: 0\r\n\r\n"]
             [_ (challenge)])]
         [2
-          (if (= scenario (AuthLimit))
-            "HTTP/1.1 308 Permanent Redirect\r\nLocation: /last\r\nContent-Length: 0\r\n\r\n"
-            (terminal))]
+          (cond
+            [(= scenario (ExpiredOnRetryChallengeRead)) (challenge)]
+            [(= scenario (AuthLimit))
+              "HTTP/1.1 308 Permanent Redirect\r\nLocation: /last\r\nContent-Length: 0\r\n\r\n"]
+            [else (terminal)])]
         [_ (challenge)])]))
 
 (define (read-wire [hop : i64] [output : (&mut bytes)]) : exchange.HttpExchangeIo
@@ -223,7 +230,13 @@
       (for [i (iterator.range 0 size)]
         (byte_buf.bytes-set! output i (byte_buf.bytes-ref data i)))
       (when
-        (and (= scenario (ExpiredOnFinalRead)) (= hop 2))
+        (or
+          (and (= scenario (ExpiredOnProxyRead)) (= hop 1))
+          (and
+            (or
+              (= scenario (ExpiredOnFinalRead))
+              (= scenario (ExpiredOnRetryChallengeRead)))
+            (= hop 2)))
         (set! clock-ms 10))
       (exchange.HttpExchangeProgress size))))
 
@@ -525,7 +538,7 @@
       [(HopLimit) (set! policy.max-redirects 1)]
       [(or (FuelBeforeOpen) (UploadFuel)) (set! limits.operations 2)]
       [(FuelInsideAuth) (set! limits.operations 5)]
-      [(AuthLimit) (set! limits.attempts 1)]
+      [(or (AuthLimit) (ExpiredOnRetryChallengeRead)) (set! limits.attempts 1)]
       [_ unit])
     (match (drive
       (chain.start
@@ -623,6 +636,8 @@
   (exercise (ExpiredBeforeOpen) 1 0 0 (ExpectDriver (wire.Expired)))
   (exercise (ExpiredAfterWait) 1 0 0 (ExpectDriver (wire.Expired)))
   (exercise (ExpiredAfterProvider) 2 1 1 (ExpectDriver (wire.Expired)))
+  (exercise (ExpiredOnProxyRead) 2 1 0 (ExpectDriver (wire.Expired)))
+  (exercise (ExpiredOnRetryChallengeRead) 3 1 1 (ExpectDriver (wire.Expired)))
   (exercise (ExpiredOnFinalRead) 3 1 1 (ExpectDriver (wire.Expired)))
   (exercise (Cancelled) 1 0 0 (ExpectDriver (wire.Cancelled)))
   (exercise (WrongBinding) 1 0 0 (ExpectDriver (wire.TargetMismatch)))

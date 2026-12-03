@@ -5693,12 +5693,30 @@
           (unsafe
             (ptr-read (ptr-offset segment offset))))))))
 
+;; Reads `bytes` in place: copying the whole frame out of its segment costs more
+;; than the lookup on this hot path.
 (define (intern-expansion-bytes [id : i64]) : i64
   (if (= id intern-expansion-last-id)
     intern-expansion-last-bytes
     (if (or (<= id 0) (!= (shr id 32) intern-expansion-generation))
       0
-      (intern-expansion-at id).bytes)))
+      (let
+        [index : i64 (- (bit-and id 4294967295) 1)]
+        (if (or (< index 0) (>= index intern-expansion-count))
+          0
+          (let
+            [segment : (Ptr InternExpansionFrame)
+              (unsafe
+                (int->ptr
+                  (cast
+                    (array-ref
+                      intern-expansion-segments
+                      (/ index intern-expansion-segment-capacity))
+                    : u64)
+                  : (Ptr InternExpansionFrame)))]
+            (unsafe
+              (deref
+                (ptr-offset segment (% index intern-expansion-segment-capacity))).bytes)))))))
 
 (define (intern-expansion-equal? [left : i64] [right : i64]) : bool
   (if (= left right)

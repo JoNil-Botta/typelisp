@@ -64565,6 +64565,8 @@
                         [(ResultLowerEnv.Err message)
                           (return (ResultLowerEnv.Err message))]))
                     (+= index 1)])))
+            ;; The trap block (unreachable: some alternative always matches)
+            ;; ends at its never-typed abort; it used to be `abort; jump self`.
             (when
               (>= trap-label 0)
               (set!

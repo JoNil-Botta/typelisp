@@ -10960,7 +10960,7 @@
   (close i64)
   (close-end i64)
   (stack? bool)
-  (tail-call? bool))
+  (trailing-call? bool))
 
 ;; One span of the group text the lowering replaces.
 (defstruct CompilerBackendWin64UnwindEdit
@@ -11575,7 +11575,7 @@
     [close : i64 -1]
     [close-end : i64 -1]
     [stack? : bool false]
-    [tail-call? : bool false]
+    [trailing-call? : bool false]
     [done : bool false]
     [i : i64 start]
     (while (and (not done) (< i n))
@@ -11592,7 +11592,7 @@
                 data
                 (- (compiler-backend-cold-line-last data first e) 1)
                 58)))
-          (set! tail-call? (asm-prefix? data first e "call")))
+          (set! trailing-call? (asm-prefix? data first e "call")))
         (when
           (< first e)
           (if (asm-byte-is? data first 46)
@@ -11628,7 +11628,7 @@
                       (asm-eq? data (- last 4) last "%rsp")))
                   (set! stack? true))))))
         (set! i (+ e 1))))
-    (CompilerBackendWin64UnwindBody close close-end stack? tail-call?)))
+    (CompilerBackendWin64UnwindBody close close-end stack? trailing-call?)))
 
 ;; The `.xdata` label of `info`, interning it in the emission's table on first
 ;; use when `publish?` is true; the returned flag says the record is new and
@@ -11813,7 +11813,7 @@
                     ;; the function's `.pdata` range instead of at its end.
                     [close-text : String
                       (str_cat.str-cat
-                        (if body.tail-call?
+                        (if body.trailing-call?
                           "    ud2\n"
                           "")
                         (if (and pro.empty (not body.stack?))

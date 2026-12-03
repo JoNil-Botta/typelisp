@@ -10273,6 +10273,28 @@
                 (- (compiler-backend-peephole-record-end rec) s))))]
         (compiler-backend-tail-replace! v canonical text)))))
 
+;; True when `rec` holds only a standalone x86 prefix (`lock`/`rep*`)
+;; that modifies the following instruction line.
+(define (compiler-backend-tail-prefix-only-line?
+  [rec : (& rec be_state.CompilerBackendPeepholeLineRecord)]) : bool
+  (let
+    [span : AsmSpan (record-span rec)]
+    [s : i64 span.start]
+    [e : i64 span.end]
+    (while (and
+      (< s e)
+      (let
+        [b : i64 (asm-byte span.data s)]
+        (or (= b 32) (= b 9))))
+      (+= s 1))
+    (while (and
+      (> e s)
+      (let
+        [b : i64 (asm-byte span.data (- e 1))]
+        (or (= b 32) (= b 9))))
+      (-= e 1))
+    (and (< s e) (compiler-backend-outline-prefix-line? span.data s e))))
+
 (define (compiler-backend-tail-z1-eligible-insn?
   [v : (& v be_state.CompilerBackendPeepholeLineVec)]
   [index : i64]
@@ -10320,6 +10342,17 @@
         (while (and (< os span.end) (asm-byte-is? span.data os 32))
           (+= os 1))
         (and
+          (not
+            (and
+              (>= os span.end)
+              (compiler-backend-outline-prefix-line? span.data first me)))
+          (let
+            [prev : i64 (compiler-backend-tail-prev-live v index 0)]
+            (or
+              (< prev 0)
+              (not
+                (compiler-backend-tail-prefix-only-line?
+                  (& (array-ref v.lines prev))))))
           (all? [k (iterator.range first span.end)]
             (let
               [b : i64 (asm-byte span.data k)]
@@ -10528,17 +10561,67 @@
   [run-floors : (& run-floors (__tl_dyn-array i64))]
   [target-list : (& target-list (__tl_dyn-array i64))]
   [target-count : i64]
+  [by-label : (& by-label backend_label_i64_map.Map)]
   [anchor : i64]
   [body-floor : i64]
   [hi : i64]
   [home : arena.Arena]) : unit
   (let
     [hoist-seq : i64 0]
+    [target-head : backend_label_i64_map.Map
+      (backend_label_i64_map.with-capacity 8)]
+    [run-next : (__tl_dyn-array i64) (__tl_make-array i64 runs.len)]
+    [rk : i64 (- runs.len 1)]
+    (while (>= rk 0)
+      (let
+        [run : CompilerBackendTailRun (array-ref (tail_runs.slots runs) rk)]
+        (when
+          (= (array-ref v.live run.last) 1)
+          (let
+            [rec : (& v be_state.CompilerBackendPeepholeLineRecord)
+              (& (array-ref v.lines run.last))]
+            [span : AsmSpan (record-span rec)]
+            (when
+              (compiler-backend-tail-jmp? span.data span.start span.end)
+              (let
+                [target : i64
+                  (backend_label_i64_map.get-value-or
+                    by-label
+                    (compiler-backend-layout-hash
+                      span.data
+                      (+ span.start 8)
+                      span.end)
+                    -1)]
+                (when
+                  (and
+                    (>= target body-floor)
+                    (= (array-ref v.live target) 1)
+                    (compiler-backend-tail-alias-label?
+                      v
+                      target
+                      span.data
+                      (+ span.start 8)
+                      span.end))
+                  (set!
+                    (array-ref run-next rk)
+                    (backend_label_i64_map.get-value-or
+                      (& target-head)
+                      target
+                      0))
+                  (backend_label_i64_map.insert-ref!
+                    (&mut target-head)
+                    target
+                    (+ rk 1))))))))
+      (-= rk 1))
     (for [t (iterator.range 0 target-count)]
       (let
         [target : i64 (array-ref target-list t)]
+        [head : i64
+          (backend_label_i64_map.get-value-or (& target-head) target 0)]
         (when
           (and
+            (> head 0)
+            (> (array-ref run-next (- head 1)) 0)
             (>= target body-floor)
             (= (array-ref v.live target) 1)
             (let
@@ -10555,39 +10638,26 @@
             [arm-last : (__tl_dyn-array i64) (__tl_make-array i64 0)]
             [arm-floor : (__tl_dyn-array i64) (__tl_make-array i64 0)]
             [arm-count : i64 0]
-            (for [k (iterator.range 0 runs.len)]
+            [cur : i64 head]
+            (while (> cur 0)
               (let
+                [k : i64 (- cur 1)]
                 [run : CompilerBackendTailRun
                   (array-ref (tail_runs.slots runs) k)]
                 (when
                   (= (array-ref v.live run.last) 1)
-                  (let
-                    [rec : (& v be_state.CompilerBackendPeepholeLineRecord)
-                      (& (array-ref v.lines run.last))]
-                    [span : AsmSpan (record-span rec)]
-                    (when
-                      (and
-                        (compiler-backend-tail-jmp?
-                          span.data
-                          span.start
-                          span.end)
-                        (compiler-backend-tail-alias-label?
-                          v
-                          target
-                          span.data
-                          (+ span.start 8)
-                          span.end))
-                      (set!
-                        arm-last
-                        (compiler-backend-cold-grow-i64 arm-last arm-count))
-                      (set!
-                        arm-floor
-                        (compiler-backend-cold-grow-i64 arm-floor arm-count))
-                      (set! (array-ref arm-last arm-count) run.last)
-                      (set!
-                        (array-ref arm-floor arm-count)
-                        (array-ref run-floors k))
-                      (+= arm-count 1))))))
+                  (set!
+                    arm-last
+                    (compiler-backend-cold-grow-i64 arm-last arm-count))
+                  (set!
+                    arm-floor
+                    (compiler-backend-cold-grow-i64 arm-floor arm-count))
+                  (set! (array-ref arm-last arm-count) run.last)
+                  (set!
+                    (array-ref arm-floor arm-count)
+                    (array-ref run-floors k))
+                  (+= arm-count 1))
+                (set! cur (array-ref run-next k))))
             (when
               (>= arm-count 2)
               (let
@@ -11396,19 +11466,20 @@
             anchor
             body-floor
             hi
-            home))
-        (when
-          (and repeated? (> target-count 0))
-          (compiler-backend-tail-hoist-joins!
-            v
-            (& runs)
-            (& run-floors)
-            (& targets)
-            target-count
-            anchor
-            body-floor
-            hi
-            home))))))
+            home)
+          (when
+            (and repeated? (> target-count 0))
+            (compiler-backend-tail-hoist-joins!
+              v
+              (& runs)
+              (& run-floors)
+              (& targets)
+              target-count
+              (& by-label)
+              anchor
+              body-floor
+              hi
+              home)))))))
 
 (define (compiler-backend-tail-abort-site-follows?
   [v : (& v be_state.CompilerBackendPeepholeLineVec)]
@@ -22326,6 +22397,68 @@
         (+= d 1)))
     line))
 
+(define (compiler-backend-outline-tail-block-ok?
+  [bflags : i64]
+  [want-mask : i64]
+  [skip-loops? : bool]) : bool
+  (and
+    (has-bits? bflags want-mask)
+    (not (has-bits? bflags compiler-backend-outline-block-ineligible))
+    (not
+      (and
+        skip-loops?
+        (has-bits?
+          bflags
+          (bit-or
+            compiler-backend-outline-block-loop
+            compiler-backend-outline-block-cold-edge))))))
+
+(define (compiler-backend-outline-tail-home
+  [depths : (& outline_i64s.Vec)]
+  [canons : (& outline_i64s.Vec)]
+  [cand : i64]
+  [depth : i64]) : i64
+  (let
+    [home : i64 cand]
+    (while (>= (compiler-backend-outline-at depths home) depth)
+      (set! home (compiler-backend-outline-at canons home)))
+    home))
+
+(define (compiler-backend-outline-commit-tail!
+  [st : (&mut CompilerBackendOutline)]
+  [depths : (&mut outline_i64s.Vec)]
+  [canons : (&mut outline_i64s.Vec)]
+  [b : i64]
+  [best : i64]
+  [best-canon : i64]) : unit
+  (outline_i64s.set-ref! depths b best)
+  (outline_i64s.set-ref! canons b best-canon)
+  (let
+    [home : i64
+      (compiler-backend-outline-tail-home (& depths) (& canons) best-canon best)]
+    [anchor : i64 (compiler-backend-outline-suffix-line (& st) home best)]
+    (when
+      (= (compiler-backend-outline-at (& st.mark) anchor) 0)
+      (set! st.tails (+ st.tails 1))
+      (outline_i64s.set-ref! (&mut st.mark) anchor st.tails))
+    (let
+      [label : i64 (compiler-backend-outline-at (& st.mark) anchor)]
+      [at : i64 (compiler-backend-outline-at (& st.block-term) b)]
+      [d : i64 1]
+      (while (<= d best)
+        (when
+          (=
+            (compiler-backend-outline-at (& st.kind) at)
+            compiler-backend-outline-line-insn)
+          (outline_i64s.set-ref!
+            (&mut st.edit)
+            at
+            (if (= d best)
+              (+ 2 (* 4 label))
+              1))
+          (+= d 1))
+        (-= at 1)))))
+
 ;; osD: share block suffixes ending in `ret` or a tail `jmp` through a trie
 ;; keyed by (parent node, token); a node remembers the first block reaching it.
 (define (compiler-backend-outline-tails!
@@ -22344,16 +22477,10 @@
         [bflags : i64 (compiler-backend-outline-at (& st.block-flags) b)]
         (when
           (and
-            (has-bits? bflags compiler-backend-outline-block-tail)
-            (not (has-bits? bflags compiler-backend-outline-block-ineligible))
-            (not
-              (and
-                skip-loops?
-                (has-bits?
-                  bflags
-                  (bit-or
-                    compiler-backend-outline-block-loop
-                    compiler-backend-outline-block-cold-edge))))
+            (compiler-backend-outline-tail-block-ok?
+              bflags
+              compiler-backend-outline-block-tail
+              skip-loops?)
             (not
               (compiler-backend-outline-fn-skip?
                 (& st)
@@ -22415,41 +22542,18 @@
                           (-= line 1))))])))
             (when
               (> best 0)
-              (outline_i64s.set-ref! (&mut depths) b best)
-              (outline_i64s.set-ref! (&mut canons) b best-canon)
-              (let
-                [home : i64 best-canon]
-                (while (>= (compiler-backend-outline-at (& depths) home) best)
-                  (set! home (compiler-backend-outline-at (& canons) home)))
-                (let
-                  [anchor : i64
-                    (compiler-backend-outline-suffix-line (& st) home best)]
-                  (when
-                    (= (compiler-backend-outline-at (& st.mark) anchor) 0)
-                    (set! st.tails (+ st.tails 1))
-                    (outline_i64s.set-ref! (&mut st.mark) anchor st.tails))
-                  (let
-                    [label : i64
-                      (compiler-backend-outline-at (& st.mark) anchor)]
-                    [at : i64 (compiler-backend-outline-at (& st.block-term) b)]
-                    [d : i64 1]
-                    (while (<= d best)
-                      (when
-                        (=
-                          (compiler-backend-outline-at (& st.kind) at)
-                          compiler-backend-outline-line-insn)
-                        (outline_i64s.set-ref!
-                          (&mut st.edit)
-                          at
-                          (if (= d best)
-                            (+ 2 (* 4 label))
-                            1))
-                        (+= d 1))
-                      (-= at 1))))))))))))
+              (compiler-backend-outline-commit-tail!
+                st
+                (&mut depths)
+                (&mut canons)
+                b
+                best
+                best-canon))))))))
 
-;; Win64 epilogue-body instruction (`addq/leaq ..., %rsp`, `pop*`, `leave`):
-;; an intra-function jump to a shared epilogue must land at or before the start
-;; of the canonical epilogue, never after one of these instructions.
+;; Win64 epilogue-body instruction (`addq/leaq ..., %rsp`, `movq %rbp, %rsp`,
+;; `pop*`, `leave`): an intra-function jump to a shared epilogue must land at
+;; or before the start of the canonical epilogue, never after one of these
+;; instructions.
 (define (compiler-backend-outline-win64-epilogue-inst?
   [data : (Ptr u8)]
   [s : i64]
@@ -22457,6 +22561,7 @@
   (or
     (asm-prefix? data s e "pop")
     (asm-eq? data s e "leave")
+    (asm-eq? data s e "movq %rbp, %rsp")
     (and
       (asm-any? asm-prefix? data s e "addq " "leaq ")
       (> (- e s) 6)
@@ -22500,7 +22605,8 @@
 ;;   ran cross-function in `compiler-backend-outline-tails!`).
 ;; - On Win64 (COFF): shares intra-function `ret`, `jmp-out`, and `jmp-in`
 ;;   suffixes strictly within each function's single `.pdata` range, keeping
-;;   every shared epilogue landing at or before the canonical epilogue start.
+;;   every shared epilogue landing at or before the canonical epilogue start
+;;   and never splitting or jumping into the entry prologue block `blo`.
 (define (compiler-backend-outline-intra-tails!
   [st : (&mut CompilerBackendOutline)]
   [data : (Ptr u8)]
@@ -22525,9 +22631,13 @@
         [fflags : i64 (compiler-backend-outline-at (& st.fn-flags) f)]
         [blo : i64 (compiler-backend-outline-at (& st.fn-block) f)]
         [bhi : i64 (compiler-backend-outline-at (& st.fn-block) (+ f 1))]
+        [b-start : i64
+          (if (and coff? (has-bits? fflags compiler-backend-outline-fn-unwind))
+            (+ blo 1)
+            blo)]
         (when
           (and
-            (>= (- bhi blo) 2)
+            (>= (- bhi b-start) 2)
             (not
               (has-bits?
                 fflags
@@ -22536,43 +22646,25 @@
                   compiler-backend-outline-fn-numeric))))
           (let
             [elig : i64 0]
-            (for [b (iterator.range blo bhi)]
-              (let
-                [bf : i64 (compiler-backend-outline-at (& st.block-flags) b)]
-                (when
-                  (and
-                    (has-bits? bf want-mask)
-                    (not
-                      (has-bits? bf compiler-backend-outline-block-ineligible))
-                    (not
-                      (and
-                        skip-loops?
-                        (has-bits?
-                          bf
-                          (bit-or
-                            compiler-backend-outline-block-loop
-                            compiler-backend-outline-block-cold-edge)))))
-                  (+= elig 1))))
+            (for [b (iterator.range b-start bhi)]
+              (when
+                (compiler-backend-outline-tail-block-ok?
+                  (compiler-backend-outline-at (& st.block-flags) b)
+                  want-mask
+                  skip-loops?)
+                (+= elig 1)))
             (when
               (>= elig 2)
               (backend_label_i64_map.clear-ref! (&mut trie))
               (set! canon.len 0)
-              (for [b (iterator.range blo bhi)]
+              (for [b (iterator.range b-start bhi)]
                 (let
                   [bf : i64 (compiler-backend-outline-at (& st.block-flags) b)]
                   (when
-                    (and
-                      (has-bits? bf want-mask)
-                      (not
-                        (has-bits? bf compiler-backend-outline-block-ineligible))
-                      (not
-                        (and
-                          skip-loops?
-                          (has-bits?
-                            bf
-                            (bit-or
-                              compiler-backend-outline-block-loop
-                              compiler-backend-outline-block-cold-edge)))))
+                    (compiler-backend-outline-tail-block-ok?
+                      bf
+                      want-mask
+                      skip-loops?)
                     (let
                       [local-jmp? : bool
                         (has-bits? bf compiler-backend-outline-block-local-tail)]
@@ -22663,26 +22755,28 @@
                                           [ok? : bool
                                             (if (and coff? (not local-jmp?))
                                               (let
-                                                [cand-home : i64 c]
-                                                (while (>=
-                                                  (compiler-backend-outline-at
+                                                [cand-home : i64
+                                                  (compiler-backend-outline-tail-home
                                                     (& depths)
-                                                    cand-home)
-                                                  depth)
-                                                  (set!
-                                                    cand-home
-                                                    (compiler-backend-outline-at
-                                                      (& canons)
-                                                      cand-home)))
-                                                (not
-                                                  (compiler-backend-outline-win64-splits-epilogue?
-                                                    (& st)
-                                                    data
-                                                    cand-home
-                                                    (compiler-backend-outline-suffix-line
+                                                    (& canons)
+                                                    c
+                                                    depth)]
+                                                (and
+                                                  (not
+                                                    (compiler-backend-outline-win64-splits-epilogue?
                                                       (& st)
+                                                      data
                                                       cand-home
-                                                      depth))))
+                                                      (compiler-backend-outline-suffix-line
+                                                        (& st)
+                                                        cand-home
+                                                        depth)))
+                                                  (not
+                                                    (compiler-backend-outline-win64-splits-epilogue?
+                                                      (& st)
+                                                      data
+                                                      b
+                                                      line))))
                                               true)]
                                           (when
                                             ok?
@@ -22691,52 +22785,13 @@
                                     (-= line 1))))])))
                       (when
                         (> best 0)
-                        (outline_i64s.set-ref! (&mut depths) b best)
-                        (outline_i64s.set-ref! (&mut canons) b best-canon)
-                        (let
-                          [home : i64 best-canon]
-                          (while (>=
-                            (compiler-backend-outline-at (& depths) home)
-                            best)
-                            (set!
-                              home
-                              (compiler-backend-outline-at (& canons) home)))
-                          (let
-                            [anchor : i64
-                              (compiler-backend-outline-suffix-line
-                                (& st)
-                                home
-                                best)]
-                            (when
-                              (=
-                                (compiler-backend-outline-at (& st.mark) anchor)
-                                0)
-                              (set! st.tails (+ st.tails 1))
-                              (outline_i64s.set-ref!
-                                (&mut st.mark)
-                                anchor
-                                st.tails))
-                            (let
-                              [label : i64
-                                (compiler-backend-outline-at (& st.mark) anchor)]
-                              [at : i64
-                                (compiler-backend-outline-at
-                                  (& st.block-term)
-                                  b)]
-                              [d : i64 1]
-                              (while (<= d best)
-                                (when
-                                  (=
-                                    (compiler-backend-outline-at (& st.kind) at)
-                                    compiler-backend-outline-line-insn)
-                                  (outline_i64s.set-ref!
-                                    (&mut st.edit)
-                                    at
-                                    (if (= d best)
-                                      (+ 2 (* 4 label))
-                                      1))
-                                  (+= d 1))
-                                (-= at 1)))))))))))))))))
+                        (compiler-backend-outline-commit-tail!
+                          st
+                          (&mut depths)
+                          (&mut canons)
+                          b
+                          best
+                          best-canon)))))))))))))
 
 ;; An independently entered tail starts at a local label immediately after
 ;; a terminating block. Require contiguous plain instructions, so directives

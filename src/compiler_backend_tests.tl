@@ -11272,6 +11272,192 @@ high:
         (asm-lacks? z1-out "    jmp .Lz1_join\n"))
       "Z1 hoists nested common suffixes before an unconditional-terminator join with zero extra jumps")))
 
+(test
+  peephole-outline-win64-no-split-epilogue
+  (let
+    [win-addq : String
+      (str_cat.str-cat
+        "win_ep_addq:\n    pushq %rbx\n    subq $40, %rsp\n"
+        "    testl %ecx, %ecx\n    jne .La_addq\n"
+        "    addq $40, %rsp\n    jmp .La_pop_only\n"
+        ".La_pop_only:\n    popq %rbx\n    popq %rsi\n    popq %rdi\n"
+        "    popq %r12\n    popq %r13\n    ret\n"
+        ".La_addq:\n    movl $2, %eax\n    addq $40, %rsp\n"
+        "    popq %rbx\n    popq %rsi\n    popq %rdi\n"
+        "    popq %r12\n    popq %r13\n    ret\n"
+        ".L_tl_seh_end_0:\n    .pushsection .pdata,\"dr\"\n"
+        "    .rva win_ep_addq, .L_tl_seh_end_0, .L_tl_xdata_0\n"
+        "    .popsection\n")]
+    [win-movq : String
+      (str_cat.str-cat
+        "win_ep_movq:\n    pushq %rbp\n    movq %rsp, %rbp\n"
+        "    testl %ecx, %ecx\n    jne .Lb_movq\n"
+        "    movq %rbp, %rsp\n    jmp .Lb_pop_only\n"
+        ".Lb_pop_only:\n    popq %rbx\n    popq %rsi\n    popq %rdi\n"
+        "    popq %r12\n    popq %rbp\n    ret\n"
+        ".Lb_movq:\n    movl $3, %eax\n    movq %rbp, %rsp\n"
+        "    popq %rbx\n    popq %rsi\n    popq %rdi\n"
+        "    popq %r12\n    popq %rbp\n    ret\n"
+        ".L_tl_seh_end_1:\n    .pushsection .pdata,\"dr\"\n"
+        "    .rva win_ep_movq, .L_tl_seh_end_1, .L_tl_xdata_1\n"
+        "    .popsection\n")]
+    [win-both : String
+      (str_cat.str-cat
+        "win_ep_both:\n    pushq %rbp\n    movq %rsp, %rbp\n"
+        "    testl %ecx, %ecx\n    jne .Lc_2\n"
+        "    movl $1, %eax\n    movq %rbp, %rsp\n"
+        "    popq %rbx\n    popq %rsi\n    popq %rdi\n"
+        "    popq %r12\n    popq %rbp\n    ret\n"
+        ".Lc_2:\n    movl $2, %eax\n    addq $40, %rsp\n"
+        "    popq %rbx\n    popq %rsi\n    popq %rdi\n"
+        "    popq %r12\n    popq %rbp\n    ret\n"
+        ".L_tl_seh_end_2:\n    .pushsection .pdata,\"dr\"\n"
+        "    .rva win_ep_both, .L_tl_seh_end_2, .L_tl_xdata_2\n"
+        "    .popsection\n")]
+    [out-addq : String
+      (be_peephole.compiler-backend-machine-outline
+        (string.copy (& win-addq))
+        true
+        true)]
+    [out-movq : String
+      (be_peephole.compiler-backend-machine-outline
+        (string.copy (& win-movq))
+        true
+        true)]
+    [out-both : String
+      (be_peephole.compiler-backend-machine-outline
+        (string.copy (& win-both))
+        true
+        true)]
+    (test.assert-true
+      (and
+        (asm-lacks? out-addq ".L_tl_tail_")
+        (asm-has? out-addq "    addq $40, %rsp\n    popq %rbx\n"))
+      "Win64 intra-tails never splits addq %rsp epilogue into addq + jmp .L_tl_tail_")
+    (test.assert-true
+      (and
+        (asm-lacks? out-movq ".L_tl_tail_")
+        (asm-has? out-movq "    movq %rbp, %rsp\n    popq %rbx\n"))
+      "Win64 intra-tails never splits movq %rbp, %rsp epilogue into movq + jmp .L_tl_tail_")
+    (test.assert-true
+      (and
+        (asm-lacks? out-both ".L_tl_tail_")
+        (asm-has? out-both "    movq %rbp, %rsp\n    popq %rbx\n")
+        (asm-has? out-both "    addq $40, %rsp\n    popq %rbx\n"))
+      "Win64 intra-tails never splits mismatched movq/addq epilogues on either block")))
+
+(test
+  peephole-outline-win64-no-prologue-jump-in
+  (let
+    [win-pro-local : String
+      (str_cat.str-cat
+        "win_pro_local:\n    pushq %rbp\n    movq %rsp, %rbp\n"
+        "    subq $48, %rsp\n    movdqu %xmm6, 16(%rsp)\n"
+        "    movl $1, %eax\n    jmp .Lp_done\n"
+        ".Lp_alt:\n    movq %rsp, %rbp\n    subq $48, %rsp\n"
+        "    movdqu %xmm6, 16(%rsp)\n    movl $1, %eax\n"
+        "    jmp .Lp_done\n"
+        ".Lp_done:\n    movdqu 16(%rsp), %xmm6\n    addq $48, %rsp\n"
+        "    popq %rbp\n    ret\n"
+        ".L_tl_seh_end_0:\n    .pushsection .pdata,\"dr\"\n"
+        "    .rva win_pro_local, .L_tl_seh_end_0, .L_tl_xdata_0\n"
+        "    .popsection\n")]
+    [win-pro-ret : String
+      (str_cat.str-cat
+        "win_pro_ret:\n    pushq %rbp\n    movq %rsp, %rbp\n"
+        "    movdqu %xmm6, (%rsp)\n    movl $1, %eax\n"
+        "    popq %rbp\n    ret\n"
+        ".Lr_alt:\n    movq %rsp, %rbp\n    movdqu %xmm6, (%rsp)\n"
+        "    movl $1, %eax\n    popq %rbp\n    ret\n"
+        ".L_tl_seh_end_1:\n    .pushsection .pdata,\"dr\"\n"
+        "    .rva win_pro_ret, .L_tl_seh_end_1, .L_tl_xdata_1\n"
+        "    .popsection\n")]
+    [out-local : String
+      (be_peephole.compiler-backend-machine-outline
+        (string.copy (& win-pro-local))
+        true
+        true)]
+    [out-ret : String
+      (be_peephole.compiler-backend-machine-outline
+        (string.copy (& win-pro-ret))
+        true
+        true)]
+    (test.assert-true
+      (and
+        (asm-lacks? out-local ".L_tl_tail_")
+        (asm-has?
+          out-local
+          "win_pro_local:\n    pushq %rbp\n    movq %rsp, %rbp\n    subq $48, %rsp\n    movdqu %xmm6, 16(%rsp)\n"))
+      "Win64 intra-tails skips entry block blo on local-jmp so no .L_tl_tail_ enters prologue")
+    (test.assert-true
+      (and
+        (asm-lacks? out-ret ".L_tl_tail_")
+        (asm-has?
+          out-ret
+          "win_pro_ret:\n    pushq %rbp\n    movq %rsp, %rbp\n    movdqu %xmm6, (%rsp)\n"))
+      "Win64 intra-tails skips entry block blo on ret so movq/movdqu prologue saves stay intact")))
+
+(test
+  peephole-tail-z1-rejects-standalone-prefix
+  (let
+    [z1-lock-asym : String
+      (str_cat.str-cat
+        "z1_lock_asym:\n    cmpl $1, %edi\n    je .Lla_a\n"
+        "    cmpl $2, %edi\n    je .Lla_b\n    ret\n"
+        ".Lla_a:\n    movl $10, %eax\n    lock\n    addq $1, (%rdi)\n"
+        "    jmp .Lla_join\n"
+        ".Lla_b:\n    movl $20, %eax\n    addq $1, (%rdi)\n"
+        "    jmp .Lla_join\n"
+        ".Lla_dead:\n    ret\n"
+        ".Lla_join:\n    ret\n")]
+    [z1-lock-sym : String
+      (str_cat.str-cat
+        "z1_lock_sym:\n    cmpl $1, %edi\n    je .Lls_a\n"
+        "    cmpl $2, %edi\n    je .Lls_b\n    ret\n"
+        ".Lls_a:\n    movl $10, %eax\n    lock\n    addq $1, (%rdi)\n"
+        "    jmp .Lls_join\n"
+        ".Lls_b:\n    movl $20, %eax\n    lock\n    addq $1, (%rdi)\n"
+        "    jmp .Lls_join\n"
+        ".Lls_dead:\n    ret\n"
+        ".Lls_join:\n    ret\n")]
+    [z1-rep-sym : String
+      (str_cat.str-cat
+        "z1_rep_sym:\n    cmpl $1, %edi\n    je .Lrs_a\n"
+        "    cmpl $2, %edi\n    je .Lrs_b\n    ret\n"
+        ".Lrs_a:\n    movl $10, %eax\n    rep\n    movsq\n"
+        "    jmp .Lrs_join\n"
+        ".Lrs_b:\n    movl $20, %eax\n    rep\n    movsq\n"
+        "    jmp .Lrs_join\n"
+        ".Lrs_dead:\n    ret\n"
+        ".Lrs_join:\n    ret\n")]
+    [out-asym : String (compiler-backend-tail-test-stream (& z1-lock-asym))]
+    [out-sym : String (compiler-backend-tail-test-stream (& z1-lock-sym))]
+    [out-rep : String (compiler-backend-tail-test-stream (& z1-rep-sym))]
+    (test.assert-true
+      (and
+        (string.eq
+          (& out-asym)
+          (compiler-backend-tail-test-buffer (& z1-lock-asym)))
+        (asm-lacks? out-asym ".Lhoist_")
+        (asm-has? out-asym "    lock\n    addq $1, (%rdi)\n    jmp .Lla_join\n"))
+      "Z1 never hoists addq away from a preceding standalone lock prefix")
+    (test.assert-true
+      (and
+        (string.eq
+          (& out-sym)
+          (compiler-backend-tail-test-buffer (& z1-lock-sym)))
+        (asm-lacks? out-sym ".Lhoist_")
+        (asm-has? out-sym "    lock\n    addq $1, (%rdi)\n    jmp .Lls_join\n"))
+      "Z1 rejects standalone lock prefix and its following instruction on both arms")
+    (test.assert-true
+      (and
+        (string.eq
+          (& out-rep)
+          (compiler-backend-tail-test-buffer (& z1-rep-sym)))
+        (asm-lacks? out-rep ".Lhoist_")
+        (asm-has? out-rep "    rep\n    movsq\n    jmp .Lrs_join\n"))
+      "Z1 rejects standalone rep prefix and its following instruction")))
+
 ;; COLD-1: the render moves each abort stub behind its function and inverts
 ;; the check's branch; a guard that is not a pure abort stub stays inline.
 (define (compiler-backend-cold-split-source) : String

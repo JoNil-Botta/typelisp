@@ -140827,6 +140827,7 @@
   [lease : (& lease (typed.TypedBodyLease intern))]
   [table : (& table TcSelectedTypeTable)]
   [container : ast.AstType]
+  [view? : bool]
   [name : i64]
   [lifetimes : ast.AstLifetimeList]
   [declaration : i64]) : ownership_normalize.OwnershipNormalizeProduct
@@ -140867,7 +140868,9 @@
             [(ResultTcField.Err _) (return empty)])]
         ;; A field of a view is itself a view (a Copy part of the view's
         ;; copy, or a view of a move-only part); a part a view cannot tag
-        ;; keeps the struct unshaped.
+        ;; keeps the struct unshaped. A container whose class carries no loan
+        ;; (an arena region tag, which the graph erases) is the owned struct,
+        ;; whose parts are its own (#9509).
         [field-ty : ast.AstType
           (tc-project-from-region-container
             (tc-global-shared-view container)
@@ -140875,6 +140878,7 @@
         [_view-part : unit
           (when
             (and
+              view?
               (match (& container)
                 [(ast.AstType.Region _ _) true]
                 [_ false])
@@ -141034,6 +141038,8 @@
       (match (typed.typed-type-value-at! store lease container)
         [(typed.TypedTypeValueResult.Ok value) (tc-resolve-type ctx value)]
         [(typed.TypedTypeValueResult.Err _) ast.AstType.Never])]
+    ;; Whether the container's class carries loans (a reference, view or holder).
+    [view? : bool (> (array-ref table.classes container).reference 0)]
     ;; A region-tagged view of a struct has the struct's fields as views.
     [stripped : ast.AstType
       (tc-selected-layout-type ctx (tc-global-shared-view ty))]
@@ -141045,6 +141051,7 @@
           lease
           table
           (tc-global-shared-view ty)
+          view?
           name
           (ast.ast-lifetime-list-new)
           declaration)]
@@ -141055,6 +141062,7 @@
           lease
           table
           (tc-global-shared-view ty)
+          view?
           name
           (ast.ast-lifetime-list-box-shared-view lifetimes)
           declaration)]

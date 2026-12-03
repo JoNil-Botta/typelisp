@@ -26012,56 +26012,60 @@
               unit))))]
     [_ unit]))
 
-(define (compiler-reg-arg-pref-array-at!
+;; TRUE for an argument after which positions no longer count one GP register
+;; each: a register group (two words), or a float where the GP and XMM banks
+;; count independently (SysV). With shared positions (Win64) a float only
+;; takes its own position.
+(define (compiler-reg-arg-pref-stop?
   [target-abi : cabi.CompilerRegTargetAbi]
   [convention : cabi.CompilerCallConvention]
-  [pool : (& CompilerRegIdSeq)]
-  [values : (& (__tl_dyn-array ir.CompilerIrValue))]
-  [i : i64]
-  [limit : i64]
-  [pos : i64]
-  [prefs : (&mut prefs (__tl_dyn-array i64))]
-  [parents : (& parents (__tl_dyn-array i64))]) : unit
-  (unless
-    (>= i limit)
-    (compiler-reg-arg-pref-value!
-      target-abi
-      convention
-      pool
-      (& (array-ref values i))
-      pos
-      prefs
-      parents)
-    (compiler-reg-arg-pref-array-at!
-      target-abi
-      convention
-      pool
-      values
-      (+ i 1)
-      limit
-      (+ pos 1)
-      prefs
-      parents)))
-
-;; FALSE for an argument that is not one GP word -- a float or a register
-;; group -- where the one-register-per-argument position count stops holding.
-(define (compiler-reg-arg-pref-one-word?
   [type-segment-bases : i64]
   [value : (& ir.CompilerIrValue)]
   [types : CompilerRegVarTypes]) : bool
-  (and
-    (not (compiler-reg-call-arg-float? value types))
+  (if (compiler-reg-call-arg-float? value types)
+    (cabi.compiler-abi-arg-banks-independent? target-abi convention)
     (match value
       [(Var id)
         (match (compiler-reg-var-types-lookup types id)
           [(Some ty)
-            (not
-              (compiler-reg-type-register-group?
-                type-segment-bases
-                (& (compiler-reg-var-types-representations types))
-                (& ty)))]
-          [(No) true])]
-      [_ true])))
+            (compiler-reg-type-register-group?
+              type-segment-bases
+              (& (compiler-reg-var-types-representations types))
+              (& ty))]
+          [(No) false])]
+      [_ false])))
+
+;; Records the preference of a GP arg `value` at position `pos`; TRUE when the
+;; positions after it still count one GP register each.
+(define (compiler-reg-arg-pref-one!
+  [target-abi : cabi.CompilerRegTargetAbi]
+  [type-segment-bases : i64]
+  [types : CompilerRegVarTypes]
+  [convention : cabi.CompilerCallConvention]
+  [pool : (& CompilerRegIdSeq)]
+  [value : (& ir.CompilerIrValue)]
+  [pos : i64]
+  [prefs : (&mut prefs (__tl_dyn-array i64))]
+  [parents : (& parents (__tl_dyn-array i64))]) : bool
+  (if (compiler-reg-arg-pref-stop?
+    target-abi
+    convention
+    type-segment-bases
+    value
+    types)
+    false
+    (begin
+      (unless
+        (compiler-reg-call-arg-float? value types)
+        (compiler-reg-arg-pref-value!
+          target-abi
+          convention
+          pool
+          value
+          pos
+          prefs
+          parents))
+      true)))
 
 (define (compiler-reg-arg-pref-args-at!
   [target-abi : cabi.CompilerRegTargetAbi]
@@ -26073,69 +26077,66 @@
   [start : i64]
   [prefs : (&mut prefs (__tl_dyn-array i64))]
   [parents : (& parents (__tl_dyn-array i64))]) : unit
-  ;; Positions count one GP register per argument, which holds only up to the
-  ;; first argument that is not a single GP word (a register group takes two,
-  ;; a float takes another bank): preferences stop there.
+  ;; Positions count one GP register per argument up to the first argument
+  ;; where that stops holding (compiler-reg-arg-pref-stop?): preferences stop
+  ;; there.
   (match args
     [(Nil) unit]
     [(One a)
-      (when
-        (compiler-reg-arg-pref-one-word? type-segment-bases (& a) types)
-        (compiler-reg-arg-pref-value!
-          target-abi
-          convention
-          pool
-          (& a)
-          start
-          prefs
-          parents))]
+      (let
+        [_more : bool
+          (compiler-reg-arg-pref-one!
+            target-abi
+            type-segment-bases
+            types
+            convention
+            pool
+            (& a)
+            start
+            prefs
+            parents)]
+        unit)]
     [(Two pair)
       (when
-        (compiler-reg-arg-pref-one-word?
-          type-segment-bases
-          (& pair.first)
-          types)
-        (compiler-reg-arg-pref-value!
+        (compiler-reg-arg-pref-one!
           target-abi
+          type-segment-bases
+          types
           convention
           pool
           (& pair.first)
           start
           prefs
           parents)
-        (when
-          (compiler-reg-arg-pref-one-word?
-            type-segment-bases
-            (& pair.second)
-            types)
-          (compiler-reg-arg-pref-value!
-            target-abi
-            convention
-            pool
-            (& pair.second)
-            (+ start 1)
-            prefs
-            parents)))]
+        (let
+          [_more : bool
+            (compiler-reg-arg-pref-one!
+              target-abi
+              type-segment-bases
+              types
+              convention
+              pool
+              (& pair.second)
+              (+ start 1)
+              prefs
+              parents)]
+          unit))]
     [(or (Array values) (Sret values _))
       (let
-        [limit : i64 0]
+        [i : i64 0]
         (while (and
-          (< limit (array-length values))
-          (compiler-reg-arg-pref-one-word?
+          (< i (array-length values))
+          (compiler-reg-arg-pref-one!
+            target-abi
             type-segment-bases
-            (& (array-ref values limit))
-            types))
-          (+= limit 1))
-        (compiler-reg-arg-pref-array-at!
-          target-abi
-          convention
-          pool
-          (& values)
-          0
-          limit
-          start
-          prefs
-          parents))]))
+            types
+            convention
+            pool
+            (& (array-ref values i))
+            (+ start i)
+            prefs
+            parents))
+          (+= i 1)))]))
 
 (define (compiler-reg-arg-pref-args!
   [target-abi : cabi.CompilerRegTargetAbi]
@@ -27984,7 +27985,8 @@
 ;; r_k is callee-saved or a caller-saved pair register over an interval that
 ;; spans no call, and no other value holding r_k interferes with it. Pair
 ;; members of the same component hold the word's own value after the Pack, so
-;; they never conflict.
+;; they never conflict: the caller rehomes only single-def pack destinations,
+;; and members join a component only through single-def movs.
 (define (compiler-reg-group-pair-pack-word-target-ok? [reg : i64]) : bool
   (or
     (= reg cabi.compiler-reg-id-r8)
@@ -28271,16 +28273,11 @@
             [conflicts : (__tl_dyn-array i64) (__tl_make-array i64 vars)]
             [component : (__tl_dyn-array bool) (__tl_make-array bool vars)]
             [one : (__tl_dyn-array i64) (__tl_make-array i64 1)]
-            [pack-words : (__tl_dyn-array i64)
-              (compiler-reg-group-pair-pack-words (& blocks) group-vars vars)]
-            [class-sizes : (__tl_dyn-array i64)
-              (compiler-reg-coalesce-class-sizes coalesce-parents vars)]
-            [copy-shared : (__tl_dyn-array bool)
-              (compiler-reg-copy-endpoints-sharing-register
-                moves
-                (& blocks)
-                assignments
-                vars)]
+            ;; Built on the first pair placed: most functions place none.
+            [rehome-ready : bool false]
+            [pack-words : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+            [class-sizes : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+            [copy-shared : (__tl_dyn-array bool) (__tl_make-array bool 0)]
             (compiler-reg-group-pair-link-members!
               group-vars
               (&mut parents)
@@ -28332,7 +28329,38 @@
                         [(Some location)
                           (match location
                             [(RegisterPair r0 r1)
-                              (for [k (iterator.range 0 2)]
+                              ;; A redefined pack destination (O0/O1 IR movs
+                              ;; into group vars) can hold another value in
+                              ;; the pair while the word is still live.
+                              (when
+                                (and
+                                  (= (array-ref def-counts w) 1)
+                                  (not rehome-ready))
+                                (set!
+                                  pack-words
+                                  (compiler-reg-group-pair-pack-words
+                                    (& blocks)
+                                    group-vars
+                                    vars))
+                                (set!
+                                  class-sizes
+                                  (compiler-reg-coalesce-class-sizes
+                                    coalesce-parents
+                                    vars))
+                                (set!
+                                  copy-shared
+                                  (compiler-reg-copy-endpoints-sharing-register
+                                    moves
+                                    (& blocks)
+                                    assignments
+                                    vars))
+                                (set! rehome-ready true))
+                              (for [k
+                                (iterator.range
+                                  0
+                                  (if (= (array-ref def-counts w) 1)
+                                    2
+                                    0))]
                                 (compiler-reg-group-pair-pack-word-rehome!
                                   assignments
                                   (& index)

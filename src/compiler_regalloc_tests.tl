@@ -19464,3 +19464,48 @@
   (test.assert-true
     (compiler-reg-group-call-scalar-arg-csr?)
     "a call-spanning scalar argument of a group call takes a callee-saved register"))
+
+;; ---------------------------------------------------------------------------
+;; Pack-word re-homing skips a redefined pack destination.
+;; ---------------------------------------------------------------------------
+;; %3 is packed from %2 and later redefined by a mov (O0/O1 IR): after the mov
+;; the pair holds %5's words while %2 is still read, so %2 must not move into
+;; the pair's word-0 register. %3 spans the use_i64 call, so it takes a
+;; callee-saved pair that word re-homing could otherwise reach.
+(define (compiler-reg-pack-word-redefined-dst-function) : ir.CompilerIrFunction
+  (irt.func
+    "function @pack_redef(s=%0:String, n=%1:i64) -> i64 vars 9 {
+     entry:
+       %2 = add %1, 1 : i64
+       %3 = pack [%2, %1] : String
+       %4 = call use_i64(%1) : i64
+       %8 = call use_group(%3) : i64
+       %5 = pack [%4, %8] : String
+       %3 = mov %5 : String
+       %6 = call use_group(%3) : i64
+       %7 = add %6, %2 : i64
+       return %7
+     }"))
+
+(define (compiler-reg-pack-word-redefined-dst-ok?) : bool
+  (let
+    [func : ir.CompilerIrFunction
+      (compiler-reg-pack-word-redefined-dst-function)]
+    (match (reg.compiler-reg-plan-function-scalar (& func))
+      [(Plan assignments _ _ _ _)
+        (match (reg.compiler-reg-assignment-lookup assignments 3)
+          [(Some pair)
+            (match pair
+              [(RegisterPair r0 _)
+                (not
+                  (reg.compiler-reg-location-register?
+                    (& (reg.compiler-reg-assignment-lookup assignments 2))
+                    r0))]
+              [_ true])]
+          [(No) true])])))
+
+(test
+  regalloc-pack-word-redefined-dst
+  (test.assert-true
+    (compiler-reg-pack-word-redefined-dst-ok?)
+    "a redefined pack destination never takes its word's register"))

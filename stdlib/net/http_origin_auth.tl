@@ -206,52 +206,35 @@
   (AuthRetry wire.AuthFrame (:owned))
   (AuthReject wire.AuthFailure))
 
-;: A proxy challenge is unsupported by the direct-origin driver.
-(define (proxy-response? [head : (& http.HttpResponseHead)]) : bool
-  (let
-    [name : String "proxy-authenticate"]
-    (or
-      (= head.status.code 407)
-      (>=
-        (http.headers-find (& head.headers) (byte_buf.str-as-bytes (& name)))
-        0))))
-
-;: Require the action and body capability to permit the same retry.
-(define (retry-action-matches?
-  [action : (& redirect.HttpRedirectBodyAction)]
-  [capability : (& (source.HttpBodyCapability input))]) : bool
-  (match capability
-    [(HttpBodyNoBody)
-      (match action
-        [(or (HttpRedirectBodyNone) (HttpRedirectBodyDrop)) true]
-        [_ false])]
-    [(HttpBodyTrivialZero)
-      (match action
-        [(HttpRedirectBodyEmptyFixed) true]
-        [_ false])]
-    [(HttpBodyReplay replay)
-      (match action
-        [(HttpRedirectBodyReplay token)
-          (source.body-replay-token-eq? token (source.body-replay-token replay))]
-        [_ false])]
-    [_ false]))
+;: Choose the checked request for a direct challenge or a planner-approved redirect.
+(defenum AuthTarget
+  (:lifetimes r)
+  (AuthDirect
+    (& r redirect.HttpRedirectRequest)
+    (& r redirect.HttpRedirectBodyAction))
+  (AuthRedirect (& r redirect.HttpRedirectExchange)))
 
 ;: Consume the challenge response before any callback. A retry frame can only
 ;: be created from a matching request identity, checked framing and replay evidence.
-(define (authorize
+(define (authorize-target
   [state : (&mut state AuthSession)]
-  [request : (& r redirect.HttpRedirectRequest)]
-  [action : (& r redirect.HttpRedirectBodyAction)]
-  [capability : (& (source.HttpBodyCapability input))]
-  [approved? : bool]
+  [target : (AuthTarget r)]
   [mode : exchange.HttpExchangeRequestMode]
   [body : exchange.HttpExchangeBody]
   [callbacks : (& AuthCallbacks)]) : AuthDecision
   (let
     [limits : DriverLimits (clone.deep state.limits)]
+    [request : (& r redirect.HttpRedirectRequest)
+      (match target
+        [(AuthDirect request _) request]
+        [(AuthRedirect plan) (& plan.request)])]
+    [action : (& r redirect.HttpRedirectBodyAction)
+      (match target
+        [(AuthDirect _ action) action]
+        [(AuthRedirect plan) (& plan.body-action)])]
     [head (exchange.exchange-response-head (& body))]
     (when
-      (proxy-response? head)
+      (wire.proxy-response? head)
       (exchange.exchange-abandon-body body)
       (return (AuthReject (wire.ProxyUnsupported))))
     (when (!= head.status.code 401) (return (AuthReturn body)))
@@ -271,10 +254,9 @@
             [prepared
               (wire.approved-head
                 request
-                (exchange.response-request-plan (& response))
-                capability
+                (& response)
+                action
                 limits.exchange
-                (exchange.response-trailer-policy (& response))
                 mode)]
             [parsed
               (auth.parse-challenges
@@ -293,7 +275,9 @@
         [(ReplayRequired) (AuthReject (wire.BodyReplayRequired))]
         [(Approved prepared)
           (unless
-            (and approved? (retry-action-matches? action capability))
+            (match target
+              [(AuthRedirect plan) (wire.approved-redirect? plan)]
+              [_ true])
             (return (AuthReject (wire.TargetMismatch))))
           (match (tuple-ref decision 1)
             [(ErrHttpAuthParse _) (AuthReject (wire.MalformedChallenges))]
@@ -341,6 +325,16 @@
                       [(InvalidCredential) (AuthReject (wire.InvalidValue))]
                       [(CredentialLimit) (AuthReject (wire.ValueTooLarge))]
                       [(FrameReady frame) (AuthRetry frame)])]))])]))))
+
+;: Authorize a challenged request driven directly by the caller.
+(define (authorize
+  [state : (&mut AuthSession)]
+  [request : (& r redirect.HttpRedirectRequest)]
+  [action : (& r redirect.HttpRedirectBodyAction)]
+  [mode : exchange.HttpExchangeRequestMode]
+  [body : exchange.HttpExchangeBody]
+  [callbacks : (& AuthCallbacks)]) : AuthDecision
+  (authorize-target state (AuthDirect request action) mode body callbacks))
 
 ;: Send one checked source attempt using the session's shared fuel.
 (define (send-public-source
@@ -407,25 +401,20 @@
   [plan : (& plan redirect.HttpRedirectExchange)]
   [body : exchange.HttpExchangeBody]
   [callbacks : (& AuthCallbacks)]) : AuthResult
-  (let
-    [capability (redirect.manual-body-capability (& plan.request.body-plan))]
-    (match (authorize
-      state
-      (& plan.request)
-      (& plan.body-action)
-      (& capability)
-      (wire.approved-redirect? plan)
-      (match (& plan.request.body-plan)
-        [(HttpRequestPlanFixed 0) (exchange.ExchangeEmptyFixed)]
-        [_ (exchange.ExchangeBodyless)])
-      body
-      callbacks)
-      [(AuthReturn stream) (AuthenticatedResponse state.attempt stream)]
-      [(AuthReject reason) (AuthStopped state.attempt reason)]
-      [(AuthRetry frame)
-        (match (send-approved state (& plan.request) frame callbacks)
-          [(RoundFailed reason) (AuthStopped state.attempt reason)]
-          [(RoundResponse stream) (authenticate state plan stream callbacks)])])))
+  (match (authorize-target
+    state
+    (AuthRedirect plan)
+    (match (& plan.request.body-plan)
+      [(HttpRequestPlanFixed 0) (exchange.ExchangeEmptyFixed)]
+      [_ (exchange.ExchangeBodyless)])
+    body
+    callbacks)
+    [(AuthReturn stream) (AuthenticatedResponse state.attempt stream)]
+    [(AuthReject reason) (AuthStopped state.attempt reason)]
+    [(AuthRetry frame)
+      (match (send-approved state (& plan.request) frame callbacks)
+        [(RoundFailed reason) (AuthStopped state.attempt reason)]
+        [(RoundResponse stream) (authenticate state plan stream callbacks)])]))
 
 ;: A version-one machine-event payload. Every text field is module-owned.
 ;: No API accepts a peer string, URL, credential, or provider message here.

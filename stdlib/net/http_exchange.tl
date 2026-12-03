@@ -278,6 +278,7 @@
   (:cleanup close-body-cursor)
   (identity String (:opaque))
   (request-plan http.HttpRequestBodyPlan (:opaque))
+  (source-origin source.HttpBodyAttemptOrigin (:opaque))
   (trailer-policy policy.HttpTrailerPolicy (:opaque))
   (connection HttpExchangeConnection (:opaque) (:owned))
   (head http.HttpResponseHead (:opaque))
@@ -759,6 +760,12 @@
     http.HttpRequestBodyPlan)
   (& response.cursor.request-plan))
 
+;: Inspect the factory provenance of the source that produced this response.
+(define (response-source-origin [response : (& HttpExchangeBody)]) : source.HttpBodyAttemptOrigin
+  (match (& response.cursor.source-origin)
+    [(HttpBodyIndependentAttempt) (source.HttpBodyIndependentAttempt)]
+    [(HttpBodyFactoryAttempt token) (source.HttpBodyFactoryAttempt token)]))
+
 ;: Copy the response trailer policy for the next exchange in this request.
 (define (response-trailer-policy [response : (& HttpExchangeBody)]) : policy.HttpTrailerPolicy
   (policy.clone-http-trailer-policy (& response.cursor.trailer-policy)))
@@ -1098,6 +1105,7 @@
                 (HttpExchangeBodyCursor
                   pending.identity
                   pending.request-plan
+                  (source.HttpBodyIndependentAttempt)
                   pending.trailer-policy
                   pending.connection
                   response
@@ -1568,6 +1576,9 @@
         head
         (HttpExchangeSourcePending next driver))]
     [(HttpExchangeResponse stream)
+      (set!
+        stream.cursor.source-origin
+        (source.body-source-origin (& driver.attempt)))
       (HttpExchangeSourceResponse stream (retire-source driver))]
     [(HttpExchangeHeadFailed error)
       (HttpExchangeSourceFailed error (retire-source driver))]))

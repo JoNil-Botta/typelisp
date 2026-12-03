@@ -12,7 +12,6 @@
 ;# Usage: `(import stdlib.net.http_redirect)`.
 (import stdlib.byte_buf)
 (import stdlib.iterator)
-(import stdlib.clone)
 (import stdlib.net.http_body_source as source)
 (import stdlib.net.http_head_codec as codec)
 (import stdlib.net.http_types as http)

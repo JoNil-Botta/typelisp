@@ -443,7 +443,7 @@
       (chain.ChainDeadline 10 now-ms)
       (auth.AuthCallbacks provide open-wire control))))
 
-(define (exercise [mode : Case]) : chain.ChainStep
+(define (reset-fixture [mode : Case]) : unit
   (set! scenario mode)
   (set! opened 0)
   (set! closed 0)
@@ -456,7 +456,10 @@
   (set! source-closes 0)
   (set! factory-closes 0)
   (set! source-at 0)
-  (set! clock 0)
+  (set! clock 0))
+
+(define (exercise [mode : Case]) : chain.ChainStep
+  (reset-fixture mode)
   (let
     [request (fixture-request)]
     [plan (http.clone-http-request-body-plan (& request.body-plan))]
@@ -665,6 +668,117 @@
       1)
     "recipe cleanup on refusal"))
 
+(define (binding-factory [descriptor : (source.HttpBodyDescriptor input)]) : (source.HttpBodyFactory
+    input)
+  (match (unsafe
+    (source.body-custom-factory
+      descriptor
+      0
+      create-source
+      close-other-factory
+      1))
+    [(HttpBodyFactoryReady factory _) factory]
+    [_ (io.panic "fixture factory rejected")]))
+
+(define (check-factory-binding) : unit
+  (reset-fixture (EarlyOneShotAuth))
+  (let
+    [request (fixture-request)]
+    [mode
+      (exchange.ExchangeUpload
+        (redirect.body-intent (& request.body-plan))
+        (encode.default-request-body-limits))]
+    [limits (auth.default-driver-limits)]
+    [callbacks (auth.AuthCallbacks provide open-wire control)]
+    [session
+      (match (auth.new-session limits)
+        [(SessionReady session) session]
+        [_ (io.panic "fixture session rejected")])]
+    [descriptor
+      (source.body-descriptor
+        (& request.body-plan)
+        (source.default-source-limits)
+        (http.HttpHeaderPublic))]
+    [first (binding-factory descriptor)]
+    [replacement (binding-factory descriptor)]
+    [token (source.body-factory-token (& first))]
+    [other (source.body-factory-token (& replacement))]
+    [action (redirect.HttpRedirectBodyReplay token)]
+    [other-action (redirect.HttpRedirectBodyReplay other)]
+    [path : String "/start"]
+    [prepared
+      (match (exchange.prepare-url-request
+        (http.HttpMethod (byte_buf.from-string "POST"))
+        (& request.url)
+        (http.clone-http-headers
+          (redirect.redirect-request-headers (& request)))
+        limits.exchange
+        (trailers.trailer-policy-empty)
+        mode)
+        [(HttpPrepared prepared) prepared]
+        [_ (io.panic "fixture request rejected")])]
+    (match (source.body-factory-create
+      first
+      token
+      (source.body-cancellation false))
+      [(HttpBodyCreated retained attempt)
+        (let
+          [_closed (source.body-factory-close retained)]
+          [response
+            (match (auth.send-public-source
+              (&mut session)
+              (open-wire
+                (& (url.http-url-origin (& request.url)))
+                (byte_buf.str-as-bytes (& path)))
+              prepared
+              attempt
+              (& callbacks))
+              [(SourceResponse response _) response]
+              [_ (io.panic "fixture request failed")])]
+          (test.assert-true
+            (match (wire.approved-head
+              (& request)
+              (& response)
+              (& other-action)
+              limits.exchange
+              mode)
+              [(UnapprovedTarget) true]
+              [_ false])
+            "401 evidence is bound to the factory that made the sent source")
+          (match (auth.authorize
+            (&mut session)
+            (& request)
+            (& action)
+            mode
+            response
+            (& callbacks))
+            [(AuthRetry frame)
+              (match (source.body-factory-create
+                replacement
+                other
+                (source.body-cancellation false))
+                [(HttpBodyCreated retained attempt)
+                  (let
+                    [_closed (source.body-factory-close retained)]
+                    (match (auth.send-source-approved
+                      (&mut session)
+                      (wire.OpenFailed)
+                      frame
+                      attempt
+                      (& callbacks))
+                      [(SourceOpenFailed (TargetMismatch) report)
+                        (test.assert-i64-eq
+                          report.counts.closes
+                          1
+                          "replacement source retires once")]
+                      [_ (io.panic "expected factory provenance refusal")]))]
+                [_ (io.panic "replacement fixture source rejected")])]
+            [_ (io.panic "matching factory evidence failed")]))]
+      [_ (io.panic "initial fixture source rejected")])
+    (test.assert-i64-eq opened 1 "replacement never opens a connection")
+    (test.assert-i64-eq closed 1 "401 retires the initial connection")
+    (test.assert-i64-eq source-closes 2 "both fixture sources retire once")))
+
 (define (main) : i64
   (succeeds (Fixed) 1 3 3 3)
   (succeeds (Chunked) 1 3 3 3)
@@ -681,4 +795,5 @@
   (rejects (CreateLimit) (FactoryBudget) 1 0 0 1 1)
   (rejects (ExpiredCreate) (Deadline) 1 0 0 2 2)
   (rejects (Fuel) (OperationBudget) 0 0 0 1 1)
+  (check-factory-binding)
   42)

@@ -324,7 +324,7 @@
       (return
         (stop-chain state history owner (ChainDriverStopped (wire.Expired)))))
     (when
-      (auth.proxy-response? head)
+      (wire.proxy-response? head)
       (exchange.exchange-abandon-body response)
       (return
         (stop-chain
@@ -390,8 +390,6 @@
       (&mut state.session)
       request
       action
-      capability
-      true
       mode
       response
       (& state.callbacks))

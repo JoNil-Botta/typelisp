@@ -11,7 +11,6 @@
 (import stdlib.net.http_body_decode as body)
 (import stdlib.net.http_body_source as source)
 (import stdlib.net.http_redirect as redirect)
-(import stdlib.net.http_trailer_policy as policy)
 (import stdlib.net.http_exchange as exchange)
 (import stdlib.net.url)
 (import stdlib.string)
@@ -185,7 +184,8 @@
   (destination String (:opaque))
   (io-bytes i64 (:opaque))
   (limits http.HttpHeadLimits (:opaque))
-  (upload? bool (:opaque)))
+  (upload? bool (:opaque))
+  (source-origin source.HttpBodyAttemptOrigin (:opaque)))
 
 ;: Return the prepared request or the reason replay, header capacity, or target
 ;: approval failed.
@@ -213,78 +213,123 @@
     [(or (HttpRequestPlanNone) (HttpRequestPlanFixed 0)) false]
     [_ true]))
 
-;: Validate replay and rebuild a retry from the checked public request fields.
+;: A proxy challenge is unsupported by the direct-origin driver.
+(define (proxy-response? [head : (& http.HttpResponseHead)]) : bool
+  (let
+    [name : String "proxy-authenticate"]
+    (or
+      (= head.status.code 407)
+      (>=
+        (http.headers-find (& head.headers) (byte_buf.str-as-bytes (& name)))
+        0))))
+
+;: Match retry metadata against the actual sent plan and factory provenance.
+(define (retry-action-matches?
+  [plan : (& http.HttpRequestBodyPlan)]
+  [action : (& redirect.HttpRedirectBodyAction)]
+  [origin : source.HttpBodyAttemptOrigin]) : bool
+  (match plan
+    [(HttpRequestPlanNone)
+      (match action
+        [(or (HttpRedirectBodyNone) (HttpRedirectBodyDrop)) true]
+        [_ false])]
+    [(HttpRequestPlanFixed 0)
+      (match action
+        [(HttpRedirectBodyEmptyFixed) true]
+        [_ false])]
+    [_
+      (match action
+        [(HttpRedirectBodyReplay expected)
+          (source.body-attempt-origins-eq?
+            (source.HttpBodyFactoryAttempt expected)
+            origin)]
+        [_ false])]))
+
+;: Validate the challenged attempt and rebuild a retry from the checked public fields.
 (define (approved-head
   [request : (& r redirect.HttpRedirectRequest)]
-  [sent-plan : (& http.HttpRequestBodyPlan)]
-  [body : (& (source.HttpBodyCapability input))]
+  [response : (& response exchange.HttpExchangeBody)]
+  [action : (& redirect.HttpRedirectBodyAction)]
   [limits : exchange.HttpExchangeLimits]
-  [trailers : policy.HttpTrailerPolicy]
   [mode : exchange.HttpExchangeRequestMode]) : ApprovedResult
-  (when
-    (and
-      (or (needs-replay? sent-plan) (needs-replay? (& request.body-plan)))
-      (match body
-        [(HttpBodyReplay _) false]
-        [_ true]))
-    (return (ReplayRequired)))
-  (unless
-    (and
-      (redirect.same-body-plan? sent-plan (& request.body-plan))
-      (redirect.capability-matches-plan? body sent-plan))
-    (return (UnapprovedTarget)))
   (let
-    [headers : (& r http.HttpHeaders)
-      (redirect.redirect-request-headers request)]
+    [head : (& response http.HttpResponseHead)
+      (exchange.exchange-response-head response)]
     (unless
-      (and (> headers.len 0) (<= headers.len (array-length headers.slots)))
+      (and
+        (= head.status.code 401)
+        (not (proxy-response? head))
+        (exchange.response-matches? response request))
+      (return (UnapprovedTarget))))
+  (let
+    [sent-plan : (& response http.HttpRequestBodyPlan)
+      (exchange.response-request-plan response)]
+    [source-origin (exchange.response-source-origin response)]
+    (when
+      (and
+        (or (needs-replay? sent-plan) (needs-replay? (& request.body-plan)))
+        (match source-origin
+          [(HttpBodyIndependentAttempt) true]
+          [_ false]))
+      (return (ReplayRequired)))
+    (unless
+      (and
+        (redirect.same-body-plan? sent-plan (& request.body-plan))
+        (retry-action-matches? sent-plan action source-origin))
       (return (UnapprovedTarget)))
-    (when (> headers.len limits.head.max-fields) (return (HeaderLimit)))
     (let
-      [upload?
-        (match (& mode)
-          [(ExchangeUpload _ _) true]
-          [_ false])]
-      (match (exchange.prepare-url-request
-        (http.HttpMethod
-          (byte_buf.from-bytes (http.method-bytes (& request.method))))
-        (& request.url)
-        (http.clone-http-headers headers)
-        limits
-        trailers
-        mode)
-        [(HttpPrepared prepared)
-          (let
-            [plan (exchange.prepared-request-plan (& prepared))]
-            (unless
-              (redirect.same-body-plan? plan sent-plan)
-              (return (UnapprovedTarget)))
-            ;; Count the fields actually emitted. Framing may be synthesized.
+      [headers : (& r http.HttpHeaders)
+        (redirect.redirect-request-headers request)]
+      (unless
+        (and (> headers.len 0) (<= headers.len (array-length headers.slots)))
+        (return (UnapprovedTarget)))
+      (when (> headers.len limits.head.max-fields) (return (HeaderLimit)))
+      (let
+        [upload?
+          (match (& mode)
+            [(ExchangeUpload _ _) true]
+            [_ false])]
+        (match (exchange.prepare-url-request
+          (http.HttpMethod
+            (byte_buf.from-bytes (http.method-bytes (& request.method))))
+          (& request.url)
+          (http.clone-http-headers headers)
+          limits
+          (exchange.response-trailer-policy response)
+          mode)
+          [(HttpPrepared prepared)
             (let
-              [count : i64
-                (match plan
-                  [(HttpRequestPlanNone) 0]
-                  [(HttpRequestPlanFixed _) 1]
-                  [(HttpRequestPlanChunked _ names)
-                    (if (> names.len 0)
-                      2
-                      1)])]
-              (for [index (iterator.range 0 headers.len)]
-                (let
-                  [field (http.headers-ref headers index)]
-                  (unless
-                    (codec.request-field-replaced? (& field.name))
-                    (+= count 1))))
-              (when (>= count limits.head.max-fields) (return (HeaderLimit))))
-            (Approved
-              (ApprovedHead
-                prepared
-                (url.http-url-origin (& request.url))
-                (url.http-url-identity-key (& request.url))
-                limits.io-bytes
-                limits.head
-                upload?)))]
-        [_ (UnapprovedTarget)]))))
+              [plan (exchange.prepared-request-plan (& prepared))]
+              (unless
+                (redirect.same-body-plan? plan sent-plan)
+                (return (UnapprovedTarget)))
+              ;; Count the fields actually emitted. Framing may be synthesized.
+              (let
+                [count : i64
+                  (match plan
+                    [(HttpRequestPlanNone) 0]
+                    [(HttpRequestPlanFixed _) 1]
+                    [(HttpRequestPlanChunked _ names)
+                      (if (> names.len 0)
+                        2
+                        1)])]
+                (for [index (iterator.range 0 headers.len)]
+                  (let
+                    [field (http.headers-ref headers index)]
+                    (unless
+                      (codec.request-field-replaced? (& field.name))
+                      (+= count 1))))
+                (when (>= count limits.head.max-fields) (return (HeaderLimit))))
+              (Approved
+                (ApprovedHead
+                  prepared
+                  (url.http-url-origin (& request.url))
+                  (url.http-url-identity-key (& request.url))
+                  limits.io-bytes
+                  limits.head
+                  upload?
+                  source-origin)))]
+          [_ (UnapprovedTarget)])))))
 
 ;: Own the complete sensitive request head and the response-decoding state for
 ;: its destination. Dropping the frame wipes its wire bytes.
@@ -294,7 +339,8 @@
   (destination String (:opaque))
   (io-bytes i64 (:opaque))
   (prepared exchange.HttpPreparedExchange (:opaque))
-  (upload? bool (:opaque)))
+  (upload? bool (:opaque))
+  (source-origin source.HttpBodyAttemptOrigin (:opaque)))
 
 ;: Transfer a ready frame or report a scope, syntax, or size failure before
 ;: opening a transport.
@@ -384,7 +430,8 @@
                           request.destination
                           request.io-bytes
                           request.prepared
-                          request.upload?))]
+                          request.upload?
+                          request.source-origin))]
                     [_
                       (secret.close-bytes frame)
                       (InvalidCredential)]))]
@@ -581,7 +628,11 @@
     (close-transport transport)
     (return (RoundFailed (TargetMismatch))))
   (when
-    input.upload?
+    (or
+      input.upload?
+      (match input.source-origin
+        [(HttpBodyIndependentAttempt) false]
+        [_ true]))
     (wipe-frame input)
     (close-transport transport)
     (return (RoundFailed (BodyReplayRequired))))
@@ -813,6 +864,18 @@
   [control-poll
     : (-> exchange.HttpExchangeInterest exchange.HttpExchangeControl)]
   [fuel : (&mut i64)]) : SourceRound
+  (unless
+    (source.body-attempt-origins-eq?
+      input.source-origin
+      (source.body-source-origin (& attempt)))
+    (wipe-frame input)
+    (match opened
+      [(Opened transport) (close-transport transport)]
+      [(OpenFailed) unit])
+    (return
+      (SourceOpenFailed
+        (TargetMismatch)
+        (exchange.retire-unadmitted-source attempt))))
   (match opened
     [(OpenFailed)
       (wipe-frame input)

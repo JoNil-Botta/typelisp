@@ -171,6 +171,25 @@
     [_closed (release-body-backend backend)]
     unit))
 
+;: Factory provenance carried by a created attempt.
+(defenum HttpBodyAttemptOrigin
+  (HttpBodyIndependentAttempt)
+  (HttpBodyFactoryAttempt HttpBodyReplayToken))
+
+;: Compare the provenance of two attempts without exposing factory generations.
+(define (body-attempt-origins-eq?
+  [a : HttpBodyAttemptOrigin]
+  [b : HttpBodyAttemptOrigin]) : bool
+  (match a
+    [(HttpBodyIndependentAttempt)
+      (match b
+        [(HttpBodyIndependentAttempt) true]
+        [_ false])]
+    [(HttpBodyFactoryAttempt token)
+      (match b
+        [(HttpBodyFactoryAttempt other) (body-replay-token-eq? token other)]
+        [_ false])]))
+
 ;: One move-only attempt. All borrows remain live through lexical cleanup.
 (defstruct HttpBodySource
   (:lifetimes input)
@@ -180,7 +199,14 @@
   (phase HttpBodyPhase (:opaque))
   (counts HttpBodySourceCounts (:opaque))
   (script-index i64 (:opaque))
-  (script-offset i64 (:opaque)))
+  (script-offset i64 (:opaque))
+  (origin HttpBodyAttemptOrigin (:opaque)))
+
+;: Inspect the provenance recorded at creation of this source.
+(define (body-source-origin [attempt : (& (HttpBodySource input))]) : HttpBodyAttemptOrigin
+  (match (& attempt.origin)
+    [(HttpBodyIndependentAttempt) (HttpBodyIndependentAttempt)]
+    [(HttpBodyFactoryAttempt token) (HttpBodyFactoryAttempt token)]))
 
 ;: Stable failures carry no body, trailer values, or provider text.
 (defenum HttpBodySourceError
@@ -217,7 +243,8 @@
         (BodyFilling)
         (HttpBodySourceCounts 0 0 0 0)
         0
-        0))
+        0
+        (HttpBodyIndependentAttempt)))
     (HttpBodySourceRejected
       (HttpBodyInvalidDescriptor)
       (release-body-backend backend))))
@@ -1041,4 +1068,6 @@
                   (HttpBodyCreateFailed
                     factory
                     (HttpBodyFactorySourceError (HttpBodyCanceled) cleanup)))]
-              [else (HttpBodyCreated factory source)]))])]))
+              [else
+                (set! source.origin (HttpBodyFactoryAttempt token))
+                (HttpBodyCreated factory source)]))])]))

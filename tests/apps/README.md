@@ -138,7 +138,7 @@ Hosted PR verification uses the branch-built compiler.
   which must republish empty diagnostics and pass `tl/check` in the same
   session. The case checks the order of every publication and reply. The
   repaired file's hierarchical `documentSymbol` outline must list the
-  `Column` struct with its six fields first, then the ten functions and the
+  `Column` struct with its six fields first, then the nine functions and the
   test in source order, with `column-line` holding its parameter.
   `prepareRename` on the `column-line` definition must return its name
   range. The case applies the returned quick fix to the misspelled text and

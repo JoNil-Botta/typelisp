@@ -93,6 +93,32 @@ case "$mode" in
             }
         ' "$4" > "$work/main.tl.fixed"
         ;;
+    outline)
+        # Print the top-level symbol names of documentSymbol reply 4 in session
+        # output $4, in order, on one line.
+        LC_ALL=C awk '
+            index($0, "{\"jsonrpc\":\"2.0\",\"id\":4,\"result\":[") == 1 { reply = $0; replies++ }
+            END {
+                if (replies != 1) exit 1
+                rest = substr(reply, length("{\"jsonrpc\":\"2.0\",\"id\":4,\"result\":") + 1)
+                depth = 0
+                while (rest != "") {
+                    if (substr(rest, 1, 8) == "\"name\":\"" && depth == 2) {
+                        rest = substr(rest, 9)
+                        names = names (names == "" ? "" : " ") substr(rest, 1, index(rest, "\"") - 1)
+                        rest = substr(rest, index(rest, "\"") + 1)
+                        continue
+                    }
+                    c = substr(rest, 1, 1)
+                    if (c == "\"") { rest = substr(rest, 2); rest = substr(rest, index(rest, "\"") + 1); continue }
+                    if (c == "[" || c == "{") depth++
+                    if (c == "]" || c == "}") depth--
+                    rest = substr(rest, 2)
+                }
+                print names
+            }
+        ' "$4"
+        ;;
     events)
         # Name each message of session output $4 in arrival order, on one
         # line: "reply ID", or "publish" with the published diagnostic codes.

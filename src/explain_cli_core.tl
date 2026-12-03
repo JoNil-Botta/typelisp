@@ -1607,8 +1607,9 @@ Minimal failing example:
     TYPELISP_BACKEND_CODE_MODEL=shared-object typelisp compile main.tl -o main.s --target linux-x86_64
 
 Fix:
-    Have the host create the thread and call an exported worker. Compile the
-    standalone worker with --no-entry to emit library assembly.
+    Compile the internal worker with --no-entry. Link it into the shared object
+    with a default-visibility shim that calls work. A host-created thread can
+    call the shim through the shared object's public entry point.
 
 Corrected example:
     cat > main.tl <<'EOF'

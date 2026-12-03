@@ -17,7 +17,8 @@ exit 1
 stderr count = 50 ^error\[E0103\]
 stderr count = 1 ^error\[E0900\]
 stderr contains error[E0900]: aborting after 50 errors; the rest of the file was not parsed
-stderr contains fix the errors above, or raise the limit with --max-errors <N> (1 to 1000000)
+stderr contains fix the reported errors and check this file again
+stderr not-contains --max-errors
 step roots
 exec "{{compiler}}" check --message-format json --batch batch.txt > "{{dir}}/events"
 exit 0

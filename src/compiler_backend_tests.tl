@@ -18698,8 +18698,52 @@ f:
       (compiler-backend-switch-phi-program)
       (Windows))))
 
+(define (compiler-backend-forwarded-diagnostic-ok?) : bool
+  (let
+    [location (cdiag.compiler-diagnostic-simple "instruction.tl" 8 3 "")]
+    [producer
+      (cdiag.compiler-diagnostic-emission
+        (PrivateArguments)
+        (cdiag.compiler-diagnostic-at-start "" "private ABI"))]
+    [advice
+      (cdiag.compiler-diagnostic-with-help (& producer) "reduce arguments")]
+    [related
+      (cdiag.compiler-diagnostic-with-secondary
+        (& advice)
+        (cdiag.CompilerDiagnosticSpan "provider.tl" 2 3 2 9)
+        (CompilerDiagnosticSomeString "helper"))]
+    [forwarded
+      (be_state.compiler-backend-instr-error-from
+        location
+        (box (cdiag.compiler-diagnostic-with-note related "specialized call")))]
+    (match (be_state.clone-result-compiler-backend (& forwarded))
+      [(Err boxed)
+        (let
+          [diag (& (deref boxed))]
+          (and
+            (string.eq (cdiag.compiler-diagnostic-code-or-empty diag) "E0721")
+            (string.eq (cdiag.compiler-diagnostic-path diag) "instruction.tl")
+            (= (cdiag.compiler-diagnostic-line diag) 8)
+            (= (cdiag.compiler-diagnostic-col diag) 3)
+            (match (& diag.help)
+              [(CompilerDiagnosticSomeString help)
+                (string.eq help "reduce arguments")]
+              [_ false])
+            (match (& diag.category)
+              [(CompilerDiagnosticSomeString category)
+                (string.eq category "backend")]
+              [_ false])
+            (= diag.notes.len 1)
+            (string.eq (& (array-ref diag.notes.slots 0)) "specialized call")
+            (= diag.secondary.len 1)
+            (string.eq
+              (& (array-ref diag.secondary.slots 0).span.path)
+              "provider.tl")))]
+      [(Ok _) false])))
+
 (define (compiler-backend-instr-diagnostics-ok?) : bool
   (and
+    (compiler-backend-forwarded-diagnostic-ok?)
     (compiler-backend-instr-diagnostic-case-ok?
       (Mov 0 (F64 (compiler-backend-test-f64-bits "1.0")) (I64))
       "backend: f64 values are not supported yet"
@@ -23384,6 +23428,40 @@ entry:
               [(Err _) false])]
           [(Err _) false])]
       [(Err _) false])))
+
+(test
+  spmd-mask-entry-plan-capacity-is-internal
+  (let
+    [plan (backend.compiler-backend-spmd-mask-entry-plan-empty)]
+    [capacity (array-length plan.destinations)]
+    (for [i (iterator.range 0 capacity)]
+      (match (backend.compiler-backend-spmd-mask-entry-plan-record-destination!
+        (&mut plan)
+        i)
+        [(Ok _) unit]
+        [(Err _)
+          (test.assert-true false "mask entry plan rejected an available slot")]))
+    (match (backend.compiler-backend-spmd-mask-entry-plan-record-destination!
+      (&mut plan)
+      capacity)
+      [(Err boxed)
+        (let
+          [diag (& (deref boxed))]
+          (test.assert-string-eq
+            (& (cdiag.compiler-diagnostic-code-or-empty diag))
+            ""
+            "mask plan overflow code")
+          (match (cdiag.compiler-diagnostic-category diag)
+            [(CompilerDiagnosticSomeString category)
+              (test.assert-string-eq
+                (& category)
+                "internal"
+                "mask plan overflow category")]
+            [_ (test.assert-true false "mask plan overflow lacks a category")]))]
+      [(Ok _)
+        (test.assert-true
+          false
+          "mask entry plan accepted a seventh destination")])))
 
 (define (compiler-backend-spmd-mask-entry-parallel-ok?) : bool
   (and

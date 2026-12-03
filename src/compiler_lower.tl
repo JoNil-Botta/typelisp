@@ -3945,6 +3945,16 @@
   (:cold) : (Box cdiag.CompilerDiagnostic)
   (box (lower-diagnostic-at-expr ctx expr message)))
 
+(define (lower-emission-diagnostic-at-expr
+  [kind : cdiag.CompilerEmissionKind]
+  [ctx : (& ctx tc_core.TcContext)]
+  [origin : (& ast.AstExpr)]
+  [message : String])
+  (:cold) : cdiag.CompilerDiagnostic
+  (cdiag.compiler-diagnostic-emission
+    kind
+    (lower-diagnostic-at-expr ctx origin message)))
+
 (define (lower-diagnostic-with-fallback-path
   [diag : cdiag.CompilerDiagnostic]
   [path : String]) : cdiag.CompilerDiagnostic
@@ -9276,7 +9286,12 @@
                 function-state
                 true)
               (Err
-                (lower-err-at ctx func (lower-spmd-inline-recursive-message)))]
+                (box
+                  (lower-emission-diagnostic-at-expr
+                    (VectorShape)
+                    ctx
+                    func
+                    (lower-spmd-inline-recursive-message))))]
             [(or
                 (=
                   (csym.compiler-symbol-handle-kind handle)
@@ -9553,7 +9568,13 @@
     [previous : LowerIdSet
       (compiler-lower-function-state-inline-helper-stack function-state)]
     [result : ResultLowerAstExpr
-      (Err (lower-err-at ctx origin (lower-spmd-inline-recursive-message)))]
+      (Err
+        (box
+          (lower-emission-diagnostic-at-expr
+            (VectorShape)
+            ctx
+            origin
+            (lower-spmd-inline-recursive-message))))]
     ;; The spliced helper body was not part of this state's scanned
     ;; body, so its raw addresses and written names are unproven.
     (compiler-lower-function-state-body-proofs-invalidate! function-state)
@@ -18091,7 +18112,13 @@
                             value
                             value-ty
                             expr-ty)])])])]))])
-    (Err (lower-err-at scope.ctx origin (lower-reference-support-message)))))
+    (Err
+      (box
+        (lower-emission-diagnostic-at-expr
+          (ReferenceShape)
+          scope.ctx
+          origin
+          (lower-reference-support-message))))))
 
 (define (lower-borrow-copy-to-inline-storage
   [ctx : tc_core.TcContext]
@@ -18295,7 +18322,12 @@
             (not
               (lower-supported-reference-type-borrowed? scope.ctx (& place-ty))))
             (Err
-              (lower-err-at scope.ctx origin (lower-reference-support-message)))
+              (box
+                (lower-emission-diagnostic-at-expr
+                  (ReferenceShape)
+                  scope.ctx
+                  origin
+                  (lower-reference-support-message))))
             (lower-borrow-var-address-by-value
               scope.ctx
               state
@@ -18743,9 +18775,20 @@
           (tc_core.tc-context-type-get scope.ctx referent-ty))
           (lower-borrow-place-address scope state inner origin expr-ty)
           (Err
-            (lower-err-at scope.ctx origin (lower-reference-support-message))))]
+            (box
+              (lower-emission-diagnostic-at-expr
+                (ReferenceShape)
+                scope.ctx
+                origin
+                (lower-reference-support-message)))))]
       [_
-        (Err (lower-err-at scope.ctx origin (lower-reference-support-message)))])))
+        (Err
+          (box
+            (lower-emission-diagnostic-at-expr
+              (ReferenceShape)
+              scope.ctx
+              origin
+              (lower-reference-support-message))))])))
 
 (define (lower-store-inline-layout-value
   [ctx : tc_core.TcContext]
@@ -21166,12 +21209,19 @@
 (define (lower-unsupported-capture-message) : String
   "lower: unsupported lambda capture type")
 
-(define (lower-capture-support-message
+(define (lower-capture-support-diagnostic
   [ctx : tc_core.TcContext]
-  [ty : ast.AstType]) : String
+  [origin : (& ast.AstExpr)]
+  [ty : ast.AstType]) : cdiag.CompilerDiagnostic
   (match (tc_core.tc-type-strip-region (tc_core.tc-resolve-type ctx ty))
-    [(or (Ref _ _) (MutRef _ _)) (lower-reference-support-message)]
-    [_ (lower-unsupported-capture-message)]))
+    [(or (Ref _ _) (MutRef _ _))
+      (lower-emission-diagnostic-at-expr
+        (ReferenceShape)
+        ctx
+        origin
+        (lower-reference-support-message))]
+    [_
+      (lower-diagnostic-at-expr ctx origin (lower-unsupported-capture-message))]))
 
 (define (lower-supported-capture-head? [ty : (& ast.AstType)]) : bool
   (match ty
@@ -21748,10 +21798,8 @@
                         (Capture name-id var-id capture-ty offset))
                       origin))
                   (Err
-                    (lower-err-at
-                      ctx
-                      origin
-                      (lower-capture-support-message ctx capture-ty)))))])))]))
+                    (box
+                      (lower-capture-support-diagnostic ctx origin capture-ty)))))])))]))
 
 (define (lower-capture-plan
   [ctx : tc_core.TcContext]
@@ -22034,7 +22082,11 @@
   (if (or
     (lower-param-list-contains-unsupported-reference? ctx params)
     (not (lower-supported-reference-type-borrowed? ctx (& ret))))
-    (ResultLowerFunction.Err (lower-err (lower-reference-support-message)))
+    (ResultLowerFunction.Err
+      (box
+        (cdiag.compiler-diagnostic-emission
+          (ReferenceShape)
+          (lower-diagnostic (lower-reference-support-message)))))
     (let
       [param-count : i64 (lower-param-count params)]
       [ret-ty : ast.AstType
@@ -33716,7 +33768,14 @@
                             (& copy-value)
                             (& rest-values)))]
                       [(Err message) (Err message)])])]
-              [(Unsupported message) (Err (lower-err-at scope.ctx arg message))]
+              [(Unsupported message)
+                (Err
+                  (box
+                    (lower-emission-diagnostic-at-expr
+                      (CAggregateAbi)
+                      scope.ctx
+                      arg
+                      message)))]
               [(Sret _)
                 (Err
                   (lower-err-at
@@ -33886,7 +33945,10 @@
       (if (lower-type-register-group? ctx result-ty)
         (Ok (lower-load-group-from-ptr ctx state call-value result-ty))
         (Ok (Expr state call-value result-ty)))]
-    [(Unsupported message) (Err (lower-err-at ctx origin message))]))
+    [(Unsupported message)
+      (Err
+        (box
+          (lower-emission-diagnostic-at-expr (CAggregateAbi) ctx origin message)))]))
 
 (define (lower-direct-c-abi-call
   [scope : LowerExprScope]
@@ -33999,7 +34061,10 @@
     ctx
     (lower-state-mode state)
     (& result-ty))
-    [(Unsupported message) (Err (lower-err-at ctx origin message))]
+    [(Unsupported message)
+      (Err
+        (box
+          (lower-emission-diagnostic-at-expr (CAggregateAbi) ctx origin message)))]
     [(No)
       (lower-c-abi-call-scalar-value
         ctx
@@ -44279,10 +44344,12 @@
                       (lower-spmd-select! state (Rejected) (NumericPolicy) 1)
                       (return
                         (Err
-                          (lower-err-at
-                            ctx
-                            origin
-                            (lower-spmd-numeric-failure-message decision))))]
+                          (box
+                            (lower-emission-diagnostic-at-expr
+                              (VectorShape)
+                              ctx
+                              origin
+                              (lower-spmd-numeric-failure-message decision)))))]
                     [(No) unit]))
                 (lower-spmd-select! state (CompilerFallback) reason 1)])))
         (lower-spmd-reduce-scaffold
@@ -53357,10 +53424,12 @@
   [expr : ast.AstExpr]
   [detail : String]) : ResultLowerExpr
   (Err
-    (lower-err-at
-      ctx
-      expr
-      (str_cat.str-cat "lower: SPMD masked if does not support " detail))))
+    (box
+      (lower-emission-diagnostic-at-expr
+        (VectorShape)
+        ctx
+        expr
+        (str_cat.str-cat "lower: SPMD masked if does not support " detail)))))
 
 ;; `No` is the proven all-active state for a full SIMD gang. Keep that proof
 ;; symbolic through masked lowering so parent-only memory operations can use
@@ -54435,10 +54504,12 @@
           (not
             (spmd_numeric.compiler-spmd-numeric-decision-supported? decision)))
           (Err
-            (lower-err-at
-              ctx
-              expr
-              (lower-spmd-numeric-failure-message decision)))
+            (box
+              (lower-emission-diagnostic-at-expr
+                (VectorShape)
+                ctx
+                expr
+                (lower-spmd-numeric-failure-message decision))))
           (lower-avx512-masked-unsupported ctx expr "this binary operator")))]
     [(Err _) (lower-avx512-masked-unsupported ctx expr "this binary operator")]))
 
@@ -55778,10 +55849,12 @@
             [varying : bool (> arg-lanes 0)]
             (if (< arg-lanes 0)
               (Err
-                (lower-err-at
-                  site.scope.ctx
-                  arg
-                  "lower: unsupported SPMD helper argument expression"))
+                (box
+                  (lower-emission-diagnostic-at-expr
+                    (VectorShape)
+                    site.scope.ctx
+                    arg
+                    "lower: unsupported SPMD helper argument expression")))
               (match (try
                 (if varying
                   (lower-avx512-masked-expr-expected
@@ -55997,14 +56070,16 @@
   [message : String]) : ResultLowerImportedSpmdSpecialization
   (Err
     (box
-      (lower-diagnostic-at-expr-with-pools
-        pools
-        origin
-        (str_cat.str-cat
-          "lower: imported SPMD helper `"
-          canonical-name
-          "` "
-          message)))))
+      (cdiag.compiler-diagnostic-emission
+        (VectorShape)
+        (lower-diagnostic-at-expr-with-pools
+          pools
+          origin
+          (str_cat.str-cat
+            "lower: imported SPMD helper `"
+            canonical-name
+            "` "
+            message))))))
 
 (define (lower-imported-spmd-selection-scan-new) : LowerImportedSpmdSelectionScan
   (LowerImportedSpmdSelectionScan
@@ -57452,7 +57527,11 @@
         (lower-clone-ast-expr (& body))
         (lower-global-shared-view specialization))]
     (if (not (string.eq validation-error ""))
-      (Err (lower-err validation-error))
+      (Err
+        (box
+          (cdiag.compiler-diagnostic-emission
+            (PackageCallable)
+            (lower-diagnostic validation-error))))
       (let
         [classes : ast.AstSpmdParamClassList
           (lower-box-shared-view specialization.args)]
@@ -57643,12 +57722,18 @@
       [(Callable specializations)
         (if (= (string.string-length package-name) 0)
           (Err
-            (lower-err
-              "lower: :spmd-callable is only supported while building a package"))
+            (box
+              (cdiag.compiler-diagnostic-emission
+                (PackageCallable)
+                (lower-diagnostic
+                  "lower: :spmd-callable is only supported while building a package"))))
           (if (lower-mode-avx2? mode)
             (Err
-              (lower-err
-                "lower: :spmd-callable is not supported in AVX2 backend mode; use scalar or avx512"))
+              (box
+                (cdiag.compiler-diagnostic-emission
+                  (PackageCallable)
+                  (lower-diagnostic
+                    "lower: :spmd-callable is not supported in AVX2 backend mode; use scalar or avx512"))))
             (let
               ;; :spmd-callable private ABI v1 defines scalar and avx512
               ;; helpers; sse2 packages emit the scalar helper.
@@ -58192,15 +58277,17 @@
                 inner)]
             [else
               (Err
-                (lower-err-at
-                  site.scope.ctx
-                  origin
-                  (lower-spmd-numeric-failure-message
-                    (spmd_numeric.compiler-spmd-numeric-conversion-decision
-                      source
-                      destination
-                      (lower-masked-spmd-numeric-context state)
-                      (lower-spmd-numeric-backend (lower-state-mode state))))))]))]
+                (box
+                  (lower-emission-diagnostic-at-expr
+                    (VectorShape)
+                    site.scope.ctx
+                    origin
+                    (lower-spmd-numeric-failure-message
+                      (spmd_numeric.compiler-spmd-numeric-conversion-decision
+                        source
+                        destination
+                        (lower-masked-spmd-numeric-context state)
+                        (lower-spmd-numeric-backend (lower-state-mode state)))))))]))]
       [(Err _)
         (lower-avx512-masked-unsupported site.scope.ctx origin "this cast")])))
 
@@ -59179,7 +59266,9 @@
   [origin : ast.AstExpr]
   [reason : ir.CompilerSpmdReason]
   [message : String]) : LowerForeachPlan
-  (Rejected reason (lower-err-at ctx origin message)))
+  (Rejected
+    reason
+    (box (lower-emission-diagnostic-at-expr (VectorShape) ctx origin message))))
 
 ;; Admission and failure precedence are decided once. Emitters consume this
 ;; plan and never scan source again to reconstruct why a route was selected.
@@ -61246,12 +61335,14 @@
         (not (string.eq scan.blocker "")))
       (return
         (Err
-          (lower-err-at
-            binding.scope.ctx
-            (& body)
-            (str_cat.str-cat
-              "lower: SPMD float intrinsic requires scalar-reference foreach lowering, which cannot preserve "
-              scan.blocker)))))
+          (box
+            (lower-emission-diagnostic-at-expr
+              (VectorShape)
+              binding.scope.ctx
+              (& body)
+              (str_cat.str-cat
+                "lower: SPMD float intrinsic requires scalar-reference foreach lowering, which cannot preserve "
+                scan.blocker))))))
     (when
       scan.needs-scalar
       (return
@@ -61307,10 +61398,12 @@
                     end-value
                     body)
                   (Err
-                    (lower-err-at
-                      binding.scope.ctx
-                      origin
-                      (lower-spmd-numeric-failure-message decision)))))]
+                    (box
+                      (lower-emission-diagnostic-at-expr
+                        (VectorShape)
+                        binding.scope.ctx
+                        origin
+                        (lower-spmd-numeric-failure-message decision))))))]
             [_
               (lower-foreach-lowered-after-numeric-admission
                 binding
@@ -68139,7 +68232,9 @@
   (lower-supported-reference-type? ctx ty))
 
 (define (lower-function-reference-support-diagnostic) : cdiag.CompilerDiagnostic
-  (lower-diagnostic (lower-reference-support-message)))
+  (cdiag.compiler-diagnostic-emission
+    (ReferenceShape)
+    (lower-diagnostic (lower-reference-support-message))))
 
 ;; Only direct mutable references to callable parameters need this check.
 ;; Keep the normal check path to a signature scan, with no reachability state
@@ -71806,7 +71901,12 @@
                         decl-ctx
                         name
                         (ast.clone-ast-type (& resolved-ty)))))
-                    (return (Err (lower-err (lower-reference-support-message))))
+                    (return
+                      (Err
+                        (box
+                          (cdiag.compiler-diagnostic-emission
+                            (ReferenceShape)
+                            (lower-diagnostic (lower-reference-support-message))))))
                     (let
                       ;; A C extern's return storage comes from its source
                       ;; signature; a TypeLisp extern's hidden result pointer

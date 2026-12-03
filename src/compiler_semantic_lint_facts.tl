@@ -53,6 +53,8 @@
 ;; and token provenance let consumers derive persistent anchors without
 ;; retaining an intern table or a mutable checker environment.
 (defstruct CompilerSemanticFactIdentity
+  ;; Persistent enclosing nominal for field and variant identities.
+  (nominal-owner String)
   (kind CompilerSemanticFactIdentityKind)
   (module String)
   (name String)
@@ -165,6 +167,7 @@
 (define (clone-compiler-semantic-fact-identity
   [identity : (& CompilerSemanticFactIdentity)]) : CompilerSemanticFactIdentity
   (CompilerSemanticFactIdentity
+    (string.copy (& identity.nominal-owner))
     (clone-compiler-semantic-fact-identity-kind (& identity.kind))
     (string.copy (& identity.module))
     (string.copy (& identity.name))
@@ -288,6 +291,7 @@
 
 (define (compiler-semantic-fact-identity-empty) : CompilerSemanticFactIdentity
   (CompilerSemanticFactIdentity
+    ""
     CompilerSemanticFactIdentityKind.None
     ""
     ""
@@ -586,6 +590,9 @@
             CompilerSemanticFactIdentityKind.Function]
           [else CompilerSemanticFactIdentityKind.Value])]
       (CompilerSemanticFactIdentity
+        (if (and member (>= name 0))
+          (ci.intern-str name)
+          "")
         kind
         (if (>= module 0)
           (tc.macro-decl-module-display module)
@@ -1008,6 +1015,7 @@
             (set!
               (array-ref data.facts.bindings index)
               (CompilerSemanticFactIdentity
+                ""
                 (if (or
                   (= data.frame-count 0)
                   (!=
@@ -1059,6 +1067,7 @@
 
 (define (compiler-semantic-fact-core-operation [name : i64]) : CompilerSemanticFactIdentity
   (CompilerSemanticFactIdentity
+    ""
     CompilerSemanticFactIdentityKind.CoreOperation
     ""
     (ci.intern-str name)

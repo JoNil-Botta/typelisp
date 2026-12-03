@@ -171,6 +171,20 @@
   (:cold) : i64
   (array-ref stream.starts idx))
 
+;; Inspect only the whitespace before the semicolon. Looking up source line
+;; numbers from the beginning for every comment would be quadratic.
+(define (format-comment-trailing? [stream : (& FormatTokenStream)] [idx : i64])
+  (:cold) : bool
+  (let
+    [pos : i64 (format-token-start stream idx)]
+    (while (> pos 0)
+      (-= pos 1)
+      (let
+        [c : char (string.string-ref stream.source pos)]
+        (when (= c '\n') (return false))
+        (unless (fmt-is-space c) (return true))))
+    false))
+
 (define (format-token-count [stream : (& stream FormatTokenStream)])
   (:cold) : i64
   stream.count)

@@ -1,0 +1,13 @@
+{
+  "exit": 0,
+  "stderr_exact": "",
+  "message_checks": [
+    {"jsonpath_id": 2, "raw_contains": "\"success\":true"},
+    {"jsonpath_id": 4, "raw_contains": "\"success\":true"},
+    {"jsonpath_id": 6, "raw_contains": "\"success\":true"},
+    {"jsonpath_id": 3, "raw_contains": "\"result\":[{\"name\":\"overlay\",\"kind\":13,\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":0,\"character\":24}},\"selectionRange\":{\"start\":{\"line\":0,\"character\":8},\"end\":{\"line\":0,\"character\":15}}}]"},
+    {"jsonpath_id": 5, "raw_contains": "\"result\":[{\"name\":\"saved\",\"kind\":13,\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":1,\"character\":4}},\"selectionRange\":{\"start\":{\"line\":0,\"character\":8},\"end\":{\"line\":0,\"character\":13}}}]"},
+    {"jsonpath_id": 7, "raw_contains": "\"result\":[{\"name\":\"disk-change\",\"kind\":13,\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":1,\"character\":4}},\"selectionRange\":{\"start\":{\"line\":0,\"character\":8},\"end\":{\"line\":0,\"character\":19}}}]"},
+    {"jsonpath_id": 8, "raw_contains": "\"result\":[{\"name\":\"disk-change\",\"kind\":13,\"range\":{\"start\":{\"line\":0,\"character\":0},\"end\":{\"line\":1,\"character\":4}},\"selectionRange\":{\"start\":{\"line\":0,\"character\":8},\"end\":{\"line\":0,\"character\":19}}}]"}
+  ]
+}

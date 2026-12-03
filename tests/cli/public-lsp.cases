@@ -59,3 +59,7 @@ end-file
 run repl < "{{dir}}/repl.in"
 stdout contains 3
 stderr empty
+
+case lsp-csvstat-repair
+exec sh "{{root}}/scripts/test-lsp-csvstat-repair.sh" "{{compiler}}" "{{native-root}}/tests/apps/csvstat" "{{dir}}"
+stderr empty

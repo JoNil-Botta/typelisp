@@ -93,13 +93,29 @@
     (cast 0x198e80f2eef3d130 : u64)
     (cast 0x2406d9dc56dffce7 : u64)))
 
-;: The RFC 8032 encoding of the base point B (y = 4/5, x even).
-(define (base-bytes) : (Array u8 32)
+;: The base point's x coordinate (the even root for y = 4/5).
+(define (base-x-bytes) : (Array u8 32)
+  (le-bytes
+    (cast 0xc9562d608f25d51a : u64)
+    (cast 0x692cc7609525a7b2 : u64)
+    (cast 0xc0a4e231fdd6dc5c : u64)
+    (cast 0x216936d3cd6e53fe : u64)))
+
+;: The base point's y coordinate, 4/5.
+(define (base-y-bytes) : (Array u8 32)
   (le-bytes
     (cast 0x6666666666666658 : u64)
     (cast 0x6666666666666666 : u64)
     (cast 0x6666666666666666 : u64)
     (cast 0x6666666666666666 : u64)))
+
+;: The base point's extended coordinate t = x y.
+(define (base-t-bytes) : (Array u8 32)
+  (le-bytes
+    (cast 0x6dde8ab3a5b7dda3 : u64)
+    (cast 0x20f09f80775152f5 : u64)
+    (cast 0x66ea4e8e64abe37d : u64)
+    (cast 0x67875f0fd78b7665 : u64)))
 
 ;: The encoding of the field element one, also the identity point.
 (define (one-bytes) : (Array u8 32)
@@ -610,13 +626,14 @@
     [(= code 2) (Ed25519KeyIdentity)]
     [else (Ed25519KeyNotPrimeOrder)]))
 
-;: Inputs of one field callback; `outcome` is unused on input.
+;: Inputs of one field callback; `outcome` is unused on input. Opaque so
+;: only this module builds jobs.
 (defstruct CurveJob
-  (key (Array u8 32))
-  (r (Array u8 32))
-  (s (Array u8 32))
-  (k (Array u8 32))
-  (outcome i64))
+  (key (Array u8 32) (:opaque))
+  (r (Array u8 32) (:opaque))
+  (s (Array u8 32) (:opaque))
+  (k (Array u8 32) (:opaque))
+  (outcome i64 (:opaque)))
 
 ;: A job serialized for a field callback: key at bytes 0..31, R at 32..63,
 ;: S at 64..95, k at 96..127 and the outcome code at byte 128.
@@ -655,7 +672,7 @@
           (& key)))]
     (byte_buf.bytes-set! job 128 (cast code : u8))))
 
-;: Field callback for `equation-outcome`.
+;: Field callback for `verify`.
 (define (equation-callback
   [work : fe.FieldWorkspace]
   [extra : (& slots (Array fe.Tight 24))]
@@ -706,6 +723,8 @@
 
 ;: Rejection codes after the key: 4 noncanonical R, 5 R outside the prime
 ;: subgroup, 6 equation mismatch. `job.key` must already satisfy strict-v1.
+;: [L]R runs only after a mismatch: A and B have prime order, so a match
+;: puts R in their subgroup and [L]R would be the identity.
 (unsafe
   (define (equation-code
     [c : Curve]
@@ -717,14 +736,15 @@
         [r : EdPoint (slot-point extra 4)]
         [base : EdPoint (slot-point extra 8)]
         [minus-a : EdPoint (slot-point extra 12)]
-        [base-encoding : (Array u8 32) (base-bytes)]
         (cond
           [(= (point-decode! c r (& job.r)) (cast 0 : u64)) 4]
-          [(not (point-prime-order? c acc r)) 5]
           [(= (point-decode! c minus-a (& job.key)) (cast 0 : u64)) 1]
           [else
             (point-negate! c minus-a minus-a)
-            (point-decode! c base (& base-encoding))
+            (load-constant! base.x (base-x-bytes))
+            (load-constant! base.y (base-y-bytes))
+            (fe.freeze! base.z c.one)
+            (load-constant! base.t (base-t-bytes))
             (point-double-mul-public! c acc (& job.s) base (& job.k) minus-a)
             (let
               [encoded : (Array u8 32) (point-encode c acc)]
@@ -735,20 +755,10 @@
                   (bit-or
                     diff
                     (bit-xor (array-ref encoded i) (array-ref job.r i)))))
-              (if (= diff (cast 0 : u8))
-                (code-valid)
-                6))])))))
-
-;: Run the strict-v1 point checks and equation for a job whose key was
-;: validated, S < L and k already reduced. Returns the outcome code.
-(define (equation-outcome [job : CurveJob]) : i64
-  (let
-    [buffer : (Array u8 129) (job-buffer job)]
-    (unsafe
-      (fe.with-public-field-wide!
-        (__tl_bytes-mut-view buffer 0 129)
-        equation-callback))
-    (cast (array-ref buffer 128) : i64)))
+              (cond
+                [(= diff (cast 0 : u8)) (code-valid)]
+                [(not (point-prime-order? c acc r)) 5]
+                [else 6]))])))))
 
 ;: The public rejection category for an `equation-code` result.
 (define (rejection [code : i64]) : Ed25519Rejection
@@ -759,8 +769,8 @@
 
 ;: Verify a 64-byte `R || S` signature over the exact message bytes under
 ;: strict-v1. The length and S < L are checked before hashing; SHA-512 runs
-;: once over R, the key and the message; then R is decoded and checked and
-;: [S]B = R + [k]A is tested without a cofactor.
+;: once over R, the key and the message; then R is decoded, [S]B = R + [k]A
+;: is tested without a cofactor, and on a mismatch [L]R picks the category.
 (define (verify
   [key : Ed25519PublicKey]
   [message : (& message bytes)]
@@ -792,7 +802,13 @@
                 [(Sha512FinalizeOk digest)
                   (set! job.k (scalar-reduce (sha.digest-bytes (& digest))))
                   (let
-                    [code : i64 (equation-outcome job)]
+                    [buffer : (Array u8 129) (job-buffer job)]
+                    [_ : unit
+                      (unsafe
+                        (fe.with-public-field-wide!
+                          (__tl_bytes-mut-view buffer 0 129)
+                          equation-callback))]
+                    [code : i64 (cast (array-ref buffer 128) : i64)]
                     (if (= code (code-valid))
                       (Ed25519Valid)
                       (Ed25519Invalid (rejection code))))])]))))))

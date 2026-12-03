@@ -329,13 +329,24 @@
           "f2c79e4685248a4035c01d5e20bb3b6b89691b8e8c8c046a538a588ef6b2400c"))
       "triple 3")))
 
-;; A5 = [5]B; k and S = 5k mod L come from an arbitrary-precision model.
+;; A5 = [5]B. Each R = [r]B signature below is over the empty message with
+;; k = SHA-512(R || A5) mod L and S = r + 5k mod L from an arbitrary-precision
+;; model; docs/ed25519.md has the command.
 (define (a5) : String
   "edc876d6831fd2105d0b4389ca2e283166469289146e2ce06faefe98b22548df")
 
-(define (equation [r : String] [s : String] [k : String]) : i64
-  (ed.equation-outcome
-    (ed.CurveJob (hex-32 (a5)) (hex-32 r) (hex-32 s) (hex-32 k) -1)))
+;; Verify `r || s` under A5 over `message`.
+(define (verify-a5 [message : String] [r : String] [s : String]) : i64
+  (let
+    [k : buf.ByteBuf (hex-bytes (a5))]
+    [m : buf.ByteBuf (hex-bytes message)]
+    [tail : buf.ByteBuf (hex-bytes s)]
+    [signature : buf.ByteBuf
+      (buf.append-bytes (hex-bytes r) (buf.as-bytes (& tail)))]
+    (verify-bytes
+      (buf.as-bytes (& k))
+      (buf.as-bytes (& m))
+      (buf.as-bytes (& signature)))))
 
 (define (identity-hex) : String
   "0100000000000000000000000000000000000000000000000000000000000000")
@@ -343,14 +354,11 @@
 (define (zero-hex) : String
   "0000000000000000000000000000000000000000000000000000000000000000")
 
-(define (k-hex) : String
-  "03bd28fd6a8672faa7f779188d9034f2b97579defb1178210895d0dd55e9ee0f")
+(define (identity-s-hex) : String
+  "5deef3e9c8708b8355a9f8287bae7022cd9ad846dff08dbe87a2441147fe9609")
 
-(define (s-hex) : String
-  "5b61f47dad13f383ee6283ee46eb8a67a14c5f58eb5958a728e91255ad8eaa0f")
-
-(define (s-plus-one-hex) : String
-  "5c61f47dad13f383ee6283ee46eb8a67a14c5f58eb5958a728e91255ad8eaa0f")
+(define (identity-s-plus-one-hex) : String
+  "5eeef3e9c8708b8355a9f8287bae7022cd9ad846dff08dbe87a2441147fe9609")
 
 (define (mixed-hex) : String
   "41484b65289d937d0b38db193f65bcf3aa3f81193d6cf9c75679b215a986e30a")
@@ -358,66 +366,68 @@
 (define (equation-and-point-classes) : unit
   ; Canonical identity R verifies exactly when [S]B = [k]A.
   (test.assert-i64-eq
-    (equation (identity-hex) (s-hex) (k-hex))
+    (verify-a5 "" (identity-hex) (identity-s-hex))
     0
     "identity R, S = 5k")
   (test.assert-i64-eq
-    (equation (identity-hex) (zero-hex) (zero-hex))
-    0
-    "identity R, S = k = 0")
-  (test.assert-i64-eq
-    (equation (identity-hex) (s-plus-one-hex) (k-hex))
-    6
+    (verify-a5 "" (identity-hex) (identity-s-plus-one-hex))
+    25
     "identity R, S + 1")
   (test.assert-i64-eq
-    (equation (identity-hex) (s-hex) (zero-hex))
-    6
-    "identity R, k = 0")
-  ; [S]B = R + [k]A with R = A5 and k = 0, S = 5; then R = B with S = 1.
+    (verify-a5 "00" (identity-hex) (identity-s-hex))
+    25
+    "identity R, other message")
+  ; R = A5, B and 2B with S = r + 5k.
   (test.assert-i64-eq
-    (equation
+    (verify-a5
+      ""
       (a5)
-      "0500000000000000000000000000000000000000000000000000000000000000"
-      (zero-hex))
+      "a0b6b2f3e44a924052e51745d047275bd108909135aac5af58ae7106261b3104")
     0
-    "R = A, S = 5")
+    "R = A, S = 5 + 5k")
   (test.assert-i64-eq
-    (equation
+    (verify-a5
+      ""
       "5866666666666666666666666666666666666666666666666666666666666666"
-      "0100000000000000000000000000000000000000000000000000000000000000"
-      (zero-hex))
+      "00ceaf13f67c112be34ee78a6521ba5bd60ce702893d6a3520412aba885dbe0f")
     0
-    "R = B, S = 1")
+    "R = B, S = 1 + 5k")
   (test.assert-i64-eq
-    (equation
+    (verify-a5
+      ""
       "c9a3f86aae465f0e56513864510f3997561fa2c9e85ea21dc2292309f3cd6022"
-      "0200000000000000000000000000000000000000000000000000000000000000"
-      (zero-hex))
+      "6f09a86d6fa55fc80630b9bfa31aceb826f5b1fbcd2091e2ee1f94733e70650f")
     0
-    "R = 2B, S = 2")
+    "R = 2B, S = 2 + 5k")
   ; R classes: order 4 (y = 0), mixed order, negative zero, y = p, nonsquare.
-  (test.assert-i64-eq (equation (zero-hex) (s-hex) (k-hex)) 5 "small-order R")
-  (test.assert-i64-eq (equation (mixed-hex) (s-hex) (k-hex)) 5 "mixed-order R")
   (test.assert-i64-eq
-    (equation
+    (verify-a5 "" (zero-hex) (identity-s-hex))
+    24
+    "small-order R")
+  (test.assert-i64-eq
+    (verify-a5 "" (mixed-hex) (identity-s-hex))
+    24
+    "mixed-order R")
+  (test.assert-i64-eq
+    (verify-a5
+      ""
       "0100000000000000000000000000000000000000000000000000000000000080"
-      (s-hex)
-      (k-hex))
-    4
+      (identity-s-hex))
+    23
     "negative-zero R")
   (test.assert-i64-eq
-    (equation
+    (verify-a5
+      ""
       "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f"
-      (s-hex)
-      (k-hex))
-    4
+      (identity-s-hex))
+    23
     "y = p")
   (test.assert-i64-eq
-    (equation
+    (verify-a5
+      ""
       "0200000000000000000000000000000000000000000000000000000000000000"
-      (s-hex)
-      (k-hex))
-    4
+      (identity-s-hex))
+    23
     "nonsquare y = 2")
   ; Key classes.
   (test.assert-i64-eq (key-hex (a5)) 0 "A5")

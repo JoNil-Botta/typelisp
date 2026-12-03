@@ -158,6 +158,10 @@ printf 'id\tsites\tunsafe_call\tprivate_fallback\tclass\tsafety\tordinary_source
 printf 'surface:+\tfixture\t-\t-\tfixture\tsafe\treachable\t-\t-\t-\t-\t-\tfixture\ttest\tlinux\tfixture.tl\n' > "$w/policy-row"
 cat "$w/policy-header" "$w/policy-row" > "$w/mock-policy"
 "$w/policy$suffix" "$w/union" "$w/mock-policy" > "$w/join-before"
+# Git's Windows checkout can give the authority table CRLF records.
+awk '{printf "%s\r\n", $0}' "$w/mock-policy" > "$w/crlf-policy"
+"$w/policy$suffix" "$w/union" "$w/crlf-policy" > "$w/join-crlf"
+cmp "$w/join-before" "$w/join-crlf" || die 'CRLF changed the policy projection'
 sed "s/	safe	/	conditional	/" "$w/mock-policy" > "$w/reclassified"
 "$w/policy$suffix" "$w/union" "$w/reclassified" > "$w/join-after"
 if cmp -s "$w/join-before" "$w/join-after"; then die 'policy reclassification lost'; fi

@@ -13,11 +13,22 @@
     [start : i64 0]
     (while (< start len)
       (let
-        [at (string.index-of-byte input start separator)]
-        (when (< at 0) (set! at len))
+        [found (string.index-of-byte input start separator)]
+        [at
+          (if (< found 0)
+            len
+            found)]
+        [end
+          (if (and
+            (= separator (cast 10 : u8))
+            (< at len)
+            (> at start)
+            (= (string.string-ref input (- at 1)) '\r'))
+            (- at 1)
+            at)]
         (strings.push-ref!
           (&mut out)
-          (string.substring input start (- at start)))
+          (string.substring input start (- end start)))
         (set! start (+ at 1))))
     out))
 

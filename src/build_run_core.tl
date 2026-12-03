@@ -591,38 +591,79 @@
         (source-tool-link-inputs-archives inputs)
         (source-tool-link-inputs-origins inputs))]))
 
-(define (source-tool-link-inputs-add-ast-list
-  [inputs : SourceToolLinkInputs]
-  [items : (& items ast.AstExternLinkInputList)]
-  [index : i64])
-  (:cold) : SourceToolLinkInputs
-  (if (>= index (ast.ast-extern-link-input-list-len items))
-    inputs
-    (source-tool-link-inputs-add-ast-list
-      (source-tool-link-inputs-add-ast
-        inputs
-        (ast.ast-extern-link-input-list-get
-          items
-          index
-          (ast.ast-extern-link-input-fallback)))
-      items
-      (+ index 1))))
+(defstruct ExternLinkOrigins
+  (kinds cli_svec.Vec)
+  (values cli_svec.Vec)
+  (declared-by cli_svec.Vec))
 
-(define (source-tool-link-inputs-from-decls
-  [decls : (& ast.AstDeclList)]
-  [inputs : SourceToolLinkInputs])
+(define (source-tool-extern-link-inputs
+  [inputs : SourceToolLinkInputs]
+  [items : (& ast.AstExternLinkInputList)]
+  [origins : (&mut ExternLinkOrigins)]
+  [owner : (& str)])
   (:cold) : SourceToolLinkInputs
   (let
     [out : SourceToolLinkInputs inputs]
+    (for [index (iterator.range 0 (ast.ast-extern-link-input-list-len items))]
+      (let
+        [item : ast.AstExternLinkInput
+          (ast.ast-extern-link-input-list-get
+            items
+            index
+            (ast.ast-extern-link-input-fallback))]
+        (match (& item)
+          [(Lib value)
+            (cli_svec.push-ref! (&mut origins.kinds) "library")
+            (cli_svec.push-ref! (&mut origins.values) (string.copy value))]
+          [(Search value)
+            (cli_svec.push-ref! (&mut origins.kinds) "search-path")
+            (cli_svec.push-ref! (&mut origins.values) (string.copy value))]
+          [(Arg value)
+            (cli_svec.push-ref! (&mut origins.kinds) "arg")
+            (cli_svec.push-ref! (&mut origins.values) (string.copy value))])
+        (cli_svec.push-ref! (&mut origins.declared-by) (string.copy owner))
+        (set! out (source-tool-link-inputs-add-ast out item))))
+    out))
+
+(define (source-tool-link-inputs-from-decls
+  [decls : (& ast.AstDeclList)]
+  [paths : (& ast.AstDeclPathList)])
+  (:cold) : SourceToolLinkInputs
+  (let
+    [out : SourceToolLinkInputs (source-tool-link-inputs-empty)]
+    [origins : ExternLinkOrigins
+      (ExternLinkOrigins (cli_svec.new) (cli_svec.new) (cli_svec.new))]
     (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
       (match (ast.ast-decl-unwrapped
         (ast.ast-decl-list-ref-borrowed decls index))
         [(Extern _ _ _ metadata _)
-          (let
-            [items : ast.AstExternLinkInputList
-              (ast.ast-extern-metadata-link-inputs (deref metadata))]
-            (set! out (source-tool-link-inputs-add-ast-list out (& items) 0)))]
+          (match (& (deref metadata))
+            [(Metadata _ _ items _ _)
+              (when
+                (> (ast.ast-extern-link-input-list-len items) 0)
+                (let
+                  [owner : String
+                    (str_cat.str-cat
+                      "extern `"
+                      (ast.ast-extern-metadata-symbol (& (deref metadata)))
+                      "` ("
+                      (events.redacted-cache-path
+                        (& (ast.ast-decl-path-list-get paths index "")))
+                      ")")]
+                  (set!
+                    out
+                    (source-tool-extern-link-inputs
+                      out
+                      items
+                      (&mut origins)
+                      (& owner)))))])]
         [_ unit]))
+    (set!
+      out.origins
+      (SourceToolLinkOrigins
+        (process.args-from-string-vec (& origins.kinds))
+        (process.args-from-string-vec (& origins.values))
+        (process.args-from-string-vec (& origins.declared-by))))
     out))
 
 ;; Derive the native inputs before lowering can retire the declarations.
@@ -654,13 +695,11 @@
         cfgs
         opt-level)]
     (match (& loaded)
-      [(Ok decls _ _ _)
+      [(Ok decls paths _ _)
         (let
           [inputs : SourceToolLinkInputs
             (source-tool-link-inputs-merge
-              (source-tool-link-inputs-from-decls
-                decls
-                (source-tool-link-inputs-empty))
+              (source-tool-link-inputs-from-decls decls paths)
               (clone-source-tool-link-inputs link-inputs))]
           (set!
             (deref link-inputs)

@@ -12232,12 +12232,13 @@
         (& (compiler-reg-coalesced-tail-args-function "%4, %3")))
         [(Plan parallel _ _ _ _)
           (and
-            ;; Overflow in a branching function retains argument exclusions.
-            ;; Aliases and their roots must respect them too.
-            (compiler-reg-call-arg-stack-home?
-              (reg.compiler-reg-assignment-lookup blocked 0))
-            (compiler-reg-call-arg-stack-home?
-              (reg.compiler-reg-assignment-lookup blocked 1))
+            ;; Overflow in a branching function retains argument exclusions:
+            ;; the blocked phi arguments live in frame slots. They are
+            ;; memory-rule values and stay out of their source parameters'
+            ;; coalesce classes, so each phi copies its parameter into the
+            ;; argument's slot before the tail call is marshalled, and
+            ;; marshalling reads only those slots. The parameters may keep
+            ;; their pins (tests/integration/tail_param_phi_swap.tl).
             (compiler-reg-call-arg-stack-home?
               (reg.compiler-reg-assignment-lookup blocked 3))
             (compiler-reg-call-arg-stack-home?
@@ -18875,9 +18876,10 @@
 
 (test
   reg-entry-projects-only-unobserved-parameter-storage
-  ;; All three pairs are initially eligible from their ABI positions. Only
-  ;; %0 is completely consumed in the prefix. AddrOf observes %1's home and
-  ;; %2's two projections straddle the branch.
+  ;; All three pairs are initially eligible from their ABI positions. AddrOf
+  ;; observes %1's home, so it stays a group. %0 and %2 are only read through
+  ;; word projections, including %2's second word after the branch, so both
+  ;; split into scalar parameters.
   (let
     [func
       (irt.func
@@ -18898,13 +18900,13 @@
     [words : (__tl_dyn-array i64) (__tl_make-array i64 10)]
     (for [i (iterator.range 0 3)]
       (set! (array-ref words i) 1))
-    (match (reg.compiler-reg-project-entry-words func 3 words)
+    (match (reg.compiler-reg-project-entry-words func words)
       [(Function _ params _ vars (Array blocks) _ cold?)
         (test.assert-true cold? "entry projection preserves the cold attribute")
         (test.assert-true
           (and
-            (= vars 11)
-            (= params.len 4)
+            (= vars 12)
+            (= params.len 5)
             (match (ir.compiler-ir-block-seq-borrow blocks 0)
               [(Block _ instrs)
                 (and
@@ -18915,9 +18917,14 @@
                     [(Word 4 (Var 1) 0 _) true]
                     [_ false])
                   (match (ir.compiler-ir-instr-seq-borrow instrs 2)
-                    [(Word 5 (Var 2) 0 _) true]
-                    [_ false]))]))
-          "the sole unobserved pair reads its second scalar parameter")]
+                    [(Mov 5 (Var 2) _) true]
+                    [_ false]))])
+            (match (ir.compiler-ir-block-seq-borrow blocks 1)
+              [(Block _ instrs)
+                (match (ir.compiler-ir-instr-seq-borrow instrs 0)
+                  [(Mov 8 (Var 11) _) true]
+                  [_ false])]))
+          "word-only pairs read their scalar parameters in every block")]
       [_ (test.assert-true false "expected function blocks")])))
 
 (test

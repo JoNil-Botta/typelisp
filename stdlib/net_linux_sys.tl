@@ -1,4 +1,4 @@
-;# Linux x86-64 datagram syscall boundary. All kernel output lives in fresh
+;# Linux x86-64 socket syscall boundary. All kernel output lives in fresh
 ;# addressable scratch. Only a validated NetStep leaves an operation.
 (import stdlib.net)
 (import stdlib.net.ip)
@@ -15,6 +15,34 @@
   (v4-or-flow (Array u8 4))
   (v6 (Array u8 16))
   (scope u32))
+
+;: Linux UAPI SOCK_NONBLOCK | SOCK_CLOEXEC, used at descriptor creation.
+(define socket-flags : i64
+  (bit-or 2048 524288))
+
+;: Linux option ABI used when setting up a v6-only endpoint.
+(define ipproto-ipv6 : i64
+  41)
+
+;: IPV6_V6ONLY boolean option at IPPROTO_IPV6.
+(define ipv6-v6only : i64
+  26)
+
+;: Linux option ABI for TCP_NODELAY.
+(define ipproto-tcp : i64
+  6)
+
+;: TCP_NODELAY boolean at IPPROTO_TCP.
+(define tcp-nodelay : i64
+  1)
+
+;: Consuming SOL_SOCKET error query.
+(define so-error : i64
+  4)
+
+;: Peek at queued data without consuming it.
+(define msg-peek : i64
+  2)
 
 ;: Native x86-64 iovec describing one live range in the socket transfer buffer.
 (defstruct IoVec
@@ -106,6 +134,20 @@
       (LinuxErrno)
       code)))
 
+;: Check the result of the initial connect before entering the wait state.
+(define (connect-pending-result? [raw : i64]) : bool
+  (let
+    [code (linux.host-errno raw)]
+    (or (= code linux.eintr) (pending-connect? code))))
+
+;: Pending connect results are valid only in the nonblocking connect state machine.
+(define (pending-connect? [code : i64]) : bool
+  (or (= code linux.einprogress) (= code linux.ealready)))
+
+;: A terminal native failure keeps only a bounded errno.
+(define (failed-result [raw : i64]) : net.NetStep
+  (Failed (errno-error (linux.host-errno raw))))
+
 ;: A malformed native result has no trusted host code.
 (define (corrupt) : net.NetStep
   (Failed (net.error (AdapterCorrupt))))
@@ -116,7 +158,7 @@
     [(= result 0) (Complete)]
     [(= result -4) (Interrupt)]
     [(or (= result -11) (= result -115) (= result -114)) (Blocked)]
-    [else (Failed (errno-error (linux.host-errno result)))]))
+    [else (failed-result result)]))
 
 ;: Atomic descriptor capabilities cannot fall back to a later flag update.
 (define (descriptor-error [result : i64]) : net.NetStep
@@ -143,7 +185,11 @@
   (Socket)
   (Connect)
   (SendTo)
+  (RecvFrom)
   (RecvMsg)
+  (ShutDownSocket)
+  (Listen)
+  (Accept4)
   (Bind)
   (GetSockName)
   (GetPeerName)
@@ -159,7 +205,11 @@
     [(Socket) 41]
     [(Connect) 42]
     [(SendTo) 44]
+    [(RecvFrom) 45]
     [(RecvMsg) 47]
+    [(ShutDownSocket) 48]
+    [(Listen) 50]
+    [(Accept4) 288]
     [(Bind) 49]
     [(GetSockName) 51]
     [(GetPeerName) 52]
@@ -184,9 +234,9 @@
           (linux.host-raw (syscall-number op) a b c d e f))]
       [(Injected invoke) (invoke (syscall-number op) a b c d e f)])))
 
-;: socket(AF_INET/AF_INET6, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0)
+;: Both socket kinds require atomic nonblocking and close-on-exec flags.
 (unsafe
-  (define (open-datagram [backend : Host] [family : i64]) : i64
+  (define (open-socket [backend : Host] [family : i64] [kind : net.SocketKind]) : i64
     (unsafe
       (host
         backend
@@ -194,11 +244,22 @@
         (if (= family 4)
           2
           10)
-        526338
+        (bit-or
+          socket-flags
+          (if (= (net.kind-code kind) 3)
+            2
+            1))
         0
         0
         0
         0))))
+
+;: The portable backlog is fixed at 128; the host may cap it.
+(unsafe
+  (define (listen [backend : Host] [fd : i64]) : net.NetStep
+    (result-step
+      (unsafe
+        (host backend (Listen) fd net.listener-backlog 0 0 0 0)))))
 
 ;: fcntl(F_DUPFD_CLOEXEC, 0) inherits the socket's permanent O_NONBLOCK.
 (unsafe
@@ -239,26 +300,25 @@
 
 ;: Bind or connect to a validated, same-family endpoint.
 (unsafe
-  (define (address-call
+  (define (address-result
     [backend : Host]
     [fd : i64]
     [address : net.SocketAddr]
-    [bind? : bool]) : net.NetStep
+    [bind? : bool]) : i64
     (let
       [a (native-address address)]
-      (result-step
-        (unsafe
-          (host
-            backend
-            (if bind?
-              (Bind)
-              (Connect))
-            fd
-            (cast (ptr->int (ptr-addr-of a)) : i64)
-            (address-size (net.address-family address))
-            0
-            0
-            0))))))
+      (unsafe
+        (host
+          backend
+          (if bind?
+            (Bind)
+            (Connect))
+          fd
+          (cast (ptr->int (ptr-addr-of a)) : i64)
+          (address-size (net.address-family address))
+          0
+          0
+          0)))))
 
 ;: Pass a validated 32-bit integer option at its exact native width.
 (unsafe
@@ -282,7 +342,7 @@
             4
             0))))))
 
-;: Map broadcast, unicast hop limit and consuming SO_ERROR to Linux integer options.
+;: Map the portable options to integer options at their native protocol levels.
 (unsafe
   (define (option
     [backend : Host]
@@ -290,27 +350,29 @@
     [family : i64]
     [req : net.NetRequest]
     [set? : bool]) : net.NetStep
-    (match (net.option-valid (Datagram) family req.option req.value set?)
+    (match (net.option-valid req.kind family req.option req.value set?)
       [(Err failure) (Failed failure)]
       [(Ok)
         (let
-          ;; IPPROTO_IP / IPPROTO_IPV6 for hops, SOL_SOCKET otherwise.
+          ;; TCP_NODELAY and the hop options belong to their protocol level.
           [level : i64
             (match req.option
+              [(NoDelay) ipproto-tcp]
               [(UnicastHopLimit)
                 (if (= family 4)
                   0
-                  41)]
-              [_ 1])]
+                  ipproto-ipv6)]
+              [_ linux.sol-socket])]
           ;; SO_BROADCAST, IP_TTL/IPV6_UNICAST_HOPS, and SO_ERROR.
           [name : i64
             (match req.option
+              [(NoDelay) tcp-nodelay]
               [(Broadcast) 6]
               [(UnicastHopLimit)
                 (if (= family 4)
                   2
                   16)]
-              [_ 4])]
+              [(TakeError) so-error])]
           (if set?
             (unsafe
               (set-int backend fd level name req.value))
@@ -341,7 +403,7 @@
                         [else (corrupt)])]
                     [_
                       (if (net.status-ok?
-                        (net.option-valid (Datagram) family req.option n true))
+                        (net.option-valid req.kind family req.option n true))
                         (OptionValue n)
                         (corrupt))])]))))])))
 
@@ -354,8 +416,8 @@
       (let
         [interest : i64
           (if read?
-            1
-            4)]
+            linux.pollin
+            linux.pollout)]
         [p (linux.LinuxPollFd (cast fd : i32) (cast interest : i16) 0)]
         [result
           (unsafe
@@ -375,9 +437,18 @@
           [(or
               (!= result 1)
               (= flags 0)
-              (!= (bit-and flags (bit-not (bit-or interest 56))) 0))
+              (!=
+                (bit-and
+                  flags
+                  (bit-not
+                    (bit-or
+                      interest
+                      (bit-or
+                        linux.pollerr
+                        (bit-or linux.pollhup linux.pollnval)))))
+                0))
             (corrupt)]
-          [(!= (bit-and flags 32) 0) (Failed (errno-error 9))]
+          [(!= (bit-and flags linux.pollnval) 0) (Failed (errno-error 9))]
           [else (Complete)])))))
 
 ;: Make one sendto or recvmsg attempt. Only the MSG_TRUNC output bit indicates truncation.
@@ -438,7 +509,7 @@
                     fd
                     (cast (ptr->int (ptr-addr-of msg)) : i64)
                     (if peek?
-                      2
+                      msg-peek
                       0)
                     0
                     0
@@ -482,3 +553,98 @@
                 [(< count 0) (result-step count)]
                 [(> count n) (corrupt)]
                 [else (Data count false)]))))))))
+
+;: Pending Linux network errors on accept4 consume a queue entry without a child fd.
+(define (accept-error [raw : i64]) : net.NetStep
+  (if (or
+    (= raw -100)
+    ;; ENETDOWN
+    (= raw -71)
+    ;; EPROTO
+    (= raw -92)
+    ;; ENOPROTOOPT
+    (= raw -112)
+    ;; EHOSTDOWN
+    (= raw -64)
+    ;; ENONET
+    (= raw -113)
+    ;; EHOSTUNREACH
+    (= raw -95)
+    ;; EOPNOTSUPP
+    (= raw -101)
+    ;; ENETUNREACH
+    (= raw -11))
+    (Failed (net.NetError (WouldBlock) (LinuxErrno) (- 0 raw)))
+    (descriptor-error raw)))
+
+;: The returned descriptor belongs to the caller only after address validation.
+(unsafe
+  (define (accept-child [backend : Host] [fd : i64] [family : i64]) : net.NetStep
+    (let
+      [a (empty-native-address)]
+      [size (linux.LinuxSockLen 28)]
+      [child
+        (unsafe
+          (host
+            backend
+            (Accept4)
+            fd
+            (cast (ptr->int (ptr-addr-of a)) : i64)
+            (cast (ptr->int (ptr-addr-of size)) : i64)
+            socket-flags
+            0
+            0))]
+      (cond
+        [(< child 0) (accept-error child)]
+        [(or (= child fd) (> child linux.fd-max)) (corrupt)]
+        [else
+          (match (decode a size.value family)
+            [(Address peer) (Accepted child peer)]
+            [(AddressError failure)
+              (unsafe
+                (close-fd backend child))
+              (Failed failure)])]))))
+
+;: Connected stream transfers take no destination or ancillary metadata.
+(unsafe
+  (define (stream-transfer
+    [backend : Host]
+    [fd : i64]
+    [op : net.NetOperation]
+    [buf : (&mut buf byte_buf.ByteBuf)]) : net.NetStep
+    (let
+      [data
+        (unsafe
+          (cast (ptr->int (__tl_array-data buf.slots)) : i64))]
+      [call
+        (if (net.reading? op)
+          (RecvFrom)
+          (SendTo))]
+      [flags : i64
+        (match op
+          [(Write) linux.msg-nosignal]
+          [(Peek) msg-peek]
+          [_ 0])]
+      [n
+        (unsafe
+          (host backend call fd data buf.len flags 0 0))]
+      (cond
+        [(< n 0) (result-step n)]
+        [(> n buf.len) (corrupt)]
+        [else (Data n false)]))))
+
+;: ENOTCONN after both TCP halves have closed is an already-effective shutdown.
+(unsafe
+  (define (shutdown [backend : Host] [fd : i64] [how : net.Shutdown]) : net.NetStep
+    (let
+      [direction : i64
+        (match how
+          [(ShutdownRead) 0]
+          [(ShutdownWrite) 1]
+          [(ShutdownBoth) 2])]
+      [raw
+        (unsafe
+          (host backend (ShutDownSocket) fd direction 0 0 0 0))]
+      (if (= raw -107)
+        (Complete)
+        (result-step raw)))))

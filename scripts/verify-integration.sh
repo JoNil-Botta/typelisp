@@ -411,18 +411,14 @@ awk -v host="$HOST_OS" -v work_root="target/integration-verify/$HOST_OS$INTEGRAT
     > "$HOST_MANIFEST"
 
 # Batch chunks compile in a bounded pool (scripts/lib-bounded-pool.sh):
-# TYPELISP_INTEGRATION_WORKERS compiler processes at once (1-4; default 3 on
-# Linux, 4 on Windows), each under an enforced memory cap and timeout (a user
+# TYPELISP_INTEGRATION_WORKERS compiler processes at once (1-4; default 4 on
+# Linux and Windows), each under an enforced memory cap and timeout (a user
 # cgroup on Linux, a Job Object on Windows), so at most workers x cap MiB of
-# caps run concurrently. On Windows the measured chunk peak is ~1,238 MiB, so
-# 4 x 2,560 MiB = 10,240 MiB stays well within 14,336 MiB with >2x headroom.
-if [ "$HOST_OS" = windows ]; then
-    INTEGRATION_DEFAULT_WORKERS=4
-    INTEGRATION_POOL_CHUNK_CAP_MIB=2560
-else
-    INTEGRATION_DEFAULT_WORKERS=3
-    INTEGRATION_POOL_CHUNK_CAP_MIB=4096
-fi
+# caps run concurrently. Measured chunk peaks are ~1,177 MiB on Linux and
+# ~1,238 MiB on Windows, so 4 x 2,560 MiB = 10,240 MiB keeps >2x headroom per
+# chunk while staying well within runner and gate memory budgets.
+INTEGRATION_DEFAULT_WORKERS=4
+INTEGRATION_POOL_CHUNK_CAP_MIB=2560
 INTEGRATION_POOL_WORKERS=${TYPELISP_INTEGRATION_WORKERS:-$INTEGRATION_DEFAULT_WORKERS}
 case "$INTEGRATION_POOL_WORKERS" in
     1 | 2 | 3 | 4) ;;
@@ -3575,6 +3571,63 @@ run_backend_cmp_mem_fold_parity_fixtures() {
     echo "Backend cmp-mem opt0/opt2 runtime parity checks passed."
 }
 
+WINDOWS_HOST_FIXTURES_PID=
+WINDOWS_HOST_FIXTURES_STDOUT=
+WINDOWS_HOST_FIXTURES_STDERR=
+WINDOWS_HOST_FIXTURES_JOINED=0
+
+windows_cleanup_host_fixtures() {
+    if [ -n "${WINDOWS_HOST_FIXTURES_PID:-}" ]; then
+        if [ -r "/proc/$WINDOWS_HOST_FIXTURES_PID/winpid" ] && command -v taskkill.exe >/dev/null 2>&1; then
+            _win_fixtures_winpid=$( { tr -cd '0-9' < "/proc/$WINDOWS_HOST_FIXTURES_PID/winpid"; } 2>/dev/null ) || _win_fixtures_winpid=
+            if [ -n "$_win_fixtures_winpid" ]; then
+                MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' \
+                    taskkill.exe /T /F /PID "$_win_fixtures_winpid" >/dev/null 2>&1 || true
+            fi
+        fi
+        kill "$WINDOWS_HOST_FIXTURES_PID" 2>/dev/null || true
+        wait "$WINDOWS_HOST_FIXTURES_PID" 2>/dev/null || true
+        WINDOWS_HOST_FIXTURES_PID=
+    fi
+}
+
+# Run the independent Windows canonical-shard host fixtures in an isolated
+# background subshell (so run_build's build_rc, run_windows_program's got,
+# and direct runner counters stay isolated from the main shell, and logs are
+# buffered to files for zero interleaving).
+windows_start_host_fixtures() {
+    WINDOWS_HOST_FIXTURES_STDOUT="$WORKDIR/windows-host-fixtures.stdout"
+    WINDOWS_HOST_FIXTURES_STDERR="$WORKDIR/windows-host-fixtures.stderr"
+    WINDOWS_HOST_FIXTURES_JOINED=0
+    : > "$WINDOWS_HOST_FIXTURES_STDOUT"
+    : > "$WINDOWS_HOST_FIXTURES_STDERR"
+    trap 'windows_cleanup_host_fixtures' EXIT
+    trap 'trap "" HUP INT TERM; windows_cleanup_host_fixtures; exit 1' HUP INT TERM
+    (
+        set -eu
+        WINDOWS_HOST_FIXTURES_PID=
+        trap - EXIT HUP INT TERM
+        run_backend_cmp_mem_fold_parity_fixtures
+        run_windows_backend_fixtures
+    ) > "$WINDOWS_HOST_FIXTURES_STDOUT" 2> "$WINDOWS_HOST_FIXTURES_STDERR" &
+    WINDOWS_HOST_FIXTURES_PID=$!
+}
+
+windows_join_host_fixtures() {
+    [ "$WINDOWS_HOST_FIXTURES_JOINED" -eq 0 ] || return 0
+    [ -n "${WINDOWS_HOST_FIXTURES_PID:-}" ] || return 0
+    _win_fixtures_rc=0
+    wait "$WINDOWS_HOST_FIXTURES_PID" || _win_fixtures_rc=$?
+    WINDOWS_HOST_FIXTURES_PID=
+    WINDOWS_HOST_FIXTURES_JOINED=1
+    [ ! -s "$WINDOWS_HOST_FIXTURES_STDOUT" ] || cat "$WINDOWS_HOST_FIXTURES_STDOUT"
+    [ ! -s "$WINDOWS_HOST_FIXTURES_STDERR" ] || cat "$WINDOWS_HOST_FIXTURES_STDERR" >&2
+    if [ "$_win_fixtures_rc" -ne 0 ]; then
+        echo "FAIL: Windows host fixtures failed (exit $_win_fixtures_rc)" >&2
+        return "$_win_fixtures_rc"
+    fi
+}
+
 # The fixtures of tests/codegen/integration-fixtures.cases (Linux).
 run_linux_fixture_cases() {
     TYPELISP_BIN=$COMPILER scripts/verify-codegen-cases.sh "$@" tests/codegen/integration-fixtures.cases
@@ -5441,6 +5494,10 @@ fi
 ci_timing_run manifest dedup integration_build_dedup_plan || exit 1
 echo "[integration] build deduplication: $INTEGRATION_UNIQUE_BUILDS unique build(s) for $INTEGRATION_TOTAL_CASES case(s) ($INTEGRATION_DEDUP_ALIAS_CASES deduplicated alias(es))"
 
+if [ "$HOST_OS" = windows ] && [ "$INTEGRATION_SHARD_CANONICAL" -eq 1 ]; then
+    windows_start_host_fixtures
+fi
+
 ci_timing_run manifest batch-compile integration_prepare
 ci_timing_run manifest batch-sentinel integration_batch_sentinel
 
@@ -5803,11 +5860,14 @@ if [ "$HOST_OS" = windows ] && [ "$WINDOWS_MANIFEST_QUEUED" -gt 0 ]; then
     if ! windows_run_manifest_queue; then
         exit 1
     fi
-    # The differential compares three already-built default-level corpus
-    # binaries, so the canonical shard that stages them runs it for the host.
-    if [ "$INTEGRATION_SHARD_CANONICAL" -eq 1 ] && [ "$INTEGRATION_LOCAL_FILTER_ACTIVE" -eq 0 ]; then
-        if ! windows_runner_differential_self_test; then
-            exit 1
+    # Join the overlapped Windows host fixtures before running the differential
+    # self-test (which reads already-built corpus binaries/outputs).
+    if [ "$INTEGRATION_SHARD_CANONICAL" -eq 1 ]; then
+        windows_join_host_fixtures || exit 1
+        if [ "$INTEGRATION_LOCAL_FILTER_ACTIVE" -eq 0 ]; then
+            if ! windows_runner_differential_self_test; then
+                exit 1
+            fi
         fi
     fi
     windows_assert_queued_cases
@@ -5882,8 +5942,7 @@ if [ "$INTEGRATION_SHARD_CANONICAL" -eq 1 ]; then
     if [ "$HOST_OS" = linux ]; then
         ci_timing_run manifest fixtures run_linux_fixture_cases
     else
-        run_backend_cmp_mem_fold_parity_fixtures
-        run_windows_backend_fixtures
+        windows_join_host_fixtures || exit 1
     fi
 fi
 

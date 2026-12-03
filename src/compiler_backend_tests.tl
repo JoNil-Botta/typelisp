@@ -11204,11 +11204,73 @@ high:
     [ret-out : String (compiler-backend-tail-test-stream (& returns))]
     (test.assert-true
       (and
-        (string.eq (& seh) (& seh-out))
         (string.eq (& seh-out) (compiler-backend-tail-test-buffer (& seh)))
+        (asm-has?
+          seh-out
+          ".seh_proc tail_test\ntail_test:\n    .seh_endprologue\n"
+          "    jne .L_tail_test_first\n    jmp .L_tail_test_first\n"
+          ".L_tail_test_join:\n    ret\n    .seh_endproc\n")
+        (asm-lacks? seh-out ".L_tail_test_second")
         (string.eq (& returns) (& ret-out))
         (string.eq (& ret-out) (compiler-backend-tail-test-buffer (& returns))))
-      "SEH functions and ret-ending blocks remain intact")))
+      "SEH functions share tails after .seh_endprologue while ret-ending blocks remain intact")))
+
+(test
+  peephole-tail-win64-seh-suffix-and-z1-nested-hoist
+  (let
+    [win-suffix : String
+      (str_cat.str-cat
+        ".globl win_tail\n.seh_proc win_tail\nwin_tail:\n"
+        "    pushq %rbx\n    .seh_pushreg %rbx\n"
+        "    subq $32, %rsp\n    .seh_stackalloc 32\n    .seh_endprologue\n"
+        "    testl %ecx, %ecx\n    jne .Lw_second\n"
+        "    movl $301, %r10d\n    movq $401, %r8\n    movq %r8, (%rbx)\n"
+        "    jmp .Lw_join\n"
+        ".Lw_second:\n    movl $302, %r10d\n    movq $401, %r8\n"
+        "    movq %r8, (%rbx)\n    jmp .Lw_join\n"
+        ".Lw_join:\n    addq $32, %rsp\n    popq %rbx\n    ret\n"
+        "    .seh_endproc\n")]
+    [win-out : String (compiler-backend-tail-test-stream (& win-suffix))]
+    [z1-nested : String
+      (str_cat.str-cat
+        "z1_fn:\n    cmpl $1, %edi\n    je .Lz1_a\n"
+        "    cmpl $2, %edi\n    je .Lz1_b\n"
+        "    cmpl $3, %edi\n    je .Lz1_c\n"
+        "    ret\n"
+        ".Lz1_a:\n    movl $10, %r10d\n    movq $777, %r9\n"
+        "    movq %r9, 16(%rsp)\n    jmp .Lz1_join\n"
+        ".Lz1_b:\n    movl $20, %r10d\n    movq $777, %r9\n"
+        "    movq %r9, 16(%rsp)\n    jmp .Lz1_join\n"
+        ".Lz1_c:\n    movl $30, %r10d\n    movq %r9, 16(%rsp)\n"
+        "    jmp .Lz1_join\n"
+        ".Lz1_dead:\n    ret\n"
+        ".Lz1_join:\n    movq 16(%rsp), %rax\n    ret\n")]
+    [z1-out : String (compiler-backend-tail-test-stream (& z1-nested))]
+    (test.assert-true
+      (and
+        (string.eq
+          (& win-out)
+          (compiler-backend-tail-test-buffer (& win-suffix)))
+        (asm-has?
+          win-out
+          ".seh_endprologue\n"
+          "    movl $301, %r10d\n    jmp .L_tail_win_tail."
+          "    movl $302, %r10d\n.L_tail_win_tail."
+          "    .seh_endproc\n")
+        (asm-lacks? win-out "    jmp .Lw_join\n"))
+      "Win64 SEH functions emit intra-function .L_tail_ labels strictly after .seh_endprologue")
+    (test.assert-true
+      (and
+        (string.eq (& z1-out) (compiler-backend-tail-test-buffer (& z1-nested)))
+        (asm-has?
+          z1-out
+          ".Lz1_a:\n    movl $10, %r10d\n    jmp .Lhoist_z1_fn.2\n"
+          ".Lz1_b:\n    movl $20, %r10d\n    jmp .Lhoist_z1_fn.2\n"
+          ".Lz1_c:\n    movl $30, %r10d\n    jmp .Lhoist_z1_fn.1\n"
+          ".Lhoist_z1_fn.2:\n    movq $777, %r9\n"
+          ".Lhoist_z1_fn.1:\n    movq %r9, 16(%rsp)\n.Lz1_join:\n")
+        (asm-lacks? z1-out "    jmp .Lz1_join\n"))
+      "Z1 hoists nested common suffixes before an unconditional-terminator join with zero extra jumps")))
 
 ;; COLD-1: the render moves each abort stub behind its function and inverts
 ;; the check's branch; a guard that is not a pure abort stub stays inline.

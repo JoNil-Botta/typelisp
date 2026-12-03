@@ -26524,7 +26524,6 @@
     [track-cold-outline? : bool
       (and
         streaming?
-        compiler-backend-program-has-cold?
         (be_state.compiler-backend-state-closed-executable? backend-state)
         (be_state.compiler-backend-state-scalar-registers-enabled?
           backend-state)
@@ -26542,7 +26541,7 @@
             functions.slots
             index)]
         [outline-mode : i64
-          (if track-cold-outline?
+          (if (and track-cold-outline? compiler-backend-program-has-cold?)
             (compiler-backend-cold-outline-function-mode
               program-index
               home-arena
@@ -26551,14 +26550,21 @@
         [caller-arena : arena.Arena (arena.current)]
         [chunk-start : i64 0]
         [byte-start : i64 0]
-        (when
-          (>= outline-mode 0)
-          (compiler-backend-assembly-stream-flush-batch! backend-state stream)
-          (let
-            [out-before : text_buf.TextBuf
-              (compiler-backend-assembly-stream-output stream)]
-            (set! chunk-start (text_buf.chunk-count (& out-before.chunks) 0))
-            (set! byte-start (text_buf.length (& out-before)))))
+        (cond
+          [(>= outline-mode 0)
+            (compiler-backend-assembly-stream-flush-batch! backend-state stream)
+            (let
+              [out-before : text_buf.TextBuf
+                (compiler-backend-assembly-stream-output stream)]
+              (set! chunk-start (text_buf.chunk-count (& out-before.chunks) 0))
+              (set! byte-start (text_buf.length (& out-before))))]
+          [track-cold-outline?
+            (let
+              [out-before : text_buf.TextBuf
+                (compiler-backend-assembly-stream-output stream)]
+              (set! chunk-start (text_buf.chunk-count (& out-before.chunks) 0))
+              (set! byte-start (text_buf.length (& out-before))))]
+          [else unit])
         (let
           [emitted
             (begin
@@ -26601,13 +26607,20 @@
           (match emitted
             [(Ok head)
               (if streaming?
-                (begin
+                (let
+                  [has-cold-edge? : bool
+                    (and
+                      track-cold-outline?
+                      (< outline-mode 0)
+                      (be_operand.compiler-backend-string-contains?
+                        (& head)
+                        "_branch_cold_"))]
                   (compiler-backend-assembly-stream-process-string!
                     head
                     backend-state
                     stream)
                   (when
-                    (>= outline-mode 0)
+                    (or (>= outline-mode 0) has-cold-edge?)
                     (compiler-backend-assembly-stream-flush-batch!
                       backend-state
                       stream)
@@ -26620,7 +26633,9 @@
                         (text_buf.chunk-count (& out-after.chunks) 0)
                         byte-start
                         (text_buf.length (& out-after))
-                        outline-mode)))
+                        (if has-cold-edge?
+                          0
+                          outline-mode))))
                   (compiler-backend-assembly-stream-rewind-raw! stream)
                   (unsafe
                     (arena.set! caller-arena))
@@ -28396,6 +28411,8 @@ tl_shared_object_init:
                         backend-state)
                       (or
                         (be_state.compiler-backend-target-elf? target)
+                        (be_state.compiler-backend-state-optimize-for-size?
+                          backend-state)
                         (> compiler-backend-cold-outline-count 0)))
                     (Ok
                       (text_buf.append

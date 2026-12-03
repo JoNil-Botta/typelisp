@@ -2293,11 +2293,13 @@
 ;: site's fault hook. An injected restore failure still restores the real mask
 ;: first, so the native gate never leaves SIGPIPE blocked.
 (unsafe
-  ;; lint-allow: unused-variable -- Linux-only syscall parameter
   (define (linux-raw-sigmask
     [kind : i64]
+    ;; lint-allow: unused-variable -- Linux-only syscall parameter
     [how : i64]
+    ;; lint-allow: unused-variable -- Linux-only syscall parameter
     [set-address : i64]
+    ;; lint-allow: unused-variable -- Linux-only syscall parameter
     [old-address : i64]) : i64
     (let
       [injected : i64 (linux-injected-result kind)]

@@ -165,6 +165,7 @@ git_checkout_unicode17.tl
 git_checkout_unicode17_data.tl
 idna_unicode12.tl
 dense_list.tl
+git_checkout_unicode_key.tl
 io_core.tl
 io.tl
 io_caller_result.tl
@@ -217,6 +218,7 @@ net_idna_x509.tl
 net_windows_socket.tl
 net_windows_udp.tl
 net_windows_winsock.tl
+ssh_aes128_gcm.tl
 ssh_channel_bodies.tl
 ssh_codec.tl
 ssh_kex.tl
@@ -347,6 +349,8 @@ stdlib/tests/net_tls_transcript_api.tl|42|-|-|-
 stdlib/tests/net_tls_transcript_parity.tl|42|-|-|-
 stdlib/tests/net_tls_wire_encode_reject.tl|134|-|printf:tl: array index out of bounds\n|-
 stdlib/tests/net_url_api.tl|42|-|-|-
+stdlib/tests/ssh_aes128_gcm_api.tl|42|-|-|-
+stdlib/tests/ssh_aes128_gcm_profile.tl|42|-|-|-
 stdlib/tests/ssh_codec_api.tl|42|-|-|-
 stdlib/tests/ssh_known_hosts_parse_api.tl|42|-|-|-
 stdlib/tests/ssh_wire_core_api.tl|42|-|-|-
@@ -432,6 +436,14 @@ stdlib/tests/crypto_aes_raw_reject.tl|fail|cannot hold by value the opaque type 
 stdlib/tests/crypto_aes_rounds_reject.tl|fail|encrypt-checked! requires unsafe context
 stdlib/tests/crypto_aes_composed_reject.tl|fail|encrypt-composed-128! requires unsafe context
 stdlib/tests/crypto_secret_inline.tl|pass|-
+stdlib/tests/ssh_aes128_gcm_equality.tl|pass|-
+stdlib/tests/ssh_aes128_gcm/wrong_role.tl|fail|type mismatch
+stdlib/tests/ssh_aes128_gcm/clone.tl|fail|gen-clone: unsupported cleanup-owning type
+stdlib/tests/ssh_aes128_gcm/moved.tl|fail|use of moved value
+stdlib/tests/ssh_aes128_gcm/iv.tl|fail|opaque
+stdlib/tests/ssh_aes128_gcm/structural_eq_seal.tl|fail|needs its canonical owner hook eq-ssh-seal-state
+stdlib/tests/ssh_aes128_gcm/structural_eq_open.tl|fail|needs its canonical owner hook eq-ssh-open-state
+stdlib/tests/ssh_aes128_gcm/borrow.tl|fail|cannot move borrowed place
 stdlib/tests/crypto_secret_unsafe_accessor_reject.tl|fail|crypto_secret/fixed-read-pointer requires unsafe context
 stdlib/tests/crypto_secret_storage_read_reject.tl|fail|cannot hold by value the opaque type stdlib.crypto_secret/SecretStorage
 stdlib/tests/crypto_secret_clone_reject.tl|fail|gen-clone: unsupported cleanup-owning type struct_22_stdlibZ2ecrypto_secret11_SecretFixed at clone.deep

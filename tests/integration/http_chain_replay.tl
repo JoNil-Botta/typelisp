@@ -33,6 +33,7 @@
   (FailedRedirectOpen)
   (CreateLimit)
   (ExpiredCreate)
+  (ExpiredEof)
   (Fuel)
   (Zero))
 
@@ -121,7 +122,11 @@
     [else
       "HTTP/1.1 307 Temporary Redirect\r\nLocation: /next?q=fixture\r\nContent-Length: 3\r\n\r\nold"]))
 
+;; For the EOF deadline case, the response becomes readable only after EOF.
 (define (read-wire [hop : i64] [output : (&mut bytes)]) : exchange.HttpExchangeIo
+  (when
+    (and (= scenario (ExpiredEof)) (< clock 10))
+    (return (exchange.HttpExchangeWouldBlock)))
   (let
     [length (+ (string-length (wire-head hop)) (string-length (wire-body hop)))]
     (when (< written length) (return (exchange.HttpExchangeWouldBlock)))
@@ -294,7 +299,10 @@
 
 (define (fill-source [context : i64] [output : (&mut bytes)]) : source.HttpBodyProducerFill
   (test.assert-i64-eq context (+ source-closes 1) "fresh live attempt")
-  (when (= source-at 3) (return (source.HttpBodyEndReady)))
+  (when
+    (= source-at 3)
+    (when (= scenario (ExpiredEof)) (set! clock 10))
+    (return (source.HttpBodyEndReady)))
   (+= produces 1)
   (let
     [size (math.i64-min (- 3 source-at) (byte_buf.bytes-length output))]
@@ -304,6 +312,9 @@
     (source.HttpBodyProduced size)))
 
 (define (finish-source [_context : i64]) : source.HttpBodyProducerFinish
+  (test.assert-true
+    (!= scenario (ExpiredEof))
+    "deadline at EOF skips finalize callback")
   (let
     [fields (http.headers-empty)]
     (when
@@ -611,13 +622,16 @@
           (= mode (EarlyOneShotAuth))
           (= mode (CancelSensitive))
           (= mode (WrongTarget))
-          (= mode (FailedRedirectOpen)))
+          (= mode (FailedRedirectOpen))
+          (= mode (ExpiredEof)))
         (match (& progress.last-source)
           [(SourceReport report)
             (test.assert-i64-eq
               report.counts.produced
-              0
-              "attempt accepts no producer bytes")
+              (if (= mode (ExpiredEof))
+                3
+                0)
+              "report retains the bytes produced before refusal")
             (test.assert-i64-eq
               report.counts.finalizes
               0
@@ -794,6 +808,8 @@
   (rejects (FailedRedirectOpen) (OpenRefused) 1 0 0 2 2)
   (rejects (CreateLimit) (FactoryBudget) 1 0 0 1 1)
   (rejects (ExpiredCreate) (Deadline) 1 0 0 2 2)
+  (rejects (ExpiredEof) (Deadline) 1 0 0 1 1)
+  (test.assert-i64-eq clock 10 "EOF callback crosses the shared deadline")
   (rejects (Fuel) (OperationBudget) 0 0 0 1 1)
   (check-factory-binding)
   42)

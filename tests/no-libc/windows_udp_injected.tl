@@ -3,7 +3,8 @@
 ;# the real handle-information check and one-shot cleanup remain observable.
 (import stdlib.net_windows_winsock as ws)
 (import stdlib.net_windows_socket as core)
-(import stdlib.net_windows_udp as udp)
+(import stdlib.net_windows as udp)
+(import stdlib.net_windows_tcp as tcp)
 (import stdlib.iterator)
 (import stdlib.net)
 (import stdlib.net.ip)
@@ -114,6 +115,8 @@
   0)
 (define startup-failure : i64
   22)
+(define startup-in-progress : i64
+  27)
 (define recycle-socket : i64
   24)
 (define duplicate-pending : i64
@@ -127,6 +130,7 @@
   (:export-symbol "udp_test_startup") : i32
   (test.assert-true (= version 514) "Winsock 2.2")
   (when (= fault startup-failure) (return 10055))
+  (when (= fault startup-in-progress) (return 10036))
   (unsafe
     (set! (deref data).version version))
   (+= startups 1)
@@ -148,6 +152,41 @@
   (descriptor (Ptr u8))
   (inherit i32))
 
+(defenum TcpScript
+  (DatagramOnly)
+  (Immediate)
+  (Deferred)
+  (Refused)
+  (BadSize)
+  (MissingValue)
+  (BadSet)
+  (LostWake)
+  (StopAfterWake)
+  (TimedAfterWake)
+  (BadPeer)
+  (InheritedPeer)
+  (BlockAccept)
+  (AcceptRace)
+  (Partial)
+  (Zero)
+  (Reset)
+  (ReadRace)
+  (ProgressAtExpiry))
+
+(define script : TcpScript
+  (DatagramOnly))
+(define connects : i64
+  0)
+(define accepts : i64
+  0)
+(define shutdowns : i64
+  0)
+
+(define (tcp?) : bool
+  (match script
+    [(DatagramOnly) false]
+    [_ true]))
+
 (define (socket
   [af : i32]
   [kind : i32]
@@ -165,9 +204,17 @@
         (if (= fault recycle-socket)
           2
           23))
-      (= kind 2)
-      (= protocol 17))
-    "new datagram only")
+      (=
+        kind
+        (if (tcp?)
+          1
+          2))
+      (=
+        protocol
+        (if (tcp?)
+          6
+          17)))
+    "socket type and protocol")
   (when
     (= fault invalid-handle)
     (set! error-code 10055)
@@ -290,7 +337,7 @@
     (test.assert-true (= s last-socket) "recycled event handle")
     (return 0))
   (test.assert-true
-    (and (= s last-socket) (!= (close-event s) 0))
+    (and (or (tcp?) (= s last-socket)) (!= (close-event s) 0))
     "exactly one close")
   ;; A setup error must already have been captured.
   (set! error-code 10004)
@@ -373,6 +420,25 @@
     "SO_ERROR query ABI")
   (+= option-calls 1)
   (when
+    (tcp?)
+    (when
+      (match script
+        [(MissingValue) true]
+        [_ false])
+      (return 0))
+    (unsafe
+      (ptr-write!
+        (ptr-cast data : (MutPtr i32))
+        (match script
+          [(Refused) 10061]
+          [_ 0]))
+      (ptr-write!
+        size
+        (match script
+          [(BadSize) 3]
+          [_ 4])))
+    (return 0))
+  (when
     (= fault duplicate-pending)
     (unsafe
       (ptr-write! (ptr-cast data : (MutPtr i32)) shared-error))
@@ -442,6 +508,83 @@
   [except-set : (MutPtr ws.WinsockFdSet)]
   [timeout : (Ptr ws.WinsockTimeval)])
   (:export-symbol "udp_test_select") : i32
+  (when
+    (match script
+      [(or (AcceptRace) (ReadRace)) true]
+      [_ false])
+    (test.assert-true
+      (and
+        (not (ptr-null? read-set))
+        (ptr-null? write-set)
+        (ptr-null? except-set)
+        (=
+          (unsafe
+            (deref read-set).count)
+          1)
+        (=
+          (unsafe
+            (deref timeout).microseconds)
+          20000))
+      "stream read wait")
+    (+= waits 1)
+    (return 1))
+  (when
+    (tcp?)
+    (test.assert-true
+      (and
+        (= nfds 0)
+        (ptr-null? read-set)
+        (not (ptr-null? write-set))
+        (not (ptr-null? except-set))
+        (=
+          (unsafe
+            (deref write-set).count)
+          1)
+        (=
+          (unsafe
+            (deref except-set).count)
+          1)
+        (=
+          (array-ref
+            (unsafe
+              (deref write-set).sockets)
+            0)
+          last-socket)
+        (=
+          (array-ref
+            (unsafe
+              (deref except-set).sockets)
+            0)
+          last-socket)
+        (=
+          (unsafe
+            (deref timeout).seconds)
+          0)
+        (=
+          (unsafe
+            (deref timeout).microseconds)
+          20000))
+      "fresh write/exception interests")
+    (+= waits 1)
+    (match script
+      [(Refused)
+        (unsafe
+          (set! (deref write-set).count 0))
+        (return 1)]
+      [(BadSet) (return 1)]
+      [(LostWake)
+        (when (= waits 1) (set! error-code 10004) (return -1))
+        (when
+          (= waits 2)
+          (unsafe
+            (set! (deref write-set).count 0)
+            (set! (deref except-set).count 0))
+          (return 0))]
+      [(or (StopAfterWake) (TimedAfterWake)) (set! ticks 120)]
+      [_ unit])
+    (unsafe
+      (set! (deref except-set).count 0))
+    (return 1))
   (test.assert-true
     (and
       (= nfds 0)
@@ -1073,6 +1216,447 @@
   (test.assert-true (> error-reads 0) "WSAGetLastError called")
   (test.assert-i64-eq closes creates "lexical close did not retry"))
 
+(define (connect-once [s : u64] [name : (Ptr ws.WinsockSockAddr)] [size : i32])
+  (:export-symbol "tcp_test_connect") : i32
+  (test.assert-true
+    (and
+      (= stage 3)
+      (= s last-socket)
+      (= size 28)
+      (=
+        (unsafe
+          (deref name).family)
+        23))
+    "connect after v6-only")
+  (+= connects 1)
+  (match script
+    [(Immediate) 0]
+    [_
+      (set! error-code 10035)
+      -1]))
+
+(define (listen-once [s : u64] [backlog : i32])
+  (:export-symbol "tcp_test_listen") : i32
+  (test.assert-true
+    (and (= s last-socket) (= stage 4) (= backlog 128))
+    "bound listener backlog")
+  0)
+
+(define (accept-event
+  [_s : u64]
+  [name : (MutPtr ws.WinsockSockAddr)]
+  [size : (MutPtr i32)])
+  (:export-symbol "tcp_test_accept") : u64
+  (+= accepts 1)
+  (test.assert-i64-eq
+    (cast
+      (unsafe
+        (ptr-read size))
+      : i64)
+    28
+    "fresh accept capacity")
+  (match script
+    [(AcceptRace)
+      (when
+        (< accepts 3)
+        (set! error-code 10035)
+        (return ws.winsock-invalid-socket))]
+    [(BlockAccept)
+      (set! error-code 10035)
+      (return ws.winsock-invalid-socket)]
+    [_ unit])
+  (let
+    [attrs (SecurityAttributes 24 (ptr-null : (Ptr u8)) 1)]
+    (set!
+      last-socket
+      (event
+        (match script
+          [(InheritedPeer)
+            (unsafe
+              (ptr-cast (ptr-addr-of attrs) : (Ptr u8)))]
+          [_ (ptr-null : (Ptr u8))])
+        0
+        0
+        (ptr-null : (Ptr u16)))))
+  (+= creates 1)
+  (set! stage 1)
+  (unsafe
+    (ptr-write! (ptr-cast name : (MutPtr core.Name)) (core.encode (address)))
+    (ptr-write!
+      size
+      (match script
+        [(BadPeer) 27]
+        [_ 28])))
+  last-socket)
+
+(define read-attempts : i64
+  0)
+
+(define (stream-read [_s : u64] [p : (MutPtr u8)] [size : i32] [flags : i32])
+  (:export-symbol "tcp_test_read") : i32
+  (+= data-calls 1)
+  (test.assert-true (and (> size 0) (or (= flags 0) (= flags 2))) "recv ABI")
+  (+= read-attempts 1)
+  (match script
+    [(ReadRace)
+      (cond
+        [(= read-attempts 1)
+          (set! error-code 10004)
+          -1]
+        [(<= read-attempts 3)
+          (set! error-code 10035)
+          -1]
+        [else
+          (unsafe
+            (ptr-write! p 51))
+          1])]
+    [(ProgressAtExpiry)
+      (set! ticks 120)
+      (unsafe
+        (ptr-write! p 51))
+      1]
+    [(Reset)
+      (set! error-code 10054)
+      -1]
+    [(Zero) 0]
+    [_
+      (unsafe
+        (ptr-write!
+          p
+          (if (= flags 2)
+            85
+            51)))
+      1]))
+
+(define (stream-write [_s : u64] [p : (Ptr u8)] [size : i32] [flags : i32])
+  (:export-symbol "tcp_test_write") : i32
+  (+= data-calls 1)
+  (test.assert-true (and (> size 0) (= flags 0) (not (ptr-null? p))) "send ABI")
+  (match script
+    [(Zero) 0]
+    [_ 1]))
+
+(define (shutdown-event [_s : u64] [direction : i32])
+  (:export-symbol "tcp_test_shutdown") : i32
+  (test.assert-i64-eq
+    (cast direction : i64)
+    (if (= shutdowns 0)
+      1
+      0)
+    "shutdown only the remaining half")
+  (+= shutdowns 1)
+  0)
+
+(define (script-limits) : net.NetLimits
+  (net.NetLimits (net.Deadline 120) cancel-probe 32))
+
+(define (connect-case
+  [scenario : TcpScript]
+  [expected-waits : i64]
+  [queries : i64]) : unit
+  (let
+    [before connects]
+    [options option-calls]
+    [closed closes]
+    (set! ticks 100)
+    (set! waits 0)
+    (set! script scenario)
+    (set!
+      stop-after-wait?
+      (match scenario
+        [(StopAfterWake) true]
+        [_ false]))
+    (match (net.tcp-stream-connect (script-adapter) (address) (script-limits))
+      [(StreamOk stream)
+        (net.cleanup-tcp-stream stream)
+        (test.assert-true
+          (match scenario
+            [(or (Immediate) (Deferred) (LostWake)) true]
+            [_ false])
+          "unexpected connect success")]
+      [(StreamError e)
+        (test.assert-true
+          (match scenario
+            [(Refused)
+              (and
+                (= e.code 10061)
+                (match e.kind
+                  [(ConnectionRefused) true]
+                  [_ false]))]
+            [(or (BadSize) (BadSet) (MissingValue))
+              (match e.kind
+                [(AdapterCorrupt) true]
+                [_ false])]
+            [(StopAfterWake)
+              (match e.kind
+                [(Canceled) true]
+                [_ false])]
+            [(TimedAfterWake)
+              (match e.kind
+                [(TimedOut) true]
+                [_ false])]
+            [_ false])
+          "connect terminal error")])
+    (test.assert-i64-eq connects (+ before 1) "one connect per construction")
+    (test.assert-i64-eq waits expected-waits "bounded select attempts")
+    (test.assert-i64-eq option-calls (+ options queries) "SO_ERROR consumption")
+    (test.assert-i64-eq closes (+ closed 1) "one construction close")))
+
+(define (tcp-cases) : unit
+  (test.assert-i64-eq
+    (cast (tcp.transfer-length 2147483648) : i64)
+    2147483647
+    "long stream view")
+  (test.assert-i64-eq
+    (cast (tcp.transfer-length 8193) : i64)
+    8193
+    "exact Winsock prefix")
+  (match (core.option-value (net.NoDelay) 1 1)
+    [(OptionValue n) (test.assert-i64-eq n 1 "one-byte TCP_NODELAY")]
+    [_ (io.panic "one-byte TCP_NODELAY")])
+  (match (core.option-value (net.NoDelay) 1 2)
+    [(Failed _) unit]
+    [_ (io.panic "malformed TCP_NODELAY width")])
+  (match (core.option-value (net.NoDelay) 2 4)
+    [(Failed _) unit]
+    [_ (io.panic "malformed TCP_NODELAY value")])
+  (match (core.ready-result 2 1 4294967297 1 4294967297 4294967297)
+    [(Complete) unit]
+    [_ (io.panic "two memberships of one SOCKET")])
+  (match (core.ready-result 1 0 0 1 1 4294967297)
+    [(Failed _) unit]
+    [_ (io.panic "foreign exception member")])
+  (set! fault 0)
+  (set! tick-step 0)
+  (connect-case (Immediate) 0 0)
+  (connect-case (Deferred) 1 1)
+  (connect-case (LostWake) 3 1)
+  (connect-case (Refused) 1 1)
+  (connect-case (BadSet) 1 0)
+  (connect-case (BadSize) 1 1)
+  (connect-case (MissingValue) 1 1)
+  (connect-case (StopAfterWake) 1 0)
+  (connect-case (TimedAfterWake) 1 0)
+  (set! ticks 100)
+  (set! script (Partial))
+  (with
+    ([listener
+        (match (net.tcp-listener-bind
+          (script-adapter)
+          (address)
+          (script-limits))
+          [(ListenerOk l) l]
+          [_ (io.panic "script listener")])
+        net.cleanup-tcp-listener])
+    (let
+      [closed closes]
+      (set! script (BlockAccept))
+      (match (net.tcp-listener-try-accept! (&mut listener))
+        [(AcceptError e) (test.assert-i64-eq e.code 10035 "raw would-block")]
+        [_ (io.panic "blocked accept")])
+      (set! script (BadPeer))
+      (match (net.tcp-listener-try-accept! (&mut listener))
+        [(AcceptError e)
+          (test.assert-true
+            (match e.kind
+              [(AdapterCorrupt) true]
+              [_ false])
+            "peer length")]
+        [_ (io.panic "malformed peer accepted")])
+      (set! script (InheritedPeer))
+      (match (net.tcp-listener-try-accept! (&mut listener))
+        [(AcceptError e)
+          (test.assert-true
+            (match e.kind
+              [(Unavailable) true]
+              [_ false])
+            "already noninheritable")]
+        [_ (io.panic "inherited accept")])
+      (set! script (Partial))
+      (set! fault startup-failure)
+      (match (net.tcp-listener-try-accept! (&mut listener))
+        [(AcceptError e)
+          (test.assert-i64-eq e.code 10055 "accepted lease failed")]
+        [_ (io.panic "missing accepted lease")])
+      (let
+        [before accepts]
+        [before-waits waits]
+        (set! fault startup-in-progress)
+        (match (net.tcp-listener-accept! (&mut listener) (script-limits))
+          [(AcceptError e)
+            (test.assert-i64-eq
+              e.code
+              10036
+              "accepted startup failure retained")]
+          [_ (io.panic "accepted without startup lease")])
+        (test.assert-i64-eq
+          accepts
+          (+ before 1)
+          "no second accept after child setup")
+        (test.assert-i64-eq
+          waits
+          before-waits
+          "child setup failure does not wait"))
+      (set! fault 0)
+      (test.assert-i64-eq closes (+ closed 4) "provisional owners closed"))
+    (set! script (AcceptRace))
+    (set! accepts 0)
+    (set! waits 0)
+    (match (net.tcp-listener-accept! (&mut listener) (script-limits))
+      [(AcceptError _) (io.panic "listener must survive")]
+      [(AcceptOk incoming peer)
+        (test.assert-i64-eq accepts 3 "retry accept only after readiness")
+        (test.assert-i64-eq waits 2 "ready-to-would-block on accept")
+        (set! script (Partial))
+        (test.assert-i64-eq (net.socket-addr-port peer) 40000 "validated peer")
+        (with
+          ([stream incoming net.cleanup-tcp-stream])
+          (let
+            [bytes (buf.with-capacity 4)]
+            [before data-calls]
+            (set! bytes.len 4)
+            (let
+              [zero
+                (net.tcp-stream-try-read!
+                  (&mut stream)
+                  (buf.as-mut-bytes (&mut bytes))
+                  0
+                  0)]
+              (test.assert-true
+                (and (net.status-ok? zero.status) (not zero.eof?))
+                "empty read"))
+            (test.assert-i64-eq data-calls before "no zero read host call")
+            (let
+              [peek
+                (net.tcp-stream-try-peek!
+                  (&mut stream)
+                  (buf.as-mut-bytes (&mut bytes))
+                  0
+                  2)]
+              (test.assert-true
+                (and (= peek.count 1) (= (array-ref bytes.slots 0) 85))
+                "MSG_PEEK"))
+            (let
+              [r
+                (net.tcp-stream-read-exact!
+                  (&mut stream)
+                  (buf.as-mut-bytes (&mut bytes))
+                  0
+                  4
+                  (script-limits))]
+              (test.assert-true
+                (and
+                  (= r.count 4)
+                  (net.status-ok? r.status)
+                  (= (array-ref bytes.slots 3) 51))
+                "exact short reads"))
+            (let
+              [w
+                (net.tcp-stream-write-all!
+                  (&mut stream)
+                  (buf.as-bytes (& bytes))
+                  0
+                  4
+                  (net.NetLimits (net.Deadline 120) cancel-probe 2))]
+              (test.assert-true
+                (and
+                  (= w.count 2)
+                  (match w.status
+                    [(Err e)
+                      (match e.kind
+                        [(WorkExhausted) true]
+                        [_ false])]
+                    [_ false]))
+                "partial all budget"))
+            (set! script (ReadRace))
+            (set! read-attempts 0)
+            (set! waits 0)
+            (let
+              [r
+                (net.tcp-stream-read!
+                  (&mut stream)
+                  (buf.as-mut-bytes (&mut bytes))
+                  0
+                  4
+                  (script-limits))]
+              (test.assert-true
+                (and
+                  (net.status-ok? r.status)
+                  (= r.count 1)
+                  (= waits 2)
+                  (= read-attempts 4))
+                "interrupt and two readiness races"))
+            (set! script (ProgressAtExpiry))
+            (let
+              [r
+                (net.tcp-stream-read!
+                  (&mut stream)
+                  (buf.as-mut-bytes (&mut bytes))
+                  0
+                  4
+                  (script-limits))]
+              (test.assert-true
+                (and (net.status-ok? r.status) (= r.count 1) (= ticks 120))
+                "positive read before deadline observation"))
+            (set! ticks 100)
+            (set! script (Zero))
+            (test.assert-true
+              (net.tcp-stream-try-read!
+                (&mut stream)
+                (buf.as-mut-bytes (&mut bytes))
+                0
+                4).eof?
+              "positive recv EOF")
+            (match (net.tcp-stream-try-write!
+              (&mut stream)
+              (buf.as-bytes (& bytes))
+              0
+              4).status
+              [(Err e)
+                (test.assert-true
+                  (match e.kind
+                    [(ZeroProgress) true]
+                    [_ false])
+                  "nonempty zero send")]
+              [_ (io.panic "zero send")])
+            (set! script (Reset))
+            (match (net.tcp-stream-try-read!
+              (&mut stream)
+              (buf.as-mut-bytes (&mut bytes))
+              0
+              4).status
+              [(Err e) (test.assert-i64-eq e.code 10054 "raw reset")]
+              [_ (io.panic "reset")]))
+          (match (net.tcp-stream-duplicate! (&mut stream))
+            [(StreamError _) (io.panic "duplicate stream")]
+            [(StreamOk copy)
+              (with
+                ([other copy net.cleanup-tcp-stream])
+                (test.assert-true
+                  (net.status-ok?
+                    (net.tcp-stream-shutdown! (&mut stream) (net.ShutdownWrite)))
+                  "shutdown")
+                (test.assert-true
+                  (net.status-ok? (net.tcp-stream-close! (&mut stream)))
+                  "source close")
+                (test.assert-true
+                  (net.status-ok?
+                    (net.tcp-stream-shutdown! (&mut other) (net.ShutdownWrite)))
+                  "shared shutdown")
+                (test.assert-i64-eq shutdowns 1 "no repeated native shutdown")
+                (test.assert-true
+                  (net.status-ok?
+                    (net.tcp-stream-shutdown! (&mut other) (net.ShutdownBoth)))
+                  "remaining read half")
+                (test.assert-true
+                  (net.status-ok?
+                    (net.tcp-stream-shutdown! (&mut other) (net.ShutdownRead)))
+                  "read already closed")
+                (test.assert-i64-eq shutdowns 2 "both halves effective"))]))]))
+  (test.assert-i64-eq startups cleanups "balanced TCP leases")
+  (test.assert-i64-eq creates closes "balanced TCP descriptors")
+  (set! script (DatagramOnly)))
+
 (define (main) : i64
   (cfg
     windows
@@ -1185,6 +1769,37 @@
               (unsafe
                 (ws.winsock-write-published-table! table))
               (run-cases)
+              (set!
+                table.connect
+                (c-fn-check
+                  (ws.winsock-lookup-connect
+                    image
+                    (ffi.cstr "tcp_test_connect"))))
+              (set!
+                table.listen
+                (c-fn-check
+                  (ws.winsock-lookup-listen image (ffi.cstr "tcp_test_listen"))))
+              (set!
+                table.accept
+                (c-fn-check
+                  (ws.winsock-lookup-accept image (ffi.cstr "tcp_test_accept"))))
+              (set!
+                table.receive
+                (c-fn-check
+                  (ws.winsock-lookup-receive image (ffi.cstr "tcp_test_read"))))
+              (set!
+                table.send
+                (c-fn-check
+                  (ws.winsock-lookup-send image (ffi.cstr "tcp_test_write"))))
+              (set!
+                table.shutdown
+                (c-fn-check
+                  (ws.winsock-lookup-shutdown
+                    image
+                    (ffi.cstr "tcp_test_shutdown"))))
+              (unsafe
+                (ws.winsock-write-published-table! table))
+              (tcp-cases)
               (unsafe
                 (ws.winsock-write-published-table! original)))]))])
   42)

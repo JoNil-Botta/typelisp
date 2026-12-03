@@ -60,9 +60,12 @@ require a schema version increment.
   publishes `assembly`, `ir`, `pic-fixups` and `tli`. Windows COFF batch compile
   publishes each selected `object` or `assembly` as it is written and the
   `result-plan` after all entries succeed.
-  Scaffolding publishes `package-manifest`, `package-source` and
-  `scaffold-ignore` as each file is written. These records have null target
-  and profile.
+  Scaffolding publishes `package-source`, `scaffold-ignore`, optional
+  `scaffold-readme`, `scaffold-license` and `scaffold-ci` files, then
+  `package-manifest`. These records have null target and profile.
+- **`scaffold-plan`** carries `package`, `artifact_kind` and `path` for
+  each file a successful `new --dry-run` or `init --dry-run` would create,
+  in publication order. Existing files preserved by init are omitted.
 - **`artifact-removed`** carries the removed file or directory's `path`.
   Experiment cleanup reports successful removals in lexical traversal order,
   with each directory following its contents. In a dry run, the removal list

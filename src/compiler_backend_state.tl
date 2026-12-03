@@ -1435,8 +1435,7 @@
 (define (compiler-backend-return-storage-authority-diagnostic
   [problem : String]) : (Box compiler_diagnostic.CompilerDiagnostic)
   (box
-    (compiler_diagnostic.compiler-diagnostic-at-start
-      ""
+    (compiler_diagnostic.compiler-diagnostic-internal-at-start
       (str_cat.str-cat "backend: " problem))))
 
 (define (compiler-backend-state-ptr [state : CompilerBackendState]) : (MutPtr
@@ -4988,15 +4987,36 @@
         (& instr-diag)
         message))))
 
+(define (compiler-backend-private-argument-error
+  [instr-diag : (& compiler_diagnostic.CompilerDiagnostic)]
+  [message : String]) : ResultCompilerBackend
+  (Err
+    (box
+      (compiler_diagnostic.compiler-diagnostic-emission
+        (PrivateArguments)
+        (compiler_diagnostic.compiler-diagnostic-with-message
+          instr-diag
+          message)))))
+
 ;; A callee's emission error, restated at the instruction being emitted.
 (define (compiler-backend-instr-error-from
   [instr-diag : compiler_diagnostic.CompilerDiagnostic]
   [diag : (Box compiler_diagnostic.CompilerDiagnostic)]) : ResultCompilerBackend
   (let
-    [callee : compiler_diagnostic.CompilerDiagnostic (deref diag)]
-    (compiler-backend-instr-error
-      instr-diag
-      (compiler_diagnostic.compiler-diagnostic-message callee))))
+    [span (& (deref diag).primary)]
+    (if (and
+      (string.eq (& span.path) "")
+      (= span.start-line 1)
+      (= span.start-col 1)
+      (= span.end-line 1)
+      (= span.end-col 1))
+      (Err
+        (box
+          (compiler_diagnostic.compiler-diagnostic-with-primary-span
+            (& (deref diag))
+            (compiler_diagnostic.compiler-diagnostic-primary-span
+              (& instr-diag)))))
+      (Err diag))))
 
 (define (compiler-backend-char-code [c : char]) : i64
   (cast c : i64))

@@ -1583,18 +1583,19 @@
     (match result
       [(Err message)
         (Err
-          (str_cat.str-cat
-            "Error: "
-            (source-tool-target-name target)
-            " assembler failed for "
-            (string.copy asm-path)
-            ": "
-            message))]
+          (cdiag.compiler-diagnostic-render-tool-source
+            (&
+              (cdiag.compiler-diagnostic-object-assembly
+                (string.copy asm-path)
+                (source-tool-target-name target)
+                message))))]
       [(Ok object)
         (source-tool-write-file
           obj-path
           (& object)
-          (str_cat.str-cat "Error: cannot write object " (string.copy obj-path)))])))
+          (cdiag.compiler-diagnostic-tool-message
+            (ToolWrite)
+            (& (str_cat.str-cat "cannot write object " (string.copy obj-path)))))])))
 
 (define (source-tool-assemble
   [target : be_state.CompilerBackendTarget]
@@ -1608,7 +1609,9 @@
       [(ErrIoBytes error)
         (Err
           (str_cat.str-cat
-            "Error: cannot read assembly "
+            (cdiag.compiler-diagnostic-tool-message
+              (ToolRead)
+              "cannot read assembly ")
             asm-path
             ": "
             (io.error-message error)))]
@@ -1927,15 +1930,22 @@
 (define (source-tool-assemble-archive-member-text
   [target : be_state.CompilerBackendTarget]
   [name : String]
+  [asm-path : (& str)]
   [asm : (& str)])
   (:cold) : archive_object.ResultMember
-  (let
-    [object
-      (try
-        (match target
-          [(Linux) (linux_asm.assemble-linux-x64-object asm true)]
-          [(Windows) (windows_asm.assemble-windows-x64-object asm true)]))]
-    (archive_object.member name target object archive.max-archive-bytes)))
+  (match (match target
+    [(Linux) (linux_asm.assemble-linux-x64-object asm true)]
+    [(Windows) (windows_asm.assemble-windows-x64-object asm true)])
+    [(Ok object)
+      (archive_object.member name target object archive.max-archive-bytes)]
+    [(Err reason)
+      (Err
+        (cdiag.compiler-diagnostic-render-tool-source
+          (&
+            (cdiag.compiler-diagnostic-object-assembly
+              (string.copy asm-path)
+              (source-tool-target-name target)
+              reason))))]))
 
 (define (source-tool-assemble-archive-member
   [target : be_state.CompilerBackendTarget]
@@ -1947,23 +1957,18 @@
       [(ErrIoBytes error)
         (Err
           (str_cat.str-cat
-            "Error: cannot read assembly "
+            (cdiag.compiler-diagnostic-tool-message
+              (ToolRead)
+              "cannot read assembly ")
             (string.copy asm-path)
             ": "
             (io.error-message error)))]
       [(OkIoBytes contents)
-        (match (source-tool-assemble-archive-member-text
+        (source-tool-assemble-archive-member-text
           target
           name
-          (& (byte_buf.bytes-to-string (byte_buf.as-bytes (& contents)))))
-          [(Ok member) (Ok member)]
-          [(Err reason)
-            (Err
-              (str_cat.str-cat
-                "Error: cannot assemble archive member from "
-                (string.copy asm-path)
-                ": "
-                reason))])])))
+          asm-path
+          (& (byte_buf.bytes-to-string (byte_buf.as-bytes (& contents)))))])))
 
 (define (source-tool-write-owned-archive
   [target : be_state.CompilerBackendTarget]
@@ -2072,6 +2077,7 @@
             (source-tool-assemble-archive-member-text
               target
               (source-tool-archive-member-name (& empty-name) target)
+              (& empty-name)
               ".text\n")))
         (for [i (iterator.range 0 count)]
           (let

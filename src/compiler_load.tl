@@ -38,6 +38,9 @@
 (import stdlib.string_utf8 as utf8)
 (import stdlib.str_cat_runtime as str_cat)
 (import token)
+(import lint_config_schema as lint_schema)
+(import (vector.vector lint_schema.SpannedLintDeclaration core) as lint_decls)
+(import lint_core)
 (import tlci_core as tlci)
 (import tlci_loader as tlci_loader_support)
 (import compiler_owned_view as owned_view)
@@ -16133,6 +16136,7 @@
   (Err String))
 
 (defstruct CompilerPkgOverrides
+  (lint lint_decls.Vec)
   (cfgs svec.Vec)
   (stdlib-roots svec.Vec)
   (opt-level i64)
@@ -16386,6 +16390,7 @@
 
 (define (clone-compiler-pkg-overrides [source : (& CompilerPkgOverrides)]) : CompilerPkgOverrides
   (CompilerPkgOverrides
+    (lint_schema.clone-declarations (& source.lint))
     (svec.clone-vec (& source.cfgs))
     (svec.clone-vec (& source.stdlib-roots))
     source.opt-level
@@ -17228,7 +17233,15 @@
     [(CompilerPkgKindLib) "src/lib.tl"]))
 
 (define (compiler-pkg-overrides-empty) : CompilerPkgOverrides
-  (CompilerPkgOverrides (svec.new) (svec.new) -1 false false Sse2 false))
+  (CompilerPkgOverrides
+    (lint_decls.new)
+    (svec.new)
+    (svec.new)
+    -1
+    false
+    false
+    Sse2
+    false))
 
 (define (compiler-pkg-settings-empty) : CompilerPkgSettings
   (CompilerPkgSettings
@@ -18040,6 +18053,110 @@
               (string.copy key)
               "` takes a single value")))])))
 
+(define (compiler-load-manifest-lint!
+  [path : (& str)]
+  [fields : (& (Slice reader.SpannedSexpr))]
+  [out : (&mut CompilerPkgOverrides)]) : ResultCompilerPkgField
+  (for [i (iterator.range 0 (length fields))]
+    (let
+      [field : reader.SpannedSexpr (array-ref fields i)]
+      [decl : lint_schema.LintDeclaration
+        (match (reader.spanned-sexpr-view field)
+          [(List (slice (Sym key _) (Sym subject _) value) _)
+            (let
+              [kind : String (compiler-load-symbol-text key)]
+              [name : String (compiler-load-symbol-text subject)]
+              (cond
+                [(string.eq kind "baseline")
+                  (let
+                    [mode : lint_schema.BaselineMode
+                      (cond
+                        [(string.eq name "check") Check]
+                        [(string.eq name "ratchet") Ratchet]
+                        [(string.eq name "generate") Generate]
+                        [else
+                          (return
+                            (Err
+                              (compiler-load-manifest-setting-error
+                                path
+                                field
+                                "expected baseline check, ratchet or generate with a path")))])]
+                    (match (reader.spanned-sexpr-view value)
+                      [(Str id _)
+                        (let
+                          [logical : String
+                            (compiler-load-manifest-owned-intern-text id)]
+                          (when
+                            (string.eq logical "")
+                            (return
+                              (Err
+                                (compiler-load-manifest-setting-error
+                                  path
+                                  value
+                                  "empty lint baseline path"))))
+                          (Baseline mode logical))]
+                      [_
+                        (return
+                          (Err
+                            (compiler-load-manifest-setting-error
+                              path
+                              value
+                              "lint baseline path must be a string")))]))]
+                [(or (string.eq kind "rule") (string.eq kind "group"))
+                  (let
+                    [text : String
+                      (match (reader.spanned-sexpr-view value)
+                        [(Sym id _) (compiler-load-symbol-text id)]
+                        [_ ""])]
+                    [level : lint_core.LintLevel
+                      (cond
+                        [(string.eq text "allow") Allow]
+                        [(string.eq text "warn") Warn]
+                        [(string.eq text "deny") Deny]
+                        [(string.eq text "forbid") Forbid]
+                        [else
+                          (return
+                            (Err
+                              (compiler-load-manifest-setting-error
+                                path
+                                value
+                                "lint level must be allow, warn, deny or forbid")))])]
+                    (if (string.eq kind "rule")
+                      (Rule name level)
+                      (Group name level)))]
+                [else
+                  (return
+                    (Err
+                      (compiler-load-manifest-setting-error
+                        path
+                        field
+                        "unknown lint declaration")))]))]
+          [(List (slice (Sym key _) (Sym mode _)) _)
+            (if (and
+              (string.eq (compiler-load-symbol-text key) "baseline")
+              (string.eq (compiler-load-symbol-text mode) "disabled"))
+              (Baseline Disabled "")
+              (return
+                (Err
+                  (compiler-load-manifest-setting-error
+                    path
+                    field
+                    "lint declaration requires a value"))))]
+          [_
+            (return
+              (Err
+                (compiler-load-manifest-setting-error
+                  path
+                  field
+                  "invalid lint declaration")))])]
+      (lint_decls.push-ref!
+        (&mut out.lint)
+        (lint_schema.SpannedLintDeclaration
+          decl
+          (string.copy path)
+          (reader.spanned-sexpr-span field)))))
+  (Ok))
+
 (define (compiler-load-manifest-scoped-overrides
   [path : (& str)]
   [fields : (& program (Slice reader.SpannedSexpr))]
@@ -18054,6 +18171,8 @@
             (let
               [key : String (compiler-load-symbol-text id)]
               (cond
+                [(string.eq key "lint")
+                  (try (compiler-load-manifest-lint! path values (&mut out)))]
                 [(and
                     profile
                     (or
@@ -18085,8 +18204,8 @@
                         field
                         key
                         (if profile
-                          "opt-level debug backend-mode"
-                          "cfg stdlib-root"))))]))]
+                          "opt-level debug backend-mode lint"
+                          "cfg stdlib-root lint"))))]))]
           [_
             (return
               (Err
@@ -18276,6 +18395,12 @@
                         (string.eq key "profile")
                         (&mut scopes)
                         out.settings)))]
+                [(string.eq key "lint")
+                  (try
+                    (compiler-load-manifest-lint!
+                      path
+                      values
+                      (&mut out.settings.project)))]
                 [(string.eq key "target")
                   (when
                     out.settings.has-target
@@ -18325,7 +18450,7 @@
                             path
                             field
                             key
-                            "name version kind entry dependencies link target cfg stdlib-root profile target-settings"))))
+                            "name version kind entry dependencies link target cfg stdlib-root profile target-settings lint"))))
                     (when
                       (array-ref seen slot)
                       (return

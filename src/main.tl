@@ -163,6 +163,12 @@ Summary:
     typelisp.pkg from the current directory.
 
 Options:
+    --lint                        Explain resolved lint policy and baseline
+    --check                       Enable legacy enforcement in the lint view
+    --name-case                   Enable name-case warnings in the lint view
+    --redundant-begin             Enable redundant-begin warnings in the lint view
+    --redundant-function-name     Enable redundant-function-name warnings in the lint view
+    --deprecated-string-concat    Enable string-concat warnings in the lint view
     --format <human|json>          Output format (default human)
     --verbose                     Include shadowed assignments
     --manifest-path <file>        Select a package manifest

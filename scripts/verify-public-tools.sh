@@ -87,11 +87,13 @@ cli_transcripts_files() {
             ;;
         3)
             printf '%s\n' \
+                tests/cli/public-emission-diagnostic-codes.cases \
                 tests/cli/public-check.cases
             ;;
         4)
             printf '%s\n' \
                 tests/cli/public-resolved-config.cases \
+                tests/cli/public-lint-config.cases \
                 tests/cli/public-config-show.cases \
                 tests/cli/public-prebuilt-stdlib.cases \
                 tests/cli/public-cross-sysroot.cases \

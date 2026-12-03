@@ -45168,8 +45168,9 @@
 ;; hoist into the preheader, where the allocator holds the constant in an xmm
 ;; register across the loop. On fp_stencil_2d the reload costs ~50% cycles even
 ;; as a `mulsd K(%rip), %xmm` memory operand; the register form matches clang.
-;; Under register pressure the hoisted Mov is rematerialized rather than spilled
-;; (compiler-reg-remat-value?), i.e. it falls back to the load it replaces.
+;; The allocator cannot recompute an F64 constant at its uses
+;; (compiler-reg-remat-recompute-literal? refuses F64: no backend support), so
+;; under register pressure the hoisted value spills like any other.
 ;;
 ;; The Var is kept only for a use inside a natural loop
 ;; (opt-sccp-loop-block-marks); in straight-line code the substitution is the

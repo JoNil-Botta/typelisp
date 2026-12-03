@@ -172,8 +172,70 @@
         (return 18)))
     0))
 
-(define (materialize [dir : (& rooted.Directory)]) : i64
-  (when (!= (fs.rename-status "claim/child" "claim/moved") 0) (return 3))
+(define (contents-match? [path : (& str)] [expected : (& str)]) : bool
+  (match (io.try-read-file path)
+    [(OkIoBytes bytes)
+      (let
+        [contents : String (byte_buf.to-string bytes)]
+        (string.eq (& contents) expected))]
+    [(ErrIoBytes _) false]))
+
+(define (parent-identity-tests
+  [claim : (& rooted.Directory)]
+  [original : (& rooted.Directory)]) : i64
+  (when (!= (fs.rename-status "claim/child" "claim/intermediate") 0) (return 3))
+  (with
+    ([replacement
+        (rooted.create-directory claim "child" rooted.never-cancelled)
+        rooted.drop-directory])
+    (unless
+      (rooted.ok? (rooted.directory-status (& replacement)).operation)
+      (return 21))
+    (when
+      (!= (fs.rename-status "claim/intermediate" "claim/moved") 0)
+      (return 22))
+    ;; The former name still belongs to the replacement when the first caller creates.
+    (with
+      ([first
+          (rooted.create-file original "regular" rooted.never-cancelled)
+          rooted.drop-file])
+      (when (!= (fs.rename-status "claim/child" "claim/second") 0) (return 23))
+      (with
+        ([second
+            (rooted.create-file
+              (& replacement)
+              "regular"
+              rooted.never-cancelled)
+            rooted.drop-file])
+        (let
+          [r : rooted.Finished
+            (write-file (&mut first) 7 false rooted.never-cancelled)]
+          (unless (and (rooted.finished? r) (not r.executable)) (return 6)))
+        (let
+          [data : String "second owner"]
+          [bytes (byte_buf.str-as-bytes (& data))]
+          (unless
+            (rooted.finished?
+              (rooted.finish!
+                (&mut second)
+                bytes
+                (length bytes)
+                false
+                true
+                rooted.never-cancelled))
+            (return 24))))))
+  (if (and
+    (contents-match? "claim/moved/regular" "payload")
+    (contents-match? "claim/second/regular" "second owner"))
+    0
+    25))
+
+(define (materialize
+  [claim : (& rooted.Directory)]
+  [dir : (& rooted.Directory)]) : i64
+  (let
+    [code (parent-identity-tests claim dir)]
+    (unless (= code 0) (return code)))
   (with
     ([file
         (rooted.create-file dir "é😀" rooted.never-cancelled)
@@ -191,14 +253,6 @@
         (native.inject! native.Normal)
         (native.linux-rooted-test-set-write-max! 0))
       (unless (and (rooted.finished? r) r.executable) (return 5))))
-  (with
-    ([file
-        (rooted.create-file dir "regular" rooted.never-cancelled)
-        rooted.drop-file])
-    (let
-      [r : rooted.Finished
-        (write-file (&mut file) 7 false rooted.never-cancelled)]
-      (unless (and (rooted.finished? r) (not r.executable)) (return 6))))
   (let
     [component-code : i64 (component-tests dir)]
     (unless (= component-code 0) (return component-code)))
@@ -244,7 +298,7 @@
                   (unless
                     (rooted.ok? (rooted.directory-status (& nested)).operation)
                     (return 9))
-                  (materialize (& nested)))]
+                  (materialize (& child) (& nested)))]
               (unless (= code 0) (return code))
               (if (and
                 (rooted.ok? (rooted.close-directory! (&mut child)))

@@ -3305,6 +3305,21 @@
       (set! cursor (+ cursor 1)))
     (NormalizeUnit.Ok unit)))
 
+;; Moving owned box contents `place` out consumes the box. The move takes the
+;; references the contents hold, as `normalize-transfer!` does, so it writes
+;; the referents behind them first (#10433).
+(define (normalize-consume-box!
+  [state : (&mut state NormalizeState)]
+  [block : i64]
+  [place : i64]
+  [source : (& source own.OwnershipSource)]) : NormalizeUnit
+  (try (normalize-access-referents! state block place true source))
+  (normalize-emit!
+    state
+    block
+    (own.OwnershipOperation.Consume (normalize-place-id (& state) place))
+    source))
+
 ;; A Copy value is copied. A move-only value is transferred and leaves its
 ;; source empty, so a later read of the source is rejected.
 (define (normalize-transfer!
@@ -6799,8 +6814,25 @@
                   ;; binder, `normalize-view-binder-referent!`) covers it.
                   ;; Else it is one opaque part per type (#10373), and the
                   ;; access reads the whole referent first, so a live `&mut`
-                  ;; of the binder conflicts with it (#10400).
-                  [(< own 0)
+                  ;; of the binder conflicts with it (#10400). A view binder
+                  ;; with fields of its own (shaped because the body projects
+                  ;; its type elsewhere) still stands for its referent: its
+                  ;; field is the one a borrow of the field reaches through a
+                  ;; dereference, so a read of it while that `&mut` lives
+                  ;; conflicts with it (E0503, #10446).
+                  [(or
+                      (< own 0)
+                      (and
+                        (normalize-view-route?
+                          (& state)
+                          (& route)
+                          step.container)
+                        (try
+                          (normalize-view-binder-route?
+                            (& state)
+                            store
+                            lease
+                            (& route)))))
                     (if (normalize-view-route?
                       (& state)
                       (& route)
@@ -6831,6 +6863,13 @@
                                 step.ordinal)))]
                         (cond
                           [(>= field 0)
+                            (try
+                              (normalize-narrow-view-loan!
+                                state
+                                store
+                                lease
+                                (& derefed)
+                                field))
                             (NormalizePlaceRoute
                               field
                               derefed.loan
@@ -6888,6 +6927,13 @@
                           false
                           false)))]
                   [else
+                    (try
+                      (normalize-narrow-view-loan!
+                        state
+                        store
+                        lease
+                        (& route)
+                        own))
                     (NormalizePlaceRoute
                       own
                       route.loan
@@ -7108,11 +7154,10 @@
                 state.move-context
                 false))))
         (try
-          (normalize-emit!
+          (normalize-consume-box!
             state
             formed.block
-            (own.OwnershipOperation.Consume
-              (normalize-place-id (& state) formed.place))
+            formed.place
             (& node.source)))
         ;; The moved part takes the box's loans with it (a `&mut` or a
         ;; reference holder taken out of a box holding references).
@@ -7864,6 +7909,20 @@
 (define (normalize-view-loan? [state : (& state NormalizeState)] [loan : i64]) : bool
   (normalize-i64-member? (& state.view-loans) loan))
 
+;; The place `loan` borrows, or the opaque referent a direct loan of one of
+;; its fields borrows (`normalize-narrow-view-loan!`).
+(define (normalize-opaque-loan-place
+  [state : (& state NormalizeState)]
+  [loan : i64]) : i64
+  (let
+    [place : i64 (array-ref state.body.loans loan).place.index]
+    [root : i64 (normalize-place-root state place)]
+    (if (and
+      (< (own.ownership-loan-parent (& (array-ref state.body.loans loan))) 0)
+      (normalize-i64-member? (& state.opaque-places) root))
+      root
+      place)))
+
 ;; Whether the binder of the opaque referent `loan` holds a view, not a
 ;; reference bound by value (its class is the same; only the typed type tells
 ;; them apart).
@@ -7873,7 +7932,7 @@
   [lease : (& lease (typed.TypedBodyLease intern))]
   [loan : i64]) : NormalizeBool
   (let
-    [place : i64 (array-ref state.body.loans loan).place.index]
+    [place : i64 (normalize-opaque-loan-place state loan)]
     [index : i64 0]
     [binder : i64 -1]
     (while (< index (array-length state.opaque-places))
@@ -7907,7 +7966,7 @@
               view?
               (normalize-i64-member?
                 (& state.opaque-places)
-                (array-ref state.body.loans loan).place.index)))]
+                (normalize-opaque-loan-place state loan))))]
         [(or view? (try (normalize-opaque-view-binder? state store lease loan)))
           (normalize-move-out-mutable? state store lease parent)]
         [else (NormalizeBool.Ok false)]))))
@@ -8256,12 +8315,67 @@
       (when (>= via 0) (try (normalize-note-outlives! state via result)))
       (NormalizeValueResult.Ok (NormalizeValue node.type result borrowed.block)))))
 
+;; Whether `route` is a view binder's own place (`normalize-view-binder!`),
+;; not reached through a loan or an element, which stands for the place it
+;; views. A region-tagged binder holding a value of its own frame (a call's
+;; result, a reassigned view) views nothing (#9288).
+(define (normalize-view-binder-route?
+  [state : (& state NormalizeState)]
+  [store : (&mut store typed.TypedStore)]
+  [lease : (& lease (typed.TypedBodyLease intern))]
+  [route : (& route NormalizePlaceRoute)]) : NormalizeBool
+  (if (and
+    (< route.loan 0)
+    (not route.indexed)
+    (>= route.place 0)
+    (= (normalize-place-root state route.place) route.place)
+    (> (normalize-reference-kind state route.place) 0)
+    (not (normalize-i64-member? (& state.frame-view-places) route.place)))
+    (normalize-view-binder! state store lease route.place)
+    (NormalizeBool.Ok false)))
+
+;; Narrows the loan of `route`, a view binder's referent formed for this
+;; access (`normalize-opaque-referent!`, not yet issued), to its field
+;; `field`: a borrow or access of one field of what the binder views takes
+;; only that field, as Rust's reborrow `&mut (*p).n` does, so a live borrow of
+;; `p.n` conflicts with a read of `p.n` but not of a sibling field (#10446).
+(define (normalize-narrow-view-loan!
+  [state : (&mut state NormalizeState)]
+  [store : (&mut store typed.TypedStore)]
+  [lease : (& lease (typed.TypedBodyLease intern))]
+  [route : (& route NormalizePlaceRoute)]
+  [field : i64]) : NormalizeUnit
+  (let
+    [binder : NormalizePlaceRoute
+      (NormalizePlaceRoute route.binder -1 -1 false false)]
+    (if (and
+      (>= field 0)
+      (>= route.binder 0)
+      (normalize-deferred-loan? (& state) route.loan)
+      (= (array-ref state.body.loans route.loan).place.index route.place)
+      (try (normalize-view-binder-route? (& state) store lease (& binder))))
+      (let
+        [source : own.OwnershipSource
+          (try (normalize-loan-source-copy! state route.loan))]
+        (set!
+          (array-ref state.body.loans route.loan)
+          (own.OwnershipLoan
+            (normalize-place-id (& state) field)
+            (if (own.ownership-loan-exclusive?
+              (& (array-ref state.body.loans route.loan)))
+              own.OwnershipLoanKind.Exclusive
+              own.OwnershipLoanKind.Shared)
+            own.OwnershipLoanOrigin.Direct
+            source))
+        (NormalizeUnit.Ok unit))
+      (NormalizeUnit.Ok unit))))
+
 ;; The referent route of `formed`, the place a borrow just formed, when it is
 ;; a view binder's own place (`normalize-view-binder!`): the place it views,
 ;; reached as a dereference of the binder (`normalize-place!`) is, of the
-;; referent type its class names (a field of the binder reaches the same
-;; place), or else of the binder's own type (a payload typed as its value; a
-;; class holding references names `Unit`); else no route.
+;; referent type the class of its typed type names (a field of the binder
+;; reaches the same place), or else of the binder's own type (a payload typed
+;; as its value; a class holding references names `Unit`); else no route.
 (define (normalize-view-binder-referent!
   [state : (&mut state NormalizeState)]
   [store : (&mut store typed.TypedStore)]
@@ -8274,15 +8388,17 @@
     (if (and
       (< state.formed-loan 0)
       (not state.formed-indexed)
-      (= (normalize-place-root (& state) formed.place) formed.place)
-      (> (normalize-reference-kind (& state) formed.place) 0)
-      ;; A region-tagged binder holding a value of its own frame (a call's
-      ;; result, a reassigned view) views nothing (#9288).
-      (not (normalize-i64-member? (& state.frame-view-places) formed.place))
-      (try (normalize-view-binder! (& state) store lease formed.place)))
+      (try (normalize-view-binder-route? (& state) store lease (& route))))
       (let
+        ;; Classes are per typed type (`normalize-place!`'s step container),
+        ;; not per normalized one.
         [named : i64
-          (try (normalize-class-referent-type! state store lease container))]
+          (try
+            (normalize-class-referent-type!
+              state
+              store
+              lease
+              (array-ref state.place-typed formed.place)))]
         [_form : unit (set! state.form-block formed.block)]
         [found : NormalizeRouteResult
           (normalize-view-referent!
@@ -10366,13 +10482,7 @@
                       (normalize-place-id (& state) position))
                     source))]
               [(normalize-boxed-first? (& state) first index position)
-                (try
-                  (normalize-emit!
-                    state
-                    block
-                    (own.OwnershipOperation.Consume
-                      (normalize-place-id (& state) position))
-                    source))]
+                (try (normalize-consume-box! state block position source))]
               [else unit])
             (try
               (normalize-emit!
@@ -16306,7 +16416,10 @@
       (or
         (< place 0)
         (>= (own.ownership-loan-parent (& (array-ref body.loans issued))) 0)
-        (not (normalize-i64-member? (& state.opaque-places) place))
+        (not
+          (normalize-i64-member?
+            (& state.opaque-places)
+            (normalize-opaque-loan-place state issued)))
         (normalize-i64-member? (& state.referent-access-loans) issued))
       (return failure.instruction))
     (while (< at (array-length instructions))
@@ -16334,10 +16447,14 @@
 
 ;; The move whose referent write (`normalize-access-referents!`) the
 ;; instruction at `at` is, or -1: only such writes and loan uses stand between
-;; it and the move, which has its source.
+;; it and the move, which has its source. A move out of box contents is the
+;; box's `Consume`, of a box `place` (the failing access's) stands behind; a
+;; `Consume` of an operand after its access is no such move.
 (define (normalize-referent-write-move
+  [state : (& state NormalizeState)]
   [instructions : (& instructions (__tl_dyn-array own.OwnershipInstruction))]
-  [at : i64]) : i64
+  [at : i64]
+  [place : i64]) : i64
   (let
     [source : (& instructions own.OwnershipSource)
       (& (array-ref instructions at).source)]
@@ -16363,9 +16480,41 @@
       (= (array-ref instructions next).source.expansion source.expansion)
       (match (& (array-ref instructions next).operation)
         [(own.OwnershipOperation.Move _ _) true]
+        [(own.OwnershipOperation.Consume consumed)
+          (normalize-behind? state place consumed.index)]
         [_ false]))
       next
       -1)))
+
+;; Whether synthetic referent `place` (or a part of it) stands behind a
+;; reference held in `holder` or a part of it, directly or through further
+;; referents (`normalize-note-deref!`).
+(define (normalize-behind?
+  [state : (& state NormalizeState)]
+  [place : i64]
+  [holder : i64]) : bool
+  (let
+    [cursor : i64 place]
+    [steps : i64 0]
+    (while (and (>= cursor 0) (< steps state.place-count))
+      (let
+        [through : i64
+          (array-ref state.place-deref (normalize-place-root state cursor))]
+        (when
+          (and
+            (>= through 0)
+            (own.ownership-descendant? (& state.body) through holder))
+          (return true))
+        (set! cursor through)
+        (set! steps (+ steps 1))))
+    false))
+
+;; The place a `Move` or `Consume` takes the value of, or -1.
+(define (normalize-moved-place [op : (& op own.OwnershipOperation)]) : i64
+  (match op
+    [(own.OwnershipOperation.Move source _) source.index]
+    [(own.OwnershipOperation.Consume place) place.index]
+    [_ -1]))
 
 ;; The diagnostic, and the source of the access it names (the failure is
 ;; reported there).
@@ -16445,7 +16594,11 @@
       ;; A move's write of a referent behind the moved place reports as that
       ;; move, of the place it moves.
       [move : i64
-        (normalize-referent-write-move instructions failure.instruction)]
+        (normalize-referent-write-move
+          state
+          instructions
+          failure.instruction
+          failure.place)]
       [move? : bool (>= move 0)]
       [_moved : unit
         (when
@@ -16456,7 +16609,7 @@
               state
               (normalize-place-root
                 state
-                (own.ownership-transfer-source
+                (normalize-moved-place
                   (& (array-ref instructions move).operation))))))]
       ;; The conflicting access, which an opaque-referent loan's issue only
       ;; precedes (`normalize-failure-access`).

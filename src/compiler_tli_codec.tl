@@ -2865,6 +2865,10 @@
       (+= index 1))
     (tli-check-runtime-type! rd ret)))
 
+(defenum TliSnapshotDigest
+  (Unread)
+  (Computed (Array u8 32)))
+
 (defstruct TliDirectory
   (schema-version i64)
   (flags i64)
@@ -2883,7 +2887,26 @@
   ;; The snapshot descriptor lives in an arena slot so bounded cursors can
   ;; read it without moving the directory's owned array out of a borrow.
   (snapshot (__tl_dyn-array (__tl_dyn-array u8)))
+  (snapshot-digest (__tl_dyn-array TliSnapshotDigest))
   (owned-bytes i64))
+
+;; Package identities cover the whole wire image, including the header digest
+;; fields. Cache the value with the immutable snapshot across batch attachments.
+(define (tli-directory-snapshot-sha256 [directory : (& TliDirectory)]) : String
+  (match (array-ref directory.snapshot-digest 0)
+    [(Computed hash) (return (sha256.to-hex (& (sha256.Sha256Digest hash))))]
+    [(Unread) unit])
+  (let
+    [digest : (Array u8 32)
+      (tli-module-digest
+        (& (array-ref directory.snapshot 0))
+        0
+        (array-length (array-ref directory.snapshot 0)))]
+    (unsafe
+      (ptr-write!
+        (__tl_array-data directory.snapshot-digest)
+        (TliSnapshotDigest.Computed digest)))
+    (sha256.to-hex (& (sha256.Sha256Digest digest)))))
 
 (defenum TliDirectoryResult
   (Ok TliDirectory)
@@ -3267,6 +3290,7 @@
                         entries
                         pool
                         (__tl_make-array rd.cursor.bytes)
+                        (__tl_make-array TliSnapshotDigest.Unread)
                         rd.owned-bytes)]
                     ;; A verifying open checks the compact globals now; a lazy
                     ;; open checks them on their first use.

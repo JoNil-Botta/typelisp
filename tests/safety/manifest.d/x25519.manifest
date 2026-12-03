@@ -23,10 +23,12 @@ x25519_key_return_reject|check-fail|tests/safety/x25519_key_return_reject.tl|tes
 x25519_key_parameter_reject|check-fail|tests/safety/x25519_key_parameter_reject.tl|tests/safety/x25519_key_parameter_reject.tl:6:3|error[E0211]: typecheck: cleanup obligation of `owner` is not discharged before this return
 x25519_key_rewrap_reject|check-fail|tests/safety/x25519_key_rewrap_reject.tl|tests/safety/x25519_key_rewrap_reject.tl:16:28|error[E0211]: typecheck: cleanup obligation of `other` is not discharged before this return
 x25519_key_loop_reject|check-fail|tests/safety/x25519_key_loop_reject.tl|tests/safety/x25519_key_loop_reject.tl:10:9|error[E0211]: typecheck: cleanup obligation of `owned` is not discharged before this return
+x25519_key_wildcard_reject|check-fail|tests/safety/x25519_key_wildcard_reject.tl|tests/safety/x25519_key_wildcard_reject.tl:7:16|error[E0211]: typecheck: cleanup obligation of this matched value is not discharged before this return
 x25519_key_with_return_ok|run-exit|tests/safety/x25519_key_with_return_ok.tl|42|-
 x25519_shared_cancel_reject|check-fail|tests/safety/x25519_shared_cancel_reject.tl|tests/safety/x25519_shared_cancel_reject.tl:11:9|error[E0211]: typecheck: cleanup obligation of `shared` is not discharged at the end of its let scope
 x25519_shared_return_reject|check-fail|tests/safety/x25519_shared_return_reject.tl|tests/safety/x25519_shared_return_reject.tl:16:15|error[E0211]: typecheck: cleanup obligation of `owned` is not discharged before this return
 x25519_shared_parameter_reject|check-fail|tests/safety/x25519_shared_parameter_reject.tl|tests/safety/x25519_shared_parameter_reject.tl:6:3|error[E0211]: typecheck: cleanup obligation of `owner` is not discharged before this return
 x25519_shared_rewrap_reject|check-fail|tests/safety/x25519_shared_rewrap_reject.tl|tests/safety/x25519_shared_rewrap_reject.tl:21:34|error[E0211]: typecheck: cleanup obligation of `other` is not discharged before this return
 x25519_shared_loop_reject|check-fail|tests/safety/x25519_shared_loop_reject.tl|tests/safety/x25519_shared_loop_reject.tl:15:15|error[E0211]: typecheck: cleanup obligation of `owned` is not discharged before this return
+x25519_shared_wildcard_reject|check-fail|tests/safety/x25519_shared_wildcard_reject.tl|tests/safety/x25519_shared_wildcard_reject.tl:12:23|error[E0211]: typecheck: cleanup obligation of this matched value is not discharged before this return
 x25519_shared_with_return_ok|run-exit|tests/safety/x25519_shared_with_return_ok.tl|42|-

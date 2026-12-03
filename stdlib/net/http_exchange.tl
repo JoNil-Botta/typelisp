@@ -202,6 +202,7 @@
 ;: Select bodyless setup or supply the upload intent and encoder limits.
 (defenum HttpExchangeRequestMode
   (ExchangeBodyless)
+  (ExchangeEmptyFixed)
   (ExchangeUpload http.HttpRequestBodyIntent encode.HttpRequestBodyLimits))
 
 ;: Borrow a payload slice or trailers for this step, or drive without input.
@@ -477,6 +478,7 @@
     [intent : http.HttpRequestBodyIntent
       (match (& mode)
         [(ExchangeBodyless) (http.HttpRequestBodyNone)]
+        [(ExchangeEmptyFixed) (http.HttpRequestBodyFixed 0)]
         [(ExchangeUpload intent _) intent])]
     (when
       (>=
@@ -502,7 +504,8 @@
             (let
               [upload : HttpExchangeUploadState
                 (match mode
-                  [(ExchangeBodyless) (ExchangeNoUpload)]
+                  [(or (ExchangeBodyless) (ExchangeEmptyFixed))
+                    (ExchangeNoUpload)]
                   [(ExchangeUpload _ upload-limits)
                     (when
                       (> upload-limits.max-frame-bytes 65536)
@@ -582,12 +585,13 @@
 
 ;: Serialize the target from its URL and bind the method and canonical origin
 ;: to that wire request. Only URL-prepared responses can authorize a retry.
-(define (prepare-url-bodyless
+(define (prepare-url-request
   [method : http.HttpMethod]
   [destination : (& url.HttpUrl)]
   [headers : http.HttpHeaders]
   [limits : HttpExchangeLimits]
-  [trailers : policy.HttpTrailerPolicy]) : HttpExchangePreparation
+  [trailers : policy.HttpTrailerPolicy]
+  [mode : HttpExchangeRequestMode]) : HttpExchangePreparation
   (let
     [name : String "host"]
     [identity (redirect.redirect-identity (& method) destination)]
@@ -606,17 +610,33 @@
             (byte_buf.bytes-to-string (http.header-value-bytes (& field.value)))
             (redirect.redirect-host-value destination))
           (return (HttpPreparationRejected (HttpExchangeInvalidAuthority))))))
-    (match (prepare-bodyless
+    (match (prepare-request
       method
       (http.HttpRequestTarget
         (byte_buf.from-string (url.http-url-request-target destination)))
       headers
       limits
-      trailers)
+      trailers
+      mode)
       [(HttpPrepared prepared)
         (set! prepared.identity identity)
         (HttpPrepared prepared)]
       [(HttpPreparationRejected reason) (HttpPreparationRejected reason)])))
+
+;: Prepare a URL-bound request without upload input.
+(define (prepare-url-bodyless
+  [method : http.HttpMethod]
+  [destination : (& url.HttpUrl)]
+  [headers : http.HttpHeaders]
+  [limits : HttpExchangeLimits]
+  [trailers : policy.HttpTrailerPolicy]) : HttpExchangePreparation
+  (prepare-url-request
+    method
+    destination
+    headers
+    limits
+    trailers
+    (ExchangeBodyless)))
 
 ;: Check the identity recorded by URL-based preparation against a retry plan.
 (define (response-matches?

@@ -224,13 +224,16 @@
         (<= headers.len (array-length headers.slots)))
       (return (UnapprovedTarget)))
     (when (>= headers.len limits.head.max-fields) (return (HeaderLimit)))
-    (match (exchange.prepare-url-bodyless
+    (match (exchange.prepare-url-request
       (http.HttpMethod
         (byte_buf.from-bytes (http.method-bytes (& plan.request.method))))
       (& plan.request.url)
       (http.clone-http-headers headers)
       limits
-      trailers)
+      trailers
+      (match plan.request.body-plan
+        [(HttpRequestPlanFixed 0) (exchange.ExchangeEmptyFixed)]
+        [_ (exchange.ExchangeBodyless)]))
       [(HttpPrepared prepared)
         (Approved
           (ApprovedHead
@@ -402,6 +405,29 @@
   (:cleanup drop-open)
   (Opened AuthTransport (:owned))
   (OpenFailed))
+
+;: An owned public head exchange or the reason the fresh open failed.
+(defenum PublicStart
+  (:cleanup drop-public-start)
+  (PublicPending exchange.HttpExchangePending (:owned))
+  (PublicFailed AuthFailure))
+
+;: Adopt a fresh bound transport for a public request after checking the
+;: opener's destination attestation.
+(define (begin-public
+  [opened : OpenResult]
+  [destination : (& url.HttpUrl)]
+  [prepared : exchange.HttpPreparedExchange]) : PublicStart
+  (match opened
+    [(OpenFailed) (PublicFailed (TransportFailure))]
+    [(Opened transport)
+      (unless
+        (string.eq
+          transport.destination
+          (url.http-url-identity-key destination))
+        (close-transport transport)
+        (return (PublicFailed (TargetMismatch))))
+      (PublicPending (exchange.begin-prepared transport.connection prepared))]))
 
 ;: Identify a terminal origin-auth failure using a fixed category safe to
 ;: include in diagnostics.

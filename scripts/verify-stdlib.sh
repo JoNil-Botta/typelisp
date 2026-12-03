@@ -192,6 +192,7 @@ net/http_exchange.tl
 net/http_head_codec.tl
 net/http_origin_auth.tl
 net/http_redirect.tl
+net/http_redirect_chain.tl
 net/http_trailer.tl
 net/http_trailer_policy.tl
 net/http_types.tl

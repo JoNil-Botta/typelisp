@@ -1,1 +1,2 @@
 # Sorted production paths reviewed for field API use, one per line.
+stdlib/crypto_x25519.tl

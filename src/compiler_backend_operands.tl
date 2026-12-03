@@ -2231,9 +2231,11 @@
 (define (compiler-backend-shared-object-thread-diagnostic) : (Box
     compiler_diagnostic.CompilerDiagnostic)
   (box
-    (compiler_diagnostic.compiler-diagnostic-at-start
-      ""
-      "backend: raw TypeLisp thread creation is unsupported in the shared-object code model; use host-created threads")))
+    (compiler_diagnostic.compiler-diagnostic-emission
+      (SharedThread)
+      (compiler_diagnostic.compiler-diagnostic-at-start
+        ""
+        "backend: raw TypeLisp thread creation is unsupported in the shared-object code model; use host-created threads"))))
 
 (define (compiler-backend-check-shared-object-symbol
   [state : be_state.CompilerBackendState]

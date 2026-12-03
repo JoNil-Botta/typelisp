@@ -1,0 +1,9 @@
+c105_tls_record_borrow_reject|check-fail|tests/safety/c105_tls_record_borrow_reject.tl|-|cannot move borrowed place `input.event`
+c105_tls_record_clone_reject|check-fail|tests/safety/c105_tls_record_clone_reject.tl|-|unsupported cleanup-owning type struct_19_stdlibZ2etls_record13_TlsWriteEpoch at clone.deep
+c105_tls_record_closed_reject|check-fail|tests/safety/c105_tls_record_closed_reject.tl|-|use of moved value `state`
+c105_tls_record_event_reject|check-fail|tests/safety/c105_tls_record_event_reject.tl|-|cannot construct stdlib.tls_record/TlsRecordEvent with an opaque field outside its module family
+c105_tls_record_forge_reject|check-fail|tests/safety/c105_tls_record_forge_reject.tl|-|cannot construct stdlib.tls_record/TlsWriteEpoch with an opaque field outside its module family
+c105_tls_record_format_reject|check-fail|tests/safety/c105_tls_record_format_reject.tl|-|format: unsupported nominal type struct_19_stdlibZ2etls_record13_TlsWriteEpoch
+c105_tls_record_handoff_reject|check-fail|tests/safety/c105_tls_record_handoff_reject.tl|-|expected stdlib.tls_schedule/TlsHandshakeRecordKeys, found stdlib.tls_schedule/TlsTrafficKeys
+c105_tls_record_pending_reject|check-fail|tests/safety/c105_tls_record_pending_reject.tl|-|use of moved value `state`
+c105_tls_record_serialize_reject|check-fail|tests/safety/c105_tls_record_serialize_reject.tl|stdlib/serialize.tl:1:1|cannot reflect an opaque field outside its module family

@@ -23010,13 +23010,94 @@
     (outline_i64s.push-ref! (&mut st.seq) -1)
     (outline_i64s.push-ref! (&mut st.seq-line) -1)))
 
+;; True when [first, last) is a Win64 prologue instruction that anchors a
+;; non-empty unwind prologue (frame setup, stack allocation, or XMM save).
+(define (compiler-backend-outline-win64-prolog-anchor?
+  [data : (Ptr u8)]
+  [first : i64]
+  [last : i64]) : bool
+  (or
+    (asm-any? asm-prefix? data first last "pushq " "movdqu " "subq $")
+    (asm-any?
+      asm-eq?
+      data
+      first
+      last
+      "movq %rsp, %rbp"
+      "subq %rax, %rsp"
+      "callq __chkstk"
+      "call __chkstk")
+    (and
+      (asm-prefix? data first last "leaq ")
+      (>= (- last first) 12)
+      (asm-eq? data (- last 12) last "(%rsp), %rbp"))))
+
+;; Exclusive line index past the Win64 unwind prologue of entry block `b`
+;; (starting at `start-line`), or -1 when `b` has no prologue to protect.
+;; Covers both unlowered `.seh_endprologue` regions and lowered prologues
+;; whose instructions all pass `compiler-backend-win64-unwind-instr-size`.
+(define (compiler-backend-outline-win64-prolog-end
+  [st : (& CompilerBackendOutline)]
+  [data : (Ptr u8)]
+  [b : i64]
+  [start-line : i64]) : i64
+  (let
+    [nlines : i64 st.kind.len]
+    [i : i64 start-line]
+    [seh-end : i64 -1]
+    [prefix-open? : bool true]
+    [prefix-end : i64 start-line]
+    [anchor? : bool false]
+    (while (and
+      (< i nlines)
+      (< seh-end 0)
+      (or
+        (= (compiler-backend-outline-at (& st.kind) i) 0)
+        (= (compiler-backend-outline-at (& st.block) i) b)))
+      (let
+        [k : i64 (compiler-backend-outline-at (& st.kind) i)]
+        [first : i64 (compiler-backend-outline-at (& st.first) i)]
+        [last : i64 (compiler-backend-outline-at (& st.last) i)]
+        (cond
+          [(= k 0) unit]
+          [(= k compiler-backend-outline-line-label)
+            (when prefix-open? (set! prefix-end (+ i 1)))]
+          [(= k compiler-backend-outline-line-barrier)
+            (cond
+              [(asm-prefix? data first last ".seh_endprologue")
+                (set! seh-end (+ i 1))
+                (set! prefix-open? false)]
+              [(asm-any? asm-prefix? data first last ".seh_" ".loc " ".cv_loc ")
+                (when prefix-open? (set! prefix-end (+ i 1)))]
+              [else (set! prefix-open? false)])]
+          [else
+            (when
+              prefix-open?
+              (if (>=
+                (compiler-backend-win64-unwind-instr-size data first last)
+                0)
+                (begin
+                  (when
+                    (compiler-backend-outline-win64-prolog-anchor?
+                      data
+                      first
+                      last)
+                    (set! anchor? true))
+                  (set! prefix-end (+ i 1)))
+                (set! prefix-open? false)))]))
+      (+= i 1))
+    (cond [(>= seh-end 0) seh-end] [anchor? prefix-end] [else -1])))
+
 ;; osC runs: helper-legal, unedited instructions of eligible blocks.
 (define (compiler-backend-outline-runs!
   [st : (&mut CompilerBackendOutline)]
+  [data : (Ptr u8)]
   [coff? : bool]
   [skip-loops? : bool]) : unit
   (let
     [run-block : i64 -1]
+    [prolog-block : i64 -1]
+    [prolog-end : i64 -1]
     [block-skip-mask : i64
       (if skip-loops?
         (bit-or
@@ -23031,9 +23112,27 @@
           (let
             [b : i64 (compiler-backend-outline-at (& st.block) line)]
             [tok : i64 (compiler-backend-outline-at (& st.token) line)]
+            (when
+              (and coff? (>= b 0) (!= b prolog-block))
+              (let
+                [f : i64 (compiler-backend-outline-at (& st.block-fn) b)]
+                [fflags : i64 (compiler-backend-outline-at (& st.fn-flags) f)]
+                (when
+                  (and
+                    (= b (compiler-backend-outline-at (& st.fn-block) f))
+                    (has-bits? fflags compiler-backend-outline-fn-unwind))
+                  (set! prolog-block b)
+                  (set!
+                    prolog-end
+                    (compiler-backend-outline-win64-prolog-end
+                      (& st)
+                      data
+                      b
+                      line)))))
             (if (and
               (= kind compiler-backend-outline-line-insn)
               (>= b 0)
+              (not (and (= b prolog-block) (< line prolog-end)))
               (not
                 (has-bits?
                   (compiler-backend-outline-at (& st.block-flags) b)
@@ -23738,7 +23837,7 @@
         (when ranges? (compiler-backend-outline-loops! st))
         (unless coff? (compiler-backend-outline-tails! st ranges?))
         (compiler-backend-outline-intra-tails! st data coff? ranges?)
-        (compiler-backend-outline-runs! st coff? ranges?)
+        (compiler-backend-outline-runs! st data coff? ranges?)
         (compiler-backend-outline-select! st))
       (compiler-backend-outline-complete-tails! st data coff?))
     (set!

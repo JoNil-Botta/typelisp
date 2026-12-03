@@ -11398,6 +11398,82 @@ high:
       "Win64 intra-tails skips entry block blo on ret so movq/movdqu prologue saves stay intact")))
 
 (test
+  peephole-outline-win64-osc-skips-prologue
+  (let
+    [win-saves : String
+      (str_cat.str-cat
+        "win_osc_a:\n    pushq %rbp\n    movq %rsp, %rbp\n    subq $224, %rsp\n"
+        "    movdqu %xmm6, -96(%rbp)\n    movdqu %xmm15, -224(%rbp)\n    movq %rbx, 0(%rsp)\n"
+        "    movabsq $1311768467463790320, %rcx\n    movq %rdi, 8(%rsp)\n"
+        "    movq %rsi, 120(%rsp)\n    leaq 32(%rsp), %rdx\n    call work_a\n"
+        "    leave\n    ret\n"
+        ".L_tl_seh_end_0:\n    .pushsection .pdata,\"dr\"\n"
+        "    .rva win_osc_a, .L_tl_seh_end_0, .L_tl_xdata_0\n    .popsection\n"
+        "win_osc_b:\n    pushq %rbp\n    movq %rsp, %rbp\n    subq $224, %rsp\n"
+        "    movdqu %xmm6, -96(%rbp)\n    movdqu %xmm15, -224(%rbp)\n    movq %rbx, 0(%rsp)\n"
+        "    movabsq $1311768467463790320, %rcx\n    movq %rdi, 8(%rsp)\n"
+        "    movq %rsi, 120(%rsp)\n    leaq 32(%rsp), %rdx\n    call work_b\n"
+        "    leave\n    ret\n"
+        ".L_tl_seh_end_1:\n    .pushsection .pdata,\"dr\"\n"
+        "    .rva win_osc_b, .L_tl_seh_end_1, .L_tl_xdata_0\n    .popsection\n")]
+    [win-pre-sub : String
+      (str_cat.str-cat
+        "win_pre_a:\n    movq %rcx, %rax\n    movq %rdx, %rcx\n    movq %r8, %rdx\n"
+        "    subq $40, %rsp\n    movdqu %xmm14, 16(%rsp)\n    call *%rax\n"
+        "    addq $40, %rsp\n    ret\n"
+        ".L_tl_seh_end_2:\n    .pushsection .pdata,\"dr\"\n"
+        "    .rva win_pre_a, .L_tl_seh_end_2, .L_tl_xdata_2\n    .popsection\n"
+        "win_pre_b:\n    movq %rcx, %rax\n    movq %rdx, %rcx\n    movq %r8, %rdx\n"
+        "    subq $40, %rsp\n    movdqu %xmm14, 16(%rsp)\n    call *%rax\n"
+        "    addq $40, %rsp\n    ret\n"
+        ".L_tl_seh_end_3:\n    .pushsection .pdata,\"dr\"\n"
+        "    .rva win_pre_b, .L_tl_seh_end_3, .L_tl_xdata_2\n    .popsection\n")]
+    [win-unlowered : String
+      (str_cat.str-cat
+        "win_unlow_a:\n    .seh_proc win_unlow_a\n    movq %rdi, 8(%rsp)\n"
+        "    movq %rsi, 120(%rsp)\n    leaq 32(%rsp), %rdx\n"
+        "    movabsq $1311768467463790320, %rcx\n    .seh_endprologue\n"
+        "    call unlow_a\n    ret\n    .seh_endproc\n"
+        "win_unlow_b:\n    .seh_proc win_unlow_b\n    movq %rdi, 8(%rsp)\n"
+        "    movq %rsi, 120(%rsp)\n    leaq 32(%rsp), %rdx\n"
+        "    movabsq $1311768467463790320, %rcx\n    .seh_endprologue\n"
+        "    call unlow_b\n    ret\n    .seh_endproc\n")]
+    [out-saves : String
+      (be_peephole.compiler-backend-machine-outline
+        (string.copy (& win-saves))
+        true
+        true)]
+    [out-pre : String
+      (be_peephole.compiler-backend-machine-outline
+        (string.copy (& win-pre-sub))
+        true
+        true)]
+    [out-unlow : String
+      (be_peephole.compiler-backend-machine-outline
+        (string.copy (& win-unlowered))
+        true
+        true)]
+    (test.assert-true
+      (and
+        (asm-has?
+          out-saves
+          "win_osc_a:\n    pushq %rbp\n    movq %rsp, %rbp\n    subq $224, %rsp\n    movdqu %xmm6, -96(%rbp)\n    movdqu %xmm15, -224(%rbp)\n    movq %rbx, 0(%rsp)\n    call _tl_outline_1\n    call work_a\n")
+        (asm-has?
+          out-saves
+          "win_osc_b:\n    pushq %rbp\n    movq %rsp, %rbp\n    subq $224, %rsp\n    movdqu %xmm6, -96(%rbp)\n    movdqu %xmm15, -224(%rbp)\n    movq %rbx, 0(%rsp)\n    call _tl_outline_1\n    call work_b\n"))
+      "Win64 osC keeps lowered prologue movdqu/movq saves inline while still outlining post-prologue body runs")
+    (test.assert-true
+      (and
+        (asm-lacks? out-pre "_tl_outline_")
+        (asm-has?
+          out-pre
+          "win_pre_a:\n    movq %rcx, %rax\n    movq %rdx, %rcx\n    movq %r8, %rdx\n    subq $40, %rsp\n"))
+      "Win64 osC keeps pre-subq movq register shuffles inside the prologue intact")
+    (test.assert-true
+      (asm-lacks? out-unlow "_tl_outline_")
+      "Win64 osC skips instructions before .seh_endprologue in unlowered SEH functions")))
+
+(test
   peephole-tail-z1-rejects-standalone-prefix
   (let
     [z1-lock-asym : String

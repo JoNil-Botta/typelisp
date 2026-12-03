@@ -132,4 +132,7 @@
 (define (main) : i64
   (match (mutex_i64.create 0)
     [(CreateErr _) 1]
-    [(CreateOk mutex) (sync-mutex-integration-run (& mutex))]))
+    [(CreateOk mutex-owned)
+      (with
+        ([mutex mutex-owned mutex_i64.release])
+        (sync-mutex-integration-run (& mutex)))]))

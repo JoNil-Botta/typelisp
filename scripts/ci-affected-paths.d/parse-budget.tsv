@@ -1,2 +1,2 @@
 path	required	advisory	reason
-tests/cli/public-parse-budget.cases	stage2-public-tool-cli-transcripts-3	-	Parser error budget and per-root CLI diagnostics.
+tests/cli/public-parse-budget.cases	stage2-public-tool-cli-transcripts-4	-	Parser error budget and per-root CLI diagnostics.

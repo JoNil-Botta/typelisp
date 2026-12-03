@@ -63,28 +63,30 @@
 (define (sync-string-integration-consumer [ctx : i64]) : i64
   (match (sync-string-integration-share-from-ctx ctx)
     [(ShareErr) -1]
-    [(Shared channel)
-      (let
-        [count : i64
-          (sync-string-integration-read-i64 ctx (texts.raw-field-count))]
-        [i : i64 0]
-        [sum : i64 0]
-        [ok : bool true]
-        (while (and ok (< i count))
-          (let
-            [value : String
-              (sync-string-integration-recv-value-or
-                (texts.recv (& channel))
-                "missing")]
-            [expected : String (sync-string-integration-message i)]
-            (if (string.eq value expected)
-              (begin
-                (set! sum (+ sum (string-length value)))
-                (set! i (+ i 1)))
-              (set! ok false))))
-        (if ok
-          sum
-          -1))]))
+    [(Shared channel-owned)
+      (with
+        ([channel channel-owned texts.release])
+        (let
+          [count : i64
+            (sync-string-integration-read-i64 ctx (texts.raw-field-count))]
+          [i : i64 0]
+          [sum : i64 0]
+          [ok : bool true]
+          (while (and ok (< i count))
+            (let
+              [value : String
+                (sync-string-integration-recv-value-or
+                  (texts.recv (& channel))
+                  "missing")]
+              [expected : String (sync-string-integration-message i)]
+              (if (string.eq value expected)
+                (begin
+                  (set! sum (+ sum (string-length value)))
+                  (set! i (+ i 1)))
+                (set! ok false))))
+          (if ok
+            sum
+            -1)))]))
 
 (define (sync-string-integration-join-code [result : ThreadJoinResult]) : i64
   (match result
@@ -158,4 +160,7 @@
 (define (main) : i64
   (match (texts.create 4)
     [(CreateErr _) 1]
-    [(CreateOk channel) (sync-string-integration-run (& channel))]))
+    [(CreateOk channel-owned)
+      (with
+        ([channel channel-owned texts.release])
+        (sync-string-integration-run (& channel)))]))

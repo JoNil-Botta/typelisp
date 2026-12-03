@@ -9062,6 +9062,7 @@
       [(Ok pass)
         (if (build-package-graph-worker-list-empty? (& pass.workers))
           (begin
+            (cleanup-build-package-schedule-pass pass)
             (build-package-print-failure
               (build-package-failure
                 DependencyGraph

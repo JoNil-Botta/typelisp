@@ -9232,8 +9232,12 @@
   (source ownership.OwnershipSource))
 
 (defenum TcSelectedMatchRows
+  ;; The top type, whether the match borrows its scrutinee, whether it matches
+  ;; a temporary's binder (`TcSelectedMatchScrutinee` mode 1), the by-value
+  ;; position, and the arms' types and occurrences so far.
   (Rows
     ast.AstType
+    bool
     bool
     TcSelectedMaybePlace
     (__tl_dyn-array ast.AstType)
@@ -9505,18 +9509,20 @@
       [(typed.TypedBinderView.Err _) false])))
 
 ;; Whether this arm of a by-value match at `position`, of type `ty`, takes
-;; its enum owner's shell over.
+;; its enum owner's shell over. A temporary's binder (`temporary?`) has no
+;; later use, so its shell is taken even when no arm moves a payload out.
 (define (tc-selected-match-shell?
   [ctx : TcContext]
   [ty : (& ty ast.AstType)]
   [pattern : (& pattern ast.AstPattern)]
   [arms : (& arms ast.AstMatchArmList)]
+  [temporary? : bool]
   [position : (& position TcSelectedMaybePlace)]
   [store : (&mut store typed.TypedStore)]
   [lease : (& lease (typed.TypedBodyLease intern))]) : bool
   (let
     [index : i64 0]
-    [moves? : bool false]
+    [moves? : bool temporary?]
     [enum-name : i64
       (match (tc-selected-layout-type ctx (ast.clone-ast-type ty))
         [(or (ast.AstType.Enum name) (ast.AstType.EnumArgs name _)) name]
@@ -9558,7 +9564,7 @@
     intern
     bind)
   (match rows
-    [(TcSelectedMatchRows.Rows top-ty borrowed? position _ _)
+    [(TcSelectedMatchRows.Rows top-ty borrowed? temporary? position _ _)
       (match sink
         [(TcSelectedSink.Capture store lease bindings)
           (let
@@ -9576,6 +9582,7 @@
                     top-ty
                     (& pattern)
                     arms
+                    temporary?
                     (& position)
                     store
                     lease)))]
@@ -9697,7 +9704,7 @@
         [slot : i64
           (if (and
             (match rows
-              [(TcSelectedMatchRows.Rows _ _ _ _ _) true]
+              [(TcSelectedMatchRows.Rows _ _ _ _ _ _) true]
               [_ false])
             (tc-type-env-scoped-runtime-active? env))
             (tc-type-env-scoped-runtime-current env).sidecar.stack.slot-count
@@ -9812,7 +9819,13 @@
     intern
     bind)
   (match rows
-    [(TcSelectedMatchRows.Rows top-ty borrowed? position types children)
+    [(TcSelectedMatchRows.Rows
+        top-ty
+        borrowed?
+        temporary?
+        position
+        types
+        children)
       (match arm
         [(TcMatchArmValue ty _ pattern body)
           (match pattern
@@ -9835,6 +9848,7 @@
                         (TcSelectedMatchRows.Rows
                           top-ty
                           borrowed?
+                          temporary?
                           position
                           types
                           children)
@@ -10860,13 +10874,12 @@
         store
         lease
         type-id
-        ;; A box, array or tuple holding owners owns their obligations
-        ;; until its parts move out to the arm's binders (SPEC 4.7.1).
-        (if (and
-          (tc-type-reaches-cleanup? ctx (ast.clone-ast-type (& ty)))
-          (not
-            (tc-cleanup-owning-aggregate-type? ctx (ast.clone-ast-type (& ty)))))
-          (typed.TypedBinderKind.Owner false)
+        ;; A temporary holding owners owns their obligations as a `let`
+        ;; owner does (SPEC 4.7.1): each arm must take its shell over, move
+        ;; its parts out to the arm's binders or discharge it.
+        (if (tc-type-reaches-cleanup? ctx (ast.clone-ast-type (& ty)))
+          (typed.TypedBinderKind.Owner
+            (tc-whole-cleanup-owner-type? ctx (ast.clone-ast-type (& ty))))
           typed.TypedBinderKind.Local)
         (typed.TypedOriginId (typed.typed-handle-copy (& origin.handle)))
         -1)
@@ -10925,7 +10938,7 @@
       (TcSelectedResult.Ok merged TcSelectedOccurrence.Unrepresented sink)]
     [(TcSelectedMatchRows.Exit exit)
       (TcSelectedResult.Ok merged (TcSelectedOccurrence.Selected exit) sink)]
-    [(TcSelectedMatchRows.Rows _ borrowed? _ types children)
+    [(TcSelectedMatchRows.Rows _ borrowed? _ _ types children)
       (let
         [ctx : TcContext
           (owned_view.compiler-owned-reference-shared-view (& walk.ctx))]
@@ -11071,6 +11084,7 @@
                                   (tc-selected-borrowed-top ctx graph-ty)
                                   graph-ty)
                                 (= mode 2)
+                                (= mode 1)
                                 position
                                 (__tl_make-array ast.AstType walk.arms.len)
                                 children)))]
@@ -13647,6 +13661,23 @@
               [(parser.ResultAstTypeList.Ok fields)
                 (> (ast.ast-type-list-len (& fields)) 0)]
               [(parser.ResultAstTypeList.Err _) true])]
+          ;; Each arm binds its variant's payload, so it takes a cleanup-owning
+          ;; operand's shell over as that match arm on a temporary would
+          ;; (SPEC 4.7.1).
+          [ok-shell : i64
+            (tc-selected-try-shell
+              ctx
+              enum-name
+              (match (& operand-info)
+                [(TcResultInfo _ _ ok-id _ _ _) ok-id])
+              ok-payload?)]
+          [err-shell : i64
+            (tc-selected-try-shell
+              ctx
+              enum-name
+              (match (& operand-info)
+                [(TcResultInfo _ _ _ _ err-id _) err-id])
+              result?)]
           (if (or
             (< ok-variant.ordinal 0)
             (< err-variant.ordinal 0)
@@ -13724,6 +13755,8 @@
                           ok-payload?
                           ok-variant
                           err-variant
+                          (>= ok-shell 0)
+                          (>= err-shell 0)
                           initialize
                           place
                           syntax
@@ -13746,6 +13779,8 @@
   [ok-payload? : bool]
   [ok-variant : TcSelectedVariant]
   [err-variant : TcSelectedVariant]
+  [ok-shell? : bool]
+  [err-shell? : bool]
   [initialize : typed.TypedOccurrenceId]
   [place : typed.TypedPlaceId]
   [syntax : typed.TypedSyntax]
@@ -13785,6 +13820,7 @@
             (tc-global-shared-view ok-ty)
             (typed.TypedBinderId (typed.typed-handle-copy (& ok-binder.handle)))
             ok-payload?
+            ok-shell?
             (& place)
             (& source))
             [(TcSelectedPatternResult.Ok id) id]
@@ -13847,6 +13883,7 @@
             (typed.TypedBinderId
               (typed.typed-handle-copy (& err-binder.handle)))
             result?
+            err-shell?
             (& place)
             (& source))
             [(TcSelectedPatternResult.Ok id) id]
@@ -14079,6 +14116,7 @@
   [payload-ty : ast.AstType]
   [binder : typed.TypedBinderId]
   [payload? : bool]
+  [shell? : bool]
   [place : (& place typed.TypedPlaceId)]
   [source : (& source ownership.OwnershipSource)]) : TcSelectedPatternResult
   (let
@@ -14136,9 +14174,27 @@
       store
       lease
       enum-ty
-      (typed.TypedPattern.Variant variant.ordinal false)
+      (typed.TypedPattern.Variant variant.ordinal shell?)
       children
       source)))
+
+;; How the `try` arm of variant `name` of enum `enum-name`, binding its one
+;; payload when `payload?`, leaves the operand's shell
+;; (`tc-selected-variant-shell`).
+(define (tc-selected-try-shell
+  [ctx : TcContext]
+  [enum-name : i64]
+  [name : i64]
+  [payload? : bool]) : i64
+  (let
+    [args : ast.AstPatternList (ast.ast-pattern-list-with-capacity 1)]
+    (when
+      payload?
+      (ast.ast-pattern-list-push (&mut args) (ast.ast-pat-binding-id name)))
+    (tc-selected-variant-shell
+      ctx
+      enum-name
+      (& (ast.ast-pat-variant-id name args)))))
 
 ;; --- Array and raw storage forms (#8449) -------------------------------------
 ;;

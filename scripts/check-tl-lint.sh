@@ -16,8 +16,7 @@ cd "$ROOT"
 . "$ROOT/scripts/lib-ci-timing.sh"
 
 case "$(uname -s)" in
-    Linux*) LINT_POOL_DEFAULT_BUDGET_MIB=3584 ;;
-    MINGW* | MSYS* | CYGWIN*) LINT_POOL_DEFAULT_BUDGET_MIB=2048 ;;
+    Linux* | MINGW* | MSYS* | CYGWIN*) LINT_POOL_DEFAULT_BUDGET_MIB=3584 ;;
     *)
         echo "TypeLisp lint check is unsupported on this host" >&2
         exit 1
@@ -342,9 +341,9 @@ LINT_POOL_OTHER_QUEUE="$WORKDIR/pool-other.queue"
 : > "$LINT_POOL_OTHER_QUEUE"
 
 # Schedule src/ chunks first (LPT) so heavier compiler-source chunks start
-# immediately while lighter stdlib/test/tool chunks pack around them. On
-# Linux the default allows three source chunks to fit within the 3840 MiB
-# gate reservation.
+# immediately while lighter stdlib/test/tool chunks pack around them. The
+# default allows three source chunks to fit within the 3840 MiB gate
+# reservation on both Linux and Windows.
 LINT_POOL_BUDGET_MIB=${TYPELISP_LINT_BUDGET_MIB:-$LINT_POOL_DEFAULT_BUDGET_MIB}
 case "$LINT_POOL_BUDGET_MIB" in
     '' | *[!0-9]* | 0*)

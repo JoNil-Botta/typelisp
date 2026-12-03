@@ -940,7 +940,9 @@
 (define (child-result-invalid-command? [result : ResultProcessChild]) : bool
   (match (result-child-normalize result)
     [(ErrProcessChild error) (error-invalid-command? error)]
-    [(OkProcessChild _) false]))
+    [(OkProcessChild child)
+      (cleanup-process-child child)
+      false]))
 
 ;: Return a child result error message, or `fallback` when it is ok.
 (define (child-result-error-message-or
@@ -948,7 +950,9 @@
   [fallback : String]) : String
   (match (result-child-normalize result)
     [(ErrProcessChild error) (error-message error)]
-    [(OkProcessChild _) fallback]))
+    [(OkProcessChild child)
+      (cleanup-process-child child)
+      fallback]))
 
 ;: Return `error` through the aggregate return path so stage0 can match it in
 ;: modules that import other modules.

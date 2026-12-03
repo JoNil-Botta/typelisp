@@ -6,14 +6,19 @@
 (define (lock-after-close [mutex : (& mutex mutex_i64.Mutex)]) : i64
   (match (mutex_i64.share mutex)
     [(ShareErr) 1]
-    [(Shared alias)
-      (if (mutex_i64.close mutex)
-        (with
-          ([guard (mutex_i64.lock (& alias)) mutex_i64.unlock])
-          (mutex_i64.get guard))
-        2)]))
+    [(Shared alias-owned)
+      (with
+        ([alias alias-owned mutex_i64.release])
+        (if (mutex_i64.close mutex)
+          (with
+            ([guard (mutex_i64.lock (& alias)) mutex_i64.unlock])
+            (mutex_i64.get guard))
+          2))]))
 
 (define (main) : i64
   (match (mutex_i64.create 7)
     [(CreateErr _) 1]
-    [(CreateOk mutex) (lock-after-close (& mutex))]))
+    [(CreateOk mutex-owned)
+      (with
+        ([mutex mutex-owned mutex_i64.release])
+        (lock-after-close (& mutex)))]))

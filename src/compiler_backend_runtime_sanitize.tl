@@ -7,34 +7,100 @@
 ;; stays readable and is poisoned; this cannot detect every stale scalar read.
 ;; Header limits describe the remaining allocatable prefix. Quarantined virtual
 ;; reservations are intentionally absent from the ordinary live-arena counters.
-(import compiler_owned_view as owned_view)
+(import compiler_backend_runtime_common as runtime_common)
+(import compiler_str_cat as str_cat)
 (import stdlib.string)
 (import stdlib.io)
-(import stdlib.str_cat_runtime as str_cat)
 
 (define (runtime-sanitize-replace
   [text : String]
-  [old : String]
-  [replacement : String]
+  [old : (& str)]
+  [replacement : (& str)]
   [expected : i64]) : String
   (let
-    [out : String text]
     [count : i64 0]
-    (while (string.contains (& out) (& old))
-      (when
-        (>= count expected)
-        (io.panic "compiler: unexpected arena sanitizer template site count\n"))
-      (set!
-        out
-        (string.replace
-          out
-          (owned_view.compiler-owned-shared-view old)
-          (owned_view.compiler-owned-shared-view replacement)))
-      (set! count (+ count 1)))
-    (unless
-      (= count expected)
+    [old-len : i64 (string.string-length old)]
+    [first : u8 (cast (string.string-ref old 0) : u8)]
+    [at : i64 (string.index-of-byte (& text) 0 first)]
+    (while (>= at 0)
+      (if (string.is-string-prefix-at (& text) old at)
+        (begin
+          (+= count 1)
+          (set! at (string.index-of-byte (& text) (+ at old-len) first)))
+        (set! at (string.index-of-byte (& text) (+ at 1) first))))
+    (when
+      (> count expected)
+      (io.panic "compiler: unexpected arena sanitizer template site count\n"))
+    (when
+      (< count expected)
       (io.panic "compiler: missing arena sanitizer template site\n"))
-    out))
+    (runtime_common.compiler-backend-runtime-replace-ref text old replacement)))
+
+(define (sanitize-linux-quarantine) : String
+  "    movq $28, %rax
+    movq $4, %rdx
+    syscall
+    testq %rax, %rax
+    js tl_oom_abort
+    movq $10, %rax
+    xorq %rdx, %rdx
+    syscall
+    testq %rax, %rax
+    js tl_oom_abort
+")
+
+(define (sanitize-linux-poison [reg : (& str)] [label : (& str)]) : String
+  (runtime_common.compiler-backend-runtime-sub2
+    "    cmpq $0, .L_tl_arena_poison_enabled(%rip)
+    je LABEL
+    movq 8(REG), %rdi
+    movq 24(REG), %rcx
+    subq %rdi, %rcx
+    jbe LABEL
+    movb $0xA5, %al
+    rep stosb
+"
+    "REG"
+    reg
+    "LABEL"
+    label))
+
+(define (sanitize-linux-unmaps [text : String] [destroy? : bool]) : String
+  (let
+    [q : String (sanitize-linux-quarantine)]
+    [reg : String
+      (if destroy?
+        "%rbx"
+        "%r8")]
+    [p1 : String
+      (sanitize-linux-poison
+        (& reg)
+        (if destroy?
+          ".L_tl_arena_destroy_unmap"
+          ".L_tl_region_reset_all_unmap"))]
+    [p2 : String
+      (sanitize-linux-poison
+        (& reg)
+        (if destroy?
+          ".L_tl_arena_destroy_retired_unmap"
+          ".L_tl_region_reset_all_retired_unmap"))]
+    (runtime-sanitize-replace
+      (runtime-sanitize-replace
+        (runtime-sanitize-replace
+          text
+          "    movq $11, %rax
+    syscall
+"
+          (& q)
+          (if destroy?
+            2
+            3))
+        (& p1)
+        ""
+        1)
+      (& p2)
+      ""
+      1)))
 
 (define (runtime-sanitize-linux-arena [text : String]) : String
   (str_cat.str-cat
@@ -45,108 +111,13 @@ tl_arena_sanitize_enable:
     .size tl_arena_sanitize_enable, . - tl_arena_sanitize_enable
 
 "
-    (runtime-sanitize-replace
-      (runtime-sanitize-replace
-        (runtime-sanitize-replace
-          text
-          "    movq $11, %rax
-    syscall
-"
-          "    movq $28, %rax
-    movq $4, %rdx
-    syscall
-    testq %rax, %rax
-    js tl_oom_abort
-    movq $10, %rax
-    xorq %rdx, %rdx
-    syscall
-    testq %rax, %rax
-    js tl_oom_abort
-"
-          2)
-        "    cmpq $0, .L_tl_arena_poison_enabled(%rip)
-    je .L_tl_arena_destroy_unmap
-    movq 8(%rbx), %rdi
-    movq 24(%rbx), %rcx
-    subq %rdi, %rcx
-    jbe .L_tl_arena_destroy_unmap
-    movb $0xA5, %al
-    rep stosb
-"
-        ""
-        1)
-      "    cmpq $0, .L_tl_arena_poison_enabled(%rip)
-    je .L_tl_arena_destroy_retired_unmap
-    movq 8(%rbx), %rdi
-    movq 24(%rbx), %rcx
-    subq %rdi, %rcx
-    jbe .L_tl_arena_destroy_retired_unmap
-    movb $0xA5, %al
-    rep stosb
-"
-      ""
-      1)))
+    (sanitize-linux-unmaps text true)))
 
 (define (runtime-sanitize-linux-reset [text : String]) : String
-  (runtime-sanitize-replace
-    (runtime-sanitize-replace
-      (runtime-sanitize-replace
-        (runtime-sanitize-replace
-          (runtime-sanitize-replace
-            text
-            "    cmpq $0, .L_tl_arena_poison_enabled(%rip)
-    jne .L_tl_region_reset_drop_newer_poison
-"
-            ""
-            1)
-          "    movq $11, %rax
-    syscall
-"
-          "    movq $28, %rax
-    movq $4, %rdx
-    syscall
-    testq %rax, %rax
-    js tl_oom_abort
-    movq $10, %rax
-    xorq %rdx, %rdx
-    syscall
-    testq %rax, %rax
-    js tl_oom_abort
-"
-          3)
-        "    cmpq $0, .L_tl_arena_poison_enabled(%rip)
-    je .L_tl_region_reset_all_unmap
-    movq 8(%r8), %rdi
-    movq 24(%r8), %rcx
-    subq %rdi, %rcx
-    jbe .L_tl_region_reset_all_unmap
-    movb $0xA5, %al
-    rep stosb
-"
-        ""
-        1)
-      "    cmpq $0, .L_tl_arena_poison_enabled(%rip)
-    je .L_tl_region_reset_all_retired_unmap
-    movq 8(%r8), %rdi
-    movq 24(%r8), %rcx
-    subq %rdi, %rcx
-    jbe .L_tl_region_reset_all_retired_unmap
-    movb $0xA5, %al
-    rep stosb
-"
-      ""
-      1)
-    "    cmpq $0, .L_tl_arena_poison_enabled(%rip)
-    je .L_tl_region_reset_restore_set
-    movq 16(%r8), %rcx
-    subq %rbx, %rcx
-    jbe .L_tl_region_reset_restore_set
-    movq %rbx, %rdi
-    movb $0xA5, %al
-    rep stosb
-.L_tl_region_reset_restore_set:
-"
-    "    leaq 4095(%rbx), %rsi
+  (let
+    [tail : String
+      (str_cat.str-cat
+        "    leaq 4095(%rbx), %rsi
     andq $-4096, %rsi
     movq 16(%r8), %rcx
     cmpq %rsi, %rcx
@@ -162,20 +133,33 @@ tl_arena_sanitize_enable:
     movq 24(%r8), %rsi
     subq %rdi, %rsi
     jbe .L_tl_region_reset_restore_set
-    movq $28, %rax
-    movq $4, %rdx
-    syscall
-    testq %rax, %rax
-    js tl_oom_abort
-    movq $10, %rax
-    xorq %rdx, %rdx
-    syscall
-    testq %rax, %rax
-    js tl_oom_abort
-.L_tl_region_reset_restore_set:
-    movq %rbx, 24(%r8)
 "
-    1))
+        (sanitize-linux-quarantine)
+        ".L_tl_region_reset_restore_set:
+    movq %rbx, 24(%r8)
+")]
+    (runtime-sanitize-replace
+      (sanitize-linux-unmaps
+        (runtime-sanitize-replace
+          text
+          "    cmpq $0, .L_tl_arena_poison_enabled(%rip)
+    jne .L_tl_region_reset_drop_newer_poison
+"
+          ""
+          1)
+        false)
+      "    cmpq $0, .L_tl_arena_poison_enabled(%rip)
+    je .L_tl_region_reset_restore_set
+    movq 16(%r8), %rcx
+    subq %rbx, %rcx
+    jbe .L_tl_region_reset_restore_set
+    movq %rbx, %rdi
+    movb $0xA5, %al
+    rep stosb
+.L_tl_region_reset_restore_set:
+"
+      (& tail)
+      1)))
 
 (define (runtime-sanitize-windows-arena [text : String]) : String
   (str_cat.str-cat

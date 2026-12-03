@@ -49214,6 +49214,74 @@ entry:
         (asm-has? win-narrow "    movzbl 184(%rsp), %eax\n"))
       "Windows excludes narrow <8-byte incoming stack params with valid SEH")))
 
+;; Direct tail calls that pass register groups with stack words. `tg_fwd`
+;; forwards the stack group `u` to the slots it arrived in, so `u` stays in its
+;; incoming slots and the tail jump stores nothing there; `tg_swap` trades `t`
+;; (registers) with `u` (stack), so `u` is copied at entry and `t` is stored
+;; into its slots. Both are true tail jumps, on Win64 too.
+(define (compiler-backend-tail-group-stack-source) : String
+  "(extern (ext_sink [a : i64] [b : i64] [c : i64] [d : i64] [e : i64] [f : i64]) : i64)
+(define (tg_cal [a : i64] [s : (& (Slice i64))] [t : (& (Slice i64))] [u : (& (Slice i64))] [x : i64] [y : i64]) : i64
+  (if (= a -999)
+    (tg_cal a t s u y x)
+    (+ (+ a (array-ref s 0)) (+ (array-ref t 0) (+ (array-ref u 1) (+ x y))))))
+(define (tg_fwd [a : i64] [s : (& (Slice i64))] [t : (& (Slice i64))] [u : (& (Slice i64))] [x : i64] [y : i64]) : i64
+  (let [r : i64 (ext_sink a a a a x x)]
+    (if (= r -999)
+      (tg_fwd r s t u x y)
+      (tg_cal (+ r a) s t u x y))))
+(define (tg_swap [a : i64] [s : (& (Slice i64))] [t : (& (Slice i64))] [u : (& (Slice i64))] [x : i64] [y : i64]) : i64
+  (let [r : i64 (ext_sink a a a a x x)]
+    (if (= r -999)
+      (tg_swap r s t u x y)
+      (tg_cal (+ r a) s u t x y))))
+(define (main) : i64
+  (let [arr : (Array i64 3) (array 1 2 3)]
+    [v (slice-view (& arr) 0 3)]
+    (+ (tg_fwd 1 v v v 2 3) (tg_swap 4 v v v 5 6))))")
+
+(test
+  backend-tail-call-group-stack-args-asm
+  (let
+    [linux-asm : String
+      (match (compiler-backend-emit-source-opt2-for-target
+        (compiler-backend-tail-group-stack-source)
+        (be_state.CompilerBackendTarget.Linux))
+        [(Ok asm) asm]
+        [(Err _) ""])]
+    [win-asm : String
+      (match (compiler-backend-emit-source-opt2-for-target
+        (compiler-backend-tail-group-stack-source)
+        (be_state.CompilerBackendTarget.Windows))
+        [(Ok asm) asm]
+        [(Err _) ""])]
+    [fwd : String (compiler-backend-asm-function-body linux-asm "_tl_tg_fwd")]
+    [swap : String (compiler-backend-asm-function-body linux-asm "_tl_tg_swap")]
+    [win-fwd : String (compiler-backend-asm-function-body win-asm "_tl_tg_fwd")]
+    [win-swap : String
+      (compiler-backend-asm-function-body win-asm "_tl_tg_swap")]
+    (test.assert-true
+      (and
+        (asm-has? fwd "    jmp _tl_tg_cal\n")
+        (asm-lacks? fwd "call _tl_tg_cal" "movq %r10, " "160(%rsp)"))
+      "Linux group tail call forwards an in-place stack group with a bare jmp")
+    (test.assert-true
+      (and
+        (asm-has?
+          swap
+          "    movq 88(%rsp), %r10\n    movq %r10, 160(%rsp)\n"
+          "    movq 80(%rsp), %r10\n    movq %r10, 168(%rsp)\n"
+          "    jmp _tl_tg_cal\n")
+        (asm-lacks? swap "call _tl_tg_cal"))
+      "Linux group tail call stores both words of the group swapped onto the stack")
+    (test.assert-true
+      (and
+        (asm-has? win-fwd "    jmp _tl_tg_cal\n")
+        (asm-has? win-swap "    jmp _tl_tg_cal\n")
+        (asm-lacks? win-fwd "call _tl_tg_cal")
+        (asm-lacks? win-swap "call _tl_tg_cal"))
+      "Windows group tail calls with stack words are tail jumps")))
+
 (test
   library-object-inline-globals-and-compact-symbols
   ;; In library-object mode (`emit-entry = false`), the backend must:

@@ -384,25 +384,23 @@
                           (+ reloc 20)
                           xdata)]
                       [at (+ xdata-raw record)]
-                      [prologue : i64
-                        (if (= i 3)
-                          13
-                          4)]
                       [action : i64
-                        (cond [(= i 3) 0x420d] [(= i 4) 0x6204] [else 0x4204])]
+                        (if (= i 4)
+                          0x6204
+                          0x4204)]
                       (unless
                         (and
                           (= end expected-end)
                           (>= record 0)
                           (=
                             (layout.compiler-object-layout-u32-at obj at)
-                            (+ 0x10001 (* prologue 256)))
+                            (+ 0x10001 (* 4 256)))
                           (=
                             (layout.compiler-object-layout-u32-at obj (+ at 4))
                             action))
                         (return false))
                       (when
-                        (< i 3)
+                        (< i 4)
                         (if (= i 0)
                           (set! shared-record record)
                           (unless (= record shared-record) (return false))))

@@ -10931,15 +10931,16 @@
 ;; A `.seh_proc` function gets one UNWIND_INFO record from the assembler, and
 ;; most functions spell one of a few hundred prologues. On the group's final
 ;; text -- after the stack rebase, the save splice and COLD-1 have placed every
-;; prologue byte and every out-of-line stub -- a prologue made only of pushes,
-;; a stack allocation and the `__chkstk` probe is encoded here, byte for byte
-;; as the assembler encodes its `.seh_*` directives, and interned per emission:
-;; the function keeps its `.pdata` row (`.rva start, end, record`) and names
-;; the emission's single copy of its record. A function whose record would hold
-;; no codes and whose body neither calls nor moves %rsp is a Win64 leaf: the
-;; unwinder treats a function without a `.pdata` row exactly so, and the row is
-;; dropped. Any other prologue (frame register, register or XMM saves, unknown
-;; bytes) keeps its directives for the assembler.
+;; prologue byte and every out-of-line stub -- every prologue made of pushes,
+;; register/XMM saves, a frame-pointer setup, a stack allocation and the
+;; `__chkstk` probe is encoded here, byte for byte as the assembler encodes its
+;; `.seh_*` directives, and interned per emission: the function keeps its
+;; `.pdata` row (`.rva start, end, record`) and names the emission's single
+;; copy of its record. A function whose record would hold no codes and whose
+;; body neither calls nor moves %rsp is a Win64 leaf: the unwinder treats a
+;; function without a `.pdata` row exactly so, and the row is dropped. Any
+;; other prologue (unknown bytes or malformed directives) keeps its directives
+;; for the assembler.
 ;; The UNWIND_INFO bytes of one encodable prologue: `info` is their `.byte`
 ;; operand text (the intern key), `record` the same bytes as `.byte` lines, one
 ;; per unwind code and named in its comment. `body` is the first byte after
@@ -11008,6 +11009,104 @@
         (set! found r)))
     found))
 
+;; Hardware number of the XMM register (%xmm0..%xmm15) spelled in [s,e), or -1.
+(define (compiler-backend-win64-unwind-xmm
+  [data : (Ptr u8)]
+  [s : i64]
+  [e : i64]) : i64
+  (let
+    [names : (Array String 16)
+      (array
+        "%xmm0"
+        "%xmm1"
+        "%xmm2"
+        "%xmm3"
+        "%xmm4"
+        "%xmm5"
+        "%xmm6"
+        "%xmm7"
+        "%xmm8"
+        "%xmm9"
+        "%xmm10"
+        "%xmm11"
+        "%xmm12"
+        "%xmm13"
+        "%xmm14"
+        "%xmm15")]
+    [found : i64 -1]
+    (for [r (iterator.range 0 16)]
+      (when
+        (and (< found 0) (asm-eq? data s e (& (array-ref names r))))
+        (set! found r)))
+    found))
+
+;; The unsigned decimal in [s,e) fitting in u32 (0..0xffffffff), or -1.
+(define (compiler-backend-win64-unwind-u32
+  [data : (Ptr u8)]
+  [s : i64]
+  [e : i64]) : i64
+  (let
+    [v : i64
+      (if (< s e)
+        0
+        -1)]
+    (for [j (iterator.range s e)]
+      (let
+        [b : i64 (asm-byte data j)]
+        (if (and
+          (>= v 0)
+          (>= b 48)
+          (<= b 57)
+          (or (< v 429496729) (and (= v 429496729) (<= (- b 48) 5))))
+          (set! v (+ (* v 10) (- b 48)))
+          (set! v -1))))
+    v))
+
+;; Parse a base-displacement memory operand `DISP(%base)` in [s,e). Returns
+;; (base-reg, sib+disp bytes), or (-1, -1) when [s,e) is not a valid operand.
+(define (compiler-backend-win64-unwind-mem-size
+  [data : (Ptr u8)]
+  [s : i64]
+  [e : i64]) : (Tuple i64 i64)
+  (let
+    [lparen : i64
+      (be_operand.compiler-backend-peephole-scan-byte-range data s e 40)]
+    (if (not (and (< lparen (- e 1)) (asm-byte-is? data (- e 1) 41)))
+      (tuple -1 -1)
+      (let
+        [base : i64
+          (compiler-backend-win64-unwind-reg data (+ lparen 1) (- e 1))]
+        (if (< base 0)
+          (tuple -1 -1)
+          (let
+            [neg? : bool (and (< s lparen) (asm-byte-is? data s 45))]
+            [mag : i64
+              (cond
+                [(= s lparen) 0]
+                [neg? (compiler-backend-win64-unwind-u32 data (+ s 1) lparen)]
+                [else (compiler-backend-win64-unwind-u32 data s lparen)])]
+            [valid? : bool
+              (if neg?
+                (and (>= mag 0) (<= mag 2147483648))
+                (and (>= mag 0) (<= mag 2147483647)))]
+            (if (not valid?)
+              (tuple -1 -1)
+              (let
+                [disp : i64
+                  (if neg?
+                    (- 0 mag)
+                    mag)]
+                [sib-bytes : i64
+                  (if (= (bit-and base 7) 4)
+                    1
+                    0)]
+                [disp-bytes : i64
+                  (cond
+                    [(and (= disp 0) (not (= (bit-and base 7) 5))) 0]
+                    [(and (>= disp -128) (<= disp 127)) 1]
+                    [else 4])]
+                (tuple base (+ sib-bytes disp-bytes))))))))))
+
 ;; The unsigned decimal in [s,e), or -1 when it is empty, not all digits, or
 ;; does not fit a 32-bit immediate.
 (define (compiler-backend-win64-unwind-int
@@ -11055,30 +11154,97 @@
       (let
         [reg : i64 (compiler-backend-win64-unwind-reg data (+ first 6) last)]
         (cond [(< reg 0) -1] [(>= reg 8) 2] [else 1]))]
-    [(asm-eq? data first last "movq %rsp, %rbp") 3]
+    [(asm-prefix? data first last "movq ")
+      (let
+        [comma : i64
+          (be_operand.compiler-backend-peephole-scan-byte-range
+            data
+            (+ first 5)
+            last
+            44)]
+        (if (>= comma last)
+          -1
+          (let
+            [src-end : i64
+              (compiler-backend-cold-line-last data (+ first 5) comma)]
+            [src : i64
+              (compiler-backend-win64-unwind-reg data (+ first 5) src-end)]
+            [dst-start : i64
+              (compiler-backend-cold-line-first data (+ comma 1) last)]
+            (cond
+              [(< src 0) -1]
+              [(>= (compiler-backend-win64-unwind-reg data dst-start last) 0) 3]
+              [else
+                (let
+                  [mem : (Tuple i64 i64)
+                    (compiler-backend-win64-unwind-mem-size data dst-start last)]
+                  (if (< (tuple-ref mem 0) 0)
+                    -1
+                    (+ 3 (tuple-ref mem 1))))]))))]
+    [(asm-prefix? data first last "movdqu ")
+      (let
+        [comma : i64
+          (be_operand.compiler-backend-peephole-scan-byte-range
+            data
+            (+ first 7)
+            last
+            44)]
+        (if (>= comma last)
+          -1
+          (let
+            [src-end : i64
+              (compiler-backend-cold-line-last data (+ first 7) comma)]
+            [src : i64
+              (compiler-backend-win64-unwind-xmm data (+ first 7) src-end)]
+            [dst-start : i64
+              (compiler-backend-cold-line-first data (+ comma 1) last)]
+            (if (< src 0)
+              -1
+              (let
+                [mem : (Tuple i64 i64)
+                  (compiler-backend-win64-unwind-mem-size data dst-start last)]
+                [base : i64 (tuple-ref mem 0)]
+                (if (< base 0)
+                  -1
+                  (+
+                    4
+                    (if (or (>= src 8) (>= base 8))
+                      1
+                      0)
+                    (tuple-ref mem 1))))))))]
     [(asm-eq? data first last "subq %rax, %rsp") 3]
     [(asm-any? asm-eq? data first last "callq __chkstk" "call __chkstk") 5]
     [(>=
         (compiler-backend-win64-unwind-imm data first last "movl $" ", %eax")
         0)
       5]
-    [(>=
-        (compiler-backend-win64-unwind-imm
-          data
-          first
-          last
-          "leaq "
-          "(%rsp), %rbp")
-        0)
+    [(asm-prefix? data first last "leaq ")
       (let
-        [disp : i64
-          (compiler-backend-win64-unwind-imm
+        [comma : i64
+          (be_operand.compiler-backend-peephole-scan-byte-range
             data
-            first
+            (+ first 5)
             last
-            "leaq "
-            "(%rsp), %rbp")]
-        (cond [(= disp 0) 4] [(< disp 128) 5] [else 8]))]
+            44)]
+        (if (>= comma last)
+          -1
+          (let
+            [src-end : i64
+              (compiler-backend-cold-line-last data (+ first 5) comma)]
+            [dst-start : i64
+              (compiler-backend-cold-line-first data (+ comma 1) last)]
+            [dst : i64 (compiler-backend-win64-unwind-reg data dst-start last)]
+            (if (< dst 0)
+              -1
+              (let
+                [mem : (Tuple i64 i64)
+                  (compiler-backend-win64-unwind-mem-size
+                    data
+                    (+ first 5)
+                    src-end)]
+                (if (< (tuple-ref mem 0) 0)
+                  -1
+                  (+ 3 (tuple-ref mem 1))))))))]
     [else
       (let
         [amount : i64
@@ -11108,10 +11274,11 @@
   (when (>= third 0) (__tl_array-push! slots third)))
 
 ;; Parse the prologue of the `.seh_proc` line [proc-first,proc-end): the
-;; function label must follow it, then only encodable instructions,
-;; `.seh_pushreg` and `.seh_stackalloc` up to `.seh_endprologue`. Codes are
-;; recorded as 16-bit slots in prologue order, each at the offset just past
-;; the instruction it describes; UNWIND_INFO lists them newest first.
+;; function label must follow it, then only encodable instructions and
+;; `.seh_pushreg`, `.seh_setframe`, `.seh_stackalloc`, `.seh_savereg`, or
+;; `.seh_savexmm` up to `.seh_endprologue`. Codes are recorded as 16-bit slots
+;; in prologue order, each at the offset just past the instruction it describes;
+;; UNWIND_INFO lists them newest first.
 (define (compiler-backend-win64-unwind-prologue
   [data : (Ptr u8)]
   [text : (& text str)]
@@ -11153,7 +11320,11 @@
           [first : i64 (compiler-backend-cold-line-first data i e)]
           [last : i64 (compiler-backend-cold-line-last data first e)]
           (cond
-            [(or (= first last) (asm-byte-is? data first 35)) unit]
+            [(or
+                (= first last)
+                (asm-byte-is? data first 35)
+                (asm-any? asm-prefix? data first last ".loc " ".cv_loc "))
+              unit]
             [(asm-prefix? data first last ".seh_endprologue")
               (set! body (+ e 1))]
             [(asm-prefix? data first last ".seh_pushreg ")
@@ -11213,10 +11384,83 @@
                           (+ first 14)
                           (- last (+ first 14))))))
                   (set! ok false)))]
+            [(asm-any?
+                asm-prefix?
+                data
+                first
+                last
+                ".seh_savereg "
+                ".seh_savexmm ")
+              (let
+                [xmm? : bool (asm-prefix? data first last ".seh_savexmm ")]
+                [scale : i64
+                  (if xmm?
+                    16
+                    8)]
+                [comma : i64
+                  (be_operand.compiler-backend-peephole-scan-byte-range
+                    data
+                    (+ first 13)
+                    last
+                    44)]
+                [reg-start : i64
+                  (compiler-backend-cold-line-first data (+ first 13) comma)]
+                [reg-end : i64
+                  (compiler-backend-cold-line-last data reg-start comma)]
+                [reg : i64
+                  (if xmm?
+                    (compiler-backend-win64-unwind-xmm data reg-start reg-end)
+                    (compiler-backend-win64-unwind-reg data reg-start reg-end))]
+                [off-start : i64
+                  (if (< comma last)
+                    (compiler-backend-cold-line-first data (+ comma 1) last)
+                    last)]
+                [off : i64
+                  (compiler-backend-win64-unwind-u32 data off-start last)]
+                (if (and
+                  (< comma last)
+                  (>= reg 0)
+                  (>= off 0)
+                  (= (% off scale) 0))
+                  (let
+                    [base-op : i64
+                      (+
+                        (shl reg 4)
+                        (if xmm?
+                          8
+                          4))]
+                    [operands : String
+                      (string.substring text (+ first 13) (- last (+ first 13)))]
+                    (if (<= (/ off scale) 65535)
+                      (compiler-backend-win64-unwind-code!
+                        (&mut slots)
+                        (&mut starts)
+                        (&mut names)
+                        (+ offset (shl base-op 8))
+                        (/ off scale)
+                        -1
+                        (str_cat.str-cat
+                          (if xmm?
+                            "UWOP_SAVE_XMM128 "
+                            "UWOP_SAVE_NONVOL ")
+                          operands))
+                      (compiler-backend-win64-unwind-code!
+                        (&mut slots)
+                        (&mut starts)
+                        (&mut names)
+                        (+ offset (shl (+ base-op 1) 8))
+                        (bit-and off 65535)
+                        (shr off 16)
+                        (str_cat.str-cat
+                          (if xmm?
+                            "UWOP_SAVE_XMM128_FAR "
+                            "UWOP_SAVE_NONVOL_FAR ")
+                          operands))))
+                  (set! ok false)))]
             [(asm-prefix? data first last ".seh_stackalloc ")
               (let
                 [size : i64
-                  (compiler-backend-win64-unwind-int data (+ first 16) last)]
+                  (compiler-backend-win64-unwind-u32 data (+ first 16) last)]
                 [amount : String (string.int->string size)]
                 (cond
                   [(or (<= size 0) (not (= (% size 8) 0))) (set! ok false)]

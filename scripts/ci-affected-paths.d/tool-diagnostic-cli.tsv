@@ -1,2 +1,2 @@
 path	required	advisory	reason
-scripts/verify-public-tools.sh	stage2-public-tool-affected-map,stage2-public-tool-cli-transcripts-1,stage2-public-tool-cli-transcripts-2,stage2-public-tool-cli-transcripts-3,stage2-public-tool-corpora	@corpus	Public CLI transcript inventory and corpus gate dispatcher.
+scripts/verify-public-tools.sh	stage2-public-tool-affected-map,stage2-public-tool-cli-transcripts-1,stage2-public-tool-cli-transcripts-2,stage2-public-tool-cli-transcripts-3,stage2-public-tool-cli-transcripts-4,stage2-public-tool-corpora	@corpus	Public CLI transcript inventory and corpus gate dispatcher.

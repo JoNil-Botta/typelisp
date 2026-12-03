@@ -146,6 +146,7 @@ crypto_aes_core.tl
 crypto_aes128_gcm.tl
 crypto_curve25519_field.tl
 crypto_x25519.tl
+crypto_ed25519.tl
 crypto_ghash_core.tl
 crypto_hkdf_sha256.tl
 crypto_hmac_sha256.tl
@@ -306,6 +307,7 @@ stdlib/tests/deflate_api.tl|42|-|-|-
 stdlib/tests/zlib_api.tl|42|-|-|-
 stdlib/tests/crypto_p256_api.tl|42|-|-|-
 stdlib/tests/crypto_p256_ecdsa_api.tl|42|-|-|-
+stdlib/tests/crypto_ed25519_api.tl|42|-|-|-
 stdlib/tests/crypto_aes_api.tl|42|-|-|-
 stdlib/tests/crypto_aes128_gcm_api.tl|42|-|-|-
 stdlib/tests/crypto_aes128_gcm_parity.tl|42|-|-|-

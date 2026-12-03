@@ -16520,8 +16520,9 @@
             [name-str : String (tc_core.tc-env-key-name-text name-id)]
             [resolved : ast.AstType (tc_core.tc-resolve-type ctx ty)]
             [offset : i64
-              (tc_core.tc-inline-aggregate-layout-field-offset-id
-                (lower-global-shared-view layout)
+              (tc_core.tc-inline-aggregate-layout-field-offset-at
+                (& layout)
+                field-index
                 name-id)]
             (if (< offset 0)
               (Err
@@ -18785,8 +18786,9 @@
           [name-str : String (tc_core.tc-env-key-name-text name-id)]
           [resolved : ast.AstType (tc_core.tc-resolve-type ctx ty)]
           [offset : i64
-            (tc_core.tc-inline-aggregate-layout-field-offset-id
-              (lower-global-shared-view layout)
+            (tc_core.tc-inline-aggregate-layout-field-offset-at
+              (& layout)
+              index
               name-id)]
           (when
             (< offset 0)
@@ -20632,32 +20634,78 @@
             (+ index 1)
             rest-types))))))
 
+(define (lower-field-def-name-text?
+  [fields : (& fields ast.AstFieldDefList)]
+  [index : i64]
+  [field-name : (& field-name str)]) : bool
+  (match (ast.ast-field-def-list-get fields index (ast.ast-field-def-fallback))
+    [(Def name _ _ _)
+      (string.eq
+        (tc_core.tc-env-key-name-text (ci.intern-syntax-id-value name))
+        field-name)]))
+
+;; The declaration index of the field spelled `field-name`, or -1. The field
+;; registry answers in O(1) for an interned spelling; anything it cannot
+;; confirm falls back to the scan in declaration order.
+(define (lower-struct-field-index
+  [ctx : tc_core.TcContext]
+  [struct-id : i64]
+  [fields : (& fields ast.AstFieldDefList)]
+  [field-name : (& field-name str)]) : i64
+  (let
+    [handle : i64
+      (match (ci.intern-lookup (string.copy field-name))
+        [(InternLookupFound name-id)
+          (csym.compiler-registries-lookup-struct-field-id-or
+            (tc_core.tc-context-registries ctx)
+            struct-id
+            name-id
+            (csym.compiler-symbols-missing-handle))]
+        [(InternLookupMissing) (csym.compiler-symbols-missing-handle)])]
+    [hinted : i64
+      (if (csym.compiler-symbols-handle-found? handle)
+        (csym.compiler-registry-handle-child-index handle)
+        -1)]
+    (if (and
+      (>= hinted 0)
+      (< hinted fields.len)
+      (lower-field-def-name-text? fields hinted field-name))
+      hinted
+      (begin
+        (for [index (iterator.range 0 fields.len)]
+          (when
+            (lower-field-def-name-text? fields index field-name)
+            (return index)))
+        -1))))
+
 (define (lower-field-info-from-list-at
   [ctx : tc_core.TcContext]
   [struct-id : i64]
   [fields : (& fields ast.AstFieldDefList)]
   [field-name : String]) : ResultLowerFieldInfo
-  (for [index (iterator.range 0 fields.len)]
+  (let
+    [index : i64 (lower-struct-field-index ctx struct-id fields (& field-name))]
+    (when
+      (< index 0)
+      (return
+        (Err
+          (lower-err
+            (str_cat.str-cat "lower: unknown struct field " field-name)))))
     (match (ast.ast-field-def-list-get
       fields
       index
       (ast.ast-field-def-fallback))
       [(Def name ty _ _)
-        (when
-          (string.eq
-            (tc_core.tc-env-key-name-text (ci.intern-syntax-id-value name))
-            field-name)
-          (return
-            (match (tc_core.tc-inline-aggregate-layout-for-id ctx struct-id)
-              [(Ok layout)
-                (Ok
-                  (Info
-                    (tc_core.tc-inline-aggregate-layout-field-offset-id
-                      layout
-                      (ci.intern-syntax-id-value name))
-                    (tc_core.tc-resolve-type ctx ty)))]
-              [(Err message) (Err (lower-err message))])))]))
-  (Err (lower-err (str_cat.str-cat "lower: unknown struct field " field-name))))
+        (match (tc_core.tc-inline-aggregate-layout-for-id ctx struct-id)
+          [(Ok layout)
+            (Ok
+              (Info
+                (tc_core.tc-inline-aggregate-layout-field-offset-at
+                  (& layout)
+                  index
+                  (ci.intern-syntax-id-value name))
+                (tc_core.tc-resolve-type ctx ty)))]
+          [(Err message) (Err (lower-err message))])])))
 
 ;; A struct field's offset, from the one inline aggregate layout that also
 ;; answers `offset-of` (default and `(:repr c)` structs alike, including
@@ -21505,7 +21553,7 @@
       [(Ok fields)
         (let
           [field-types : ast.AstTypeList
-            (tc_core.tc-field-type-list scope.ctx fields)]
+            (tc_core.tc-field-type-list scope.ctx (& fields))]
           (match (lower-reserve-heap-storage
             state
             (lower-type-list-storage-size scope.ctx field-types)
@@ -26644,7 +26692,7 @@
   [struct-ty : (& ast.AstType)]
   [fields : ast.AstFieldDefList]) : ast.AstTypeList
   (let
-    [field-types : ast.AstTypeList (tc_core.tc-field-type-list ctx fields)]
+    [field-types : ast.AstTypeList (tc_core.tc-field-type-list ctx (& fields))]
     (match (ast.clone-ast-type struct-ty)
       [(or (StructArgs struct-id lifetimes) (VarArgs struct-id lifetimes))
         (match (tc_core.tc-lifetime-subst-from-nominal-args-id
@@ -27535,6 +27583,135 @@
               (lower-global-shared-view resolved)
               (lower-context-expr-get ctx init-id))))]
       (Ok (tc_core.tc-let-binding-plain-bind-type ctx resolved source-ty)))))
+
+;; A frame object is addressed rsp-relative through a signed 32-bit
+;; displacement. Inline storage keeps 1 MiB of that range for the spill slots,
+;; saved registers and call area the backend adds to the frame.
+(define lower-frame-inline-storage-limit : i64
+  2146435072)
+
+;; Lowering emits one IR var per inline storage word, so a frame beyond the
+;; target's reach would exhaust the compiler long before the backend sees it.
+;; When a function's var count first passes each power of two from 4096 on, the
+;; `let` bindings in reach are summed once (`lower-let-frame-bytes`).
+(define lower-frame-check-first-vars : i64
+  4096)
+
+(define (lower-frame-check-due? [before : i64] [after : i64]) : bool
+  (and
+    (>= after lower-frame-check-first-vars)
+    (let
+      [mark : i64 lower-frame-check-first-vars]
+      (while (<= mark (- after mark))
+        (set! mark (* mark 2)))
+      (< before mark))))
+
+(define (lower-frame-bytes-add [total : i64] [bytes : i64]) : i64
+  (if (> bytes (- lower-frame-inline-storage-limit total))
+    (+ lower-frame-inline-storage-limit 1)
+    (+ total bytes)))
+
+;; The checked type of one binding (typecheck's let facts, else its
+;; annotation) and that type's inline layout size; 0 when either is unknown.
+(define (lower-let-binding-frame-bytes
+  [ctx : tc_core.TcContext]
+  [body-id : i64]
+  [ordinal : i64]
+  [binding : (& ast.AstLetBinding)]) : i64
+  (match binding
+    [(ast.AstLetBinding.Binding name maybe-ty init-id)
+      (let
+        [facts : tc_core.TcCheckedLetBindingFactState
+          (tc_core.tc-job-state-checked-let-binding-facts
+            (tc_core.tc-context-job-state ctx))]
+        [data : tc_core.TcCheckedLetBindingFactStateData
+          (tc_core.tc-checked-let-binding-fact-state-data facts)]
+        [ty : ast.AstType
+          (match (tc_core.tc-checked-let-binding-fact-lookup
+            facts
+            data.current-declaration-ordinal
+            body-id
+            ordinal
+            name
+            init-id)
+            [(Hit ty _) ty]
+            [_
+              (match maybe-ty
+                [(Some ty)
+                  (tc_core.tc-resolve-type ctx (ast.clone-ast-type (& ty)))]
+                [(No) (return 0)])])]
+        (match (tc_core.tc-inline-aggregate-type-layout ctx ty)
+          [(Ok info) (tc_core.tc-layout-info-size info)]
+          [(Err _) 0]))]))
+
+(define (lower-let-bindings-frame-bytes
+  [ctx : tc_core.TcContext]
+  [bindings : (& bindings ast.AstLetBindingList)]
+  [body-id : i64]
+  [total : i64]) : i64
+  (let
+    [sum : i64 total]
+    (for [index (iterator.range 0 (ast.ast-let-binding-list-len bindings))]
+      (set!
+        sum
+        (lower-frame-bytes-add
+          sum
+          (lower-let-binding-frame-bytes
+            ctx
+            body-id
+            index
+            (&
+              (ast.ast-let-binding-list-get
+                bindings
+                index
+                (ast.ast-let-binding-fallback)))))))
+    sum))
+
+;; Adds the bindings of every `let` under `expr-id` that shares its frame (a
+;; lambda body is its own function). Stops once the sum is past the limit.
+(define (lower-expr-let-frame-bytes
+  [ctx : tc_core.TcContext]
+  [expr-id : i64]
+  [total : i64]) : i64
+  (if (or (< expr-id 0) (> total lower-frame-inline-storage-limit))
+    total
+    (let
+      [expr : ast.AstExpr (lower-context-expr-get ctx expr-id)]
+      [children : ast.AstExprList
+        (ast.ast-expr-child-ids (lower-clone-ast-expr (& expr)))]
+      [sum : i64
+        (match expr
+          [(or (ast.AstExpr.Lambda _) (ast.AstExpr.Quote _)
+               (ast.AstExpr.Quasiquote _) (ast.AstExpr.Comptime _))
+            (return total)]
+          [(ast.AstExpr.Let let-box)
+            (match (__tl-box-place let-box)
+              [(ast.AstLet.Let bindings body)
+                (lower-let-bindings-frame-bytes ctx (& bindings) body total)])]
+          [_ total])]
+      (for [index (iterator.range 0 children.len)]
+        (set!
+          sum
+          (lower-expr-let-frame-bytes
+            ctx
+            (ast.ast-expr-list-get (& children) index -1)
+            sum)))
+      sum)))
+
+(define (lower-let-frame-bytes
+  [ctx : tc_core.TcContext]
+  [bindings : (& bindings ast.AstLetBindingList)]
+  [body-id : i64]) : i64
+  (lower-expr-let-frame-bytes
+    ctx
+    body-id
+    (lower-let-bindings-frame-bytes ctx bindings body-id 0)))
+
+(define (lower-frame-too-big-message) : String
+  (str_cat.str-cat
+    "lower: the `let` bindings of this function need more than "
+    (string.int->string lower-frame-inline-storage-limit)
+    " bytes of stack frame; the value is too big for the target frame, whose slots are addressed through a signed 32-bit displacement"))
 
 (define (lower-let-bindings-source-env
   [ctx : tc_core.TcContext]
@@ -42406,6 +42583,21 @@
           (match lowered
             [(LowerExpr.Expr init-state init-value init-ty)
               (let
+                [_frame : unit
+                  (when
+                    (and
+                      (lower-frame-check-due?
+                        init-mark
+                        (lower-state-next-var init-state))
+                      (>
+                        (lower-let-frame-bytes scope.ctx bindings body-id)
+                        lower-frame-inline-storage-limit))
+                    (return
+                      (ResultLowerEnv.Err
+                        (lower-err-at
+                          scope.ctx
+                          init
+                          (lower-frame-too-big-message)))))]
                 [binding-ty : ast.AstType
                   (lower-let-binding-type scope.ctx maybe-ty init-ty)]
                 [source-ty : ast.AstType

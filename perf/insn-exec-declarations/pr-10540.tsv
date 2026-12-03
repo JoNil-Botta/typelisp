@@ -1,0 +1,4 @@
+benchmark/typelisp/ray_bvh_trace	+1700000	hoisted f32 loop constants (0.0, 1.0) now held in xmm registers across rb_trace_ray's traversal loop displace other floats to the stack (+35 stack refs); regalloc cannot rematerialize F64 (no backend support): +1614392 Ir (+0.43%) vs origin/main 6c8a97375, scripts/measure-instruction-counts.sh --benchmarks-only
+benchmark/typelisp/fp_taylor_exp	+50	preheader materialization of a hoisted float constant in a one-shot loop in main: +12 Ir vs origin/main 6c8a97375
+benchmark/typelisp/olap_filter_agg	+50	preheader materialization of hoisted float constants in olap_bench/olap_init setup loops: +5 Ir vs origin/main 6c8a97375
+benchmark/typelisp/proto_wire_codec	+150	preheader materialization of hoisted float constants in pw_perturb_batch/pw_init_batch (one-shot setup): +77 Ir vs origin/main 6c8a97375

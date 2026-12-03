@@ -399,39 +399,121 @@ tl_boot_pool:
 
 "))
 
+(define (compiler-backend-runtime-windows-arena-make-body
+  [atomic? : bool]
+  [arena-debug : bool]) : String
+  (runtime_common.compiler-backend-runtime-sub2
+    (str_cat.str-cat
+      (if atomic?
+        ""
+        "    movq %rsi, 40(%rsp)\n")
+      "    xorq %rcx, %rcx
+    movq RSIZE, %rdx
+    movq $0x2000, %r8
+    movq $0x4, %r9
+    call VirtualAlloc
+    testq %rax, %rax
+    jz PREFIX_reserve_os_fail
+    movq %rax, %rbx
+    movq %rbx, %rcx
+    movq $0x400000, %rdx
+    movq $0x1000, %r8
+    movq $0x4, %r9
+    call VirtualAlloc
+    testq %rax, %rax
+    jz PREFIX_initial_commit_os_fail
+    movq $0, 0(%rbx)
+    movq $0, 32(%rbx)
+    movq %rbx, 40(%rbx)
+"
+      (if atomic?
+        "    movq $1, 48(%rbx)\n"
+        "    movq $0, 48(%rbx)\n")
+      "    movq %rbx, 56(%rbx)
+    leaq 72(%rbx), %rcx
+    movq %rcx, 8(%rbx)
+    movq %rcx, 16(%rbx)
+    movq %rbx, %rsi
+    addq $0x400000, %rsi
+    movq %rsi, 64(%rbx)
+    movq %rbx, %rcx
+"
+      (if atomic?
+        "    addq $0x4000000, %rcx\n"
+        "    addq 40(%rsp), %rcx\n")
+      "    movq %rcx, 24(%rbx)\n"
+      (if arena-debug
+        "    movq %rbx, %rcx
+    call .L_tl_arena_debug_register_root
+"
+        "    movq %rbx, %rax\n")
+      "    add $48, %rsp
+    popq %rsi
+    popq %rbx
+    popq %rbp
+    ret
+PREFIX_reserve_os_fail:
+    call GetLastError
+    movl %eax, %eax
+    movq %rax, 40(%rsp)
+    movq $0, 32(%rsp)
+"
+      (if atomic?
+        "    movq $1, %rcx\n"
+        "    xorq %rcx, %rcx\n")
+      "    xorq %rdx, %rdx
+    movq RSIZE, %r8
+    xorq %r9, %r9
+    call tl_windows_allocation_abort
+    call tl_oom_abort
+PREFIX_initial_commit_os_fail:
+    call GetLastError
+"
+      (if atomic?
+        "    movl %eax, %esi
+    movq %rbx, %rcx
+    xorq %rdx, %rdx
+    movq $0x8000, %r8
+    call VirtualFree
+    movq %rsi, 40(%rsp)
+"
+        "    movl %eax, %eax
+    movq %rax, 40(%rsp)
+    movq %rbx, %rcx
+    xorq %rdx, %rdx
+    movq $0x8000, %r8
+    call VirtualFree
+")
+      "    movq $0, 32(%rsp)\n"
+      (if atomic?
+        "    movq $1, %rcx\n"
+        "    xorq %rcx, %rcx\n")
+      "    movq $1, %rdx
+    movq $0x400000, %r8
+    movq RSIZE, %r9
+    call tl_windows_allocation_abort
+    call tl_oom_abort
+
+")
+    "PREFIX"
+    (if atomic?
+      ".L_tl_arena_make_atomic_win"
+      ".L_tl_arena_make_win")
+    "RSIZE"
+    (if atomic?
+      "$0x4000000"
+      "%rsi")))
+
 (define (compiler-backend-runtime-windows-arena-functions-base
   [profile : bool]
   [arena-debug : bool]) : String
   (str_cat.str-cat
-    "    .globl tl_arena_current
-tl_arena_current:
-"
-    (compiler-backend-current-arena-load "%rax")
-    "    testb $16, 48(%rax)
-    cmovnzq .L_tl_null_arena(%rip), %rax
-    ret
-
-    .globl tl_arena_set
-tl_arena_set:
-"
-    "    leaq .L_tl_null_arena(%rip), %rax
-    testq %rcx, %rcx
-    cmovzq %rax, %rcx
-    movq 40(%rcx), %rax
-    testq %rax, %rax
-    jz .L_tl_arena_set_store
-    movq %rax, %rcx
-.L_tl_arena_set_store:
-"
-    (compiler-backend-current-arena-store "%rcx")
-    "    ret
-
-    .globl tl_arena_poison_enable
-tl_arena_poison_enable:
-    movq $1, .L_tl_arena_poison_enabled(%rip)
-    ret
-
-    .globl tl_arena_make
+    (runtime_common.compiler-backend-runtime-arena-basic-functions
+      "%rcx"
+      (& (compiler-backend-current-arena-load "%rax"))
+      (& (compiler-backend-current-arena-store "%rcx"))
+      false)
+    "    .globl tl_arena_make
 tl_arena_make:
     push %rbp
     mov %rsp, %rbp
@@ -450,151 +532,18 @@ tl_arena_make_small:
     sub $48, %rsp
     movq $0x1000000, %rsi
 .L_tl_arena_make_win_sized:
-    movq %rsi, 40(%rsp)
-    xorq %rcx, %rcx
-    movq %rsi, %rdx
-    movq $0x2000, %r8
-    movq $0x4, %r9
-    call VirtualAlloc
-    testq %rax, %rax
-    jz .L_tl_arena_make_win_reserve_os_fail
-    movq %rax, %rbx
-    movq %rbx, %rcx
-    movq $0x400000, %rdx
-    movq $0x1000, %r8
-    movq $0x4, %r9
-    call VirtualAlloc
-    testq %rax, %rax
-    jz .L_tl_arena_make_win_initial_commit_os_fail
-    movq $0, 0(%rbx)
-    movq $0, 32(%rbx)
-    movq %rbx, 40(%rbx)
-    movq $0, 48(%rbx)
-    movq %rbx, 56(%rbx)
-    leaq 72(%rbx), %rcx
-    movq %rcx, 8(%rbx)
-    movq %rcx, 16(%rbx)
-    movq %rbx, %rsi
-    addq $0x400000, %rsi
-    movq %rsi, 64(%rbx)
-    movq %rbx, %rcx
-    addq 40(%rsp), %rcx
-    movq %rcx, 24(%rbx)
 "
-    (if arena-debug
-      "    movq %rbx, %rcx
-    call .L_tl_arena_debug_register_root
-"
-      "    movq %rbx, %rax
-")
-    "    add $48, %rsp
-    popq %rsi
-    popq %rbx
-    popq %rbp
-    ret
-.L_tl_arena_make_win_reserve_os_fail:
-    call GetLastError
-    movl %eax, %eax
-    movq %rax, 40(%rsp)
-    movq $0, 32(%rsp)
-    xorq %rcx, %rcx
-    xorq %rdx, %rdx
-    movq %rsi, %r8
-    xorq %r9, %r9
-    call tl_windows_allocation_abort
-    call tl_oom_abort
-.L_tl_arena_make_win_initial_commit_os_fail:
-    call GetLastError
-    movl %eax, %eax
-    movq %rax, 40(%rsp)
-    movq %rbx, %rcx
-    xorq %rdx, %rdx
-    movq $0x8000, %r8
-    call VirtualFree
-    movq $0, 32(%rsp)
-    xorq %rcx, %rcx
-    movq $1, %rdx
-    movq $0x400000, %r8
-    movq %rsi, %r9
-    call tl_windows_allocation_abort
-    call tl_oom_abort
-
-    .globl tl_arena_make_atomic
+    (compiler-backend-runtime-windows-arena-make-body false arena-debug)
+    "    .globl tl_arena_make_atomic
 tl_arena_make_atomic:
     push %rbp
     mov %rsp, %rbp
     push %rbx
     push %rsi
     sub $48, %rsp
-    xorq %rcx, %rcx
-    movq $0x4000000, %rdx
-    movq $0x2000, %r8
-    movq $0x4, %r9
-    call VirtualAlloc
-    testq %rax, %rax
-    jz .L_tl_arena_make_atomic_win_reserve_os_fail
-    movq %rax, %rbx
-    movq %rbx, %rcx
-    movq $0x400000, %rdx
-    movq $0x1000, %r8
-    movq $0x4, %r9
-    call VirtualAlloc
-    testq %rax, %rax
-    jz .L_tl_arena_make_atomic_win_initial_commit_os_fail
-    movq $0, 0(%rbx)
-    movq $0, 32(%rbx)
-    movq %rbx, 40(%rbx)
-    movq $1, 48(%rbx)
-    movq %rbx, 56(%rbx)
-    leaq 72(%rbx), %rcx
-    movq %rcx, 8(%rbx)
-    movq %rcx, 16(%rbx)
-    movq %rbx, %rsi
-    addq $0x400000, %rsi
-    movq %rsi, 64(%rbx)
-    movq %rbx, %rcx
-    addq $0x4000000, %rcx
-    movq %rcx, 24(%rbx)
 "
-    (if arena-debug
-      "    movq %rbx, %rcx
-    call .L_tl_arena_debug_register_root
-"
-      "    movq %rbx, %rax
-")
-    "    add $48, %rsp
-    popq %rsi
-    popq %rbx
-    popq %rbp
-    ret
-.L_tl_arena_make_atomic_win_reserve_os_fail:
-    call GetLastError
-    movl %eax, %eax
-    movq %rax, 40(%rsp)
-    movq $0, 32(%rsp)
-    movq $1, %rcx
-    xorq %rdx, %rdx
-    movq $0x4000000, %r8
-    xorq %r9, %r9
-    call tl_windows_allocation_abort
-    call tl_oom_abort
-.L_tl_arena_make_atomic_win_initial_commit_os_fail:
-    call GetLastError
-    movl %eax, %esi
-    movq %rbx, %rcx
-    xorq %rdx, %rdx
-    movq $0x8000, %r8
-    call VirtualFree
-    movq %rsi, 40(%rsp)
-    movq $0, 32(%rsp)
-    movq $1, %rcx
-    movq $1, %rdx
-    movq $0x400000, %r8
-    movq $0x4000000, %r9
-    call tl_windows_allocation_abort
-    call tl_oom_abort
-
-    .globl tl_arena_destroy
+    (compiler-backend-runtime-windows-arena-make-body true arena-debug)
+    "    .globl tl_arena_destroy
 tl_arena_destroy:
     push %rbp
     mov %rsp, %rbp
@@ -675,6 +624,229 @@ tl_arena_destroy:
         false)
       "")
     (compiler-backend-runtime-windows-arena-functions-base profile arena-debug)))
+
+(define (win-alloc-pfx [aligned? : bool] [atomic? : bool]) : String
+  (if aligned?
+    (if atomic?
+      ".L_tl_alloc_aligned_win_atomic"
+      ".L_tl_alloc_aligned_win")
+    (if atomic?
+      ".L_tl_alloc_atomic"
+      ".L_tl_alloc")))
+
+(define (win-alloc-reserve-commit [aligned? : bool] [atomic? : bool]) : String
+  (let
+    [pfx : String (win-alloc-pfx aligned? atomic?)]
+    [covf : String
+      (if aligned?
+        (str_cat.str-cat (win-alloc-pfx aligned? atomic?) "_initial_fail")
+        (if atomic?
+          ".L_tl_alloc_atomic_commit_failed"
+          ".L_tl_alloc_abort"))]
+    (runtime_common.compiler-backend-runtime-sub2
+      (runtime_common.compiler-backend-runtime-sub3
+        (runtime_common.compiler-backend-runtime-sub2
+          (str_cat.str-cat
+            (if aligned?
+              "    movq -8(%rbp), %r10
+    addq -16(%rbp), %r10
+    jc ABORT
+    addq $72, %r10
+    jc ABORT
+    movq $0x4000000, %rdx
+    cmpq %rdx, %r10
+    ja PREFIX_len_ready
+    movq %rdx, %r10
+"
+              "    movq %r11, -8(%rbp)
+    movq $0x4000000, %rdx
+    movq %r11, %rax
+    addq $72, %rax
+    jc ABORT
+    cmpq %rdx, %rax
+    jbe PREFIX_len_ready
+    movq %rax, %rdx
+")
+            "PREFIX_len_ready:
+    movq LREG, RSLOT
+    xorq %rcx, %rcx
+"
+            (if aligned?
+              "    movq %r10, %rdx\n"
+              "")
+            "    movq $0x2000, %r8
+    movq $4, %r9
+    call VirtualAlloc
+    testq %rax, %rax
+    jz PREFIX"
+            (if aligned?
+              "_reserve_fail\n"
+              "_reserve_os_fail\n")
+            "    movq %rax, BSLOT\n"
+            (if aligned?
+              "    movq -8(%rbp), %r10
+    addq -16(%rbp), %r10
+    jc COVF
+    addq $72, %r10
+    jc COVF
+"
+              "    movq -8(%rbp), %r11
+    movq %r11, %rdx
+    addq $72, %rdx
+    jc COVF
+")
+            "    cmpq $0x400000, LREG
+    jae PREFIX_commit_len_ready
+    movq $0x400000, LREG
+PREFIX_commit_len_ready:
+    cmpq RSLOT, LREG
+    jbe PREFIX_commit_len_capped
+    movq RSLOT, LREG
+PREFIX_commit_len_capped:
+    movq LREG, CSLOT
+    movq BSLOT, %rcx
+"
+            (if aligned?
+              "    movq %r10, %rdx\n"
+              "")
+            "    movq $0x1000, %r8
+    movq $4, %r9
+    call VirtualAlloc
+    testq %rax, %rax
+    jz PREFIX"
+            (if aligned?
+              "_initial_fail\n"
+              "_initial_commit_os_fail\n"))
+          "ABORT"
+          (if aligned?
+            (if atomic?
+              ".L_tl_alloc_aligned_win_abort_locked"
+              ".L_tl_alloc_aligned_win_abort")
+            (if atomic?
+              ".L_tl_alloc_atomic_abort_locked"
+              ".L_tl_alloc_abort"))
+          "COVF"
+          (& covf))
+        "PREFIX"
+        (& pfx)
+        "LREG"
+        (if aligned?
+          "%r10"
+          "%rdx")
+        "RSLOT"
+        (if aligned?
+          "-32(%rbp)"
+          "-16(%rbp)"))
+      "BSLOT"
+      (if aligned?
+        "-40(%rbp)"
+        "-32(%rbp)")
+      "CSLOT"
+      (if aligned?
+        "-48(%rbp)"
+        "-40(%rbp)"))))
+
+(define (win-alloc-os-fails [aligned? : bool] [atomic? : bool]) : String
+  (let
+    [unlock : String
+      (if atomic?
+        (if aligned?
+          "    movq -24(%rbp), %r10
+    movq $1, 48(%r10)
+    movq $1, %rcx
+"
+          "    movq -24(%rbp), %rax
+    movq $1, 48(%rax)
+    movq $1, %rcx
+")
+        "    xorq %rcx, %rcx\n")]
+    (runtime_common.compiler-backend-runtime-sub3
+      (runtime_common.compiler-backend-runtime-sub3
+        (str_cat.str-cat
+          "PREFIX"
+          (if aligned?
+            "_reserve_fail:\n"
+            "_reserve_os_fail:\n")
+          "    call GetLastError
+    movl %eax, %eax
+    movq %rax, 40(%rsp)
+    movq $0, 32(%rsp)
+UNLOCK    xorq %rdx, %rdx
+    movq RSLOT, %r8
+    xorq %r9, %r9
+    call tl_windows_allocation_abort
+    jmp ABORT
+PREFIX"
+          (if aligned?
+            "_initial_fail:\n"
+            "_initial_commit_os_fail:\n")
+          "    call GetLastError
+    movl %eax, %eax
+    movq %rax, ESLOT
+    movq BSLOT, %rcx
+    xorq %rdx, %rdx
+    movq $0x8000, %r8
+    call VirtualFree
+    movq ESLOT, %rax
+"
+          (if aligned?
+            ""
+            "    movq -40(%rbp), %r8\n")
+          "    movq %rax, 40(%rsp)
+    movq $0, 32(%rsp)
+UNLOCK    movq $1, %rdx
+"
+          (if aligned?
+            "    movq -48(%rbp), %r8\n"
+            "")
+          "    movq RSLOT, %r9
+    call tl_windows_allocation_abort
+"
+          (if (and aligned? (not atomic?))
+            ""
+            "    jmp ABORT\n"))
+        "PREFIX"
+        (& (win-alloc-pfx aligned? atomic?))
+        "ABORT"
+        (if aligned?
+          ".L_tl_alloc_aligned_win_abort"
+          ".L_tl_alloc_abort")
+        "UNLOCK"
+        (& unlock))
+      "RSLOT"
+      (if aligned?
+        "-32(%rbp)"
+        "-16(%rbp)")
+      "BSLOT"
+      (if aligned?
+        "-40(%rbp)"
+        "-32(%rbp)")
+      "ESLOT"
+      (if aligned?
+        "-64(%rbp)"
+        "-48(%rbp)"))))
+
+(define (win-aligned-round [src : (& str)] [dst : (& str)] [locked? : bool]) : String
+  (runtime_common.compiler-backend-runtime-sub3
+    "    movq SRC, DST
+    addq -16(%rbp), DST
+    jc ABORT
+    movq -16(%rbp), %r10
+    notq %r10
+    andq %r10, DST
+    movq DST, -56(%rbp)
+    movq DST, %r10
+    addq -8(%rbp), %r10
+    jc ABORT
+"
+    "SRC"
+    src
+    "DST"
+    dst
+    "ABORT"
+    (if locked?
+      ".L_tl_alloc_aligned_win_abort_locked"
+      ".L_tl_alloc_aligned_win_abort")))
 
 (define (compiler-backend-runtime-windows-alloc-functions-base
   [profile : bool]
@@ -844,19 +1016,9 @@ tl_alloc:
     jmp .L_tl_alloc_abort
 .L_tl_alloc_atomic_new_arena:
     movq %r9, -24(%rbp)
-.L_tl_alloc_atomic_lock:
-    movq -24(%rbp), %r9
-    movq $1, %rax
-    movq $3, %r10
-    lock cmpxchgq %r10, 48(%r9)
-    je .L_tl_alloc_atomic_locked
-    pause
-    jmp .L_tl_alloc_atomic_lock
-.L_tl_alloc_atomic_locked:
-    movq 56(%r9), %r8
-    movq 16(%r8), %rax
-.L_tl_alloc_atomic_locked_cas:
-    movq %rax, %r10
+"
+      (runtime_common.rt-atomic-spinlock ".L_tl_alloc_atomic" true)
+      "    movq %rax, %r10
     addq %r11, %r10
     jc .L_tl_alloc_atomic_abort_locked
     cmpq 24(%r8), %r10
@@ -890,43 +1052,9 @@ tl_alloc:
     movq $1, 48(%r9)
     jmp .L_tl_alloc_abort
 .L_tl_alloc_atomic_map:
-    movq %r11, -8(%rbp)
-    movq $0x4000000, %rdx
-    movq %r11, %rax
-    addq $72, %rax
-    jc .L_tl_alloc_atomic_abort_locked
-    cmpq %rdx, %rax
-    jbe .L_tl_alloc_atomic_len_ready
-    movq %rax, %rdx
-.L_tl_alloc_atomic_len_ready:
-    movq %rdx, -16(%rbp)
-    xorq %rcx, %rcx
-    movq $0x2000, %r8
-    movq $4, %r9
-    call VirtualAlloc
-    testq %rax, %rax
-    jz .L_tl_alloc_atomic_reserve_os_fail
-    movq %rax, -32(%rbp)
-    movq -8(%rbp), %r11
-    movq %r11, %rdx
-    addq $72, %rdx
-    jc .L_tl_alloc_atomic_commit_failed
-    cmpq $0x400000, %rdx
-    jae .L_tl_alloc_atomic_commit_len_ready
-    movq $0x400000, %rdx
-.L_tl_alloc_atomic_commit_len_ready:
-    cmpq -16(%rbp), %rdx
-    jbe .L_tl_alloc_atomic_commit_len_capped
-    movq -16(%rbp), %rdx
-.L_tl_alloc_atomic_commit_len_capped:
-    movq %rdx, -40(%rbp)
-    movq -32(%rbp), %rcx
-    movq $0x1000, %r8
-    movq $4, %r9
-    call VirtualAlloc
-    testq %rax, %rax
-    jz .L_tl_alloc_atomic_initial_commit_os_fail
-    movq -24(%rbp), %r9
+"
+      (win-alloc-reserve-commit false true)
+      "    movq -24(%rbp), %r9
     movq -32(%rbp), %rax
     movq -16(%rbp), %rdx
     movq -8(%rbp), %r11
@@ -958,76 +1086,11 @@ tl_alloc:
       "    mov %rbp, %rsp
     pop %rbp
     ret
-.L_tl_alloc_atomic_reserve_os_fail:
-    call GetLastError
-    movl %eax, %eax
-    movq %rax, 40(%rsp)
-    movq $0, 32(%rsp)
-    movq -24(%rbp), %rax
-    movq $1, 48(%rax)
-    movq $1, %rcx
-    xorq %rdx, %rdx
-    movq -16(%rbp), %r8
-    xorq %r9, %r9
-    call tl_windows_allocation_abort
-    jmp .L_tl_alloc_abort
-.L_tl_alloc_atomic_initial_commit_os_fail:
-    call GetLastError
-    movl %eax, %eax
-    movq %rax, -48(%rbp)
-    movq -32(%rbp), %rcx
-    xorq %rdx, %rdx
-    movq $0x8000, %r8
-    call VirtualFree
-    movq -48(%rbp), %rax
-    movq -40(%rbp), %r8
-    movq %rax, 40(%rsp)
-    movq $0, 32(%rsp)
-    movq -24(%rbp), %rax
-    movq $1, 48(%rax)
-    movq $1, %rcx
-    movq $1, %rdx
-    movq -16(%rbp), %r9
-    call tl_windows_allocation_abort
-    jmp .L_tl_alloc_abort
-.L_tl_alloc_new_arena:
-    movq %r11, -8(%rbp)
-    movq $0x4000000, %rdx
-    movq %r11, %rax
-    addq $72, %rax
-    jc .L_tl_alloc_abort
-    cmpq %rdx, %rax
-    jbe .L_tl_alloc_len_ready
-    movq %rax, %rdx
-.L_tl_alloc_len_ready:
-    movq %rdx, -16(%rbp)
-    xorq %rcx, %rcx
-    movq $0x2000, %r8
-    movq $4, %r9
-    call VirtualAlloc
-    testq %rax, %rax
-    jz .L_tl_alloc_reserve_os_fail
-    movq %rax, -32(%rbp)
-    movq -8(%rbp), %r11
-    movq %r11, %rdx
-    addq $72, %rdx
-    jc .L_tl_alloc_abort
-    cmpq $0x400000, %rdx
-    jae .L_tl_alloc_commit_len_ready
-    movq $0x400000, %rdx
-.L_tl_alloc_commit_len_ready:
-    cmpq -16(%rbp), %rdx
-    jbe .L_tl_alloc_commit_len_capped
-    movq -16(%rbp), %rdx
-.L_tl_alloc_commit_len_capped:
-    movq %rdx, -40(%rbp)
-    movq -32(%rbp), %rcx
-    movq $0x1000, %r8
-    movq $4, %r9
-    call VirtualAlloc
-    testq %rax, %rax
-    jz .L_tl_alloc_initial_commit_os_fail
-    movq -32(%rbp), %rax
+"
+      (win-alloc-os-fails false true)
+      ".L_tl_alloc_new_arena:\n"
+      (win-alloc-reserve-commit false false)
+      "    movq -32(%rbp), %rax
     movq -16(%rbp), %rdx
     movq -8(%rbp), %r11
     movq %rax, %rcx
@@ -1071,35 +1134,9 @@ tl_alloc:
     mov %rbp, %rsp
     pop %rbp
     ret
-.L_tl_alloc_reserve_os_fail:
-    call GetLastError
-    movl %eax, %eax
-    movq %rax, 40(%rsp)
-    movq $0, 32(%rsp)
-    xorq %rcx, %rcx
-    xorq %rdx, %rdx
-    movq -16(%rbp), %r8
-    xorq %r9, %r9
-    call tl_windows_allocation_abort
-    jmp .L_tl_alloc_abort
-.L_tl_alloc_initial_commit_os_fail:
-    call GetLastError
-    movl %eax, %eax
-    movq %rax, -48(%rbp)
-    movq -32(%rbp), %rcx
-    xorq %rdx, %rdx
-    movq $0x8000, %r8
-    call VirtualFree
-    movq -48(%rbp), %rax
-    movq -40(%rbp), %r8
-    movq %rax, 40(%rsp)
-    movq $0, 32(%rsp)
-    xorq %rcx, %rcx
-    movq $1, %rdx
-    movq -16(%rbp), %r9
-    call tl_windows_allocation_abort
-    jmp .L_tl_alloc_abort
-.L_tl_alloc_abort:
+"
+      (win-alloc-os-fails false false)
+      ".L_tl_alloc_abort:
     sub $32, %rsp
     call tl_oom_abort
 
@@ -1175,17 +1212,9 @@ tl_alloc_aligned:
     jnz .L_tl_alloc_aligned_win_atomic
 .L_tl_alloc_aligned_win_ordinary_retry:
     movq 16(%r9), %r11
-    movq %r11, %rax
-    addq -16(%rbp), %rax
-    jc .L_tl_alloc_aligned_win_abort
-    movq -16(%rbp), %r10
-    notq %r10
-    andq %r10, %rax
-    movq %rax, -56(%rbp)
-    movq %rax, %r10
-    addq -8(%rbp), %r10
-    jc .L_tl_alloc_aligned_win_abort
-    cmpq 24(%r9), %r10
+"
+      (win-aligned-round "%r11" "%rax" false)
+      "    cmpq 24(%r9), %r10
     ja .L_tl_alloc_aligned_win_new_arena
     cmpq 64(%r9), %r10
     ja .L_tl_alloc_aligned_win_commit
@@ -1214,17 +1243,9 @@ tl_alloc_aligned:
     movq 56(%r8), %r8
     movq 16(%r8), %rax
 .L_tl_alloc_aligned_win_atomic_cas:
-    movq %rax, %r11
-    addq -16(%rbp), %r11
-    jc .L_tl_alloc_aligned_win_abort
-    movq -16(%rbp), %r10
-    notq %r10
-    andq %r10, %r11
-    movq %r11, -56(%rbp)
-    movq %r11, %r10
-    addq -8(%rbp), %r10
-    jc .L_tl_alloc_aligned_win_abort
-    cmpq 24(%r8), %r10
+"
+      (win-aligned-round "%rax" "%r11" false)
+      "    cmpq 24(%r8), %r10
     ja .L_tl_alloc_aligned_win_atomic_slow
     cmpq 64(%r8), %r10
     ja .L_tl_alloc_aligned_win_atomic_slow
@@ -1240,29 +1261,12 @@ tl_alloc_aligned:
     popq %rbp
     ret
 .L_tl_alloc_aligned_win_atomic_slow:
-.L_tl_alloc_aligned_win_atomic_lock:
-    movq -24(%rbp), %r9
-    movq $1, %rax
-    movq $3, %r10
-    lock cmpxchgq %r10, 48(%r9)
-    je .L_tl_alloc_aligned_win_atomic_locked
-    pause
-    jmp .L_tl_alloc_aligned_win_atomic_lock
-.L_tl_alloc_aligned_win_atomic_locked:
-    movq 56(%r9), %r8
-    movq 16(%r8), %rax
-.L_tl_alloc_aligned_win_atomic_locked_cas:
-    movq %rax, %r11
-    addq -16(%rbp), %r11
-    jc .L_tl_alloc_aligned_win_abort_locked
-    movq -16(%rbp), %r10
-    notq %r10
-    andq %r10, %r11
-    movq %r11, -56(%rbp)
-    movq %r11, %r10
-    addq -8(%rbp), %r10
-    jc .L_tl_alloc_aligned_win_abort_locked
-    cmpq 24(%r8), %r10
+"
+        (runtime_common.rt-atomic-spinlock
+          ".L_tl_alloc_aligned_win_atomic"
+          true)
+        (win-aligned-round "%rax" "%r11" true)
+        "    cmpq 24(%r8), %r10
     ja .L_tl_alloc_aligned_win_atomic_map
     cmpq 64(%r8), %r10
     ja .L_tl_alloc_aligned_win_atomic_commit
@@ -1294,47 +1298,9 @@ tl_alloc_aligned:
     movq $1, 48(%r9)
     jmp .L_tl_alloc_aligned_win_abort
 .L_tl_alloc_aligned_win_atomic_map:
-    movq -8(%rbp), %r10
-    addq -16(%rbp), %r10
-    jc .L_tl_alloc_aligned_win_abort_locked
-    addq $72, %r10
-    jc .L_tl_alloc_aligned_win_abort_locked
-    movq $0x4000000, %rdx
-    cmpq %rdx, %r10
-    ja .L_tl_alloc_aligned_win_atomic_len_ready
-    movq %rdx, %r10
-.L_tl_alloc_aligned_win_atomic_len_ready:
-    movq %r10, -32(%rbp)
-    xorq %rcx, %rcx
-    movq %r10, %rdx
-    movq $0x2000, %r8
-    movq $4, %r9
-    call VirtualAlloc
-    testq %rax, %rax
-    jz .L_tl_alloc_aligned_win_atomic_reserve_fail
-    movq %rax, -40(%rbp)
-    movq -8(%rbp), %r10
-    addq -16(%rbp), %r10
-    jc .L_tl_alloc_aligned_win_atomic_initial_fail
-    addq $72, %r10
-    jc .L_tl_alloc_aligned_win_atomic_initial_fail
-    cmpq $0x400000, %r10
-    jae .L_tl_alloc_aligned_win_atomic_commit_len_ready
-    movq $0x400000, %r10
-.L_tl_alloc_aligned_win_atomic_commit_len_ready:
-    cmpq -32(%rbp), %r10
-    jbe .L_tl_alloc_aligned_win_atomic_commit_len_capped
-    movq -32(%rbp), %r10
-.L_tl_alloc_aligned_win_atomic_commit_len_capped:
-    movq %r10, -48(%rbp)
-    movq -40(%rbp), %rcx
-    movq %r10, %rdx
-    movq $0x1000, %r8
-    movq $4, %r9
-    call VirtualAlloc
-    testq %rax, %rax
-    jz .L_tl_alloc_aligned_win_atomic_initial_fail
-    movq -40(%rbp), %rax
+"
+        (win-alloc-reserve-commit true true)
+        "    movq -40(%rbp), %rax
     movq -24(%rbp), %r9
     movq %rax, %r11
     addq -32(%rbp), %r11
@@ -1353,17 +1319,9 @@ tl_alloc_aligned:
     movq -48(%rbp), %r10
     addq %rax, %r10
     movq %r10, 64(%rax)
-    movq %rcx, %r11
-    addq -16(%rbp), %r11
-    jc .L_tl_alloc_aligned_win_abort_locked
-    movq -16(%rbp), %r10
-    notq %r10
-    andq %r10, %r11
-    movq %r11, -56(%rbp)
-    movq %r11, %r10
-    addq -8(%rbp), %r10
-    jc .L_tl_alloc_aligned_win_abort_locked
-    movq %r10, 16(%rax)
+"
+        (win-aligned-round "%rcx" "%r11" true)
+        "    movq %r10, 16(%rax)
     movq %rax, 56(%r9)
     movq $1, 48(%r9)
     subq %rcx, %r10
@@ -1375,80 +1333,11 @@ tl_alloc_aligned:
     movq %rbp, %rsp
     popq %rbp
     ret
-.L_tl_alloc_aligned_win_atomic_reserve_fail:
-    call GetLastError
-    movl %eax, %eax
-    movq %rax, 40(%rsp)
-    movq $0, 32(%rsp)
-    movq -24(%rbp), %r10
-    movq $1, 48(%r10)
-    movq $1, %rcx
-    xorq %rdx, %rdx
-    movq -32(%rbp), %r8
-    xorq %r9, %r9
-    call tl_windows_allocation_abort
-    jmp .L_tl_alloc_aligned_win_abort
-.L_tl_alloc_aligned_win_atomic_initial_fail:
-    call GetLastError
-    movl %eax, %eax
-    movq %rax, -64(%rbp)
-    movq -40(%rbp), %rcx
-    xorq %rdx, %rdx
-    movq $0x8000, %r8
-    call VirtualFree
-    movq -64(%rbp), %rax
-    movq %rax, 40(%rsp)
-    movq $0, 32(%rsp)
-    movq -24(%rbp), %r10
-    movq $1, 48(%r10)
-    movq $1, %rcx
-    movq $1, %rdx
-    movq -48(%rbp), %r8
-    movq -32(%rbp), %r9
-    call tl_windows_allocation_abort
-    jmp .L_tl_alloc_aligned_win_abort
-.L_tl_alloc_aligned_win_new_arena:
-    movq -8(%rbp), %r10
-    addq -16(%rbp), %r10
-    jc .L_tl_alloc_aligned_win_abort
-    addq $72, %r10
-    jc .L_tl_alloc_aligned_win_abort
-    movq $0x4000000, %rdx
-    cmpq %rdx, %r10
-    ja .L_tl_alloc_aligned_win_len_ready
-    movq %rdx, %r10
-.L_tl_alloc_aligned_win_len_ready:
-    movq %r10, -32(%rbp)
-    xorq %rcx, %rcx
-    movq %r10, %rdx
-    movq $0x2000, %r8
-    movq $4, %r9
-    call VirtualAlloc
-    testq %rax, %rax
-    jz .L_tl_alloc_aligned_win_reserve_fail
-    movq %rax, -40(%rbp)
-    movq -8(%rbp), %r10
-    addq -16(%rbp), %r10
-    jc .L_tl_alloc_aligned_win_initial_fail
-    addq $72, %r10
-    jc .L_tl_alloc_aligned_win_initial_fail
-    cmpq $0x400000, %r10
-    jae .L_tl_alloc_aligned_win_commit_len_ready
-    movq $0x400000, %r10
-.L_tl_alloc_aligned_win_commit_len_ready:
-    cmpq -32(%rbp), %r10
-    jbe .L_tl_alloc_aligned_win_commit_len_capped
-    movq -32(%rbp), %r10
-.L_tl_alloc_aligned_win_commit_len_capped:
-    movq %r10, -48(%rbp)
-    movq -40(%rbp), %rcx
-    movq %r10, %rdx
-    movq $0x1000, %r8
-    movq $4, %r9
-    call VirtualAlloc
-    testq %rax, %rax
-    jz .L_tl_alloc_aligned_win_initial_fail
-    movq -40(%rbp), %rax
+"
+          (win-alloc-os-fails true true)
+          ".L_tl_alloc_aligned_win_new_arena:\n"
+          (win-alloc-reserve-commit true false)
+          "    movq -40(%rbp), %rax
     movq %rax, %r11
     addq -32(%rbp), %r11
     jc .L_tl_alloc_aligned_win_abort
@@ -1476,17 +1365,9 @@ tl_alloc_aligned:
     movq -48(%rbp), %r10
     addq %rax, %r10
     movq %r10, 64(%rax)
-    movq %rcx, %r11
-    addq -16(%rbp), %r11
-    jc .L_tl_alloc_aligned_win_abort
-    movq -16(%rbp), %r10
-    notq %r10
-    andq %r10, %r11
-    movq %r11, -56(%rbp)
-    movq %r11, %r10
-    addq -8(%rbp), %r10
-    jc .L_tl_alloc_aligned_win_abort
-    movq %r10, 16(%rax)
+"
+          (win-aligned-round "%rcx" "%r11" false)
+          "    movq %r10, 16(%rax)
     movq %r8, %gs:0x28
     subq %rcx, %r10
     movq -8(%rbp), %rdx
@@ -1496,34 +1377,9 @@ tl_alloc_aligned:
     movq %rbp, %rsp
     popq %rbp
     ret
-.L_tl_alloc_aligned_win_reserve_fail:
-    call GetLastError
-    movl %eax, %eax
-    movq %rax, 40(%rsp)
-    movq $0, 32(%rsp)
-    xorq %rcx, %rcx
-    xorq %rdx, %rdx
-    movq -32(%rbp), %r8
-    xorq %r9, %r9
-    call tl_windows_allocation_abort
-    jmp .L_tl_alloc_aligned_win_abort
-.L_tl_alloc_aligned_win_initial_fail:
-    call GetLastError
-    movl %eax, %eax
-    movq %rax, -64(%rbp)
-    movq -40(%rbp), %rcx
-    xorq %rdx, %rdx
-    movq $0x8000, %r8
-    call VirtualFree
-    movq -64(%rbp), %rax
-    movq %rax, 40(%rsp)
-    movq $0, 32(%rsp)
-    xorq %rcx, %rcx
-    movq $1, %rdx
-    movq -48(%rbp), %r8
-    movq -32(%rbp), %r9
-    call tl_windows_allocation_abort
-.L_tl_alloc_aligned_win_abort:
+"
+          (win-alloc-os-fails true false)
+          ".L_tl_alloc_aligned_win_abort:
     call tl_oom_abort
 
 ")))))
@@ -1988,70 +1844,13 @@ tl_mem_copy8_fwd:
 "
     (runtime_common.compiler-backend-runtime-memchr-body "%rcx" "%rdx" "%r8b")))
 
-;; Fill `count` pointer-sized slots at `buf` with `value`, one instruction per
-;; slot under the deterministic instruction-count gate (a `rep stosq` is one Ir
-;; per iteration). This is `tl_array_zero`'s fill body and DELIBERATELY NOT
-;; tl_array_zero itself: that helper is allowed to skip its fill entirely when
-;; the current arena's top chunk has never been rewound, because the only
-;; storage it is ever asked to clear is storage the bump allocator just handed
-;; out of that chunk, which the OS already delivered zeroed. A general fill
-;; target is an arbitrary live buffer -- typically one being cleared for the
-;; SECOND time -- and the virgin-arena bit says nothing about it, so reusing
-;; tl_array_zero here would silently skip the clear. There is no early-out and
-;; no TLS read.
-;; A non-positive count writes nothing: `rep stosq` reads %rcx as UNSIGNED, so
-;; a negative count would run ~2^64 stores; the explicit `jle` is load-bearing.
-;; Arguments are Win64: %rcx = buf, %rdx = count (slots), %r8 = value. %rdi is
-;; callee-saved on Win64, so the string-op destination register is saved.
 (define (compiler-backend-runtime-mem-fill8-functions) : String
-  "    .globl tl_mem_fill8
-tl_mem_fill8:
-    testq %rdx, %rdx
-    jle .Ltl_mem_fill8_done
-    pushq %rdi
-    movq %rcx, %rdi
-    movq %rdx, %rcx
-    movq %r8, %rax
-    rep stosq
-    popq %rdi
-.Ltl_mem_fill8_done:
-    ret
-")
+  (runtime_common.compiler-backend-runtime-mem-fill8-body false))
 
-;; Arena pages arrive zeroed from the OS and the bump allocator only moves
-;; forward until tl_region_reset marks the arena as reused (flags bit 2).
-;; While the current arena has never been rewound (and is not atomic, whose
-;; flags word runs the 1/3 lock protocol), every allocation is already
-;; all-zero and the fill is a no-op. The reused/atomic cases keep the fill.
-;; Small fills are cheaper to run than to vet, so the virgin check only
-;; gates fills of 64 bytes or more.
 (define (compiler-backend-runtime-array-zero-functions) : String
-  "    .globl tl_array_zero
-tl_array_zero:
-    cmpq $64, %rdx
-    jb .Ltl_array_zero_fill
-    movq %gs:0x28, %r8
-    testq %r8, %r8
-    jz .Ltl_array_zero_fill
-    movq 56(%r8), %r8
-    testq %r8, %r8
-    jz .Ltl_array_zero_fill
-    testq $5, 48(%r8)
-    jnz .Ltl_array_zero_fill
-    ret
-.Ltl_array_zero_fill:
-    pushq %rdi
-    movq %rcx, %rdi
-    movq %rdx, %rcx
-    shrq $3, %rcx
-    xorl %eax, %eax
-    rep stosq
-    movq %rdx, %rcx
-    andq $7, %rcx
-    rep stosb
-    popq %rdi
-    ret
-")
+  (runtime_common.compiler-backend-runtime-array-zero-body
+    false
+    "    movq %gs:0x28, %r8\n"))
 
 (define (compiler-backend-runtime-tlci-entry-functions) : String
   "    .globl tl_tlci_call_image_entry

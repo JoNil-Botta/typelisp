@@ -38,7 +38,12 @@ operations and closes succeed. Failures report the entry index and either
 the planner verification error or the rooted operation and its status.
 Index `-1` identifies the root. When an entry fails, directory unwinding
 retains that first failure while closing each ancestor. The caller cleans up
-an incomplete stage. Publication, completion markers, and cache admission
+an incomplete stage.
+
+Containment is by handle. A rename of a live directory or file after its
+handle is issued is not detected: later writes stay in the original object,
+wherever it was moved, and the call can still succeed. Revalidating each
+name against its handle before publication belongs to #7081. Publication, completion markers, and cache admission
 belong to the caller's later transaction.
 
 ## Integration coverage
@@ -64,3 +69,19 @@ host's fault hooks. The rooted filesystem suites own the native
 no-follow and redirection cases. The materializer's calls to
 `rooted.create-directory` and `rooted.create-file` take only the borrowed
 live parent and `plan.entry-component`.
+
+The replacement-race case swaps one slot per run: the stage root, `a`, `a/e`,
+`a/run` or `z`. A swap happens at the Nth call of the cancellation callback,
+or at every call from the Nth, for each boundary of a clean run. The
+substitutes are a link to an outside directory (an unprivileged junction on
+Windows), a Linux symlink to the outside sentinel, a decoy directory and a
+decoy file. A substitute present before a slot's exclusive create or the
+root's open fails that operation with a filesystem error, identically on a
+repeated run. A swap after the handle is issued never fails the writer, and
+the planned bytes land in the original object. No case writes outside the
+stage or changes a decoy. Linux creates a directory with `mkdirat` and then
+reopens the name under the full rooted policy. An ordinary directory renamed
+into that window becomes the stage directory, and a link fails the create.
+A worker thread also renames `a` against the outside link while the writer
+runs. The Linux fault payload repeats the sweep with one-byte writes, so
+swaps also land between partial writes.

@@ -34,9 +34,10 @@
     (buf.bytes-set! (buf.as-mut-bytes (&mut out)) 50 marker)
     out))
 
-(define (rsa-blob [marker : u8]) : buf.ByteBuf
+(define (rsa-blob-width [marker : u8] [width : i64]) : buf.ByteBuf
   (let
-    [out (buf.from-array (__tl_make-array u8 148))]
+    [size (+ 20 width)]
+    [out (buf.from-array (__tl_make-array u8 size))]
     [name : String "ssh-rsa"]
     [name-bytes : (& name bytes) (buf.str-as-bytes (& name))]
     (buf.bytes-set! (buf.as-mut-bytes (&mut out)) 3 7)
@@ -47,10 +48,14 @@
         (buf.bytes-ref name-bytes i)))
     (buf.bytes-set! (buf.as-mut-bytes (&mut out)) 14 1)
     (buf.bytes-set! (buf.as-mut-bytes (&mut out)) 15 3)
-    (buf.bytes-set! (buf.as-mut-bytes (&mut out)) 19 128)
+    (buf.bytes-set! (buf.as-mut-bytes (&mut out)) 18 (cast (/ width 256) : u8))
+    (buf.bytes-set! (buf.as-mut-bytes (&mut out)) 19 (cast (% width 256) : u8))
     (buf.bytes-set! (buf.as-mut-bytes (&mut out)) 20 127)
-    (buf.bytes-set! (buf.as-mut-bytes (&mut out)) 147 marker)
+    (buf.bytes-set! (buf.as-mut-bytes (&mut out)) (- size 1) marker)
     out))
+
+(define (rsa-blob [marker : u8]) : buf.ByteBuf
+  (rsa-blob-width marker 128))
 
 (define (ed [slot : u64] [marker : u8]) : auth.Identity
   (auth.Identity
@@ -675,6 +680,68 @@
           5)
         "probe"))))
 
+(define (duplicate-rsa-blobs) : unit
+  (let
+    [keys (__tl_make-array auth.Identity 256)]
+    (for [i (iterator.range 0 256)]
+      (set!
+        (array-ref keys i)
+        (auth.Identity
+          (token (cast i : u64))
+          (auth.RsaKey 256)
+          (rsa-blob-width 5 256)
+          (one (auth.RsaSha512)))))
+    (for [kind (iterator.range 0 3)]
+      (when
+        (= kind 1)
+        (set! (array-ref keys 0).algorithms (one (auth.RsaSha256))))
+      (when (= kind 2) (set! (array-ref keys 255).token (token 1)))
+      (let
+        [cfg (config)]
+        (set! cfg.limits.identities 256)
+        (set! cfg.limits.candidates 256)
+        (set! cfg.limits.total-blob-bytes (* 256 276))
+        (let
+          [s (new cfg (auth.Unadvertised) false)]
+          [_ (begin! (&mut s))]
+          [action
+            (auth.command!
+              (&mut s)
+              (auth.Identities (auth.identity-snapshot (slice-view keys 0 256)))
+              3)]
+          (if (= kind 2)
+            (expect action "identity-error")
+            (match action
+              [(Probe req)
+                (test.assert-true (= req.token.slot 0) "first RSA token")
+                (test.assert-owned-string-eq
+                  (auth.algorithm-name req.algorithm)
+                  (if (= kind 0)
+                    "rsa-sha2-512"
+                    "rsa-sha2-256")
+                  "first RSA tuple")]
+              [_
+                (test.assert-true false "duplicate RSA blobs fit default work")]))
+          (when
+            (= kind 1)
+            (match (auth.peer!
+              (&mut s)
+              (auth.Failure (auth.Methods 1 true) false)
+              4)
+              [(Probe req)
+                (test.assert-true (= req.token.slot 1) "first RSA/512 token")
+                (test.assert-owned-string-eq
+                  (auth.algorithm-name req.algorithm)
+                  "rsa-sha2-512"
+                  "second RSA tuple")]
+              [_
+                (test.assert-true false "second algorithm on the same RSA blob")]))
+          (when
+            (< kind 2)
+            (expect
+              (auth.peer! (&mut s) (auth.Failure (auth.Methods 1 true) false) 5)
+              "all-refused")))))))
+
 (define (limits-and-invalid-inputs) : unit
   (let
     [s (state-at 1)]
@@ -876,6 +943,7 @@
   (transition-table)
   (requests-and-extensions)
   (provider-outcomes)
+  (duplicate-rsa-blobs)
   (limits-and-invalid-inputs)
   (banners)
   (invalid-utf8)

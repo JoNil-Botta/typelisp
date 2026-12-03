@@ -259,15 +259,16 @@
       [(Unadvertised) (Unadvertised)]
       [(Advertised ed rsa512 rsa256) (Advertised ed rsa512 rsa256)])))
 
-;: Retained public identity data used to emit actions.
-(defstruct PublicIdentity
-  (token IdentityToken)
+;: One canonical public key and the algorithms already assigned to it.
+(defstruct PublicKey
   (format KeyFormat)
-  (blob buf.ByteBuf))
+  (blob buf.ByteBuf)
+  (mask i64))
 
 ;: An immutable candidate apart from its permanent probe-attempt bit.
 (defstruct Candidate
-  (identity i64)
+  (key-index i64)
+  (token IdentityToken)
   (algorithm Algorithm)
   (attempted bool))
 
@@ -289,7 +290,7 @@
   (phase Phase)
   (extensions Extensions)
   (in-auth-extension bool)
-  (identities (__tl_dyn-array PublicIdentity))
+  (public-keys (__tl_dyn-array PublicKey))
   (candidates (__tl_dyn-array Candidate))
   (count i64)
   (active i64)
@@ -377,7 +378,7 @@
             (Configured)
             extensions
             in-auth-extension
-            (__tl_make-array PublicIdentity 0)
+            (__tl_make-array PublicKey 0)
             (__tl_make-array Candidate 0)
             0
             -1
@@ -396,7 +397,7 @@
   (set! s.active -1)
   (set! s.count 0)
   (set! s.config.user "")
-  (set! s.identities (__tl_make-array PublicIdentity 0))
+  (set! s.public-keys (__tl_make-array PublicKey 0))
   (set! s.candidates (__tl_make-array Candidate 0)))
 
 ;: Finish with one stable error.
@@ -472,21 +473,21 @@
 ;: Copy the active request from retained storage, after charging for the copy.
 (define (active-request [s : (& state Machine)]) : Request
   (let
-    [index (array-ref s.candidates s.active).identity]
-    [key : (& state PublicIdentity) (& (array-ref s.identities index))]
+    [entry (& (array-ref s.candidates s.active))]
+    [key (& (array-ref s.public-keys entry.key-index))]
     (Request
       s.attempts
       (string.copy (& s.config.user))
-      (copy-token (& key.token))
+      (copy-token (& entry.token))
       (copy-format (& key.format))
-      (copy-algorithm (& (array-ref s.candidates s.active).algorithm))
+      (copy-algorithm (& entry.algorithm))
       (buf.from-bytes (buf.as-bytes (& key.blob))))))
 
 ;: Account for the public copy in an action before creating it.
 (define (charge-request! [s : (&mut Machine)]) : bool
   (let
     [entry (array-ref s.candidates s.active)]
-    [n (array-ref s.identities entry.identity).blob.len]
+    [n (array-ref s.public-keys entry.key-index).blob.len]
     (charge! s (+ n (string-length s.config.user)))))
 
 ;: Find the first unattempted candidate eligible under the latest snapshot.
@@ -515,7 +516,7 @@
   (fail! s exhausted))
 
 ;: Validate the whole snapshot before allocating or emitting a probe.
-;: Compare against earlier identities to keep the first token for every tuple.
+;: Check token uniqueness independently of canonical public key reuse.
 (define (install! [s : (&mut Machine)] [keys : (& keys (Slice Identity))]) : Action
   (let
     [n (length keys)]
@@ -549,25 +550,33 @@
           (return (fail! s (ResourceExhausted))))
         (+= total size)
         (+= raw-count key.algorithms.count)))
+    (for [i (iterator.range 0 n)]
+      (let
+        [token (& (array-ref keys i).token)]
+        (for [j (iterator.range 0 i)]
+          (unless (charge! s 1) (return (fail! s (ResourceExhausted))))
+          (when
+            (same-token? token (& (array-ref keys j).token))
+            (return (fail! s (InvalidIdentity)))))))
+    ;; Charge table initialization and local algorithm visits up front.
     (unless
-      (charge! s (+ total raw-count (* order-count n)))
+      (charge! s (+ n raw-count (* order-count n)))
       (return (fail! s (ResourceExhausted))))
     (let
-      [identities (__tl_make-array PublicIdentity n)]
+      [public-keys (__tl_make-array PublicKey n)]
       [entries (__tl_make-array Candidate raw-count)]
+      [unique : i64 0]
       [count : i64 0]
       (for [i (iterator.range 0 n)]
         (let
           [key : (& keys Identity) (& (array-ref keys i))]
           [bytes : (& keys bytes) (buf.as-bytes (& key.blob))]
-          [mask (bit-and policy (order-mask (& key.algorithms)))]
-          (for [j (iterator.range 0 i)]
+          [supported (bit-and policy (order-mask (& key.algorithms)))]
+          [index unique]
+          (for [j (iterator.range 0 unique)]
             (unless (charge! s 1) (return (fail! s (ResourceExhausted))))
             (let
-              [earlier : (& keys Identity) (& (array-ref keys j))]
-              (when
-                (same-token? (& key.token) (& earlier.token))
-                (return (fail! s (InvalidIdentity))))
+              [earlier (& (array-ref public-keys j))]
               (when
                 (= key.blob.len earlier.blob.len)
                 (unless
@@ -578,23 +587,32 @@
                   (unless
                     (same-format? (& key.format) (& earlier.format))
                     (return (fail! s (InvalidIdentity))))
+                  (set! index j)
+                  (break)))))
+          (when
+            (= index unique)
+            (unless
+              (charge! s key.blob.len)
+              (return (fail! s (ResourceExhausted))))
+            (set!
+              (array-ref public-keys index)
+              (PublicKey (copy-format (& key.format)) (buf.from-bytes bytes) 0))
+            (+= unique 1))
+          ;; Append only newly supported tuples in provider/local preference order.
+          (let
+            [seen (array-ref public-keys index).mask]
+            [mask (bit-and supported (bit-not seen))]
+            (set! (array-ref public-keys index).mask (bit-or seen supported))
+            (for [j (iterator.range 0 order-count)]
+              (let
+                [algorithm (array-ref s.config.order.entries j)]
+                (when
+                  (!= (bit-and mask (algorithm-bit algorithm)) 0)
                   (set!
-                    mask
-                    (bit-and mask (bit-not (order-mask (& earlier.algorithms)))))))))
-          (set!
-            (array-ref identities i)
-            (PublicIdentity
-              (copy-token (& key.token))
-              (copy-format (& key.format))
-              (buf.from-bytes bytes)))
-          (for [j (iterator.range 0 order-count)]
-            (let
-              [algorithm (array-ref s.config.order.entries j)]
-              (when
-                (!= (bit-and mask (algorithm-bit algorithm)) 0)
-                (set! (array-ref entries count) (Candidate i algorithm false))
-                (+= count 1))))))
-      (set! s.identities identities)
+                    (array-ref entries count)
+                    (Candidate index (copy-token (& key.token)) algorithm false))
+                  (+= count 1)))))))
+      (set! s.public-keys public-keys)
       (set! s.candidates entries)
       (set! s.count count)
       (probe-next! s (NoCompatibleAlgorithm)))))
@@ -608,7 +626,7 @@
     (return (fail! s (ProtocolViolation))))
   (let
     [entry (array-ref s.candidates s.active)]
-    [size (array-ref s.identities entry.identity).blob.len]
+    [size (array-ref s.public-keys entry.key-index).blob.len]
     (unless
       (and
         (= (algorithm-bit algorithm) (algorithm-bit entry.algorithm))
@@ -618,7 +636,7 @@
     (unless
       (same-bytes?
         blob
-        (buf.as-bytes (& (array-ref s.identities entry.identity).blob)))
+        (buf.as-bytes (& (array-ref s.public-keys entry.key-index).blob)))
       (return (fail! s (ProtocolViolation))))
     (unless
       (and

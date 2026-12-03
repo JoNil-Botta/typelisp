@@ -137,6 +137,9 @@
     [left (buf.as-bytes (& expected))]
     [right : (& req bytes) (buf.as-bytes (& req.blob))]
     (test.assert-i64-eq req.attempt attempt "reference attempt")
+    (test.assert-true
+      (and (= req.token.instance 1) (= req.token.generation 1))
+      "reference provider instance and generation")
     (test.assert-i64-eq
       (cast req.token.slot : i64)
       (+ 10 (array-ref model.owners tuple-id))
@@ -149,6 +152,11 @@
         [(RsaSha256) "rsa-sha2-256"])
       (expected-name tuple-id)
       "reference algorithm")
+    (test.assert-true
+      (match (& req.format)
+        [(Ed25519Key) (= tuple-id 0)]
+        [(RsaKey width) (and (!= tuple-id 0) (= width 128))])
+      "reference key format and RSA width")
     (test.assert-i64-eq
       (buf.bytes-length left)
       (buf.bytes-length right)
@@ -288,14 +296,13 @@
                     "protocol")
                   (return unit)]
                 [else
-                  (let
-                    [signed
-                      (fixture.request
-                        (auth.peer!
-                          (&mut state)
-                          (auth.PublicKeyOk algo (buf.as-bytes (& blob)))
-                          now))]
-                    (check-request (& signed) (& model) tuple-id attempt))
+                  (match (auth.peer!
+                    (&mut state)
+                    (auth.PublicKeyOk algo (buf.as-bytes (& blob)))
+                    now)
+                    [(Sign req)
+                      (check-request (& req) (& model) tuple-id attempt)]
+                    [_ (test.assert-true false "reference sign after PK_OK")])
                   (at!
                     (&mut state)
                     (&mut model)
@@ -314,16 +321,17 @@
                           now)]
                       (set! exhausted "unsupported")
                       (set! action result))
-                    (let
-                      [send
-                        (fixture.request
-                          (auth.command!
-                            (&mut state)
-                            (auth.ProviderCompleted
-                              attempt
-                              (auth.SignatureReady))
-                            now))]
-                      (check-request (& send) (& model) tuple-id attempt)
+                    (begin
+                      (match (auth.command!
+                        (&mut state)
+                        (auth.ProviderCompleted attempt (auth.SignatureReady))
+                        now)
+                        [(SendSignedRequest req)
+                          (check-request (& req) (& model) tuple-id attempt)]
+                        [_
+                          (test.assert-true
+                            false
+                            "reference send after provider success")])
                       (at!
                         (&mut state)
                         (&mut model)

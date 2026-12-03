@@ -4200,8 +4200,9 @@
 ;;   3. the stack arguments whose source is an immediate or memory are stored
 ;;      last.
 ;; `area` names where the stack arguments go. For a direct tail call that is
-;; the caller's incoming area: the caller copied its own stack parameters into
-;; their homes at entry, so no source lives in the area these stores overwrite.
+;; the caller's incoming area: a parameter still read from that area is one no
+;; store of this call changes (compiler-backend-direct-stack-param-tail-clobbers!),
+;; so the order of these stores never matters to a source.
 (define (compiler-backend-emit-call-args-parallel-into
   [out : (&mut out be_state.CompilerBackendAsmBuf)]
   [area : CompilerBackendStackArgArea]

@@ -1,0 +1,1 @@
+http_body_trivial_zero_payload_reject|check-fail|tests/safety/http_body_trivial_zero_payload_reject.tl|tests/safety/http_body_trivial_zero_payload_reject.tl:12:14|error[E0202]: typecheck: call arity mismatch: body.HttpBodyTrivialZero expected 0 arguments, got 1 argument

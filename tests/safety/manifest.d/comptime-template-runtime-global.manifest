@@ -1,0 +1,3 @@
+comptime_template_runtime_global_reject|check-fail|tests/safety/comptime_template_runtime_global_reject.tl|-|error[E0506]: compile-time evaluation cannot reference runtime variable 'g'
+comptime_direct_runtime_global_reject|check-fail|tests/safety/comptime_direct_runtime_global_reject.tl|-|error[E0506]: compile-time evaluation cannot reference runtime variable 'g'
+template_runtime_global_ok|run-exit|tests/safety/template_runtime_global_ok.tl|12|-

@@ -1,9 +1,15 @@
 ;; Generate the audit from reviewed prose and the compiler's own inventories.
 (import stdlib.byte_buf)
 (import stdlib.comptime)
+(import stdlib.hashmap)
 (import stdlib.io)
 (import stdlib.string)
 (import stdlib.text_buf)
+(import (hashmap.hashmap String i64) as callback-sites)
+(import compiler_intern as intern)
+(import lex)
+(import read as reader)
+(import token)
 (import source_text_core as source_text)
 (import inventories)
 (import doc_extract)
@@ -80,11 +86,104 @@
           [else (+= pos 1)])))
     (fail (string.concat4-borrowed path ": missing declaration " prefix name))))
 
+(define (signature-name [signature : reader.SpannedSexpr]) : String
+  (match (reader.spanned-sexpr-view signature)
+    [(List (slice (Sym id _) & _) _) (intern.intern-syntax-id-text id)]
+    [_ ""]))
+
+(define (host-splice-name [signature : reader.SpannedSexpr]) : String
+  (match (reader.spanned-sexpr-view signature)
+    [(List (slice (Sym id _) parameters) _)
+      (match (reader.spanned-sexpr-view parameters)
+        [(List (slice (Sym mode _) & args) _)
+          (let
+            [name (intern.intern-syntax-id-text mode)]
+            (unless
+              (or (string.eq (& name) "status") (string.eq (& name) "data"))
+              (return ""))
+            (when (> (length args) 3) (return ""))
+            (for [arg args]
+              (match (reader.spanned-sexpr-view (deref arg))
+                [(Sym _ _) unit]
+                [_ (return "")]))
+            (intern.intern-syntax-id-text id))]
+        [_ ""])]
+    [_ ""]))
+
+;; Read whole top-level forms so comments, strings and quoted or nested forms
+;; cannot supply the source binding for an ABI table entry.
+(define (callback-declarations [source : (& str)] [path : (& str)]) : callback-sites.Map
+  (match (lex.spanned-result source)
+    [(Err _) (fail (string.concat path ": cannot lex callback declarations"))]
+    [(Ok tokens)
+      (let
+        [sites (callback-sites.new)]
+        [cursor (__tl_make-array i64 1)]
+        [mark (reader.sp-node-pool-len)]
+        [has-splice : bool false]
+        (while (!=
+          (reader.peek-spanned-tag (& tokens) (& cursor))
+          (token.tag-end))
+          (match (reader.form-spanned-result (& tokens) (&mut cursor))
+            [(Err _)
+              (fail (string.concat path ": cannot read callback declarations"))]
+            [(Ok form)
+              (match (reader.spanned-sexpr-view form)
+                [(List (slice (Sym head _) signature & body) _)
+                  (let
+                    [kind (intern.intern-syntax-id-text head)]
+                    [binding (signature-name signature)]
+                    [name
+                      (cond
+                        [(and (string.eq (& kind) "define") (> (length body) 0))
+                          (string.copy (& binding))]
+                        [(and
+                            has-splice
+                            (string.eq (& kind) "define-host-callback")
+                            (= (length body) 1))
+                          (host-splice-name signature)]
+                        [else ""])]
+                    (when
+                      (string.eq (& kind) "defmacro")
+                      (when
+                        (string.eq (& binding) "define-host-callback")
+                        (when
+                          has-splice
+                          (fail
+                            (string.concat
+                              path
+                              ": duplicate define-host-callback binding")))
+                        (set! has-splice true)))
+                    (when
+                      (string.is-string-prefix-at
+                        (& name)
+                        "compiler-comptime-host-callback-"
+                        0)
+                      (when
+                        (callback-sites.contains?
+                          (& sites)
+                          (string.copy (& name)))
+                        (fail
+                          (string.concat3
+                            (string.copy path)
+                            ": duplicate callback declaration "
+                            name)))
+                      (let
+                        [span (reader.spanned-sexpr-span form)]
+                        (callback-sites.insert-ref!
+                          (&mut sites)
+                          name
+                          span.start-line))))]
+                [_ unit])])
+          (reader.sp-node-pool-truncate! mark))
+        sites)]))
+
 (define (callbacks) : String
   (let
     [rows : String (tlci.tlci-host-callback-table callback-lines)]
     [host : String "src/compiler_embedded_stdlib_tlci.tl"]
     [source : String (read-input (& host))]
+    [sites (callback-declarations (& source) (& host))]
     [prefix : String "compiler-comptime-host-callback-"]
     [out : text_buf.TextBuf (text_buf.empty)]
     [pos : i64 0]
@@ -102,7 +201,9 @@
             (string.concat
               "tlci-host-callback-table: invalid implementation "
               (& row))))
-        (definition-offset (& source) "(define (" (& row) (& host))
+        (unless
+          (callback-sites.contains? (& sites) (string.copy (& row)))
+          (fail (string.concat3 host ": missing callback declaration " row)))
         (let
           [start : i64 (string.string-length (& prefix))]
           [name

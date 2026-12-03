@@ -68,8 +68,34 @@ generate_fixture() (
 expected() { grep -Fq "$1" "$fixture/report.md" || { echo "missing report text: $1" >&2; exit 1; }; }
 generate_fixture
 expected "The surface policy and proof ledger are absent."
+expected '| `fuel-check` | `compiler-comptime-host-callback-fuel-check` |'
 grep -Fq 'Missing input: `tools/public-language-surface/policy.tsv`' "$fixture/report.md"
 grep -Fq 'Missing input: `tools/stdlib-safety-audit/ledger.tsv`' "$fixture/report.md"
+
+callback_source=src/compiler_embedded_stdlib_tlci.tl
+callback_fixture=$fixture/$callback_source
+reject_callback() {
+    if generate_fixture > "$work/callback.log" 2>&1; then
+        echo "accepted stale callback evidence: $1" >&2
+        exit 1
+    fi
+    grep -F "$callback_source: missing callback declaration compiler-comptime-host-callback-fuel-check" "$work/callback.log" >/dev/null || {
+        cat "$work/callback.log" >&2
+        exit 1
+    }
+}
+sed '/^  (compiler-comptime-host-callback-fuel-check (status))$/d' "$callback_source" > "$callback_fixture"
+reject_callback missing
+sed 's/^  (compiler-comptime-host-callback-fuel-check (status))$/  (compiler-comptime-host-callback-fuel-check-renamed (status))/' "$callback_source" > "$callback_fixture"
+cat >> "$callback_fixture" <<'SOURCE'
+; (define-host-callback (compiler-comptime-host-callback-fuel-check (status)) 0)
+(define inert-callback-text : String "(define-host-callback (compiler-comptime-host-callback-fuel-check (status)) 0)")
+(define inert-callback-quote `(define-host-callback (compiler-comptime-host-callback-fuel-check (status)) 0))
+SOURCE
+reject_callback misnamed-with-inert-mentions
+sed 's/^(defmacro (define-host-callback /(defmacro (renamed-host-callback /' "$callback_source" > "$callback_fixture"
+reject_callback unbound-declaration-macro
+cp "$callback_source" "$callback_fixture"
 
 policy=$fixture/tools/public-language-surface/policy.tsv
 ledger=$fixture/tools/stdlib-safety-audit/ledger.tsv

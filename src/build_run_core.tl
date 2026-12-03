@@ -789,23 +789,6 @@
     [(Linux) ""]
     [(Windows) ".exe"]))
 
-(define (source-tool-static-library-extension
-  [target : be_state.CompilerBackendTarget])
-  (:cold) : String
-  (match target
-    [(Linux) ".a"]
-    [(Windows) ".lib"]))
-
-(define (source-tool-static-library-filename
-  [name : String]
-  [target : be_state.CompilerBackendTarget])
-  (:cold) : String
-  (match target
-    [(Linux)
-      (str_cat.str-cat "lib" name (source-tool-static-library-extension target))]
-    [(Windows)
-      (str_cat.str-cat name (source-tool-static-library-extension target))]))
-
 (define (source-tool-artifact-stem [source : (& source str)])
   (:cold) : String
   (source-tool-replace-extension (source-tool-fs-basename source) ""))

@@ -1227,10 +1227,14 @@
       (match target
         [(Linux) (str_cat.str-cat "lib" (string.copy package-name) ".a")]
         [(Windows) (str_cat.str-cat (string.copy package-name) ".lib")])]
-    [tdir : String (fs.path-join manifest-dir "target")]
-    [pdir : String
-      (fs.path-join (& tdir) (& (pkg_profile.package-profile-name profile)))]
-    (fs.path-join (& pdir) (& file))))
+    ;; Match the graph's path spelling so hydration can reuse its archive.
+    (compiler_load.compiler-load-join-root-path
+      (compiler_load.compiler-load-join-root-path
+        (compiler_load.compiler-load-join-root-path
+          (string.copy manifest-dir)
+          "target")
+        (pkg_profile.package-profile-name profile))
+      file)))
 
 (defenum ResultTliPackageCatalogOpen
   (Ok)

@@ -1035,9 +1035,11 @@
   [profile : pkg_profile.PackageProfile]
   [target : be_state.CompilerBackendTarget])
   (:cold) : String
-  (load.compiler-load-join-root-path
-    (build-package-output-dir-profile manifest-dir "" profile)
-    (build_run_core.source-tool-static-library-filename name target)))
+  (tli_cli.tli-package-archive-path
+    profile
+    (& manifest-dir)
+    (& name)
+    (build-package-target-cfg target)))
 
 (define (build-package-tli-path-profile
   [manifest-dir : String]

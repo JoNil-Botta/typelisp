@@ -620,98 +620,19 @@
     arg-c
     ")"))
 
-;; The producer joins mixed borrowed and temporary text without copying
-;; a continuation before it is written to the result.
-(define (native-concat-parts [parts : (& (Slice (& text str)))])
-  (:cold) : String
-  (let
-    [length : i64 0]
-    (for [index (iterator.range 0 (array-length parts))]
-      (+= length (string.string-length (array-ref parts index))))
-    (if (= length 0)
-      ""
-      (let
-        [dst : (MutPtr u8) (string.string-runtime-alloc length)]
-        [offset : i64 0]
-        (for [index (iterator.range 0 (array-length parts))]
-          (let
-            [part : (& text str) (array-ref parts index)]
-            [len : i64 (string.string-length part)]
-            (unsafe
-              (string.str-copy-borrowed-bytes-into part dst offset len))
-            (+= offset len)))
-        (unsafe
-          (string-from-bytes (ptr-cast dst : (Ptr u8)) length))))))
-
-(defmacro (native-define-concat [arity-form : Expr]) : Decls
-  (match arity-form
-    [(comptime.Expr.Int arity)
-      (let
-        [name : Expr
-          (comptime.expr-var
-            (comptime.string-append
-              "embedded-native-concat-"
-              (comptime.int->string arity)))]
-        [params : ExprList (expr-list-empty)]
-        [args : ExprList (expr-list-empty)]
-        [index : i64 arity]
-        (while (> index 0)
-          (-= index 1)
-          (let
-            [arg : Expr
-              (comptime.expr-var
-                (comptime.string-append "part-" (comptime.int->string index)))]
-            (match `(__signature [,arg : (& text str)])
-              [(comptime.Expr.Call _ syntax)
-                (set! params (expr-list-cons (expr-list-nth syntax 0) params))]
-              [_ (comptime-error "expected a generated parameter")])
-            (set! args (expr-list-cons arg args))))
-        `(define (,name ,@params)
-          (:cold) : String
-          (native-concat-parts (& (array ,@args)))))]
-    [_ (comptime-error "expected a concat arity")]))
-
-(native-define-concat 6)
-
-(native-define-concat 7)
-
-(native-define-concat 8)
-
-(native-define-concat 9)
-
-(native-define-concat 11)
-
-(native-define-concat 12)
-
-(native-define-concat 14)
-
-(native-define-concat 17)
-
-(native-define-concat 18)
-
-(native-define-concat 19)
-
-(native-define-concat 21)
-
-(native-define-concat 24)
-
-(native-define-concat 27)
-
-(native-define-concat 40)
-
 ;; Render a neutral callback call as one link in the legacy nested data-probe
 ;; chain. The data-value paths still close one let/if pair per operation.
 (define (native-op-open-from-call [status-index : i64] [call : (& call str)])
   (:cold) : String
   (let
     [sname : String (str_cat.str-cat "q" (string.int->string status-index))]
-    (embedded-native-concat-9
+    (str_cat.str-cat
       "  (let ["
-      (& sname)
+      (string.copy (& sname))
       " : i64 "
-      call
+      (string.copy call)
       "] (if (not (= "
-      (& sname)
+      (string.copy (& sname))
       " 0)) "
       sname
       "\n")))
@@ -2359,11 +2280,9 @@
         (+= chunk-index 1)))
     (set!
       out
-      (embedded-native-concat-6
+      (string.concat4-borrowed
         out
-        "      (if (not (= qstatus 0))\n"
-        "        qstatus\n"
-        "        "
+        "      (if (not (= qstatus 0))\n        qstatus\n        "
         final
         "      )))\n"))
     out))
@@ -2427,19 +2346,21 @@
   [arity : Expr]) : Expr
   (match name
     [(comptime.Expr.Var text)
-      `(and
-        (or
-          (string.eq
-            ,head
-            ,(comptime.expr-string (comptime.string-append "comptime." text)))
-          (string.eq ,head ,(comptime.expr-string text)))
-        (= ,argc ,arity))]
+      `(if (if (string.eq
+        ,head
+        ,(comptime.expr-string (comptime.string-append "comptime." text)))
+        true
+        (string.eq ,head ,(comptime.expr-string text)))
+        (= ,argc ,arity)
+        false)]
     [_ (comptime-error "expected a computed call name")]))
 
 (defmacro (native-computed-call-cases
   [context : Expr]
   [params : Expr]
-  [args : Expr]
+  [first-arg : Expr]
+  [second-arg : Expr]
+  [third-arg : Expr]
   [ops : Expr]
   [ops-count : Expr]
   [head : Expr]
@@ -2453,7 +2374,7 @@
       (match (expr-clause-list-nth arms index)
         [(ExprClause test result)
           (match test
-            [(comptime.Expr.Var _)
+            [(comptime.Expr.Var name)
               (match result
                 [(comptime.Expr.Call mode fields)
                   (let
@@ -2467,9 +2388,6 @@
                         `"0"
                         (expr-list-nth fields 1))]
                     [op : Expr `(tlci_core.tlci-host-callback-name ,callback)]
-                    [first : Expr `(ast.ast-expr-list-get (& ,args) 0 0)]
-                    [second : Expr `(ast.ast-expr-list-get (& ,args) 1 0)]
-                    [third : Expr `(ast.ast-expr-list-get (& ,args) 2 0)]
                     [kind : String
                       (match mode
                         [(comptime.Expr.Var text) text]
@@ -2497,7 +2415,7 @@
                           `(native-computed-type-query-ops
                             ,context
                             ,params
-                            ,first
+                            ,first-arg
                             ,op
                             ,selector
                             ,ops
@@ -2506,8 +2424,8 @@
                           `(native-computed-data-arg-ops
                             ,context
                             ,params
-                            ,first
-                            ,second
+                            ,first-arg
+                            ,second-arg
                             ,op
                             ,ops
                             ,ops-count)]
@@ -2515,9 +2433,9 @@
                           `(native-computed-double-indexed-type-query-ops
                             ,context
                             ,params
-                            ,first
-                            ,second
-                            ,third
+                            ,first-arg
+                            ,second-arg
+                            ,third-arg
                             ,op
                             ,ops
                             ,ops-count)]
@@ -2525,8 +2443,8 @@
                           `(native-computed-binary-ops
                             ,context
                             ,params
-                            ,first
-                            ,second
+                            ,first-arg
+                            ,second-arg
                             ,op
                             ,ops
                             ,ops-count)]
@@ -2534,20 +2452,23 @@
                           `(native-computed-ternary-ops
                             ,context
                             ,params
-                            ,first
-                            ,second
-                            ,third
+                            ,first-arg
+                            ,second-arg
+                            ,third-arg
                             ,op
                             ,ops
                             ,ops-count)]
                         [_ (comptime-error "unknown computed call protocol")])]
                     (set!
                       out
-                      `(if (native-computed-call?
+                      `(if (if (if (string.eq
                         ,head
-                        ,argc
-                        ,test
-                        ,(comptime.expr-int arity))
+                        ,(comptime.expr-string
+                          (comptime.string-append "comptime." name)))
+                        true
+                        (string.eq ,head ,(comptime.expr-string name)))
+                        (= ,argc ,(comptime.expr-int arity))
+                        false)
                         ,call
                         ,out)))]
                 [_ (comptime-error "expected a computed call protocol")])]
@@ -2638,13 +2559,18 @@
           (let
             [head : String (native-intern-str context head-id)]
             [argc : i64 (ast.ast-expr-list-len (& args))]
+            [first-arg : i64 (ast.ast-expr-list-get (& args) 0 0)]
+            [second-arg : i64 (ast.ast-expr-list-get (& args) 1 0)]
+            [third-arg : i64 (ast.ast-expr-list-get (& args) 2 0)]
             [_walked : unit
               (native-full-walked-note!
                 (string.concat3-borrowed "computed-call:" (& head) ""))]
             (native-computed-call-cases
               context
               params
-              args
+              first-arg
+              second-arg
+              third-arg
               ops
               ops-count
               head
@@ -2657,9 +2583,7 @@
               [(native-computed-call? head argc int->string 1)
                 (let
                   [data-text : String
-                    (native-data-index-text
-                      context
-                      (ast.ast-expr-list-get (& args) 0 0))]
+                    (native-data-index-text context first-arg)]
                   (if (not (string.eq data-text ""))
                     ;; A literal or compile-time data local: stage it as a
                     ;; comptime i64 first, since only stack values reach 113.
@@ -2675,7 +2599,7 @@
                         (native-computed-expr-ops
                           context
                           params
-                          (ast.ast-expr-list-get (& args) 0 0)
+                          first-arg
                           ops
                           ops-count)]
                       (if (< opened 0)
@@ -2701,7 +2625,7 @@
                         (native-computed-expr-ops
                           context
                           params
-                          (ast.ast-expr-list-get (& args) 0 0)
+                          first-arg
                           ops
                           ops-count)]
                       (if (< inner-opened 0)
@@ -2722,7 +2646,7 @@
                     (native-computed-expr-ops
                       context
                       params
-                      (ast.ast-expr-list-get (& args) 0 0)
+                      first-arg
                       ops
                       ops-count)]
                   (if (< inner-opened 0)
@@ -2750,10 +2674,7 @@
               [(native-computed-call? head argc expr-string-value 1)
                 (let
                   [param : i64
-                    (native-var-param-index
-                      context
-                      params
-                      (ast.ast-expr-list-get (& args) 0 0))]
+                    (native-var-param-index context params first-arg)]
                   (if (>= param 0)
                     (begin
                       (native-push-op!
@@ -2767,7 +2688,7 @@
                         (native-computed-expr-ops
                           context
                           params
-                          (ast.ast-expr-list-get (& args) 0 0)
+                          first-arg
                           ops
                           ops-count)]
                       (if (< opened 0)
@@ -2788,7 +2709,7 @@
                     (native-computed-expr-ops
                       context
                       params
-                      (ast.ast-expr-list-get (& args) 0 0)
+                      first-arg
                       ops
                       ops-count)]
                   (if (< inner-opened 0)
@@ -2802,18 +2723,10 @@
               [(native-computed-call? head argc string-slice 3)
                 (let
                   [slot : i64
-                    (native-string-local-slot
-                      context
-                      params
-                      (ast.ast-expr-list-get (& args) 0 0))]
+                    (native-string-local-slot context params first-arg)]
                   [start-text : String
-                    (native-data-index-text
-                      context
-                      (ast.ast-expr-list-get (& args) 1 0))]
-                  [len-text : String
-                    (native-data-index-text
-                      context
-                      (ast.ast-expr-list-get (& args) 2 0))]
+                    (native-data-index-text context second-arg)]
+                  [len-text : String (native-data-index-text context third-arg)]
                   (if (or
                     (< slot 0)
                     (string.eq start-text "")
@@ -2898,10 +2811,7 @@
               [expr-while (binary)]
               [(native-computed-call? head argc expr-bool 1)
                 (let
-                  [value : String
-                    (native-data-index-text
-                      context
-                      (ast.ast-expr-list-get (& args) 0 0))]
+                  [value : String (native-data-index-text context first-arg)]
                   (if (string.eq value "")
                     -1
                     (begin
@@ -2930,9 +2840,7 @@
               [match-arm-list-cons (binary match-arm-list-cons-from-values)]
               [expr-match (binary)]
               [(native-computed-call? head argc expr-int 1)
-                (match (embedded-stdlib-tlci-unwrap-expr
-                  context
-                  (ast.ast-expr-list-get (& args) 0 0))
+                (match (embedded-stdlib-tlci-unwrap-expr context first-arg)
                   [(Literal (Int value text))
                     (if (or
                       (= (string.string-length text) 0)
@@ -2950,10 +2858,7 @@
                   ;; data. Refs #5617, #5602.
                   [_
                     (let
-                      [text : String
-                        (native-data-index-text
-                          context
-                          (ast.ast-expr-list-get (& args) 0 0))]
+                      [text : String (native-data-index-text context first-arg)]
                       (if (string.eq text "")
                         -1
                         (begin
@@ -2968,14 +2873,9 @@
               [(native-computed-call? head argc expr-binding-clause-list-nth 2)
                 (let
                   [list-param : i64
-                    (native-var-param-index
-                      context
-                      params
-                      (ast.ast-expr-list-get (& args) 0 0))]
+                    (native-var-param-index context params first-arg)]
                   [index-text : String
-                    (native-data-index-text
-                      context
-                      (ast.ast-expr-list-get (& args) 1 0))]
+                    (native-data-index-text context second-arg)]
                   (if (or (< list-param 0) (string.eq index-text ""))
                     -1
                     (begin
@@ -3004,7 +2904,7 @@
                     (native-computed-expr-ops
                       context
                       params
-                      (ast.ast-expr-list-get (& args) 0 0)
+                      first-arg
                       ops
                       ops-count)]
                   [op : String
@@ -3053,10 +2953,7 @@
                       (string.eq head "comptime.expr-list-type-nth")
                       (string.eq head "expr-list-type-nth"))]
                   [list-param : i64
-                    (native-var-param-index
-                      context
-                      params
-                      (ast.ast-expr-list-get (& args) 0 0))]
+                    (native-var-param-index context params first-arg)]
                   ;; A destructured list payload lives in a session local, so
                   ;; the local-slot twin op indexes it. Refs #5602.
                   [list-slot : i64
@@ -3064,15 +2961,13 @@
                       -1
                       (match (embedded-stdlib-tlci-unwrap-expr
                         context
-                        (ast.ast-expr-list-get (& args) 0 0))
+                        first-arg)
                         [(Var list-name)
                           (native-local-index
                             (native-intern-str context list-name))]
                         [_ -1]))]
                   [index-text : String
-                    (native-data-index-text
-                      context
-                      (ast.ast-expr-list-get (& args) 1 0))]
+                    (native-data-index-text context second-arg)]
                   (if (or
                     (and (< list-param 0) (< list-slot 0))
                     (string.eq index-text ""))
@@ -3203,9 +3098,9 @@
   [arg : String]
   [arg-b : String])
   (:cold) : String
-  (embedded-native-concat-14
+  (str_cat.str-cat
     "  (let ["
-    name
+    (string.copy name)
     " : i64 (comptime-host-"
     op
     " host session "
@@ -3214,7 +3109,7 @@
     arg-b
     " 0)]\n"
     "  (if (< "
-    name
+    (string.copy name)
     " 0)\n  "
     (string.int->string tlci_core.tlci-host-callback-status-bad-request)
     "\n"))
@@ -3797,11 +3692,11 @@
   [value : EmbeddedNativeDataValue]
   [target : (& target str)])
   (:cold) : String
-  (embedded-native-concat-9
+  (str_cat.str-cat
     value.open
     "  (begin\n"
     "  (set! "
-    target
+    (string.copy target)
     " "
     value.text
     ")\n"
@@ -3844,13 +3739,13 @@
       [result : String (native-temp-name!)]
       [status : String (native-temp-name!)]
       (EmbeddedNativeDataValue
-        (embedded-native-concat-19
+        (str_cat.str-cat
           cond-value.open
           "  (let ["
-          (& result)
+          (string.copy (& result))
           " : i64 0]\n"
           "  (let ["
-          (& status)
+          (string.copy (& status))
           " : i64\n"
           "  (if (= "
           cond-value.text
@@ -3859,7 +3754,7 @@
           (native-data-store-status-code else-value (& result))
           ")]\n"
           "  (if (not (= "
-          (& status)
+          (string.copy (& status))
           " 0)) "
           status
           "\n"
@@ -4928,14 +4823,16 @@
                       (ast.ast-expr-list-get (& args) 0 0))]
                   (if (string.eq data.text "")
                     (native-computed-expr-code-linear context params node final)
-                    (embedded-native-concat-7
+                    (string.concat4-borrowed
                       data.open
-                      "  (let [q0 : i64 (comptime-host-expr-int-from-data host session "
-                      data.text
-                      " 0 0)] (if (not (= q0 0)) q0\n"
+                      (string.concat3-borrowed
+                        "  (let [q0 : i64 (comptime-host-expr-int-from-data host session "
+                        data.text
+                        " 0 0)] (if (not (= q0 0)) q0\n")
                       final
-                      "))\n"
-                      (native-closing-parens (* 2 data.opens)))))]
+                      (str_cat.str-cat
+                        "))\n"
+                        (native-closing-parens (* 2 data.opens))))))]
               ;; `(comptime.comptime-error msg)` / `(comptime.error msg)`:
               ;; the message flows to the session diagnostic with the
               ;; diagnostic status, ignoring `final`.
@@ -5001,18 +4898,10 @@
   (:cold) : String
   (let
     [status : String (native-temp-name!)]
-    (embedded-native-concat-11
-      "  (let ["
-      (& status)
-      " : i64\n"
-      head
-      "] (if (not (= "
-      (& status)
-      " 0)) "
-      status
-      "\n"
-      rest
-      "))\n")))
+    [binding : String (string.concat3-borrowed "  (let [" status " : i64\n")]
+    [guard : String
+      (string.concat5-borrowed "] (if (not (= " status " 0)) " status "\n")]
+    (string.concat5-borrowed binding head guard rest "))\n")))
 
 ;; Failure paths below return `$tlci-unsupported`. `$` is excluded by
 ;; lex.is-symbol-char, so this bare token cannot be a source symbol or valid
@@ -5502,14 +5391,14 @@
         ""
         (let
           [probe : String (native-temp-name!)]
-          (embedded-native-concat-17
+          (str_cat.str-cat
             "  (let ["
-            (& probe)
+            (string.copy (& probe))
             " : i64 (comptime-host-operand-expr-var? host session "
             (string.int->string param)
             " 0 0)]\n"
             "  (if (< "
-            (& probe)
+            (string.copy (& probe))
             " 0)\n  "
             (string.int->string tlci_core.tlci-host-callback-status-bad-request)
             "\n  (if (= "
@@ -5682,26 +5571,26 @@
                           ""
                           (let
                             [probe : String (native-temp-name!)]
-                            (embedded-native-concat-40
+                            (str_cat.str-cat
                               "  (let ["
-                              (& scrutinee-status-prefix)
+                              (string.copy (& scrutinee-status-prefix))
                               (string.int->string scrut-slot)
                               " : i64\n"
                               scrut-code
                               "] (if (not (= "
-                              (& scrutinee-status-prefix)
+                              (string.copy (& scrutinee-status-prefix))
                               (string.int->string scrut-slot)
                               " 0)) "
                               scrutinee-status-prefix
                               (string.int->string scrut-slot)
                               "\n  (let ["
-                              (& probe)
+                              (string.copy (& probe))
                               " : i64 (comptime-host-"
                               probe-op
                               " host session "
                               (string.int->string scrut-slot)
                               " 0 0)]\n  (if (< "
-                              (& probe)
+                              (string.copy (& probe))
                               " 0)\n  "
                               (string.int->string
                                 tlci_core.tlci-host-callback-status-bad-request)
@@ -5709,7 +5598,7 @@
                               probe
                               " 1)\n"
                               "  (let ["
-                              (& binding-status-prefix)
+                              (string.copy (& binding-status-prefix))
                               (string.int->string bind-slot)
                               " : i64\n"
                               (native-arm-block-with-final
@@ -5722,7 +5611,7 @@
                                 1
                                 (native-local-set-final bind-slot))
                               "] (if (not (= "
-                              (& binding-status-prefix)
+                              (string.copy (& binding-status-prefix))
                               (string.int->string bind-slot)
                               " 0)) "
                               binding-status-prefix
@@ -5813,7 +5702,7 @@
                       (string.eq then-code "")
                       (string.eq else-code ""))
                       ""
-                      (embedded-native-concat-27
+                      (str_cat.str-cat
                         "  (let [im"
                         (string.int->string scrut-slot)
                         " : i64\n"
@@ -5823,11 +5712,11 @@
                         " 0)) im"
                         (string.int->string scrut-slot)
                         "\n  (let ["
-                        (& probe)
+                        (string.copy (& probe))
                         " : i64 (comptime-host-local-expr-int? host session "
                         (string.int->string scrut-slot)
                         " 0 0)]\n  (if (< "
-                        (& probe)
+                        (string.copy (& probe))
                         " 0)\n  "
                         (string.int->string
                           tlci_core.tlci-host-callback-status-bad-request)
@@ -5874,9 +5763,9 @@
                   final)]
               (if (or (string.eq arm-code "") (string.eq rest-code ""))
                 ""
-                (embedded-native-concat-8
+                (str_cat.str-cat
                   "  (if (= "
-                  value
+                  (string.copy value)
                   " "
                   (string.int->string literal)
                   ")\n"
@@ -6399,11 +6288,11 @@
                   (+ index 1))]
               (if (string.eq rest "")
                 ""
-                (embedded-native-concat-24
+                (str_cat.str-cat
                   "  (let [t"
                   (string.int->string index)
                   " : i64 (comptime-host-"
-                  probe-op
+                  (string.copy probe-op)
                   " host session "
                   (string.int->string type-index)
                   " "
@@ -6631,9 +6520,9 @@
                   (native-int-match-arms context params (& arms) 0 (& name))]
                 (if (string.eq arms-code "")
                   ""
-                  (embedded-native-concat-12
+                  (str_cat.str-cat
                     "  (let ["
-                    (& name)
+                    (string.copy (& name))
                     " : i64 (comptime-host-expr-list-length host session "
                     (string.int->string param)
                     " 0 0)]\n"
@@ -6716,14 +6605,14 @@
     (set! (array-ref native-data-local-len 0) saved)
     (if (or (string.eq arm-code "") (string.eq rest ""))
       ""
-      (embedded-native-concat-21
+      (str_cat.str-cat
         "  (let ["
-        (& probe)
+        (string.copy (& probe))
         " : i64 (comptime-host-operand-expr-int? host session "
         (string.int->string param)
         " 0 0)]\n"
         "  (if (< "
-        (& probe)
+        (string.copy (& probe))
         " 0)\n  "
         (string.int->string tlci_core.tlci-host-callback-status-bad-request)
         "\n  (if (= "
@@ -6768,15 +6657,15 @@
     (set! (array-ref embedded-native-local-len 0) saved)
     (if (or (string.eq arm-code "") (string.eq rest ""))
       ""
-      (embedded-native-concat-18
+      (str_cat.str-cat
         "  (let ["
-        (& probe)
+        (string.copy (& probe))
         " : i64 (comptime-host-operand-expr-var? host session "
         (string.int->string param)
         " 0 0)]
 "
         "  (if (< "
-        (& probe)
+        (string.copy (& probe))
         " 0)
   "
         (string.int->string tlci_core.tlci-host-callback-status-bad-request)
@@ -6911,15 +6800,15 @@
         (native-value-match-arms context params arms (+ index 1) param)]
       (if (or (string.eq arm-code "") (string.eq rest ""))
         ""
-        (embedded-native-concat-18
+        (str_cat.str-cat
           "  (let ["
-          (& name)
+          (string.copy (& name))
           " : i64 (comptime-host-operand-expr-call? host session "
           (string.int->string param)
           " 0 0)]
 "
           "  (if (< "
-          (& name)
+          (string.copy (& name))
           " 0)
   "
           (string.int->string tlci_core.tlci-host-callback-status-bad-request)
@@ -7031,9 +6920,9 @@
                   (native-int-match-arms context params arms (+ index 1) name)]
                 (if (or (string.eq arm-code "") (string.eq rest ""))
                   ""
-                  (embedded-native-concat-8
+                  (str_cat.str-cat
                     "  (if (= "
-                    name
+                    (string.copy name)
                     " "
                     (string.int->string value)
                     ")\n"
@@ -7208,10 +7097,10 @@
   (:cold) : unit
   (set!
     (array-ref embedded-stdlib-tlci-native-report-full-reasons 0)
-    (embedded-native-concat-7
+    (str_cat.str-cat
       (string.copy
         (& (array-ref embedded-stdlib-tlci-native-report-full-reasons 0)))
-      identity
+      (string.copy identity)
       "\t"
       status
       "\t"

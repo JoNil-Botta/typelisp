@@ -59708,6 +59708,9 @@ done:
 ;;   mode 3: a bounds check between the stores -> stores stay
 ;;   mode 4: byte 1's `bit_and` also feeds a dead mov -> the stores still
 ;;           fold; that `bit_and` and its `shr` stay
+;;   mode 5: a pure add reading an address-taken local between the stores
+;;           (a load of its storage) -> stores stay
+;;   mode 6: a mov from a global cell between the stores -> stores stay
 (define (opt-sc-test-store-text [mode : i64] [byte : i64] [off : String]) : String
   (let
     [v : String
@@ -59751,6 +59754,12 @@ done:
         "")
       (if (and (= mode 3) (= byte 1))
         "bounds_check %1, %2 message \"sc_b\"\n"
+        "")
+      (if (and (= mode 5) (= byte 1))
+        "%72 = add %70, 1 : u32\n"
+        "")
+      (if (and (= mode 6) (= byte 1))
+        "%73 = mov @sc_g : u32\n"
         ""))))
 
 (define (opt-sc-test-store-offset [mode : i64] [byte : i64]) : String
@@ -59767,6 +59776,9 @@ done:
   (irt.blocks
     (str_cat.str-cat
       "sc_main:\n"
+      (if (= mode 5)
+        "%70 = mov 7 : u32\n%71 = addr_of %70\n"
+        "")
       "%10 = gep %0, %1 : u8\n%11 = load %10 : u8\n%12 = cast %11 : u8 to u32\n"
       "%101 = add %1, 1 : i64\n%13 = gep %0, %101 : u8\n%14 = load %13 : u8\n"
       "%15 = cast %14 : u8 to u32\n%16 = shl %15, 8 : u32\n%17 = bit_or %12, %16 : u32\n"
@@ -59842,6 +59854,8 @@ done:
     [m2 : ir.CompilerIrBlockList (opt-sc-test-run 2)]
     [m3 : ir.CompilerIrBlockList (opt-sc-test-run 3)]
     [m4 : ir.CompilerIrBlockList (opt-sc-test-run 4)]
+    [m5 : ir.CompilerIrBlockList (opt-sc-test-run 5)]
+    [m6 : ir.CompilerIrBlockList (opt-sc-test-run 6)]
     (cond
       ;; The u32 compose is one u32 load; the four byte stores one u32 store
       ;; through the byte-0 gep, and the shr/bit_and extraction is gone.
@@ -59866,6 +59880,12 @@ done:
       [(not (= (opt-sc-test-count (& m4) true 4) 1)) 11]
       [(not (= (opt-sc-test-count (& m4) true 1) 0)) 12]
       [(not (opt-sc-test-verifies? m4)) 13]
+      ;; A read of an address-taken local or of a global cell between the
+      ;; stores is a memory read: the four byte stores stay.
+      [(not (= (opt-sc-test-count (& m5) true 1) 4)) 14]
+      [(not (= (opt-sc-test-count (& m5) true 4) 0)) 15]
+      [(not (= (opt-sc-test-count (& m6) true 1) 4)) 16]
+      [(not (= (opt-sc-test-count (& m6) true 4) 0)) 17]
       [else 42])))
 
 (define (compiler-optimize-unroll-const-pipeline-self-test) : i64

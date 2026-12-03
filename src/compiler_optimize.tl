@@ -67116,63 +67116,42 @@
   (cfg test (opt-addr-taken-require-current! "opt-load-combine-may-write?"))
   (opt-alias-instr-clears-all? (& opt-function-addr-taken.marks) instr))
 
-(define (opt-load-combine-scan-candidate?
-  [slots : (& slots (__tl_dyn-array ir.CompilerIrInstr))]
-  [index : i64]
-  [count : i64]
-  [roots? : bool]
-  [bytes? : bool]) : bool
-  (if (and roots? bytes?)
-    true
-    (if (>= index count)
-      false
-      (opt-load-combine-scan-candidate?
-        slots
-        (+ index 1)
-        count
-        (or
-          roots?
-          (match (owned_view.compiler-owned-element-view slots index)
-            [(BinOp _ op _ _ ty)
-              (and
-                (opt-load-combine-root-op? (& op))
-                (opt-load-combine-wide-ty? (& ty)))]
-            [_ false]))
-        (or
-          bytes?
-          (match (owned_view.compiler-owned-element-view slots index)
-            [(Load _ _ ty)
-              (match ty
-                [(U8) true]
-                [_ false])]
-            [_ false]))))))
+;; One walk over a block: returns its u8 `store_ptr` count and sets `loads?`
+;; when it holds both a wide or/add root and a u8 load.
+(define (opt-load-combine-block-scan
+  [instrs : (& instrs ir.CompilerIrInstrSeq)]
+  [loads? : (&mut loads? bool)]) : i64
+  (let
+    [roots? : bool false]
+    [bytes? : bool false]
+    [stores : i64 0]
+    (for [index (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
+      (match (ir.compiler-ir-instr-seq-borrow instrs index)
+        [(BinOp _ op _ _ ty)
+          (when
+            (and (opt-load-combine-root-op? op) (opt-load-combine-wide-ty? ty))
+            (set! roots? true))]
+        [(Load _ _ ty)
+          (match ty
+            [(U8) (set! bytes? true)]
+            [_ unit])]
+        [(StorePtr _ _ ty)
+          (match ty
+            [(U8) (+= stores 1)]
+            [_ unit])]
+        [_ unit]))
+    (set! (deref loads?) (and roots? bytes?))
+    stores))
 
+;; A block can fold a compose with a root and a u8 load, and a byte-split
+;; store group with at least four u8 stores.
 (define (opt-load-combine-block-candidate? [block : (& ir.CompilerIrBlock)]) : bool
   (match block
     [(Block _ instrs)
-      (or
-        (opt-load-combine-scan-candidate?
-          instrs.slots
-          0
-          (ir.compiler-ir-instr-seq-count instrs)
-          false
-          false)
-        (opt-store-combine-block-candidate? (& instrs)))]))
-
-;; A block can hold a byte-split store group only with at least four u8
-;; stores.
-(define (opt-store-combine-block-candidate?
-  [instrs : (& instrs ir.CompilerIrInstrSeq)]) : bool
-  (let
-    [n : i64 0]
-    (for [index (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
-      (match (ir.compiler-ir-instr-seq-borrow instrs index)
-        [(StorePtr _ _ ty)
-          (match ty
-            [(U8) (+= n 1)]
-            [_ unit])]
-        [_ unit]))
-    (>= n 4)))
+      (let
+        [loads? : bool false]
+        [stores : i64 (opt-load-combine-block-scan (& instrs) (&mut loads?))]
+        (or loads? (>= stores 4)))]))
 
 (define (opt-load-combine-blocks-have-candidate?
   [blocks : (& blocks ir.CompilerIrBlockList)]) : bool
@@ -68090,15 +68069,18 @@
         [_ unit]))
     n))
 
-;; The candidate holding byte `byte` of `lead`'s group, or -1.
+;; The candidate holding byte `byte` of `lead`'s group, or -1; walks only the
+;; candidates of that byte index (`heads`/`next`, in instruction order).
 (define (opt-store-combine-find-byte
   [cands : (& cands (__tl_dyn-array i64))]
-  [n : i64]
+  [heads : (& heads (__tl_dyn-array i64))]
+  [next : (& next (__tl_dyn-array i64))]
   [lead : i64]
   [byte : i64]) : i64
   (let
     [stride : i64 (opt-store-combine-stride)]
-    (for [c (iterator.range 0 n)]
+    [c : i64 (array-ref heads byte)]
+    (while (>= c 0)
       (let
         [cand : i64 (* c stride)]
         (when
@@ -68112,7 +68094,8 @@
               (+ (array-ref cands (+ lead 3)) byte))
             (= (array-ref cands (+ cand 4)) (array-ref cands (+ lead 4)))
             (= (array-ref cands (+ cand 6)) (array-ref cands (+ lead 6))))
-          (return cand))))
+          (return cand))
+        (set! c (array-ref next c))))
     -1))
 
 ;; Is instruction `index` a store or an extraction element of the group?
@@ -68129,12 +68112,41 @@
         (any? [k (iterator.range 0 4)]
           (= (array-ref cands (+ cand 10 k)) index))))))
 
+;; May `instr` sit between a group's first and last store? It must not touch
+;; memory or trap: pure by `opt-instr-effect` (which counts a def of an
+;; address-taken var as a store), no operand that reads an address-taken var's
+;; storage, and no `Global`/`RuntimeGlobal` operand (a load of the global's
+;; cell). Calls are never pure.
+(define (opt-store-combine-window-ok?
+  [scratch : (&mut scratch ir.CompilerIrUseList)]
+  [instr : (& instr ir.CompilerIrInstr)]) : bool
+  (and
+    (match (opt-instr-effect (& opt-function-addr-taken.marks) instr)
+      [(Pure) true]
+      [_ false])
+    (match (ir.compiler-ir-instr-fault instr)
+      [(None) true]
+      [_ false])
+    (not (opt-addr-taken-read? (& opt-function-addr-taken.marks) instr))
+    (begin
+      (set! scratch.len 0)
+      (ir.compiler-ir-instr-symbol-uses-into! instr scratch)
+      (not
+        (any? [at (iterator.range 0 scratch.len)]
+          (let
+            [use (& (array-ref scratch.slots at))]
+            (match use.kind
+              [(or (GlobalUse) (RuntimeGlobalUse)) true]
+              [_ false])))))))
+
 ;; Try to fold the group led by the byte-0 candidate `lead`; on success marks
 ;; the rewrite at the last store and the deletions, and returns true.
 (define (opt-store-combine-try-group
   [instrs : (& instrs ir.CompilerIrInstrSeq)]
   [cands : (&mut cands (__tl_dyn-array i64))]
-  [n : i64]
+  [heads : (& heads (__tl_dyn-array i64))]
+  [next : (& next (__tl_dyn-array i64))]
+  [scratch : (&mut scratch ir.CompilerIrUseList)]
   [lead : i64]
   [store-src : (&mut store-src (__tl_dyn-array i64))]
   [store-gep : (&mut store-gep (__tl_dyn-array i64))]
@@ -68147,7 +68159,7 @@
     (set! (array-ref group 0) lead)
     (for [b (iterator.range 1 width)]
       (let
-        [cand : i64 (opt-store-combine-find-byte cands n lead b)]
+        [cand : i64 (opt-store-combine-find-byte cands heads next lead b)]
         (when (< cand 0) (return false))
         (set! (array-ref group b) cand)
         (when
@@ -68160,15 +68172,9 @@
       (unless
         (or
           (opt-store-combine-group-member? cands (& group) width index)
-          (let
-            [instr (ir.compiler-ir-instr-seq-borrow instrs index)]
-            (and
-              (match (opt-instr-effect (& opt-function-addr-taken.marks) instr)
-                [(Pure) true]
-                [_ false])
-              (match (ir.compiler-ir-instr-fault instr)
-                [(None) true]
-                [_ false]))))
+          (opt-store-combine-window-ok?
+            scratch
+            (ir.compiler-ir-instr-seq-borrow instrs index)))
         (return false)))
     (for [b (iterator.range 0 width)]
       (let
@@ -68193,15 +68199,27 @@
   [instrs : (& instrs ir.CompilerIrInstrSeq)]
   [defs : (& defs opt_i64_i64_map.Map)]
   [uses : (& uses (__tl_dyn-array i64))]
+  [stores : i64]
   [store-src : (&mut store-src (__tl_dyn-array i64))]
   [store-gep : (&mut store-gep (__tl_dyn-array i64))]
   [deletes : (&mut deletes (__tl_dyn-array i64))]) : i64
   (let
-    [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
     [cands : (__tl_dyn-array i64)
-      (__tl_make-array i64 (* (opt-store-combine-stride) count))]
+      (__tl_make-array i64 (* (opt-store-combine-stride) stores))]
     [n : i64 (opt-store-combine-collect instrs defs uses (&mut cands))]
+    [heads : (__tl_dyn-array i64) (__tl_make-array i64 8)]
+    [next : (__tl_dyn-array i64) (__tl_make-array i64 n)]
+    [scratch : ir.CompilerIrUseList (ir.compiler-ir-use-list-new)]
     [folded : i64 0]
+    (for [b (iterator.range 0 8)]
+      (set! (array-ref heads b) (- 0 1)))
+    ;; Bucket the candidates by byte index, each list in instruction order.
+    (for [k (iterator.range 0 n)]
+      (let
+        [c : i64 (- (- n 1) k)]
+        [byte : i64 (array-ref cands (+ (* c (opt-store-combine-stride)) 5))]
+        (set! (array-ref next c) (array-ref heads byte))
+        (set! (array-ref heads byte) c)))
     (for [c (iterator.range 0 n)]
       (let
         [lead : i64 (* c (opt-store-combine-stride))]
@@ -68212,7 +68230,9 @@
             (opt-store-combine-try-group
               instrs
               (&mut cands)
-              n
+              (& heads)
+              (& next)
+              (&mut scratch)
               lead
               store-src
               store-gep
@@ -68263,58 +68283,64 @@
   [block : ir.CompilerIrBlock]) : ir.CompilerIrBlock
   (match (& block)
     [(Block label instrs)
-      (if (not (opt-load-combine-block-candidate? (& block)))
-        block
-        (let
-          [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
-          [defs : opt_i64_i64_map.Map
-            (opt-load-combine-defs-fill
-              (& instrs.slots)
-              0
-              count
-              (opt_i64_i64_map.with-capacity 64))]
-          [rewrites : (__tl_dyn-array i64) (__tl_make-array i64 count)]
-          [store-src : (__tl_dyn-array i64) (__tl_make-array i64 count)]
-          [store-gep : (__tl_dyn-array i64) (__tl_make-array i64 count)]
-          [deletes : (__tl_dyn-array i64) (__tl_make-array i64 count)]
-          [_fill : unit
-            (for [i (iterator.range 0 count)]
-              (set! (array-ref rewrites i) (- 0 1))
-              (set! (array-ref store-src i) (- 0 1))
-              (set! (array-ref store-gep i) (- 0 1))
-              (set! (array-ref deletes i) 0))]
-          [folded : i64
-            (opt-load-combine-block-rewrite-roots
-              instrs
-              defs
-              uses
-              state
-              (&mut rewrites)
-              (&mut deletes)
-              0
-              count)]
-          [stores-folded : i64
-            (if (opt-store-combine-block-candidate? (& instrs))
-              (opt-store-combine-block-rewrite
-                (& instrs)
-                (& defs)
-                uses
-                (&mut store-src)
-                (&mut store-gep)
-                (&mut deletes))
-              0)]
-          (if (> (+ folded stores-folded) 0)
-            (Block
-              label
-              (opt-load-combine-rebuild-instrs
-                (& instrs)
-                (& rewrites)
-                (& store-src)
-                (& store-gep)
-                (& deletes)
+      (let
+        [loads? : bool false]
+        [stores : i64 (opt-load-combine-block-scan (& instrs) (&mut loads?))]
+        (if (not (or loads? (>= stores 4)))
+          block
+          (let
+            [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
+            [defs : opt_i64_i64_map.Map
+              (opt-load-combine-defs-fill
+                (& instrs.slots)
                 0
-                count))
-            block)))]))
+                count
+                (opt_i64_i64_map.with-capacity 64))]
+            [rewrites : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+            [store-src : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+            [store-gep : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+            [deletes : (__tl_dyn-array i64) (__tl_make-array i64 count)]
+            [_fill : unit
+              (for [i (iterator.range 0 count)]
+                (set! (array-ref rewrites i) (- 0 1))
+                (set! (array-ref store-src i) (- 0 1))
+                (set! (array-ref store-gep i) (- 0 1))
+                (set! (array-ref deletes i) 0))]
+            [folded : i64
+              (if loads?
+                (opt-load-combine-block-rewrite-roots
+                  instrs
+                  defs
+                  uses
+                  state
+                  (&mut rewrites)
+                  (&mut deletes)
+                  0
+                  count)
+                0)]
+            [stores-folded : i64
+              (if (>= stores 4)
+                (opt-store-combine-block-rewrite
+                  (& instrs)
+                  (& defs)
+                  uses
+                  stores
+                  (&mut store-src)
+                  (&mut store-gep)
+                  (&mut deletes))
+                0)]
+            (if (> (+ folded stores-folded) 0)
+              (Block
+                label
+                (opt-load-combine-rebuild-instrs
+                  (& instrs)
+                  (& rewrites)
+                  (& store-src)
+                  (& store-gep)
+                  (& deletes)
+                  0
+                  count))
+              block))))]))
 
 (define (opt-load-combine-blocks-walk
   [uses : (__tl_dyn-array i64)]

@@ -193,7 +193,7 @@
 
 (define (fmt-cst-count [node : cst.FormatCst]) : i64
   (match node
-    [(or (Atom _) (Comment _)) 1]
+    [(or (Atom _) (Comment _ _)) 1]
     [(or (Prefix _ child) (Projection child _))
       (+ 1 (fmt-cst-count (deref child)))]
     [(or (List items) (BracketList items) (Forms items))
@@ -207,7 +207,7 @@
 (define (fmt-cst-comment-count [node : cst.FormatCst]) : i64
   (match node
     [(Atom _) 0]
-    [(Comment _) 1]
+    [(Comment _ _) 1]
     [(or (Prefix _ child) (Projection child _))
       (fmt-cst-comment-count (deref child))]
     [(or (List items) (BracketList items) (Forms items))
@@ -221,7 +221,7 @@
 
 (define (fmt-cst-bracket-count [node : cst.FormatCst]) : i64
   (match node
-    [(or (Atom _) (Comment _)) 0]
+    [(or (Atom _) (Comment _ _)) 0]
     [(or (Prefix _ child) (Projection child _))
       (fmt-cst-bracket-count (deref child))]
     [(BracketList items) (+ 1 (fmt-cst-list-bracket-count (deref items)))]
@@ -404,8 +404,7 @@
 (define answer : i64
   42)
 
-(begin
-  ; keep
+(begin ; keep
   (io.emit-string \"x\"))")
 
 (define (format-rules-quote-expected) : String

@@ -4528,7 +4528,7 @@
   (fd i64 (:cleanup close-fd)))
 (defstruct Bad
   (handle FileHandle))"
-      "typecheck: struct Bad field handle stores cleanup-owning type FileHandle without :owned")
+      "typecheck: struct Bad field handle holds cleanup owners through FileHandle but the struct has no :cleanup; give the struct (:cleanup fn)")
     (compiler-typecheck-error-ok?
       "(define (close-bool [fd : bool]) : unit unit)
 (defstruct Bad
@@ -4594,7 +4594,7 @@
   (fd i64 (:cleanup close-fd)))
 (defenum Bad
   (Some FileHandle))"
-      "typecheck: enum Bad variant Some stores cleanup-owning type FileHandle without :owned")
+      "typecheck: enum Bad variant Some holds cleanup owners through FileHandle but the enum has no :cleanup; give the enum (:cleanup fn)")
     (compiler-typecheck-error-ok?
       "(define (close-bool [fd : bool]) : unit unit)
 (defenum Bad
@@ -10266,9 +10266,10 @@
   (:cleanup cleanup-leaf)
   (handle FileHandle (:owned))
   (tag i64))
+(define (cleanup-mixed [mixed : (Tuple (Array (Tuple Leaf i64) 2) i64)]) : unit unit)
 (defstruct Holder
   (:cleanup cleanup-holder)
-  (mixed (Tuple (Array (Tuple Leaf i64) 2) i64)))
+  (mixed (Tuple (Array (Tuple Leaf i64) 2) i64) (:cleanup cleanup-mixed)))
 (define (take-leaf [leaf : Leaf]) : unit unit)
 (define (bad-owner-projection-deep-mixed-repeat [p : Holder]) : unit
   (begin

@@ -60627,6 +60627,27 @@
               (- fuel 1))]))]
     [_ false]))
 
+;; A 64-bit value widened from an integer of at most 32 bits -- an index or
+;; bound read from an i32/u32 table (CSR row pointers, offsets) and cast for
+;; use. It is at least -2^31, so subtracting any unroll factor cannot wrap below
+;; i64 MIN: the same answer `opt-unroll-nonneg-value?` gives for `bound >= 0`.
+(define (opt-unroll-widened-narrow-value?
+  [blocks : (& blocks ir.CompilerIrBlockList)]
+  [value : (& value ir.CompilerIrValue)]) : bool
+  (match value
+    [(Var var)
+      (match (opt-unroll-resolved-def blocks var)
+        [(No) false]
+        [(Some instr)
+          (match instr
+            [(Cast _ _ from-ty to-ty)
+              (and
+                (> (opt-int-width (& from-ty)) 0)
+                (<= (opt-int-width (& from-ty)) 32)
+                (= (opt-int-width (& to-ty)) 64))]
+            [_ false])])]
+    [_ false]))
+
 ;; --- a REMAINDER loop too short for the small tiers --------------------------
 ;;
 ;; The K=2 load-and-store class and the K=4 word-merge tier pay their entry
@@ -62365,7 +62386,9 @@
             params
             blocks
             frame)]
-        ;; `bound - K` cannot wrap when `bound >= 0`, so the guard's wrap
+        ;; `bound - K` cannot wrap when `bound >= 0` (or when it is widened
+        ;; from 32 bits or fewer, opt-unroll-widened-narrow-value?), so the
+        ;; guard's wrap
         ;; conjunct is dead and the `and` reading it with it. Only for a SIGNED
         ;; counter: at an unsigned type `bound - K` genuinely wraps below K and
         ;; the compare is the whole guard.
@@ -62397,6 +62420,7 @@
                   blocks
                   bound
                   (opt-unroll-nonneg-fuel))
+                (opt-unroll-widened-narrow-value? blocks (& bound))
                 (and
                   zero-seed?
                   (opt-bce-mb-entry-decides?

@@ -50146,6 +50146,66 @@ entry:
               false
               "pinned cold block in shrink-wrap prefix must not move")])])))
 
+;; A trap that ends a loop's latch block between the latch's branch and a
+;; jump-only back-edge arm stays put: the branch jumps straight past it to the
+;; header. Where the other arm does work, the trap sinks to the tail. The trap
+;; block ends in a call typed never: a terminator with no successor (kind 4).
+(define (compiler-backend-placement-test-trap-order [again : String]) : (__tl_dyn-array
+    i64)
+  (let
+    [ir-text : String
+      (str_cat.str-cat
+        "entry:
+         jump header
+       header:
+         %1 = phi [0, entry], [%2, again] : i64
+         %3 = lt %1, %0 : bool
+         branch %3, body, exit
+       body:
+         %2 = add %1, 7 : i64
+         %4 = ge %2, 64 : bool
+         branch %4, trap, again
+       trap:
+         %5 = call fail() : never
+       again:
+"
+        again
+        "         jump header
+       exit:
+         return %1")]
+    [cold-labels : (__tl_dyn-array i64)
+      (__tl_make-array (ir.compiler-ir-label "trap"))]
+    (match (irt.blocks ir-text)
+      [(Array seq)
+        (match (backend.compiler-backend-placement-plan-for-seq
+          seq
+          true
+          0
+          false
+          (& cold-labels))
+          [(Some st)
+            (if (= (array-ref st.term-kind 3) 4)
+              st.pos
+              (__tl_make-array i64 0))]
+          [(No) (__tl_make-array 0 1 2 3 4 5)])])))
+
+(test
+  c135-cold-trap-before-jump-only-latch-arm-stays
+  (let
+    [kept : (__tl_dyn-array i64)
+      (compiler-backend-placement-test-trap-order "")]
+    [sunk : (__tl_dyn-array i64)
+      (compiler-backend-placement-test-trap-order
+        "         %6 = add %2, 1 : i64\n")]
+    (test.assert-true
+      (and
+        (= (array-length kept) 6)
+        (= (array-ref kept 3) (+ (array-ref kept 2) 1)))
+      "trap between the latch branch and its jump-only arm stays in place")
+    (test.assert-true
+      (and (= (array-length sunk) 6) (= (array-ref sunk 3) 5))
+      "trap before an arm that does work sinks to the tail")))
+
 (test
   c60-cold-compact-switch
   (let

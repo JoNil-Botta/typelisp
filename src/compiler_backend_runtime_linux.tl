@@ -230,19 +230,10 @@ tl_alloc:
     jne .L_tl_alloc_atomic_cas
 "]
     [atomic-lock-asm : String
-      "    ret
-.L_tl_alloc_atomic_new_arena:
-    movq $1, %rax
-    movq $3, %rcx
-    lock cmpxchgq %rcx, 48(%r9)
-    je .L_tl_alloc_atomic_locked
-    pause
-    jmp .L_tl_alloc_atomic_new_arena
-.L_tl_alloc_atomic_locked:
-    movq 56(%r9), %r8
-    movq 16(%r8), %rax
-.L_tl_alloc_atomic_locked_cas:
-    movq %rax, %rcx
+      (str_cat.str-cat
+        "    ret\n"
+        (runtime_common.rt-atomic-spinlock ".L_tl_alloc_atomic" false)
+        "    movq %rax, %rcx
     addq %rdi, %rcx
     jc .L_tl_alloc_atomic_abort_locked
     cmpq 24(%r8), %rcx
@@ -250,7 +241,7 @@ tl_alloc:
     lock cmpxchgq %rcx, 16(%r8)
     jne .L_tl_alloc_atomic_locked_cas
     movq $1, 48(%r9)
-"]
+")]
     [atomic-map-asm : String
       "    ret
 .L_tl_alloc_atomic_abort_locked:
@@ -446,18 +437,9 @@ tl_alloc_aligned:
         atomic-profile
         "    movq %rcx, %rax
     ret
-.L_tl_alloc_aligned_atomic_new_arena:
-    movq $1, %rax
-    movq $3, %rcx
-    lock cmpxchgq %rcx, 48(%r9)
-    je .L_tl_alloc_aligned_atomic_locked
-    pause
-    jmp .L_tl_alloc_aligned_atomic_new_arena
-.L_tl_alloc_aligned_atomic_locked:
-    movq 56(%r9), %r8
-    movq 16(%r8), %rax
-.L_tl_alloc_aligned_atomic_locked_cas:
-    movq %rax, %rcx
+"
+        (runtime_common.rt-atomic-spinlock ".L_tl_alloc_aligned_atomic" false)
+        "    movq %rax, %rcx
     addq %r11, %rcx
     jc .L_tl_alloc_aligned_abort_locked
     movq %r11, %rdi
@@ -576,6 +558,126 @@ tl_alloc_aligned:
 
 ")))))
 
+(define (compiler-backend-runtime-linux-arena-make-body
+  [atomic? : bool]
+  [arena-debug : bool]) : String
+  (runtime_common.compiler-backend-runtime-replace-ref
+    (str_cat.str-cat
+      "    xorq %rdi, %rdi
+    movq $3, %rdx
+    movq $0x22, %r10
+    movq $-1, %r8
+    xorq %r9, %r9
+    movq $9, %rax
+    syscall
+    testq %rax, %rax
+    js ABORT
+    movq %rax, 40(%rax)
+"
+      (if atomic?
+        "    movq $1, 48(%rax)\n"
+        "")
+      "    movq %rax, 56(%rax)
+    leaq 64(%rax), %rcx
+    movq %rcx, 8(%rax)
+    movq %rcx, 16(%rax)
+    leaq (%rax,%rsi), %rcx
+    movq %rcx, 24(%rax)
+"
+      (compiler-backend-runtime-linux-register-root-hook arena-debug)
+      "    ret
+ABORT:
+    movq $60, %rax
+    movq $134, %rdi
+    syscall
+")
+    "ABORT"
+    (if atomic?
+      ".L_tl_arena_make_atomic_abort"
+      ".L_tl_arena_make_abort")))
+
+(define (linux-unmap-loop [destroy? : bool] [retired? : bool] [profile : bool]) : String
+  (let
+    [cur : String
+      (if destroy?
+        "%rbx"
+        "%r8")]
+    [pfx : String
+      (str_cat.str-cat
+        (if destroy?
+          ".L_tl_arena_destroy"
+          ".L_tl_region_reset_all")
+        (if retired?
+          "_retired"
+          ""))]
+    [poison : String
+      "    cmpq $0, .L_tl_arena_poison_enabled(%rip)
+    je PFX_unmap
+    movq 8(CUR), %rdi
+    movq 24(CUR), %rcx
+    subq %rdi, %rcx
+    jbe PFX_unmap
+    movb $0xA5, %al
+    rep stosb
+PFX_unmap:
+    movq 24(CUR), %rsi
+    subq CUR, %rsi
+    movq CUR, %rdi
+"]
+    (runtime_common.compiler-backend-runtime-sub2
+      (runtime_common.compiler-backend-runtime-sub2
+        (str_cat.str-cat
+          "PFX_loop:
+    testq CUR, CUR
+    jz DONE
+    movq "
+          (if retired?
+            "32"
+            "0")
+          "(CUR), NEXT
+"
+          (if retired?
+            ""
+            (runtime_common.compiler-backend-runtime-profile-live-sub
+              (if destroy?
+                "%rbx"
+                "%r8")
+              "%r10"
+              profile))
+          (if destroy?
+            (str_cat.str-cat
+              "    push NEXT\n"
+              poison
+              "    movq $11, %rax
+    syscall
+    pop NEXT
+    movq NEXT, CUR
+")
+            (str_cat.str-cat
+              poison
+              "    push NEXT
+    movq $11, %rax
+    syscall
+    pop CUR
+"))
+          "    jmp PFX_loop\n")
+        "PFX"
+        (& pfx)
+        "DONE"
+        (if retired?
+          (if destroy?
+            ".L_tl_arena_destroy_done"
+            ".L_tl_region_reset_done")
+          (if destroy?
+            ".L_tl_arena_destroy_active_done"
+            ".L_tl_region_reset_all_retired")))
+      "CUR"
+      (& cur)
+      "NEXT"
+      (if destroy?
+        "%r8"
+        "%r9"))))
+
 (define (compiler-backend-runtime-linux-arena-functions-base
   [profile : bool]
   [arena-debug : bool]) : String
@@ -620,41 +722,13 @@ tl_thread_local_word_addr:
     ret
     .size tl_thread_local_word_addr, . - tl_thread_local_word_addr
 
-    .globl tl_arena_current
-    .type tl_arena_current,@function
-tl_arena_current:
 "
-    (compiler-backend-current-arena-load "%rax")
-    "    testb $16, 48(%rax)
-    cmovnzq .L_tl_null_arena(%rip), %rax
-    ret
-    .size tl_arena_current, . - tl_arena_current
-
-    .globl tl_arena_set
-    .type tl_arena_set,@function
-tl_arena_set:
-"
-    "    leaq .L_tl_null_arena(%rip), %rax
-    testq %rdi, %rdi
-    cmovzq %rax, %rdi
-    movq 40(%rdi), %rax
-    testq %rax, %rax
-    jz .L_tl_arena_set_store
-    movq %rax, %rdi
-.L_tl_arena_set_store:
-"
-    (compiler-backend-current-arena-store "%rdi")
-    "    ret
-    .size tl_arena_set, . - tl_arena_set
-
-    .globl tl_arena_poison_enable
-    .type tl_arena_poison_enable,@function
-tl_arena_poison_enable:
-    movq $1, .L_tl_arena_poison_enabled(%rip)
-    ret
-    .size tl_arena_poison_enable, . - tl_arena_poison_enable
-
-    .globl tl_arena_make
+    (runtime_common.compiler-backend-runtime-arena-basic-functions
+      "%rdi"
+      (& (compiler-backend-current-arena-load "%rax"))
+      (& (compiler-backend-current-arena-store "%rdi"))
+      true)
+    "    .globl tl_arena_make
     .type tl_arena_make,@function
 tl_arena_make:
     movq $0x40000, %rsi
@@ -666,60 +740,17 @@ tl_arena_make:
 tl_arena_make_small:
     movq $0x40000, %rsi
 .L_tl_arena_make_sized:
-    xorq %rdi, %rdi
-    movq $3, %rdx
-    movq $0x22, %r10
-    movq $-1, %r8
-    xorq %r9, %r9
-    movq $9, %rax
-    syscall
-    testq %rax, %rax
-    js .L_tl_arena_make_abort
-    movq %rax, 40(%rax)
-    movq %rax, 56(%rax)
-    leaq 64(%rax), %rcx
-    movq %rcx, 8(%rax)
-    movq %rcx, 16(%rax)
-    leaq (%rax,%rsi), %rcx
-    movq %rcx, 24(%rax)
 "
-    (compiler-backend-runtime-linux-register-root-hook arena-debug)
-    "    ret
-.L_tl_arena_make_abort:
-    movq $60, %rax
-    movq $134, %rdi
-    syscall
-    .size tl_arena_make_small, . - tl_arena_make_small
+    (compiler-backend-runtime-linux-arena-make-body false arena-debug)
+    "    .size tl_arena_make_small, . - tl_arena_make_small
 
     .globl tl_arena_make_atomic
     .type tl_arena_make_atomic,@function
 tl_arena_make_atomic:
     movq $0x40000, %rsi
-    xorq %rdi, %rdi
-    movq $3, %rdx
-    movq $0x22, %r10
-    movq $-1, %r8
-    xorq %r9, %r9
-    movq $9, %rax
-    syscall
-    testq %rax, %rax
-    js .L_tl_arena_make_atomic_abort
-    movq %rax, 40(%rax)
-    movq $1, 48(%rax)
-    movq %rax, 56(%rax)
-    leaq 64(%rax), %rcx
-    movq %rcx, 8(%rax)
-    movq %rcx, 16(%rax)
-    leaq (%rax,%rsi), %rcx
-    movq %rcx, 24(%rax)
 "
-    (compiler-backend-runtime-linux-register-root-hook arena-debug)
-    "    ret
-.L_tl_arena_make_atomic_abort:
-    movq $60, %rax
-    movq $134, %rdi
-    syscall
-    .size tl_arena_make_atomic, . - tl_arena_make_atomic
+    (compiler-backend-runtime-linux-arena-make-body true arena-debug)
+    "    .size tl_arena_make_atomic, . - tl_arena_make_atomic
 
     .globl tl_arena_destroy
     .type tl_arena_destroy,@function
@@ -750,58 +781,13 @@ tl_arena_destroy:
 .L_tl_arena_destroy_head_ready:
 .L_tl_arena_destroy_retired_ready:
     movq 32(%r12), %r12
-.L_tl_arena_destroy_loop:
-    testq %rbx, %rbx
-    jz .L_tl_arena_destroy_active_done
-    movq 0(%rbx), %r8
 "
-    (runtime_common.compiler-backend-runtime-profile-live-sub
-      "%rbx"
-      "%r10"
-      profile)
-    "    push %r8
-    cmpq $0, .L_tl_arena_poison_enabled(%rip)
-    je .L_tl_arena_destroy_unmap
-    movq 8(%rbx), %rdi
-    movq 24(%rbx), %rcx
-    subq %rdi, %rcx
-    jbe .L_tl_arena_destroy_unmap
-    movb $0xA5, %al
-    rep stosb
-.L_tl_arena_destroy_unmap:
-    movq 24(%rbx), %rsi
-    subq %rbx, %rsi
-    movq %rbx, %rdi
-    movq $11, %rax
-    syscall
-    pop %r8
-    movq %r8, %rbx
-    jmp .L_tl_arena_destroy_loop
-.L_tl_arena_destroy_active_done:
+    (linux-unmap-loop true false profile)
+    ".L_tl_arena_destroy_active_done:
     movq %r12, %rbx
-.L_tl_arena_destroy_retired_loop:
-    testq %rbx, %rbx
-    jz .L_tl_arena_destroy_done
-    movq 32(%rbx), %r8
-    push %r8
-    cmpq $0, .L_tl_arena_poison_enabled(%rip)
-    je .L_tl_arena_destroy_retired_unmap
-    movq 8(%rbx), %rdi
-    movq 24(%rbx), %rcx
-    subq %rdi, %rcx
-    jbe .L_tl_arena_destroy_retired_unmap
-    movb $0xA5, %al
-    rep stosb
-.L_tl_arena_destroy_retired_unmap:
-    movq 24(%rbx), %rsi
-    subq %rbx, %rsi
-    movq %rbx, %rdi
-    movq $11, %rax
-    syscall
-    pop %r8
-    movq %r8, %rbx
-    jmp .L_tl_arena_destroy_retired_loop
-.L_tl_arena_destroy_done:
+"
+    (linux-unmap-loop true true false)
+    ".L_tl_arena_destroy_done:
     pop %r12
     pop %rbx
     ret
@@ -967,56 +953,13 @@ tl_region_reset:
 .L_tl_region_reset_all_head_ready:
 .L_tl_region_reset_all_retired_ready:
     movq 32(%r10), %rbx
-.L_tl_region_reset_all_loop:
-    testq %r8, %r8
-    jz .L_tl_region_reset_all_retired
-    movq 0(%r8), %r9
 "
-    (runtime_common.compiler-backend-runtime-profile-live-sub
-      "%r8"
-      "%r10"
-      profile)
-    "    cmpq $0, .L_tl_arena_poison_enabled(%rip)
-    je .L_tl_region_reset_all_unmap
-    movq 8(%r8), %rdi
-    movq 24(%r8), %rcx
-    subq %rdi, %rcx
-    jbe .L_tl_region_reset_all_unmap
-    movb $0xA5, %al
-    rep stosb
-.L_tl_region_reset_all_unmap:
-    movq 24(%r8), %rsi
-    subq %r8, %rsi
-    movq %r8, %rdi
-    push %r9
-    movq $11, %rax
-    syscall
-    pop %r8
-    jmp .L_tl_region_reset_all_loop
-.L_tl_region_reset_all_retired:
+    (linux-unmap-loop false false profile)
+    ".L_tl_region_reset_all_retired:
     movq %rbx, %r8
-.L_tl_region_reset_all_retired_loop:
-    testq %r8, %r8
-    jz .L_tl_region_reset_done
-    movq 32(%r8), %r9
-    cmpq $0, .L_tl_arena_poison_enabled(%rip)
-    je .L_tl_region_reset_all_retired_unmap
-    movq 8(%r8), %rdi
-    movq 24(%r8), %rcx
-    subq %rdi, %rcx
-    jbe .L_tl_region_reset_all_retired_unmap
-    movb $0xA5, %al
-    rep stosb
-.L_tl_region_reset_all_retired_unmap:
-    movq 24(%r8), %rsi
-    subq %r8, %rsi
-    movq %r8, %rdi
-    push %r9
-    movq $11, %rax
-    syscall
-    pop %r8
-    jmp .L_tl_region_reset_all_retired_loop
-.L_tl_region_reset_done:
+"
+    (linux-unmap-loop false true false)
+    ".L_tl_region_reset_done:
     pop %r12
     pop %rbx
     ret
@@ -1218,65 +1161,13 @@ tl_mem_copy8_fwd:
     "    .size tl_memchr, . - tl_memchr
 "))
 
-;; Fill `count` pointer-sized slots at `buf` with `value`, one instruction per
-;; slot under the deterministic instruction-count gate (a `rep stosq` is one Ir
-;; per iteration). This is `tl_array_zero`'s fill body and DELIBERATELY NOT
-;; tl_array_zero itself: that helper is allowed to skip its fill entirely when
-;; the current arena's top chunk has never been rewound, because the only
-;; storage it is ever asked to clear is storage the bump allocator just handed
-;; out of that chunk, which the OS already delivered zeroed. A general fill
-;; target is an arbitrary live buffer -- typically one being cleared for the
-;; SECOND time -- and the virgin-arena bit says nothing about it, so reusing
-;; tl_array_zero here would silently skip the clear. There is no early-out and
-;; no TLS read.
-;; A non-positive count writes nothing: `rep stosq` reads %rcx as UNSIGNED, so
-;; a negative count would run ~2^64 stores; the explicit `jle` is load-bearing.
-;; Arguments are SysV: %rdi = buf, %rsi = count (slots), %rdx = value.
 (define (compiler-backend-runtime-mem-fill8-functions) : String
-  "    .globl tl_mem_fill8
-tl_mem_fill8:
-    testq %rsi, %rsi
-    jle .Ltl_mem_fill8_done
-    movq %rsi, %rcx
-    movq %rdx, %rax
-    rep stosq
-.Ltl_mem_fill8_done:
-    ret
-")
+  (runtime_common.compiler-backend-runtime-mem-fill8-body true))
 
-;; Arena pages arrive zeroed from the OS and the bump allocator only moves
-;; forward until tl_region_reset marks the arena as reused (flags bit 2).
-;; While the current arena has never been rewound (and is not atomic, whose
-;; flags word runs the 1/3 lock protocol), every allocation is already
-;; all-zero and the fill is a no-op. The reused/atomic cases keep the fill.
-;; Small fills are cheaper to run than to vet, so the virgin check only
-;; gates fills of 64 bytes or more.
 (define (compiler-backend-runtime-array-zero-functions) : String
-  "    .globl tl_array_zero
-    .type tl_array_zero,@function
-tl_array_zero:
-    cmpq $64, %rsi
-    jb .Ltl_array_zero_fill
-    movq %fs:tl_current_arena@tpoff, %r8
-    testq %r8, %r8
-    jz .Ltl_array_zero_fill
-    movq 56(%r8), %r8
-    testq %r8, %r8
-    jz .Ltl_array_zero_fill
-    testq $5, 48(%r8)
-    jnz .Ltl_array_zero_fill
-    ret
-.Ltl_array_zero_fill:
-    movq %rsi, %rcx
-    shrq $3, %rcx
-    xorl %eax, %eax
-    rep stosq
-    movq %rsi, %rcx
-    andq $7, %rcx
-    rep stosb
-    ret
-    .size tl_array_zero, . - tl_array_zero
-")
+  (runtime_common.compiler-backend-runtime-array-zero-body
+    true
+    "    movq %fs:tl_current_arena@tpoff, %r8\n"))
 
 (define (compiler-backend-runtime-tlci-entry-functions) : String
   "    .globl tl_tlci_call_image_entry

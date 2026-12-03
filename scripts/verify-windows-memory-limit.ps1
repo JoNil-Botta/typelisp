@@ -151,16 +151,18 @@ try {
 $grandchildScript = $grandchildScript.Replace('__PROGRESS__', $memoryProgress.Replace("'", "''"))
 $encodedGrandchild = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($grandchildScript))
 $escapedMemoryProgress = $memoryProgress.Replace("'", "''")
+# The wrapper's native command line drops embedded double quotes on Windows
+# PowerShell 5.1, so this -Command text must not contain any.
 $childMemoryScript = @"
 `$ErrorActionPreference = 'Stop'
-[IO.File]::WriteAllText('$escapedMemoryProgress', "parent-start pid=`$PID``n")
+[IO.File]::WriteAllText('$escapedMemoryProgress', 'parent-start pid=' + `$PID + [char]10)
 `$child = Start-Process powershell.exe -NoNewWindow -PassThru -ArgumentList @(
   '-NoProfile', '-EncodedCommand', '$encodedGrandchild')
 `$null = `$child.Handle
-[IO.File]::AppendAllText('$escapedMemoryProgress', "grandchild-started pid=`$(`$child.Id)``n")
+[IO.File]::AppendAllText('$escapedMemoryProgress', 'grandchild-started pid=' + `$child.Id + [char]10)
 `$child.WaitForExit()
 `$code = `$child.ExitCode
-[IO.File]::AppendAllText('$escapedMemoryProgress', "grandchild-exit code=`$code``n")
+[IO.File]::AppendAllText('$escapedMemoryProgress', 'grandchild-exit code=' + `$code + [char]10)
 if (`$null -eq `$code) {
   [Console]::Error.WriteLine('child-memory grandchild exit code unavailable')
   exit 2

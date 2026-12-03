@@ -132,7 +132,26 @@ jobs:
         uses: ./.github/actions/linux-instruction-count-tools
         with:
           artifact-suffix: ${{ matrix.lane }}-r${{ github.run_id }}-a${{ github.run_attempt }}
-          debug-tools: ${{ steps.plan.outputs.debug_tools }}
+
+      - name: Install Linux debug verification tools
+        if: runner.os == 'Linux' && steps.plan.outputs.debug_tools == '1'
+        shell: bash
+        run: |
+          apt_get() {
+            sudo apt-get -o APT::Get::AllowUnauthenticated=false \
+              -o Acquire::AllowInsecureRepositories=false \
+              -o Acquire::AllowDowngradeToInsecureRepositories=false "$@"
+          }
+          if ! apt_get -y --no-install-recommends install gdb llvm-18; then
+            apt_get -o APT::Update::Error-Mode=any update
+            apt_get -y --no-install-recommends install gdb llvm-18
+          fi
+          # Expose the verifier without changing tool selection in other gates.
+          mkdir -p "$RUNNER_TEMP/dwarf-tools"
+          ln -sf "$(command -v llvm-dwarfdump-18)" "$RUNNER_TEMP/dwarf-tools/llvm-dwarfdump"
+          echo "$RUNNER_TEMP/dwarf-tools" >> "$GITHUB_PATH"
+          gdb --version
+          "$RUNNER_TEMP/dwarf-tools/llvm-dwarfdump" --version
 
       - name: Add Linux swap headroom
         if: runner.os == 'Linux'
@@ -187,41 +206,18 @@ jobs:
             echo 'needed=1' >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Cache unpacked Intel SDE
-        id: sde_cache
+      - name: Cache pinned Intel SDE archive
         if: steps.sde_need.outputs.needed == '1'
         uses: actions/cache@v4
         with:
-          path: target/sde/sde-external-*
-          key: intel-sde-unpacked-${{ runner.os }}-${{ hashFiles('scripts/fetch-sde.sh') }}
+          path: target/sde/*.tar.xz
+          key: intel-sde-${{ runner.os }}-${{ hashFiles('scripts/fetch-sde.sh') }}
 
       - name: Verify and unpack Intel SDE
         if: steps.sde_need.outputs.needed == '1'
         shell: bash
-        env:
-          SDE_CACHE_HIT: ${{ steps.sde_cache.outputs.cache-hit }}
         run: |
-          if [ "$SDE_CACHE_HIT" = true ]; then
-            sde_release=$(tr -d '\r' < scripts/fetch-sde.sh | sed -n 's/^SDE_RELEASE=//p')
-            sde_version=${sde_release%%-*}
-            case "$RUNNER_OS" in
-              Linux) sde_platform=lin; sde_exe=sde64 ;;
-              Windows) sde_platform=win; sde_exe=sde.exe ;;
-              *) echo "unsupported runner OS: $RUNNER_OS" >&2; exit 1 ;;
-            esac
-            sde_bin="$PWD/target/sde/sde-external-$sde_release-$sde_platform/$sde_exe"
-            if [ -f "$sde_bin" ] && [ ! -L "$sde_bin" ] && [ -x "$sde_bin" ]; then
-              sde_ver=$("$sde_bin" -version 2>&1 || true)
-              if printf '%s\n' "$sde_ver" | grep -Eq "Version: +${sde_version//./[.]} external"; then
-                echo "Using cached unpacked Intel SDE: $sde_bin" >&2
-                printf 'TYPELISP_SDE_BIN=%s\n' "$sde_bin" >> "$GITHUB_ENV"
-                exit 0
-              fi
-            fi
-            echo "Cached Intel SDE missing or version mismatch; falling back to verified archive fetch" >&2
-          fi
           sde_bin=$(sh scripts/fetch-sde.sh)
-          rm -f "$PWD"/target/sde/*.tar.xz
           printf 'TYPELISP_SDE_BIN=%s\n' "$sde_bin" >> "$GITHUB_ENV"
 
       - name: Compiler artifact envelope fail-closed fixtures

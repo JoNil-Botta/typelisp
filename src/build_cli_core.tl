@@ -3234,20 +3234,6 @@
         "compiler-surface-producer")
       cfgs)))
 
-(define (build-ensure-package-output-dirs
-  [manifest-dir : String]
-  [_name : (& _name str)]
-  [profile : pkg_profile.PackageProfile])
-  (:cold) : bool
-  (let
-    [target-dir : String
-      (load.compiler-load-join-root-path manifest-dir "target")]
-    [profile-dir : String
-      (load.compiler-load-join-root-path
-        (string.copy target-dir)
-        (pkg_profile.package-profile-name profile))]
-    (and (build-mkdir-ok? target-dir) (build-mkdir-ok? profile-dir))))
-
 ;: Resolve a manifest `search-paths` value against the manifest directory.
 ;: Relative paths are joined and normalized so package builds do not depend on
 ;: the caller's working directory; absolute paths are left as written.
@@ -3480,6 +3466,25 @@
         asm-path
         obj-path
         artifact-path)]))
+
+(define (build-package-pdb-path [artifact-path : (& str)])
+  (:cold) : String
+  (build_run_core.source-tool-replace-extension
+    (string.copy artifact-path)
+    ".pdb"))
+
+(define (build-package-pdb-link-inputs
+  [inputs : build_run_core.SourceToolLinkInputs]
+  [artifact-path : (& str)]
+  [pdb-path : (& str)])
+  (:cold) : build_run_core.SourceToolLinkInputs
+  (if (string.eq pdb-path "")
+    inputs
+    (build_run_core.source-tool-link-inputs-add-raw-arg
+      (build_run_core.source-tool-link-inputs-add-raw-arg
+        inputs
+        (str_cat.str-cat "/PDB:" (build-package-pdb-path artifact-path)))
+      (str_cat.str-cat "/PDBALTPATH:" (fs.basename pdb-path)))))
 
 (define (build-package-graph-node-artifact-paths
   [node : BuildPackageGraphNode]
@@ -4914,7 +4919,7 @@
           base
           (build-package-transcript-field
             "archive-route"
-            "in-process-assembler-exports")
+            (string.copy (& build_run_core.source-tool-archive-route)))
           (build-package-transcript-field
             "archive-profile"
             (build_run_core.source-tool-archive-profile target))))]
@@ -4949,13 +4954,23 @@
                         artifact-path
                         command-inputs)]
                     [(Windows)
-                      (try
-                        (build_run_core.source-tool-windows-linker-command
-                          tools
-                          obj-path
-                          artifact-path
-                          command-inputs
-                          debug?))])]
+                      (let
+                        [pdb-path : String
+                          (if debug?
+                            (build-package-pdb-path (& artifact-path))
+                            "")]
+                        [inputs
+                          (build-package-pdb-link-inputs
+                            command-inputs
+                            (& artifact-path)
+                            (& pdb-path))]
+                        (try
+                          (build_run_core.source-tool-windows-linker-command
+                            tools
+                            obj-path
+                            artifact-path
+                            inputs
+                            debug?)))])]
                 (try
                   (build-package-command-transcript
                     "runtime artifact tool"
@@ -5260,13 +5275,17 @@
       (build-package-transcript-field "partitioned-tli" "true")
       extra-v3)))
 
+(defenum ResultBuildPackageLibFingerprint
+  (Ok String String)
+  (Err String))
+
 (define (build-package-lib-output-fingerprint
   [input-transcript : String]
   [tli-path : (& str)]
   [asm-path : (& str)]
   [artifact-path : (& str)]
   [tlci-path : (& str)])
-  (:cold) : ResultBuildString
+  (:cold) : ResultBuildPackageLibFingerprint
   (let
     [tli-digest
       (try
@@ -5284,21 +5303,31 @@
           artifact-path
           "build: cannot fingerprint package runtime artifact"))]
     [tlci-digest : String
-      (if (and
-        (> (string.string-length tlci-path) 0)
-        (build-package-file-regular? (string.copy tlci-path)))
-        (try
-          (build-package-file-digest
-            tlci-path
-            "build: cannot fingerprint package tlci"))
-        "none")]
+      (if (string.eq tlci-path "")
+        "none"
+        (match (build-package-publication-file-state tlci-path)
+          [(Clean)
+            (try
+              (build-package-file-digest
+                tlci-path
+                "build: cannot fingerprint package tlci"))]
+          [(Missing) "none"]
+          [(Stale reason)
+            (return
+              (Err
+                (str_cat.str-cat
+                  "build: cannot fingerprint package tlci: "
+                  reason)))]))]
     (Ok
       (str_cat.str-cat
         input-transcript
         (build-package-transcript-field "tli-output" tli-digest)
         (build-package-transcript-field "assembly-output" asm-digest)
-        (build-package-transcript-field "runtime-output" artifact-digest)
-        (build-package-transcript-field "tlci-output" tlci-digest)))))
+        (build-package-transcript-field
+          "runtime-output"
+          (string.copy (& artifact-digest)))
+        (build-package-transcript-field "tlci-output" tlci-digest))
+      artifact-digest)))
 
 ;; Re-resolve imports through the normal loader before accepting an archive.
 ;; The ledger records the bytes actually parsed, including external roots;
@@ -5328,36 +5357,41 @@
             [_ unit])))
       (text_buf.render buf))))
 
-(define (build-package-lib-fresh?
+(define (build-package-lib-fresh-archive-digest
   [input-transcript : String]
   [tli-path : (& str)]
   [asm-path : (& str)]
   [artifact-path : (& str)]
   [tlci-path : (& str)]
   [fingerprint-path : (& str)])
-  (:cold) : bool
+  (:cold) : String
   (if (not
     (and
       (build-package-file-regular? (string.copy tli-path))
       (build-package-file-regular? (string.copy asm-path))
       (build-package-file-regular? (string.copy artifact-path))
       (build-package-file-regular? (string.copy fingerprint-path))))
-    false
+    ""
     (match (build-package-lib-output-fingerprint
       input-transcript
       tli-path
       asm-path
       artifact-path
       tlci-path)
-      [(Err _) false]
-      [(Ok expected)
-        (build-package-file-text-eq? (string.copy fingerprint-path) expected)])))
+      [(Err _) ""]
+      [(Ok expected digest)
+        (if (build-package-file-text-eq?
+          (string.copy fingerprint-path)
+          expected)
+          digest
+          "")])))
 
 (define (build-package-runtime-output-fingerprint
   [input-transcript : String]
   [asm-path : (& asm-path str)]
   [obj-path : (& obj-path str)]
-  [artifact-path : (& artifact-path str)])
+  [artifact-path : (& artifact-path str)]
+  [pdb-path : (& str)])
   (:cold) : ResultBuildString
   (let
     [asm-digest
@@ -5375,12 +5409,22 @@
         (build-package-file-digest
           artifact-path
           "build: cannot fingerprint package runtime artifact"))]
+    [symbols
+      (if (string.eq pdb-path "")
+        ""
+        (build-package-transcript-field
+          "debug-symbols-output"
+          (try
+            (build-package-file-digest
+              pdb-path
+              "build: cannot fingerprint package debug symbols"))))]
     (Ok
       (str_cat.str-cat
         input-transcript
         (build-package-transcript-field "assembly-output" asm-digest)
         (build-package-transcript-field "object-output" obj-digest)
-        (build-package-transcript-field "runtime-output" artifact-digest)))))
+        (build-package-transcript-field "runtime-output" artifact-digest)
+        symbols))))
 
 (define (build-package-runtime-outputs-regular?
   [asm-path : String]
@@ -5400,8 +5444,14 @@
   [asm-path : String]
   [obj-path : String]
   [artifact-path : String]
-  [fingerprint-path : String])
+  [fingerprint-path : String]
+  [pdb-path : (& str)])
   (:cold) : bool
+  (when
+    (and
+      (not (string.eq pdb-path ""))
+      (not (build-package-file-regular? (string.copy pdb-path))))
+    (return false))
   (if (not
     (build-package-runtime-outputs-regular?
       (owned_view.compiler-owned-shared-view asm-path)
@@ -5413,7 +5463,8 @@
       input-transcript
       asm-path
       obj-path
-      artifact-path)
+      artifact-path
+      pdb-path)
       [(Err _) false]
       [(Ok expected)
         (match (io.try-read-file (& fingerprint-path))
@@ -5445,6 +5496,7 @@
   [obj-path : String]
   [artifact-path : String]
   [fingerprint-path : String]
+  [pdb-path : (& str)]
   [asm : String])
   (:cold) : bool
   (and
@@ -5457,18 +5509,10 @@
       asm-path
       obj-path
       artifact-path
-      fingerprint-path)))
+      fingerprint-path
+      pdb-path)))
 
-(define (build-package-path-present? [path : (& path str)])
-  (:cold) : bool
-  (match (fs.try-file-metadata path)
-    [(OkFsMetadata _) true]
-    [(ErrFsMetadata _) false]))
-
-(define (build-package-stage-dir-attempt
-  [output-dir : String]
-  [_name : String]
-  [attempt : i64])
+(define (build-package-stage-dir-attempt [output-dir : String] [attempt : i64])
   (:cold) : ResultBuildString
   (if (> attempt 64)
     (Err "build: package artifact staging has no free path")
@@ -5477,15 +5521,16 @@
         (load.compiler-load-join-root-path
           (owned_view.compiler-owned-shared-view output-dir)
           (str_cat.str-cat ".t" (string.int->string attempt)))]
-      (if (build-package-path-present? candidate)
-        (build-package-stage-dir-attempt output-dir _name (+ attempt 1))
-        (if (build-mkdir-ok-owned?
-          (owned_view.compiler-owned-shared-view candidate))
-          (Ok candidate)
+      [status : i64 (fs.mkdir-status (& candidate))]
+      (cond
+        [(= status build-status-ok) (Ok candidate)]
+        [(= status build-status-already-exists)
+          (build-package-stage-dir-attempt output-dir (+ attempt 1))]
+        [else
           (Err
             (str_cat.str-cat
               "build: failed to create package artifact staging directory "
-              candidate)))))))
+              candidate))]))))
 
 (define (build-package-stage-file
   [dir : String]
@@ -5502,7 +5547,6 @@
 
 (define (build-package-stage-paths-with-tli
   [output-dir : String]
-  [name : String]
   [asm-path : (& asm-path str)]
   [obj-path : (& obj-path str)]
   [artifact-path : (& artifact-path str)]
@@ -5511,7 +5555,7 @@
   [tlci-path : (& tlci-path str)])
   (:cold) : ResultBuildPackageStagePaths
   (let
-    [dir (try (build-package-stage-dir-attempt output-dir name 1))]
+    [dir (try (build-package-stage-dir-attempt output-dir 1))]
     (Ok
       (BuildPackageStagePaths
         (owned_view.compiler-owned-shared-view dir)
@@ -5543,7 +5587,6 @@
 
 (define (build-package-stage-paths
   [output-dir : String]
-  [name : String]
   [asm-path : (& asm-path str)]
   [obj-path : (& obj-path str)]
   [artifact-path : (& artifact-path str)]
@@ -5552,7 +5595,6 @@
   (:cold) : ResultBuildPackageStagePaths
   (build-package-stage-paths-with-tli
     output-dir
-    name
     asm-path
     obj-path
     artifact-path
@@ -5560,29 +5602,73 @@
     ""
     tlci-path))
 
-(define (build-package-remove-staged-file [path : String])
-  (:cold) : unit
-  (fs.try-remove-file-if-exists (& path))
+(define (build-package-report-stage-cleanup [result : io.ResultIoUnit])
+  (:cold) : i64
+  (match result
+    [(OkIoUnit) 0]
+    [(ErrIoUnit error)
+      (events.report-error
+        (str_cat.str-cat
+          "build: failed to clean package stage: "
+          (io.error-message error)))
+      1]))
+
+(define (build-package-remove-staged-file
+  [path : String]
+  [preserve-backup : bool])
+  (:cold) : i64
+  (if (string.eq (& path) "")
+    0
+    (let
+      [status : i64
+        (build-package-report-stage-cleanup
+          (fs.try-remove-file-if-exists (& path)))]
+      (if preserve-backup
+        status
+        (let
+          [backup : String (str_cat.str-cat path ".previous")]
+          [result : io.ResultIoUnit (fs.try-remove-file-if-exists (& backup))]
+          (+
+            status
+            (build-package-report-stage-cleanup
+              (cfg
+                windows
+                (match result
+                  [(ErrIoUnit (IoPermissionDenied _))
+                    (fs.try-remove-read-only-file (& backup))]
+                  [_ result])
+                result))))))))
+
+(define (build-package-staged-pdb-path [artifact : (& str)])
+  (:cold) : String
   (let
-    [backup : String (str_cat.str-cat path ".previous")]
-    (fs.try-remove-file-if-exists (& backup)))
-  unit)
+    [extension : String (fs.extension artifact)]
+    (if (string.eq (& extension) "exe")
+      (build-package-pdb-path artifact)
+      "")))
+
+(define (build-package-clean-stage-checked [paths : BuildPackageStagePaths])
+  (:cold) : i64
+  (let
+    [status : i64
+      (+
+        (build-package-remove-staged-file
+          (build-package-staged-pdb-path (& paths.artifact))
+          false)
+        (build-package-remove-staged-file paths.asm false)
+        (build-package-remove-staged-file paths.obj false)
+        (build-package-remove-staged-file paths.artifact false)
+        (build-package-remove-staged-file paths.fingerprint false)
+        (build-package-remove-staged-file paths.tli false)
+        (build-package-remove-staged-file paths.tlci false))]
+    (if (= status 0)
+      (build-package-report-stage-cleanup
+        (fs.try-remove-dir-if-exists (& paths.dir)))
+      1)))
 
 (define (build-package-clean-stage [paths : BuildPackageStagePaths])
   (:cold) : unit
-  (build-package-remove-staged-file paths.asm)
-  (build-package-remove-staged-file paths.obj)
-  (build-package-remove-staged-file paths.artifact)
-  (build-package-remove-staged-file paths.fingerprint)
-  (when
-    (> (string.string-length (& paths.tli)) 0)
-    (build-package-remove-staged-file paths.tli))
-  (when
-    (> (string.string-length (& paths.tlci)) 0)
-    (build-package-remove-staged-file paths.tlci))
-  (let
-    [dir : String paths.dir]
-    (fs.try-remove-dir-if-exists (& dir)))
+  (build-package-clean-stage-checked paths)
   unit)
 
 (define (build-package-rollback-preserves-backup?
@@ -5605,42 +5691,38 @@
   [path : String]
   [rollback : (& rollback BuildPackageRollbackDisposition)])
   (:cold) : unit
-  (fs.try-remove-file-if-exists (& path))
   (let
-    [backup : String (str_cat.str-cat path ".previous")]
-    (if (build-package-rollback-preserves-backup? rollback backup)
-      unit
-      (let
-        [_ : io.ResultIoUnit (fs.try-remove-file-if-exists (& backup))]
-        unit)))
+    [backup : String (str_cat.str-cat (string.copy (& path)) ".previous")]
+    (build-package-remove-staged-file
+      path
+      (build-package-rollback-preserves-backup? rollback (& backup))))
   unit)
 
 (define (build-package-clean-stage-after-rollback
   [paths : (& paths BuildPackageStagePaths)]
   [rollback : BuildPackageRollbackDisposition])
   (:cold) : unit
-  ;; Always discard new staged data. Delete only superseded `.previous` files;
-  ;; a retained entry also keeps the containing stage directory recoverable.
+  ;; Always discard new staged data. A retained backup keeps the stage
+  ;; directory recoverable.
   (let
     [paths : BuildPackageStagePaths
       (owned_view.compiler-owned-reference-shared-view paths)]
+    (build-package-remove-staged-file-after-rollback
+      (build-package-staged-pdb-path (& paths.artifact))
+      rollback)
     (build-package-remove-staged-file-after-rollback paths.asm rollback)
     (build-package-remove-staged-file-after-rollback paths.obj rollback)
     (build-package-remove-staged-file-after-rollback paths.artifact rollback)
     (build-package-remove-staged-file-after-rollback paths.fingerprint rollback)
-    (when
-      (> (string.string-length (& paths.tli)) 0)
-      (build-package-remove-staged-file-after-rollback paths.tli rollback))
-    (when
-      (> (string.string-length (& paths.tlci)) 0)
-      (build-package-remove-staged-file-after-rollback paths.tlci rollback))
-    (let
-      [dir : String paths.dir]
-      (if (build-package-rollback-recovery-required? rollback)
-        unit
-        (let
-          [_ : io.ResultIoUnit (fs.try-remove-dir-if-exists (& dir))]
-          unit)))
+    (build-package-remove-staged-file-after-rollback paths.tli rollback)
+    (build-package-remove-staged-file-after-rollback paths.tlci rollback)
+    (unless
+      (build-package-rollback-recovery-required? rollback)
+      (let
+        [_ : i64
+          (build-package-report-stage-cleanup
+            (fs.try-remove-dir-if-exists (& paths.dir)))]
+        unit))
     unit))
 
 (define (build-package-commit-plan-new)
@@ -5654,6 +5736,19 @@
   [final-path : String]
   [staged-path : String])
   (:cold) : BuildPackageCommitPlan
+  (build-package-commit-plan-add-file
+    plan
+    final-path
+    (string.copy (& staged-path))
+    staged-path))
+
+;; An empty staged path retires a file, keeping its backup available for rollback.
+(define (build-package-commit-plan-add-file
+  [plan : BuildPackageCommitPlan]
+  [final-path : String]
+  [staged-path : String]
+  [backup-stem : String])
+  (:cold) : BuildPackageCommitPlan
   (let
     [files : (__tl_dyn-array BuildPackageCommitFile) plan.files]
     [index : i64 plan.len]
@@ -5661,10 +5756,31 @@
       (array-ref files index)
       (BuildPackageCommitFile
         final-path
-        (owned_view.compiler-owned-shared-view staged-path)
-        (str_cat.str-cat staged-path ".previous")
+        staged-path
+        (str_cat.str-cat backup-stem ".previous")
         false))
     (BuildPackageCommitPlan files (+ index 1))))
+
+(define (build-package-commit-plan-add-tlci
+  [plan : BuildPackageCommitPlan]
+  [final-path : (& str)]
+  [staged-path : (& str)]
+  [has-tlci : bool]
+  [tlci-dirty : bool])
+  (:cold) : BuildPackageCommitPlan
+  (cond
+    [tlci-dirty
+      (build-package-commit-plan-add
+        plan
+        (string.copy final-path)
+        (string.copy staged-path))]
+    [(not has-tlci)
+      (build-package-commit-plan-add-file
+        plan
+        (string.copy final-path)
+        ""
+        (string.copy staged-path))]
+    [else plan]))
 
 (define (build-package-commit-plan-set-had-old!
   [plan : BuildPackageCommitPlan]
@@ -5748,6 +5864,19 @@
         "; restore the reported .previous files before removing it")
       with-secondary)))
 
+;; Only an explicit absence permits installing without a backup.
+(define (build-package-publication-file-state [path : (& str)])
+  (:cold) : BuildPackageArtifactState
+  (match (fs.try-file-kind-no-follow path)
+    [(OkFsFileKind kind)
+      (if (fs.file-kind-regular? kind)
+        (Clean)
+        (Stale "not a regular file"))]
+    [(ErrFsFileKind error)
+      (match error
+        [(IoNotFound _) (Missing)]
+        [_ (Stale (io.error-message error))])]))
+
 (define (build-package-commit-plan-preflight
   [plan : (& plan BuildPackageCommitPlan)])
   (:cold) : ResultBuildString
@@ -5761,11 +5890,10 @@
         [item : BuildPackageCommitFile
           (owned_view.compiler-owned-array-element-shared-view plan.files index)]
         [final-state : BuildPackageArtifactState
-          (build-package-artifact-file-state
-            (owned_view.compiler-owned-shared-view item.final-path))]
-        (if (not
-          (build-package-file-regular?
-            (owned_view.compiler-owned-shared-view item.staged-path)))
+          (build-package-publication-file-state (& item.final-path))]
+        (if (and
+          (not (string.eq (& item.staged-path) ""))
+          (not (build-package-file-regular? (string.copy (& item.staged-path)))))
           (begin
             (set! ok false)
             (set!
@@ -5802,20 +5930,22 @@
       (let
         [item : BuildPackageCommitFile
           (owned_view.compiler-owned-array-element-shared-view plan.files index)]
-        (let
-          [path : String item.final-path]
-          (match (fs.try-remove-file-if-exists (& path))
-            [(OkIoUnit) unit]
-            [(ErrIoUnit io-error)
-              (set!
-                rollback
-                (build-package-rollback-disposition-add-error
+        (unless
+          (string.eq (& item.staged-path) "")
+          (let
+            [path : String item.final-path]
+            (match (fs.try-remove-file-if-exists (& path))
+              [(OkIoUnit) unit]
+              [(ErrIoUnit io-error)
+                (set!
                   rollback
-                  (str_cat.str-cat
-                    "build: rollback failed to remove installed package artifact "
-                    path
-                    ": "
-                    (io.error-message io-error))))]))
+                  (build-package-rollback-disposition-add-error
+                    rollback
+                    (str_cat.str-cat
+                      "build: rollback failed to remove installed package artifact "
+                      path
+                      ": "
+                      (io.error-message io-error))))])))
         (-= index 1)))
     (set! index (- backed-up 1))
     (while (>= index 0)
@@ -5860,6 +5990,172 @@
 
 (define (build-package-commit-plan-run [plan : BuildPackageCommitPlan])
   (:cold) : ResultBuildPackageCommit
+  (build-package-commit-plan-run-with-rename plan fs.try-rename))
+
+(define (build-package-commit-plan-run-with-rename
+  [plan : BuildPackageCommitPlan]
+  [rename : (-> (& str) (& str) io.ResultIoUnit)])
+  (:cold) : ResultBuildPackageCommit
+  (build-package-commit-plan-run-checked plan rename -1))
+
+;; Only archive publication enables cancellation here. The Linux publisher
+;; runs on the CLI thread, so deferring SIGINT/SIGTERM here preserves normal
+;; signal delivery once the transaction and stage cleanup are finished.
+(cfg
+  (not windows)
+  (define (build-package-publication-signal-bit [signal : i64])
+    (:cold) : i64
+    (unsafe
+      (let
+        [action : (Array i64 4) (make-array i64 4)]
+        (cond
+          [(!= (syscall 13 signal 0 (ptr->int (__tl_array-data action)) 8) 0)
+            -1]
+          [(= (array-ref action 0) 0) (shl 1 (- signal 1))]
+          [else 0])))))
+
+(cfg
+  (not windows)
+  (define (build-package-publication-cancel-enter)
+    (:cold) : i64
+    (unsafe
+      (let
+        [interrupt : i64 (build-package-publication-signal-bit 2)]
+        [terminate : i64 (build-package-publication-signal-bit 15)]
+        ;; Query both dispositions before changing the thread mask.
+        (when (or (< interrupt 0) (< terminate 0)) (return -1))
+        (let
+          [signals : i64 (bit-or interrupt terminate)]
+          [previous : i64 0]
+          (if (=
+            (syscall
+              14
+              0
+              (ptr->int (ptr-addr-of signals))
+              (ptr->int (ptr-addr-of previous))
+              8)
+            0)
+            (bit-and signals (bit-not previous))
+            -1))))))
+
+(cfg
+  (not windows)
+  (define (build-package-publication-cancelled? [added : i64])
+    (:cold) : bool
+    (unsafe
+      (let
+        [pending : i64 0]
+        (or
+          (!= (syscall 127 (ptr->int (ptr-addr-of pending)) 8) 0)
+          (!= (bit-and pending added) 0))))))
+
+(cfg
+  (not windows)
+  (define (build-package-publication-cancel-leave [added : i64])
+    (:cold) : i64
+    (unsafe
+      (let
+        [mask : i64 added]
+        (if (= (syscall 14 1 (ptr->int (ptr-addr-of mask)) 0 8) 0)
+          0
+          1)))))
+
+(cfg
+  windows
+  (define build-package-console-cancel-state : i64
+    0))
+
+(cfg
+  windows
+  (unsafe
+    (extern (build-package-set-console-handler [handler : (Ptr u8)] [add : i32]) : i32 (:symbol "SetConsoleCtrlHandler"))))
+
+(cfg
+  windows
+  (extern (build-package-console-code-page) : u32 (:symbol "GetConsoleCP")))
+(cfg
+  windows
+  (extern build-package-console-cancel-entry (:symbol "tl_build_package_console_cancel") : u8))
+
+;; Windows calls this on a system thread. Bit 1 marks an active publication
+;; and bit 0 records cancellation. The upper bits identify the publication
+;; so a callback suspended after its load cannot cancel a later transaction.
+(cfg
+  windows
+  (define (build-package-console-cancel [event : u32])
+    (:export-symbol "tl_build_package_console_cancel") : i32
+    (unsafe
+      (let
+        [state (ptr-addr-of build-package-console-cancel-state)]
+        [active (atomic-load state)]
+        (if (and (<= event 1) (!= (bit-and active 2) 0))
+          (let
+            [cancelled (bit-or active 1)]
+            [previous (atomic-cas! state active cancelled)]
+            (if (or (= previous active) (= previous cancelled))
+              1
+              0))
+          0)))))
+
+(cfg
+  windows
+  (define (build-package-publication-cancel-enter)
+    (:cold) : i64
+    (unsafe
+      (cond
+        [(= (build-package-console-code-page) 0) 0]
+        [(!=
+            (build-package-set-console-handler
+              (ptr-cast
+                (ptr-addr-of build-package-console-cancel-entry)
+                : (Ptr u8))
+              1)
+            0)
+          (let
+            [state (ptr-addr-of build-package-console-cancel-state)]
+            [active (+ (atomic-load state) 2)]
+            (atomic-store! state active)
+            active)]
+        [else -1]))))
+
+(cfg
+  windows
+  (define (build-package-publication-cancelled? [registered : i64])
+    (:cold) : bool
+    (unsafe
+      (and
+        (!= registered 0)
+        (=
+          (atomic-load (ptr-addr-of build-package-console-cancel-state))
+          (+ registered 1))))))
+
+(cfg
+  windows
+  (define (build-package-publication-cancel-leave [registered : i64])
+    (:cold) : i64
+    (unsafe
+      (if (= registered 0)
+        0
+        (let
+          [removed
+            (build-package-set-console-handler
+              (ptr-cast
+                (ptr-addr-of build-package-console-cancel-entry)
+                : (Ptr u8))
+              0)]
+          [state (ptr-addr-of build-package-console-cancel-state)]
+          [idle (+ registered 2)]
+          [previous (atomic-cas! state registered idle)]
+          ;; If cancellation won the CAS, retire that state too. A handler
+          ;; still installed after a removal failure now passes events on.
+          (when (!= previous registered) (atomic-store! state idle))
+          (cond [(= removed 0) 1] [(= previous (+ registered 1)) 130] [else 0]))))))
+
+(define (build-package-commit-plan-run-checked
+  [plan : BuildPackageCommitPlan]
+  [rename : (-> (& str) (& str) io.ResultIoUnit)]
+  [cancel-mask : i64])
+  (:cold) : ResultBuildPackageCommit
   (match (build-package-commit-plan-preflight plan)
     [(Err message) (Err message (build-package-rollback-disposition-new))]
     [(Ok _)
@@ -5877,14 +6173,13 @@
                 plan.files
                 index)]
             [state : BuildPackageArtifactState
-              (build-package-artifact-file-state
-                (owned_view.compiler-owned-shared-view item.final-path))]
+              (build-package-publication-file-state (& item.final-path))]
             (match state
               [(Clean)
                 (let
                   [from : String item.final-path]
                   [to : String item.backup-path]
-                  (match (fs.try-rename (& from) (& to))
+                  (match (rename (& from) (& to))
                     [(OkIoUnit)
                       (build-package-commit-plan-set-had-old!
                         (owned_view.compiler-owned-shared-view plan)
@@ -5913,32 +6208,30 @@
                 index)]
             [from : String item.staged-path]
             [to : String item.final-path]
-            (match (fs.try-rename (& from) (& to))
-              [(OkIoUnit) (+= installed 1)]
-              [(ErrIoUnit io-error)
-                (set! ok false)
-                (set!
-                  error
-                  (str_cat.str-cat
-                    "build: failed to commit package artifact: "
-                    (io.error-message io-error)))])
+            (unless
+              (string.eq (& from) "")
+              (match (rename (& from) (& to))
+                [(OkIoUnit) unit]
+                [(ErrIoUnit io-error)
+                  (set! ok false)
+                  (set!
+                    error
+                    (str_cat.str-cat
+                      "build: failed to commit package artifact: "
+                      (io.error-message io-error)))]))
+            (when ok (+= installed 1))
             (+= index 1)))
+        ;; The final cancellation check is the commit boundary. Keep all
+        ;; backups until then, including those for retired files.
+        (when
+          (and
+            ok
+            (!= cancel-mask -1)
+            (build-package-publication-cancelled? cancel-mask))
+          (set! ok false)
+          (set! error "build: package archive publication cancelled"))
         (if ok
-          (begin
-            (set! index 0)
-            (while (< index count)
-              (let
-                [item : BuildPackageCommitFile
-                  (owned_view.compiler-owned-array-element-shared-view
-                    plan.files
-                    index)]
-                (if item.had-old
-                  (let
-                    [backup : String item.backup-path]
-                    (fs.try-remove-file-if-exists (& backup)))
-                  io.OkIoUnit)
-                (+= index 1)))
-            (Ok))
+          (Ok)
           (Err
             error
             (build-package-commit-plan-rollback plan installed backed-up))))]))
@@ -6059,6 +6352,8 @@
   [asm-path : String]
   [obj-path : String]
   [artifact-path : String]
+  [pdb-path : String]
+  [retired-pdb : String]
   [fingerprint-path : String]
   [tlci-path : String]
   [tlci-text : String]
@@ -6071,12 +6366,17 @@
     [ok : bool true]
     [error : String ""]
     [plan : BuildPackageCommitPlan (build-package-commit-plan-new)]
+    [staged-pdb : String
+      (if (string.eq (& pdb-path) "")
+        ""
+        (build-package-pdb-path (& stage.artifact)))]
     (if runtime-dirty
       (match (build-package-runtime-output-fingerprint
         input-transcript
         stage.asm
         stage.obj
-        stage.artifact)
+        stage.artifact
+        (& staged-pdb))
         [(Err message)
           (set! ok false)
           (set! error message)]
@@ -6101,6 +6401,23 @@
                   plan
                   (string.copy (& obj-path))
                   (owned_view.compiler-owned-shared-view stage.obj)))
+              (when
+                (not (string.eq (& pdb-path) ""))
+                (set!
+                  plan
+                  (build-package-commit-plan-add
+                    plan
+                    (string.copy (& pdb-path))
+                    staged-pdb)))
+              (when
+                (not (string.eq (& retired-pdb) ""))
+                (set!
+                  plan
+                  (build-package-commit-plan-add-file
+                    plan
+                    retired-pdb
+                    ""
+                    (build-package-pdb-path (& stage.artifact)))))
               (set!
                 plan
                 (build-package-commit-plan-add
@@ -6137,7 +6454,7 @@
             (build-package-commit-error-message message rollback stage.dir))
           1]
         [(Ok)
-          (build-package-clean-stage stage)
+          (when (!= (build-package-clean-stage-checked stage) 0) (return 1))
           (build-runtime-artifacts!
             identity
             "executable"
@@ -6146,6 +6463,7 @@
             (& artifact-path)
             (& fingerprint-path)
             runtime-dirty)
+          (build-artifact! identity "debug-symbols" (& pdb-path) runtime-dirty)
           (build-artifact! identity "tlci" (& tlci-path) tlci-dirty)
           (build-package-announce-freshness
             artifact-path
@@ -6182,6 +6500,20 @@
   (let
     [identity : BuildArtifactIdentity
       (build-artifact-identity (& name) target profile)]
+    [pdb-path : String
+      (if (match target
+        [(Windows) debug]
+        [_ false])
+        (build-package-pdb-path (& artifact-path))
+        "")]
+    [retired-pdb : String
+      (if (and (not debug) (be_facts.compiler-backend-target-windows? target))
+        (let
+          [sibling : String (build-package-pdb-path (& artifact-path))]
+          (if (build-package-file-regular? (string.copy (& sibling)))
+            sibling
+            ""))
+        "")]
     [fingerprint-path : String
       (build-package-runtime-fingerprint-path
         (owned_view.compiler-owned-shared-view artifact-path))]
@@ -6214,15 +6546,18 @@
       [(Ok input-transcript)
         (let
           [runtime-dirty : bool
-            (not
-              (build-package-runtime-assembly-fresh?
-                tools
-                (owned_view.compiler-owned-shared-view input-transcript)
-                (owned_view.compiler-owned-shared-view asm-path)
-                (owned_view.compiler-owned-shared-view obj-path)
-                (owned_view.compiler-owned-shared-view artifact-path)
-                (owned_view.compiler-owned-shared-view fingerprint-path)
-                (owned_view.compiler-owned-shared-view augmented-asm)))]
+            (or
+              (not (string.eq (& retired-pdb) ""))
+              (not
+                (build-package-runtime-assembly-fresh?
+                  tools
+                  (owned_view.compiler-owned-shared-view input-transcript)
+                  (owned_view.compiler-owned-shared-view asm-path)
+                  (owned_view.compiler-owned-shared-view obj-path)
+                  (owned_view.compiler-owned-shared-view artifact-path)
+                  (owned_view.compiler-owned-shared-view fingerprint-path)
+                  (& pdb-path)
+                  (owned_view.compiler-owned-shared-view augmented-asm))))]
           (events.compiler-cache-lookup!
             "package-runtime-assembly"
             (& artifact-path)
@@ -6244,6 +6579,7 @@
                 (& artifact-path)
                 (& fingerprint-path)
                 false)
+              (build-artifact! (& identity) "debug-symbols" (& pdb-path) false)
               (build-artifact! (& identity) "tlci" (& tlci-path) false)
               (build-package-announce-freshness
                 artifact-path
@@ -6253,7 +6589,6 @@
                 announce))
             (match (build-package-stage-paths
               output-dir
-              (string.copy (& name))
               asm-path
               obj-path
               artifact-path
@@ -6283,7 +6618,10 @@
                             (owned_view.compiler-owned-shared-view stage.obj)
                             (owned_view.compiler-owned-shared-view
                               stage.artifact)
-                            link-inputs
+                            (build-package-pdb-link-inputs
+                              link-inputs
+                              (& stage.artifact)
+                              (& pdb-path))
                             (&mut external-fallback))])
                       Ok)]
                   (match runtime-status
@@ -6312,6 +6650,8 @@
                         asm-path
                         obj-path
                         artifact-path
+                        pdb-path
+                        retired-pdb
                         fingerprint-path
                         tlci-path
                         tlci-text
@@ -6685,56 +7025,6 @@
     [(Linux) (cfg windows false true)]
     [(Windows) (cfg windows true false)]))
 
-(cfg
-  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
-  (define (build-package-lib-commit-interface-only!
-    [stage : BuildPackageStagePaths]
-    [tli-path : (& str)]
-    [tlci-path : (& str)]
-    [tlci-text : String]
-    [has-tlci : bool]
-    [tlci-dirty : bool])
-    (:cold) : i64
-    (when
-      tlci-dirty
-      (match (build-package-write-tlci (& stage.tlci) tlci-text)
-        [(Ok) unit]
-        [(Err message)
-          (build-package-clean-stage stage)
-          (events.report-error message)
-          (return 1)]))
-    (let
-      [plan : BuildPackageCommitPlan
-        (build-package-commit-plan-add
-          (build-package-commit-plan-new)
-          (string.copy tli-path)
-          (string.copy (& stage.tli)))]
-      (when
-        tlci-dirty
-        (set!
-          plan
-          (build-package-commit-plan-add
-            plan
-            (string.copy tlci-path)
-            (string.copy (& stage.tlci)))))
-      (compiler_driver_core.compiler-driver-reset-file-state!)
-      (match (build-package-commit-plan-run plan)
-        [(Err message rollback)
-          (build-package-clean-stage-after-rollback
-            (& stage)
-            (owned_view.compiler-owned-shared-view rollback))
-          (events.report-error
-            (build-package-commit-error-message message rollback stage.dir))
-          1]
-        [(Ok)
-          (unless
-            has-tlci
-            (let
-              [_ : io.ResultIoUnit (fs.try-remove-file-if-exists tlci-path)]
-              unit))
-          (build-package-clean-stage stage)
-          0]))))
-
 ;; The expanded program carries owned package paths; the export capture
 ;; selects declarations by the raw source paths of the package source set.
 ;; Generated declarations keep the owned path of the file that expanded them.
@@ -6917,6 +7207,189 @@
                 [(Err message) (BuildPackageLibCode.Failed message)]
                 [(Ok emitted) (BuildPackageLibCode.Emitted emitted)]))])))))
 
+(defenum ResultBuildPackageLibraryPlan
+  (Ok BuildPackageCommitPlan String bool)
+  (Err String))
+
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (define (build-package-lib-prepare-publication
+    [request : (& BuildPackageEmitRequest)]
+    [stage : (& BuildPackageStagePaths)]
+    [input-transcript : String]
+    [fingerprint-path : (& str)]
+    [tlci-text : String]
+    [has-tlci : bool])
+    (:cold) : ResultBuildPackageLibraryPlan
+    (let
+      [tlci-dirty : bool
+        (and
+          has-tlci
+          (not
+            (build-package-file-text-eq?
+              (string.copy (& request.tlci-path))
+              (string.copy (& tlci-text)))))]
+      (when
+        tlci-dirty
+        (match (build-package-write-tlci (& stage.tlci) tlci-text)
+          [(Err message) (return (Err message))]
+          [(Ok) unit]))
+      (let
+        [interface-plan : BuildPackageCommitPlan
+          (build-package-commit-plan-add
+            (build-package-commit-plan-new)
+            (string.copy (& request.tli-path))
+            (string.copy (& stage.tli)))]
+        [plan : BuildPackageCommitPlan
+          (build-package-commit-plan-add-tlci
+            (if request.interface-only
+              interface-plan
+              (build-package-commit-plan-add
+                (build-package-commit-plan-add
+                  interface-plan
+                  (string.copy (& request.asm-path))
+                  (string.copy (& stage.asm)))
+                (string.copy (& request.artifact-path))
+                (string.copy (& stage.artifact))))
+            (& request.tlci-path)
+            (& stage.tlci)
+            has-tlci
+            tlci-dirty)]
+        (when request.interface-only (return (Ok plan "" tlci-dirty)))
+        (match (build-package-lib-output-fingerprint
+          input-transcript
+          (& stage.tli)
+          (& stage.asm)
+          (& stage.artifact)
+          (&
+            (cond
+              [tlci-dirty (string.copy (& stage.tlci))]
+              [has-tlci (string.copy (& request.tlci-path))]
+              [else ""])))
+          [(Err message) (Err message)]
+          [(Ok text digest)
+            (match (build_run_core.source-tool-write-file
+              (& stage.fingerprint)
+              (& text)
+              "build: failed to stage package runtime fingerprint")
+              [(Err message) (Err message)]
+              [(Ok)
+                (Ok
+                  (build-package-commit-plan-add
+                    plan
+                    (string.copy fingerprint-path)
+                    (string.copy (& stage.fingerprint)))
+                  digest
+                  tlci-dirty)])])))))
+
+(defenum ResultBuildPackageLibraryPublication
+  (Ok String bool)
+  (Err String))
+
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (define (build-package-lib-commit-under-lock
+    [request : (& BuildPackageEmitRequest)]
+    [stage : BuildPackageStagePaths]
+    [input-transcript : String]
+    [fingerprint-path : (& str)]
+    [tlci-text : String]
+    [has-tlci : bool]
+    [cancel-mask : i64])
+    (:cold) : ResultBuildPackageLibraryPublication
+    (match (build-package-lib-prepare-publication
+      request
+      (& stage)
+      input-transcript
+      fingerprint-path
+      tlci-text
+      has-tlci)
+      [(Err message)
+        (build-package-clean-stage stage)
+        (Err message)]
+      [(Ok plan digest tlci-dirty)
+        (compiler_driver_core.compiler-driver-reset-file-state!)
+        (match (build-package-commit-plan-run-checked
+          plan
+          fs.try-rename
+          cancel-mask)
+          [(Err message rollback)
+            (build-package-clean-stage-after-rollback
+              (& stage)
+              (owned_view.compiler-owned-shared-view rollback))
+            (Err
+              (build-package-commit-error-message message rollback stage.dir))]
+          [(Ok)
+            (if (= (build-package-clean-stage-checked stage) 0)
+              (Ok digest tlci-dirty)
+              (Err
+                "build: package archive committed with incomplete stage cleanup"))])])))
+
+(cfg
+  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
+  (define (build-package-lib-publish-staged!
+    [request : (& BuildPackageEmitRequest)]
+    [stage : BuildPackageStagePaths]
+    [input-transcript : String]
+    [fingerprint-path : (& str)]
+    [tlci-text : String]
+    [has-tlci : bool])
+    (:cold) : i64
+    ;; The emit attempt holds the profile lock across freshness, staging
+    ;; and publication, for both native targets and interface-only builds.
+    (let
+      [archive? : bool (not request.interface-only)]
+      [cancel-mask : i64
+        (if archive?
+          (build-package-publication-cancel-enter)
+          -1)]
+      [result : ResultBuildPackageLibraryPublication
+        (if (and archive? (= cancel-mask -1))
+          (begin
+            (build-package-clean-stage stage)
+            (Err
+              "build: failed to defer cancellation during archive publication"))
+          (build-package-lib-commit-under-lock
+            request
+            stage
+            input-transcript
+            fingerprint-path
+            tlci-text
+            has-tlci
+            cancel-mask))]
+      (match (& result)
+        [(Err message) (events.report-error (string.copy message))]
+        [_ unit])
+      (let
+        [status : i64
+          (if (= cancel-mask -1)
+            0
+            (build-package-publication-cancel-leave cancel-mask))]
+        (when
+          (= status 1)
+          (events.report-error "build: failed to restore cancellation delivery"))
+        (when (!= status 0) (return status))
+        (match result
+          [(Err _) 1]
+          [(Ok digest tlci-dirty)
+            (build-package-library-artifacts!
+              request
+              (& digest)
+              archive?
+              true
+              has-tlci
+              tlci-dirty)
+            (if archive?
+              (build-package-announce-freshness
+                (string.copy (& request.artifact-path))
+                (if has-tlci
+                  (string.copy (& request.tlci-path))
+                  "")
+                true
+                tlci-dirty
+                request.announce)
+              0)])))))
+
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (define (build-package-lib-finish-archive!
@@ -6928,8 +7401,7 @@
     [target : be_state.CompilerBackendTarget]
     [fingerprint-path : String]
     [tlci-text : String]
-    [has-tlci : bool]
-    [tlci-dirty : bool])
+    [has-tlci : bool])
     (:cold) : i64
     (let
       [combined-asm : text_buf.TextBuf (text_buf.empty)]
@@ -6946,7 +7418,14 @@
                 (let
                   [chunk-text : String (byte_buf.to-string chunk)]
                   (set! combined-asm (text_buf.append combined-asm chunk-text)))]
-              [(io.ErrIoBytes _) unit]))))
+              [(io.ErrIoBytes error)
+                (build-package-lib-clean-mods-dir! (& mods-dir))
+                (build-package-clean-stage stage)
+                (events.report-error
+                  (str_cat.str-cat
+                    "build: cannot read package module assembly: "
+                    (io.error-message error)))
+                (return 1)]))))
       (let
         [asm-text : String (text_buf.render combined-asm)]
         (match (build_run_core.source-tool-write-file
@@ -6976,97 +7455,13 @@
         1]
       [(Ok)
         (build-package-lib-clean-mods-dir! (& mods-dir))
-        (when
-          tlci-dirty
-          (match (build-package-write-tlci (& stage.tlci) tlci-text)
-            [(Ok) unit]
-            [(Err message)
-              (build-package-clean-stage stage)
-              (events.report-error message)
-              (return 1)]))
-        (match (build-package-lib-output-fingerprint
+        (build-package-lib-publish-staged!
+          request
+          stage
           input-transcript
-          (& stage.tli)
-          (& stage.asm)
-          (& stage.artifact)
-          (&
-            (if has-tlci
-              (if tlci-dirty
-                (string.copy (& stage.tlci))
-                (string.copy (& request.tlci-path)))
-              "")))
-          [(Err message)
-            (build-package-clean-stage stage)
-            (events.report-error message)
-            1]
-          [(Ok fp-text)
-            (match (build_run_core.source-tool-write-file
-              (& stage.fingerprint)
-              (& fp-text)
-              "build: failed to stage package runtime fingerprint")
-              [(Err message)
-                (build-package-clean-stage stage)
-                (events.report-error message)
-                1]
-              [(Ok)
-                (let
-                  [plan : BuildPackageCommitPlan
-                    (build-package-commit-plan-add
-                      (build-package-commit-plan-add
-                        (build-package-commit-plan-add
-                          (build-package-commit-plan-add
-                            (build-package-commit-plan-new)
-                            (string.copy (& request.asm-path))
-                            (string.copy (& stage.asm)))
-                          (string.copy (& request.tli-path))
-                          (string.copy (& stage.tli)))
-                        (string.copy (& request.artifact-path))
-                        (string.copy (& stage.artifact)))
-                      (string.copy (& fingerprint-path))
-                      (string.copy (& stage.fingerprint)))]
-                  (when
-                    tlci-dirty
-                    (set!
-                      plan
-                      (build-package-commit-plan-add
-                        plan
-                        (string.copy (& request.tlci-path))
-                        (string.copy (& stage.tlci)))))
-                  (compiler_driver_core.compiler-driver-reset-file-state!)
-                  (match (build-package-commit-plan-run plan)
-                    [(Err message rollback)
-                      (build-package-clean-stage-after-rollback
-                        (& stage)
-                        (owned_view.compiler-owned-shared-view rollback))
-                      (events.report-error
-                        (build-package-commit-error-message
-                          message
-                          rollback
-                          stage.dir))
-                      1]
-                    [(Ok)
-                      (unless
-                        has-tlci
-                        (let
-                          [_ : io.ResultIoUnit
-                            (fs.try-remove-file-if-exists (& request.tlci-path))]
-                          unit))
-                      (build-package-clean-stage stage)
-                      (build-package-library-artifacts!
-                        request
-                        true
-                        true
-                        true
-                        has-tlci
-                        tlci-dirty)
-                      (build-package-announce-freshness
-                        (string.copy (& request.artifact-path))
-                        (if has-tlci
-                          (string.copy (& request.tlci-path))
-                          "")
-                        true
-                        tlci-dirty
-                        request.announce)]))])])])))
+          (& fingerprint-path)
+          tlci-text
+          has-tlci)])))
 
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
@@ -7148,7 +7543,6 @@
         [stage : BuildPackageStagePaths
           (match (build-package-stage-paths-with-tli
             (string.copy (& output-dir))
-            (string.copy (& request.manifest.name))
             (string.copy (& request.asm-path))
             (string.copy (& request.obj-path))
             (string.copy (& request.artifact-path))
@@ -7362,13 +7756,6 @@
                           (match tlci-emitted
                             [(SomeTlci text _) text]
                             [_ ""])]
-                        [tlci-dirty : bool
-                          (and
-                            has-tlci
-                            (not
-                              (build-package-file-text-eq?
-                                (string.copy (& request.tlci-path))
-                                (string.copy (& tlci-text)))))]
                         (match stamped
                           [(Err message)
                             (build-package-lib-clean-mods-dir! (& mods-dir))
@@ -7403,29 +7790,16 @@
                               target
                               fingerprint-path
                               tlci-text
-                              has-tlci
-                              tlci-dirty)]
+                              has-tlci)]
                           [_
                             (build-package-lib-clean-mods-dir! (& mods-dir))
-                            (let
-                              [status : i64
-                                (build-package-lib-commit-interface-only!
-                                  stage
-                                  (& request.tli-path)
-                                  (& request.tlci-path)
-                                  tlci-text
-                                  has-tlci
-                                  tlci-dirty)]
-                              (when
-                                (= status 0)
-                                (build-package-library-artifacts!
-                                  request
-                                  false
-                                  false
-                                  true
-                                  has-tlci
-                                  tlci-dirty))
-                              status)]))]))))])))))
+                            (build-package-lib-publish-staged!
+                              request
+                              stage
+                              ""
+                              ""
+                              tlci-text
+                              has-tlci)]))]))))])))))
 
 (define (build-package-doctest-paths
   [owner : String]
@@ -7542,7 +7916,7 @@
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (define (build-package-library-artifacts!
     [request : (& BuildPackageEmitRequest)]
-    [runtime? : bool]
+    [archive-digest : (& str)]
     [runtime-dirty : bool]
     [tli-dirty : bool]
     [has-tlci : bool]
@@ -7557,13 +7931,26 @@
             (pkg_profile.clone-package-profile
               (& request.resolved.values.profile)))]
         (when
-          runtime?
-          (build-runtime-artifacts!
-            (& identity)
-            "static-library"
-            (& request.asm-path)
-            ""
+          (not (string.eq archive-digest ""))
+          (events.archive-artifact!
+            (& identity.name)
+            (& identity.target)
+            (& identity.profile)
             (& request.artifact-path)
+            runtime-dirty
+            (& build_run_core.source-tool-archive-route)
+            (&
+              (build_run_core.source-tool-archive-profile
+                (be_state.clone-compiler-backend-target (& request.target))))
+            archive-digest)
+          (build-artifact!
+            (& identity)
+            "assembly"
+            (& request.asm-path)
+            runtime-dirty)
+          (build-artifact!
+            (& identity)
+            "runtime-inputs"
             (&
               (build-package-runtime-fingerprint-path
                 (string.copy (& request.artifact-path))))
@@ -7623,6 +8010,10 @@
               [_ (build-package-runtime-scope-release! scope)]))
           result)))))
 
+(define (build-package-profile-lock-path [output-dir : (& str)])
+  (:cold) : String
+  (str_cat.str-cat (string.copy output-dir) ".typelisp-artifact.lock"))
+
 ;; Each package profile shares its artifact names across compiler processes.
 ;; Keep the guard beside the profile directory so clean can remove its outputs.
 ;; Hold it from freshness through publication, with preflight workers between
@@ -7635,8 +8026,7 @@
     (:cold) : ResultBuildPackageEmit
     (let
       [output-dir : String (fs.dirname (& request.artifact-path))]
-      [guard : String
-        (str_cat.str-cat-scoped output-dir ".typelisp-artifact.lock")]
+      [guard : String (build-package-profile-lock-path (& output-dir))]
       [lock : fs.FsFileLock
         (match (fs.file-lock-acquire (& guard))
           [(OkFsFileLock value) value]
@@ -7647,7 +8037,14 @@
                 (io.error-message error)))
             (return (Finished 1))])]
       [result : ResultBuildPackageEmit
-        (build-package-emit-attempt-unlocked request check-closure)]
+        (if (build-mkdir-ok? (& output-dir))
+          (build-package-emit-attempt-unlocked request check-closure)
+          (begin
+            (events.report-error
+              (str_cat.str-cat
+                "build: failed to create package output directory "
+                output-dir))
+            (Finished 1)))]
       (match (fs.file-lock-release lock)
         [(OkIoUnit) result]
         [(ErrIoUnit error)
@@ -7807,48 +8204,50 @@
               (& request.entry-path)
               (load.compiler-load-session-state-tli-stdlib-hydrated?
                 (& scope.state.load-session)))
-            (when
-              (and
-                capture-inputs
-                (not verify-lib-deps?)
-                (> (string.string-length (& input-transcript)) 0)
-                (let
-                  [fresh? : bool
-                    (build-package-lib-fresh?
-                      (string.copy (& input-transcript))
-                      (& request.tli-path)
-                      (& request.asm-path)
+            (let
+              [archive-digest : String
+                (if (and
+                  capture-inputs
+                  (not verify-lib-deps?)
+                  (> (string.string-length (& input-transcript)) 0))
+                  (let
+                    [digest : String
+                      (build-package-lib-fresh-archive-digest
+                        (string.copy (& input-transcript))
+                        (& request.tli-path)
+                        (& request.asm-path)
+                        (& request.artifact-path)
+                        (& request.tlci-path)
+                        (&
+                          (build-package-runtime-fingerprint-path
+                            (string.copy (& request.artifact-path)))))]
+                    (events.compiler-cache-lookup!
+                      "package-library"
                       (& request.artifact-path)
-                      (& request.tlci-path)
-                      (&
-                        (build-package-runtime-fingerprint-path
-                          (string.copy (& request.artifact-path)))))]
-                  (events.compiler-cache-lookup!
-                    "package-library"
-                    (& request.artifact-path)
-                    fresh?)
-                  fresh?))
+                      (not (string.eq (& digest) "")))
+                    digest)
+                  "")]
               (when
-                (events.enabled?)
+                (not (string.eq (& archive-digest) ""))
                 (build-package-library-artifacts!
                   request
-                  true
+                  (& archive-digest)
                   false
                   false
                   (build-package-file-regular?
                     (string.copy (& request.tlci-path)))
-                  false))
-              (return
-                (Finished
-                  (build-package-announce-freshness
-                    (string.copy (& request.artifact-path))
-                    (if (build-package-file-regular?
-                      (string.copy (& request.tlci-path)))
-                      (string.copy (& request.tlci-path))
-                      "")
-                    false
-                    false
-                    request.announce))))
+                  false)
+                (return
+                  (Finished
+                    (build-package-announce-freshness
+                      (string.copy (& request.artifact-path))
+                      (if (build-package-file-regular?
+                        (string.copy (& request.tlci-path)))
+                        (string.copy (& request.tlci-path))
+                        "")
+                      false
+                      false
+                      request.announce)))))
             (when
               check-closure
               (let
@@ -8113,10 +8512,11 @@
       (if (or
         (> (string.string-length compile-context.error) 0)
         (not
-          (build-ensure-package-output-dirs
-            (owned_view.compiler-owned-shared-view manifest-dir)
-            name
-            profile)))
+          (build-mkdir-ok?
+            (&
+              (load.compiler-load-join-root-path
+                (string.copy (& manifest-dir))
+                "target")))))
         (let
           [message : String
             (if (> (string.string-length compile-context.error) 0)

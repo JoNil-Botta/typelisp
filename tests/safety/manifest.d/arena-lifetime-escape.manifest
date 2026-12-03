@@ -153,9 +153,9 @@ arena_invalidate_duplicate_lifetime_reject|check-fail|tests/safety/arena_invalid
 arena_invalidate_lifetime_absent_reject|check-fail|tests/safety/arena_invalidate_lifetime_absent_reject.tl|-|:invalidate lifetime `r` does not appear in the parameter type
 arena_invalidate_reference_reject|check-fail|tests/safety/arena_invalidate_reference_reject.tl|-|:invalidate requires an owned parameter, not a reference
 arena_invalidate_extern_reject|check-fail|tests/safety/arena_invalidate_extern_reject.tl|-|an extern function cannot declare an :invalidate parameter
-arena_invalidate_comptime_reject|check-fail|tests/safety/arena_invalidate_comptime_reject.tl|-|parse: :invalidate requires a runtime parameter
+arena_invalidate_comptime_reject|check-fail|tests/safety/arena_invalidate_comptime_reject.tl|-|error[E0100]: parse: :invalidate requires a runtime parameter
 arena_invalidate_malformed_reject|check-fail|tests/safety/arena_invalidate_malformed_reject.tl|-|parse: malformed :invalidate metadata; expected (:invalidate lifetime)
-arena_invalidate_duplicate_metadata_reject|check-fail|tests/safety/arena_invalidate_duplicate_metadata_reject.tl|-|parse: duplicate :invalidate parameter metadata
+arena_invalidate_duplicate_metadata_reject|check-fail|tests/safety/arena_invalidate_duplicate_metadata_reject.tl|-|error[E0100]: parse: duplicate :invalidate parameter metadata
 arena_invalidate_local_type_reject|check-fail|tests/safety/arena_invalidate_local_type_reject.tl|-|(:invalidate r T) is only valid as a parameter type
 arena_invalidate_function_drop_effect_reject|check-fail|tests/safety/arena_invalidate_function_drop_effect_reject.tl|-|the function types differ in a parameter's :invalidate effect
 arena_invalidate_function_add_effect_reject|check-fail|tests/safety/arena_invalidate_function_add_effect_reject.tl|-|the function types differ in a parameter's :invalidate effect

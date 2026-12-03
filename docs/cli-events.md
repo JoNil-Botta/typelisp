@@ -60,9 +60,12 @@ require a schema version increment.
   publishes `assembly`, `ir`, `pic-fixups` and `tli`. Windows COFF batch compile
   publishes each selected `object` or `assembly` as it is written and the
   `result-plan` after all entries succeed.
-  Scaffolding publishes `package-manifest`, `package-source` and
-  `scaffold-ignore` as each file is written. These records have null target
-  and profile.
+  Scaffolding publishes `package-source`, `scaffold-ignore`, optional
+  `scaffold-readme`, `scaffold-license` and `scaffold-ci` files, then
+  `package-manifest`. These records have null target and profile.
+- **`scaffold-plan`** carries `package`, `artifact_kind` and `path` for
+  each file a successful `new --dry-run` or `init --dry-run` would create,
+  in publication order. Existing files preserved by init are omitted.
 - **`artifact-removed`** carries the removed file or directory's `path`.
   Experiment cleanup reports successful removals in lexical traversal order,
   with each directory following its contents. In a dry run, the removal list
@@ -118,7 +121,9 @@ require a schema version increment.
   `result` of `hit` or `miss` for the archive freshness decision when it is
   evaluated. `package-runtime-assembly` reports the freshness decision for
   assembly and runtime artifacts after assembly emission. For these two caches,
-  `path` is the runtime artifact path. `typecheck-prefix` reports `hits`,
+  `path` is the runtime artifact path. `prebuilt-stdlib` reports `hit` when
+  the build hydrated prebuilt stdlib and `miss` when it used source stdlib.
+  Its `path` is the build entry source. `typecheck-prefix` reports `hits`,
   `misses`, and `stores` from the prefix snapshot cache at the end of a compile
   batch, including a batch that stopped at a failed entry. Its `path` is the
   batch list. The counters have the same scope as `--prefix-cache-stats`.

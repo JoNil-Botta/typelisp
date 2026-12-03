@@ -1227,10 +1227,14 @@
       (match target
         [(Linux) (str_cat.str-cat "lib" (string.copy package-name) ".a")]
         [(Windows) (str_cat.str-cat (string.copy package-name) ".lib")])]
-    [tdir : String (fs.path-join manifest-dir "target")]
-    [pdir : String
-      (fs.path-join (& tdir) (& (pkg_profile.package-profile-name profile)))]
-    (fs.path-join (& pdir) (& file))))
+    ;; Match the graph's path spelling so hydration can reuse its archive.
+    (compiler_load.compiler-load-join-root-path
+      (compiler_load.compiler-load-join-root-path
+        (compiler_load.compiler-load-join-root-path
+          (string.copy manifest-dir)
+          "target")
+        (pkg_profile.package-profile-name profile))
+      file)))
 
 (defenum ResultTliPackageCatalogOpen
   (Ok)
@@ -1729,12 +1733,10 @@
     [lib : String (fs.path-join root "lib")]
     (fs.path-join (& lib) target)))
 
-(define (tli-sysroot-bundle-exists? [dir : (& str)]) : bool
-  (let
-    [path : String (tli-sysroot-bundle-path dir)]
-    (match (fs.try-file-kind (& path))
-      [(OkFsFileKind kind) (fs.file-kind-regular? kind)]
-      [_ false])))
+(define (tli-sysroot-target-present? [dir : (& str)]) : bool
+  (match (fs.try-file-kind-no-follow dir)
+    [(OkFsFileKind _) true]
+    [(ErrFsFileKind error) (not (io.error-not-found? error))]))
 
 ;; Explicit selection is authoritative, including when its bundle is missing.
 ;; Probe neighboring installations in order only when selection is automatic.
@@ -1742,7 +1744,8 @@
   [options : (& cli.TliSysrootOptions)]
   [environment : (& str)]
   [executable : (& str)]
-  [target : (& str)]) : TliSysroot
+  [target : (& str)]
+  [cross-target? : bool]) : TliSysroot
   (cond
     [options.disabled Disabled]
     [(> (string.string-length (& options.explicit-root)) 0)
@@ -1755,18 +1758,22 @@
           target))]
     [(string.eq environment "none") Disabled]
     [(> (string.string-length environment) 0)
-      (Found (tli-sysroot-target-dir environment target))]
+      (let
+        [dir : String (tli-sysroot-target-dir environment target)]
+        (if (or (not cross-target?) (tli-sysroot-target-present? (& dir)))
+          (Found dir)
+          Missing))]
     [(= (string.string-length executable) 0) Missing]
     [else
       (let
         [exe-dir : String (fs.dirname executable)]
         [nearby : String (tli-sysroot-target-dir (& exe-dir) target)]
-        (if (tli-sysroot-bundle-exists? (& nearby))
+        (if (tli-sysroot-target-present? (& nearby))
           (Found nearby)
           (let
             [parent : String (fs.dirname (& exe-dir))]
             [adjacent : String (tli-sysroot-target-dir (& parent) target)]
-            (if (tli-sysroot-bundle-exists? (& adjacent))
+            (if (tli-sysroot-target-present? (& adjacent))
               (Found adjacent)
               Missing))))]))
 
@@ -1783,7 +1790,15 @@
         (= (string.string-length (& environment)) 0))
         (string.copy (& options.image-path))
         "")]
-    (tli-sysroot-resolve options (& environment) (& exe) (& triple))))
+    (tli-sysroot-resolve
+      options
+      (& environment)
+      (& exe)
+      (& triple)
+      (not
+        (tli-sysroot-target-eq?
+          (& target)
+          (target_cfg.compiler-target-cfg-host))))))
 
 (defenum TliInspectSysroot
   (Path String String)
@@ -2004,7 +2019,10 @@
         [path : String (tli-sysroot-bundle-path (& dir))]
         [triple : String (tli-sysroot-target-triple target)]
         [message : String
-          (match (tli-sysroot-directory (& path) (& triple) false)
+          (match (tli-sysroot-directory
+            (& path)
+            (& triple)
+            (tli-sysroot-options-explicit? options))
             [(Err error) error]
             [(Ok directory)
               (let

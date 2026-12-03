@@ -3842,11 +3842,7 @@
     [value : ctfe.CompilerCtfeValue]
     [field-id : i64]
     [expr : (& expr ast.AstExpr)]) : bool
-    (match (ctfe.ctfe-eval-struct-get-value
-      (& value)
-      field-id
-      (& (ctfe.ctfe-expr-shared-view expr))
-      7)
+    (match (ctfe.ctfe-eval-struct-get-value (& value) field-id expr 7)
       [(Ok _ next-fuel) (= next-fuel 7)]
       [(Err _) false])))
 

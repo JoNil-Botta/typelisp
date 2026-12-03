@@ -1,0 +1,4 @@
+(package
+  (name "cross_dep")
+  (version "1")
+  (kind staticlib))

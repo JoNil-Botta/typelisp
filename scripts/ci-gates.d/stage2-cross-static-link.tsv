@@ -1,0 +1,2 @@
+id	priority	hosts	label	needs	compiler	memory	locks	command	linux_lane	windows_lane	input_classes	input_reason
+stage2-cross-static-link	32	all	Toolchain-free cross-builds with adjacent host sysroot	bootstrap-compiler	stage2	4608	-	scripts/verify-cross-static-link.sh	linux-2	windows-2	compiler,stdlib,corpus	Isolates the staged host installation and verifies opposite-target source, archive and executable builds.

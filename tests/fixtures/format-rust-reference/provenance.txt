@@ -1,4 +1,4 @@
 rustc 1.98.0 (88d9e12ae 2026-08-18)
 38972377f3813ea5df508e6e7a89e0410bc4970f841d6497d100d950fff677c0  scripts/generate-format-rust-reference.sh
-4c16e2cdb4d0a10a1234679b3c158495fad6e2157a9a3bc1adfe81cfdf4a8c2e  tests/fixtures/format-rust-reference/reference.rs
+5ad4efbbbd7e051a357feca54de741b9e70a9a2ebac9e9dc194ff34169b8867d  tests/fixtures/format-rust-reference/reference.rs
 fb161cc6e9f53c1e249ba85b3c68a539365dea51b1ba1e9bfac7c0c8dc6e459a  tests/fixtures/format-rust-reference/compile-probes.tsv

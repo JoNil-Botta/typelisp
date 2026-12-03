@@ -1,0 +1,1 @@
+self_compile/compile_cli_opt1	+4730.920	Self-compilation now includes scaffold planning, recovery and directory-handle-based file creation on both hosts. CI measured 118315948837 Ir against 117758841179 Ir from base reference run 47086375588, a delta of +557107658 Ir.

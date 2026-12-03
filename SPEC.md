@@ -4863,8 +4863,10 @@ type:
 Field-level cleanup metadata is accepted only inside a cleanup-owning struct,
 which may also contain ordinary fields with no cleanup marker. Every
 cleanup-required field must have `(:cleanup ...)`; every cleanup-owning
-aggregate field must have `(:owned)`; a field may not specify both. Field
-metadata is part of the owning contract, not layout, and is incompatible with
+aggregate field must have `(:owned)`; a field may not specify both. A field
+with no cleanup marker is not cleaned, so it may not hold an obligation
+through a box, an array or a tuple either; the same holds for enum payloads.
+Field metadata is part of the owning contract, not layout, and is incompatible with
 `(:repr c)` in v1: a C ABI struct cannot own cleanup-required resources.
 
 Cleanup for a struct value is deterministic. When the owner scope cleans a

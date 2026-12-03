@@ -59,17 +59,9 @@
   [collections : be_state.CompilerBackendProgramCollections]) : be_state.BackendSymbolSeq
   (compiler-backend-symbol-set-list collections.functions))
 
-(define (compiler-backend-program-collections-references
-  [collections : be_state.CompilerBackendProgramCollections]) : be_state.BackendSymbolSeq
-  (compiler-backend-symbol-set-list collections.references))
-
 (define (compiler-backend-program-collections-strings
   [collections : be_state.CompilerBackendProgramCollections]) : be_state.BackendStringSeq
   (compiler-backend-string-set-list collections.strings))
-
-(define (compiler-backend-program-collections-str-descs
-  [collections : be_state.CompilerBackendProgramCollections]) : be_state.BackendStringSeq
-  (compiler-backend-string-set-list collections.str-descs))
 
 (define (compiler-backend-program-collections-floats
   [collections : be_state.CompilerBackendProgramCollections]) : be_state.BackendFloatSeq
@@ -82,14 +74,6 @@
 (define (compiler-backend-program-collections-uses-avx2-i64-lane-id?
   [collections : (& collections be_state.CompilerBackendProgramCollections)]) : bool
   collections.uses-avx2-i64-lane-id)
-
-(define (compiler-backend-program-collections-uses-f64-neg?
-  [collections : (& collections be_state.CompilerBackendProgramCollections)]) : bool
-  collections.uses-f64-neg)
-
-(define (compiler-backend-program-collections-uses-f32-neg?
-  [collections : be_state.CompilerBackendProgramCollections]) : bool
-  collections.uses-f32-neg)
 
 (define (compiler-backend-collect-function-collections
   [collections : be_state.CompilerBackendProgramCollections]
@@ -1004,13 +988,13 @@
       (str_cat.str-cat len-text "\n"))))
 
 (define (compiler-backend-emit-bytes-entries-into
-  [items : be_state.BackendStringSeq]
+  [items : (& items be_state.BackendStringSeq)]
   [index : i64]
   [buf : text_buf.TextBuf]) : text_buf.TextBuf
   (if (>= index items.len)
     buf
     (compiler-backend-emit-bytes-entries-into
-      (be_state.compiler-backend-global-shared-view items)
+      items
       (+ index 1)
       (compiler-backend-emit-bytes-entry-into
         (be_state.compiler-backend-global-array-element-shared-view
@@ -1040,13 +1024,6 @@
       (string.int->string
         (cast (be_state.compiler-backend-float-payload-bits ty bits) : i64))
       "\n")))
-
-(define (compiler-backend-float-object-data
-  [ty : (& compiler_ast_types.AstType)]
-  [bits : u64]) : cobj.CompilerObjectDataRecord
-  (if (be_state.compiler-backend-f64-type? ty)
-    (F64 bits)
-    (F32 (be_state.compiler-backend-float-payload-bits ty bits))))
 
 (define (compiler-backend-emit-float-entry
   [ty : compiler_ast_types.AstType]
@@ -1448,7 +1425,7 @@
 (define (compiler-backend-emit-globals-buffer-from
   [type-segment-bases : i64]
   [target : be_state.CompilerBackendTarget]
-  [globals : compiler_ir_types.CompilerIrGlobalSeq]
+  [globals : (& globals compiler_ir_types.CompilerIrGlobalSeq)]
   [buf : text_buf.TextBuf]
   [program-index : be_state.CompilerBackendProgramIndex]
   [index : i64]) : be_state.ResultCompilerBackendBuffer
@@ -1473,7 +1450,7 @@
 (define (compiler-backend-emit-globals-buffer-into
   [type-segment-bases : i64]
   [target : be_state.CompilerBackendTarget]
-  [globals : compiler_ir_types.CompilerIrGlobalSeq]
+  [globals : (& globals compiler_ir_types.CompilerIrGlobalSeq)]
   [buf : text_buf.TextBuf]
   [program-index : be_state.CompilerBackendProgramIndex]) : be_state.ResultCompilerBackendBuffer
   (compiler-backend-emit-globals-buffer-from
@@ -1684,7 +1661,7 @@
 
 (define (compiler-backend-function-seq-defines-runtime-prelude-helper?
   [backend-state : be_state.CompilerBackendState]
-  [functions : compiler_ir_types.CompilerIrFunctionSeq]
+  [functions : (& functions compiler_ir_types.CompilerIrFunctionSeq)]
   [helper : String]) : bool
   (compiler-backend-function-seq-defines-runtime-prelude-helper-from?
     backend-state
@@ -1693,7 +1670,7 @@
 
 (define (compiler-backend-function-seq-defines-runtime-prelude-helper-from?
   [backend-state : be_state.CompilerBackendState]
-  [functions : compiler_ir_types.CompilerIrFunctionSeq]
+  [functions : (& functions compiler_ir_types.CompilerIrFunctionSeq)]
   [helper : String]) : bool
   (for [index
     (iterator.range
@@ -1843,12 +1820,12 @@
 
 (define (compiler-backend-runtime-index-functions
   [index : be_state.CompilerBackendRuntimeIndex]
-  [functions : compiler_ir_types.CompilerIrFunctionSeq]) : be_state.CompilerBackendRuntimeIndex
+  [functions : (& functions compiler_ir_types.CompilerIrFunctionSeq)]) : be_state.CompilerBackendRuntimeIndex
   (compiler-backend-runtime-index-function-seq index functions 0))
 
 (define (compiler-backend-runtime-index-function-seq
   [index : be_state.CompilerBackendRuntimeIndex]
-  [functions : compiler_ir_types.CompilerIrFunctionSeq]
+  [functions : (& functions compiler_ir_types.CompilerIrFunctionSeq)]
   [seq-index : i64]) : be_state.CompilerBackendRuntimeIndex
   (if (>=
     seq-index
@@ -1866,13 +1843,13 @@
 (define (compiler-backend-runtime-index-externs
   [backend-state : be_state.CompilerBackendState]
   [index : be_state.CompilerBackendRuntimeIndex]
-  [externs : compiler_ir_types.CompilerIrExternSeq]) : be_state.CompilerBackendRuntimeIndex
+  [externs : (& externs compiler_ir_types.CompilerIrExternSeq)]) : be_state.CompilerBackendRuntimeIndex
   (compiler-backend-runtime-index-extern-seq backend-state index externs 0))
 
 (define (compiler-backend-runtime-index-extern-seq
   [backend-state : be_state.CompilerBackendState]
   [index : be_state.CompilerBackendRuntimeIndex]
-  [externs : compiler_ir_types.CompilerIrExternSeq]
+  [externs : (& externs compiler_ir_types.CompilerIrExternSeq)]
   [seq-index : i64]) : be_state.CompilerBackendRuntimeIndex
   (if (>= seq-index (compiler_ir_types.compiler-ir-extern-seq-count externs))
     index
@@ -1903,12 +1880,12 @@
 
 (define (compiler-backend-runtime-index-arena-debug-call-links
   [index : be_state.CompilerBackendRuntimeIndex]
-  [externs : compiler_ir_types.CompilerIrExternSeq]) : be_state.CompilerBackendRuntimeIndex
+  [externs : (& externs compiler_ir_types.CompilerIrExternSeq)]) : be_state.CompilerBackendRuntimeIndex
   (compiler-backend-runtime-index-arena-debug-call-link-seq index externs 0))
 
 (define (compiler-backend-runtime-index-arena-debug-call-link-seq
   [index : be_state.CompilerBackendRuntimeIndex]
-  [externs : compiler_ir_types.CompilerIrExternSeq]
+  [externs : (& externs compiler_ir_types.CompilerIrExternSeq)]
   [seq-index : i64]) : be_state.CompilerBackendRuntimeIndex
   (if (>= seq-index (compiler_ir_types.compiler-ir-extern-seq-count externs))
     index
@@ -1929,27 +1906,24 @@
 
 (define (compiler-backend-runtime-index
   [backend-state : be_state.CompilerBackendState]
-  [functions : compiler_ir_types.CompilerIrFunctionSeq]
-  [externs : compiler_ir_types.CompilerIrExternSeq]) : be_state.CompilerBackendRuntimeIndex
+  [functions : (& functions compiler_ir_types.CompilerIrFunctionSeq)]
+  [externs : (& externs compiler_ir_types.CompilerIrExternSeq)]) : be_state.CompilerBackendRuntimeIndex
   (compiler-backend-runtime-index-arena-debug-call-links
     (compiler-backend-runtime-index-functions
       (compiler-backend-runtime-index-externs
         backend-state
         (compiler-backend-runtime-index-empty)
-        (be_state.compiler-backend-global-shared-view externs))
+        externs)
       functions)
     externs))
 
 (define (compiler-backend-runtime-plan-with-index-for-with-backend-state
   [backend-state : be_state.CompilerBackendState]
-  [functions : compiler_ir_types.CompilerIrFunctionSeq]
+  [functions : (& functions compiler_ir_types.CompilerIrFunctionSeq)]
   [externs : compiler_ir_types.CompilerIrExternSeq]) : be_state.ResultBackendRuntimePlanWithIndex
   (let
     [index : be_state.CompilerBackendRuntimeIndex
-      (compiler-backend-runtime-index
-        backend-state
-        (be_state.compiler-backend-global-shared-view functions)
-        externs)]
+      (compiler-backend-runtime-index backend-state functions externs)]
     [defines-alloc : bool
       (or
         (compiler-backend-runtime-index-defines?
@@ -1990,30 +1964,30 @@
     [provides-substring : bool
       (compiler-backend-function-seq-defines-runtime-prelude-helper?
         backend-state
-        (be_state.compiler-backend-global-shared-view functions)
+        functions
         "substring")]
     [provides-str-view : bool
       (compiler-backend-function-seq-defines-runtime-prelude-helper?
         backend-state
-        (be_state.compiler-backend-global-shared-view functions)
+        functions
         "str-view")]
     [provides-concat : bool
       (be_state.backend-or4
         (compiler-backend-function-seq-defines-runtime-prelude-helper?
           backend-state
-          (be_state.compiler-backend-global-shared-view functions)
+          functions
           "string-concat")
         (compiler-backend-function-seq-defines-runtime-prelude-helper?
           backend-state
-          (be_state.compiler-backend-global-shared-view functions)
+          functions
           "string-concat3")
         (compiler-backend-function-seq-defines-runtime-prelude-helper?
           backend-state
-          (be_state.compiler-backend-global-shared-view functions)
+          functions
           "string-concat4")
         (compiler-backend-function-seq-defines-runtime-prelude-helper?
           backend-state
-          (be_state.compiler-backend-global-shared-view functions)
+          functions
           "string-concat5"))]
     [provides-int-to-string : bool
       (compiler-backend-function-seq-defines-runtime-prelude-helper?
@@ -2262,7 +2236,7 @@
 
 (define (compiler-backend-emit-externs-into
   [backend-state : be_state.CompilerBackendState]
-  [externs : compiler_ir_types.CompilerIrExternSeq]
+  [externs : (& externs compiler_ir_types.CompilerIrExternSeq)]
   [plan : be_state.CompilerBackendRuntimePlan]
   [runtime-index : be_state.CompilerBackendRuntimeIndex]
   [referenced-functions : be_state.BackendSymbolSeq]
@@ -2623,10 +2597,8 @@
 ;; build the entry itself sits in `.text.typelisp_runtime` (the debug trailer
 ;; parks the runtime there), and `. - _tl_start` spanning two sections is not
 ;; an assemble-time constant.
-(define compiler-backend-entry-type-directive : String
-  "    .type _tl_start,@function\n")
-(define compiler-backend-entry-size-directive : String
-  "    .size _tl_start, . - _tl_start\n")
+(define (compiler-backend-entry-label) : String
+  "    .type _tl_start,@function\n_tl_start:\n")
 
 ;; Run main on a fresh 1 GiB mmap'd stack, then exit(main()). The compiler
 ;; recurses far deeper than the default 8 MiB stack rlimit allows -- type-directed
@@ -3268,9 +3240,8 @@
     movq $60, %rax
     syscall
 "
-      (be_state.compiler-backend-string-shared-view
-        (& compiler-backend-entry-size-directive))
-      "    .section .rodata
+      "    .size _tl_start, . - _tl_start
+    .section .rodata
 .L_tl_main_stack_mmap_error:
     .ascii \"tl: main-stack reservation failed\\n\"
     .text
@@ -3326,9 +3297,7 @@
             (LinuxStartupPrefix))
           (LinuxX64)
           (str_cat.str-cat
-            (be_state.compiler-backend-string-shared-view
-              (& compiler-backend-entry-type-directive))
-            "_tl_start:\n"
+            (compiler-backend-entry-label)
             null-arena-init-asm
             startup-profile-asm
             "    movq (%rsp), %rax\n"
@@ -3354,9 +3323,7 @@
             (LinuxStartupPrefix))
           (LinuxX64)
           (str_cat.str-cat
-            (be_state.compiler-backend-string-shared-view
-              (& compiler-backend-entry-type-directive))
-            "_tl_start:\n"
+            (compiler-backend-entry-label)
             null-arena-init-asm
             startup-profile-asm
             "    call tl_thread_init\n"))
@@ -3394,7 +3361,7 @@
   [type-segment-bases : i64]
   [target : be_state.CompilerBackendTarget]
   [functions : compiler_ir_types.CompilerIrFunctionSeq]
-  [externs : compiler_ir_types.CompilerIrExternSeq]
+  [externs : (& externs compiler_ir_types.CompilerIrExternSeq)]
   [plan : be_state.CompilerBackendRuntimePlan]
   [runtime-features : runtime_common.CompilerBackendRuntimeFeatures]
   [program-index : be_state.CompilerBackendProgramIndex]
@@ -3486,7 +3453,7 @@
                   (be_facts.compiler-backend-emit-closure-descriptors-into
                     closure-names
                     (be_state.compiler-backend-global-shared-view functions)
-                    (be_state.compiler-backend-global-shared-view externs)
+                    (owned_view.compiler-owned-reference-shared-view externs)
                     program-index
                     target
                     lane-id-buf)]
@@ -3599,7 +3566,7 @@
 (define (compiler-backend-emit-globals-and-collections
   [type-segment-bases : i64]
   [target : be_state.CompilerBackendTarget]
-  [globals : compiler_ir_types.CompilerIrGlobalSeq]
+  [globals : (& globals compiler_ir_types.CompilerIrGlobalSeq)]
   [functions : compiler_ir_types.CompilerIrFunctionSeq]
   [externs : (& externs compiler_ir_types.CompilerIrExternSeq)]
   [program-index : be_state.CompilerBackendProgramIndex]) : ResultCompilerBackendGlobalsAndCollections
@@ -3607,11 +3574,11 @@
     [_inline-aggregates : unit
       (compiler-backend-publish-global-storage!
         program-index.backend-state
-        (& globals)
+        globals
         externs)]
     [collections : be_state.CompilerBackendProgramCollections
       (compiler-backend-collect-program-collections
-        (be_state.compiler-backend-global-shared-view globals)
+        (owned_view.compiler-owned-reference-shared-view globals)
         functions)]
     ;; W3(c): the walk above is the whole-program cell-writer scan. Publishing
     ;; here -- before any function is planned -- is what makes a frozen global's

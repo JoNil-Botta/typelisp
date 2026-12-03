@@ -178,6 +178,10 @@ predicate	stdlib/net_windows_winsock.tl	windows	target
 predicate	stdlib/option.tl	test	evidence
 predicate	stdlib/process.tl	windows	target
 predicate	stdlib/process_borrowed.tl	test	evidence
+predicate	stdlib/process_harness.tl	linux	target
+predicate	stdlib/process_harness.tl	windows	target
+predicate	stdlib/process_harness_record.tl	linux	target
+predicate	stdlib/process_harness_record.tl	windows	target
 predicate	stdlib/process_runtime.tl	process-linux-test-hooks	evidence
 predicate	stdlib/process_runtime.tl	process-windows-test-hooks	evidence
 predicate	stdlib/process_runtime.tl	windows	target
@@ -206,6 +210,7 @@ predicate	stdlib/thread.tl	compiler-backtrace	production
 predicate	stdlib/thread.tl	linux	target
 predicate	stdlib/thread.tl	windows	target
 predicate	stdlib/time.tl	windows	target
+predicate	stdlib/tls_record.tl	test	evidence
 predicate	stdlib/tls_schedule.tl	test	evidence
 predicate	stdlib/vector.tl	compiler-reborrow-bound	compiler-implied
 source	stdlib/arena.tl
@@ -275,11 +280,13 @@ source	stdlib/net.tl
 source	stdlib/net/dns/wire.tl
 source	stdlib/net/dns_name.tl
 source	stdlib/net/http_auth.tl
+source	stdlib/net/http_auth_wire.tl
 source	stdlib/net/http_body_decode.tl
 source	stdlib/net/http_body_encode.tl
 source	stdlib/net/http_collect.tl
 source	stdlib/net/http_exchange.tl
 source	stdlib/net/http_head_codec.tl
+source	stdlib/net/http_origin_auth.tl
 source	stdlib/net/http_redirect.tl
 source	stdlib/net/http_trailer.tl
 source	stdlib/net/http_trailer_policy.tl
@@ -306,6 +313,8 @@ source	stdlib/option.tl
 source	stdlib/pem.tl
 source	stdlib/process.tl
 source	stdlib/process_borrowed.tl
+source	stdlib/process_harness.tl
+source	stdlib/process_harness_record.tl
 source	stdlib/process_runtime.tl
 source	stdlib/profile.tl
 source	stdlib/queue.tl
@@ -315,7 +324,13 @@ source	stdlib/runtime.tl
 source	stdlib/serialize.tl
 source	stdlib/set.tl
 source	stdlib/sort.tl
+source	stdlib/ssh_channel_bodies.tl
+source	stdlib/ssh_codec.tl
+source	stdlib/ssh_kex.tl
+source	stdlib/ssh_key_blob.tl
 source	stdlib/ssh_known_hosts_parse.tl
+source	stdlib/ssh_message_fields.tl
+source	stdlib/ssh_userauth.tl
 source	stdlib/ssh_wire_core.tl
 source	stdlib/str_cat.tl
 source	stdlib/str_cat_runtime.tl
@@ -329,6 +344,7 @@ source	stdlib/text_buf_borrowed.tl
 source	stdlib/text_buf_family.tl
 source	stdlib/thread.tl
 source	stdlib/time.tl
+source	stdlib/tls_record.tl
 source	stdlib/tls_schedule.tl
 source	stdlib/vector.tl
 source	stdlib/x509.tl
@@ -506,6 +522,8 @@ call	macro:stdlib.core_macros/for	function:stdlib.comptime/comptime-error
 call	macro:stdlib.core_macros/for	function:stdlib.comptime/expr-begin-unit
 call	macro:stdlib.core_macros/for	function:stdlib.comptime/expr-binding-clause-has-type?
 call	macro:stdlib.core_macros/for	function:stdlib.comptime/expr-binding-clause-init
+call	macro:stdlib.core_macros/for	function:stdlib.comptime/expr-binding-clause-list-nth
+call	macro:stdlib.core_macros/for	function:stdlib.comptime/expr-binding-clause-name
 call	macro:stdlib.core_macros/for	function:stdlib.comptime/expr-binding-clause-type
 call	macro:stdlib.core_macros/for	function:stdlib.comptime/expr-bool
 call	macro:stdlib.core_macros/for	function:stdlib.comptime/expr-for-owned-state
@@ -1355,15 +1373,15 @@ unresolved-call	macro:stdlib.clone/clone-value	unknown@568:25
 unresolved-call	macro:stdlib.clone/gen-clone	unknown@948:16
 unresolved-call	macro:stdlib.clone/gen-clone	unknown@956:10
 unresolved-call	macro:stdlib.clone/gen-clone	unknown@960:12
-unresolved-call	macro:stdlib.core_macros/for	unknown@1229:32
-unresolved-call	macro:stdlib.core_macros/for	unknown@1234:34
-unresolved-call	macro:stdlib.core_macros/for	unknown@682:32
-unresolved-call	macro:stdlib.core_macros/for	unknown@692:32
-unresolved-call	macro:stdlib.core_macros/for	unknown@697:28
-unresolved-call	macro:stdlib.core_macros/for	unknown@718:38
-unresolved-call	macro:stdlib.core_macros/for	unknown@722:40
-unresolved-call	macro:stdlib.core_macros/for	unknown@723:40
-unresolved-call	macro:stdlib.core_macros/for	unknown@833:28
+unresolved-call	macro:stdlib.core_macros/for	unknown@1248:32
+unresolved-call	macro:stdlib.core_macros/for	unknown@1253:34
+unresolved-call	macro:stdlib.core_macros/for	unknown@701:32
+unresolved-call	macro:stdlib.core_macros/for	unknown@711:32
+unresolved-call	macro:stdlib.core_macros/for	unknown@716:28
+unresolved-call	macro:stdlib.core_macros/for	unknown@737:38
+unresolved-call	macro:stdlib.core_macros/for	unknown@741:40
+unresolved-call	macro:stdlib.core_macros/for	unknown@742:40
+unresolved-call	macro:stdlib.core_macros/for	unknown@852:28
 unresolved-call	macro:stdlib.eq/enum-eq-dispatch	unknown@220:30
 unresolved-call	macro:stdlib.eq/enum-eq-payloads	unknown@176:34
 unresolved-call	macro:stdlib.eq/eq	unknown@526:13

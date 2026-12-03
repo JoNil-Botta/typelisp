@@ -222,8 +222,9 @@ or external runtime orchestration. Pure stdlib API coverage that can run through
   completion/error/pause classification, forged tokens and unsound buffers.
   Off Windows the slot machinery runs on scripted host calls with fake
   handles: a busy attempt and one `WaitNamedPipeW` pause, peer ids, a pending
-  read completing over two slices, count corruption poisoning a slot, a failed
-  or corrupt pause, close canceling a pending operation and keeping storage
+  read completing over two slices, count corruption and a completion larger
+  than the polling buffer poisoning a slot, the busy name crossing to a pause
+  only under ownership of its cell, a failed or corrupt pause, close canceling a pending operation and keeping storage
   that never completes, a lost handle never closed, and construction failures
   releasing each handle once. On Windows the server is a test-only
   `CreateNamedPipeW` instance in this process: real peer ids, every read/write

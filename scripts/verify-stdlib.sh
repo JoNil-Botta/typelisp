@@ -239,6 +239,7 @@ json.tl
 local_ipc.tl
 local_ipc_fake.tl
 local_ipc_linux.tl
+local_ipc_slots.tl
 local_ipc_windows.tl
 net.tl
 net_fake.tl

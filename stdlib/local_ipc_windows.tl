@@ -21,9 +21,10 @@
 ;# 1..`local_ipc.wait-slice-ms` milliseconds under the caller's deadline. Zero
 ;# (the server's default) and the infinite sentinel are never passed.
 ;#
-;# A connected pipe lives in a process-wide table of `slot-capacity` slots with
-;# its own manual-reset event and one OS allocation holding the `OVERLAPPED`
-;# and a `local_ipc.transfer-max`-byte staging area. The contract sees only a
+;# A connected pipe lives in this adapter's `stdlib.local_ipc_slots` table of
+;# `slots.slot-capacity` slots with its own manual-reset event and one OS
+;# allocation holding the `OVERLAPPED` and a `local_ipc.transfer-max`-byte
+;# staging area. The contract sees only a
 ;# token encoding a slot and that slot's generation; every operation validates
 ;# the token and holds the slot exclusively across its host calls, so a stale
 ;# or forged token never reaches a handle, a concurrent caller gets `Busy`, and
@@ -51,6 +52,7 @@
 ;# which is `UnsupportedTarget`.
 (import stdlib.byte_buf)
 (import stdlib.local_ipc)
+(import stdlib.local_ipc_slots as slots)
 (import stdlib.string)
 (import stdlib.time)
 
@@ -639,59 +641,6 @@
         units)
       -1)))
 
-;: Slots in the pipe table: the most connections a process holds at once.
-(define slot-capacity : i64
-  256)
-
-;: Words per slot: 0 state, 1 pipe, 2 event, 3 allocation, 4 leases, 5 poison,
-;: 6 pending kind, 7 pending byte count.
-(define slot-words : i64
-  8)
-
-;: Slot states, the low three bits of the state word; the other bits hold the
-;: slot's generation. Free and reserved slots own nothing; a live slot can be
-;: leased; a closing slot waits for its lease; exactly one party claims the
-;: close; a retired slot exhausted its generations.
-(define state-free : i64
-  0)
-
-;: See `state-free`.
-(define state-reserved : i64
-  1)
-
-;: See `state-free`.
-(define state-live : i64
-  2)
-
-;: See `state-free`.
-(define state-closing : i64
-  3)
-
-;: See `state-free`.
-(define state-close-claimed : i64
-  4)
-
-;: See `state-free`.
-(define state-retired : i64
-  5)
-
-;: Largest generation, so a token stays below 2^63.
-(define generation-max : i64
-  18014398509481984)
-
-;: Poison: none; the pipe is still ours but its results are corrupt; the pipe
-;: handle is not valid any more and must never be closed.
-(define poison-none : i64
-  0)
-
-;: See `poison-none`.
-(define poison-corrupt : i64
-  1)
-
-;: See `poison-none`.
-(define poison-lost : i64
-  2)
-
 ;: Pending kinds: no operation in flight, a read, a write.
 (define pending-none : i64
   0)
@@ -708,238 +657,42 @@
 (define close-drain-slices : i64
   20)
 
-;: Word storage of the pipe table, allocated once for the process.
-(define slot-table : (__tl_dyn-array i64)
-  (__tl_make-array i64 (* slot-capacity slot-words)))
-
-;: Slot word indexes.
-(define word-state : i64
+;: Payload words of a slot: the pipe, its event, its allocation, the pending
+;: kind and the pending byte count.
+(define word-pipe : i64
   0)
 
-;: See `word-state`.
-(define word-pipe : i64
+;: See `word-pipe`.
+(define word-event : i64
   1)
 
-;: See `word-state`.
-(define word-event : i64
+;: See `word-pipe`.
+(define word-block : i64
   2)
 
-;: See `word-state`.
-(define word-block : i64
+;: See `word-pipe`.
+(define word-pending : i64
   3)
 
-;: See `word-state`.
-(define word-leases : i64
+;: See `word-pipe`.
+(define word-requested : i64
   4)
 
-;: See `word-state`.
-(define word-poison : i64
-  5)
+;: This adapter's pipe table.
+(define pipe-table : slots.SlotTable
+  (slots.make-table 5))
 
-;: See `word-state`.
-(define word-pending : i64
-  6)
-
-;: See `word-state`.
-(define word-requested : i64
-  7)
-
-;: One word of one slot.
-(unsafe
-  (define (slot-word [slot : i64] [field : i64]) : (MutPtr i64)
-    (unsafe
-      (ptr-offset (__tl_array-data slot-table) (+ (* slot slot-words) field)))))
-
-;: Atomically read one word of one slot.
+;: Atomically read one payload word of one slot.
 (unsafe
   (define (slot-get [slot : i64] [field : i64]) : i64
     (unsafe
-      (atomic-load (slot-word slot field)))))
+      (slots.slot-get (& pipe-table) slot field))))
 
-;: Atomically store one word of one slot.
+;: Atomically store one payload word of one slot.
 (unsafe
   (define (slot-set! [slot : i64] [field : i64] [value : i64]) : unit
     (unsafe
-      (atomic-store! (slot-word slot field) value))))
-
-;: The state word for `generation` and `state`.
-(define (state-word [generation : i64] [state : i64]) : i64
-  (+ (* generation 8) state))
-
-;: Reserve a free slot for one construction attempt, or -1 when none is free.
-(unsafe
-  (define (slot-reserve!) : i64
-    (let
-      [slot : i64 0]
-      [found : i64 -1]
-      (while (and (< found 0) (< slot slot-capacity))
-        (let
-          [word : i64
-            (unsafe
-              (slot-get slot word-state))]
-          (if (and
-            (= (% word 8) state-free)
-            (=
-              (unsafe
-                (atomic-cas!
-                  (slot-word slot word-state)
-                  word
-                  (+ (- word state-free) state-reserved)))
-              word))
-            (set! found slot)
-            unit)
-          (set! slot (+ slot 1))))
-      found)))
-
-;: Return a reserved slot that published nothing.
-(unsafe
-  (define (slot-unreserve! [slot : i64]) : unit
-    (unsafe
-      (slot-set!
-        slot
-        word-state
-        (-
-          (unsafe
-            (slot-get slot word-state))
-          state-reserved)))))
-
-;: Publish a pipe, its event and its allocation in a reserved slot under the
-;: slot's next generation and return its token, or -1 after retiring a slot
-;: whose generations are exhausted.
-(unsafe
-  (define (slot-publish! [slot : i64] [pipe : i64] [event : i64] [block : i64]) : i64
-    (let
-      [generation : i64
-        (+
-          (/
-            (unsafe
-              (slot-get slot word-state))
-            8)
-          1)]
-      (if (> generation generation-max)
-        (begin
-          (unsafe
-            (slot-set!
-              slot
-              word-state
-              (state-word (- generation 1) state-retired)))
-          -1)
-        (begin
-          (unsafe
-            (slot-set! slot word-pipe pipe))
-          (unsafe
-            (slot-set! slot word-event event))
-          (unsafe
-            (slot-set! slot word-block block))
-          (unsafe
-            (slot-set! slot word-poison poison-none))
-          (unsafe
-            (slot-set! slot word-pending pending-none))
-          (unsafe
-            (slot-set! slot word-requested 0))
-          (unsafe
-            (slot-set! slot word-state (state-word generation state-live)))
-          (+ (* generation slot-capacity) slot))))))
-
-;: Slot of a token.
-(define (token-slot [token : i64]) : i64
-  (% token slot-capacity))
-
-;: The live state word a token names, or -1 for a value no publish returns.
-(define (token-word [token : i64]) : i64
-  (if (or (< token slot-capacity) (> (/ token slot-capacity) generation-max))
-    -1
-    (state-word (/ token slot-capacity) state-live)))
-
-;: `lease-acquire` result for a stale, closed or forged token.
-(define lease-stale : i64
-  -1)
-
-;: `lease-acquire` result for a poisoned slot.
-(define lease-poisoned : i64
-  -2)
-
-;: `lease-acquire` result while another call holds the slot.
-(define lease-busy : i64
-  -3)
-
-;: Hold the slot a token names exclusively. A result of at least 0 is the slot,
-;: held until `lease-release!`; otherwise nothing is held. The lease count is
-;: raised before the state word is read and a close moves the state before it
-;: reads the lease count, so either the close sees this lease or this lease
-;: sees the close.
-(unsafe
-  (define (lease-acquire [token : i64]) : i64
-    (let
-      [expected : i64 (token-word token)]
-      (if (< expected 0)
-        lease-stale
-        (let
-          [slot : i64 (token-slot token)]
-          [earlier : i64
-            (unsafe
-              (atomic-fetch-add! (slot-word slot word-leases) 1))]
-          (cond
-            [(not
-              (=
-                (unsafe
-                  (slot-get slot word-state))
-                expected))
-              (unsafe
-                (lease-release! slot))
-              lease-stale]
-            [(not (= earlier 0))
-              (unsafe
-                (lease-release! slot))
-              lease-busy]
-            [(not
-              (=
-                (unsafe
-                  (slot-get slot word-poison))
-                poison-none))
-              (unsafe
-                (lease-release! slot))
-              lease-poisoned]
-            [else slot]))))))
-
-;: Drop one lease. The last lease on a closing slot performs its close; that
-;: result has no caller left to receive it.
-(unsafe
-  (define (lease-release! [slot : i64]) : unit
-    (if (=
-      (unsafe
-        (atomic-fetch-add! (slot-word slot word-leases) -1))
-      1)
-      (let
-        [word : i64
-          (unsafe
-            (slot-get slot word-state))]
-        (if (= (% word 8) state-closing)
-          (begin
-            (unsafe
-              (slot-claim-close! slot word))
-            unit)
-          unit))
-      unit)))
-
-;: Raise the poison of a held slot. Poison only rises, so a racing forged lease
-;: can never turn a lost handle back into one this adapter would close.
-(unsafe
-  (define (slot-poison! [slot : i64] [poison : i64]) : unit
-    (let
-      [current : i64
-        (unsafe
-          (slot-get slot word-poison))]
-      (while (> poison current)
-        (let
-          [seen : i64
-            (unsafe
-              (atomic-cas! (slot-word slot word-poison) current poison))]
-          (set!
-            current
-            (if (= seen current)
-              poison
-              seen)))))))
+      (slots.slot-set! (& pipe-table) slot field value))))
 
 ;: True once the operation on `block` is no longer running: its
 ;: `OVERLAPPED.Internal` is not `STATUS_PENDING`.
@@ -970,120 +723,111 @@
       (unsafe
         (completed? block)))))
 
-;: Claim the close of a closing slot observed at `word`. The one party whose
-;: claim succeeds settles any pending operation, closes the pipe unless it was
-;: lost, and frees the slot; any other party gets `Closed`, meaning the close is
-;: not its to report.
+;: Release a slot whose close claim this party won: settle any pending
+;: operation, close the pipe unless it was lost, release the event and the
+;: allocation once the completion was observed, then free the slot.
 (unsafe
-  (define (slot-claim-close! [slot : i64] [word : i64]) : local_ipc.LocalIpcStatus
-    (if (not
-      (=
-        (unsafe
-          (atomic-cas!
-            (slot-word slot word-state)
-            word
-            (+ (- word state-closing) state-close-claimed)))
-        word))
-      (Err (local_ipc.make-error (Closed) 0))
-      (let
-        [pipe : i64
-          (unsafe
-            (slot-get slot word-pipe))]
-        [event : i64
-          (unsafe
-            (slot-get slot word-event))]
-        [block : i64
-          (unsafe
-            (slot-get slot word-block))]
-        [pending : bool
-          (not
-            (=
-              (unsafe
-                (slot-get slot word-pending))
-              pending-none))]
-        [lost : bool
-          (=
-            (unsafe
-              (slot-get slot word-poison))
-            poison-lost)]
-        [_cancel : unit
-          (if (and pending (not lost))
-            (begin
-              (unsafe
-                (host call-cancel-io pipe block 0 0 0 0 0))
-              unit)
-            unit)]
-        [settled-before : bool
-          (or
-            (not pending)
-            (unsafe
-              (settle-wait event block close-drain-slices)))]
-        [closed : WinHostResult
-          (if lost
-            (WinHostResult 1 0)
-            (unsafe
-              (host call-close-handle pipe 0 0 0 0 0 0)))]
-        [settled : bool
-          (or
-            settled-before
-            (unsafe
-              (settle-wait event block close-drain-slices)))]
-        (if settled
-          (begin
-            (unsafe
-              (host call-close-handle event 0 0 0 0 0 0))
-            (unsafe
-              (host call-virtual-free block 0 mem-release 0 0 0 0))
-            unit)
-          unit)
-        (unsafe
-          (slot-set! slot word-pipe 0))
-        (unsafe
-          (slot-set! slot word-event 0))
-        (unsafe
-          (slot-set! slot word-block 0))
-        (unsafe
-          (slot-set! slot word-pending pending-none))
-        (unsafe
-          (slot-set! slot word-poison poison-none))
-        (unsafe
-          (slot-set! slot word-state (+ (- word state-closing) state-free)))
-        (cond
-          [(or lost (not settled)) (Err (corrupt))]
-          [(not (= closed.value 0)) (Ok)]
-          [else (Err (connection-error closed.error))])))))
-
-;: Close the connection a token names. The slot stops accepting leases first;
-;: the pipe is closed now if no lease is held, else by the lease, and in that
-;: case this reports `Ok`.
-(unsafe
-  (define (token-close! [token : i64]) : local_ipc.LocalIpcStatus
+  (define (slot-close! [slot : i64]) : local_ipc.LocalIpcStatus
     (let
-      [live : i64 (token-word token)]
-      [slot : i64 (token-slot token)]
-      (if (or
-        (< live 0)
+      [pipe : i64
+        (unsafe
+          (slot-get slot word-pipe))]
+      [event : i64
+        (unsafe
+          (slot-get slot word-event))]
+      [block : i64
+        (unsafe
+          (slot-get slot word-block))]
+      [pending : bool
         (not
           (=
             (unsafe
-              (atomic-cas!
-                (slot-word slot word-state)
-                live
-                (+ (- live state-live) state-closing)))
-            live)))
-        (Err (local_ipc.make-error (Closed) 0))
-        (if (=
+              (slot-get slot word-pending))
+            pending-none))]
+      [lost : bool
+        (=
           (unsafe
-            (slot-get slot word-leases))
-          0)
-          (match (unsafe
-            (slot-claim-close! slot (+ (- live state-live) state-closing)))
-            [(Err failure)
-              (match failure.kind
-                [(Closed) (Ok)]
-                [_ (Err failure)])]
-            [(Ok) (Ok)])
-          (Ok))))))
+            (slots.slot-poison (& pipe-table) slot))
+          slots.poison-lost)]
+      [_cancel : unit
+        (if (and pending (not lost))
+          (begin
+            (unsafe
+              (host call-cancel-io pipe block 0 0 0 0 0))
+            unit)
+          unit)]
+      [settled-before : bool
+        (or
+          (not pending)
+          (unsafe
+            (settle-wait event block close-drain-slices)))]
+      [closed : WinHostResult
+        (if lost
+          (WinHostResult 1 0)
+          (unsafe
+            (host call-close-handle pipe 0 0 0 0 0 0)))]
+      [settled : bool
+        (or
+          settled-before
+          (unsafe
+            (settle-wait event block close-drain-slices)))]
+      (if settled
+        (begin
+          (unsafe
+            (host call-close-handle event 0 0 0 0 0 0))
+          (unsafe
+            (host call-virtual-free block 0 mem-release 0 0 0 0))
+          unit)
+        unit)
+      (unsafe
+        (slots.slot-free! (& pipe-table) slot))
+      (cond
+        [(or lost (not settled)) (Err (corrupt))]
+        [(not (= closed.value 0)) (Ok)]
+        [else (Err (connection-error closed.error))]))))
+
+;: Hold the slot a token names exclusively. A result of at least 0 is the slot,
+;: held until `lease-release!`; otherwise it is `slots.lease-stale`,
+;: `slots.lease-busy` or `slots.lease-poisoned` and nothing is held.
+(unsafe
+  (define (lease-acquire [token : i64]) : i64
+    (let
+      [slot : i64
+        (unsafe
+          (slots.lease-acquire (& pipe-table) token true))]
+      (if (= slot slots.lease-claimed)
+        (begin
+          (unsafe
+            (slot-close! (slots.token-slot token)))
+          slots.lease-stale)
+        slot))))
+
+;: Drop the lease. On a closing slot it performs the close; that result has no
+;: caller left to receive it.
+(unsafe
+  (define (lease-release! [slot : i64]) : unit
+    (if (unsafe
+      (slots.lease-release! (& pipe-table) slot))
+      (begin
+        (unsafe
+          (slot-close! slot))
+        unit)
+      unit)))
+
+;: Close the connection a token names. The pipe is closed now if no lease is
+;: held, else by the lease, and in that case this reports `Ok`.
+(unsafe
+  (define (token-close! [token : i64]) : local_ipc.LocalIpcStatus
+    (let
+      [claim : i64
+        (unsafe
+          (slots.token-close! (& pipe-table) token))]
+      (cond
+        [(= claim slots.close-stale) (Err (local_ipc.make-error (Closed) 0))]
+        [(= claim slots.close-deferred) (Ok)]
+        [else
+          (unsafe
+            (slot-close! claim))]))))
 
 ;: Close a construction handle exactly once. Its result is not reported: the
 ;: attempt's own outcome is.
@@ -1106,7 +850,7 @@
           (unsafe
             (close-construction pipe))
           (unsafe
-            (slot-unreserve! slot))
+            (slots.slot-unreserve! (& pipe-table) slot))
           (ConnectFailed (construction-error event.error)))
         (let
           [block : WinHostResult
@@ -1127,13 +871,21 @@
               (unsafe
                 (close-construction pipe))
               (unsafe
-                (slot-unreserve! slot))
+                (slots.slot-unreserve! (& pipe-table) slot))
               (ConnectFailed
                 (local_ipc.make-error (ResourceExhausted) block.error)))
             (let
+              [_stored : unit
+                (begin
+                  (unsafe
+                    (slot-set! slot word-pipe pipe))
+                  (unsafe
+                    (slot-set! slot word-event event.value))
+                  (unsafe
+                    (slot-set! slot word-block block.value)))]
               [token : i64
                 (unsafe
-                  (slot-publish! slot pipe event.value block.value))]
+                  (slots.slot-publish! (& pipe-table) slot))]
               (if (< token 0)
                 (begin
                   (unsafe
@@ -1149,36 +901,109 @@
 (define (buffer-sound? [buffer : (& buffer byte_buf.ByteBuf)]) : bool
   (and (>= buffer.len 0) (<= buffer.len (array-length buffer.slots))))
 
-;: Remember the converted name of a busy pipe in `cell` for the next pause.
+;: Words of an adapter's busy-name cell: an ownership word, then
+;: `wide-capacity` UTF-16 units.
+(define busy-cell-words : i64
+  (+ 1 (/ wide-capacity 4)))
+
+;: Byte offset of the name in a busy-name cell.
+(define busy-name-offset : i64
+  8)
+
+;: Take sole ownership of the busy-name cell, or false while another connect
+;: or pause owns it.
 ;:
-;: Caller contract: `cell` addresses `wide-capacity` writable units.
+;: Caller contract: `cell` addresses `busy-cell-words` writable words.
+(unsafe
+  (define (busy-claim! [cell : i64]) : bool
+    (=
+      (unsafe
+        (atomic-cas! (int->ptr (cast cell : u64) : (MutPtr i64)) 0 1))
+      0)))
+
+;: Give up ownership of the busy-name cell.
+;:
+;: Caller contract: as for `busy-claim!`, and the caller owns the cell.
+(unsafe
+  (define (busy-release! [cell : i64]) : unit
+    (unsafe
+      (atomic-store! (int->ptr (cast cell : u64) : (MutPtr i64)) 0))))
+
+;: Remember `units` converted units and their NUL as the busy name for the next
+;: pause. Another connect owning the cell keeps its name instead.
+;:
+;: Caller contract: as for `busy-claim!`, and `units` is below `wide-capacity`.
 (unsafe
   (define (remember-busy!
     [cell : i64]
     [wide : (& wide (Slice u16))]
     [units : i64]) : unit
-    (let
-      [index : i64 0]
-      (while (<= index units)
-        (unsafe
-          (ptr-write!
-            (ptr-cast (byte-at cell (* index 2)) : (MutPtr u16))
-            (array-ref wide index)))
-        (set! index (+ index 1))))))
+    (when
+      (unsafe
+        (busy-claim! cell))
+      (let
+        [index : i64 0]
+        (while (<= index units)
+          (unsafe
+            (ptr-write!
+              (ptr-cast
+                (byte-at cell (+ busy-name-offset (* index 2)))
+                : (MutPtr u16))
+              (array-ref wide index)))
+          (set! index (+ index 1))))
+      (unsafe
+        (busy-release! cell)))))
 
-;: Forget any remembered busy name.
+;: Forget any remembered busy name, unless another connect owns the cell.
 ;:
-;: Caller contract: as for `remember-busy!`.
+;: Caller contract: as for `busy-claim!`.
 (unsafe
   (define (forget-busy! [cell : i64]) : unit
-    (unsafe
-      (ptr-write! (ptr-cast (byte-at cell 0) : (MutPtr u16)) (cast 0 : u16)))))
+    (when
+      (unsafe
+        (busy-claim! cell))
+      (unsafe
+        (ptr-write!
+          (ptr-cast (byte-at cell busy-name-offset) : (MutPtr u16))
+          (cast 0 : u16)))
+      (unsafe
+        (busy-release! cell)))))
+
+;: Copy the remembered busy name into `out` under ownership of the cell. The
+;: result is its length in units, 0 when there is none or another connect owns
+;: the cell; `out` then holds the name and its NUL.
+;:
+;: Caller contract: as for `busy-claim!`.
+(unsafe
+  (define (busy-name! [cell : i64] [out : (&mut out (Array u16 260))]) : i64
+    (if (unsafe
+      (busy-claim! cell))
+      (let
+        [units : i64 0]
+        [unit-at : u16 (cast 1 : u16)]
+        (while (and
+          (< units (- wide-capacity 1))
+          (not (= unit-at (cast 0 : u16))))
+          (set!
+            unit-at
+            (unsafe
+              (ptr-read
+                (ptr-cast
+                  (byte-at cell (+ busy-name-offset (* units 2)))
+                  : (Ptr u16)))))
+          (set! (array-ref out units) unit-at)
+          (unless (= unit-at (cast 0 : u16)) (set! units (+ units 1))))
+        (set! (array-ref out units) (cast 0 : u16))
+        (unsafe
+          (busy-release! cell))
+        units)
+      0)))
 
 ;: One whole construction transaction for pipe `name`. The name is checked and
 ;: converted here, before any host call, so this is sound for every argument.
 ;: A busy pipe's converted name is remembered in `cell` for the next pause.
 ;:
-;: Caller contract: as for `remember-busy!`.
+;: Caller contract: as for `busy-claim!`.
 (unsafe
   (define (attempt [cell : i64] [name : (& name bytes)]) : local_ipc.LocalIpcConnectStep
     (let
@@ -1194,7 +1019,7 @@
         (let
           [slot : i64
             (unsafe
-              (slot-reserve!))]
+              (slots.slot-reserve! (& pipe-table)))]
           (if (< slot 0)
             (ConnectFailed (local_ipc.make-error (ResourceExhausted) 0))
             (let
@@ -1212,7 +1037,7 @@
               (cond
                 [(= opened.value invalid-handle-value)
                   (unsafe
-                    (slot-unreserve! slot))
+                    (slots.slot-unreserve! (& pipe-table) slot))
                   (if (= opened.error error-pipe-busy)
                     (begin
                       (unsafe
@@ -1223,7 +1048,7 @@
                 ;; returns; it is never closed.
                 [(<= opened.value 0)
                   (unsafe
-                    (slot-unreserve! slot))
+                    (slots.slot-unreserve! (& pipe-table) slot))
                   (ConnectFailed (corrupt))]
                 [else
                   (unsafe
@@ -1232,7 +1057,7 @@
 ;: Adapter `connect-attempt`. Any code holding the adapter can call this with
 ;: any family and bytes.
 ;:
-;: Caller contract: as for `remember-busy!`.
+;: Caller contract: as for `busy-claim!`.
 (unsafe
   (define (connect-attempt
     [cell : i64]
@@ -1265,8 +1090,8 @@
 ;: The failure for a lease result below 0.
 (define (lease-failure [lease : i64]) : local_ipc.LocalIpcError
   (cond
-    [(= lease lease-stale) (local_ipc.make-error (Closed) 0)]
-    [(= lease lease-busy) (local_ipc.make-error (Busy) 0)]
+    [(= lease slots.lease-stale) (local_ipc.make-error (Closed) 0)]
+    [(= lease slots.lease-busy) (local_ipc.make-error (Busy) 0)]
     [else (corrupt)]))
 
 ;: Adapter `peer`: `GetNamedPipeServerProcessId` and
@@ -1336,22 +1161,23 @@
   [writing : bool]) : WinIoOutcome
   (let
     [progress : bool (and (>= count 1) (<= count requested))]
-    [broken : WinIoOutcome (WinIoOutcome (IoFailed (corrupt)) poison-corrupt)]
+    [broken : WinIoOutcome
+      (WinIoOutcome (IoFailed (corrupt)) slots.poison-corrupt)]
     (cond
       [(or (< count 0) (> count requested)) broken]
       [(not (= ok 0))
         (cond
-          [progress (WinIoOutcome (Progress count) poison-none)]
+          [progress (WinIoOutcome (Progress count) slots.poison-none)]
           [writing broken]
-          [else (WinIoOutcome (Interrupted) poison-none)])]
-      [(= error error-io-incomplete) (WinIoOutcome (Pending) poison-none)]
+          [else (WinIoOutcome (Interrupted) slots.poison-none)])]
+      [(= error error-io-incomplete) (WinIoOutcome (Pending) slots.poison-none)]
       [(or (= error error-operation-aborted) (= error error-more-data))
         (cond
-          [progress (WinIoOutcome (Progress count) poison-none)]
+          [progress (WinIoOutcome (Progress count) slots.poison-none)]
           [(= error error-operation-aborted)
             (WinIoOutcome
               (IoFailed (local_ipc.make-error (Canceled) error))
-              poison-none)]
+              slots.poison-none)]
           [else broken])]
       [(and
           (not writing)
@@ -1359,18 +1185,19 @@
             (= error error-broken-pipe)
             (= error error-no-data)
             (= error error-pipe-not-connected)))
-        (WinIoOutcome (PeerClosed) poison-none)]
+        (WinIoOutcome (PeerClosed) slots.poison-none)]
       [(= error 0) broken]
       [else
         (WinIoOutcome
           (IoFailed (connection-error error))
           (if (= error error-invalid-handle)
-            poison-lost
-            poison-none))])))
+            slots.poison-lost
+            slots.poison-none))])))
 
 ;: Ask `GetOverlappedResult`, without waiting, for the operation pending on the
 ;: held slot. A terminal result clears the pending kind, and a read's progress
-;: is copied out of the staging area into `buffer` when it fits.
+;: is copied out of the staging area into `buffer`; progress that does not fit
+;: would lose bytes, so it is corruption that poisons the slot.
 (define (settle-held [slot : i64] [buffer : (&mut buffer byte_buf.ByteBuf)]) : WinIoOutcome
   (let
     [count-cell : (Array u32 2) (make-array u32 2)]
@@ -1418,7 +1245,7 @@
                 (ptr-cast (byte-at block staging-offset) : (Ptr u8))
                 count))
             outcome]
-          [else (WinIoOutcome (IoFailed (corrupt)) poison-none)])]
+          [else (WinIoOutcome (IoFailed (corrupt)) slots.poison-corrupt)])]
       [_
         (unsafe
           (slot-set! slot word-pending pending-none))
@@ -1493,7 +1320,7 @@
           [failed : WinIoOutcome
             (completion-outcome 0 issued.error 0 requested writing)]
           (match failed.step
-            [(Pending) (WinIoOutcome (IoFailed (corrupt)) poison-corrupt)]
+            [(Pending) (WinIoOutcome (IoFailed (corrupt)) slots.poison-corrupt)]
             [_ failed]))))))
 
 ;: One transfer between the token's pipe and the live bytes of `buffer`.
@@ -1516,9 +1343,9 @@
                 (slot-get slot word-pending))
               pending-none)
               (issue-held slot buffer writing)
-              (WinIoOutcome (IoFailed (corrupt)) poison-none))]
+              (WinIoOutcome (IoFailed (corrupt)) slots.poison-none))]
           (unsafe
-            (slot-poison! slot outcome.poison))
+            (slots.slot-poison! (& pipe-table) slot outcome.poison))
           (unsafe
             (lease-release! slot))
           outcome.step)))))
@@ -1593,10 +1420,10 @@
                     (= waited.value wait-object-0)
                     (= waited.value wait-timeout))
                     settled
-                    (WinIoOutcome (IoFailed (corrupt)) poison-corrupt))]
+                    (WinIoOutcome (IoFailed (corrupt)) slots.poison-corrupt))]
                 [_ settled])]
             (unsafe
-              (slot-poison! slot outcome.poison))
+              (slots.slot-poison! (& pipe-table) slot outcome.poison))
             (unsafe
               (lease-release! slot))
             outcome.step)])]
@@ -1668,19 +1495,19 @@
     (Ok)
     (Err (construction-error result.error))))
 
-;: Adapter `delay`: `WaitNamedPipeW` for one bounded slice on the name the last
-;: busy attempt remembered, else `Sleep`.
+;: Adapter `delay`: `WaitNamedPipeW` for one bounded slice on a private copy
+;: of the name the last busy attempt remembered, else `Sleep`, so a concurrent
+;: connect rewriting the cell never changes the name the host reads.
 ;:
-;: Caller contract: as for `remember-busy!`.
+;: Caller contract: as for `busy-claim!`.
 (unsafe
   (define (pause [cell : i64] [ms : i64]) : local_ipc.LocalIpcStatus
     (let
       [slice : i64 (bounded-slice ms)]
+      [name : (Array u16 260) (make-array u16 260)]
       (if (=
-        (cast
-          (unsafe
-            (ptr-read (ptr-cast (byte-at cell 0) : (Ptr u16))))
-          : i64)
+        (unsafe
+          (busy-name! cell (&mut name)))
         0)
         (begin
           (unsafe
@@ -1688,7 +1515,15 @@
           (Ok))
         (pause-status
           (unsafe
-            (host call-wait-named-pipe cell slice 0 0 0 0 0)))))))
+            (host
+              call-wait-named-pipe
+              (ptr-arg (ptr-cast (ptr-addr-of name) : (MutPtr u8)))
+              slice
+              0
+              0
+              0
+              0
+              0)))))))
 
 ;: Adapter `close`.
 (define (windows-close [_context : i64] [handle : i64]) : local_ipc.LocalIpcStatus
@@ -1700,13 +1535,14 @@
   (time.ms-or (time.monotonic-ms) -1))
 
 ;: The adapter for local named pipes. Its connect and pause functions are
-;: closures over one private `wide-capacity`-unit name cell, allocated with
-;: them in the active arena; keep the adapter inside that arena. Its context is
-;: unused. Concurrent connects through one adapter may pause on each other's
-;: busy name, which is still one bounded slice.
+;: closures over one private `busy-cell-words`-word busy-name cell, allocated
+;: with them in the active arena; keep the adapter inside that arena. Its
+;: context is unused. Concurrent connects through one adapter hand the cell
+;: over by ownership and may pause on each other's busy name, or sleep, which
+;: is still one bounded slice.
 (define (adapter) : local_ipc.LocalIpcAdapter
   (let
-    [storage : (__tl_dyn-array u16) (__tl_make-array u16 wide-capacity)]
+    [storage : (__tl_dyn-array i64) (__tl_make-array i64 busy-cell-words)]
     [cell : i64
       (unsafe
         (cast (ptr->int (__tl_array-data storage)) : i64))]

@@ -6,6 +6,7 @@
 ;; `CreateNamedPipeW` fixture under a per-process pipe name.
 (import stdlib.byte_buf)
 (import stdlib.local_ipc)
+(import stdlib.local_ipc_slots as slots)
 (import stdlib.local_ipc_windows as windows)
 (cfg (all test windows) (import stdlib.str_cat))
 (import stdlib.string)
@@ -149,13 +150,9 @@
   (let
     [slot : i64 0]
     [busy : i64 0]
-    (while (< slot windows.slot-capacity)
-      (if (=
-        (%
-          (unsafe
-            (windows.slot-get slot windows.word-state))
-          8)
-        windows.state-free)
+    (while (< slot slots.slot-capacity)
+      (if (unsafe
+        (slots.slot-free? (& windows.pipe-table) slot))
         unit
         (set! busy (+ busy 1)))
       (set! slot (+ slot 1)))
@@ -762,6 +759,62 @@
           "storage released")
         (test.assert-i64-eq (busy-slots) 0 "slot free")))))
 
+;; A pending read whose completion is larger than the buffer polling it would
+;; lose bytes: it is corruption that poisons the slot, and close still releases
+;; every handle once.
+(cfg
+  (all test (not windows))
+  (test
+    local-ipc-windows-scripted-oversized-completion
+    (let
+      [_reset : unit (windows.test-reset!)]
+      [_construction : unit (script-construction!)]
+      [adapter : local_ipc.LocalIpcAdapter (windows.adapter)]
+      [token : i64 (direct-connect (& adapter) "\\\\.\\pipe\\agent")]
+      [corrupt : i64 (- 0 (error-code kind-adapter-corrupt 0))]
+      (test.assert-true (> token 0) "connected")
+      (windows.test-reset!)
+      (windows.test-script!
+        windows.call-read-file
+        1
+        0
+        windows.error-io-pending
+        -1)
+      (windows.test-script!
+        windows.call-overlapped-result
+        1
+        0
+        windows.error-io-incomplete
+        -1)
+      (windows.test-script! windows.call-wait-object 1 0 0 -1)
+      (windows.test-script! windows.call-overlapped-result 2 1 0 5)
+      (let
+        [issued : local_ipc.LocalIpcIoReply
+          (adapter.read-once 0 token (zero-buffer 8))]
+        [polled : local_ipc.LocalIpcIoReply
+          (adapter.poll-pending 0 token (zero-buffer 2) 10)]
+        [again : local_ipc.LocalIpcIoReply
+          (adapter.read-once 0 token (zero-buffer 8))]
+        (test.assert-i64-eq (io-step-code issued.step) -4 "pending")
+        (test.assert-i64-eq (io-step-code polled.step) corrupt "five into two")
+        (test.assert-i64-eq (io-step-code again.step) corrupt "poisoned")
+        (test.assert-i64-eq
+          (windows.test-call-count windows.call-read-file)
+          1
+          "no host call once poisoned"))
+      (windows.test-script! windows.call-close-handle 1 1 0 -1)
+      (windows.test-script! windows.call-close-handle 2 1 0 -1)
+      (test.assert-i64-eq (status-code (adapter.close 0 token)) 0 "closed")
+      (test.assert-i64-eq
+        (windows.test-call-count windows.call-cancel-io)
+        0
+        "nothing pending")
+      (test.assert-i64-eq
+        (windows.test-call-count windows.call-close-handle)
+        2
+        "pipe and event closed once")
+      (test.assert-i64-eq (busy-slots) 0 "slot free"))))
+
 ;; A failed or corrupt pause ends connect with its error, and a pause with no
 ;; busy name sleeps.
 (cfg
@@ -825,6 +878,72 @@
         0
         "no busy name")
       (test.assert-i64-eq (busy-slots) 0 "no slot"))))
+
+;; The busy name crosses from a connect to a pause only under ownership of the
+;; cell: while another connect owns it the pause sleeps, and `WaitNamedPipeW`
+;; only ever sees a private, non-empty copy.
+(cfg
+  (all test (not windows))
+  (test
+    local-ipc-windows-busy-cell-ownership
+    (let
+      [_reset : unit (windows.test-reset!)]
+      [storage : (__tl_dyn-array i64)
+        (__tl_make-array i64 windows.busy-cell-words)]
+      [cell : i64
+        (unsafe
+          (cast (ptr->int (__tl_array-data storage)) : i64))]
+      [name : byte_buf.ByteBuf (text-buffer "\\\\.\\pipe\\agent")]
+      [wide : (Array u16 260) (make-array u16 260)]
+      [units : i64
+        (windows.utf16-encode! (byte_buf.as-bytes (& name)) (&mut wide))]
+      (unsafe
+        (windows.remember-busy! cell (& wide) units))
+      (test.assert-true
+        (unsafe
+          (windows.busy-claim! cell))
+        "claimed by another connect")
+      (test.assert-i64-eq
+        (status-code
+          (unsafe
+            (windows.pause cell 5)))
+        0
+        "pause while owned")
+      (unsafe
+        (windows.forget-busy! cell))
+      (unsafe
+        (windows.busy-release! cell))
+      (test.assert-i64-eq
+        (windows.test-call-count windows.call-sleep)
+        1
+        "slept instead")
+      (test.assert-i64-eq
+        (windows.test-call-count windows.call-wait-named-pipe)
+        0
+        "no name handed over")
+      (windows.test-script! windows.call-wait-named-pipe 1 1 0 -1)
+      (test.assert-i64-eq
+        (status-code
+          (unsafe
+            (windows.pause cell 5)))
+        0
+        "pause on the name")
+      (test.assert-i64-eq
+        (windows.test-call-count windows.call-wait-named-pipe)
+        1
+        "busy name kept while owned elsewhere")
+      (unsafe
+        (windows.forget-busy! cell))
+      (test.assert-i64-eq
+        (status-code
+          (unsafe
+            (windows.pause cell 5)))
+        0
+        "forgotten")
+      (test.assert-i64-eq
+        (windows.test-call-count windows.call-sleep)
+        2
+        "sleep with no name"))))
 
 ;; Close of a pending operation: canceled, then bounded waits. Storage that
 ;; never completes is kept and the close is corrupt; a completed one is

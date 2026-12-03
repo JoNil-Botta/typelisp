@@ -1,0 +1,3 @@
+path	required	advisory	reason
+stdlib/tests/ssh_aes128_gcm_api.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@stdlib	Primary SSH packet protection fixture for the native O0/O1/O2 matrix.
+tests/integration/manifest.d/c129-ssh-protection.manifest	stage2-native-integration-corpus-opt-levels	@corpus	Registers the SSH packet protection fixture for both native hosts.

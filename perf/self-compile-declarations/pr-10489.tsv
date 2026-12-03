@@ -1,0 +1,1 @@
+self_compile/compile_cli_opt1	-6739.637	Named modules build dotted import bindings once in their cached overlays, avoiding a second traversal of imported declarations to populate the global name environment (#10386).

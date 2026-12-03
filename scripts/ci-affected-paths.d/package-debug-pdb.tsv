@@ -1,0 +1,2 @@
+path	required	advisory	reason
+scripts/verify-package-debug-pdb.sh	windows-native-link-build-run	@compiler	The Windows package linker smoke resolves sibling symbols with LLVM.

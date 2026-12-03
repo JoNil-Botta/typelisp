@@ -20,8 +20,8 @@
 ;# forged, stale, other-kind or already-joined token fails with
 ;# "thread: invalid task handle", and exactly one join of a task succeeds.
 ;# At most 1024 registry rows (shared with sync resources) are live at once;
-;# past that, spawn joins the started worker and fails with
-;# "thread: task registry full". Dropping a typed handle without joining
+;# past that, spawn fails with "thread: task registry full" before the worker
+;# starts. Dropping a typed handle without joining
 ;# detaches its task: the worker runs to completion, and its stack, control
 ;# page, result cells and registry row stay reserved for the process lifetime.
 ;#
@@ -822,24 +822,38 @@
         (linux-spawn entry arg)))))
 
 ;: Spawn `entry` and register it as a typed task of `kind` whose typed result,
-;: if any, the worker publishes to `cell` in arena `owner`. The task is
-;: registered only after the native thread, its control state and `cell` are
-;: complete. If the registry is full, the already running worker is joined so
-;: no native state leaks, and spawn fails with "thread: task registry full".
+;: if any, the worker publishes to `cell` in arena `owner`. The registry row is
+;: reserved before the native thread starts, so a full registry fails with
+;: "thread: task registry full" before any task code runs. No token validates
+;: the reserved row until the native thread, its control state and `cell` are
+;: complete and published; a failed native spawn frees the row.
 (unsafe
   (define (task-spawn
     [entry : (-> i64 i64)]
     [kind : i64]
     [cell : i64]
     [owner : i64]) : ThreadTaskSpawnResult
-    (match (unsafe
-      (spawn entry 0))
-      [(ThreadSpawnErr message) (ThreadTaskSpawnErr message)]
-      [(ThreadSpawnOk raw)
-        (let
-          [token : i64
+    (let
+      [token : i64
+        (unsafe
+          (registry.concurrency-reserve-resource
+            registry.concurrency-family-thread
+            task-field-count))]
+      (if (<= token 0)
+        (ThreadTaskSpawnErr "thread: task registry full")
+        (match (unsafe
+          (spawn entry 0))
+          [(ThreadSpawnErr message)
             (unsafe
-              (registry.concurrency-register-resource
+              (registry.concurrency-unreserve-resource
+                token
+                registry.concurrency-family-thread
+                task-field-count))
+            (ThreadTaskSpawnErr message)]
+          [(ThreadSpawnOk raw)
+            (unsafe
+              (registry.concurrency-publish-resource
+                token
                 registry.concurrency-family-thread
                 task-field-count
                 raw.handle
@@ -848,14 +862,8 @@
                 kind
                 cell
                 owner
-                0))]
-          (if (> token 0)
-            (ThreadTaskSpawnOk token)
-            (match (unsafe
-              (join raw))
-              [(ThreadJoinOk _)
-                (ThreadTaskSpawnErr "thread: task registry full")]
-              [(ThreadJoinErr message) (ThreadTaskSpawnErr message)])))])))
+                0))
+            (ThreadTaskSpawnOk token)])))))
 
 ;: Private bridge used by generated `(handle i64)` modules.
 ;: The nullary task is compiler-checked and the integer context is fixed at 0.
@@ -1234,7 +1242,7 @@
               (registry.concurrency-release lease))
             result))))))
 
-;: Give up the processor while a task join waits for leases to drain.
+;: Give up the processor while a task close waits for leases to drain.
 (unsafe
   (define (task-yield) : unit
     (cfg
@@ -1248,41 +1256,58 @@
           (syscall 24))
         unit))))
 
-;: Detach the registry row of typed task `token` with `kind` exactly once. A
-;: wait leasing the row has a completed task to observe, so it releases
-;: promptly; detach retries until no lease is left. The claim is not ok when
-;: another join detached the row first or the token is invalid.
+;: Close the registry row of typed task `token` with `kind` exactly once. The
+;: first closer marks the row closing under the lock, so every later wait or
+;: join on any copy of the token fails before taking a lease; the closer then
+;: only waits for the leases taken before the mark to drain. A wait holding
+;: such a lease has a completed task to observe, so it releases promptly. The
+;: claim is not ok when another join closed the row first or the token is
+;: invalid.
 (unsafe
-  (define (task-detach [token : i64] [kind : i64]) : registry.ConcurrencyClaim
+  (define (task-close [token : i64] [kind : i64]) : registry.ConcurrencyClaim
+    (unsafe
+      (registry.concurrency-lock!))
     (let
-      [claim : registry.ConcurrencyClaim
-        (registry.ConcurrencyClaim false 0 0 0 0 0 0 0 0 0 "")]
-      [done : bool false]
-      (while (not done)
+      [slot : i64
         (unsafe
-          (registry.concurrency-lock!))
+          (task-locked-row token kind))]
+      (when
+        (>= slot 0)
+        (unsafe
+          (registry.concurrency-locked-begin-close slot)))
+      (unsafe
+        (registry.concurrency-unlock!))
+      (if (< slot 0)
+        (registry.ConcurrencyClaim false 0 0 0 0 0 0 0 0 0 "")
         (let
-          [slot : i64
+          [drained : bool false]
+          (while (not drained)
             (unsafe
-              (task-locked-row token kind))]
-          (if (< slot 0)
-            (set! done true)
-            (begin
-              (set!
-                claim
+              (registry.concurrency-lock!))
+            (set!
+              drained
+              (=
                 (unsafe
-                  (registry.concurrency-locked-detach
-                    slot
-                    registry.concurrency-family-thread
-                    task-field-count)))
-              (set! done claim.ok))))
-        (unsafe
-          (registry.concurrency-unlock!))
-        (unless
-          done
+                  (registry.concurrency-locked-leases slot))
+                0))
+            (unsafe
+              (registry.concurrency-unlock!))
+            (unless
+              drained
+              (unsafe
+                (task-yield))))
           (unsafe
-            (task-yield))))
-      claim)))
+            (registry.concurrency-lock!))
+          (let
+            [claim : registry.ConcurrencyClaim
+              (unsafe
+                (registry.concurrency-locked-detach
+                  slot
+                  registry.concurrency-family-thread
+                  task-field-count))]
+            (unsafe
+              (registry.concurrency-unlock!))
+            claim))))))
 
 ;: Join typed task `token` of `kind`, consuming its registration.
 ;:
@@ -1291,10 +1316,11 @@
 ;: table lookup (slot, generation, family, kind) under the registry lock
 ;: before any native handle, futex cell or result cell is used, and those
 ;: come only from the registry row. Join leases the row while it waits for
-;: the task, then detaches it under the lock once every other lease has
-;: drained: exactly one join of a task succeeds, and every other copy, and
-;: every stale, forged or other-kind token, fails with
-;: "thread: invalid task handle".
+;: the task, then marks it closing under the lock and detaches it once the
+;: leases taken before the mark have drained: exactly one join of a task
+;: succeeds, and every other copy, and every stale, forged or other-kind
+;: token, fails with "thread: invalid task handle". A copy waited on in a loop
+;: cannot starve the join, because no lease starts after the mark.
 (unsafe
   (define (task-join [token : i64] [kind : i64]) : ThreadTaskJoinResult
     (let
@@ -1321,7 +1347,7 @@
               (let
                 [claim : registry.ConcurrencyClaim
                   (unsafe
-                    (task-detach token kind))]
+                    (task-close token kind))]
                 (if (not claim.ok)
                   (ThreadTaskJoinErr "thread: invalid task handle")
                   (match (unsafe

@@ -100,7 +100,10 @@
       (unsafe
         (__tl_array-data items)))))
 
-;: Resource state: 0 free, 1 live, 2 permanently exhausted.
+;: Resource state: 0 free, 1 live, 2 permanently exhausted, 3 reserved by an
+;: adapter that has not published its fields yet, 4 closing: its single closer
+;: waits for existing leases to drain. Only live rows validate, so no token can
+;: lease, share or close a reserved or closing row.
 (define concurrency-resource-state : (MutPtr i64)
   (unsafe
     (concurrency-make-table concurrency-resource-capacity)))
@@ -511,10 +514,12 @@
                 (% (+ slot 1) concurrency-authority-capacity))
               (ConcurrencyToken identity.box))))))))
 
-;: Reserve and fill one live resource row while holding the lock, returning
-;: its slot or -1. The row has no issued authority yet.
+;: Reserve and fill one resource row in `state` (1 live or 3 reserved) while
+;: holding the lock, returning its slot or -1. The row has no issued authority
+;: yet.
 (unsafe
   (define (concurrency-locked-register-row
+    [state : i64]
     [family : i64]
     [field-count : i64]
     [field0 : i64]
@@ -545,6 +550,7 @@
                 (concurrency-set! concurrency-resource-state slot 2))
               (unsafe
                 (concurrency-locked-register-row
+                  state
                   family
                   field-count
                   field0
@@ -607,7 +613,7 @@
                   (+ (* slot 7) 6)
                   field6))
               (unsafe
-                (concurrency-set! concurrency-resource-state slot 1))
+                (concurrency-set! concurrency-resource-state slot state))
               (set!
                 concurrency-next-resource
                 (% (+ slot 1) concurrency-resource-capacity))
@@ -633,6 +639,7 @@
         (let
           [slot : i64
             (concurrency-locked-register-row
+              1
               family
               field-count
               field0
@@ -657,15 +664,83 @@
               (concurrency-unlock!)
               (ConcurrencyShared (ConcurrencyAuthority token))]))))))
 
-;: Register seven or fewer raw fields with no issued authority, returning the
-;: row's resource token (its generation times the resource capacity plus its
-;: slot), or 0 when the registry is full. Only an unsafe constructor that owns
-;: those fields may call this function. On failure it still owns all fields.
-;: An adapter whose handles carry this plain token (a thread task) checks it
-;: with `concurrency-locked-resource-token`; nothing derived from the token is
+;: The plain resource token (generation times the resource capacity plus
+;: slot) of row `slot`, read while the caller holds the lock.
+(unsafe
+  (define (concurrency-locked-row-token [slot : i64]) : i64
+    (+
+      (*
+        (unsafe
+          (concurrency-ref concurrency-resource-generation slot))
+        concurrency-resource-capacity)
+      slot)))
+
+;: The row of a plain resource token when its slot is in `state` at the token's
+;: generation with `family` and `field-count`, or -1, checked by table lookup
+;: only while the caller holds the lock. Nothing derived from the token is
 ;: ever dereferenced.
 (unsafe
-  (define (concurrency-register-resource
+  (define (concurrency-locked-row-in-state
+    [token : i64]
+    [state : i64]
+    [family : i64]
+    [field-count : i64]) : i64
+    (let
+      [slot : i64 (% token concurrency-resource-capacity)]
+      [generation : i64 (/ token concurrency-resource-capacity)]
+      (if (and
+        (> token 0)
+        (> generation 0)
+        (=
+          (unsafe
+            (concurrency-ref concurrency-resource-state slot))
+          state)
+        (=
+          (unsafe
+            (concurrency-ref concurrency-resource-generation slot))
+          generation)
+        (=
+          (unsafe
+            (concurrency-ref concurrency-resource-family slot))
+          family)
+        (=
+          (unsafe
+            (concurrency-ref concurrency-resource-field-count slot))
+          field-count))
+        slot
+        -1))))
+
+;: Reserve one row with no issued authority and no fields for an adapter that
+;: has not created its native resource yet, returning the row's plain resource
+;: token, or 0 when the registry is full. No token path validates a reserved
+;: row. The adapter then either publishes its fields exactly once with
+;: `concurrency-publish-resource` or frees the row with
+;: `concurrency-unreserve-resource`; an adapter whose handles carry the
+;: published token (a thread task) checks it with
+;: `concurrency-locked-resource-token`.
+(unsafe
+  (define (concurrency-reserve-resource [family : i64] [field-count : i64]) : i64
+    (if (or (<= family 0) (< field-count 0) (> field-count 7))
+      0
+      (unsafe
+        (concurrency-lock!)
+        (let
+          [slot : i64
+            (concurrency-locked-register-row 3 family field-count 0 0 0 0 0 0 0)]
+          [token : i64
+            (if (< slot 0)
+              0
+              (concurrency-locked-row-token slot))]
+          (concurrency-unlock!)
+          token)))))
+
+;: Fill the reserved row `token` from `concurrency-reserve-resource` with the
+;: adapter's fields and make it live. Only the unsafe adapter that reserved the
+;: row and owns those fully constructed fields may call this, once; a token
+;: that names no such reserved row changes nothing.
+(unsafe
+  (define (concurrency-publish-resource
+    [token : i64]
     [family : i64]
     [field-count : i64]
     [field0 : i64]
@@ -674,33 +749,43 @@
     [field3 : i64]
     [field4 : i64]
     [field5 : i64]
-    [field6 : i64]) : i64
-    (if (or (<= family 0) (< field-count 0) (> field-count 7))
-      0
-      (unsafe
-        (concurrency-lock!)
-        (let
-          [slot : i64
-            (concurrency-locked-register-row
-              family
-              field-count
-              field0
-              field1
-              field2
-              field3
-              field4
-              field5
-              field6)]
-          [token : i64
-            (if (< slot 0)
-              0
-              (+
-                (*
-                  (concurrency-ref concurrency-resource-generation slot)
-                  concurrency-resource-capacity)
-                slot))]
-          (concurrency-unlock!)
-          token)))))
+    [field6 : i64]) : unit
+    (unsafe
+      (concurrency-lock!)
+      (let
+        [slot : i64
+          (concurrency-locked-row-in-state token 3 family field-count)]
+        (when
+          (>= slot 0)
+          (concurrency-set! concurrency-resource-fields (* slot 7) field0)
+          (concurrency-set! concurrency-resource-fields (+ (* slot 7) 1) field1)
+          (concurrency-set! concurrency-resource-fields (+ (* slot 7) 2) field2)
+          (concurrency-set! concurrency-resource-fields (+ (* slot 7) 3) field3)
+          (concurrency-set! concurrency-resource-fields (+ (* slot 7) 4) field4)
+          (concurrency-set! concurrency-resource-fields (+ (* slot 7) 5) field5)
+          (concurrency-set! concurrency-resource-fields (+ (* slot 7) 6) field6)
+          (concurrency-set! concurrency-resource-state slot 1)))
+      (concurrency-unlock!))))
+
+;: Free the reserved row `token` from `concurrency-reserve-resource` after the
+;: adapter failed to create its native resource. Only that adapter may call
+;: this; a token that names no reserved row changes nothing.
+(unsafe
+  (define (concurrency-unreserve-resource
+    [token : i64]
+    [family : i64]
+    [field-count : i64]) : unit
+    (unsafe
+      (concurrency-lock!)
+      (let
+        [slot : i64
+          (concurrency-locked-row-in-state token 3 family field-count)]
+        (when
+          (>= slot 0)
+          (concurrency-set! concurrency-resource-family slot 0)
+          (concurrency-set! concurrency-resource-field-count slot 0)
+          (concurrency-set! concurrency-resource-state slot 0)))
+      (concurrency-unlock!))))
 
 ;: Issue from an unsafe snapshot under the same lock as generation validation.
 ;: The serialized address is compared only, never dereferenced. A negative
@@ -849,8 +934,8 @@
         -1
         slot))))
 
-;: The live resource row a plain resource token from
-;: `concurrency-register-resource` names, or -1, checked by table lookup only:
+;: The live resource row a published plain resource token from
+;: `concurrency-reserve-resource` names, or -1, checked by table lookup only:
 ;: slot bounds, live state, generation, family and field count. The caller
 ;: holds the registry lock and keeps holding it while it uses the row.
 (unsafe
@@ -858,30 +943,8 @@
     [token : i64]
     [family : i64]
     [field-count : i64]) : i64
-    (let
-      [slot : i64 (% token concurrency-resource-capacity)]
-      [generation : i64 (/ token concurrency-resource-capacity)]
-      (if (and
-        (> token 0)
-        (> generation 0)
-        (=
-          (unsafe
-            (concurrency-ref concurrency-resource-state slot))
-          1)
-        (=
-          (unsafe
-            (concurrency-ref concurrency-resource-generation slot))
-          generation)
-        (=
-          (unsafe
-            (concurrency-ref concurrency-resource-family slot))
-          family)
-        (=
-          (unsafe
-            (concurrency-ref concurrency-resource-field-count slot))
-          field-count))
-        slot
-        -1))))
+    (unsafe
+      (concurrency-locked-row-in-state token 1 family field-count))))
 
 ;: Raw field `index` of a row returned by `concurrency-locked-resource`, read
 ;: while the caller still holds the registry lock.
@@ -897,7 +960,24 @@
     (unsafe
       (concurrency-ref concurrency-resource-generation slot))))
 
-;: Release exactly one acquired lease. Invalid snapshots cannot alter counters.
+;: Mark the live row `slot`, already validated under the held lock, closing.
+;: No token validates it from then on, so no new lease starts; existing
+;: leases still release. The caller becomes its only closer: it waits until
+;: `concurrency-locked-leases` reaches 0, then detaches it with
+;: `concurrency-locked-detach`.
+(unsafe
+  (define (concurrency-locked-begin-close [slot : i64]) : unit
+    (unsafe
+      (concurrency-set! concurrency-resource-state slot 4))))
+
+;: Outstanding leases on row `slot`, read while the caller holds the lock.
+(unsafe
+  (define (concurrency-locked-leases [slot : i64]) : i64
+    (unsafe
+      (concurrency-ref concurrency-resource-leases slot))))
+
+;: Release exactly one acquired lease of a live or closing row. Invalid
+;: snapshots cannot alter counters.
 (unsafe
   (define (concurrency-release [lease : ConcurrencyLease]) : bool
     (unsafe
@@ -908,10 +988,11 @@
           lease.ok
           (>= lease.resource-slot 0)
           (< lease.resource-slot concurrency-resource-capacity)
-          (=
-            (unsafe
-              (concurrency-ref concurrency-resource-state lease.resource-slot))
-            1)
+          (let
+            [state : i64
+              (unsafe
+                (concurrency-ref concurrency-resource-state lease.resource-slot))]
+            (or (= state 1) (= state 4)))
           (=
             (unsafe
               (concurrency-ref
@@ -938,7 +1019,7 @@
         (concurrency-unlock!))
       valid)))
 
-;: Detach the live row `slot`, already validated for `family`, exactly once
+;: Detach the live or closing row `slot`, already validated for `family`, once
 ;: while holding the lock. The claim is not ok, and nothing changes, unless the
 ;: row has `field-count` fields and no outstanding lease. Any retained aliases
 ;: fail closed before the slot can be reused, even if the native handle recycles.
@@ -1077,7 +1158,7 @@
           (unsafe
             (concurrency-ref concurrency-resource-state slot))]
         (when
-          (= state 1)
+          (or (= state 1) (= state 4))
           (set! live-resources (+ live-resources 1))
           (set!
             active-leases

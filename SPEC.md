@@ -9660,12 +9660,14 @@ The accepted safe spawn shape is closure based:
   task kind) under the registry lock before any native state is used; a
   forged, stale, other-kind, or already-joined token fails with
   `thread: invalid task handle`. A wait leases the row while it observes
-  completion. Join leases the row while it waits, then detaches it once every
-  other lease has drained, so exactly one join of a task succeeds and no wait
-  observes released state.
-- A task is registered only after its native thread and result cell exist.
-  When all 1024 registry resource rows are in use, spawn joins the already
-  started worker and fails with `thread: task registry full`. Dropping a typed
+  completion. Join leases the row while it waits, then marks it closing so no
+  new lease starts, and detaches it once the earlier leases have drained, so
+  exactly one join of a task succeeds, no wait observes released state, and
+  waits on a copy cannot starve the join.
+- Spawn reserves the task's registry row before the native thread starts and
+  publishes it only after the thread and result cell exist. When all 1024
+  registry resource rows are in use, spawn fails with
+  `thread: task registry full` before any task code runs. Dropping a typed
   handle without joining detaches its task: the worker runs to completion,
   and its native state, result cell, and registry row stay reserved for the
   life of the process.

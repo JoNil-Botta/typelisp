@@ -356,7 +356,9 @@ or external runtime orchestration. Pure stdlib API coverage that can run through
   checked `String`/array/box join wrappers. Every typed task family spawns,
   waits and joins; forged, other-kind, stale and copied registry tokens fail
   with the stable invalid-handle error, and a wait racing a join through a
-  copy never sees released state. A zero-count semaphore also holds a
+  copy never sees released state. Spawning into a registry filled with
+  reserved rows fails before the task runs and reserved rows never validate;
+  a waiter looping on a copy cannot starve the join. A zero-count semaphore also holds a
   worker behind a deterministic barrier while non-consuming zero/finite waits
   time out, then proves repeated readiness observations and the later join.
   Worker-count shape, deterministic affinity helper math, and invalid semaphore

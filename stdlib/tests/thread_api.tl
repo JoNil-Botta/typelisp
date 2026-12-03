@@ -1,6 +1,7 @@
 ;; Raw test contexts are live parent-owned i64 arrays through both joins;
 ;; semaphore handles come from create and close only after their waiters exit.
 (import stdlib.thread)
+(import stdlib.concurrency_registry as registry)
 (import stdlib.vector)
 (import (thread.handle i64) as thread_i64)
 (import (thread.handle bool) as thread_bool)
@@ -295,6 +296,164 @@
               [waited : i64 (thread-api-join-i64-code (thread_i64.join waiter))]
               (cond [(not (= joined 42)) 68] [(not (= waited 1)) 69] [else 42]))]))]))
 
+;; Set by the full-registry task if it ever runs.
+(define thread-api-full-task-ran : i64
+  0)
+
+;; Waits the starvation waiter has issued on its copy of a joined handle.
+(define thread-api-copy-waits : i64
+  0)
+
+(define (thread-api-atomic-read [cell : (MutPtr i64)]) : i64
+  (unsafe
+    (atomic-load cell)))
+
+(define (thread-api-full-task-ran?) : bool
+  (=
+    (thread-api-atomic-read
+      (unsafe
+        (ptr-addr-of thread-api-full-task-ran)))
+    1))
+
+(define (thread-api-mark-full-task-ran!) : unit
+  (unsafe
+    (atomic-store! (ptr-addr-of thread-api-full-task-ran) 1)))
+
+(define (thread-api-copy-wait-count) : i64
+  (thread-api-atomic-read
+    (unsafe
+      (ptr-addr-of thread-api-copy-waits))))
+
+(define (thread-api-count-copy-wait!) : unit
+  (unsafe
+    (atomic-fetch-add! (ptr-addr-of thread-api-copy-waits) 1))
+  unit)
+
+;; Reserve every free registry row as an unpublished task row, spawn into the
+;; full registry, then free the rows. Spawn must fail before the task runs,
+;; reserved rows must not validate as task handles, and spawn works again
+;; once rows are free.
+(define (thread-api-full-registry-run) : i64
+  (let
+    [reserved : i64-vec.Vec (i64-vec.with-capacity 16)]
+    [full : bool false]
+    (while (not full)
+      (let
+        [token : i64
+          (unsafe
+            (registry.concurrency-reserve-resource
+              registry.concurrency-family-thread
+              thread.task-field-count))]
+        (if (<= token 0)
+          (set! full true)
+          (i64-vec.push-ref! (&mut reserved) token))))
+    (let
+      [spawned : i64
+        (match (thread_i64.spawn
+          (lambda () : i64
+            (thread-api-mark-full-task-ran!)
+            1))
+          [(thread_i64.I64SpawnOk worker)
+            (thread-api-join-i64-code (thread_i64.join worker))
+            1]
+          [(thread_i64.I64SpawnErr message)
+            (if (string.eq message "thread: task registry full")
+              0
+              2)])]
+      [unpublished : thread_i64.Handle
+        (thread_i64.Handle (i64-vec.get (& reserved) 0 0) "")]
+      [unpublished-wait : bool
+        (thread-api-invalid-wait? (thread_i64.wait-for (& unpublished) 0))]
+      [unpublished-join : bool
+        (match (thread_i64.join unpublished)
+          [(thread_i64.I64JoinOk _) false]
+          [(thread_i64.I64JoinErr message)
+            (thread-api-invalid-message? message)])]
+      [count : i64 (i64-vec.len (& reserved))]
+      [index : i64 0]
+      (while (< index count)
+        (unsafe
+          (registry.concurrency-unreserve-resource
+            (i64-vec.get (& reserved) index 0)
+            registry.concurrency-family-thread
+            thread.task-field-count))
+        (set! index (+ index 1)))
+      (cond
+        [(= count 0) 70]
+        [(= spawned 1) 71]
+        [(= spawned 2) 72]
+        [(thread-api-full-task-ran?) 73]
+        [(not unpublished-wait) 74]
+        [(not unpublished-join) 75]
+        [else
+          (match (thread_i64.spawn
+            (lambda () : i64
+              (thread-api-mark-full-task-ran!)
+              42))
+            [(thread_i64.I64SpawnErr _) 76]
+            [(thread_i64.I64SpawnOk worker)
+              (cond
+                [(not
+                    (= (thread-api-join-i64-code (thread_i64.join worker)) 42))
+                  77]
+                [(not (thread-api-full-task-ran?)) 78]
+                [else 42])])]))))
+
+;; A waiter loops non-blocking waits on a copy of a completed task's handle
+;; while this thread joins the original. Once join marks the row closing,
+;; every new wait fails, so the join finishes and the waiter sees the
+;; invalid-handle error.
+(define (thread-api-copy-wait-starvation-run) : i64
+  (match (thread_i64.spawn
+    (lambda () : i64
+      42))
+    [(thread_i64.I64SpawnErr _) 79]
+    [(thread_i64.I64SpawnOk target)
+      (let
+        [token : i64 target.token]
+        [ready : bool
+          (thread-api-wait-ready? (thread_i64.wait-for (& target) 5000))]
+        (match (thread_i64.spawn
+          (lambda () : i64
+            (let
+              [copy : thread_i64.Handle (thread_i64.Handle token "")]
+              [result : i64 -1]
+              [spins : i64 0]
+              (while (and (< result 0) (< spins 100000000))
+                (thread-api-count-copy-wait!)
+                (match (thread_i64.wait-for (& copy) 0)
+                  [(ThreadWaitReady) unit]
+                  [(ThreadWaitTimedOut) (set! result 0)]
+                  [(ThreadWaitErr message)
+                    (set!
+                      result
+                      (if (thread-api-invalid-message? message)
+                        1
+                        0))])
+                (set! spins (+ spins 1)))
+              result)))
+          [(thread_i64.I64SpawnErr _)
+            (thread-api-join-i64-code (thread_i64.join target))
+            80]
+          [(thread_i64.I64SpawnOk waiter)
+            (let
+              [spins : i64 0]
+              ;; Join only while the waiter is already looping on its copy.
+              (while (and
+                (< (thread-api-copy-wait-count) 1000)
+                (< spins 100000000))
+                (set! spins (+ spins 1)))
+              (let
+                [joined : i64
+                  (thread-api-join-i64-code (thread_i64.join target))]
+                [waited : i64
+                  (thread-api-join-i64-code (thread_i64.join waiter))]
+                (cond
+                  [(not ready) 81]
+                  [(not (= joined 42)) 82]
+                  [(not (= waited 1)) 83]
+                  [else 42])))]))]))
+
 (define (thread-api-safe-wrapper-shapes) : unit
   (let
     [base : i64 40]
@@ -504,6 +663,8 @@
     [safe-code : i64 (thread-api-safe-i64-run)]
     [safe-bool-unit-code : i64 (thread-api-safe-bool-unit-run)]
     [race-code : i64 (thread-api-wait-join-race-run)]
+    [full-code : i64 (thread-api-full-registry-run)]
+    [starve-code : i64 (thread-api-copy-wait-starvation-run)]
     [safe-string-code : i64 (thread-api-safe-string-run)]
     [safe-vec-code : i64 (thread-api-safe-i64-vec-run)]
     [safe-box-code : i64 (thread-api-safe-box-i64-run)]
@@ -512,6 +673,8 @@
       [(not (= safe-code 42)) safe-code]
       [(not (= safe-bool-unit-code 42)) safe-bool-unit-code]
       [(not (= race-code 42)) race-code]
+      [(not (= full-code 42)) full-code]
+      [(not (= starve-code 42)) starve-code]
       [(not (= safe-string-code 42)) safe-string-code]
       [(not (= safe-vec-code 42)) safe-vec-code]
       [(not (= safe-box-code 42)) safe-box-code]

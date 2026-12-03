@@ -97,28 +97,6 @@
   (last-source ChainSourceReport (:opaque))
   (factory-close ChainFactoryClose (:opaque)))
 
-;: Create shared chain state with one deadline-wrapped readiness callback.
-(define (new-state
-  [redirect-policy : redirect.HttpRedirectPolicy]
-  [trailers : policy.HttpTrailerPolicy]
-  [session : auth.AuthSession]
-  [deadline : ChainDeadline]
-  [callbacks : auth.AuthCallbacks]
-  [limits : encode.HttpRequestBodyLimits]) : ChainState
-  (set!
-    callbacks.control
-    (deadline-control deadline.expires-ms deadline.now-ms callbacks.control))
-  (ChainState
-    redirect-policy
-    trailers
-    session
-    deadline
-    callbacks
-    limits
-    0
-    (NoSourceReport)
-    (NoFactoryClose)))
-
 ;: Exclusive initial upload owner. Closing it abandons the current transport.
 (defstruct ChainUpload
   (:cleanup abandon-upload)
@@ -308,13 +286,64 @@
         [wanted (source.body-replay-descriptor replay)]
         (source.body-descriptors-eq? (& wanted) descriptor))]))
 
+;: Plan from the request and framing recorded by the exchange. A retained
+;: factory can replay only an attempt created by that same generation.
+(define (plan-follow
+  [owner : (& owner (ChainBodyInput input))]
+  [request : (& r redirect.HttpRedirectRequest)]
+  [response : (& h exchange.HttpExchangeBody)]
+  [settings : (& redirect.HttpRedirectPolicy)]
+  [history : (& redirect.HttpRedirectHistory)]) : redirect.HttpRedirectResult
+  (unless
+    (and
+      (exchange.response-matches? response request)
+      (redirect.same-body-plan?
+        (exchange.response-request-plan response)
+        (& request.body-plan)))
+    (return
+      (redirect.HttpRedirectRejected (redirect.HttpRedirectInvalidRequest))))
+  (let
+    [head (exchange.exchange-response-head response)]
+    (match owner
+      [(ChainFactory factory capability)
+        (match (redirect.plan-redirect-with-body
+          request
+          (& capability)
+          head
+          settings
+          history)
+          [(HttpRedirectFreshExchange next)
+            (match (& next.body-action)
+              [(HttpRedirectBodyReplay token)
+                (unless
+                  (and
+                    (source.body-factory-matches-capability?
+                      (& factory)
+                      (& capability))
+                    (source.body-attempt-origins-eq?
+                      (exchange.response-source-origin response)
+                      (source.HttpBodyFactoryAttempt token)))
+                  (return
+                    (redirect.HttpRedirectRejected
+                      (redirect.HttpRedirectReplayRequired))))]
+              [_ unit])
+            (redirect.HttpRedirectFreshExchange next)]
+          [(HttpDoNotRedirect reason) (redirect.HttpDoNotRedirect reason)]
+          [(HttpRedirectRejected reason) (redirect.HttpRedirectRejected reason)])]
+      [_
+        (redirect.plan-redirect-with-body
+          request
+          (& (redirect.manual-body-capability (& request.body-plan)))
+          head
+          settings
+          history)])))
+
 ;: Close each intermediate response before a fresh open, provider or producer call.
 (define (follow
   [state : (&mut ChainState)]
   [request : (& r redirect.HttpRedirectRequest)]
   [history : redirect.HttpRedirectHistory]
   [owner : (ChainBodyInput input)]
-  [capability : (& (source.HttpBodyCapability replay))]
   [response : exchange.HttpExchangeBody]) : ChainStep
   (let
     [head (exchange.exchange-response-head (& response))]
@@ -332,10 +361,10 @@
           history
           owner
           (ChainDriverStopped (wire.ProxyUnsupported)))))
-    (match (redirect.plan-redirect-with-body
+    (match (plan-follow
+      (& owner)
       request
-      capability
-      head
+      (& response)
       (& state.policy)
       (& history))
       [(HttpDoNotRedirect _)
@@ -345,35 +374,35 @@
         (exchange.exchange-abandon-body response)
         (stop-chain state history owner (ChainRedirectRejected reason))]
       [(HttpRedirectFreshExchange next)
+        (unless
+          (wire.approved-redirect? (& next))
+          (exchange.exchange-abandon-body response)
+          (return
+            (stop-chain
+              state
+              history
+              owner
+              (ChainDriverStopped (wire.TargetMismatch)))))
         (exchange.exchange-abandon-body response)
         (let
           [body
             (match (& next.body-action)
-              [(HttpRedirectBodyDrop)
+              [(or (HttpRedirectBodyDrop) (HttpRedirectBodyEmptyFixed))
                 (retire-body! state owner)
                 (ChainNoSource)]
               [_ owner])]
-          (unless
-            (wire.approved-redirect? (& next))
-            (return
-              (stop-chain
+          [mode (sent-mode state (& next.request) (& body))]
+          (match (prepare state (& next.request) mode)
+            [(HttpPreparationRejected reason)
+              (stop-chain state history body (ChainPreparationFailed reason))]
+            [(HttpPrepared prepared)
+              (run-attempt
                 state
-                history
+                (& next.request)
+                (PendingRedirect history next.history)
                 body
-                (ChainDriverStopped (wire.TargetMismatch)))))
-          (let
-            [mode (sent-mode state (& next.request) (& body))]
-            (match (prepare state (& next.request) mode)
-              [(HttpPreparationRejected reason)
-                (stop-chain state history body (ChainPreparationFailed reason))]
-              [(HttpPrepared prepared)
-                (run-attempt
-                  state
-                  (& next.request)
-                  (PendingRedirect history next.history)
-                  body
-                  (& next.body-action)
-                  (PublicHead prepared))])))])))
+                (& next.body-action)
+                (PublicHead prepared))]))])))
 
 ;: Tie authorization to the actual attempt's checked response and body capability.
 (define (finish-attempt
@@ -381,11 +410,13 @@
   [request : (& r redirect.HttpRedirectRequest)]
   [history : redirect.HttpRedirectHistory]
   [owner : (ChainBodyInput input)]
-  [capability : (& (source.HttpBodyCapability replay))]
   [action : (& r redirect.HttpRedirectBodyAction)]
   [response : exchange.HttpExchangeBody]) : ChainStep
   (let
-    [mode (sent-mode state request (& owner))]
+    [mode
+      (match action
+        [(HttpRedirectBodyEmptyFixed) (exchange.ExchangeEmptyFixed)]
+        [_ (sent-mode state request (& owner))])]
     (match (auth.authorize
       (&mut state.session)
       request
@@ -393,8 +424,7 @@
       mode
       response
       (& state.callbacks))
-      [(AuthReturn stream)
-        (follow state request history owner capability stream)]
+      [(AuthReturn stream) (follow state request history owner stream)]
       [(AuthReject reason)
         (stop-chain state history owner (ChainDriverStopped reason))]
       [(AuthRetry frame)
@@ -402,7 +432,11 @@
           state
           request
           (CurrentHistory history)
-          owner
+          (match action
+            [(HttpRedirectBodyEmptyFixed)
+              (retire-body! state owner)
+              (ChainNoSource)]
+            [_ owner])
           action
           (SensitiveHead frame))])))
 
@@ -508,7 +542,6 @@
             request
             (attempt-history history true)
             retained
-            capability
             action
             response)]))))
 
@@ -606,7 +639,6 @@
           head))]
     [(ChainNoSource)
       (let
-        [capability (redirect.manual-body-capability (& request.body-plan))]
         [round
           (match head
             [(PublicHead prepared)
@@ -638,7 +670,6 @@
               request
               (attempt-history history true)
               (ChainNoSource)
-              (& capability)
               action
               response)]))]))
 
@@ -647,15 +678,12 @@
   [state : ChainState]
   [request : (& r redirect.HttpRedirectRequest)]
   [response : exchange.HttpExchangeBody]) : ChainStep
-  (let
-    [capability (redirect.manual-body-capability (& request.body-plan))]
-    (follow
-      (&mut state)
-      request
-      (redirect.redirect-history-empty)
-      (ChainNoSource)
-      (& capability)
-      response)))
+  (follow
+    (&mut state)
+    request
+    (redirect.redirect-history-empty)
+    (ChainNoSource)
+    response))
 
 ;: Start the logical request under one absolute deadline and operation budget.
 ;: The returned pending owner is used only for the initial upload.
@@ -667,28 +695,21 @@
   [trailers : policy.HttpTrailerPolicy]
   [deadline : ChainDeadline]
   [callbacks : auth.AuthCallbacks]) : ChainStep
+  (begin-chain
+    request
+    (ManualUpload)
+    redirect-policy
+    limits
+    upload-limits
+    trailers
+    deadline
+    callbacks))
+
+;: Drive a caller-supplied upload from a fresh chain.
+(define (start-manual
+  [state : ChainState]
+  [request : redirect.HttpRedirectRequest]) : ChainStep
   (let
-    [session
-      (match (auth.new-session limits)
-        [(SessionReady session) session]
-        [(BadSessionLimits)
-          (return
-            (ChainStopped
-              (ChainProgress
-                (redirect.redirect-history-empty)
-                0
-                0
-                (NoSourceReport)
-                (NoFactoryClose))
-              (ChainDriverStopped (wire.InvalidLimits))))])]
-    [state
-      (new-state
-        redirect-policy
-        trailers
-        session
-        deadline
-        callbacks
-        upload-limits)]
     [progress
       (ChainProgress
         (redirect.redirect-history-empty)
@@ -770,6 +791,36 @@
   [trailers : policy.HttpTrailerPolicy]
   [deadline : ChainDeadline]
   [callbacks : auth.AuthCallbacks]) : ChainStep
+  (begin-chain
+    request
+    (OwnedUpload body)
+    redirect-policy
+    limits
+    upload-limits
+    trailers
+    deadline
+    callbacks))
+
+;: Choose how to supply the initial request body.
+(defenum ChainUploadInput
+  (:lifetimes input)
+  (:cleanup drop-upload-input)
+  (ManualUpload)
+  (OwnedUpload (ChainBodyInput input) (:owned)))
+
+;: Keep the live chain state inside the driver across all recursive sends.
+(define (begin-chain
+  [request : redirect.HttpRedirectRequest]
+  [input : (ChainUploadInput input)]
+  [redirect-policy : redirect.HttpRedirectPolicy]
+  [limits : auth.DriverLimits]
+  [upload-limits : encode.HttpRequestBodyLimits]
+  [trailers : policy.HttpTrailerPolicy]
+  [deadline : ChainDeadline]
+  [callbacks : auth.AuthCallbacks]) : ChainStep
+  (set!
+    callbacks.control
+    (deadline-control deadline.expires-ms deadline.now-ms callbacks.control))
   (let
     [history (redirect.redirect-history-empty)]
     [session
@@ -777,19 +828,29 @@
         [(SessionReady session) session]
         [(BadSessionLimits)
           (let
-            [close (retire-body body)]
+            [close
+              (match input
+                [(ManualUpload) (NoFactoryClose)]
+                [(OwnedUpload body) (retire-body body)])]
             (return
               (ChainStopped
                 (ChainProgress history 0 0 (NoSourceReport) close)
                 (ChainDriverStopped (wire.InvalidLimits)))))])]
     [state
-      (new-state
+      (ChainState
         redirect-policy
         trailers
         session
         deadline
         callbacks
-        upload-limits)]
+        upload-limits
+        0
+        (NoSourceReport)
+        (NoFactoryClose))]
+    [body
+      (match input
+        [(ManualUpload) (return (start-manual state request))]
+        [(OwnedUpload body) body])]
     [action
       (match (initial-body-action (& request) (& body))
         [(InitialBodyAllowed action) action]

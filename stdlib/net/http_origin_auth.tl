@@ -11,7 +11,6 @@
 (import stdlib.net.http_body_source as source)
 (import stdlib.net.http_exchange as exchange)
 (import stdlib.net.http_redirect as redirect)
-(import stdlib.net.http_types as http)
 (import stdlib.net.url)
 (import stdlib.crypto_secret as secret)
 (import stdlib.str_cat)
@@ -167,28 +166,23 @@
     callbacks.control
     (&mut state.fuel)))
 
-;: Invoke the provider with borrowed metadata for the exact challenged target.
+;: Invoke the provider using only metadata from the approved challenged attempt.
 (define (provider-call
-  [origin : (& r url.HttpOrigin)]
-  [method : (& r bytes)]
-  [target : (& r bytes)]
-  [action : (& r redirect.HttpRedirectBodyAction)]
-  [list : (& c auth.HttpAuthChallenges)]
-  [attempt : i64]
-  [limits : DriverLimits]
-  [fuel : i64]
+  [head : (& r wire.ApprovedHead)]
+  [state : (& AuthSession)]
   [callbacks : (& AuthCallbacks)]) : ProviderResult
   (let
-    [request : (ProviderRequest r c)
+    [metadata (wire.approved-metadata head)]
+    [request : (ProviderRequest r r)
       (ProviderRequest
-        origin
-        method
-        target
-        list
-        attempt
-        limits.attempts
-        fuel
-        action
+        (& metadata.origin)
+        (byte_buf.as-bytes (& metadata.method))
+        (byte_buf.as-bytes (& metadata.target))
+        (& metadata.challenges)
+        state.attempt
+        state.limits.attempts
+        state.fuel
+        (& metadata.action)
         callbacks.control)]
     (callbacks.provide (& request))))
 
@@ -250,26 +244,21 @@
           (when
             (>= state.attempt limits.attempts)
             (return (AuthReject (wire.AttemptsExhausted))))
-          (let
-            [prepared
-              (wire.approved-head
-                request
-                (& response)
-                action
-                limits.exchange
-                mode)]
-            [parsed
-              (auth.parse-challenges
-                (exchange.exchange-response-head (& response))
-                limits.parser)]
-            (tuple prepared parsed)))]
+          (wire.approved-head
+            request
+            (& response)
+            action
+            limits.parser
+            limits.exchange
+            mode))]
       (+= state.attempt 1)
       (match (callbacks.control (exchange.HttpExchangeAdvance))
         [(HttpExchangeCancel) (return (AuthReject (wire.Cancelled)))]
         [(HttpExchangeTimeout) (return (AuthReject (wire.Expired)))]
         [_ unit])
       (when (<= state.fuel 0) (return (AuthReject (wire.BudgetExhausted))))
-      (match (tuple-ref decision 0)
+      (match decision
+        [(BadChallenges) (AuthReject (wire.MalformedChallenges))]
         [(HeaderLimit) (AuthReject (wire.ValueTooLarge))]
         [(UnapprovedTarget) (AuthReject (wire.TargetMismatch))]
         [(ReplayRequired) (AuthReject (wire.BodyReplayRequired))]
@@ -279,52 +268,35 @@
               [(AuthRedirect plan) (wire.approved-redirect? plan)]
               [_ true])
             (return (AuthReject (wire.TargetMismatch))))
-          (match (tuple-ref decision 1)
-            [(ErrHttpAuthParse _) (AuthReject (wire.MalformedChallenges))]
-            [(OkHttpAuthParse list)
+          (let
+            [metadata (wire.approved-metadata (& prepared))]
+            [challenges (& metadata.challenges)]
+            [target-key
+              (redirect.redirect-identity (& request.method) (& request.url))]
+            (for [i (iterator.range 0 index)]
               (when
-                (= (auth.challenge-count (& list)) 0)
-                (return (AuthReject (wire.MalformedChallenges))))
-              (let
-                [target-key
-                  (redirect.redirect-identity
-                    (& request.method)
-                    (& request.url))]
-                (for [i (iterator.range 0 index)]
-                  (when
-                    (and
-                      (string.eq target-key (array-ref state.targets i))
-                      (same-challenges? (& (array-ref state.seen i)) (& list)))
-                    (return (AuthReject (wire.RepeatedChallenges)))))
-                (set! (array-ref state.targets index) target-key))
-              (set! (array-ref state.seen index) list)
-              (set! state.recorded (+ index 1))
-              (let
-                [challenges (& (array-ref state.seen index))]
-                [origin (url.http-url-origin (& request.url))]
-                [target (url.http-url-request-target (& request.url))]
-                (match (provider-call
-                  (& origin)
-                  (http.method-bytes (& request.method))
-                  (byte_buf.str-as-bytes (& target))
-                  action
-                  challenges
-                  state.attempt
-                  limits
-                  state.fuel
-                  callbacks)
+                (and
+                  (string.eq target-key (array-ref state.targets i))
+                  (same-challenges? (& (array-ref state.seen i)) challenges))
+                (return (AuthReject (wire.RepeatedChallenges)))))
+            (set! (array-ref state.targets index) target-key)
+            (let
+              [result
+                (match (provider-call (& prepared) state callbacks)
                   [(Decline) (AuthReject (wire.Declined))]
                   [(ProviderFailed) (AuthReject (wire.ProviderFailure))]
                   [(Supply value)
                     (match (wire.build-frame
                       value
-                      challenges
-                      prepared
+                      (&mut prepared)
                       limits.value-bytes)
                       [(CredentialScope) (AuthReject (wire.ScopeMismatch))]
                       [(InvalidCredential) (AuthReject (wire.InvalidValue))]
                       [(CredentialLimit) (AuthReject (wire.ValueTooLarge))]
-                      [(FrameReady frame) (AuthRetry frame)])]))])]))))
+                      [(FrameReady frame) (AuthRetry frame)])])]
+              (set! (array-ref state.seen index) (wire.into-history prepared))
+              (set! state.recorded (+ index 1))
+              result))]))))
 
 ;: Authorize a challenged request driven directly by the caller.
 (define (authorize

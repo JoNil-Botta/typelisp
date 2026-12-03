@@ -177,20 +177,48 @@
             (+= pos 1)))
         (SyntaxError)))))
 
-;: Retain a checked request together with its canonical destination and limits.
-(defstruct ApprovedHead
+;: Provider metadata from the method, destination and action checked against the 401.
+(defstruct ChallengeMetadata
+  (origin url.HttpOrigin)
+  (method byte_buf.ByteBuf)
+  (target byte_buf.ByteBuf)
+  (action redirect.HttpRedirectBodyAction)
+  (challenges auth.HttpAuthChallenges))
+
+;: Own the parsed challenges together with the single prepared retry.
+(defstruct RetryMaterial
   (prepared exchange.HttpPreparedExchange (:opaque))
-  (origin url.HttpOrigin (:opaque))
   (destination String (:opaque))
   (io-bytes i64 (:opaque))
   (limits http.HttpHeadLimits (:opaque))
   (upload? bool (:opaque))
   (source-origin source.HttpBodyAttemptOrigin (:opaque)))
 
+;: Framing consumes the pending retry and leaves only the challenge record.
+(defenum RetrySlot
+  (PendingMaterial RetryMaterial)
+  (SpentMaterial))
+
+;: Own one retry and the challenge metadata used for provider selection.
+(defstruct ApprovedHead
+  (metadata ChallengeMetadata (:opaque))
+  (retry RetrySlot (:opaque)))
+
+;: The provider and credential framer share this immutable selection input.
+(define (approved-metadata [request : (& r ApprovedHead)]) : (&
+    r
+    ChallengeMetadata)
+  (& request.metadata))
+
+;: Move the parsed challenges into the session history after provider selection.
+(define (into-history [request : ApprovedHead]) : auth.HttpAuthChallenges
+  request.metadata.challenges)
+
 ;: Return the prepared request or the reason replay, header capacity, or target
 ;: approval failed.
 (defenum ApprovedResult
   (Approved ApprovedHead)
+  (BadChallenges)
   (HeaderLimit)
   (ReplayRequired)
   (UnapprovedTarget))
@@ -250,6 +278,7 @@
   [request : (& r redirect.HttpRedirectRequest)]
   [response : (& response exchange.HttpExchangeBody)]
   [action : (& redirect.HttpRedirectBodyAction)]
+  [parser : auth.HttpAuthLimits]
   [limits : exchange.HttpExchangeLimits]
   [mode : exchange.HttpExchangeRequestMode]) : ApprovedResult
   (let
@@ -322,13 +351,32 @@
                 (when (>= count limits.head.max-fields) (return (HeaderLimit))))
               (Approved
                 (ApprovedHead
-                  prepared
-                  (url.http-url-origin (& request.url))
-                  (url.http-url-identity-key (& request.url))
-                  limits.io-bytes
-                  limits.head
-                  upload?
-                  source-origin)))]
+                  (ChallengeMetadata
+                    (url.http-url-origin (& request.url))
+                    (byte_buf.from-bytes (http.method-bytes (& request.method)))
+                    (byte_buf.from-string
+                      (url.http-url-request-target (& request.url)))
+                    (deref action)
+                    (match (auth.parse-challenges
+                      (exchange.exchange-response-head response)
+                      parser)
+                      [(OkHttpAuthParse list)
+                        (when
+                          (= (auth.challenge-count (& list)) 0)
+                          (return (BadChallenges)))
+                        list]
+                      [_ (return (BadChallenges))]))
+                  (PendingMaterial
+                    (RetryMaterial
+                      prepared
+                      (url.http-url-identity-key (& request.url))
+                      limits.io-bytes
+                      limits.head
+                      upload?
+                      (match (& mode)
+                        [(ExchangeEmptyFixed)
+                          (source.HttpBodyIndependentAttempt)]
+                        [_ source-origin]))))))]
           [_ (UnapprovedTarget)])))))
 
 ;: Own the complete sensitive request head and the response-decoding state for
@@ -355,23 +403,30 @@
 ;: reserved one header slot. Both the entire frame and the value are capped.
 (define (build-frame
   [input : OriginCredential]
-  [list : (& list auth.HttpAuthChallenges)]
-  [request : ApprovedHead]
+  [request : (&mut r ApprovedHead)]
   [cap : i64]) : FrameResult
   (with
     ([choice input close-credential])
     (unless
       (and
-        (string.eq (url.http-origin-key (& request.origin)) choice.origin)
+        (string.eq
+          (url.http-origin-key (& request.metadata.origin))
+          choice.origin)
         (>= choice.challenge 0)
-        (< choice.challenge (auth.challenge-count list)))
+        (<
+          choice.challenge
+          (auth.challenge-count (& request.metadata.challenges))))
       (return (CredentialScope)))
     (let
-      [item : (& list auth.HttpAuthChallenge)
-        (auth.challenge-ref list choice.challenge)]
+      [item : (& r auth.HttpAuthChallenge)
+        (auth.challenge-ref (& request.metadata.challenges) choice.challenge)]
       [size : i64 (secret.bytes-length (& choice.value))]
-      [wire : (& request bytes) (exchange.prepared-wire (& request.prepared))]
-      [limits : (& request http.HttpHeadLimits) (& request.limits)]
+      [material
+        (match (replace! request.retry (SpentMaterial))
+          [(PendingMaterial ready) ready]
+          [_ (return (CredentialScope))])]
+      [wire (exchange.prepared-wire (& material.prepared))]
+      [limits (& material.limits)]
       [wire-size : i64 (byte_buf.bytes-length wire)]
       (unless (realm-matches? (& choice) item) (return (CredentialScope)))
       (when (<= size 0) (return (InvalidCredential)))
@@ -427,11 +482,11 @@
                       (FrameReady
                         (AuthFrame
                           frame
-                          request.destination
-                          request.io-bytes
-                          request.prepared
-                          request.upload?
-                          request.source-origin))]
+                          material.destination
+                          material.io-bytes
+                          material.prepared
+                          material.upload?
+                          material.source-origin))]
                     [_
                       (secret.close-bytes frame)
                       (InvalidCredential)]))]

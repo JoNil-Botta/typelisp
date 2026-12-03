@@ -35,6 +35,7 @@
   (ExpiredCreate)
   (ExpiredEof)
   (Fuel)
+  (ZeroRedirect)
   (Zero))
 
 (define scenario : Case
@@ -69,6 +70,9 @@
     [(HttpUrlOk value) value]
     [_ (io.panic "invalid fixture URL")]))
 
+(define (fixed-zero?) : bool
+  (or (= scenario (Zero)) (= scenario (ZeroRedirect))))
+
 (define (target [hop : i64]) : String
   (if (or (= hop 0) (= scenario (Zero)))
     "/start"
@@ -98,7 +102,7 @@
       [(rewritten? hop) ""]
       [(= scenario (Chunked))
         "Transfer-Encoding: chunked\r\nTrailer: x-first, x-second\r\n"]
-      [(= scenario (Zero)) "Content-Length: 0\r\n"]
+      [(fixed-zero?) "Content-Length: 0\r\n"]
       [else "Content-Length: 3\r\n"])
     (if (authenticated? hop)
       "Authorization: Basic Zml4dHVyZQ==\r\n"
@@ -107,7 +111,7 @@
 
 (define (wire-body [hop : i64]) : String
   (cond
-    [(or (early? hop) (rewritten? hop) (= scenario (Zero))) ""]
+    [(or (early? hop) (rewritten? hop) (fixed-zero?)) ""]
     [(= scenario (Chunked))
       "3\r\nabc\r\n0\r\nx-second: two\r\nx-first: one\r\n\r\n"]
     [else "abc"]))
@@ -276,8 +280,8 @@
   (test.assert-true
     (match request.replay
       [(HttpRedirectBodyReplay _)
-        (and (!= scenario (Zero)) (!= scenario (Rewrite)))]
-      [(HttpRedirectBodyEmptyFixed) (= scenario (Zero))]
+        (and (not (fixed-zero?)) (!= scenario (Rewrite)))]
+      [(HttpRedirectBodyEmptyFixed) (fixed-zero?)]
       [(HttpRedirectBodyDrop) (= scenario (Rewrite))]
       [_ false])
     "provider receives exact replay action")
@@ -394,7 +398,7 @@
         (&mut fields)
         (redirect.redirect-generated-field "Trailer" "X-First, X-Second")))
     (when
-      (= scenario (Zero))
+      (fixed-zero?)
       (http.headers-push!
         (&mut fields)
         (redirect.redirect-generated-field "Content-Length" "0"))
@@ -407,7 +411,7 @@
       (http.clone-http-headers (& fields))
       (match scenario
         [(Chunked) (http.HttpRequestBodyChunked (http.Http11ChunkedAuthorized))]
-        [(Zero) (http.HttpRequestBodyFixed 0)]
+        [(or (Zero) (ZeroRedirect)) (http.HttpRequestBodyFixed 0)]
         [_ (http.HttpRequestBodyFixed 3)])
       (http.default-head-limits))
       [(HttpRequestSerializeOk checked)
@@ -441,7 +445,7 @@
     (set! policy.unsafe-mode (HttpRedirectAllowUnsafeMethods))
     (when (= scenario (Fuel)) (set! limits.operations 1))
     ;; Canonical framing leaves space for Authorization even with a full input list.
-    (when (= scenario (Zero)) (set! limits.exchange.head.max-fields 3))
+    (when (fixed-zero?) (set! limits.exchange.head.max-fields 3))
     (chain.start-owned
       request
       owner
@@ -478,14 +482,14 @@
     [public (http.HttpHeaderPublic)]
     [descriptor (source.body-descriptor (& plan) limits public)]
     (match mode
-      [(Zero)
+      [(or (Zero) (ZeroRedirect))
         (let
           [payload : String ""]
           (match (source.body-bytes-factory
             (byte_buf.str-as-bytes (& payload))
             limits
             public
-            2)
+            1)
             [(HttpBodyFactoryReady factory capability)
               (drive request (chain.ChainFactory factory capability))]
             [_ (io.panic "zero factory rejected")]))]
@@ -567,7 +571,7 @@
     "sensitive head was sent in short writes")
   (test.assert-i64-eq produces fills "fresh attempts produce only when needed")
   (unless
-    (= mode (Zero))
+    (fixed-zero?)
     (test.assert-i64-eq
       create-calls
       creates
@@ -754,6 +758,7 @@
               (& request)
               (& response)
               (& other-action)
+              limits.parser
               limits.exchange
               mode)
               [(UnapprovedTarget) true]
@@ -798,7 +803,8 @@
   (succeeds (Chunked) 1 3 3 3)
   (succeeds (EarlyReplay) 1 3 3 2)
   (succeeds (Rewrite) 1 1 3 0)
-  (succeeds (Zero) 0 2 2 0)
+  (succeeds (Zero) 0 1 2 0)
+  (succeeds (ZeroRedirect) 1 1 3 0)
   (rejects (EarlyOneShot) (ReplayRedirect) 1 0 0 0 1)
   (rejects (EarlyOneShotAuth) (ReplayAuth) 1 0 1 0 1)
   (rejects (WrongToken) (Token) 0 0 0 0 0)

@@ -1,10 +1,26 @@
 ;# Public conformance fixture for the bounded SSH credential provider.
+(import stdlib.atomic)
 (import stdlib.byte_buf as buf)
+(import stdlib.tests.ssh_credentials_backend_fixture as adapter)
 (import stdlib.io)
 (import stdlib.ssh_credentials as credentials)
 (import stdlib.ssh_key_blob as key)
 (import stdlib.ssh_wire_core as wire)
 (import stdlib.string)
+(import (credentials.backend
+  stdlib.ssh_credentials
+  (adapter.MockContext r)
+  adapter.mock-enumerate!
+  adapter.mock-sign!
+  adapter.mock-close!
+  stdlib.ssh_credentials.mock_backend) as mock)
+(import (credentials.backend
+  stdlib.tests.ssh_credentials_backend_fixture
+  (adapter.Context r)
+  adapter.enumerate!
+  adapter.sign!
+  adapter.close!
+  ssh_credentials_api.registered) as registered)
 
 (define (expect [ok : bool] [message : String]) : unit
   (unless ok (io.panic message)))
@@ -82,17 +98,16 @@
         (credentials.MockStep source algorithm (preimage) work timing reply)))
     "add mock step"))
 
-(define (first-token [provider : (& p (credentials.Provider r))]) : credentials.IdentityToken
+(define (first-token [provider : (& p (mock.Provider r))]) : credentials.IdentityToken
   (let
-    [view : (& p (Slice credentials.Identity))
-      (credentials.identity-view provider)]
+    [view : (& p (Slice credentials.Identity)) (mock.identity-view provider)]
     (credentials.identity-token (& (array-ref view 0)))))
 
 (define (opened
   [script : credentials.MockScript]
   [observer : (& r credentials.MockObserver)]
-  [lim : credentials.Limits]) : (credentials.Provider r)
-  (match (credentials.open-mock script observer lim)
+  [lim : credentials.Limits]) : (mock.Provider r)
+  (match (mock.open (credentials.mock-context script observer) lim)
     [(Opened provider) provider]
     [_ (io.panic "mock open failed")]))
 
@@ -139,21 +154,19 @@
     (with
       ([provider
           (opened script (& observer) (credentials.default-limits))
-          credentials.release-provider])
+          mock.release-provider])
+      (expect (= 0 (length (mock.identity-view (& provider)))) "created view")
       (expect
-        (= 0 (length (credentials.identity-view (& provider))))
-        "created view")
-      (expect
-        (done? (credentials.enumerate! (&mut provider) (&mut control)))
+        (done? (mock.enumerate! (&mut provider) (&mut control)))
         "enumerate")
-      (match (credentials.enumerate! (&mut provider) (&mut control))
+      (match (mock.enumerate! (&mut provider) (&mut control))
         [(Failed (InvalidState)) unit]
         [_ (io.panic "enumerated twice")])
       (let
         [tokens (read-snapshot (& provider))]
         [duplicate (tuple-ref tokens 0)]
         [rsa (tuple-ref tokens 1)]
-        (match (credentials.sign!
+        (match (mock.sign!
           (&mut provider)
           duplicate
           RsaSha512
@@ -161,7 +174,7 @@
           (&mut control))
           [(SignFailed (Unsupported)) unit]
           [_ (io.panic "key/algorithm mismatch")])
-        (match (credentials.sign!
+        (match (mock.sign!
           (&mut provider)
           duplicate
           Ed25519
@@ -169,7 +182,7 @@
           (&mut control))
           [(SignFailed (Refused)) unit]
           [_ (io.panic "refusal")])
-        (match (credentials.sign!
+        (match (mock.sign!
           (&mut provider)
           duplicate
           Ed25519
@@ -191,16 +204,14 @@
           RsaSha256
           (buf.as-bytes (& input))
           (&mut control))
-        (match (credentials.close! (&mut provider))
+        (match (mock.close! (&mut provider))
           [(Failed (Unavailable)) unit]
           [_ (io.panic "explicit close result")])
-        (match (credentials.close! (&mut provider))
+        (match (mock.close! (&mut provider))
           [(Failed (Stale)) unit]
           [_ (io.panic "closed twice")])
-        (expect
-          (= 0 (length (credentials.identity-view (& provider))))
-          "closed view")
-        (match (credentials.sign!
+        (expect (= 0 (length (mock.identity-view (& provider)))) "closed view")
+        (match (mock.sign!
           (&mut provider)
           duplicate
           Ed25519
@@ -215,12 +226,11 @@
         (and (= counts.enumerations 1) (= counts.signs 4) (= counts.closes 1))
         "dispatch and close counts"))))
 
-(define (read-snapshot [provider : (& p (credentials.Provider r))]) : (Tuple
+(define (read-snapshot [provider : (& p (mock.Provider r))]) : (Tuple
     credentials.IdentityToken
     credentials.IdentityToken)
   (let
-    [view : (& p (Slice credentials.Identity))
-      (credentials.identity-view provider)]
+    [view : (& p (Slice credentials.Identity)) (mock.identity-view provider)]
     (expect (= (length view) 3) "snapshot count")
     (let
       [first : (& p credentials.Identity) (& (array-ref view 0))]
@@ -242,12 +252,12 @@
         (credentials.identity-token rsa)))))
 
 (define (sign-rsa!
-  [provider : (&mut (credentials.Provider r))]
+  [provider : (&mut (mock.Provider r))]
   [token : credentials.IdentityToken]
   [algorithm : credentials.SignatureAlgorithm]
   [input : (& bytes)]
   [control : (&mut (credentials.CallControl cancel-life))]) : unit
-  (match (credentials.sign! provider token algorithm input control)
+  (match (mock.sign! provider token algorithm input control)
     [(Signed signature)
       (let
         [blob (credentials.signature-wire (& signature))]
@@ -283,8 +293,8 @@
         5
         7))
     (with
-      ([provider (opened script (& observer) lim) credentials.release-provider])
-      (match (credentials.enumerate! (&mut provider) (&mut control))
+      ([provider (opened script (& observer) lim) mock.release-provider])
+      (match (mock.enumerate! (&mut provider) (&mut control))
         [(Failed why)
           (expect
             (string.eq
@@ -293,9 +303,9 @@
             "enumeration failure class")]
         [_ (io.panic "enumeration should fail")])
       (expect
-        (= 0 (length (credentials.identity-view (& provider))))
+        (= 0 (length (mock.identity-view (& provider))))
         "partial snapshot escaped")
-      (match (credentials.enumerate! (&mut provider) (&mut control))
+      (match (mock.enumerate! (&mut provider) (&mut control))
         [(Failed (Stale)) unit]
         [_ (io.panic "failed enumeration resurrected")]))
     (let
@@ -322,22 +332,22 @@
       (if rsa
         RsaSha512
         Ed25519)]
-    [input
-      (if use-wrong-bytes
-        (buf.from-string "wrong exact input")
-        (preimage))]
+    [input (preimage)]
+    (when
+      use-wrong-bytes
+      (buf.bytes-set! (buf.as-mut-bytes (&mut input)) 5 (cast 120 : u8)))
     (if rsa
       (add-rsa! (&mut script) 1)
       (add-ed! (&mut script) 1))
     (step! (&mut script) 1 algorithm timing work reply)
     (with
-      ([provider (opened script (& observer) lim) credentials.release-provider])
+      ([provider (opened script (& observer) lim) mock.release-provider])
       (expect
-        (done? (credentials.enumerate! (&mut provider) (&mut control)))
+        (done? (mock.enumerate! (&mut provider) (&mut control)))
         "sign setup enumerate")
       (let
         [token (first-token (& provider))]
-        (match (credentials.sign!
+        (match (mock.sign!
           (&mut provider)
           token
           algorithm
@@ -352,7 +362,7 @@
           [_ (io.panic "unexpected signature")])
         (match (& expected)
           [(or (Corrupt) (Canceled))
-            (match (credentials.sign!
+            (match (mock.sign!
               (&mut provider)
               token
               algorithm
@@ -380,17 +390,17 @@
     (with
       ([provider
           (opened script (& observer) (credentials.default-limits))
-          credentials.release-provider]
+          mock.release-provider]
         [second
           (opened second-script (& other) (credentials.default-limits))
-          credentials.release-provider])
+          mock.release-provider])
       (expect
-        (done? (credentials.enumerate! (&mut provider) (&mut control)))
+        (done? (mock.enumerate! (&mut provider) (&mut control)))
         "first provider")
       (let
         [token (first-token (& provider))]
         [input (preimage)]
-        (match (credentials.sign!
+        (match (mock.sign!
           (&mut second)
           token
           Ed25519
@@ -399,9 +409,9 @@
           [(SignFailed (InvalidState)) unit]
           [_ (io.panic "sign before enumerate")])
         (expect
-          (done? (credentials.enumerate! (&mut second) (&mut control)))
+          (done? (mock.enumerate! (&mut second) (&mut control)))
           "second provider")
-        (match (credentials.sign!
+        (match (mock.sign!
           (&mut second)
           token
           Ed25519
@@ -410,7 +420,7 @@
           [(SignFailed (Stale)) unit]
           [_ (io.panic "cross-instance token")])
         (credentials.cancel! (& cancel))
-        (match (credentials.sign!
+        (match (mock.sign!
           (&mut provider)
           token
           Ed25519
@@ -440,7 +450,7 @@
         (& observer)
         (credentials.default-limits))]
     (when canceled (credentials.cancel! (& cancel)))
-    (match (credentials.enumerate! (&mut provider) (&mut control))
+    (match (mock.enumerate! (&mut provider) (&mut control))
       [(Failed (Canceled)) (expect canceled "unexpected cancellation")]
       [(Failed (Deadline)) (expect (= deadline -1) "unexpected deadline")]
       [(Failed (ResourceLimit)) (expect (= work 0) "unexpected work failure")]
@@ -450,9 +460,215 @@
       (expect
         (and (= counts.enumerations 0) (= counts.closes 1))
         "pre-call dispatch"))
-    (credentials.release-provider provider)))
+    (mock.release-provider provider)))
+
+(define (registered-token [provider : (& p (registered.Provider r))]) : credentials.IdentityToken
+  (let
+    [view : (& p (Slice credentials.Identity))
+      (registered.identity-view provider)]
+    (credentials.identity-token (& (array-ref view 0)))))
+
+(define (test-registered-backend) : unit
+  (let
+    [closes (atomic.i64-buffer 1)]
+    [cancel (credentials.cancellation)]
+    [control (credentials.call-control (& cancel) 9223372036854775807 4096)]
+    [input (buf.push (buf.with-capacity 1) (cast 42 : u8))]
+    [limits (credentials.default-limits)]
+    (match (registered.open
+      (adapter.Context (& closes) (ed-key) (ed-signature 64) EmitTwice)
+      limits)
+      [(Opened owner)
+        (with
+          ([provider owner registered.release-provider])
+          (expect
+            (done? (registered.enumerate! (&mut provider) (&mut control)))
+            "registered enumeration")
+          (let
+            [token (registered-token (& provider))]
+            (match (registered.sign!
+              (&mut provider)
+              token
+              Ed25519
+              (buf.as-bytes (& input))
+              (&mut control))
+              [(SignFailed (Corrupt)) unit]
+              [_ (io.panic "ignored duplicate signature escaped")]))
+          (match (registered.close! (&mut provider))
+            [(Failed (Stale)) unit]
+            [_
+              (io.panic "duplicate signature did not close registered backend")]))]
+      [_ (io.panic "registered backend open")])
+    (expect
+      (= (atomic.atomic-i64-load (& closes) 0) 1)
+      "registered failure closes exactly once")
+    (match (registered.open
+      (adapter.Context (& closes) (ed-key) (ed-signature 64) FailEnumeration)
+      (credentials.default-limits))
+      [(Opened owner)
+        (with
+          ([provider owner registered.release-provider])
+          (match (registered.enumerate! (&mut provider) (&mut control))
+            [(Failed (ResourceLimit)) unit]
+            [_ (io.panic "first enumeration sink failure was not retained")])
+          (expect
+            (= (length (registered.identity-view (& provider))) 0)
+            "failed enumeration published identities"))]
+      [_ (io.panic "registered backend open")])
+    (expect
+      (= (atomic.atomic-i64-load (& closes) 0) 2)
+      "registered enumeration failure closes exactly once")
+    (match (registered.open
+      (adapter.Context (& closes) (ed-key) (ed-signature 64) EmitOnce)
+      (credentials.default-limits))
+      [(Opened owner)
+        (with
+          ([provider owner registered.release-provider])
+          (expect
+            (done? (registered.enumerate! (&mut provider) (&mut control)))
+            "registered enumeration")
+          (let
+            [token (registered-token (& provider))]
+            [small (credentials.call-control (& cancel) 9223372036854775807 64)]
+            (match (registered.sign!
+              (&mut provider)
+              token
+              Ed25519
+              (buf.as-bytes (& input))
+              (&mut small))
+              [(SignFailed (ResourceLimit)) unit]
+              [_ (io.panic "admission escaped caller budget")])
+            (match (registered.sign!
+              (&mut provider)
+              token
+              Ed25519
+              (buf.as-bytes (& input))
+              (&mut control))
+              [(Signed signature)
+                (expect
+                  (signature-is-ed? (& signature))
+                  "registered signature bytes")
+                (credentials.wipe-signature signature)]
+              [_ (io.panic "registered signature rejected")]))
+          (match (registered.close! (&mut provider))
+            [(Failed (Locked)) unit]
+            [_ (io.panic "registered close status")]))]
+      [_ (io.panic "registered backend open")])
+    (expect
+      (= (atomic.atomic-i64-load (& closes) 0) 3)
+      "registered explicit close is idempotent")
+    (match (registered.open
+      (adapter.Context (& closes) (ed-key) (ed-signature 64) EmitOnce)
+      (credentials.default-limits))
+      [(Opened owner) (registered.release-provider owner)]
+      [_ (io.panic "registered backend open")])
+    (expect
+      (= (atomic.atomic-i64-load (& closes) 0) 4)
+      "registered lexical cleanup closes")
+    (match (registered.open
+      (adapter.Context (& closes) (ed-key) (ed-signature 64) EmitOnce)
+      (credentials.Limits -1 0 0 0 0 0 0 0))
+      [(OpenFailed (ResourceLimit)) unit]
+      [_ (io.panic "invalid registered open limits")])
+    (expect
+      (= (atomic.atomic-i64-load (& closes) 0) 5)
+      "failed registration closes context")))
+
+(define (test-mock-fixture-limits) : unit
+  (let
+    [script (credentials.mock-script Done Done)]
+    [oversized-key (buf.with-capacity 262146)]
+    [oversized-preimage (buf.with-capacity 16777217)]
+    [oversized-reply (buf.with-capacity 262146)]
+    (match (credentials.mock-add-identity!
+      (&mut script)
+      (credentials.MockIdentity 0 oversized-key (One Ed25519)))
+      [(Failed (ResourceLimit)) unit]
+      [_ (io.panic "oversized key storage retained")])
+    (match (credentials.mock-add-step!
+      (&mut script)
+      (credentials.MockStep
+        0
+        Ed25519
+        oversized-preimage
+        0
+        Immediate
+        (Reject Refused)))
+      [(Failed (ResourceLimit)) unit]
+      [_ (io.panic "oversized preimage storage retained")])
+    (match (credentials.mock-add-step!
+      (&mut script)
+      (credentials.MockStep
+        0
+        Ed25519
+        (preimage)
+        0
+        Immediate
+        (Reply Ed25519 oversized-reply)))
+      [(Failed (ResourceLimit)) unit]
+      [_ (io.panic "oversized reply storage retained")])
+    (expect
+      (done?
+        (credentials.mock-add-step!
+          (&mut script)
+          (credentials.MockStep
+            0
+            Ed25519
+            (buf.with-capacity 16777216)
+            0
+            Immediate
+            (Reject Refused))))
+      "maximum preimage fixture capacity")
+    (match (credentials.mock-add-identity!
+      (&mut script)
+      (credentials.MockIdentity 0 (ed-key) (One Ed25519)))
+      [(Failed (ResourceLimit)) unit]
+      [_ (io.panic "fixture aggregate capacity exceeded")])
+    (expect
+      (done?
+        (credentials.mock-add-identity!
+          (&mut script)
+          (credentials.MockIdentity 0 (buf.with-capacity 1) (One Ed25519))))
+      "bounded malformed fixture")
+    (let
+      [closes (credentials.mock-observer)]
+      [cancel (credentials.cancellation)]
+      [control (credentials.call-control (& cancel) 9223372036854775807 4096)]
+      (with
+        ([provider
+            (opened script (& closes) (credentials.default-limits))
+            mock.release-provider])
+        (match (mock.enumerate! (&mut provider) (&mut control))
+          [(Failed (Corrupt)) unit]
+          [_ (io.panic "malformed fixture was not exercised")])))))
+
+(define (test-wire-names) : unit
+  (let
+    [ed (key.ed25519-name)]
+    [sha256 (key.rsa-sha256-name)]
+    [sha512 (key.rsa-sha512-name)]
+    [sha1 (key.rsa-key-name)]
+    [unknown : String "rsa-sha2-512-extra"]
+    (match (credentials.algorithm-from-name (buf.str-as-bytes (& ed)))
+      [(SigningAlgorithm (Ed25519)) unit]
+      [_ (io.panic "Ed25519 wire name")])
+    (match (credentials.algorithm-from-name (buf.str-as-bytes (& sha256)))
+      [(SigningAlgorithm (RsaSha256)) unit]
+      [_ (io.panic "RSA SHA-256 wire name")])
+    (match (credentials.algorithm-from-name (buf.str-as-bytes (& sha512)))
+      [(SigningAlgorithm (RsaSha512)) unit]
+      [_ (io.panic "RSA SHA-512 wire name")])
+    (match (credentials.algorithm-from-name (buf.str-as-bytes (& sha1)))
+      [(InvalidSigningAlgorithm) unit]
+      [_ (io.panic "SHA-1 wire name accepted for signing")])
+    (match (credentials.algorithm-from-name (buf.str-as-bytes (& unknown)))
+      [(InvalidSigningAlgorithm) unit]
+      [_ (io.panic "unknown wire name accepted for signing")])))
 
 (define (main) : i64
+  (test-wire-names)
+  (test-registered-backend)
+  (test-mock-fixture-limits)
   (test-success)
   (test-stale-and-cancel)
   (test-precall true 9223372036854775807 1)

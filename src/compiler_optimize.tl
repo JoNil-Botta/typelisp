@@ -33852,14 +33852,16 @@
 ;; which half of that split to collect.
 (define (opt-flag-exit-alt-funnel?
   [blocks : (& blocks ir.CompilerIrBlockList)]
+  [raw-uses : (& raw-uses (__tl_dyn-array i64))]
   [label : i64]
   [exit-label : i64]) : bool
-  (match (opt-flag-exit-jump-only-target blocks label)
+  (match (opt-flag-exit-jump-only-target blocks raw-uses label)
     [(No) false]
     [(Some target) (= target exit-label)]))
 
 (define (opt-flag-exit-alt-labels
   [blocks : (& blocks ir.CompilerIrBlockList)]
+  [raw-uses : (& raw-uses (__tl_dyn-array i64))]
   [index : (& index OptCfgIndex)]
   [alt : (& alt (__tl_dyn-array i64))]
   [id : i64]
@@ -33870,6 +33872,7 @@
     acc
     (opt-flag-exit-alt-labels
       blocks
+      raw-uses
       index
       alt
       (+ id 1)
@@ -33877,7 +33880,8 @@
       want-funnels?
       (let
         [label : i64 (opt-cfg-index-label index id)]
-        [funnel? : bool (opt-flag-exit-alt-funnel? blocks label exit-label)]
+        [funnel? : bool
+          (opt-flag-exit-alt-funnel? blocks raw-uses label exit-label)]
         (if (and
           (= (array-ref alt id) 1)
           (not (= label exit-label))
@@ -33926,21 +33930,25 @@
           (opt-pred-map-successors pred-map (opt-label-ref labels 0))
           acc))]))
 
-;; A block whose whole body is one Jump: the only shape an alternate exit and X
-;; may take, so that swapping between them is invisible past the merge.
+;; A block that does nothing but Jump: the only shape an alternate exit and X
+;; may take, so that swapping between them is invisible past the merge. Like a
+;; spacer (`opt-flag-exit-spacer-target-scan` below) it may hold a dead pure
+;; prefix: nothing reads what it defines and it has no effect, so it changes no
+;; value at the merge either. That prefix is the `and`'s materialised answer of
+;; a lowered `while (and (< i n) (not done))` -- `%k = mov false` on both the
+;; counter's exit arm and the gate's -- which DCE only retires a round later.
 (define (opt-flag-exit-jump-only-target
   [blocks : (& blocks ir.CompilerIrBlockList)]
+  [raw-uses : (& raw-uses (__tl_dyn-array i64))]
   [label : i64]) : OptFlagExitMaybeLabel
   (match (opt-cfg-find-block blocks label)
     [(No) (No)]
     [(Some block)
       (match block
         [(Block _ instrs)
-          (if (not (= (ir.compiler-ir-instr-seq-count instrs) 1))
+          (if (< (ir.compiler-ir-instr-seq-count instrs) 1)
             (No)
-            (match (ir.compiler-ir-instr-seq-borrow instrs 0)
-              [(Jump target) (Some target)]
-              [_ (No)]))])]))
+            (opt-flag-exit-spacer-target-scan (& instrs) 0 raw-uses))])]))
 
 ;; One instruction a spacer may hold ahead of its jump: side-effect free, and
 ;; with a destination NOTHING in the function reads.
@@ -34059,16 +34067,24 @@
 
 (define (opt-flag-exit-all-jump-only-to?
   [blocks : (& blocks ir.CompilerIrBlockList)]
+  [raw-uses : (& raw-uses (__tl_dyn-array i64))]
   [labels : OptLabelSet]
   [merge : i64]) : bool
   (match labels
     [(Nil) true]
     [(Dense _ _)
       (and
-        (match (opt-flag-exit-jump-only-target blocks (opt-label-ref labels 0))
+        (match (opt-flag-exit-jump-only-target
+          blocks
+          raw-uses
+          (opt-label-ref labels 0))
           [(No) false]
           [(Some target) (= target merge)])
-        (opt-flag-exit-all-jump-only-to? blocks (opt-label-tail labels) merge))]))
+        (opt-flag-exit-all-jump-only-to?
+          blocks
+          raw-uses
+          (opt-label-tail labels)
+          merge))]))
 
 (define (opt-flag-exit-first-keyed-value
   [inputs : (& inputs ir.CompilerIrPhiInputSeq)]
@@ -34278,17 +34294,18 @@
 ;; through X already and there is nothing to reconcile.
 (define (opt-flag-exit-alt-exits-ok?
   [blocks : (& blocks ir.CompilerIrBlockList)]
+  [raw-uses : (& raw-uses (__tl_dyn-array i64))]
   [alt-labels : OptLabelSet]
   [exit-label : i64]
   [closure : (& closure (__tl_dyn-array i64))]) : bool
   (match alt-labels
     [(Nil) true]
     [(Dense _ _)
-      (match (opt-flag-exit-jump-only-target blocks exit-label)
+      (match (opt-flag-exit-jump-only-target blocks raw-uses exit-label)
         [(No) false]
         [(Some merge)
           (and
-            (opt-flag-exit-all-jump-only-to? blocks alt-labels merge)
+            (opt-flag-exit-all-jump-only-to? blocks raw-uses alt-labels merge)
             (opt-flag-exit-merge-ok?
               blocks
               (opt-label-add alt-labels exit-label)
@@ -34380,6 +34397,14 @@
 ;; iteration, and `opt-flag-exit-fix-edges` proves the skipped run reaches the
 ;; gate purely, delivers the clear value to `gate-var`, and resolves every value
 ;; X reads to definitions dominating `pred`).
+;;
+;; The clear predecessor is never the latch or X itself. Retargeting the latch's
+;; edge would delete the back edge, changing the loop's latch set behind the
+;; loop analyses; X lies outside the loop, which the membership test already
+;; refuses, and is checked explicitly anyway. The header may clear: in a rotated
+;; loop it is the body, and X's immediate dominator may then move up to it. That
+;; is safe because a conversion never keeps its CFG context: the next round and
+;; the next pass rebuild the loops and dominators from the rewritten blocks.
 (define (opt-flag-exit-clear-edges-ok?
   [blocks : (& blocks ir.CompilerIrBlockList)]
   [body : (& body OptLoopBody)]
@@ -34395,6 +34420,8 @@
         (unless
           (and
             (opt-loop-body-label-member? body index pred)
+            (not (= pred latch))
+            (not (= pred exit-label))
             (opt-flag-exit-block-edges-to? blocks pred target)
             (not (opt-flag-exit-block-edges-to? blocks pred exit-label))
             (or
@@ -35923,6 +35950,7 @@
         inputs.closure)
       (opt-flag-exit-alt-exits-ok?
         inputs.blocks
+        (& inputs.use-facts.raw-uses)
         edges.alt-labels
         exit-site.label
         inputs.closure))))
@@ -36174,6 +36202,7 @@
     [alt-labels : OptLabelSet
       (opt-flag-exit-alt-labels
         inputs.blocks
+        (& inputs.use-facts.raw-uses)
         index
         alt
         0
@@ -36183,6 +36212,7 @@
     [funnels : OptLabelSet
       (opt-flag-exit-alt-labels
         inputs.blocks
+        (& inputs.use-facts.raw-uses)
         index
         alt
         0

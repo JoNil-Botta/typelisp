@@ -5,16 +5,74 @@ ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$ROOT"
 . "$ROOT/scripts/lib-gate.sh"
 tool=tools/stdlib-safety-audit
+census=$tool/census.d
 mode=${1:---verify}
 case "$mode:$#" in
-    --verify:0|--verify:1|--regenerate:1|--refresh-gaps:1|--policy:2) ;;
-    *) echo "usage: $0 [--verify|--regenerate|--refresh-gaps|--policy FILE]" >&2; exit 2 ;;
+    --verify:0|--verify:1|--regenerate:1|--refresh-gaps:1|--policy:2|--emit-ledger:1|--refresh-census:2) ;;
+    *) echo "usage: $0 [--verify|--regenerate|--refresh-gaps|--policy FILE|--emit-ledger|--refresh-census SOURCE]" >&2; exit 2 ;;
 esac
 mkdir -p target/exp/stdlib-proof-ledger
 w=$(mktemp -d target/exp/stdlib-proof-ledger/run.XXXXXXXX)
 trap 'rm -rf "$w"' EXIT
 tab=$(printf '\t')
 die() { echo "proof-ledger: $*" >&2; exit 1; }
+
+# Use the same recursive production source universe for checking and updating.
+# Keep discovery separate from sort so traversal failures cannot be hidden.
+list_census_sources() {
+    find stdlib -type f -name '*.tl' ! -path '*/tests/*' -print > "$w/unsorted-paths" || die 'cannot list census sources'
+    sort "$w/unsorted-paths" > "$w/source-paths"
+}
+
+read_census_source() {
+    "$w/configs$suffix" "$1" "$tool/configuration.tsv" > "$w/raw-census" || die "cannot read census source: $1"
+    # A predicate may occur multiple times in one source. The census records
+    # each distinct atom and its disposition once.
+    sort -u "$w/raw-census" > "$w/source-census"
+}
+
+check_census() {
+    list_census_sources
+    [ -s "$w/source-paths" ] || die 'empty stdlib source census'
+    sed "s|^stdlib/|$census/|; s|$|.tsv|" "$w/source-paths" > "$w/expected-shards-unsorted"
+    sort "$w/expected-shards-unsorted" > "$w/expected-shards"
+    find "$census" ! -type d -print > "$w/unsorted-paths" || die 'cannot list census shards'
+    sort "$w/unsorted-paths" > "$w/actual-shards"
+    diff -u "$w/expected-shards" "$w/actual-shards" || die 'missing or orphan census shard'
+    : > "$w/census-rows"
+    while IFS= read -r path; do
+        shard=$census/${path#stdlib/}.tsv
+        [ -f "$shard" ] && [ ! -L "$shard" ] || die "expected regular census shard: $shard"
+        read_census_source "$path"
+        diff -u --strip-trailing-cr "$shard" "$w/source-census" || die "census drift: $shard"
+        cat "$w/source-census" >> "$w/census-rows"
+    done < "$w/source-paths"
+    sort "$w/census-rows" > "$w/census"
+}
+
+if [ "$mode" != --refresh-gaps ]; then
+    . "$ROOT/scripts/lib-stage0.sh"
+    suffix=$(stage0_host_exe_suffix)
+    if [ -n "${TYPELISP_BIN:-}" ]; then
+        COMPILER=$TYPELISP_BIN
+    else
+        COMPILER=$(stage0_compiler_path "$ROOT")
+    fi
+    gate_compiler_absolute
+    gate_require_compiler
+    "$COMPILER" build "$tool/configs.tl" --stdlib-root stdlib --stdlib-root src --opt-level 0 -o "$w/configs$suffix" >&2
+    if [ "$mode" = --refresh-census ]; then
+        source=$2
+        list_census_sources
+        grep -Fxq -- "$source" "$w/source-paths" || die "not a production stdlib source: $source"
+        read_census_source "$source"
+        shard=$census/${source#stdlib/}.tsv
+        mkdir -p "$(dirname "$shard")"
+        mv -T "$w/source-census" "$shard"
+        exit 0
+    fi
+    check_census
+fi
 
 # Each shard has the same header. cat/sort retain duplicates for the validator.
 collect() {
@@ -45,16 +103,7 @@ if [ "$mode" = --refresh-gaps ]; then
 fi
 diff -u "$tool/open-gaps.txt" "$w/required-issues" || die 'refresh open gaps'
 
-. "$ROOT/scripts/lib-stage0.sh"
-suffix=$(stage0_host_exe_suffix)
-if [ -n "${TYPELISP_BIN:-}" ]; then
-    COMPILER=$TYPELISP_BIN
-else
-    COMPILER=$(stage0_compiler_path "$ROOT")
-fi
-gate_compiler_absolute
-gate_require_compiler
-for name in configs anchors observe graph verify policy; do
+for name in anchors observe graph verify policy; do
     "$COMPILER" build "$tool/$name.tl" --stdlib-root stdlib --stdlib-root src --opt-level 0 -o "$w/$name$suffix" >&2
 done
 
@@ -159,10 +208,6 @@ while IFS="$tab" read -r owner risk positive adversarial; do
 done < "$w/evidence"
 
 mkdir "$w/profiles"
-find stdlib -type f -name '*.tl' ! -path '*/tests/*' -print > "$w/source-paths"
-while IFS= read -r path; do
-    "$w/configs$suffix" "$path" "$tool/configuration.tsv"
-done < "$w/source-paths" > "$w/predicates"
 : > "$w/matrix"
 : > "$w/all"
 policy=${2:-tools/public-language-surface/policy.tsv}
@@ -203,7 +248,6 @@ sort -u "$w/all" > "$w/union"
 {
     printf 'schema\tstdlib-proof-ledger-v1\nscope\tchecked-import-closure\t%s/roots.tl\n' "$tool"
     cat "$w/matrix"
-    sort -u "$w/predicates"
     for profile in "$w/profiles"/*.graph; do
         group=${profile##*/}; group=${group%.graph}
         printf 'profile\t%s\n' "$group"
@@ -222,7 +266,7 @@ if [ -f "$policy" ]; then
     case "$mode" in
         --policy) cat "$w/policy.snapshot.tsv" ;;
         --regenerate) mv "$w/policy.snapshot.tsv" "$tool/policy.snapshot.tsv" ;;
-        --verify)
+        --verify|--emit-ledger)
             diff -u "$tool/policy.snapshot.tsv" "$w/policy.snapshot.tsv" || die "boundary projection drift"
             ;;
     esac
@@ -234,9 +278,22 @@ fi
 case "$mode" in
     --policy) exit 0 ;;
     --regenerate) mv "$w/ledger" "$tool/ledger.tsv" ;;
-    --verify) diff -u "$tool/ledger.tsv" "$w/ledger" || die "checked ledger drift" ;;
+    --verify|--emit-ledger) diff -u "$tool/ledger.tsv" "$w/ledger" || die "checked ledger drift" ;;
 esac
 if [ "$mode" = --verify ]; then
     . "$ROOT/scripts/lib-stdlib-proof-ledger-tests.sh"
+fi
+if [ "$mode" = --emit-ledger ]; then
+    # Preserve the full legacy stream for census consumers, at the same
+    # section boundary as before. Both inputs passed strict verification.
+    awk -v census="$w/census" '
+        !emitted && /^profile\t/ {
+            while ((status = getline row < census) > 0) print row
+            if (status < 0) exit 1
+            close(census)
+            emitted=1
+        }
+        { print }
+    ' "$w/ledger"
 fi
 echo "proof-ledger: checked all $((2*variants)) configurations" >&2

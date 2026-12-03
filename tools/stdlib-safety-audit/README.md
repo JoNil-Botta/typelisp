@@ -2,20 +2,37 @@
 
 Run `scripts/verify-stdlib-proof-ledger.sh` from a checkout with the published
 stage0 installed, or set `TYPELISP_BIN` to a built compiler. Verification runs
-offline. It builds the tools, checks the configuration matrix, compares the
-generated ledger byte for byte, and exercises synthetic drift cases. To update
-the reviewed bytes, run `scripts/verify-stdlib-proof-ledger.sh --regenerate`
-and inspect the diff. The default gate never executes the observed program.
+offline. It builds the tools, checks every source census fragment and the
+configuration matrix, compares the generated graph and proofs byte for byte,
+and exercises synthetic drift cases. The gate never executes the observed
+program.
 
 ## Coverage
 
 The `source` rows enumerate TypeLisp files under `stdlib/` outside its test
-directories. The reader traverses ordinary and quoted forms to identify
+directories. Each file has one fragment under `census.d/` at the corresponding
+stdlib-relative path, with `.tsv` appended. The verifier requires exactly that
+file set and compares each fragment to the reader's LF records in byte sort
+order. It accepts CRLF line endings in fragments on checkout. The reader
+traverses ordinary and quoted forms to identify
 literal `cfg` predicates, including the inactive arms. An unclassified atom
 fails with its spelling and file. The compiler supplies the target aliases and
 the always-enabled language predicates. The four filesystem and process test
 hooks and `test` are evidence-only. A macro can compute new syntax, so this
 census describes cfg forms present in the checked tree.
+
+For a new module or a change to its cfg atoms, run
+`scripts/verify-stdlib-proof-ledger.sh --refresh-census stdlib/PATH.tl`. Check
+and commit the resulting fragment with the source. Remove its fragment when
+you remove a module. Independent modules can merge with just their own
+fragments. For a reviewed graph, proof or authority change, run
+`scripts/verify-stdlib-proof-ledger.sh --regenerate` after updating the relevant
+fragments, and inspect the resulting snapshot diff.
+
+PRs already green against a base before this gate was introduced may need
+fragments for their added or changed modules when they pick up the new base.
+A green result on the older base does not cover the new census. Include the
+fragments and verify the combined tree before merging those changes.
 
 The separate semantic inventory covers the final import closure of
 `roots.tl`. Its imports exercise Arena and the concrete core i64 vector. Every
@@ -43,7 +60,11 @@ no semantic coverage in this inventory.
 ## Portable records
 
 `ledger.tsv` is LF-delimited, UTF-8 TSV. Its sections start with `schema`,
-`profile` and `proofs`. The current owner is
+`profile` and `proofs`. It stores the configuration matrix, graph and proof
+records. The census lives in the per-source fragments. Use
+`scripts/verify-stdlib-proof-ledger.sh --emit-ledger` for the verified complete
+v1 stream. Its sorted census records follow the configuration matrix as in
+the original layout. The current owner is
 `<kind>:<compiler-qualified declaration name>`. Unnamed entry-module members
 belong to the single checked root. All observers run with repository-relative
 paths. Graph IDs contain the compiler's rendered names. A specialization also

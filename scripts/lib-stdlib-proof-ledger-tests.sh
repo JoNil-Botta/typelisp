@@ -10,6 +10,57 @@ expect_failure() {
     if ("$@") > "$w/rejected" 2>&1; then die "expected rejection: $message"; fi
     grep -Fq -- "$message" "$w/rejected" || { cat "$w/rejected" >&2; die "wrong rejection: $message"; }
 }
+
+# Exercise the same inventory and comparisons used by the production gate
+# without modifying the checkout. Include a nested source and a test path.
+test_census() (
+    w=$(CDPATH= cd -- "$w" && pwd)
+    mkdir -p "$w/census-fixture/stdlib/nested/tests" "$w/census-fixture/$tool/census.d/nested"
+    cp "$tool/configuration.tsv" "$w/census-fixture/$tool/"
+    cd "$w/census-fixture"
+    fixture=stdlib/nested/observed.tl
+    expected=$tool/census.d/nested/observed.tl.tsv
+    cat > "$fixture" <<'END'
+;; (cfg comment-only unit)
+(define literal "(cfg string-only unit)")
+(cfg (all linux (not windows) compile-profile)
+  (define sample '(cfg (any test compiler-reborrow-bound test) unit)))
+END
+    cp "$fixture" "$w/census-fixture/original.tl"
+    printf '(cfg excluded-test unit)\n' > stdlib/nested/tests/excluded.tl
+    printf ';; production module with no predicates\n' > stdlib/plain.tl
+    printf 'source\tstdlib/plain.tl\n' > "$tool/census.d/plain.tl.tsv"
+    cat > "$w/expected-census" <<'END'
+predicate	stdlib/nested/observed.tl	compile-profile	production
+predicate	stdlib/nested/observed.tl	compiler-reborrow-bound	compiler-implied
+predicate	stdlib/nested/observed.tl	linux	target
+predicate	stdlib/nested/observed.tl	test	evidence
+predicate	stdlib/nested/observed.tl	windows	target
+source	stdlib/nested/observed.tl
+END
+
+    expect_failure 'missing or orphan census shard' check_census
+    awk '{printf "%s\r\n", $0}' "$w/expected-census" > "$expected"
+    check_census
+    cat "$w/expected-census" "$tool/census.d/plain.tl.tsv" > "$w/expected-assembly"
+    cmp "$w/expected-assembly" "$w/census"
+    cp "$w/expected-census" "$tool/census.d/orphan.tl.tsv"
+    expect_failure 'missing or orphan census shard' check_census
+    rm "$tool/census.d/orphan.tl.tsv"
+    cat "$w/expected-census" "$w/expected-census" > "$expected"
+    expect_failure 'census drift:' check_census
+    sed 's|stdlib/nested/observed.tl|stdlib/plain.tl|g' "$w/expected-census" > "$expected"
+    expect_failure 'census drift:' check_census
+    sed 's/test	evidence/test	production/' "$w/expected-census" > "$expected"
+    expect_failure 'census drift:' check_census
+    cp "$w/expected-census" "$expected"
+    sed 's/compile-profile/linux/' "$w/census-fixture/original.tl" > "$fixture"
+    expect_failure 'census drift:' check_census
+    sed 's/compile-profile/unclassified-fixture-cfg/' "$w/census-fixture/original.tl" > "$fixture"
+    expect_failure 'unclassified cfg unclassified-fixture-cfg' check_census
+)
+test_census
+
 fixture_graph() {
     "$w/observe$suffix" "$1" "$2" > "$w/fixture.raw"
     sort -u "$w/fixture.raw" > "$w/fixture.events"

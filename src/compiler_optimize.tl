@@ -84833,12 +84833,19 @@
   (gep-uses (__tl_dyn-array i64))
   (poison (__tl_dyn-array i64))
   (multi-base (__tl_dyn-array i64))
-  (def-block (__tl_dyn-array i64)))
+  (def-block (__tl_dyn-array i64))
+  ;; X -> A for a constant-offset index `X = A +/- k` whose every use is a
+  ;; Gep (-1 otherwise), and A -> how many such X read it.
+  (offset-src (__tl_dyn-array i64))
+  (offset-uses (__tl_dyn-array i64)))
 
+;; `def-to` maps a rewritten constant-offset index `X = A +/- k` to the variant
+;; addend V that replaces A in its definition (-1 when X is not rewritten).
 (defstruct OptGepOffsetPlan
   (gep-mark (__tl_dyn-array i64))
   (gep-base (__tl_dyn-array i64))
   (gep-index (__tl_dyn-array i64))
+  (def-to (__tl_dyn-array i64))
   (cell (__tl_dyn-array i64)))
 
 (define (opt-gep-offset-census-blocks!
@@ -84928,6 +84935,58 @@
         (- (array-ref uses cursor) (array-ref dead-uses cursor))))
     uses))
 
+;; The variable operand A of a constant-offset index `X = A + k`, `X = k + A`
+;; or `X = A - k` (`k` an integer literal); -1 for any other instruction.
+(define (opt-gep-offset-offset-source [instr : (& instr ir.CompilerIrInstr)]) : i64
+  (match instr
+    [(BinOp _ (Add) (Var a) (I64 _) _) a]
+    [(BinOp _ (Add) (I64 _) (Var a) _) a]
+    [(BinOp _ (Sub) (Var a) (I64 _) _) a]
+    [_ (- 0 1)]))
+
+;; Every effective use of `dst` is the variable index of a Gep with a variable
+;; base and a SIB-encodable element scale.
+(define (opt-gep-offset-all-geps?
+  [dst : i64]
+  [uses : (& uses (__tl_dyn-array i64))]
+  [gep-uses : (& gep-uses (__tl_dyn-array i64))]
+  [poison : (& poison (__tl_dyn-array i64))]) : bool
+  (and
+    (>= dst 0)
+    (< dst (array-length uses))
+    (= (array-ref poison dst) 0)
+    (>= (array-ref uses dst) 1)
+    (= (array-ref uses dst) (array-ref gep-uses dst))))
+
+;; Record each constant-offset index X whose uses are all Geps against the
+;; variable it offsets.
+(define (opt-gep-offset-census-offsets-blocks!
+  [blocks : (& blocks (Slice ir.CompilerIrBlock))]
+  [uses : (& uses (__tl_dyn-array i64))]
+  [gep-uses : (& gep-uses (__tl_dyn-array i64))]
+  [poison : (& poison (__tl_dyn-array i64))]
+  [offset-src : (&mut offset-src (__tl_dyn-array i64))]
+  [offset-uses : (&mut offset-uses (__tl_dyn-array i64))]) : unit
+  (for [bi (iterator.range 0 (array-length blocks))]
+    (match (& (array-ref blocks bi))
+      [(Block _ instrs)
+        (for [cursor
+          (iterator.range 0 (ir.compiler-ir-instr-seq-count (& instrs)))]
+          (let
+            [instr (ir.compiler-ir-instr-seq-borrow instrs cursor)]
+            [src : i64 (opt-gep-offset-offset-source instr)]
+            (when
+              (and (>= src 0) (< src (array-length offset-uses)))
+              (match (opt-instr-def-var instr)
+                [(Some dst)
+                  (when
+                    (opt-gep-offset-all-geps? dst uses gep-uses poison)
+                    (set! (array-ref offset-src dst) src)
+                    (set!
+                      (array-ref offset-uses src)
+                      (+ (array-ref offset-uses src) 1)))]
+                [(None) unit]))))])))
+
 (define (opt-gep-offset-build-census
   [type-segment-bases : i64]
   [blocks : (& blocks ir.CompilerIrBlockList)]
@@ -84939,6 +84998,8 @@
     [base0 : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
     [multi-base : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
     [def-block : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
+    [offset-src : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
+    [offset-uses : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
     (opt-gep-offset-fill! (&mut base0) (- 0 1))
     (opt-gep-offset-fill! (&mut def-block) (- 0 1))
     (opt-def-block-blocks!
@@ -84953,6 +85014,14 @@
       (&mut poison)
       (&mut base0)
       (&mut multi-base))
+    (opt-gep-offset-fill! (&mut offset-src) (- 0 1))
+    (opt-gep-offset-census-offsets-blocks!
+      (ir.compiler-ir-block-list-view blocks)
+      (& uses)
+      (& gep-uses)
+      (& poison)
+      (&mut offset-src)
+      (&mut offset-uses))
     (OptGepOffsetCensus
       type-segment-bases
       frame
@@ -84960,7 +85029,9 @@
       gep-uses
       poison
       multi-base
-      def-block)))
+      def-block
+      offset-src
+      offset-uses)))
 
 (define (opt-gep-offset-var-in-loop?
   [var : i64]
@@ -84996,12 +85067,26 @@
 (define (opt-gep-offset-uses-all-geps?
   [dst : i64]
   [census : (& census OptGepOffsetCensus)]) : bool
+  (opt-gep-offset-all-geps?
+    dst
+    (& census.uses)
+    (& census.gep-uses)
+    (& census.poison)))
+
+;; A split Add is a candidate when each of its uses is a Gep or a
+;; constant-offset index whose own uses are all Geps (`a[I + V - 1]` next to
+;; `a[I + V]`): those offsets are rewritten onto the same derived base.
+(define (opt-gep-offset-split-admissible?
+  [dst : i64]
+  [census : (& census OptGepOffsetCensus)]) : bool
   (and
     (>= dst 0)
     (< dst (array-length census.uses))
     (= (array-ref census.poison dst) 0)
     (>= (array-ref census.uses dst) 1)
-    (= (array-ref census.uses dst) (array-ref census.gep-uses dst))))
+    (=
+      (array-ref census.uses dst)
+      (+ (array-ref census.gep-uses dst) (array-ref census.offset-uses dst)))))
 
 (define (opt-gep-offset-instr-candidate?
   [census : (& census OptGepOffsetCensus)]
@@ -85011,7 +85096,7 @@
     [(No) false]
     [(Some _ _)
       (match (opt-instr-def-var (& instr))
-        [(Some dst) (opt-gep-offset-uses-all-geps? dst census)]
+        [(Some dst) (opt-gep-offset-split-admissible? dst census)]
         [(None) false])]))
 
 (define (opt-gep-offset-blocks-have-candidate?
@@ -85104,9 +85189,13 @@
   [blocks : (& blocks (Slice ir.CompilerIrBlock))]
   [census : (& census OptGepOffsetCensus)]
   [body : (& body OptLoopBody)]
+  [def-to : (& def-to (__tl_dyn-array i64))]
   [cand : (&mut cand (__tl_dyn-array i64))]
   [cand-inv : (&mut cand-inv (__tl_dyn-array i64))]
-  [cand-var : (&mut cand-var (__tl_dyn-array i64))]) : unit
+  [cand-var : (&mut cand-var (__tl_dyn-array i64))]
+  [cand-off : (&mut cand-off (__tl_dyn-array i64))]) : unit
+  ;; Every split Add records its addends (they are read below even when the
+  ;; Add itself has another use); only an admissible one is a candidate.
   (for [bi (iterator.range 0 (array-length blocks))]
     (match (& (array-ref blocks bi))
       [(Block _ instrs)
@@ -85119,12 +85208,40 @@
               [(Some inv variant)
                 (match (opt-instr-def-var instr)
                   [(Some dst)
+                    (set! (array-ref cand-inv dst) inv)
+                    (set! (array-ref cand-var dst) variant)
                     (when
-                      (opt-gep-offset-uses-all-geps? dst census)
-                      (set! (array-ref cand dst) 1)
-                      (set! (array-ref cand-inv dst) inv)
-                      (set! (array-ref cand-var dst) variant))]
-                  [(None) unit])])))])))
+                      (opt-gep-offset-split-admissible? dst census)
+                      (set! (array-ref cand dst) 1))]
+                  [(None) unit])])))]))
+  ;; A constant-offset index `X = A +/- k` over a split `A = I + V` reads
+  ;; `I + (V +/- k)`: X joins I's family with X itself as the Gep index, and
+  ;; its definition is later rewritten to `V +/- k`. That changes X's value, so
+  ;; it is admitted only when its every use is a Gep (the census) and no
+  ;; earlier plan rewrote it; the assign step then claims all of those Geps in
+  ;; this plan, or none of them when a gate drops X first.
+  (for [bi (iterator.range 0 (array-length blocks))]
+    (match (& (array-ref blocks bi))
+      [(Block _ instrs)
+        (for [cursor
+          (iterator.range 0 (ir.compiler-ir-instr-seq-count (& instrs)))]
+          (match (opt-instr-def-var
+            (ir.compiler-ir-instr-seq-borrow instrs cursor))
+            [(Some dst)
+              (when
+                (and (>= dst 0) (< dst (array-length census.offset-src)))
+                (let
+                  [src : i64 (array-ref census.offset-src dst)]
+                  (when
+                    (and
+                      (>= src 0)
+                      (>= (array-ref cand-var src) 0)
+                      (< (array-ref def-to dst) 0))
+                    (set! (array-ref cand dst) 1)
+                    (set! (array-ref cand-inv dst) (array-ref cand-inv src))
+                    (set! (array-ref cand-var dst) dst)
+                    (set! (array-ref cand-off dst) (array-ref cand-var src)))))]
+            [(None) unit]))])))
 
 (define (opt-gep-offset-available-at-end?
   [var : i64]
@@ -85179,6 +85296,7 @@
   [blocks : (& blocks (Slice ir.CompilerIrBlock))]
   [cand : (& cand (__tl_dyn-array i64))]
   [cand-inv : (& cand-inv (__tl_dyn-array i64))]
+  [cand-off : (& cand-off (__tl_dyn-array i64))]
   [base-split : (&mut base-split (__tl_dyn-array i64))]
   [addend-split : (&mut addend-split (__tl_dyn-array i64))]
   [addend-geps : (&mut addend-geps (__tl_dyn-array i64))]) : unit
@@ -85214,11 +85332,13 @@
               [_ unit])
             (match (opt-instr-def-var instr)
               [(Some dst)
+                ;; an offset index reads A, not the addend
                 (when
                   (and
                     (>= dst 0)
                     (< dst (array-length cand))
-                    (= (array-ref cand dst) 1))
+                    (= (array-ref cand dst) 1)
+                    (< (array-ref cand-off dst) 0))
                   (let
                     [inv : i64 (array-ref cand-inv dst)]
                     (when
@@ -85236,7 +85356,8 @@
   [addend-geps : (& addend-geps (__tl_dyn-array i64))]
   [multi-base : (& multi-base (__tl_dyn-array i64))]
   [cand : (&mut cand (__tl_dyn-array i64))]
-  [cand-inv : (& cand-inv (__tl_dyn-array i64))]) : unit
+  [cand-inv : (& cand-inv (__tl_dyn-array i64))]
+  [cand-off : (& cand-off (__tl_dyn-array i64))]) : unit
   (for [bi (iterator.range 0 (array-length blocks))]
     (match (& (array-ref blocks bi))
       [(Block _ instrs)
@@ -85263,11 +85384,14 @@
               [_ unit])
             (match (opt-instr-def-var instr)
               [(Some dst)
+                ;; the addend gate prices a surviving addend, which an
+                ;; offset index never keeps alive
                 (when
                   (and
                     (>= dst 0)
                     (< dst (array-length cand))
-                    (= (array-ref cand dst) 1))
+                    (= (array-ref cand dst) 1)
+                    (< (array-ref cand-off dst) 0))
                   (let
                     [inv : i64 (array-ref cand-inv dst)]
                     (unless
@@ -85296,6 +85420,7 @@
   [cand : (& (__tl_dyn-array i64))]
   [cand-inv : (& (__tl_dyn-array i64))]
   [cand-var : (& (__tl_dyn-array i64))]
+  [cand-off : (& (__tl_dyn-array i64))]
   [derived-var : (&mut derived-var (__tl_dyn-array i64))]
   [derived-inv : (&mut derived-inv (__tl_dyn-array i64))]
   [derived-ty : (&mut derived-ty (__tl_dyn-array ast.AstType))]
@@ -85364,7 +85489,14 @@
                         (set! (array-ref plan.gep-base dst) derived)
                         (set!
                           (array-ref plan.gep-index dst)
-                          (array-ref cand-var idx)))]
+                          (array-ref cand-var idx))
+                        ;; `cand` is final here, so every Gep on an offset
+                        ;; index is claimed by this same walk
+                        (when
+                          (>= (array-ref cand-off idx) 0)
+                          (set!
+                            (array-ref plan.def-to idx)
+                            (array-ref cand-off idx))))]
                     [_ unit]))]
               [_ unit]))]))
     out))
@@ -85401,6 +85533,7 @@
             [cand : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
             [cand-inv : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
             [cand-var : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
+            [cand-off : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
             [base-split : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
             [addend-split : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
             [addend-geps : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
@@ -85412,13 +85545,18 @@
               (opt-collect-blocks-uses-array frame (& body-blocks))]
             [body-view (ir.compiler-ir-block-list-view (& body-blocks))]
             (opt-gep-offset-fill! (&mut derived-var) (- 0 1))
+            (opt-gep-offset-fill! (&mut cand-inv) (- 0 1))
+            (opt-gep-offset-fill! (&mut cand-var) (- 0 1))
+            (opt-gep-offset-fill! (&mut cand-off) (- 0 1))
             (opt-gep-offset-mark-blocks!
               body-view
               census
               (& body)
+              (& plan.def-to)
               (&mut cand)
               (&mut cand-inv)
-              (&mut cand-var))
+              (&mut cand-var)
+              (&mut cand-off))
             (opt-gep-offset-drop-variant-bases-blocks!
               (ir.compiler-ir-block-list-view blocks)
               (& census.def-block)
@@ -85432,6 +85570,7 @@
               body-view
               (& cand)
               (& cand-inv)
+              (& cand-off)
               (&mut base-split)
               (&mut addend-split)
               (&mut addend-geps))
@@ -85443,7 +85582,8 @@
               (& addend-geps)
               (& census.multi-base)
               (&mut cand)
-              (& cand-inv))
+              (& cand-inv)
+              (& cand-off))
             (opt-gep-offset-assign-blocks!
               census.type-segment-bases
               (ir.compiler-ir-block-list-view blocks)
@@ -85451,6 +85591,7 @@
               (& cand)
               (& cand-inv)
               (& cand-var)
+              (& cand-off)
               (&mut derived-var)
               (&mut derived-inv)
               (&mut derived-ty)
@@ -85458,12 +85599,33 @@
               acc))))]))
 
 ;; --- rewrite ------------------------------------------------------------------
+;; The variable operand of a rewritten offset index becomes `variant`.
+(define (opt-gep-offset-retarget-operand
+  [value : (& value ir.CompilerIrValue)]
+  [variant : i64]) : ir.CompilerIrValue
+  (match value
+    [(Var _) (Var variant)]
+    [_ (ir.compiler-ir-clone-value value)]))
+
 (define (opt-gep-offset-rewrite-instr
   [instr : ir.CompilerIrInstr]
   [gep-mark : (& gep-mark (__tl_dyn-array i64))]
   [gep-base : (& gep-base (__tl_dyn-array i64))]
-  [gep-index : (& gep-index (__tl_dyn-array i64))]) : ir.CompilerIrInstr
+  [gep-index : (& gep-index (__tl_dyn-array i64))]
+  [def-to : (& def-to (__tl_dyn-array i64))]) : ir.CompilerIrInstr
   (match (& instr)
+    [(BinOp dst op lhs rhs ty)
+      (if (and
+        (>= dst 0)
+        (< dst (array-length def-to))
+        (>= (array-ref def-to dst) 0))
+        (BinOp
+          dst
+          (ir.clone-compiler-ir-bin-op op)
+          (opt-gep-offset-retarget-operand lhs (array-ref def-to dst))
+          (opt-gep-offset-retarget-operand rhs (array-ref def-to dst))
+          (ast.clone-ast-type ty))
+        instr)]
     [(Gep dst _ _ elem-ty)
       (if (and
         (>= dst 0)
@@ -85481,7 +85643,8 @@
   [instrs : (& ir.CompilerIrInstrSeq)]
   [gep-mark : (& gep-mark (__tl_dyn-array i64))]
   [gep-base : (& gep-base (__tl_dyn-array i64))]
-  [gep-index : (& gep-index (__tl_dyn-array i64))]) : ir.CompilerIrInstrSeq
+  [gep-index : (& gep-index (__tl_dyn-array i64))]
+  [def-to : (& def-to (__tl_dyn-array i64))]) : ir.CompilerIrInstrSeq
   (let
     [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
     [builder : ir.CompilerIrInstrBuilder
@@ -85493,7 +85656,8 @@
           (ir.compiler-ir-instr-seq-ref instrs cursor)
           gep-mark
           gep-base
-          gep-index)))
+          gep-index
+          def-to)))
     (ir.compiler-ir-instr-builder-to-seq builder)))
 
 ;; Append the derived Geps this label owns in plan order.
@@ -85563,7 +85727,8 @@
   [derived : OptGepOffsetDerivedList]
   [gep-mark : (& gep-mark (__tl_dyn-array i64))]
   [gep-base : (& gep-base (__tl_dyn-array i64))]
-  [gep-index : (& gep-index (__tl_dyn-array i64))]) : unit
+  [gep-index : (& gep-index (__tl_dyn-array i64))]
+  [def-to : (& def-to (__tl_dyn-array i64))]) : unit
   (for [bi (iterator.range 0 (array-length blocks))]
     (match (& (array-ref blocks bi))
       [(Block label instrs)
@@ -85577,7 +85742,8 @@
                 (& instrs)
                 gep-mark
                 gep-base
-                gep-index))))])))
+                gep-index
+                def-to))))])))
 
 (define (opt-gep-offset-derived-empty?
   [derived : (& derived OptGepOffsetDerivedList)]) : bool
@@ -85596,11 +85762,14 @@
       (opt-gep-offset-build-census type-segment-bases (& blocks) frame)]
     [cell : (__tl_dyn-array i64) (__tl_make-array i64 1)]
     [_seed : unit (set! (array-ref cell 0) frame)]
+    [def-to : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
+    [_unset : unit (opt-gep-offset-fill! (&mut def-to) (- 0 1))]
     [plan : OptGepOffsetPlan
       (OptGepOffsetPlan
         (__tl_make-array i64 frame)
         (__tl_make-array i64 frame)
         (__tl_make-array i64 frame)
+        def-to
         cell)]
     [derived : OptGepOffsetDerivedList
       (let
@@ -85627,7 +85796,8 @@
           derived
           (& plan.gep-mark)
           (& plan.gep-base)
-          (& plan.gep-index))
+          (& plan.gep-index)
+          (& plan.def-to))
         (array-ref plan.cell 0)
         true))))
 

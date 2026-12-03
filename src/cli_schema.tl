@@ -180,7 +180,13 @@ Summary:
     Explain what build would use. Without a source file, discover the nearest
     typelisp.pkg from the current directory.
 "
-    "    --format <human|json>\t          Output format (default human)
+    "    --lint\t                          Explain resolved lint policy and baseline
+    --check\t                         Enable legacy enforcement with --lint
+    --name-case\t                     Enable name-case warnings with --lint
+    --redundant-begin\t               Enable redundant-begin warnings with --lint
+    --redundant-function-name\t       Enable redundant-function-name warnings with --lint
+    --deprecated-string-concat\t      Enable string-concat warnings with --lint
+    --format <human|json>\t          Output format (default human)
     --verbose\t                     Include shadowed assignments
     --manifest-path <file>\t        Select a package manifest
     --profile <dev|release>\t       Select the package build profile
@@ -341,20 +347,33 @@ Summary:
 "
     ""))
 
+(define (scaffold-option-rows) : String
+  "    --lib\t                           Scaffold a static library (default binary)
+    --layout <src|flat>\t             Place source under src/ (default) or in the package root
+    --readme\t                        Include a README
+    --license 0BSD\t                  Include the Zero-Clause BSD license
+    --ci github\t                     Include Linux and Windows GitHub Actions checks
+    --no-tests\t                      Omit the sample inline test
+    --dry-run\t                       Preview the planned files without writing them
+    --message-format <human|json>\t   Write versioned NDJSON events in json mode
+")
+
 (define (cli-init-page) : CommandPage
   (CommandPage
     "init"
     "Scaffold a package in the current directory"
     ""
     "Usage:
-    typelisp init [--lib] <name>
+    typelisp init [options] (<name> | --name <name>)
 
 Summary:
     Scaffold a package in the current directory.
 "
-    "    --lib\t                          Scaffold a static library package
-    --message-format <human|json>\t  Write versioned NDJSON events to stdout in json mode
+    (str_cat.str-cat
+      "    --name <name>\t                   Supply the package name instead of a positional name
+    --resume\t                        Resume an interrupted scaffold with matching files
 "
+      (scaffold-option-rows))
     ""))
 
 (define (cli-inspect-page) : CommandPage
@@ -442,14 +461,15 @@ Initialization options:
     "Scaffold a new package directory"
     ""
     "Usage:
-    typelisp new [--lib] <name>
+    typelisp new [options] <destination>
 
 Summary:
     Scaffold a new package directory.
 "
-    "    --lib\t                          Scaffold a static library package
-    --message-format <human|json>\t  Write versioned NDJSON events to stdout in json mode
+    (str_cat.str-cat
+      "    --name <name>\t                   Override the package name inferred from the destination
 "
+      (scaffold-option-rows))
     ""))
 
 (define (cli-repl-page) : CommandPage

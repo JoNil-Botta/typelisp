@@ -189,3 +189,54 @@ run clean --dry-rnu --message-format json
 exit nonzero
 stdout contains "command-error"
 stderr empty
+
+case discovery-scaffold-options
+run __complete --prefix=-- new destination
+stdout contains --name
+stdout not-contains --lint-policy
+stdout not-contains --resume
+run __complete --prefix=-- init project
+stdout contains --resume
+stdout not-contains --name
+run __complete --prefix=-- new --name project destination
+stdout not-contains --name
+run __complete --prefix= init --layout
+stdout contains flat
+stdout contains src
+run __complete --prefix= new destination --ci
+stdout contains github
+run __complete --prefix= init --license
+stdout contains 0BSD
+run __complete --prefix= new --message-format
+stdout contains human
+stdout contains json
+stdout not-contains json-telemetry
+run new destination --resuem
+exit 2
+stderr not-contains Did you mean
+run init project --resuem
+exit 2
+stderr contains Did you mean '--resume'?
+run new destination --resume
+exit 2
+stderr contains --resume requires init
+
+case discovery-config-lint-options
+run __complete --prefix=--lin config
+stdout empty
+run __complete --prefix=--lin config show
+stdout contains --lint
+run __complete --prefix=--redundant config show
+stdout empty
+run __complete --prefix=--redundant config show --lint
+stdout contains --redundant-begin
+stdout contains --redundant-function-name
+run __complete --prefix=-- config show --lint
+stdout contains --check
+stdout contains --name-case
+stdout contains --deprecated-string-concat
+stdout not-contains --baseline
+stdout not-contains --generate-baseline
+run config show --lint --redundant-begn
+exit nonzero
+stderr contains Did you mean '--redundant-begin'?

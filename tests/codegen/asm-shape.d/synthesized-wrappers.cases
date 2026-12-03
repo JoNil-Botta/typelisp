@@ -6,9 +6,9 @@ args --stdlib-root {{root}}/stdlib --stdlib-root {{root}}/src
 
 # Synthesized-wrapper probes: the checked probe inlines into get-or while its
 # out-of-line body stays for the other site, and the abort variants keep three
-# located bounds tails whose staging pushes never read memory. The tenth
-# `cmpq` is the probe's `(< free 0)` test, which keeps the first free slot with
-# a `cmovl` instead of a branch.
+# located bounds tails whose staging pushes never read memory. The probe's
+# `(< free 0)` test emits compact `testq %r, %r` (replacing the tenth `cmpq`)
+# and keeps the first free slot with a `cmovl` instead of a branch.
 case synth-wrapped-probe
 source tests/integration/synth_wrapped_probe.tl
 target linux-x86_64 windows-x86_64
@@ -32,7 +32,8 @@ count = 0 ^[[:space:]]+call tl_oob_abort$
 in asm
 count >= 3 ^\.L_tl_abort_site_[0-9]+_bounds:$
 in fn _tl_synth_wrapped_probe_abort_sp_get_or
-count = 10 ^[[:space:]]+cmpq[ ]
+count = 9 ^[[:space:]]+cmpq[ ]
+count >= 1 ^[[:space:]]+testq %r[a-z0-9]+, %r[a-z0-9]+$
 count = 3 ^[[:space:]]+jae [.A-Za-z0-9_]+\.cold$
 count = 0 ^[[:space:]]+jb[ ]
 metric abort-staging-push-from-memory = 0
@@ -63,7 +64,8 @@ count = 0 ^[[:space:]]+call tl_oob_abort$
 in asm
 count >= 3 ^\.L_tl_abort_site_[0-9]+_bounds:$
 in fn _tl_synth_tail_wrapper_abort_sp_slot_id
-count = 10 ^[[:space:]]+cmpq[ ]
+count = 9 ^[[:space:]]+cmpq[ ]
+count >= 1 ^[[:space:]]+testq %r[a-z0-9]+, %r[a-z0-9]+$
 count = 3 ^[[:space:]]+jae [.A-Za-z0-9_]+\.cold$
 count = 0 ^[[:space:]]+jb[ ]
 metric abort-staging-push-from-memory = 0

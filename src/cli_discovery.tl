@@ -140,6 +140,10 @@
           (string.substring-view value 1 (- (string.string-length value) 2))
           124)
         (add-words! out value 124))]
+    [(and
+        (> (string.string-length value) 0)
+        (not (= (string.string-ref value 0) '<')))
+      (words.push-ref! out (string.copy value))]
     [else unit]))
 
 ;; Restrict overloaded commands using the same mode tables as their parsers.
@@ -151,13 +155,7 @@
         [(string.eq mode "source") "-o"]
         [(string.eq mode "output") "--target"]
         [else ""])]
-    [(and
-        (or
-          (string.eq command "explain")
-          (string.eq command "init")
-          (string.eq command "new"))
-        (string.eq mode "done"))
-      ""]
+    [(and (string.eq command "explain") (string.eq mode "done")) ""]
     [(string.eq command "compile")
       (cond
         [(string.eq mode "batch") (compile_cli.compile-cli-batch-options)]
@@ -189,6 +187,12 @@
 
 (define (excluded-options [command : (& str)] [arg : (& str)]) : String
   (cond
+    [(and
+        (or (string.eq command "new") (string.eq command "init"))
+        (or
+          (string.eq arg "--name")
+          (and (string.eq command "init") (not (cli.cli-flag? arg)))))
+      "--name"]
     [(string.eq command "lint")
       (cond
         [(string.eq arg "--check")
@@ -266,12 +270,7 @@
       "package"]
     [(and (string.eq command "assemble") (string.eq arg "-o")) "output"]
     [(and (string.eq command "assemble") (string.eq arg "--target")) "done"]
-    [(or
-        (string.eq command "explain")
-        (and
-          (or (string.eq command "init") (string.eq command "new"))
-          (not (cli.cli-flag? arg))))
-      "done"]
+    [(string.eq command "explain") "done"]
     [(and (string.eq command "build") (not (cli.cli-flag? arg))) "source"]
     [(and (string.eq command "build") (string.eq mode "")) "options"]
     [(not (string.eq mode "")) (string.copy mode)]
@@ -322,6 +321,7 @@
       [index : i64 (+ start 1)]
       [mode : String ""]
       [excluded : String ""]
+      [lint-view? : bool false]
       [nested? : bool (not (string.eq (& entry.choices) ""))]
       (when
         (string.eq (& entry.name) "")
@@ -348,6 +348,14 @@
                 (or
                   (string.eq (& command) "config")
                   (string.eq (& command) "cache"))))]
+          ;; config accepts unordered overrides, but only advertises lint
+          ;; controls once the lint view is selected.
+          [offered : String
+            (if (and (string.eq (& command) "config") (not lint-view?))
+              (str_cat.str-cat
+                (string.copy (& excluded))
+                " --check --deprecated-string-concat --redundant-function-name --redundant-begin --name-case")
+              (string.copy (& excluded)))]
           (when (and (not at-cursor?) (string.eq (& arg) "--")) (return out))
           (when
             (and at-cursor? help-position?)
@@ -388,7 +396,7 @@
                 (return out))
               (set! nested? false)]
             [at-cursor?
-              (add-options! (&mut out) (& opts) (& specs) (& mode) (& excluded))
+              (add-options! (&mut out) (& opts) (& specs) (& mode) (& offered))
               (return out)]
             [else
               (let
@@ -438,7 +446,7 @@
                       (& opts)
                       (& specs)
                       (& mode)
-                      (& excluded))
+                      (& offered))
                     (when help-position? (add-words! (&mut out) "--help -h" 32))
                     (show-suggestion (& arg) (& out)))
                   (return (words.with-capacity 0)))
@@ -447,6 +455,7 @@
                   (unless
                     (string.eq (& blocked) "")
                     (set! excluded (str_cat.str-cat excluded " " blocked))))
+                (when (string.eq (& arg) "--lint") (set! lint-view? true))
                 (set! mode (next-mode (& command) (& mode) (& arg)))
                 ;; --load consumes two paths verbatim. HTML consumes only paths.
                 (when

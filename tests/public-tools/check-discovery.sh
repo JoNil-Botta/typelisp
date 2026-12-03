@@ -6,6 +6,7 @@ root=$2
 work=$3
 
 "$compiler" reference markdown > "$work/reference.md"
+"$compiler" reference man > "$work/reference.1"
 tr -d '\r' < "$root/docs/command-reference.md" > "$work/site.md"
 cmp "$work/reference.md" "$work/site.md"
 
@@ -23,6 +24,13 @@ while read -r cmd; do
         body && /^```$/ {exit}
         body {print}
     ' "$work/reference.md" > "$work/section"
+    cmp "$work/actual" "$work/section"
+    awk -v cmd="$cmd" '
+        $0 == ".SH " cmd {found=1; next}
+        found && /^\.nf$/ {body=1; next}
+        body && /^\.fi$/ {exit}
+        body {print}
+    ' "$work/reference.1" > "$work/section"
     cmp "$work/actual" "$work/section"
 done < "$work/commands"
 

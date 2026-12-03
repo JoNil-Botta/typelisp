@@ -54,6 +54,7 @@ test test'
 # "--debug|-g|--backtrace --target <target>"). Comment lines are skipped.
 parsed_flags() {
     case "$1" in
+        */scaffold_cli_core.tl) sed -n '/^(define (scaffold-cli-options)/,$p' "$1" ;;
         */lint_driver_core.tl) sed -n '/^(define (lint-cli-options)/,/^(define (selfhost-lint-config-from/p' "$1" ;;
         *) cat "$1" ;;
     esac | grep -v '^[[:space:]]*;' | grep -o '[" |]--[a-z][a-z0-9-]*' | cut -c2- | sort -u
@@ -99,9 +100,15 @@ check_surface() {
             echo "no cli-$help_name-page block in $_main" >&2
             exit 1
         fi
+        case "$help_name" in
+            new|init) _block="$_block
+$(sed -n '/^(define (scaffold-option-rows)/,/^"/p' "$_main")" ;;
+        esac
         _documented=$(printf '%s\n' "$_block" | sed -n 's/\\t.*//p' |
             grep -oE -- '--[a-z][a-z0-9-]*' | sort -u)
         for _flag in $(parsed_flags "$_source"); do
+            # The shared scaffold parser explicitly rejects resume for new.
+            [ "$help_name/$_flag" != "new/--resume" ] || continue
             if printf '%s\n' "$_documented" | grep -Fx -- "$_flag" >/dev/null; then
                 continue
             fi

@@ -811,6 +811,95 @@ EOF
     echo "[windows-native-archive:$ARCHIVE_SMOKE_NAME] deterministic archive smoke passed"
 )
 
+stage_windows_archive_generation() {
+    mkdir "$2/.t1"
+    cp "$1/archive_cancel.s" "$2/.t1/a"
+    cp "$1/archive_cancel.tli" "$2/.t1/i"
+    cp "$1/archive_cancel.lib" "$2/.t1/r"
+    cp "$1/archive_cancel.lib.runtime-inputs" "$2/.t1/f"
+}
+
+run_windows_archive_cancellation() {
+    echo "[windows-native-archive] detached build and focused console cancellation"
+    work_root="$ROOT/target/exp/archive-cancellation"
+    mkdir -p "$work_root"
+    work=$(mktemp -d "$work_root/windows.XXXXXX")
+    mkdir "$work/src"
+    cat > "$work/typelisp.pkg" <<'EOF'
+(package (name "archive_cancel") (version "1") (kind staticlib))
+EOF
+    cat > "$work/src/lib.tl" <<'EOF'
+(defmacro (unused-transform [value : Expr]) : Expr `(+ ,value 1))
+(define (answer) : i64 42)
+EOF
+    probe="$work/probe.exe"
+    fixture="$ROOT/tests/fixtures/archive_cancel_windows.tl"
+    # Link the fixture's console API imports with LLD and the x64 SDK libraries.
+    TYPELISP_WINDOWS_LINK="$LLD_LINK_COMMAND" LIB="$MSVC_ARCHIVE_LIB" \
+        "$COMPILER" build --direct "$fixture" -o "$probe" --target windows-x86_64 \
+        --cfg windows --cfg target-windows --cfg os-windows --stdlib-root "$ROOT/stdlib" \
+        --stdlib-root "$ROOT/src" --no-prebuilt-stdlib
+    compiler_win=$(to_windows_path "$COMPILER")
+    manifest_win=$(to_windows_path "$work/typelisp.pkg")
+    "$probe" detached "$compiler_win" "$manifest_win" < /dev/null > "$work/initial.ndjson"
+    out="$work/target/dev"
+    for artifact in archive_cancel.s archive_cancel.tli archive_cancel.tlci archive_cancel.lib archive_cancel.lib.runtime-inputs; do
+        [ -s "$out/$artifact" ] || fail "detached build omitted $artifact"
+    done
+    cp -R "$work/target" "$work/before"
+    cat > "$work/src/lib.tl" <<'EOF'
+(define (answer) : i64 43)
+(define (another-export) : i64 9)
+EOF
+
+    mkdir "$work/replacement"
+    cp "$work/typelisp.pkg" "$work/replacement/"
+    cp -R "$work/src" "$work/replacement/"
+    "$COMPILER" build --manifest-path "$work/replacement/typelisp.pkg" \
+        --target windows-x86_64 --no-prebuilt-stdlib --opt-level 0
+    replacement="$work/replacement/target/dev"
+
+    echo "[windows-native-archive] Ctrl+Break after fingerprint rename, before commit"
+    stage_windows_archive_generation "$replacement" "$out"
+    cancel_status=0
+    "$probe" rollback "$(to_windows_path "$out")" \
+        < /dev/null > "$work/rollback.log" 2>&1 || cancel_status=$?
+    if [ "$cancel_status" -ne 130 ]; then
+        cat "$work/rollback.log" >&2
+        fail "rollback fixture expected status 130, got $cancel_status ($work)"
+    fi
+    diff -r "$work/before" "$work/target"
+
+    echo "[windows-native-archive] Ctrl+Break after commit, before handler cleanup"
+    cp -R "$work/before/dev" "$work/post-commit"
+    stage_windows_archive_generation "$replacement" "$work/post-commit"
+    cancel_status=0
+    "$probe" post-commit "$(to_windows_path "$work/post-commit")" \
+        < /dev/null > "$work/post-commit.log" 2>&1 || cancel_status=$?
+    if [ "$cancel_status" -ne 130 ]; then
+        cat "$work/post-commit.log" >&2
+        fail "post-commit fixture expected status 130, got $cancel_status ($work)"
+    fi
+    diff -r "$replacement" "$work/post-commit"
+    [ -z "$(find "$work" -name '.t[0-9]*' -o -name typelisp.lock)" ] ||
+        fail "found a leftover stage or lockfile ($work)"
+
+    echo "[windows-native-archive] retire a read-only macro sidecar"
+    "$probe" read-only "$(to_windows_path "$out/archive_cancel.tlci")"
+    "$COMPILER" build --manifest-path "$manifest_win" --target windows-x86_64 \
+        --no-prebuilt-stdlib --opt-level 0 --message-format json > "$work/rebuilt.ndjson"
+    grep '"artifact_kind":"static-library".*"state":"rebuilt"' "$work/rebuilt.ndjson"
+    if cmp -s "$work/before/dev/archive_cancel.lib" "$out/archive_cancel.lib"; then
+        fail "retry kept the old archive ($work)"
+    fi
+    [ ! -e "$out/archive_cancel.tlci" ] || fail "retry failed to retire the TLCI ($work)"
+    [ -z "$(find "$work/target" -name '.t[0-9]*')" ] || fail "found a leftover stage ($work)"
+    "$probe" detached "$compiler_win" "$manifest_win" < /dev/null > "$work/fresh.ndjson"
+    grep '"artifact_kind":"static-library".*"state":"fresh"' "$work/fresh.ndjson"
+    "$COMPILER" clean --manifest-path "$manifest_win"
+    [ ! -e "$out" ] || fail "clean left the profile directory ($work)"
+}
+
 run_windows_link_smoke msvc-auto ""
 
 LLD_LINK_COMMAND=$(resolve_lld_link_command || true)
@@ -823,6 +912,10 @@ MSVC_ARCHIVE_ENV=$("$ROOT/scripts/ci-msvc-x64-link-env.sh")
 MSVC_ARCHIVE_LINK=$(printf '%s\n' "$MSVC_ARCHIVE_ENV" | sed -n 's/^TYPELISP_WINDOWS_LINK=//p' | tr -d '\r')
 MSVC_ARCHIVE_LIB=$(printf '%s\n' "$MSVC_ARCHIVE_ENV" | sed -n 's/^LIB=//p' | tr -d '\r')
 [ -n "$MSVC_ARCHIVE_LINK" ] && [ -n "$MSVC_ARCHIVE_LIB" ] || fail "incomplete MSVC linker environment"
+
+# Check the package PDB lifecycle with LLD explicitly.
+TYPELISP_WINDOWS_LINK="$LLD_LINK_COMMAND" LIB="$MSVC_ARCHIVE_LIB" sh scripts/verify-package-debug-pdb.sh \
+    "$COMPILER" "$ROOT/target/native-link-windows-lld-link" lld-link
 
 run_windows_msvc_debug_smoke() (
     DEBUG_WORKDIR="$ROOT/target/native-debug-windows-msvc"
@@ -870,6 +963,7 @@ EOF
     [ -s "$DEBUG_ASM" ] || fail "MSVC -g package build did not write $DEBUG_ASM"
     [ -s "$DEBUG_OBJ" ] || fail "MSVC -g package build did not write $DEBUG_OBJ"
     [ -x "$DEBUG_APP" ] || fail "MSVC -g package build did not write $DEBUG_APP"
+    sh scripts/verify-package-debug-pdb.sh "$COMPILER" "$DEBUG_WORKDIR" link "$DEBUG_APP"
     if grep -qE '^[[:space:]]*\.seh_proc([[:space:]]|$)' "$DEBUG_ASM"; then
         grep -nE '^[[:space:]]*\.seh_proc([[:space:]]|$)' "$DEBUG_ASM" >&2 || true
         fail "MSVC -g package assembly still contains unlowered .seh_proc directives"
@@ -942,5 +1036,6 @@ LLVM_AR_OVERRIDE=$(to_windows_path "$LLVM_AR_PATH")
 run_windows_archive_smoke llvm-ar "$LLVM_AR_OVERRIDE" "$LLD_LINK_COMMAND" lld-link
 run_windows_archive_smoke poisoned "$(to_windows_path "$COMPILER")" "$LLD_LINK_COMMAND" lld-link
 run_windows_msvc_debug_smoke
+run_windows_archive_cancellation
 
 echo "windows native link smoke passed"

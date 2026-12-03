@@ -176,6 +176,12 @@ Summary:
     typelisp.pkg from the current directory.
 
 Options:
+    --lint                          Explain resolved lint policy and baseline
+    --check                         Enable legacy enforcement with --lint
+    --name-case                     Enable name-case warnings with --lint
+    --redundant-begin               Enable redundant-begin warnings with --lint
+    --redundant-function-name       Enable redundant-function-name warnings with --lint
+    --deprecated-string-concat      Enable string-concat warnings with --lint
     --format <human|json>          Output format (default human)
     --verbose                     Include shadowed assignments
     --manifest-path <file>        Select a package manifest
@@ -330,14 +336,22 @@ Options:
 
 ```text
 Usage:
-    typelisp init [--lib] <name>
+    typelisp init [options] (<name> | --name <name>)
 
 Summary:
     Scaffold a package in the current directory.
 
 Options:
-    --lib                          Scaffold a static library package
-    --message-format <human|json>  Write versioned NDJSON events to stdout in json mode
+    --name <name>                   Supply the package name instead of a positional name
+    --resume                        Resume an interrupted scaffold with matching files
+    --lib                           Scaffold a static library (default binary)
+    --layout <src|flat>             Place source under src/ (default) or in the package root
+    --readme                        Include a README
+    --license 0BSD                  Include the Zero-Clause BSD license
+    --ci github                     Include Linux and Windows GitHub Actions checks
+    --no-tests                      Omit the sample inline test
+    --dry-run                       Preview the planned files without writing them
+    --message-format <human|json>   Write versioned NDJSON events in json mode
 ```
 
 ## typelisp inspect
@@ -417,14 +431,21 @@ Initialization options:
 
 ```text
 Usage:
-    typelisp new [--lib] <name>
+    typelisp new [options] <destination>
 
 Summary:
     Scaffold a new package directory.
 
 Options:
-    --lib                          Scaffold a static library package
-    --message-format <human|json>  Write versioned NDJSON events to stdout in json mode
+    --name <name>                   Override the package name inferred from the destination
+    --lib                           Scaffold a static library (default binary)
+    --layout <src|flat>             Place source under src/ (default) or in the package root
+    --readme                        Include a README
+    --license 0BSD                  Include the Zero-Clause BSD license
+    --ci github                     Include Linux and Windows GitHub Actions checks
+    --no-tests                      Omit the sample inline test
+    --dry-run                       Preview the planned files without writing them
+    --message-format <human|json>   Write versioned NDJSON events in json mode
 ```
 
 ## typelisp repl

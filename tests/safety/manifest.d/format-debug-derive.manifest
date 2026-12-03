@@ -1,0 +1,16 @@
+format_debug_derive_recursive_unsafe|check-fail|tests/safety/format_debug_derive_recursive_unsafe.tl|stdlib/format.tl|debug-root requires unsafe context
+format_debug_derive_wrong_root|check-fail|tests/safety/format_debug_derive_wrong_root.tl|-|wrong-shaped structural Debug root
+format_debug_derive_unsupported|check-fail|tests/safety/format_debug_derive_unsupported.tl|-|.branch.Next[0].tuple[1]
+format_debug_derive_missing|check-fail|tests/safety/format_debug_derive_missing.tl|-|add (import (stdlib.debug.derive Point) as type-debug)
+format_debug_derive_unsafe_hook|check-fail|tests/safety/format_debug_derive_unsafe_hook.tl|stdlib/format.tl|debug-root requires unsafe context
+format_debug_derive_unsafe_erasure|check-fail|tests/safety/format_debug_derive_unsafe_erasure.tl|-|error[E0219]
+format_debug_derive_anonymous_missing|check-fail|tests/safety/format_debug_derive_anonymous_missing.tl|-|add (import (stdlib.debug.derive <root-type>) as type-debug), substituting the operand's declared type for <root-type>
+format_debug_derive_elided_reference|check-fail|tests/safety/format_debug_derive_elided_reference.tl|-|debug-root requires unsafe context
+format_debug_derive_missing_windows|check-fail-windows|tests/safety/format_debug_derive_missing.tl|-|add (import (stdlib.debug.derive Point) as type-debug)
+format_debug_derive_missing_frame_windows|check-fail-windows|tests/safety/format_debug_derive_missing.tl|-|(format.format "{:?}" (Point 1))
+format_debug_derive_anonymous_missing_windows|check-fail-windows|tests/safety/format_debug_derive_anonymous_missing.tl|-|add (import (stdlib.debug.derive <root-type>) as type-debug), substituting the operand's declared type for <root-type>
+format_debug_derive_anonymous_missing_frame_windows|check-fail-windows|tests/safety/format_debug_derive_anonymous_missing.tl|-|(format.format "{:?}" pair)
+format_debug_derive_mixed_pointer_before|check-fail|tests/safety/format_debug_derive_mixed_pointer_before.tl|-|format: 'p' selector requires (Ptr T), (MutPtr T), or a shared borrow of a raw-pointer value
+format_debug_derive_mixed_pointer_after|check-fail|tests/safety/format_debug_derive_mixed_pointer_after.tl|-|format: 'p' selector requires (Ptr T), (MutPtr T), or a shared borrow of a raw-pointer value
+format_debug_derive_metadata_missing|check-fail|tests/safety/format_debug_derive_metadata_missing.tl|stdlib/format.tl|debug-root requires unsafe context
+format_debug_derive_metadata_malformed|check-fail|tests/safety/format_debug_derive_metadata_malformed.tl|stdlib/format.tl|debug-root requires unsafe context

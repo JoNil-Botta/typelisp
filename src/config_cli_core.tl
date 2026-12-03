@@ -1,4 +1,8 @@
 ;; Explain a build using the same manifest, profile and compile option resolver.
+(import lint_core)
+(import lint_config_core as lint_config)
+(import lint_config_schema as lint_schema)
+(import lint_policy_core as lint_policy)
 (import build_cli_core as build)
 (import build_run_core as build_run)
 (import cli_option_core as cli)
@@ -97,6 +101,23 @@
   [origin : String]
   [reason : String]
   [shadowed : bool]) : unit
+  (config-emit-row
+    output
+    key
+    value
+    origin
+    reason
+    shadowed
+    (json.member-list-empty)))
+
+(define (config-emit-row
+  [output : (&mut ConfigOutput)]
+  [key : String]
+  [value : json.Json]
+  [origin : String]
+  [reason : String]
+  [shadowed : bool]
+  [fields : json.JsonMemberSeq]) : unit
   (if output.structured
     (let
       [row : json.Json
@@ -111,10 +132,7 @@
                 (json.member-cons
                   "origin"
                   (json.JsonString origin)
-                  (json.member-cons
-                    "reason"
-                    (json.JsonString reason)
-                    (json.member-list-empty)))))))]
+                  (json.member-cons "reason" (json.JsonString reason) fields))))))]
       (if shadowed
         (jvec.push-ref! (&mut output.shadowed) row)
         (jvec.push-ref! (&mut output.settings) row)))
@@ -665,6 +683,7 @@
             duplicate))))))
 
 (define (config-emit-document
+  [command : String]
   [output : ConfigOutput]
   [context : String]
   [verbose : bool]) : unit
@@ -686,7 +705,7 @@
               (json.i64->number 1)
               (json.member-cons
                 "command"
-                (json.JsonString "build")
+                (json.JsonString command)
                 (json.member-cons
                   "context"
                   (json.JsonString context)
@@ -695,6 +714,226 @@
                     (json.JsonArray (box (json.vec-to-list output.settings)))
                     tail))))))]
       (io.print-format "{}\n" (json.stringify document)))))
+
+(define (config-lint-origin-text [origin : (& lint_policy.LintPolicyOrigin)]) : String
+  (if (= origin.start-line 0)
+    (string.copy (& origin.reason))
+    (str_cat.str-cat
+      (config-redact (& origin.path) false)
+      ":"
+      (string.int->string origin.start-line)
+      ":"
+      (string.int->string origin.start-column)
+      "-"
+      (string.int->string origin.end-line)
+      ":"
+      (string.int->string origin.end-column)
+      " "
+      (config-redact (& origin.reason) false))))
+
+(define (config-emit-lint
+  [output : (&mut ConfigOutput)]
+  [key : String]
+  [value : json.Json]
+  [origin : (& lint_policy.LintPolicyOrigin)]
+  [directory : (& str)]
+  [shadowed : bool]) : unit
+  (let
+    [file : String
+      (if (string.eq origin.path "")
+        ""
+        (load.compiler-load-root-relative-path directory (& origin.path)))]
+    [location : lint_policy.LintPolicyOrigin
+      (lint_policy.clone-lint-policy-origin origin)]
+    (set! location.path (config-redact (& file) false))
+    (config-emit-row
+      output
+      key
+      value
+      (config-redact (& origin.source) false)
+      (config-lint-origin-text (& location))
+      shadowed
+      (if (= origin.start-line 0)
+        (json.member-list-empty)
+        (json.member-cons
+          "path"
+          (json.JsonString location.path)
+          (json.member-cons
+            "start_line"
+            (json.i64->number origin.start-line)
+            (json.member-cons
+              "start_column"
+              (json.i64->number origin.start-column)
+              (json.member-cons
+                "end_line"
+                (json.i64->number origin.end-line)
+                (json.member-cons
+                  "end_column"
+                  (json.i64->number origin.end-column)
+                  (json.member-list-empty))))))))))
+
+(define (config-lint-error
+  [origin : (& lint_policy.LintPolicyOrigin)]
+  [message : (& str)]) : unit
+  (let
+    [code : diag.CompilerCommandDiagnosticCode
+      (diag.compiler-diagnostic-package-code ManifestValidation)]
+    (io.print-error
+      (str_cat.str-cat
+        "error["
+        code.code
+        "]: "
+        (config-lint-origin-text origin)
+        ": "
+        (config-redact message false)))))
+
+(define (config-lint-level [level : (& lint_core.LintLevel)]) : json.Json
+  (json.JsonString
+    (match level
+      [(Allow) "allow"]
+      [(Warn) "warn"]
+      [(Deny) "deny"]
+      [(Forbid) "forbid"])))
+
+(define (config-show-lint
+  [resolved : lint_config.ResolvedLintConfig]
+  [context : String]
+  [structured : bool]
+  [verbose : bool]) : i64
+  (let
+    [output : ConfigOutput (ConfigOutput structured (jvec.new) (jvec.new))]
+    [directory : String (load.compiler-load-dirname (& resolved.manifest))]
+    (for [i (iterator.range 0 resolved.errors.len)]
+      (let
+        [problem (& (array-ref resolved.errors.slots i))]
+        (config-lint-error (& problem.origin) (& problem.message))))
+    (for [i (iterator.range 0 resolved.policy.diagnostics.len)]
+      (let
+        [problem (& (array-ref resolved.policy.diagnostics.slots i))]
+        (config-lint-error (& problem.origin) (& problem.message))))
+    (when
+      (> (+ resolved.errors.len resolved.policy.diagnostics.len) 0)
+      (return 1))
+    (unless
+      structured
+      (io.print-format "lint ({})\n" (string.copy (& context))))
+    (config-emit-values (&mut output) (& resolved.compiler))
+    (if (string.eq (& context) "source")
+      (config-emit
+        (&mut output)
+        "source"
+        (config-text-value (& resolved.source) false)
+        "cli"
+        "explicit source file"
+        false)
+      (config-emit
+        (&mut output)
+        "package"
+        (config-text-value (& resolved.package) false)
+        "project"
+        (config-redact
+          (&
+            (load.compiler-load-root-relative-path
+              (& directory)
+              (& resolved.manifest)))
+          false)
+        false))
+    (for [i (iterator.range 0 resolved.policy.decisions.len)]
+      (let
+        [decision (& (array-ref resolved.policy.decisions.slots i))]
+        (config-emit-lint
+          (&mut output)
+          (str_cat.str-cat "lint.rule." (string.copy (& decision.rule-id)))
+          (config-lint-level (& decision.level))
+          (& decision.origin)
+          (& directory)
+          false)))
+    (when
+      verbose
+      (for [i (iterator.range 0 resolved.policy.trace.len)]
+        (let
+          [entry (& (array-ref resolved.policy.trace.slots i))]
+          [key : String
+            (match entry.outcome
+              [(Inactive)
+                (match (&
+                  (array-ref
+                    resolved.policy.assignments.slots
+                    entry.assignment-index).subject)
+                  [(Rule id) (str_cat.str-cat "lint.rule." (string.copy id))]
+                  [(Group id) (str_cat.str-cat "lint.group." (string.copy id))])]
+              [_ (str_cat.str-cat "lint.rule." (string.copy (& entry.rule-id)))])]
+          [shadowed : bool
+            (match entry.outcome
+              [(Applied)
+                (match (lint_policy.lint-policy-decision-find
+                  (& resolved.policy)
+                  (& entry.rule-id))
+                  [(Found winner)
+                    (!= entry.assignment-index winner.assignment-index)]
+                  [_ false])]
+              [(Rejected) false]
+              [_ true])]
+          (when
+            shadowed
+            (let
+              [origin (lint_policy.clone-lint-policy-origin (& entry.origin))]
+              (set!
+                origin.reason
+                (str_cat.str-cat
+                  origin.reason
+                  ", "
+                  (string.copy (& entry.reason))))
+              (config-emit-lint
+                (&mut output)
+                key
+                (config-lint-level (& entry.requested-level))
+                (& origin)
+                (& directory)
+                true))))))
+    (let
+      [base (& resolved.baseline)]
+      (config-emit-lint
+        (&mut output)
+        "lint.baseline.mode"
+        (json.JsonString (lint_schema.baseline-mode-name (& base.mode)))
+        (& base.mode-origin)
+        (& directory)
+        false)
+      (config-emit-lint
+        (&mut output)
+        "lint.baseline.path"
+        (config-text-value
+          (&
+            (if (string.eq base.bound-path "")
+              ""
+              (load.compiler-load-root-relative-path
+                (& directory)
+                (& base.bound-path))))
+          (or
+            (config-contains-url? (& base.logical) "")
+            (config-contains-url? (& base.bound-path) "")))
+        (& base.origin)
+        (& directory)
+        false))
+    (config-emit-lint
+      (&mut output)
+      "remap-path-prefix"
+      (if (string.eq resolved.remap.from "")
+        json.JsonNull
+        (json.JsonString "<redacted>"))
+      (& resolved.remap-origin)
+      (& directory)
+      false)
+    (config-emit-lint
+      (&mut output)
+      "lint.check"
+      (json.JsonBool resolved.legacy-check)
+      (& resolved.check-origin)
+      (& directory)
+      false)
+    (config-emit-document "lint" output context verbose)
+    0))
 
 (define (config-show
   [resolved : load.ResolvedCompilerConfig]
@@ -708,10 +947,34 @@
   [deps-only : bool]
   [structured : bool]
   [verbose : bool]
-  [settings : (& load.CompilerPkgSettings)]) : i64
+  [settings : (& load.CompilerPkgSettings)]
+  [lint : bool]
+  [flags : (& lint_config.LintCompatibility)]
+  [package-name : String]) : i64
   (let
     [output : ConfigOutput (ConfigOutput structured (jvec.new) (jvec.new))]
     [package : bool (string.eq (& context) "package")]
+    (when
+      lint
+      (return
+        (config-show-lint
+          (lint_config.resolve-lint-config
+            settings
+            resolved
+            package-name
+            (if package
+              (string.copy (& location))
+              "")
+            (if package
+              ""
+              (string.copy (& location)))
+            (& options.paths.cwd)
+            (& options.paths.debug-path-remap)
+            true
+            flags)
+          context
+          structured
+          verbose)))
     (unless
       structured
       (io.print-format "build ({})\n" (string.copy (& context))))
@@ -799,7 +1062,7 @@
         (if package
           (pkg_profile.package-profile-opt-level (& resolved.values.profile))
           (optimize.compiler-optimize-default-level))))
-    (config-emit-document output context verbose)
+    (config-emit-document "build" output context verbose)
     0))
 
 (define (config-run-from [start : i64] [count : i64]) : i64
@@ -815,7 +1078,7 @@
           (build.build-package-cli-options)
           " "
           (build.build-link-cli-options)
-          " --format <human|json> --verbose --deps-only")
+          " --format <human|json> --verbose --deps-only --lint --deprecated-string-concat --redundant-function-name --redundant-begin --name-case --check")
         (+ start 1)
         count)]
     [options : cli.CliCompileOptions (cli.cli-compile-options)]
@@ -825,6 +1088,15 @@
     [lock : String "default"]
     [deps-only : bool false]
     [format : String ""]
+    [lint : bool false]
+    [flags : lint_config.LintCompatibility
+      (lint_config.LintCompatibility
+        false
+        false
+        false
+        false
+        false
+        (lint_config.CliBaseline Inherit Unspecified))]
     [verbose : bool false]
     [link : build_run.SourceToolLinkInputs
       (build_run.source-tool-link-inputs-empty)]
@@ -843,6 +1115,15 @@
           (unless
             (or (string.eq (& format) "human") (string.eq (& format) "json"))
             (cli.cli-args-fail! (&mut args) "--format must be human or json"))]
+        [(string.eq (& args.name) "--lint") (set! lint true)]
+        [(string.eq (& args.name) "--deprecated-string-concat")
+          (set! flags.deprecated-string-concat true)]
+        [(string.eq (& args.name) "--redundant-function-name")
+          (set! flags.redundant-function-name true)]
+        [(string.eq (& args.name) "--redundant-begin")
+          (set! flags.redundant-begin true)]
+        [(string.eq (& args.name) "--name-case") (set! flags.name-case true)]
+        [(string.eq (& args.name) "--check") (set! flags.check true)]
         [(string.eq (& args.name) "--verbose") (set! verbose true)]
         [(string.eq (& args.name) "--deps-only") (set! deps-only true)]
         [(string.eq (& args.name) "--manifest-path")
@@ -875,6 +1156,16 @@
     (unless
       (string.eq (& source) "")
       (cli.cli-option-validate-target-cfg! (&mut args) (& options) true))
+    (when
+      (and
+        (not lint)
+        (or
+          flags.deprecated-string-concat
+          flags.redundant-function-name
+          flags.redundant-begin
+          flags.name-case
+          flags.check))
+      (cli.cli-args-fail! (&mut args) "lint options require --lint"))
     (when args.failed (io.print-error args.error) (return 1))
     (let
       [structured : bool (string.eq (& format) "json")]
@@ -901,7 +1192,10 @@
             false
             structured
             verbose
-            (& (load.compiler-pkg-settings-empty))))
+            (& (load.compiler-pkg-settings-empty))
+            lint
+            (& flags)
+            ""))
         (if (or
           (not (string.eq (& out-path) ""))
           (> (array-length link.origins.kinds.slots) 0))
@@ -975,7 +1269,10 @@
                       deps-only
                       structured
                       verbose
-                      (& manifest.settings)))])]))))))
+                      (& manifest.settings)
+                      lint
+                      (& flags)
+                      manifest.name))])]))))))
 
 (test
   config-preserves-quoted-recovery-paths

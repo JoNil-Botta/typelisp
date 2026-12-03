@@ -165,6 +165,7 @@ git_checkout_unicode17.tl
 git_checkout_unicode17_data.tl
 idna_unicode12.tl
 dense_list.tl
+debug.tl
 git_checkout_unicode_key.tl
 io_core.tl
 io.tl
@@ -188,11 +189,13 @@ net/http_auth.tl
 net/http_auth_wire.tl
 net/http_body_decode.tl
 net/http_body_encode.tl
+net/http_body_source.tl
 net/http_collect.tl
 net/http_exchange.tl
 net/http_head_codec.tl
 net/http_origin_auth.tl
 net/http_redirect.tl
+net/http_redirect_chain.tl
 net/http_trailer.tl
 net/http_trailer_policy.tl
 net/http_types.tl
@@ -211,7 +214,9 @@ tls_schedule.tl
 net/url.tl
 net_idna.tl
 net_idna_x509.tl
+net_windows.tl
 net_windows_socket.tl
+net_windows_tcp.tl
 net_windows_udp.tl
 net_windows_winsock.tl
 ssh_aes128_gcm.tl
@@ -223,6 +228,7 @@ ssh_key_blob.tl
 ssh_known_hosts_parse.tl
 ssh_message_fields.tl
 ssh_proposal.tl
+ssh_session.tl
 ssh_transport_policy.tl
 ssh_userauth.tl
 ssh_wire_core.tl
@@ -353,6 +359,7 @@ stdlib/tests/ssh_aes128_gcm_profile.tl|42|-|-|-
 stdlib/tests/ssh_codec_api.tl|42|-|-|-
 stdlib/tests/ssh_transport_policy_api.tl|42|-|-|-
 stdlib/tests/ssh_known_hosts_parse_api.tl|42|-|-|-
+stdlib/tests/ssh_session_api.tl|42|-|-|-
 stdlib/tests/ssh_wire_core_api.tl|42|-|-|-
 stdlib/tests/format_negative_dynamic_precision.tl|134|-|literal:format: precision count must be nonnegative|-
 stdlib/tests/format_negative_dynamic_width.tl|134|-|literal:format: dynamic width argument must be nonnegative|-

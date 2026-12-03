@@ -12,26 +12,28 @@
 ;# Borrowed commands use the inherited environment policy; for an exact child
 ;# environment apply `process.command-with-exact-env-list` to `command-owned`.
 ;#
-;# Owned argv/env builders also expose vector-backed construction paths.
-;# Borrowed builders use typed persistent nodes, so safe constructors cannot
-;# inject raw reference words. Bytes are not copied before the explicit owned
-;# boundary.
+;# Borrowed argv and env lists keep typed references in dense, capacity-doubling
+;# arrays behind opaque fields, so safe code cannot inject raw reference words.
+;# Like `process.tl`, builders consume their list or command and append in
+;# place; a value kept for later use is copied with `args-clone`, `env-clone`
+;# or the `command-argv`/`command-env` accessors and never observes later
+;# appends. Bytes are not copied before the explicit owned boundary.
 (import stdlib.io)
+(import stdlib.iterator)
 
-;: Borrowed process argument strings in argv order. All entries in one list
-;: share one lifetime; use owned conversion to join independently scoped text.
-(defenum ProcessBorrowedStringList
-  (:lifetimes text)
-  (ProcessBorrowedStringNil (& text str))
-  (ProcessBorrowedStringCons
-    (& text str)
-    (Box (ProcessBorrowedStringList text))))
-
-;: Optional borrowed string value used for cwd and stdin configuration.
+;: Optional borrowed string value used for cwd and stdin configuration and as
+;: the zero-initializable slot of dense borrowed argv/env storage.
 (defenum ProcessBorrowedMaybeString
   (:lifetimes text)
   (ProcessBorrowedNoString)
   (ProcessBorrowedSomeString (& text str)))
+
+;: Borrowed process argument strings in argv order. Lists built from
+;: independently scoped text take the shortest source lifetime.
+(defstruct ProcessBorrowedStringList
+  (:lifetimes text)
+  (slots (__tl_dyn-array (ProcessBorrowedMaybeString text)) (:opaque))
+  (len i64 (:opaque)))
 
 ;: Borrowed environment name/value pair. Both strings share the `text` lifetime.
 (defstruct ProcessBorrowedEnvEntry
@@ -39,15 +41,14 @@
   (name (& text str))
   (value (& text str)))
 
-;: Persistent borrowed environment override list. All entries share the `text`
-;: lifetime and are stored as typed name/value reference pairs.
-(defenum ProcessBorrowedEnvList
+;: Borrowed environment override list. Overrides are stored newest-last in
+;: parallel name/value slots so `env-cons` and `command-with-env` add the new
+;: first override in place; index 0 is the most recently prepended override.
+(defstruct ProcessBorrowedEnvList
   (:lifetimes text)
-  (ProcessBorrowedEnvNil (& text str))
-  (ProcessBorrowedEnvCons
-    (& text str)
-    (& text str)
-    (Box (ProcessBorrowedEnvList text))))
+  (names (__tl_dyn-array (ProcessBorrowedMaybeString text)) (:opaque))
+  (values (__tl_dyn-array (ProcessBorrowedMaybeString text)) (:opaque))
+  (len i64 (:opaque)))
 
 ;: Borrowed mirror of the public command-storage count cap.
 (define process-borrowed-storage-max-count : i64
@@ -67,23 +68,71 @@
   (env (ProcessBorrowedEnvList env))
   (stdin (ProcessBorrowedMaybeString stdin)))
 
-;: Clone a borrowed argument list spine while preserving its borrowed string
-;: references without copying bytes.
+;: Return `slots` with room for at least `needed` entries, keeping the first
+;: `len`. Capacity at least doubles, so repeated appends copy each slot
+;: amortized O(1) times.
+(define (slots-reserve
+  [slots : (__tl_dyn-array (ProcessBorrowedMaybeString text))]
+  [len : i64]
+  [needed : i64]) : (__tl_dyn-array (ProcessBorrowedMaybeString text))
+  (let
+    [capacity : i64 (array-length slots)]
+    (if (<= needed capacity)
+      slots
+      (let
+        [doubled : i64
+          (if (< capacity 2)
+            4
+            (* capacity 2))]
+        [grown : (__tl_dyn-array (ProcessBorrowedMaybeString text))
+          (__tl_make-array
+            (ProcessBorrowedMaybeString text)
+            (if (< doubled needed)
+              needed
+              doubled))]
+        (for [index (iterator.range 0 len)]
+          (set! (array-ref grown index) (array-ref slots index)))
+        grown))))
+
+;: Return the borrowed text stored in a live dense slot.
+(define (slot-text [slot : (& slot (ProcessBorrowedMaybeString text))]) : (&
+    text
+    str)
+  (match slot
+    [(ProcessBorrowedSomeString value) value]
+    [(ProcessBorrowedNoString)
+      (io.panic "process: borrowed storage slot is empty")]))
+
+;: Clone a borrowed argument list into right-sized storage while preserving its
+;: borrowed string references without copying bytes.
 (define (args-clone [args : (& args (ProcessBorrowedStringList text))]) : (ProcessBorrowedStringList
     text)
-  (match args
-    [(ProcessBorrowedStringNil anchor) (ProcessBorrowedStringNil anchor)]
-    [(ProcessBorrowedStringCons value rest)
-      (ProcessBorrowedStringCons value (box (args-clone rest)))]))
+  (let
+    [slots : (__tl_dyn-array (ProcessBorrowedMaybeString text))
+      (__tl_make-array (ProcessBorrowedMaybeString text) args.len)]
+    (for [index (iterator.range 0 args.len)]
+      (set!
+        (array-ref slots index)
+        (ProcessBorrowedSomeString (args-ref args index))))
+    (ProcessBorrowedStringList slots args.len)))
 
-;: Clone a borrowed environment list spine while preserving its borrowed string
-;: references without copying bytes.
+;: Clone a borrowed environment list into right-sized storage while preserving
+;: its borrowed string references without copying bytes.
 (define (env-clone [env : (& env (ProcessBorrowedEnvList text))]) : (ProcessBorrowedEnvList
     text)
-  (match env
-    [(ProcessBorrowedEnvNil anchor) (ProcessBorrowedEnvNil anchor)]
-    [(ProcessBorrowedEnvCons name value rest)
-      (ProcessBorrowedEnvCons name value (box (env-clone rest)))]))
+  (let
+    [names : (__tl_dyn-array (ProcessBorrowedMaybeString text))
+      (__tl_make-array (ProcessBorrowedMaybeString text) env.len)]
+    [values : (__tl_dyn-array (ProcessBorrowedMaybeString text))
+      (__tl_make-array (ProcessBorrowedMaybeString text) env.len)]
+    (for [index (iterator.range 0 env.len)]
+      (set!
+        (array-ref names index)
+        (ProcessBorrowedSomeString (slot-text (& (array-ref env.names index)))))
+      (set!
+        (array-ref values index)
+        (ProcessBorrowedSomeString (slot-text (& (array-ref env.values index))))))
+    (ProcessBorrowedEnvList names values env.len)))
 
 ;: Clone a borrowed optional string without copying bytes.
 (define (maybe-clone [value : (& value (ProcessBorrowedMaybeString text))]) : (ProcessBorrowedMaybeString
@@ -95,97 +144,74 @@
 ;: Return an empty borrowed argument list tied to `text` without storing it.
 (define (args-empty-like [_text : (& text str)]) : (ProcessBorrowedStringList
     text)
-  (ProcessBorrowedStringNil _text))
+  (ProcessBorrowedStringList
+    (__tl_make-array (ProcessBorrowedMaybeString text) 0)
+    0))
 
-;: Return the number of borrowed argv entries in `args`, saturated at one past
-;: the implementation cap for oversized externally constructed spines.
+;: Return the number of borrowed argv entries in `args`.
 (define (args-count [args : (& args (ProcessBorrowedStringList text))]) : i64
-  (let
-    [cursor : (& args (ProcessBorrowedStringList text)) args]
-    [count : i64 0]
-    [walking : bool true]
-    (while walking
-      (if (>= count process-borrowed-storage-max-count)
-        (begin
-          (set! count (+ process-borrowed-storage-max-count 1))
-          (set! walking false))
-        (match cursor
-          [(ProcessBorrowedStringNil _) (set! walking false)]
-          [(ProcessBorrowedStringCons _ rest)
-            (set! cursor rest)
-            (set! count (+ count 1))])))
-    count))
+  args.len)
 
 ;: Return the borrowed argv entry at a valid `index`. Callers must validate
 ;: indexes against `args-count`; no owned string is created.
 (define (args-ref
   [args : (& args (ProcessBorrowedStringList text))]
   [index : i64]) : (& text str)
-  (if (< index 0)
+  (if (or (< index 0) (>= index args.len))
     (io.panic "process: borrowed argument index out of bounds")
-    (match args
-      [(ProcessBorrowedStringNil _)
-        (io.panic "process: borrowed argument index out of bounds")]
-      [(ProcessBorrowedStringCons value rest)
-        (if (= index 0)
-          value
-          (args-ref rest (- index 1)))])))
+    (slot-text (& (array-ref args.slots index)))))
 
-;: Prepend a borrowed argument string to an argv list without copying bytes.
-(define (args-cons
-  [value : (& text str)]
-  [rest : (ProcessBorrowedStringList text)]) : (ProcessBorrowedStringList text)
-  (ProcessBorrowedStringCons value (box rest)))
+;: Append a borrowed argument string after the existing argv entries in place,
+;: without copying bytes.
+(define (args-push
+  [args : (ProcessBorrowedStringList text)]
+  [value : (& text str)]) : (ProcessBorrowedStringList text)
+  (let
+    [len : i64 args.len]
+    [slots : (__tl_dyn-array (ProcessBorrowedMaybeString text))
+      (slots-reserve args.slots len (+ len 1))]
+    (set! (array-ref slots len) (ProcessBorrowedSomeString value))
+    (ProcessBorrowedStringList slots (+ len 1))))
 
 ;: Return a one-element borrowed argument list.
 (define (args-single [value : (& text str)]) : (ProcessBorrowedStringList text)
-  (args-cons value (args-empty-like value)))
+  (args-push (args-empty-like value) value))
 
-;: Concatenate two borrowed argument lists while preserving argv order.
+;: Concatenate two borrowed argument lists while preserving argv order. The
+;: entries of `right` are appended to the storage of `left` in place.
 (define (args-append
   [left : (ProcessBorrowedStringList text)]
   [right : (ProcessBorrowedStringList text)]) : (ProcessBorrowedStringList text)
-  (match left
-    [(ProcessBorrowedStringNil _) right]
-    [(ProcessBorrowedStringCons value rest)
-      (ProcessBorrowedStringCons value (box (args-append (deref rest) right)))]))
+  (let
+    [len : i64 left.len]
+    [slots : (__tl_dyn-array (ProcessBorrowedMaybeString text))
+      (slots-reserve left.slots len (+ len right.len))]
+    (for [index (iterator.range 0 right.len)]
+      (set! (array-ref slots (+ len index)) (array-ref right.slots index)))
+    (ProcessBorrowedStringList slots (+ len right.len))))
 
 ;: Return an empty borrowed environment override list tied to `text`.
 (define (env-empty-like [_text : (& text str)]) : (ProcessBorrowedEnvList text)
-  (ProcessBorrowedEnvNil _text))
+  (ProcessBorrowedEnvList
+    (__tl_make-array (ProcessBorrowedMaybeString text) 0)
+    (__tl_make-array (ProcessBorrowedMaybeString text) 0)
+    0))
 
-;: Return the number of borrowed env overrides in `env`, saturated at one past
-;: the implementation cap for oversized externally constructed spines.
+;: Return the number of borrowed env overrides in `env`.
 (define (env-count [env : (& env (ProcessBorrowedEnvList text))]) : i64
-  (let
-    [cursor : (& env (ProcessBorrowedEnvList text)) env]
-    [count : i64 0]
-    [walking : bool true]
-    (while walking
-      (if (>= count process-borrowed-storage-max-count)
-        (begin
-          (set! count (+ process-borrowed-storage-max-count 1))
-          (set! walking false))
-        (match cursor
-          [(ProcessBorrowedEnvNil _) (set! walking false)]
-          [(ProcessBorrowedEnvCons _ _ rest)
-            (set! cursor rest)
-            (set! count (+ count 1))])))
-    count))
+  env.len)
 
 ;: Return a borrowed environment entry at a valid `index`.
 (define (env-entry-ref
   [env : (& env (ProcessBorrowedEnvList text))]
   [index : i64]) : (ProcessBorrowedEnvEntry text)
-  (if (< index 0)
+  (if (or (< index 0) (>= index env.len))
     (io.panic "process: borrowed environment index out of bounds")
-    (match env
-      [(ProcessBorrowedEnvNil _)
-        (io.panic "process: borrowed environment index out of bounds")]
-      [(ProcessBorrowedEnvCons name value rest)
-        (if (= index 0)
-          (ProcessBorrowedEnvEntry name value)
-          (env-entry-ref rest (- index 1)))])))
+    (let
+      [slot : i64 (- (- env.len 1) index)]
+      (ProcessBorrowedEnvEntry
+        (slot-text (& (array-ref env.names slot)))
+        (slot-text (& (array-ref env.values slot)))))))
 
 ;: Return a borrowed environment name at a valid `index`.
 (define (env-name-ref
@@ -203,12 +229,21 @@
     [entry : (ProcessBorrowedEnvEntry text) (env-entry-ref env index)]
     entry.value))
 
-;: Prepend borrowed environment override strings without copying bytes.
+;: Prepend borrowed environment override strings in place without copying
+;: bytes.
 (define (env-cons
   [name : (& text str)]
   [value : (& text str)]
   [rest : (ProcessBorrowedEnvList text)]) : (ProcessBorrowedEnvList text)
-  (ProcessBorrowedEnvCons name value (box rest)))
+  (let
+    [len : i64 rest.len]
+    [names : (__tl_dyn-array (ProcessBorrowedMaybeString text))
+      (slots-reserve rest.names len (+ len 1))]
+    [values : (__tl_dyn-array (ProcessBorrowedMaybeString text))
+      (slots-reserve rest.values len (+ len 1))]
+    (set! (array-ref names len) (ProcessBorrowedSomeString name))
+    (set! (array-ref values len) (ProcessBorrowedSomeString value))
+    (ProcessBorrowedEnvList names values (+ len 1))))
 
 ;: Return a one-element borrowed environment override list.
 (define (env-single [name : (& text str)] [value : (& text str)]) : (ProcessBorrowedEnvList
@@ -216,14 +251,21 @@
   (env-cons name value (env-empty-like name)))
 
 ;: Concatenate borrowed environment override lists while preserving override
-;: order. Duplicate names are preserved in list order.
+;: order. Duplicate names are preserved in list order. Storage is newest-last,
+;: so the entries of `left` are appended to the storage of `right` in place.
 (define (env-append
   [left : (ProcessBorrowedEnvList text)]
   [right : (ProcessBorrowedEnvList text)]) : (ProcessBorrowedEnvList text)
-  (match left
-    [(ProcessBorrowedEnvNil _) right]
-    [(ProcessBorrowedEnvCons name value rest)
-      (ProcessBorrowedEnvCons name value (box (env-append (deref rest) right)))]))
+  (let
+    [len : i64 right.len]
+    [names : (__tl_dyn-array (ProcessBorrowedMaybeString text))
+      (slots-reserve right.names len (+ len left.len))]
+    [values : (__tl_dyn-array (ProcessBorrowedMaybeString text))
+      (slots-reserve right.values len (+ len left.len))]
+    (for [index (iterator.range 0 left.len)]
+      (set! (array-ref names (+ len index)) (array-ref left.names index))
+      (set! (array-ref values (+ len index)) (array-ref left.values index)))
+    (ProcessBorrowedEnvList names values (+ len left.len))))
 
 ;: Return a borrowed stdin/cwd value that stores no string but keeps the target
 ;: type lifetime anchored to `text`.
@@ -257,7 +299,7 @@
     str)
   command.executable)
 
-;: Return the borrowed argv list from `command`.
+;: Return a copy of the borrowed argv list from `command`.
 (define (command-argv
   [command : (& command (ProcessBorrowedCommand executable argv cwd env stdin))]) : (ProcessBorrowedStringList
     argv)
@@ -269,7 +311,7 @@
     cwd)
   (maybe-clone (& command.cwd)))
 
-;: Return the borrowed env override list from `command`.
+;: Return a copy of the borrowed env override list from `command`.
 (define (command-env
   [command : (& command (ProcessBorrowedCommand executable argv cwd env stdin))]) : (ProcessBorrowedEnvList
     env)
@@ -291,43 +333,29 @@
 ;: Copy borrowed argv storage to the owned process argv representation.
 (define (args-owned [args : (& args (ProcessBorrowedStringList text))]) : process.ProcessStringList
   (let
-    [n : i64 (args-count args)]
+    [n : i64 args.len]
     (if (> n process-borrowed-storage-max-count)
       (io.panic "process: command storage limit exceeded")
       (let
         [slots : (__tl_dyn-array String) (__tl_make-array String n)]
-        [cursor : (& args (ProcessBorrowedStringList text)) args]
-        [index : i64 0]
-        [walking : bool true]
-        (while walking
-          (match cursor
-            [(ProcessBorrowedStringNil _) (set! walking false)]
-            [(ProcessBorrowedStringCons value rest)
-              (set! (array-ref slots index) (string-owned value))
-              (set! cursor rest)
-              (set! index (+ index 1))]))
+        (for [index (iterator.range 0 n)]
+          (set! (array-ref slots index) (string-owned (args-ref args index))))
         (process.ProcessStringList slots)))))
 
 ;: Copy borrowed env storage to the owned process env representation.
 (define (env-owned [env : (& env (ProcessBorrowedEnvList text))]) : process.ProcessEnvList
   (let
-    [n : i64 (env-count env)]
+    [n : i64 env.len]
     (if (> n process-borrowed-storage-max-count)
       (io.panic "process: command storage limit exceeded")
       (let
         [names : (__tl_dyn-array String) (__tl_make-array String n)]
         [values : (__tl_dyn-array String) (__tl_make-array String n)]
-        [cursor : (& env (ProcessBorrowedEnvList text)) env]
-        [index : i64 0]
-        [walking : bool true]
-        (while walking
-          (match cursor
-            [(ProcessBorrowedEnvNil _) (set! walking false)]
-            [(ProcessBorrowedEnvCons name value rest)
-              (set! (array-ref names index) (string-owned name))
-              (set! (array-ref values index) (string-owned value))
-              (set! cursor rest)
-              (set! index (+ index 1))]))
+        (for [index (iterator.range 0 n)]
+          (let
+            [entry : (ProcessBorrowedEnvEntry text) (env-entry-ref env index)]
+            (set! (array-ref names index) (string-owned entry.name))
+            (set! (array-ref values index) (string-owned entry.value))))
         (process.ProcessEnvList names values)))))
 
 ;: Copy a borrowed optional string to the owned process representation.
@@ -362,9 +390,9 @@
     executable)
   (command executable (args-empty-like executable)))
 
-;: Return a borrowed command copy with the full argv list replaced.
+;: Consume `command` and return it with the full argv list replaced.
 (define (command-with-argv
-  [command : (& command (ProcessBorrowedCommand executable argv cwd env stdin))]
+  [command : (ProcessBorrowedCommand executable argv cwd env stdin)]
   [args : (ProcessBorrowedStringList next-argv)]) : (ProcessBorrowedCommand
     executable
     next-argv
@@ -372,16 +400,16 @@
     env
     stdin)
   (ProcessBorrowedCommand
-    (command-executable command)
+    command.executable
     args
-    (command-cwd command)
-    (command-env command)
-    (command-stdin command)))
+    command.cwd
+    command.env
+    command.stdin))
 
-;: Return a borrowed command copy with `args` appended after existing argv
+;: Consume `command` and return it with `args` appended after existing argv
 ;: entries. The appended list must share the command argv lifetime.
 (define (command-with-args
-  [command : (& command (ProcessBorrowedCommand executable argv cwd env stdin))]
+  [command : (ProcessBorrowedCommand executable argv cwd env stdin)]
   [args : (ProcessBorrowedStringList argv)]) : (ProcessBorrowedCommand
     executable
     argv
@@ -389,11 +417,11 @@
     env
     stdin)
   (ProcessBorrowedCommand
-    (command-executable command)
-    (args-append (command-argv command) args)
-    (command-cwd command)
-    (command-env command)
-    (command-stdin command)))
+    command.executable
+    (args-append command.argv args)
+    command.cwd
+    command.env
+    command.stdin))
 
 ;: Construct a borrowed process command with every field supplied explicitly.
 (define (command-full
@@ -409,9 +437,9 @@
     stdin)
   (ProcessBorrowedCommand executable argv cwd env stdin))
 
-;: Return a borrowed command copy with cwd set to `cwd`.
+;: Consume `command` and return it with cwd set to `cwd`.
 (define (command-with-cwd
-  [command : (& command (ProcessBorrowedCommand executable argv cwd env stdin))]
+  [command : (ProcessBorrowedCommand executable argv cwd env stdin)]
   [cwd : (& next-cwd str)]) : (ProcessBorrowedCommand
     executable
     argv
@@ -419,16 +447,16 @@
     env
     stdin)
   (ProcessBorrowedCommand
-    (command-executable command)
-    (command-argv command)
+    command.executable
+    command.argv
     (some-string cwd)
-    (command-env command)
-    (command-stdin command)))
+    command.env
+    command.stdin))
 
-;: Return a borrowed command copy with an additional env override. The new
+;: Consume `command` and return it with an additional env override. The new
 ;: override must share the existing env-list lifetime.
 (define (command-with-env
-  [command : (& command (ProcessBorrowedCommand executable argv cwd env stdin))]
+  [command : (ProcessBorrowedCommand executable argv cwd env stdin)]
   [name : (& env str)]
   [value : (& env str)]) : (ProcessBorrowedCommand
     executable
@@ -437,15 +465,15 @@
     env
     stdin)
   (ProcessBorrowedCommand
-    (command-executable command)
-    (command-argv command)
-    (command-cwd command)
-    (env-cons name value (command-env command))
-    (command-stdin command)))
+    command.executable
+    command.argv
+    command.cwd
+    (env-cons name value command.env)
+    command.stdin))
 
-;: Return a borrowed command copy with the full env override list replaced.
+;: Consume `command` and return it with the full env override list replaced.
 (define (command-with-env-list
-  [command : (& command (ProcessBorrowedCommand executable argv cwd env stdin))]
+  [command : (ProcessBorrowedCommand executable argv cwd env stdin)]
   [env : (ProcessBorrowedEnvList next-env)]) : (ProcessBorrowedCommand
     executable
     argv
@@ -453,15 +481,15 @@
     next-env
     stdin)
   (ProcessBorrowedCommand
-    (command-executable command)
-    (command-argv command)
-    (command-cwd command)
+    command.executable
+    command.argv
+    command.cwd
     env
-    (command-stdin command)))
+    command.stdin))
 
-;: Return a borrowed command copy with stdin set to `stdin`.
+;: Consume `command` and return it with stdin set to `stdin`.
 (define (command-with-stdin
-  [command : (& command (ProcessBorrowedCommand executable argv cwd env stdin))]
+  [command : (ProcessBorrowedCommand executable argv cwd env stdin)]
   [stdin-value : (& next-stdin str)]) : (ProcessBorrowedCommand
     executable
     argv
@@ -469,10 +497,10 @@
     env
     next-stdin)
   (ProcessBorrowedCommand
-    (command-executable command)
-    (command-argv command)
-    (command-cwd command)
-    (command-env command)
+    command.executable
+    command.argv
+    command.cwd
+    command.env
     (some-string stdin-value)))
 
 ;: Copy borrowed command storage to the owned runtime command representation.
@@ -485,59 +513,62 @@
     (env-owned (& command.env))
     (maybe-owned (command-stdin command))))
 
-;: Return the first borrowed argv validation error, or `ProcessNoString`.
-(define (args-validation-error-from
-  [args : (& args (ProcessBorrowedStringList text))]
-  [count : i64]) : process.ProcessMaybeString
-  (match args
-    [(ProcessBorrowedStringNil _) (process.no-stdin)]
-    [(ProcessBorrowedStringCons value rest)
-      (cond
-        [(>= count process-borrowed-storage-max-count)
-          (process.stdin-string "process: argument storage limit exceeded")]
-        [(> (string-length value) process-borrowed-storage-max-string-bytes)
-          (process.stdin-string "process: argument exceeds storage limit")]
-        [(process.string-contains-char? value '\0')
-          (process.stdin-string "process: argument contains NUL")]
-        [else (args-validation-error-from rest (+ count 1))])]))
-
-;: Return the first borrowed argv validation error, including the storage cap.
+;: Return the first borrowed argv validation error, including the storage cap,
+;: or `ProcessNoString`.
 (define (args-validation-error
   [args : (& args (ProcessBorrowedStringList text))]) : process.ProcessMaybeString
-  (args-validation-error-from args 0))
-
-;: Return the first borrowed env validation error, or `ProcessNoString`.
-(define (env-validation-error-from
-  [env : (& env (ProcessBorrowedEnvList text))]
-  [count : i64]) : process.ProcessMaybeString
-  (match env
-    [(ProcessBorrowedEnvNil _) (process.no-stdin)]
-    [(ProcessBorrowedEnvCons name value rest)
+  (for [index (iterator.range 0 args.len)]
+    (let
+      [value : (& text str) (args-ref args index)]
       (cond
-        [(>= count process-borrowed-storage-max-count)
-          (process.stdin-string "process: environment storage limit exceeded")]
-        [(= (string-length name) 0)
-          (process.stdin-string "process: environment variable name is empty")]
-        [(process.string-contains-char? name '=')
-          (process.stdin-string
-            "process: environment variable name contains '='")]
-        [(> (string-length name) process-borrowed-storage-max-string-bytes)
-          (process.stdin-string
-            "process: environment variable name exceeds storage limit")]
+        [(>= index process-borrowed-storage-max-count)
+          (return
+            (process.stdin-string "process: argument storage limit exceeded"))]
         [(> (string-length value) process-borrowed-storage-max-string-bytes)
-          (process.stdin-string
-            "process: environment variable value exceeds storage limit")]
-        [(process.string-contains-char? name '\0')
-          (process.stdin-string
-            "process: environment variable name contains NUL")]
+          (return
+            (process.stdin-string "process: argument exceeds storage limit"))]
         [(process.string-contains-char? value '\0')
-          (process.stdin-string
-            "process: environment variable value contains NUL")]
-        [else (env-validation-error-from rest (+ count 1))])]))
+          (return (process.stdin-string "process: argument contains NUL"))]
+        [else unit])))
+  (process.no-stdin))
 
-;: Return the first borrowed environment validation error, or `ProcessNoString`.
+;: Return the first borrowed environment validation error, including the
+;: storage cap, or `ProcessNoString`.
 (define (env-validation-error [env : (& env (ProcessBorrowedEnvList text))]) : process.ProcessMaybeString
-  (env-validation-error-from env 0))
+  (for [index (iterator.range 0 env.len)]
+    (let
+      [entry : (ProcessBorrowedEnvEntry text) (env-entry-ref env index)]
+      [name : (& text str) entry.name]
+      [value : (& text str) entry.value]
+      (cond
+        [(>= index process-borrowed-storage-max-count)
+          (return
+            (process.stdin-string "process: environment storage limit exceeded"))]
+        [(= (string-length name) 0)
+          (return
+            (process.stdin-string "process: environment variable name is empty"))]
+        [(process.string-contains-char? name '=')
+          (return
+            (process.stdin-string
+              "process: environment variable name contains '='"))]
+        [(> (string-length name) process-borrowed-storage-max-string-bytes)
+          (return
+            (process.stdin-string
+              "process: environment variable name exceeds storage limit"))]
+        [(> (string-length value) process-borrowed-storage-max-string-bytes)
+          (return
+            (process.stdin-string
+              "process: environment variable value exceeds storage limit"))]
+        [(process.string-contains-char? name '\0')
+          (return
+            (process.stdin-string
+              "process: environment variable name contains NUL"))]
+        [(process.string-contains-char? value '\0')
+          (return
+            (process.stdin-string
+              "process: environment variable value contains NUL"))]
+        [else unit])))
+  (process.no-stdin))
 
 ;: Return the first borrowed command validation error, or `ProcessNoString`.
 (define (command-validation-error
@@ -909,17 +940,15 @@
     [nul-valid-name : (& with-nul str) (string.substring-view (& with-nul) 0 1)]
     [empty-command : (ProcessBorrowedCommand empty empty empty empty empty)
       (command-empty (& empty))]
-    [base : (ProcessBorrowedCommand exe exe exe exe exe)
-      (command-empty (& exe))]
     [empty-cwd-command : (ProcessBorrowedCommand exe exe empty exe exe)
-      (command-with-cwd base (& empty))]
+      (command-with-cwd (command-empty (& exe)) (& empty))]
     [empty-env-command : (ProcessBorrowedCommand exe exe exe empty exe)
       (command-with-env-list
-        base
+        (command-empty (& exe))
         (env-cons (& empty) (& empty) (env-empty-like (& empty))))]
     [bad-env-command : (ProcessBorrowedCommand exe exe exe bad-env-name exe)
       (command-with-env-list
-        base
+        (command-empty (& exe))
         (env-cons
           (& bad-env-name)
           (& bad-env-name)
@@ -932,19 +961,19 @@
       with-nul)
       (command-empty (& with-nul))]
     [nul-argument-command : (ProcessBorrowedCommand exe with-nul exe exe exe)
-      (command-with-argv base (args-single (& with-nul)))]
+      (command-with-argv (command-empty (& exe)) (args-single (& with-nul)))]
     [nul-cwd-command : (ProcessBorrowedCommand exe exe with-nul exe exe)
-      (command-with-cwd base (& with-nul))]
+      (command-with-cwd (command-empty (& exe)) (& with-nul))]
     [nul-env-name-command : (ProcessBorrowedCommand exe exe exe with-nul exe)
       (command-with-env-list
-        base
+        (command-empty (& exe))
         (env-cons (& with-nul) (& with-nul) (env-empty-like (& with-nul))))]
     [nul-env-value-command : (ProcessBorrowedCommand exe exe exe with-nul exe)
       (command-with-env-list
-        base
+        (command-empty (& exe))
         (env-cons nul-valid-name (& with-nul) (env-empty-like (& with-nul))))]
     [nul-stdin-command : (ProcessBorrowedCommand exe exe exe exe with-nul)
-      (command-with-stdin base (& with-nul))]
+      (command-with-stdin (command-empty (& exe)) (& with-nul))]
     (test-assert-invalid-output
       (output empty-command)
       "process: executable path is empty")

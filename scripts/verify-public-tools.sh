@@ -93,6 +93,7 @@ cli_transcripts_files() {
         4)
             printf '%s\n' \
                 tests/cli/public-resolved-config.cases \
+                tests/cli/public-lint-config.cases \
                 tests/cli/public-config-show.cases \
                 tests/cli/public-prebuilt-stdlib.cases \
                 tests/cli/public-run-events.cases \

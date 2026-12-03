@@ -131,7 +131,7 @@ so this section only maps the modules by area. Import a module with
   [`MATH_LICENSES.md`](MATH_LICENSES.md)), `random`, `crypto_random`, `time`.
 - Files, processes and the host: `io`, `io_core`, `io_caller_result`, `fs`,
   `fs_rooted`, `fs_rooted_linux`, `fs_rooted_windows`, `env`, `args`, `process`, `process_borrowed`,
-  `process_runtime`, `local_ipc`, `local_ipc_fake`, `local_ipc_linux`, `msvc`.
+  `process_harness`, `process_harness_record`, `process_runtime`, `local_ipc`, `local_ipc_fake`, `local_ipc_linux`, `msvc`.
 - Unicode protocol data: `idna_unicode12`, with immutable tables in
   `generated/idna_unicode12_data` ([offline generation and profile contract](../tools/idna-unicode12-data/README.md)).
 - Networking and security: `net` (host-free socket ownership and finite-progress

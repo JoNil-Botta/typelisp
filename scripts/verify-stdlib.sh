@@ -226,6 +226,8 @@ option.tl
 pem.tl
 process.tl
 process_borrowed.tl
+process_harness.tl
+process_harness_record.tl
 process_runtime.tl
 profile.tl
 queue.tl

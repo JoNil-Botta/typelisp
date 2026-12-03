@@ -4352,6 +4352,12 @@ contain one or more expressions; multiple expressions are sequenced like
 - `(:ignore "reason")` marks a test ignored. The reason must be a non-empty
   string.
 - `(:slow)` marks a slow test.
+- `(:timeout-ms N)` overrides the process-mode case deadline. `N` is a positive
+  signed 64-bit decimal integer.
+- `(:should-fail "reason")` requires a non-empty rationale and a completed
+  assertion failure. The runner reports the rationale and assertion diagnostics.
+  An unexpected pass, timeout, abnormal exit, or output-limit failure still
+  fails the test.
 
 Each key may appear at most once. Unknown keys, malformed values, and metadata
 after the first body expression are errors. Ignored and slow may be combined;
@@ -4370,21 +4376,30 @@ dropped before production lowering and codegen, so valid inline tests cannot
 change emitted assembly. For a single-file command, imports provide runtime
 declarations and inline-test preflight stays scoped to the named source.
 
-`typelisp test <file.tl>` loads the import graph, lowers inline tests owned by
-the requested source into private unit-returning functions, skips any
-production `main`, generates a test-owned `main`, and runs the resulting
-executable. `typelisp test --check <file.tl>` type-checks the generated harness
-without assembling or linking. Before invoking each selected test, the runner
-prints its name and declaration location. It runs all selected tests after
-ordinary assertion failures, prints `ok` or `FAILED` per test, lists every
-recorded assertion message, and prints final passed, failed, ignored,
-slow-skipped, and total counts in declaration order. Ignored and slow tests are
-parsed and type-checked but do not execute by default; `--include-ignored` and
-`--include-slow` opt into their execution. Assertion helpers in `stdlib.test`
-record failures while a generated test harness is active; outside that harness
-they retain aborting behavior. A run exits `1` when assertions failed. A hard
-panic, trap, or other unexpected harness termination stops the process and is
-reported by the test command with exit `2`.
+`typelisp test <file.tl>` loads the import graph and compiles a reusable
+executable containing the source-owned test wrappers. The default
+`--isolation process` runs each selected case in an owned child process tree.
+The runner reports abnormal exits and timeouts against the selected case and
+continues. `--fail-fast` stops after the first unexpected failure. The summary
+includes passed, failed, expected-failed, ignored, slow-skipped, timed-out,
+not-run, and total counts. `--check` type-checks selected wrappers and metadata
+without starting a test process.
+
+`--timeout-ms N` sets the default case deadline (60000 ms). A declaration
+override takes precedence. When `--suite-timeout-ms N` is supplied, the
+remaining invocation budget also bounds each case. Both options accept
+positive signed 64-bit decimal integers. Each child's stdout and stderr
+have independent 1 MiB capture limits, and assertion messages have a bounded
+private result channel. `--show-output failures|all|none` controls captured
+stdout and stderr. Assertion and runner diagnostics have their own reporting
+path.
+
+`--isolation in-process` runs all selected tests from a source in a single
+child. A hard failure ends that source's run. This mode uses the suite
+deadline and reports captured streams for the source together. Per-case
+deadlines require process isolation. Both modes use an empty argument tail
+and inherit the caller's environment, stdin, and working directory. Assertion
+helpers abort outside a generated test harness.
 
 `typelisp test --filter <substring>` selects inline-test names containing the
 case-sensitive substring. In package mode the same filter selects integration

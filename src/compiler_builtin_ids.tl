@@ -1726,7 +1726,9 @@
           ;; The by-name struct pattern head (compiler_parse_core.tl).
           (ctfe 328 "fields")
           (ctfe 329 "current-module")
-          (ctfe 330 "borrowed-owner-hook")))
+          (ctfe 330 "borrowed-owner-hook")
+          (ctfe 331 ":should-fail")
+          (ctfe 332 ":timeout-ms")))
         [(comptime.Expr.Call _ items) items]
         [_
           (comptime.comptime-error
@@ -2383,6 +2385,12 @@
         (ci.intern-source-slice ":ignore" 0 7))
       (= (compiler-builtin-ctfe ":slow") (ci.intern-source-slice ":slow" 0 5))
       (=
+        (compiler-builtin-ctfe ":should-fail")
+        (ci.intern-source-slice ":should-fail" 0 12))
+      (=
+        (compiler-builtin-ctfe ":timeout-ms")
+        (ci.intern-source-slice ":timeout-ms" 0 11))
+      (=
         (compiler-builtin-ctfe ":must-use")
         (ci.intern-source-slice ":must-use" 0 9))
       (=
@@ -2446,6 +2454,10 @@
           (ci.intern-generated-canonical-name ":slow")))
       (not
         (=
+          (compiler-builtin-ctfe ":should-fail")
+          (ci.intern-generated-canonical-name ":should-fail")))
+      (not
+        (=
           (compiler-builtin-ctfe ":must-use")
           (ci.intern-generated-canonical-name ":must-use")))
       (not
@@ -2487,6 +2499,8 @@
       (compiler-builtin-ctfe-set! 297 -1)
       (compiler-builtin-ctfe-set! 298 -1)
       (compiler-builtin-ctfe-set! 299 -1)
+      (compiler-builtin-ctfe-set! 331 -1)
+      (compiler-builtin-ctfe-set! 332 -1)
       (state-install! snapshot)
       (unless (compiler-builtin-parser-syntax-ids-current-ok?) (return false)))
     (ci.intern-reset!)
@@ -3090,7 +3104,7 @@
   (test
     compiler-builtin-stdlib-string-bare-helper-catalog
     (begin
-      (compiler-builtin-refresh!)
+      (compiler-builtin-initialize-for-parse!)
       (if (and
         (compiler-builtin-typecheck-stdlib-string-bare-helper-id?
           compiler-builtin-id-string-length)

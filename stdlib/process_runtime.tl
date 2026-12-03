@@ -24,6 +24,7 @@
 (import stdlib.io)
 (import stdlib.iterator)
 (import stdlib.string)
+(import stdlib.process_harness as harness)
 (import stdlib.time)
 (cfg windows (import stdlib.fs))
 (cfg windows (import stdlib.thread))
@@ -197,7 +198,8 @@
   (containment i64 (:opaque))
   (pending-drain i64 (:opaque))
   (slot i64 (:opaque))
-  (capture-limits-word i64 (:opaque)))
+  (capture-limits-word i64 (:opaque))
+  (harness-section i64 (:opaque)))
 
 ;: Settlement owns auxiliary native resources. Success leaves only the two
 ;: captures open. A finished failure has already released those as well.
@@ -287,6 +289,11 @@
 
 ;: Linux retry request or Windows heap-owned member handles, under the lease.
 (define process-runtime-child-registry-pending : (MutPtr i64)
+  (unsafe
+    (process-runtime-child-registry-make-table)))
+
+;: A zero word denotes an absent private harness section.
+(define process-runtime-child-registry-harness-sections : (MutPtr i64)
   (unsafe
     (process-runtime-child-registry-make-table)))
 
@@ -481,6 +488,10 @@
         process-runtime-child-registry-pending
         slot
         0)
+      (process-runtime-child-registry-set!
+        process-runtime-child-registry-harness-sections
+        slot
+        0)
       (cfg
         windows
         (process-runtime-child-registry-set!
@@ -498,7 +509,7 @@
     [lease? : bool]) : ProcessRuntimeChildClaim
     (let
       [claim : ProcessRuntimeChildClaim
-        (ProcessRuntimeChildClaim false -1 -1 -1 0 0 0 -1 0)]
+        (ProcessRuntimeChildClaim false -1 -1 -1 0 0 0 -1 0 -1)]
       (when (<= token 0) (return claim))
       (unsafe
         (process-runtime-child-registry-lock!)
@@ -552,7 +563,12 @@
                   slot
                   (process-runtime-child-registry-ref
                     process-runtime-child-registry-capture
-                    slot))))
+                    slot)
+                  (-
+                    (process-runtime-child-registry-ref
+                      process-runtime-child-registry-harness-sections
+                      slot)
+                    1))))
             (cond
               [(and lease? (= state 1))
                 (process-runtime-child-registry-set!
@@ -785,7 +801,8 @@
     [stderr-handle : i64]
     ;; lint-allow: unused-variable -- Windows-only stdin worker state
     [stdin-context : i64]
-    [containment : i64]) : ResultProcessRuntimeChild
+    [containment : i64]
+    [harness-section : i64]) : ResultProcessRuntimeChild
     (unsafe
       (let
         [identity : ProcessRuntimeChildAuthorityIdentity
@@ -817,6 +834,10 @@
               slot
               stdin-context)
             unit)
+          (process-runtime-child-registry-set!
+            process-runtime-child-registry-harness-sections
+            slot
+            (+ harness-section 1))
           (process-runtime-child-registry-set!
             process-runtime-child-registry-states
             slot
@@ -2955,11 +2976,11 @@
 ;: Child path after vfork (syscalls only, no allocation or parent-memory writes):
 ;: wire stdin/stdout/stderr, chdir, then `execve`. Never returns.
 (unsafe
-  (define (linux-exec-child [spawn : ProcessLinuxSpawn]) : never
+  (define (linux-exec-child [spawn : ProcessLinuxSpawn] [section : i64]) : never
     (unsafe
       (cfg
         windows
-        (stdlib.process_runtime.linux-exec-child spawn)
+        (stdlib.process_runtime.linux-exec-child spawn section)
         (begin
           (if (<
             (unsafe
@@ -3097,12 +3118,38 @@
                 process-linux-child-stage-chdir)
               unit)
             unit)
-          (unsafe
-            (linux-child-execve spawn.exec-addr spawn.argv-addr spawn.envp-addr))
-          (stdlib.process_runtime.linux-child-fail
-            spawn.exec-w
-            spawn.marker-addr
-            process-linux-child-stage-exec))))))
+          (let
+            [writer : i64 spawn.exec-w]
+            (when
+              (>= section 0)
+              ;; Only stdio and the result section survive exec. The error
+              ;; writer remains available until success, when CLOEXEC closes it.
+              (when
+                (= writer 3)
+                (let
+                  [copy : i64 (syscall 72 writer 1030 4)]
+                  (when
+                    (< copy 0)
+                    (linux-child-fail
+                      writer
+                      spawn.marker-addr
+                      process-linux-child-stage-exec))
+                  (set! writer copy)))
+              (when
+                (<
+                  (if (= section 3)
+                    (syscall 72 section 2 0)
+                    (syscall 292 section 3 0))
+                  0)
+                (linux-child-fail
+                  writer
+                  spawn.marker-addr
+                  process-linux-child-stage-exec)))
+            (linux-child-execve spawn.exec-addr spawn.argv-addr spawn.envp-addr)
+            (linux-child-fail
+              writer
+              spawn.marker-addr
+              process-linux-child-stage-exec)))))))
 
 ;: Child path after vfork: wire configured stdin and stdout before execve.
 (unsafe
@@ -3816,7 +3863,8 @@
               spawn.stdout-fd
               spawn.stderr-fd
               0
-              0)
+              0
+              -1)
             (let
               [statusbuf : (__tl_dyn-array i32) (__tl_make-array i32 1)]
               [waited : i64
@@ -3882,7 +3930,7 @@
                       process-linux-operation-spawn
                       pid)))
                 (if (= pid 0)
-                  (stdlib.process_runtime.linux-exec-child spawn)
+                  (stdlib.process_runtime.linux-exec-child spawn -1)
                   (stdlib.process_runtime.linux-output-parent spawn pid))))))))))
 
 ;: Parent path for an inherited-stream child: feed explicit stdin, wait for the
@@ -4058,7 +4106,7 @@
                       process-linux-operation-spawn
                       pid)))
                 (if (= pid 0)
-                  (stdlib.process_runtime.linux-exec-child spawn)
+                  (stdlib.process_runtime.linux-exec-child spawn -1)
                   (stdlib.process_runtime.linux-start-parent
                     (&mut reservation)
                     spawn
@@ -4117,13 +4165,15 @@
     (define (linux-contained-close-foreign
       [spawn : (& ProcessLinuxSpawn)]
       [control : i64]
-      [owner-pidfd : i64]) : i64
+      [owner-pidfd : i64]
+      [section : i64]) : i64
       (unsafe
         (let
-          [keep : (Array i64 8)
+          [keep : (Array i64 9)
             (array
               control
               owner-pidfd
+              section
               spawn.stdin-r
               spawn.stdin-w
               spawn.stdout-fd
@@ -4474,14 +4524,19 @@
       [peer : i64]
       [owner-pidfd : i64]
       [inherited-mask : i64]
-      [saved-action : i64]) : i64
+      [saved-action : i64]
+      [section : i64]) : i64
       (unsafe
         (let
           [_result : i64 (syscall 3 peer)]
           unit)
         (let
           [isolated : i64
-            (linux-contained-close-foreign (& spawn) control owner-pidfd)]
+            (linux-contained-close-foreign
+              (& spawn)
+              control
+              owner-pidfd
+              section)]
           (when (< isolated 0) (return isolated)))
         (let
           [action : (Array i64 4) (make-array i64 4)]
@@ -4531,7 +4586,12 @@
               (when
                 (or (< grouped 0) (< restored 0))
                 (linux-child-fail spawn.exec-w spawn.marker-addr 11)))
-            (linux-exec-child spawn))
+            (linux-exec-child spawn section))
+          (when
+            (>= section 0)
+            (let
+              [_closed : i64 (syscall 3 section)]
+              unit))
           (let
             [_result : i64 (syscall 3 spawn.exec-w)]
             unit)
@@ -4572,7 +4632,8 @@
       [control : i64]
       [peer : i64]
       [owner-pidfd : i64]
-      [inherited-mask : i64]) : never
+      [inherited-mask : i64]
+      [section : i64]) : never
       (unsafe
         (let
           [inherited-action : (Array i64 4) (make-array i64 4)]
@@ -4585,7 +4646,8 @@
               peer
               owner-pidfd
               inherited-mask
-              saved-action)]
+              saved-action
+              section)]
           (if (< leader 0)
             (linux-contained-send control leader)
             (linux-contained-send
@@ -4600,7 +4662,8 @@
           control
           peer
           owner-pidfd
-          inherited-mask)))))
+          inherited-mask
+          section)))))
 
 ;: SHUT_WR wakes the supervisor even if an unrelated fork still holds a
 ;: copy of our socket end. The control endpoint belongs to this child only.
@@ -4666,7 +4729,8 @@
   (unsafe
     (define (linux-start-contained
       [reservation : (&mut reservation ProcessRuntimeChild)]
-      [command : ProcessRuntimeCommand]) : ResultProcessRuntimeChild
+      [command : ProcessRuntimeCommand]
+      [section : i64]) : ResultProcessRuntimeChild
       (unsafe
         (let
           [spawn : ProcessLinuxSpawn (linux-prepare command 1)]
@@ -4713,7 +4777,8 @@
                 peer
                 control
                 owner-pidfd
-                old-mask))
+                old-mask
+                section))
             (when
               (= blocked 0)
               (let
@@ -4770,7 +4835,8 @@
                     spawn.stdout-fd
                     spawn.stderr-fd
                     0
-                    (+ control 1))
+                    (+ control 1)
+                    section)
                   (begin
                     (let
                       [finished : i64
@@ -4819,7 +4885,7 @@
               (if contained?
                 (cfg
                   (not windows)
-                  (linux-start-contained (&mut reservation) command)
+                  (linux-start-contained (&mut reservation) command -1)
                   (spawn-error-child))
                 (linux-start-reserved (&mut reservation) command)))])))))
 
@@ -5049,6 +5115,9 @@
         (set!
           failure
           (linux-record-close failure (linux-close-if (- claim.containment 1))))
+        (set!
+          failure
+          (linux-record-close failure (linux-close-if claim.harness-section)))
         (if (linux-failure-present? (& failure))
           (linux-contained-failure
             (linux-close-captures
@@ -7184,6 +7253,7 @@
   (unsafe
     (define (windows-spawn-contained
       [command : (& ProcessRuntimeCommand)]
+      [section : i64]
       [state : (&mut ProcessWindowsSpawn)]
       [failure : (&mut ProcessWindowsFailure)]) : i64
       (unsafe
@@ -7226,23 +7296,31 @@
                 (and
                   (!= stderr 0)
                   (windows-create command job stdout stderr state failure))
-                (let
-                  [previous : i32
-                    (if (cfg
-                      process-windows-test-hooks
-                      (windows-test-take 43)
-                      false)
-                      -1
-                      (win-resume-thread state.thread))]
-                  (when
-                    (!= previous 1)
-                    (windows-fail
-                      failure
-                      "ResumeThread"
-                      (if (= previous -1)
-                        (windows-last-error)
-                        (cast previous : i64))
-                      true)))
+                (if (and
+                  (>= section 0)
+                  (not (harness.install-child-view section state.process)))
+                  (windows-fail
+                    failure
+                    "NtMapViewOfSection(test harness)"
+                    87
+                    true)
+                  (let
+                    [previous : i32
+                      (if (cfg
+                        process-windows-test-hooks
+                        (windows-test-take 43)
+                        false)
+                        -1
+                        (win-resume-thread state.thread))]
+                    (when
+                      (!= previous 1)
+                      (windows-fail
+                        failure
+                        "ResumeThread"
+                        (if (= previous -1)
+                          (windows-last-error)
+                          (cast previous : i64))
+                        true))))
                 (windows-close-owned
                   (&mut state.thread)
                   failure
@@ -7547,6 +7625,76 @@
 (cfg
   windows
   (unsafe
+    (define (windows-start-reserved
+      [reservation : (&mut ProcessRuntimeChild)]
+      [command : (& ProcessRuntimeCommand)]
+      [contained? : bool]
+      [section : i64]) : ResultProcessRuntimeChild
+      (unsafe
+        (let
+          [state : ProcessWindowsSpawn (ProcessWindowsSpawn 0 0 0 0 0 0)]
+          [failure : ProcessWindowsFailure
+            (ProcessWindowsFailure "" 0 false "" 0)]
+          [stdin-context : i64 0]
+          [job : i64 0]
+          (if contained?
+            (set!
+              job
+              (windows-spawn-contained
+                command
+                section
+                (&mut state)
+                (&mut failure)))
+            (windows-spawn command true (&mut state) (&mut failure)))
+          (when
+            (and
+              (!= state.stdin-write 0)
+              (= (__tl_string_length (& failure.cleanup)) 0)
+              (= (__tl_string_length (& failure.operation)) 0))
+            (set!
+              stdin-context
+              (windows-start-stdin
+                (&mut state)
+                (command-stdin command)
+                (&mut failure))))
+          (if (and
+            (!= state.process 0)
+            (= (__tl_string_length (& failure.operation)) 0)
+            (= (__tl_string_length (& failure.cleanup)) 0))
+            (child-ok
+              reservation
+              state.process
+              state.stdout
+              state.stderr
+              stdin-context
+              job
+              section)
+            (begin
+              (let
+                [pending : i64 0]
+                [members-drained? : bool
+                  (and
+                    (!= state.process 0)
+                    (!= job 0)
+                    (windows-drain-job
+                      job
+                      (&mut pending)
+                      false
+                      true
+                      (&mut failure)))]
+                (windows-close-owned
+                  (&mut job)
+                  (&mut failure)
+                  "CloseHandle(job)")
+                (when
+                  (and (!= state.process 0) (not members-drained?))
+                  (windows-abort-child state.process (&mut failure))))
+              (windows-close-spawn (&mut state) (&mut failure))
+              (child-error (windows-failure-error (& failure))))))))))
+
+(cfg
+  windows
+  (unsafe
     (define (windows-start
       [command : (& ProcessRuntimeCommand)]
       [contained? : bool]) : ResultProcessRuntimeChild
@@ -7563,65 +7711,11 @@
             [(ProcessRuntimeChildReserved child)
               (with
                 ([reservation child cleanup-process-runtime-child])
-                (let
-                  [state : ProcessWindowsSpawn
-                    (ProcessWindowsSpawn 0 0 0 0 0 0)]
-                  [failure : ProcessWindowsFailure
-                    (ProcessWindowsFailure "" 0 false "" 0)]
-                  [stdin-context : i64 0]
-                  [job : i64 0]
-                  (if contained?
-                    (set!
-                      job
-                      (windows-spawn-contained
-                        command
-                        (&mut state)
-                        (&mut failure)))
-                    (windows-spawn command true (&mut state) (&mut failure)))
-                  (when
-                    (and
-                      (!= state.stdin-write 0)
-                      (= (__tl_string_length (& failure.cleanup)) 0)
-                      (= (__tl_string_length (& failure.operation)) 0))
-                    (set!
-                      stdin-context
-                      (windows-start-stdin
-                        (&mut state)
-                        (command-stdin command)
-                        (&mut failure))))
-                  (if (and
-                    (!= state.process 0)
-                    (= (__tl_string_length (& failure.operation)) 0)
-                    (= (__tl_string_length (& failure.cleanup)) 0))
-                    (child-ok
-                      (&mut reservation)
-                      state.process
-                      state.stdout
-                      state.stderr
-                      stdin-context
-                      job)
-                    (begin
-                      (let
-                        [pending : i64 0]
-                        [members-drained? : bool
-                          (and
-                            (!= state.process 0)
-                            (!= job 0)
-                            (windows-drain-job
-                              job
-                              (&mut pending)
-                              false
-                              true
-                              (&mut failure)))]
-                        (windows-close-owned
-                          (&mut job)
-                          (&mut failure)
-                          "CloseHandle(job)")
-                        (when
-                          (and (!= state.process 0) (not members-drained?))
-                          (windows-abort-child state.process (&mut failure))))
-                      (windows-close-spawn (&mut state) (&mut failure))
-                      (child-error (windows-failure-error (& failure)))))))]))))))
+                (windows-start-reserved
+                  (&mut reservation)
+                  command
+                  contained?
+                  -1))]))))))
 
 ;: ReOpenFile on the same file without FILE_SHARE_WRITE conflicts with every
 ;: outstanding write open or writable mapping. Retain this sharing mode
@@ -7709,6 +7803,14 @@
               (windows-wait process failure)))
           (windows-join-stdin claim.stdin-context failure)
           (windows-close-owned (&mut process) failure "CloseHandle(process)")
+          (when
+            (>= claim.harness-section 0)
+            (let
+              [section : i64 claim.harness-section]
+              (windows-close-owned
+                (&mut section)
+                failure
+                "CloseHandle(test harness)")))
           (let
             [protection : ProcessWindowsCaptureProtection
               (if (and
@@ -7976,6 +8078,50 @@
         (unsafe
           (linux-start command true)))
       (child-error (env-policy-error)))))
+
+(unsafe
+  (define (start-harness
+    [command : ProcessRuntimeCommand]
+    [channel : (&mut harness.ParentChannel)]) : ResultProcessRuntimeChild
+    (unsafe
+      (unless
+        (command-env-policy-known? command)
+        (return (child-error (env-policy-error))))
+      (match (process-runtime-child-reserve)
+        [(ProcessRuntimeChildRegistryExhausted)
+          (child-spawn-failed "process: child capability registry exhausted")]
+        [(ProcessRuntimeChildReserved child)
+          (with
+            ([reservation child cleanup-process-runtime-child])
+            (unless
+              (harness.prepare-parent-channel!
+                channel
+                (deref (deref (& reservation.authority))))
+              (return
+                (child-spawn-failed
+                  "process: test harness channel setup failed")))
+            (let
+              [section : i64 (harness.parent-section channel)]
+              [result : ResultProcessRuntimeChild
+                (cfg
+                  windows
+                  (let
+                    [error : ProcessRuntimeMaybeString
+                      (windows-cmdline-error (& command))]
+                    (if error.present
+                      (child-error (ProcessRuntimeInvalidCommand error.value))
+                      (windows-start-reserved
+                        (&mut reservation)
+                        (& command)
+                        true
+                        section)))
+                  (linux-start-contained (&mut reservation) command section))]
+              (when
+                (match (& result)
+                  [(OkProcessRuntimeChild _) true]
+                  [_ false])
+                (harness.transfer-section! channel))
+              result))]))))
 
 ;: Wait for an issued child authority and collect its captured output.
 (unsafe

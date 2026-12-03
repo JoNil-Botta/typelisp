@@ -45985,12 +45985,7 @@ extern @initialize symbol \"tl_thread_init\" : (-> unit) abi c")]
 (test
   backend-shared-object-thread-init-select-address
   (let
-    [state : be_state.CompilerBackendState
-      (be_state.compiler-backend-state-new
-        (ci.intern-compat-state-capture-active))]
     [spans : ir.CompilerSourceSpans (ir.compiler-source-spans-empty)]
-    (be_state.compiler-backend-state-set-scalar-registers-enabled! state true)
-    (be_state.compiler-backend-state-set-shared-object-code-model! state true)
     (for [i (iterator.range 0 2)]
       (let
         [program : ir.CompilerIrProgram
@@ -46021,6 +46016,15 @@ entry:
   %13 = call use(%2, %3, %4, %5, %6, %7, %8, %9) : unit
   return %12
 }"))]
+        [state : be_state.CompilerBackendState
+          (be_state.compiler-backend-state-new
+            (ci.intern-compat-state-capture-active))]
+        (be_state.compiler-backend-state-set-scalar-registers-enabled!
+          state
+          true)
+        (be_state.compiler-backend-state-set-shared-object-code-model!
+          state
+          true)
         (when
           (= i 1)
           (match (& program)
@@ -46048,8 +46052,8 @@ entry:
               (string.eq
                 (cdiag.compiler-diagnostic-message (& (deref diag)))
                 "backend: raw TypeLisp thread creation is unsupported in the shared-object code model; use host-created threads")
-              "a scalar select of the raw address gets the admission diagnostic")])))
-    (backend.compiler-backend-state-release-final-arenas! state)))
+              "a scalar select of the raw address gets the admission diagnostic")])
+        (backend.compiler-backend-state-release-final-arenas! state)))))
 
 (test
   backend-shared-object-thread-init-load

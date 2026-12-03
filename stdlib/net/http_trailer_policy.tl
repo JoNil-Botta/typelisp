@@ -38,6 +38,8 @@
   (total-name-bytes i64)
   (limits HttpTrailerPolicyLimits))
 
+(clone.gen-clone HttpTrailerPolicy)
+
 ;: Stable policy-construction and field-validation failure categories.
 (defenum HttpTrailerErrorKind
   (HttpTrailerInvalidPolicyLimits)

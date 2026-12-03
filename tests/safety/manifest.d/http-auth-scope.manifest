@@ -1,0 +1,4 @@
+http_auth_scope_origin_reject|check-fail|tests/safety/http_auth_scope_origin_reject.tl|-|private field of stdlib.net.http_auth_wire/OriginCredential
+http_auth_scope_challenge_reject|check-fail|tests/safety/http_auth_scope_challenge_reject.tl|-|private field of stdlib.net.http_auth_wire/OriginCredential
+http_auth_scope_has_realm_reject|check-fail|tests/safety/http_auth_scope_has_realm_reject.tl|-|private field of stdlib.net.http_auth_wire/OriginCredential
+http_auth_scope_realm_reject|check-fail|tests/safety/http_auth_scope_realm_reject.tl|-|private field of stdlib.net.http_auth_wire/OriginCredential

@@ -3422,20 +3422,30 @@
     reg
     (compiler-backend-type-size type-segment-bases ty)))
 
+(define (compiler-backend-bare-register? [operand : (& operand str)]) : bool
+  (and
+    (compiler-backend-string-prefix-at? operand "%" 0)
+    (not (compiler-backend-string-contains? operand "("))
+    (not (compiler-backend-string-contains? operand ":"))))
+
 (define (compiler-backend-binop-cmp-reg-asm
   [type-segment-bases : i64]
   [ty : compiler_ast_types.AstType]
   [rhs : String]
   [lhs : String]) : String
-  (str_cat.str-cat
-    (str_cat.str-cat
-      "    cmp"
-      (compiler-backend-int-instruction-suffix type-segment-bases ty)
-      " "
-      rhs
-      ", ")
-    lhs
-    "\n"))
+  (let
+    [suffix : String
+      (compiler-backend-int-instruction-suffix type-segment-bases ty)]
+    (if (and (string.eq (& rhs) "$0") (compiler-backend-bare-register? (& lhs)))
+      (str_cat.str-cat
+        "    test"
+        suffix
+        " "
+        (string.copy (& lhs))
+        ", "
+        lhs
+        "\n")
+      (str_cat.str-cat (str_cat.str-cat "    cmp" suffix " " rhs ", ") lhs "\n"))))
 
 (define (compiler-backend-const-hoist-uses-reg-id-from?
   [function-state : be_state.CompilerBackendFunctionState]

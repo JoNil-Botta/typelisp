@@ -1,0 +1,2 @@
+path	required	advisory	reason
+stdlib/net/http_redirect_chain.tl	stage2-stdlib-modules-and-fixtures,stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@stdlib	Injected HTTP redirect composition and its native wire and ownership fixtures.

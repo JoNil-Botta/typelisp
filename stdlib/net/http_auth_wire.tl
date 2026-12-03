@@ -198,17 +198,21 @@
 ;: checked fields, including Host, rather than trusting cached serialized bytes.
 (define (approved-head
   [plan : (& plan redirect.HttpRedirectExchange)]
+  [sent-framing : exchange.HttpExchangeRequestFraming]
   [limits : exchange.HttpExchangeLimits]
   [trailers : policy.HttpTrailerPolicy]) : ApprovedResult
-  (unless
-    (match plan.request.body-plan
-      [(HttpRequestPlanNone) true]
-      [(HttpRequestPlanFixed n) (= n 0)]
-      [_ false])
-    (return (ReplayRequired)))
-  (unless
-    (redirect.redirect-approval-matches? plan)
-    (return (UnapprovedTarget)))
+  (let
+    [retry-framing (exchange.request-framing (& plan.request.body-plan))]
+    (when
+      (or
+        (= sent-framing (exchange.ExchangeFramingRequiresReplay))
+        (= retry-framing (exchange.ExchangeFramingRequiresReplay)))
+      (return (ReplayRequired)))
+    (unless
+      (and
+        (= sent-framing retry-framing)
+        (redirect.redirect-approval-matches? plan))
+      (return (UnapprovedTarget))))
   (let
     [origin (url.http-url-origin (& plan.request.url))]
     [target-text (url.http-url-request-target (& plan.request.url))]
@@ -224,14 +228,20 @@
         (<= headers.len (array-length headers.slots)))
       (return (UnapprovedTarget)))
     (when (>= headers.len limits.head.max-fields) (return (HeaderLimit)))
-    (match (exchange.prepare-url-bodyless
+    (match (exchange.prepare-url-request
       (http.HttpMethod
         (byte_buf.from-bytes (http.method-bytes (& plan.request.method))))
       (& plan.request.url)
       (http.clone-http-headers headers)
       limits
-      trailers)
+      trailers
+      (match plan.request.body-plan
+        [(HttpRequestPlanFixed 0) (exchange.ExchangeEmptyFixed)]
+        [_ (exchange.ExchangeBodyless)]))
       [(HttpPrepared prepared)
+        (unless
+          (exchange.prepared-framing-matches? (& prepared) sent-framing)
+          (return (UnapprovedTarget)))
         (Approved
           (ApprovedHead
             prepared
@@ -403,6 +413,28 @@
   (Opened AuthTransport (:owned))
   (OpenFailed))
 
+;: An owned public head exchange or the reason the fresh open failed.
+(defenum PublicStart
+  (:cleanup drop-public-start)
+  (PublicPending exchange.HttpExchangePending (:owned))
+  (PublicFailed AuthFailure))
+
+;: Adopt a fresh bound transport for a public request after checking the
+;: opener's destination attestation.
+(define (begin-public
+  [opened : OpenResult]
+  [prepared : exchange.HttpPreparedExchange]) : PublicStart
+  (match opened
+    [(OpenFailed) (PublicFailed (TransportFailure))]
+    [(Opened transport)
+      (unless
+        (exchange.prepared-destination-matches?
+          (& prepared)
+          (& transport.destination))
+        (close-transport transport)
+        (return (PublicFailed (TargetMismatch))))
+      (PublicPending (exchange.begin-prepared transport.connection prepared))]))
+
 ;: Identify a terminal origin-auth failure using a fixed category safe to
 ;: include in diagnostics.
 (defenum AuthFailure
@@ -548,7 +580,15 @@
         [_ unit])
       (set! step (advance-response step control))))
   (match step
-    [(HttpExchangeResponse body) (RoundResponse body)]
+    [(HttpExchangeResponse body)
+      (match (control-poll (exchange.HttpExchangeAdvance))
+        [(HttpExchangeTimeout)
+          (exchange.exchange-abandon-body body)
+          (RoundFailed (Expired))]
+        [(HttpExchangeCancel)
+          (exchange.exchange-abandon-body body)
+          (RoundFailed (Cancelled))]
+        [_ (RoundResponse body)])]
     [(HttpExchangeHeadPending _ next)
       (exchange.exchange-abandon-head next)
       (RoundFailed (TransportFailure))]

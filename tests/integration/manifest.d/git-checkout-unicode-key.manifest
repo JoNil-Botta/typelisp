@@ -1,0 +1,1 @@
+git_checkout_unicode_key|all|-|tests/integration/git_checkout_unicode17/key_conformance.tl|42|Unicode 17 NFC corpus: 20034 vectors, 100170 comparisons\nUnicode 17 NFKC_CF corpus: 10583 explicit source scalars\nUnicode 17 scalar corpus: 297334 assigned, 814664 unassigned, 66 noncharacters\n|-|key_cases.tl parse.tl pins.tl|stage-stdlib

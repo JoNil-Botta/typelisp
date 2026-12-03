@@ -7857,17 +7857,24 @@
                 item
                 alias))]
           [(Import decl-meta (Spec _ _ (Some target-module) (Some alias) _))
-            (set!
-              cur-names
-              (lower-name-env-add-module-aliases
-                lower-state
-                all-decls
-                all-paths
-                entry-path
+            ;; Named modules build their dotted aliases in their own overlay.
+            ;; Only root aliases and importer-qualified wildcard bindings
+            ;; belong in the shared name environment.
+            (when
+              (or
+                (= cur-module-id cbi.compiler-builtin-id-fix-empty)
+                (= alias cbi.compiler-builtin-id-fix-empty))
+              (set!
                 cur-names
-                target-module
-                (lower-import-alias-key-id cur-module-id alias)
-                path-aware))]
+                (lower-name-env-add-module-aliases
+                  lower-state
+                  all-decls
+                  all-paths
+                  entry-path
+                  cur-names
+                  target-module
+                  (lower-import-alias-key-id cur-module-id alias)
+                  path-aware)))]
           [_ unit])
         (match decl
           [(Module next-module) (set! cur-module-id next-module)]
@@ -10800,6 +10807,7 @@
   (let
     [cursor : LowerDeclCursor (LowerDeclCursor 0 module-id)]
     [current : LowerReachState state]
+    [module-cache : LowerNameCache (lower-name-cache-active-global (& names))]
     (while (< cursor.index (ast.ast-decl-list-len decls))
       (let
         [decl : ast.AstDecl (lower-decl-cursor-row decls cursor)]
@@ -10814,10 +10822,14 @@
             cursor.module-id)]
         [decl-names : LowerNameCache
           (lower-name-cache-with-module-id
-            (lower-global-shared-view names)
+            (lower-global-shared-view module-cache)
             owner)]
         (match (& decl)
-          [(Module next) (set! cursor.module-id next)]
+          [(Module next)
+            (set! cursor.module-id next)
+            (set!
+              module-cache
+              (lower-reach-name-cache-for-module decls (& names) next))]
           [_
             (set!
               current
@@ -11029,15 +11041,14 @@
 ;; module-qualified keys in the shared global cache. Misses fall through to that
 ;; cache `lower-active-global-name-cache` (set by the prune body-index pass).
 ;; Was O(modules x global-names): a fresh full cache was rebuilt per module.
-(define (lower-function-body-name-cache-for-module
+(define (lower-reach-name-cache-for-module
   [decls : (& ast.AstDeclList)]
   [base-cache : (& LowerNameCache)]
-  [module : String]
   [module-id : i64]) : LowerNameCache
   (let
     [lower-state : CompilerLowerState
       (compiler-lower-state-from-name-cache base-cache)]
-    (if (string.eq module "")
+    (if (= module-id cbi.compiler-builtin-id-fix-empty)
       (lower-name-cache-active-global base-cache)
       (match (lower-active-module-name-cache-lookup lower-state module-id)
         [(Some cache) cache]
@@ -11128,11 +11139,7 @@
           (set! cursor.module-id next-module)
           (set!
             module-cache
-            (lower-function-body-name-cache-for-module
-              decls
-              (& base-cache)
-              (lower-name-id-text lower-state next-module)
-              next-module))]
+            (lower-reach-name-cache-for-module decls (& base-cache) next-module))]
         [(DefFn _ name _ _ body-id _)
           (let
             [path : String (lower-decl-cursor-path paths cursor entry-path)]

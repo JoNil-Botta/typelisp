@@ -8,6 +8,7 @@
 (import stdlib.net.http_origin_auth as origin_auth)
 (import stdlib.net.http_body_decode as body)
 (import stdlib.net.http_exchange as exchange)
+(import stdlib.net.http_body_encode as encode)
 (import stdlib.net.http_head_codec as codec)
 (import stdlib.net.http_collect as collect)
 (import stdlib.net.http_redirect as redirect)
@@ -56,6 +57,10 @@
   (Proxy)
   (NextProxy)
   (OneShot)
+  (SentFixedBody)
+  (SentChunkedBody)
+  (SentEmptyFixed)
+  (ChangedFraming)
   (BadPlan)
   (TamperedMethod)
   (FullHead)
@@ -572,6 +577,11 @@
         (policy.HttpTrailerAtMostOnce))
         [(HttpTrailerPolicyAddOk result) result]
         [_ (io.panic "fixture policy")])]
+    (when
+      (= scenario (SentEmptyFixed))
+      (http.headers-push!
+        (&mut headers)
+        (redirect.redirect-generated-field "Content-Length" "0")))
     (if (or
       (= scenario (Unbound))
       (= scenario (UnboundSuccess))
@@ -583,12 +593,23 @@
         headers
         (exchange.default-exchange-limits)
         rules)
-      (exchange.prepare-url-bodyless
+      (exchange.prepare-url-request
         method
         (& destination)
         headers
         (exchange.default-exchange-limits)
-        rules))))
+        rules
+        (match scenario
+          [(SentFixedBody)
+            (exchange.ExchangeUpload
+              (http.HttpRequestBodyFixed 3)
+              (encode.default-request-body-limits))]
+          [(SentChunkedBody)
+            (exchange.ExchangeUpload
+              (http.HttpRequestBodyChunked (http.Http11ChunkedAuthorized))
+              (encode.default-request-body-limits))]
+          [(ChangedFraming) (exchange.ExchangeEmptyFixed)]
+          [_ (exchange.ExchangeBodyless)])))))
 
 (define (public-exchange
   [context : i64]
@@ -651,6 +672,8 @@
     (match mode
       [(OneShot)
         (set! approved.request.body-plan (http.HttpRequestPlanFixed 5))]
+      [(ChangedFraming)
+        (set! approved.request.body-plan (http.HttpRequestPlanFixed 0))]
       [(BadPlan)
         (set!
           approved.target
@@ -718,8 +741,49 @@
       [(HttpPreparationRejected (HttpExchangeDedicatedAuthorization)) unit]
       [_ (io.panic "ordinary writer accepted Authorization")])))
 
+(define (check-public-binding [mode : Case] [key : String] [accepted? : bool]) : unit
+  (set! scenario mode)
+  (set! closes 0)
+  (let
+    [approved (plan)]
+    [prepared
+      (match (fixture-request (& approved))
+        [(HttpPrepared prepared) prepared]
+        [_ (io.panic "fixture preparation")])]
+    (match (wire.begin-public
+      (wire.Opened
+        (wire.bind-transport
+          key
+          0
+          read-wire
+          ordinary-write
+          close-wire
+          (body.HttpBodyPlainTransport)
+          write-sensitive))
+      prepared)
+      [(PublicPending pending)
+        (test.assert-true accepted? "only the prepared destination can bind")
+        (exchange.exchange-abandon-head pending)]
+      [(PublicFailed (TargetMismatch))
+        (test.assert-true (not accepted?) "prepared binding accepted")]
+      [_ (io.panic "unexpected binding result")]))
+  (test.assert-i64-eq closes 1 "each binding releases its transport once"))
+
 (define (main) : i64
   (ordinary-auth-rejected)
+  (check-public-binding
+    (Success)
+    "https://unit.test:443/private?q=peer-query"
+    true)
+  (check-public-binding
+    (OtherRequest)
+    "https://unit.test:443/private?q=peer-query"
+    false)
+  (check-public-binding
+    (Unbound)
+    "https://unit.test:443/private?q=peer-query"
+    false)
+  (check-public-binding (Unbound) "" false)
   (exercise (Success) 1 1 1 (wire.InvalidLimits))
   (exercise (Capped) 1 1 1 (wire.InvalidLimits))
   (exercise (Params) 1 1 1 (wire.InvalidLimits))
@@ -757,6 +821,10 @@
   (exercise (Proxy) 0 0 0 (wire.ProxyUnsupported))
   (exercise (NextProxy) 1 1 1 (wire.ProxyUnsupported))
   (exercise (OneShot) 1 0 0 (wire.BodyReplayRequired))
+  (exercise (SentFixedBody) 1 0 0 (wire.BodyReplayRequired))
+  (exercise (SentChunkedBody) 1 0 0 (wire.BodyReplayRequired))
+  (exercise (SentEmptyFixed) 1 0 0 (wire.TargetMismatch))
+  (exercise (ChangedFraming) 1 0 0 (wire.TargetMismatch))
   (exercise (BadPlan) 1 0 0 (wire.TargetMismatch))
   (exercise (TamperedMethod) 1 0 0 (wire.TargetMismatch))
   (exercise (DuplicateParam) 1 1 0 (wire.InvalidValue))

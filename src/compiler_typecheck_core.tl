@@ -55174,7 +55174,7 @@
     ctx
     nominal-id
     lifetimes
-    (tc-field-type-list ctx fields)
+    (tc-field-type-list ctx (& fields))
     stack
     completed))
 
@@ -55645,7 +55645,7 @@
                    (DefStructLifetimes _ _ _ _ _ fields))
                 (let
                   [field-types : ast.AstTypeList
-                    (tc-field-type-list owner-ctx fields)]
+                    (tc-field-type-list owner-ctx (& fields))]
                   (tc-type-list-arena-handle?
                     owner-ctx
                     (& field-types)
@@ -57658,23 +57658,31 @@
                     res))])]))]
     [_ (tc-top-decl-type ctx decl)]))
 
-(define (tc-field-type-list [ctx : TcContext] [fields : ast.AstFieldDefList]) : ast.AstTypeList
-  (tc-field-type-list-at ctx (& fields) 0))
+(define (tc-field-type-list
+  [ctx : TcContext]
+  [fields : (& fields ast.AstFieldDefList)]) : ast.AstTypeList
+  (let
+    [out : ast.AstTypeList
+      (ast.ast-type-list-with-capacity (ast.ast-field-def-list-len fields))]
+    (tc-field-type-list-into ctx fields 0 (&mut out))
+    out))
 
-(define (tc-field-type-list-at
+(define (tc-field-type-list-into
   [ctx : TcContext]
   [fields : (& fields ast.AstFieldDefList)]
-  [index : i64]) : ast.AstTypeList
-  (if (>= index (ast.ast-field-def-list-len fields))
-    (ast.ast-type-list-new)
+  [index : i64]
+  [out : (&mut out ast.AstTypeList)]) : unit
+  (unless
+    (>= index (ast.ast-field-def-list-len fields))
     (match (ast.ast-field-def-list-get
       fields
       index
       (ast.ast-field-def-fallback))
       [(Def _ ty _ _)
-        (ast.ast-type-cons
-          (& (tc-resolve-type ctx ty))
-          (& (tc-field-type-list-at ctx fields (+ index 1))))])))
+        (ast.ast-type-list-push
+          out
+          (ast.ast-node-pool-reader-type-push (& (tc-resolve-type ctx ty))))])
+    (tc-field-type-list-into ctx fields (+ index 1) out)))
 
 (define (tc-tag-regions [regions : TcNameIdList] [ty : ast.AstType]) : ast.AstType
   (if (tc-name-id-list-empty? regions)
@@ -57991,7 +57999,7 @@
           (ast.ast-ty-func
             (tc-field-type-list
               (tc-context-with-module-id ctx module module-id)
-              fields)
+              (& fields))
             (& struct-ty))]
         (ctfe_support.ctfe-module-value-add-id-for-state!
           (tc-context-ctfe-macro-state ctx)
@@ -58018,7 +58026,7 @@
           (ast.ast-ty-func
             (tc-field-type-list
               (tc-context-with-module-id ctx module module-id)
-              fields)
+              (& fields))
             (& struct-ty))]
         (ctfe_support.ctfe-module-value-add-id-for-state!
           (tc-context-ctfe-macro-state ctx)
@@ -59189,7 +59197,7 @@
         [struct-ty : ast.AstType
           (Struct (tc-module-name-id-by-id (tc-context-module-id ctx) name))]
         [constructor-ty : ast.AstType
-          (ast.ast-ty-func (tc-field-type-list ctx fields) (& struct-ty))]
+          (ast.ast-ty-func (tc-field-type-list ctx (& fields)) (& struct-ty))]
         (Ok
           (tc-bind-struct-cleanup-local-shadowed!
             ctx
@@ -59211,7 +59219,7 @@
             (tc-module-name-id-by-id (tc-context-module-id ctx) name)
             lifetimes)]
         [constructor-ty : ast.AstType
-          (ast.ast-ty-func (tc-field-type-list ctx fields) (& struct-ty))]
+          (ast.ast-ty-func (tc-field-type-list ctx (& fields)) (& struct-ty))]
         (Ok
           (tc-bind-struct-cleanup-local-shadowed!
             ctx
@@ -81952,12 +81960,12 @@
     [(Field _ _ offset) offset]))
 
 (define (tc-inline-field-layout-list-offset-id
-  [fields : TcInlineFieldLayoutList]
+  [fields : (& fields TcInlineFieldLayoutList)]
   [name-id : i64]) : i64
   (tc-inline-field-layout-list-offset-id-at fields name-id 0))
 
 (define (tc-inline-field-layout-list-offset-id-at
-  [fields : TcInlineFieldLayoutList]
+  [fields : (& fields TcInlineFieldLayoutList)]
   [name-id : i64]
   [index : i64]) : i64
   (if (>= index (tc-inline-field-layout-list-count fields))
@@ -82317,7 +82325,28 @@
   [layout : TcInlineAggregateLayout]
   [name-id : i64]) : i64
   (match layout
-    [(Struct _ _ fields) (tc-inline-field-layout-list-offset-id fields name-id)]
+    [(Struct _ _ fields)
+      (tc-inline-field-layout-list-offset-id (& fields) name-id)]
+    [(Enum _ _ _) -1]))
+
+;; The offset of field `name-id` when the caller knows its declaration index:
+;; a struct layout's fields are in declaration order, so the slot at `index`
+;; answers in O(1); any other slot falls back to the scan by name.
+(define (tc-inline-aggregate-layout-field-offset-at
+  [layout : (& layout TcInlineAggregateLayout)]
+  [index : i64]
+  [name-id : i64]) : i64
+  (match layout
+    [(Struct _ _ fields)
+      (if (and
+        (>= index 0)
+        (< index (tc-inline-field-layout-list-count fields)))
+        (match (& (array-ref fields.slots index))
+          [(Field name _ offset)
+            (if (= name name-id)
+              offset
+              (tc-inline-field-layout-list-offset-id fields name-id))])
+        (tc-inline-field-layout-list-offset-id fields name-id))]
     [(Enum _ _ _) -1]))
 
 (define (tc-inline-aggregate-layout-variant-payload-offset-id
@@ -88027,7 +88056,7 @@
     [field-types : ast.AstTypeList
       (tc-field-type-list
         (tc-context-with-nominal-owner-module-id ctx struct-name-id)
-        fields)]
+        (& fields))]
     [resolved-scrut-ty : ast.AstType
       (tc-type-strip-region
         (tc-resolve-type ctx (tc-global-shared-view scrut-ty)))]
@@ -92820,7 +92849,7 @@
   [fields : ast.AstFieldDefList]) : ast.AstTypeList
   (let
     [field-types : ast.AstTypeList
-      (tc-resolve-type-list ctx (tc-field-type-list ctx fields))]
+      (tc-resolve-type-list ctx (tc-field-type-list ctx (& fields)))]
     (match struct-ty
       [(or (StructArgs _ lifetimes) (VarArgs _ lifetimes))
         (match (tc-lifetime-subst-from-nominal-args-id
@@ -93607,7 +93636,7 @@
                           owner-ctx
                           nominal-id
                           lifetimes
-                          (tc-field-type-list owner-ctx fields)
+                          (tc-field-type-list owner-ctx (& fields))
                           next-stack))]
                     [(or (DefEnum _ _ cleanup variants)
                          (DefEnumLifetimes _ _ _ cleanup variants))
@@ -93746,7 +93775,7 @@
                      (DefStructLifetimes _ _ _ _ _ fields))
                   (let
                     [field-types : ast.AstTypeList
-                      (tc-field-type-list owner-ctx fields)]
+                      (tc-field-type-list owner-ctx (& fields))]
                     (tc-clone-out-forbidden-escape-type-list?
                       owner-ctx
                       (& field-types)
@@ -103838,7 +103867,7 @@
                      (DefStructLifetimes _ _ _ _ _ fields))
                   (tc-types-reach-writable-storage?
                     owner
-                    (tc-field-type-list owner fields)
+                    (tc-field-type-list owner (& fields))
                     -1
                     shared
                     next)]
@@ -141494,8 +141523,6 @@
   [lifetimes : ast.AstLifetimeList]
   [declaration : i64]) : ownership_normalize.OwnershipNormalizeProduct
   (let
-    [fields : (__tl_dyn-array i64) (tc-selected-no-i64s)]
-    [names : (__tl_dyn-array i64) (tc-selected-no-i64s)]
     [empty : ownership_normalize.OwnershipNormalizeProduct
       (ownership_normalize.OwnershipNormalizeProduct
         (tc-selected-no-i64s)
@@ -141510,6 +141537,8 @@
             [(ast.AstDecl.DefStructLifetimes _ _ _ _ _ list) list]
             [_ (return empty)])]
         [(parser.ResultAstDecl.Err _) (return empty)])]
+    [fields : (__tl_dyn-array i64) (__tl_make-array i64 defs.len)]
+    [names : (__tl_dyn-array i64) (__tl_make-array i64 defs.len)]
     [ordinal : i64 0]
     (while (< ordinal defs.len)
       (let
@@ -141558,8 +141587,8 @@
                 -1)]
             [(TcFieldIdentity.Intrinsic) -1])]
         (when (< index 0) (return empty))
-        (tc-selected-i64s-push! (&mut fields) index)
-        (tc-selected-i64s-push! (&mut names) field-id)
+        (set! (array-ref fields ordinal) index)
+        (set! (array-ref names ordinal) field-id)
         (set! ordinal (+ ordinal 1))))
     (ownership_normalize.OwnershipNormalizeProduct fields names)))
 

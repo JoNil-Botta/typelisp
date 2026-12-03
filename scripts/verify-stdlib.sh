@@ -145,6 +145,7 @@ core_macros.tl
 crypto_aes_core.tl
 crypto_aes128_gcm.tl
 crypto_curve25519_field.tl
+crypto_x25519.tl
 crypto_ghash_core.tl
 crypto_hkdf_sha256.tl
 crypto_hmac_sha256.tl
@@ -165,6 +166,7 @@ git_checkout_unicode17.tl
 git_checkout_unicode17_data.tl
 idna_unicode12.tl
 dense_list.tl
+debug.tl
 git_checkout_unicode_key.tl
 io_core.tl
 io.tl
@@ -218,6 +220,7 @@ net_windows_socket.tl
 net_windows_tcp.tl
 net_windows_udp.tl
 net_windows_winsock.tl
+ssh_private_key_format.tl
 ssh_aes128_gcm.tl
 ssh_channel_bodies.tl
 ssh_codec.tl
@@ -225,6 +228,7 @@ ssh_kex.tl
 ssh_key_blob.tl
 ssh_known_hosts_parse.tl
 ssh_message_fields.tl
+ssh_session.tl
 ssh_userauth.tl
 ssh_wire_core.tl
 json.tl
@@ -349,10 +353,13 @@ stdlib/tests/net_tls_transcript_api.tl|42|-|-|-
 stdlib/tests/net_tls_transcript_parity.tl|42|-|-|-
 stdlib/tests/net_tls_wire_encode_reject.tl|134|-|printf:tl: array index out of bounds\n|-
 stdlib/tests/net_url_api.tl|42|-|-|-
+stdlib/tests/ssh_private_key_format_api.tl|42|-|-|-
+stdlib/tests/ssh_private_key_format_bounds.tl|42|-|-|-
 stdlib/tests/ssh_aes128_gcm_api.tl|42|-|-|-
 stdlib/tests/ssh_aes128_gcm_profile.tl|42|-|-|-
 stdlib/tests/ssh_codec_api.tl|42|-|-|-
 stdlib/tests/ssh_known_hosts_parse_api.tl|42|-|-|-
+stdlib/tests/ssh_session_api.tl|42|-|-|-
 stdlib/tests/ssh_wire_core_api.tl|42|-|-|-
 stdlib/tests/format_negative_dynamic_precision.tl|134|-|literal:format: precision count must be nonnegative|-
 stdlib/tests/format_negative_dynamic_width.tl|134|-|literal:format: dynamic width argument must be nonnegative|-
@@ -436,6 +443,7 @@ stdlib/tests/crypto_aes_raw_reject.tl|fail|cannot hold by value the opaque type 
 stdlib/tests/crypto_aes_rounds_reject.tl|fail|encrypt-checked! requires unsafe context
 stdlib/tests/crypto_aes_composed_reject.tl|fail|encrypt-composed-128! requires unsafe context
 stdlib/tests/crypto_secret_inline.tl|pass|-
+stdlib/tests/ssh_private_key_format/borrow_reject.tl|fail|cannot move borrowed place
 stdlib/tests/ssh_aes128_gcm_equality.tl|pass|-
 stdlib/tests/ssh_aes128_gcm/wrong_role.tl|fail|type mismatch
 stdlib/tests/ssh_aes128_gcm/clone.tl|fail|gen-clone: unsupported cleanup-owning type

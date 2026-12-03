@@ -1759,8 +1759,12 @@
     [(Some args ret-ty) (Some args ret-ty)]
     [(No) (compiler-backend-index-extern-signature index name)]))
 
-(define (compiler-backend-symbol-validation-error [message : String]) : be_state.ResultCompilerBackendSymbolValidation
-  (Err (box (compiler_diagnostic.compiler-diagnostic-at-start "" message))))
+(define (compiler-backend-native-symbol-error [message : String]) : be_state.ResultCompilerBackendSymbolValidation
+  (Err
+    (box
+      (compiler_diagnostic.compiler-diagnostic-emission
+        (NativeSymbol)
+        (compiler_diagnostic.compiler-diagnostic-at-start "" message)))))
 
 (define (compiler-backend-emits-extern-symbol?
   [backend-state : be_state.CompilerBackendState]
@@ -1792,7 +1796,7 @@
           [symbol : String
             (be_state.compiler-backend-state-user-symbol-id backend-state name)]
           (if (backend_string_i64_map.contains-borrowed? (& seen) (& symbol))
-            (compiler-backend-symbol-validation-error
+            (compiler-backend-native-symbol-error
               (str_cat.str-cat
                 "backend: duplicate emitted global symbol "
                 symbol))
@@ -1876,24 +1880,24 @@
                   (be_state.compiler-backend-symbol-text-index index name)
                   "main")
                 provided?)
-              (compiler-backend-symbol-validation-error
+              (compiler-backend-native-symbol-error
                 "backend: main cannot use :export-symbol")]
             [(backend_string_i64_map.contains-borrowed? (& seen) (& symbol))
-              (compiler-backend-symbol-validation-error
+              (compiler-backend-native-symbol-error
                 (str_cat.str-cat
                   "backend: duplicate emitted function symbol "
                   symbol))]
             [(and
                 distinct-body?
                 (backend_string_i64_map.contains-borrowed? (& seen) (& body)))
-              (compiler-backend-symbol-validation-error
+              (compiler-backend-native-symbol-error
                 (str_cat.str-cat
                   "backend: duplicate emitted function symbol "
                   body))]
             [(and
                 provided?
                 (not (compiler-backend-valid-export-symbol? symbol)))
-              (compiler-backend-symbol-validation-error
+              (compiler-backend-native-symbol-error
                 (str_cat.str-cat
                   "backend: invalid exported function symbol "
                   symbol))]
@@ -1910,7 +1914,7 @@
                     (be_operand.compiler-backend-index-extern-link-symbol-id
                       index
                       name))))
-              (compiler-backend-symbol-validation-error
+              (compiler-backend-native-symbol-error
                 (str_cat.str-cat
                   "backend: exported function symbol collides with runtime symbol "
                   symbol))]
@@ -1982,7 +1986,7 @@
                         [(Func _ _) false]
                         [_ true])))])
               (return
-                (compiler-backend-symbol-validation-error
+                (compiler-backend-native-symbol-error
                   (str_cat.str-cat
                     "backend: extern symbol collides with emitted symbol "
                     symbol)))))
@@ -2145,10 +2149,12 @@
                 (not
                   (compiler-backend-typelisp-extern-layout-known? index (& ty))))
               (return
-                (compiler-backend-symbol-validation-error
-                  (str_cat.str-cat
-                    "backend: missing or conflicting aggregate layout for TypeLisp extern "
-                    name))))]
+                (Err
+                  (box
+                    (compiler_diagnostic.compiler-diagnostic-internal-at-start
+                      (str_cat.str-cat
+                        "backend: missing or conflicting aggregate layout for TypeLisp extern "
+                        name))))))]
           [_ unit])]))
   (let
     [spmd-abi-error : String
@@ -2157,7 +2163,8 @@
       [(> (string.string-length spmd-abi-error) 0)
         (Err
           (box
-            (compiler_diagnostic.compiler-diagnostic-at-start "" spmd-abi-error)))]
+            (compiler_diagnostic.compiler-diagnostic-internal-at-start
+              spmd-abi-error)))]
       [(and
           emit-entry
           (not
@@ -2166,9 +2173,11 @@
               cbi.compiler-builtin-id-fix-main)))
         (Err
           (box
-            (compiler_diagnostic.compiler-diagnostic-at-start
-              ""
-              "executable has no `main`: define `(define (main) : i64 ...)` as its entry point, or emit library code without one (a `staticlib` package or `typelisp compile --no-entry`)")))]
+            (compiler_diagnostic.compiler-diagnostic-emission
+              (MissingEntry)
+              (compiler_diagnostic.compiler-diagnostic-at-start
+                ""
+                "executable has no `main`: define `(define (main) : i64 ...)` as its entry point, or emit library code without one (a `staticlib` package or `typelisp compile --no-entry`)"))))]
       [else
         (compiler-backend-validate-function-symbols
           globals

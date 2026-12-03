@@ -184,11 +184,13 @@ hashmap.tl
 leb128.tl
 net/dns/wire.tl
 net/http_auth.tl
+net/http_auth_wire.tl
 net/http_body_decode.tl
 net/http_body_encode.tl
 net/http_collect.tl
 net/http_exchange.tl
 net/http_head_codec.tl
+net/http_origin_auth.tl
 net/http_redirect.tl
 net/http_trailer.tl
 net/http_trailer_policy.tl
@@ -207,6 +209,7 @@ net/resolver_iphelper_windows.tl
 net/resolver_policy.tl
 net/tls_transcript.tl
 net/tls_wire.tl
+tls_record.tl
 tls_schedule.tl
 net/url.tl
 net_idna.tl

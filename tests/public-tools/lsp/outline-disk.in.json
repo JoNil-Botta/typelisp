@@ -1,0 +1,14 @@
+[
+  {"jsonrpc":"2.0","method":"initialize","params":{"capabilities":{"textDocument":{"documentSymbol":{"hierarchicalDocumentSymbolSupport":true}}}},"id":1},
+  {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"${{TMP_URI}}/outline-disk.tl","languageId":"typelisp","version":1,"text":"(define overlay : i64 1)"}}},
+  {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"${{TMP_URI}}/./outline-disk.tl","languageId":"typelisp","version":1,"text":"(define original : i64 1)"}}},
+  {"jsonrpc":"2.0","method":"tl/replace","params":{"textDocument":{"uri":"${{TMP_URI}}/./outline-disk.tl"},"position":{"line":0,"character":1},"newText":"(define first : i64 1)"},"id":2},
+  {"jsonrpc":"2.0","method":"textDocument/documentSymbol","params":{"textDocument":{"uri":"${{TMP_URI}}/outline-disk.tl"}},"id":3},
+  {"jsonrpc":"2.0","method":"tl/replace","params":{"textDocument":{"uri":"${{TMP_URI}}/outline-disk.tl"},"position":{"line":0,"character":1},"newText":"(define saved : i64 1)"},"id":4},
+  {"jsonrpc":"2.0","method":"textDocument/documentSymbol","params":{"textDocument":{"uri":"${{TMP_URI}}/outline-disk.tl"}},"id":5},
+  {"jsonrpc":"2.0","method":"tl/replace","params":{"textDocument":{"uri":"${{TMP_URI}}/./outline-disk.tl"},"position":{"line":0,"character":1},"newText":"(define disk-change : i64 1)"},"id":6},
+  {"jsonrpc":"2.0","method":"textDocument/documentSymbol","params":{"textDocument":{"uri":"${{TMP_URI}}/outline-disk.tl"}},"id":7},
+  {"jsonrpc":"2.0","method":"textDocument/documentSymbol","params":{"textDocument":{"uri":"${{TMP_URI}}/outline-disk.tl"}},"id":8},
+  {"jsonrpc":"2.0","method":"shutdown","params":null,"id":9},
+  {"jsonrpc":"2.0","method":"exit"}
+]

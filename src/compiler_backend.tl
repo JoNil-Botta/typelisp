@@ -810,7 +810,7 @@
   [size : i64]
   [size-count : i64]) : bool
   (cond
-    [(and (= size 48) (>= size-count 120))
+    [(and (or (= size 32) (= size 48)) (>= size-count 120))
       (or
         (and
           (string.eq src-base "%rax")
@@ -821,12 +821,24 @@
             (string.eq dst-base "%rdi")
             (string.eq dst-base "%r14")
             (string.eq dst-base "%rdx")
-            (string.eq dst-base "%r8")))
+            (string.eq dst-base "%r8")
+            (and
+              (= size 32)
+              (or
+                (string.eq dst-base "%r10")
+                (string.eq dst-base "%r15")
+                (string.eq dst-base "%rbx")))))
         (and (string.eq src-base "%rsi") (string.eq dst-base "%rax"))
         (and (string.eq src-base "%r13") (string.eq dst-base "%r12"))
         (and (string.eq src-base "%r12") (string.eq dst-base "%r13"))
         (and (string.eq src-base "%rsi") (string.eq dst-base "%r13"))
-        (and (string.eq src-base "%rdi") (string.eq dst-base "%rax")))]
+        (and (string.eq src-base "%rdi") (string.eq dst-base "%rax"))
+        (and
+          (= size 32)
+          (or
+            (and (string.eq src-base "%rsi") (string.eq dst-base "%rdi"))
+            (and (string.eq src-base "%r9") (string.eq dst-base "%rax"))
+            (and (string.eq src-base "%r14") (string.eq dst-base "%r12")))))]
     [(and (>= size 56) (<= size 112) (>= size-count 300))
       (or
         (and
@@ -855,11 +867,18 @@
   [size-count : i64]) : bool
   (or
     (and
-      (>= size 48)
+      (>= size 32)
       (<= size 112)
       (>= size-count 300)
-      (string.eq src-base "%rax")
-      (string.eq dst-base "%r12"))
+      (or
+        (and (string.eq src-base "%rax") (string.eq dst-base "%r12"))
+        (and
+          (= size 32)
+          (or
+            (and (string.eq src-base "%rsi") (string.eq dst-base "%rax"))
+            (and (string.eq src-base "%rax") (string.eq dst-base "%rcx"))
+            (and (string.eq src-base "%rax") (string.eq dst-base "%rsi"))
+            (and (string.eq src-base "%r13") (string.eq dst-base "%r12"))))))
     (and
       (>= size 56)
       (<= size 104)
@@ -939,6 +958,7 @@
   (if (>= size 48)
     true
     (let
+      [chunks16 : i64 (/ size 16)]
       [tail : i64 (% size 16)]
       [extra-inline : i64
         (if (or
@@ -952,7 +972,7 @@
           0)]
       [tail-bytes : i64
         (cond [(= tail 4) 6] [(= tail 8) 8] [(= tail 12) 14] [else 0])]
-      [inline-est : i64 (+ 14 (+ extra-inline tail-bytes))]
+      [inline-est : i64 (+ (* chunks16 7) (+ extra-inline tail-bytes))]
       [setup-bytes : i64
         (+
           (compiler-backend-copy-thunk-setup-one-bytes src-base src-disp c-src)
@@ -1037,8 +1057,8 @@
             (be_scalar.compiler-backend-copy-thunk-size-count
               backend-state
               size)]
-          [opt-size? : bool
-            (be_state.compiler-backend-state-optimize-for-size? backend-state)]
+          [size-opt? : bool
+            (be_scalar.compiler-backend-size-opt-active? backend-state)]
           [in-loop? : bool
             (let
               [fn-state : be_state.CompilerBackendFunctionState
@@ -1175,7 +1195,7 @@
                 ;;   inline to avoid per-iteration setup+call+ret overhead.
                 [o2-cost-ok? : bool
                   (or
-                    opt-size?
+                    size-opt?
                     (if in-loop?
                       (not (and (= setup-cost 2) (<= size 104)))
                       (or (>= size 56) (= setup-cost 0))))]
@@ -1190,7 +1210,9 @@
                     (or
                       primary?
                       (and
-                        (>= size 48)
+                        (>=
+                          size
+                          be_scalar.compiler-backend-copy-thunk-size-opt-min-bytes)
                         (let
                           [probe-key : String
                             (compiler-backend-copy-thunk-key
@@ -14033,7 +14055,8 @@
     (set! seq.len (+ index 1))))
 
 (define (compiler-backend-spmd-mask-entry-error [message : String]) : be_state.ResultCompilerBackend
-  (Err (box (compiler_diagnostic.compiler-diagnostic-at-start "" message))))
+  (Err
+    (box (compiler_diagnostic.compiler-diagnostic-internal-at-start message))))
 
 (define (compiler-backend-spmd-mask-entry-abi-reg? [reg : i64]) : bool
   (and
@@ -14260,7 +14283,7 @@
         "backend: duplicate live private AVX-512 SPMD mask entry destination")]
     [(>= plan.destination-count (array-length plan.destinations))
       (compiler-backend-spmd-mask-entry-error
-        "backend: private AVX-512 SPMD call supports at most 6 live mask parameters")]
+        "backend: private AVX-512 SPMD mask entry plan exceeds destination capacity")]
     [else
       (set! (array-ref plan.destinations plan.destination-count) destination)
       (+= plan.destination-count 1)
@@ -14357,7 +14380,9 @@
                 (when
                   (= source compiler_abi.compiler-reg-id-invalid)
                   (return
-                    (compiler-backend-spmd-mask-entry-error
+                    (be_state.compiler-backend-private-argument-error
+                      (&
+                        (compiler_diagnostic.compiler-diagnostic-at-start "" ""))
                       "backend: private AVX-512 SPMD call supports at most 5 varying bool arguments")))
                 (match (be_operand.compiler-backend-emit-assignment-lookup
                   backend-state
@@ -14492,9 +14517,11 @@
           (if (= (string.string-length incoming) 0)
             (Err
               (box
-                (compiler_diagnostic.compiler-diagnostic-at-start
-                  ""
-                  "backend: private AVX-512 SPMD call supports at most 8 varying value arguments")))
+                (compiler_diagnostic.compiler-diagnostic-emission
+                  (PrivateArguments)
+                  (compiler_diagnostic.compiler-diagnostic-at-start
+                    ""
+                    "backend: private AVX-512 SPMD call supports at most 8 varying value arguments"))))
             (match (be_simd.compiler-backend-vector-dst-reg
               assignments
               var-id
@@ -14938,43 +14965,34 @@
   [blocks : (& compiler_ir_types.CompilerIrBlockList)]
   [block-label : i64]
   [frame-may-escape-state : (&mut frame-may-escape-state (__tl_dyn-array i64))]
+  [fn-group-vars : (& compiler_liveness.CompilerLiveI64Set)]
   [instr : (& compiler_ir_types.CompilerIrInstr)]
   [offsets : (&mut offsets (__tl_dyn-array i64))]
   [refs : (&mut refs (__tl_dyn-array i64))]
   [count-hot? : bool]
+  [tail-pass? : bool]
   [remaining : i64]) : i64
+  (when
+    tail-pass?
+    (match instr
+      [(TailCall callee args _)
+        (return
+          (compiler-backend-direct-stack-param-filter-tail-call!
+            type-segment-bases
+            target
+            source-function
+            program-index
+            blocks
+            block-label
+            frame-may-escape-state
+            fn-group-vars
+            callee
+            args
+            offsets
+            remaining))]
+      [_ (return remaining)]))
   (match instr
     [(TailCallIndirect _ _ _) (return 0)]
-    [(TailCall callee args _)
-      (when
-        (be_calls.compiler-backend-tail-call-writes-stack-args?
-          type-segment-bases
-          target
-          source-function
-          callee
-          (compiler_ir_types.compiler-ir-call-args-count (& args))
-          program-index)
-        (let
-          [known : i64 (array-ref frame-may-escape-state 0)]
-          [may-escape? : bool
-            (if (= known 0)
-              (let
-                [computed : bool
-                  (compiler_ir_types.compiler-ir-blocks-frame-may-escape?
-                    blocks)]
-                (set!
-                  (array-ref frame-may-escape-state 0)
-                  (if computed
-                    2
-                    1))
-                computed)
-              (= known 2))]
-          (unless
-            (compiler_ir_types.compiler-ir-blocks-expose-frame-at-given?
-              blocks
-              may-escape?
-              block-label)
-            (return 0))))]
     [(AddrOf _ src _)
       (when
         (and
@@ -14984,6 +15002,190 @@
         (set! (array-ref offsets src) 0)
         (-= remaining 1))]
     [_ unit])
+  (compiler-backend-direct-stack-param-filter-dst!
+    instr
+    offsets
+    refs
+    count-hot?
+    remaining))
+
+;; The tail pass's view of one direct TailCall. A call that may write its
+;; incoming stack-argument area and really retires this frame (no frame
+;; address can reach it) clobbers the candidates of
+;; compiler-backend-direct-stack-param-tail-clobbers!, or every candidate
+;; when its argument layout is not the Internal one.
+(define (compiler-backend-direct-stack-param-filter-tail-call!
+  [type-segment-bases : i64]
+  [target : be_state.CompilerBackendTarget]
+  [source-function : i64]
+  [program-index : be_state.CompilerBackendProgramIndex]
+  [blocks : (& compiler_ir_types.CompilerIrBlockList)]
+  [block-label : i64]
+  [frame-may-escape-state : (&mut frame-may-escape-state (__tl_dyn-array i64))]
+  [fn-group-vars : (& compiler_liveness.CompilerLiveI64Set)]
+  [callee : i64]
+  [args : (& compiler_ir_types.CompilerIrCallArgs)]
+  [offsets : (&mut offsets (__tl_dyn-array i64))]
+  [remaining : i64]) : i64
+  (when
+    (be_calls.compiler-backend-tail-call-writes-stack-args?
+      type-segment-bases
+      target
+      source-function
+      callee
+      (compiler_ir_types.compiler-ir-call-args-count args)
+      program-index)
+    (let
+      [known : i64 (array-ref frame-may-escape-state 0)]
+      [may-escape? : bool
+        (if (= known 0)
+          (let
+            [computed : bool
+              (compiler_ir_types.compiler-ir-blocks-frame-may-escape? blocks)]
+            (set!
+              (array-ref frame-may-escape-state 0)
+              (if computed
+                2
+                1))
+            computed)
+          (= known 2))]
+      (unless
+        (compiler_ir_types.compiler-ir-blocks-expose-frame-at-given?
+          blocks
+          may-escape?
+          block-label)
+        (return
+          (compiler-backend-direct-stack-param-tail-clobbers!
+            type-segment-bases
+            target
+            program-index
+            fn-group-vars
+            callee
+            args
+            offsets
+            remaining)))))
+  remaining)
+
+;; Legality of a direct-home parameter in a function that tail-jumps with
+;; stack arguments. The jump stores its outgoing stack words into this
+;; function's own incoming area [0, tail-stack), which is exactly where
+;; direct-home parameters are read from, and the argument emitters (the scalar
+;; parallel or staged path, the group call plan) order those stores only
+;; against register sources. A candidate P therefore survives a call T only
+;; when no store of T changes a word of P's incoming slots: every word T
+;; writes into P's slots is that same word of P, read from P's own home (P
+;; itself, or a `word k` alias at the same offset). P is read-only (the main
+;; pass drops any written or borrowed candidate before this pass runs), so
+;; such a store rewrites the value the slot already holds, and the emitters
+;; skip it (compiler-backend-tail-stack-arg-in-place?). Every other store of T
+;; lands in a slot no surviving candidate covers, so no source T still reads
+;; is overwritten, whatever order the stores take. Control never returns past
+;; T, so nothing later reads the area. Any other write drops exactly the
+;; candidates covering that slot: a scalar or alias at that offset, a group
+;; at that offset or 8 below it (its aliases go with it). Returns 0 (drop
+;; every candidate) when T's layout is not the Internal one this pass models.
+(define (compiler-backend-direct-stack-param-tail-clobbers!
+  [type-segment-bases : i64]
+  [target : be_state.CompilerBackendTarget]
+  [program-index : be_state.CompilerBackendProgramIndex]
+  [fn-group-vars : (& compiler_liveness.CompilerLiveI64Set)]
+  [callee : i64]
+  [args : (& compiler_ir_types.CompilerIrCallArgs)]
+  [offsets : (&mut offsets (__tl_dyn-array i64))]
+  [remaining : i64]) : i64
+  (let
+    [count : i64 (compiler_ir_types.compiler-ir-call-args-count args)]
+    [param-types : compiler_ast_types.AstTypeList
+      (be_calls.compiler-backend-call-param-types-index callee program-index)]
+    (when
+      (or
+        (match (compiler_regalloc.compiler-reg-direct-call-convention callee)
+          [(Internal) false]
+          [_ true])
+        (not
+          (be_operand.compiler-backend-index-function-defines?
+            program-index
+            callee))
+        (not (= count (compiler_ast_types.ast-type-list-len (& param-types)))))
+      (return 0))
+    (let
+      [banks : (Array i64 4) (make-array i64 4)]
+      (for [index (iterator.range 0 count)]
+        (let
+          [ty : compiler_ast_types.AstType
+            (be_calls.compiler-backend-call-arg-type-at
+              type-segment-bases
+              (& param-types)
+              index)]
+          [before : i64 (array-ref banks 3)]
+          [stack-idx : i64
+            (be_calls.compiler-backend-abi-bank-step!
+              type-segment-bases
+              target
+              (Internal)
+              program-index
+              (& ty)
+              (&mut banks))]
+          [after : i64 (array-ref banks 3)]
+          [group? : bool
+            (be_facts.compiler-backend-group-type?
+              type-segment-bases
+              program-index
+              (& ty))]
+          ;; A by-memory aggregate is copied, never forwarded in place.
+          [source-offset : i64
+            (if (and (< stack-idx 0) (not group?))
+              0
+              (match (be_facts.compiler-backend-call-arg-at args index)
+                [(Var v)
+                  (if (and (>= v 0) (< v (array-length offsets)))
+                    (array-ref offsets v)
+                    0)]
+                [_ 0]))]
+          ;; A Win64 group split at the last argument register passes only
+          ;; word 1 on the stack.
+          [first-word : i64
+            (if (and group? (= (- after before) 1))
+              1
+              0)]
+          (for [slot (iterator.range before after)]
+            (let
+              [dest : i64
+                (be_facts.compiler-backend-incoming-stack-arg-offset
+                  target
+                  slot)]
+              (unless
+                (and
+                  (> source-offset 0)
+                  (=
+                    (+ source-offset (* 8 (+ first-word (- slot before))))
+                    dest))
+                (for [v (iterator.range 0 (array-length offsets))]
+                  (let
+                    [off : i64 (array-ref offsets v)]
+                    (when
+                      (and
+                        (> off 0)
+                        (or
+                          (= off dest)
+                          (and
+                            (= (+ off 8) dest)
+                            (compiler_liveness.compiler-live-set-contains?
+                              fn-group-vars
+                              v))))
+                      (set! (array-ref offsets v) 0)
+                      (-= remaining 1)
+                      (when (<= remaining 0) (return 0))))))))))
+      remaining)))
+
+;; The main pass's check of the variable an instruction defines: a defined
+;; candidate is reassigned and loses its direct home.
+(define (compiler-backend-direct-stack-param-filter-dst!
+  [instr : (& compiler_ir_types.CompilerIrInstr)]
+  [offsets : (&mut offsets (__tl_dyn-array i64))]
+  [refs : (&mut refs (__tl_dyn-array i64))]
+  [count-hot? : bool]
+  [remaining : i64]) : i64
   (let
     [dst : i64 (compiler_ir_types.compiler-ir-instr-dst instr)]
     (when
@@ -15021,10 +15223,12 @@
   [blocks : (& compiler_ir_types.CompilerIrBlockList)]
   [block-label : i64]
   [frame-may-escape-state : (&mut frame-may-escape-state (__tl_dyn-array i64))]
+  [fn-group-vars : (& compiler_liveness.CompilerLiveI64Set)]
   [instrs : (& compiler_ir_types.CompilerIrInstrSeq)]
   [offsets : (&mut offsets (__tl_dyn-array i64))]
   [refs : (&mut refs (__tl_dyn-array i64))]
   [count-hot? : bool]
+  [tail-pass? : bool]
   [remaining : i64]) : i64
   (let
     [count : i64 (compiler_ir_types.compiler-ir-instr-seq-count instrs)]
@@ -15039,26 +15243,31 @@
           blocks
           block-label
           frame-may-escape-state
+          fn-group-vars
           (compiler_ir_types.compiler-ir-instr-seq-borrow instrs i)
           offsets
           refs
           count-hot?
+          tail-pass?
           remaining))
       (when (<= remaining 0) (return 0))))
   remaining)
 
 ;; Filter candidate direct-home incoming stack parameters against the function
-;; body in one pass: any TailCallIndirect or stack-arg-writing direct TailCall
-;; disqualifies the whole function (caller incoming stack-arg slots can be
-;; overwritten before the tail jump), any AddrOf or instruction/Phi write
-;; disqualifies that parameter, and in large frames (`count-hot?`) any
-;; candidate with >16 body uses is disqualified so it keeps a disp8 local slot.
+;; body in two passes. The main pass drops a parameter that is `AddrOf`'d or
+;; that an instruction/Phi writes, every candidate when the body has a
+;; TailCallIndirect, and in large frames (`count-hot?`) any candidate with >16
+;; body uses so it keeps a disp8 local slot. The tail pass then drops the
+;; candidates a stack-arg-writing direct TailCall would overwrite
+;; (compiler-backend-direct-stack-param-tail-clobbers!); it runs second
+;; because its in-place test relies on the survivors being read-only.
 (define (compiler-backend-direct-stack-param-filter-blocks!
   [type-segment-bases : i64]
   [target : be_state.CompilerBackendTarget]
   [source-function : i64]
   [program-index : be_state.CompilerBackendProgramIndex]
   [blocks : (& compiler_ir_types.CompilerIrBlockList)]
+  [fn-group-vars : (& compiler_liveness.CompilerLiveI64Set)]
   [offsets : (&mut offsets (__tl_dyn-array i64))]
   [count-hot? : bool]
   [remaining : i64]) : i64
@@ -15070,26 +15279,31 @@
         (__tl_make-array i64 0))]
     (match blocks
       [(Array seq)
-        (for [b
-          (iterator.range 0 (compiler_ir_types.compiler-ir-block-seq-count seq))]
-          (match (compiler_ir_types.compiler-ir-block-seq-borrow seq b)
-            [(Block block-label instrs)
-              (set!
-                remaining
-                (compiler-backend-direct-stack-param-filter-instrs!
-                  type-segment-bases
-                  target
-                  source-function
-                  program-index
-                  blocks
-                  block-label
-                  (&mut frame-may-escape-state)
-                  (& instrs)
-                  offsets
-                  (&mut refs)
-                  count-hot?
-                  remaining))
-              (when (<= remaining 0) (return 0))]))]))
+        (for [pass (iterator.range 0 2)]
+          (for [b
+            (iterator.range
+              0
+              (compiler_ir_types.compiler-ir-block-seq-count seq))]
+            (match (compiler_ir_types.compiler-ir-block-seq-borrow seq b)
+              [(Block block-label instrs)
+                (set!
+                  remaining
+                  (compiler-backend-direct-stack-param-filter-instrs!
+                    type-segment-bases
+                    target
+                    source-function
+                    program-index
+                    blocks
+                    block-label
+                    (&mut frame-may-escape-state)
+                    fn-group-vars
+                    (& instrs)
+                    offsets
+                    (&mut refs)
+                    count-hot?
+                    (= pass 1)
+                    remaining))
+                (when (<= remaining 0) (return 0))])))]))
   remaining)
 
 ;; A plan location that leaves a value in memory: a spill (scalar or group)
@@ -15171,10 +15385,11 @@
 ;; The internal convention splits a group word by word on SysV and Win64 alike
 ;; (Win64 passes aggregates by reference only under the C ABI, and C exports
 ;; are excluded below), so the two incoming words are adjacent slots.
-;; Legality: the caller's incoming slot is never written while the function
-;; runs. The filter drops a parameter that any instruction or Phi defines
-;; (reassignment), that is `AddrOf`'d (any `&`/`&mut` borrow), or the whole
-;; function when a tail call may write its own incoming stack-argument area.
+;; Legality: the caller's incoming slot is never written with another value
+;; while the function runs. The filter drops a parameter that any instruction
+;; or Phi defines (reassignment), that is `AddrOf`'d (any `&`/`&mut` borrow), or
+;; whose slots a tail call writing its own incoming stack-argument area would
+;; change (compiler-backend-direct-stack-param-tail-clobbers!).
 ;; Those are the only writers: the IR has no other way to form an address into
 ;; the caller's argument area -- `Alloc` addresses this frame, `Store` names
 ;; globals, and every StorePtr/StoreOwned/CopyBytes base derives from one of
@@ -15326,6 +15541,7 @@
               name
               program-index
               blocks
+              fn-group-vars
               (&mut offsets)
               (> vars 16)
               candidate-count)]
@@ -28908,10 +29124,10 @@ tl_shared_object_init:
                   (Err (string.copy (& compiler-backend-pic-slot-message))))])))))
     (Ok slots count)))
 
-(define (compiler-backend-pic-check-externs
+(define (compiler-backend-pic-has-extern?
   [text : (& str)]
   [table : (& asm_sym.Table)]
-  [values : (& asm_resolve.Values)]) : asm.Status
+  [values : (& asm_resolve.Values)]) : bool
   ;; The emitter declares the program's referenced externs explicitly.
   ;; Implicit references to runtime helpers and linker-defined symbols can
   ;; remain in runtime-free PIC assembly.
@@ -28938,13 +29154,13 @@ tl_shared_object_init:
                 (=
                   (array-ref values.items symbol).section
                   asm_resolve.undefined))
-              (return
-                (Err (string.copy (& compiler-backend-pic-extern-message)))))))
+              (return true))))
         (set! start (+ end 1))))
-    (Ok unit)))
+    false))
 
 (defenum ResultCompilerBackendPicPatches
   (Ok (__tl_dyn-array i64) String)
+  (ExternalSymbol)
   (Err String))
 
 (clone.gen-clone ResultCompilerBackendPicPatches)
@@ -29043,22 +29259,29 @@ tl_shared_object_init:
       (if (be_state.compiler-backend-target-elf? target)
         (asm_reader.new-reader)
         (asm_reader.new-windows-reader))]
-    (try (asm_reader.parse-final! (&mut parser) final-text))
+    (match (asm_reader.parse-final! (&mut parser) final-text)
+      [(Ok _) unit]
+      [(Err reason) (return (Err reason))])
     (let
       [image (&mut parser.image)]
       (for [id (iterator.range 0 image.items.len)]
-        (try
-          (asm.relax!
-            (&mut (array-ref image.items.slots id))
-            id
-            (& image.table))))
+        (match (asm.relax!
+          (&mut (array-ref image.items.slots id))
+          id
+          (& image.table))
+          [(Ok _) unit]
+          [(Err reason) (return (Err reason))]))
       (let
-        [values (try (asm_resolve.resolve-all image))]
-        (try
-          (compiler-backend-pic-check-externs
+        [values
+          (match (asm_resolve.resolve-all image)
+            [(Ok resolved) resolved]
+            [(Err reason) (return (Err reason))])]
+        (when
+          (compiler-backend-pic-has-extern?
             final-text
             (& image.table)
-            (& values)))
+            (& values))
+          (return (ExternalSymbol)))
         (match (compiler-backend-pic-slots! image (&mut values))
           [(Ok slots count)
             (compiler-backend-pic-patches
@@ -29103,8 +29326,18 @@ tl_shared_object_init:
         (be_state.CompilerBackendPicOutput
           (compiler-backend-pic-render final-text (& patches))
           rows))]
+    [(ExternalSymbol)
+      (Err
+        (box
+          (compiler_diagnostic.compiler-diagnostic-emission
+            (PicExternal)
+            (compiler_diagnostic.compiler-diagnostic-at-start
+              ""
+              (string.copy (& compiler-backend-pic-extern-message))))))]
     [(Err message)
-      (Err (box (compiler_diagnostic.compiler-diagnostic-at-start "" message)))]))
+      (Err
+        (box
+          (compiler_diagnostic.compiler-diagnostic-internal-at-start message)))]))
 
 (define (compiler-backend-emit-program-pic-target-with-mode-with-type-segment-bases-and-crt-and-profile-state-backend-state
   [backend-state : be_state.CompilerBackendState]

@@ -7256,20 +7256,36 @@
           ;; fallback, and its IncomingStackArgArea form for a true tail jump.
           ;; The latter runs before CSR restores + leave + jmp: all GP argument
           ;; registers are caller-saved, and incoming stack slots do not overlap
-          ;; the saved-register area. Register groups retain the all-memory rule;
-          ;; floats keep the exact-target-or-demote contract. Overflow is
-          ;; profitable here only for a one-instruction forwarding function:
-          ;; there are no other locals whose homes its arguments can displace.
+          ;; the saved-register area. Floats keep the exact-target-or-demote
+          ;; contract. Overflow is profitable here only for a one-instruction
+          ;; forwarding function: there are no other locals whose homes its
+          ;; arguments can displace. An Internal tail call that passes a
+          ;; register group is marshalled like such a Call on every backend
+          ;; path -- the group call plan into the incoming area for a true tail
+          ;; jump with stack words, compiler-backend-emit-call-args otherwise --
+          ;; so it takes the same group-plan rule.
           [(TailCall _ args _)
-            (compiler-reg-call-arg-vars-unless-gp-parallel
-              type-segment-bases
-              out
-              (& args)
-              types
-              0
-              target-abi
-              (compiler-reg-call-instr-convention (& (array-ref slots index)))
-              (and single-block? (= count 1)))]
+            (if (and
+              (cabi.compiler-abi-internal?
+                (compiler-reg-call-instr-convention (& (array-ref slots index))))
+              (compiler-reg-call-args-have-group?
+                type-segment-bases
+                (& args)
+                types))
+              (compiler-reg-call-arg-vars-group-plan
+                type-segment-bases
+                out
+                (& args)
+                types)
+              (compiler-reg-call-arg-vars-unless-gp-parallel
+                type-segment-bases
+                out
+                (& args)
+                types
+                0
+                target-abi
+                (compiler-reg-call-instr-convention (& (array-ref slots index)))
+                (and single-block? (= count 1))))]
           ;; Indirect tail calls marshal at base 1 (closure env reserved in
           ;; ABI arg-register 0). The backend's base-aware parallel move can
           ;; safely marshal register-homed GP user args, but the closure

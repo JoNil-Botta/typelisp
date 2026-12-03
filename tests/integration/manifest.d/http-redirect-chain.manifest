@@ -1,0 +1,1 @@
+http_redirect_chain|all|0,1,2|tests/integration/http_redirect_chain.tl|42|-|-|-|stage-stdlib

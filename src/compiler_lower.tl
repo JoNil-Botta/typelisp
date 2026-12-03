@@ -25920,7 +25920,7 @@
   [expr-box : i64]) : i64
   (let
     [expr : ast.AstExpr (lower-context-expr-get ctx expr-box)]
-    (match (lower-global-shared-view expr)
+    (match (& expr)
       [(Spanned inner-box _)
         (lower-call-arg-expr-write-code ctx name inner-box)]
       [(or (Literal _) (Var _) (Lambda _)) 0]

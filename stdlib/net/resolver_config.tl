@@ -4,6 +4,7 @@
 ;# Administrative input errors fail the whole replacement. Unknown resolv.conf
 ;# directives are ignored with at most 64 retained diagnostics plus a count.
 (import stdlib.byte_buf)
+(import stdlib.clone)
 (import stdlib.net.dns_name)
 (import stdlib.net.ip)
 (import stdlib.sort)
@@ -13,7 +14,9 @@
 (defenum ConfigSource
   (ConfigExplicit)
   (ConfigHosts)
-  (ConfigResolv))
+  (ConfigResolv)
+  (ConfigWindowsHosts)
+  (ConfigAdapters))
 
 ;: Stable failure categories for construction, parsing, and bounded loading.
 (defenum ConfigErrorKind
@@ -31,7 +34,13 @@
   (ConfigInvalidPort)
   (ConfigInvalidScope)
   (ConfigInvalidTimeout)
-  (ConfigUnavailable))
+  (ConfigUnavailable)
+  (ConfigAdapterNoData)
+  (ConfigAdapterUnassociated)
+  (ConfigAdapterInvalidParameter)
+  (ConfigAdapterOutOfMemory)
+  (ConfigAdapterLimit)
+  (ConfigMalformedAdapter))
 
 ;: One bounded error. Line is one-based for files, zero for explicit values;
 ;: offset is zero-based in the original byte snapshot. Host status is optional.
@@ -60,8 +69,14 @@
 
 ;: Immutable-by-API hosts storage, sorted unique indices into bounded bindings.
 (defstruct HostsSnapshot
+  (bindings (__tl_dyn-array HostBinding) (:opaque))
+  (order (__tl_dyn-array i64) (:opaque))
+  (len i64 (:opaque)))
+
+;: Only the parser constructs this after checking each binding and the input bounds.
+(defstruct ParsedHosts
+  (:opaque)
   (bindings (__tl_dyn-array HostBinding))
-  (order (__tl_dyn-array i64))
   (len i64))
 
 ;: Complete hosts construction result.
@@ -85,20 +100,22 @@
   (offset i64)
   (kind ConfigDiagnosticKind))
 
-;: Complete normalized replacement, built before publication to the caller.
+;: Complete normalized replacement. Only the provider constructs or edits its
+;: fields, so a resolver can consume one without revalidating the snapshot.
 (defstruct ResolverConfig
-  (host-data HostsSnapshot)
-  (servers (Array Nameserver 8))
-  (server-len i64)
-  (suffixes (Array dns_name.DnsName 6))
-  (suffix-len i64)
-  (timeout-ms i64)
-  (diagnostics (Array ConfigDiagnostic 64))
-  (diagnostic-len i64)
-  (ignored-directives i64))
+  (host-data HostsSnapshot (:opaque))
+  (servers (Array Nameserver 8) (:opaque))
+  (server-len i64 (:opaque))
+  (suffixes (Array dns_name.DnsName 6) (:opaque))
+  (suffix-len i64 (:opaque))
+  (timeout-ms i64 (:opaque))
+  (diagnostics (Array ConfigDiagnostic 64) (:opaque))
+  (diagnostic-len i64 (:opaque))
+  (ignored-directives i64 (:opaque)))
 
 ;: Unpublished mutable construction state, distinct from the snapshot type.
 (defstruct ConfigBuilder
+  (:opaque)
   (host-data HostsSnapshot)
   (servers (Array Nameserver 8))
   (server-len i64)
@@ -124,7 +141,9 @@
   (match source
     [(ConfigExplicit) "<explicit>"]
     [(ConfigHosts) "/etc/hosts"]
-    [(ConfigResolv) "/etc/resolv.conf"]))
+    [(ConfigResolv) "/etc/resolv.conf"]
+    [(ConfigWindowsHosts) "System32\\drivers\\etc\\hosts"]
+    [(ConfigAdapters) "GetAdaptersAddresses"]))
 
 ;: Construct a source-local parser error without input retention.
 (define (error-at
@@ -293,8 +312,10 @@
         (set! parent child)))))
 
 ;: Sort binding indices in O(n log n), then compact exact duplicate tuples.
-(define (finish-hosts [bindings : (__tl_dyn-array HostBinding)] [length : i64]) : HostsSnapshot
+(define (finish-hosts [parsed : ParsedHosts]) : HostsSnapshot
   (let
+    [bindings parsed.bindings]
+    [length parsed.len]
     [order : (__tl_dyn-array i64) (__tl_make-array i64 length)]
     [cursor : i64 0]
     (while (< cursor length)
@@ -434,7 +455,7 @@
             (+ end 1)
             end)))
       (set! line (+ line 1)))
-    (HostsSnapshotOk (finish-hosts bindings count))))
+    (HostsSnapshotOk (finish-hosts (ParsedHosts bindings count)))))
 
 ;: Borrow a unique binding by its sorted position.
 (define (binding-ref [snapshot : (& snapshot HostsSnapshot)] [index : i64]) : (&
@@ -560,6 +581,10 @@
     builder.diagnostics
     builder.diagnostic-len
     builder.ignored-directives))
+
+;: Build a local-only snapshot from already parsed, owned hosts.
+(define (from-hosts [hosts : HostsSnapshot]) : ResolverConfig
+  (finish-config (empty-config hosts)))
 
 ;: Validate a server even if its public record was built without the constructor.
 ;: Only the unpublished local builder is mutated.
@@ -870,3 +895,24 @@
 ;: Total ignored directives, including diagnostics omitted after the cap.
 (define (ignored-directive-count [snapshot : (& snapshot ResolverConfig)]) : i64
   snapshot.ignored-directives)
+
+(clone.gen-clone HostBinding)
+
+;: Compact duplicate and unused parser storage while copying the sorted hosts.
+(define (clone-hosts-snapshot [snapshot : (& HostsSnapshot)]) : HostsSnapshot
+  (let
+    [n : i64 snapshot.len]
+    [bindings : (__tl_dyn-array HostBinding) (__tl_make-array HostBinding n)]
+    [order : (__tl_dyn-array i64) (__tl_make-array i64 n)]
+    [i : i64 0]
+    (while (< i n)
+      (set!
+        (array-ref bindings i)
+        (clone-host-binding (binding-ref snapshot i)))
+      (set! (array-ref order i) i)
+      (set! i (+ i 1)))
+    (HostsSnapshot bindings order n)))
+
+(clone.gen-clone ResolverConfig)
+
+(clone.gen-clone ResolverConfigResult)

@@ -1708,7 +1708,12 @@
                 (process.args-ref link-inputs.archives 0)
                 "")]
             (match (with-scratch
-              (static_elf.link (& obj-path) (& archive) (& bin-path)))
+              (static_elf.link
+                (& obj-path)
+                (& archive)
+                (& bin-path)
+                (static_elf.compiler-link-origins)
+                false))
               [(Linked)
                 (source-tool-native-event!
                   "linker"

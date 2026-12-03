@@ -794,11 +794,20 @@
     "|"
     xmm-scratch))
 
-(define (compiler-backend-copy-thunk-pair-src [tier : i64]) : String
-  (cond [(= tier 0) "%rax"] [(= tier 1) "%r10"] [else "%rcx"]))
+(define (compiler-backend-copy-thunk-pair-src [tier : i64] [windows? : bool]) : String
+  (cond
+    [(= tier 0) "%rax"]
+    [(= tier 1) "%r10"]
+    [(= tier 2) "%rcx"]
+    [windows? "%rdx"]
+    [else "%rsi"]))
 
-(define (compiler-backend-copy-thunk-pair-dst [tier : i64]) : String
-  (cond [(= tier 0) "%rcx"] [(= tier 1) "%r11"] [else "%rax"]))
+(define (compiler-backend-copy-thunk-pair-dst [tier : i64] [windows? : bool]) : String
+  (cond
+    [(= tier 1) "%r11"]
+    [(= tier 2) "%rax"]
+    [(or (= tier 0) windows?) "%rcx"]
+    [else "%rdi"]))
 
 ;; Common read-only register pairs emitted with ZERO setup instructions when
 ;; both bases already sit in those registers with displacement 0. Because a
@@ -979,6 +988,124 @@
           (compiler-backend-copy-thunk-setup-one-bytes dst-base dst-disp c-dst))]
       (<= (+ 5 setup-bytes) (- inline-est 3)))))
 
+;; Address bytes beyond the opcode and ModRM. An unknown base (an operand
+;; loaded by either path) gets the shortest possible encoding.
+(define (compiler-backend-copy-thunk-address-extra
+  [base : (& str)]
+  [disp : i64]) : i64
+  (let
+    [sib? : bool
+      (or
+        (string.eq base "%rsp")
+        (string.eq base "%r12")
+        (compiler-backend-copy-thunk-base-is-sib? base))]
+    (+
+      (if sib?
+        1
+        0)
+      (cond
+        [(and
+            (= disp 0)
+            (not
+              (or
+                (string.eq base "%rbp")
+                (string.eq base "%r13")
+                (string.is-string-prefix-at base "%rbp," 0)
+                (string.is-string-prefix-at base "%r13," 0))))
+          0]
+        [(compiler-backend-copy-thunk-disp8? disp) 1]
+        [else 4]))))
+
+(define (compiler-backend-copy-thunk-short-setup-bytes
+  [base : (& str)]
+  [disp : i64]
+  [target : (& str)]) : i64
+  (if (and
+    (not (string.eq base ""))
+    (or (not (= disp 0)) (compiler-backend-copy-thunk-base-is-sib? base)))
+    (+ 3 (compiler-backend-copy-thunk-address-extra base disp))
+    (compiler-backend-copy-thunk-setup-one-bytes base disp target)))
+
+(define (compiler-backend-copy-thunk-short-run-bytes
+  [base : (& str)]
+  [disp : i64]
+  [size : i64]
+  [thunk? : bool]) : i64
+  (let
+    [rex : i64
+      (if (compiler-backend-copy-thunk-base-uses-rex? base)
+        1
+        0)]
+    [bytes : i64 0]
+    [offset : i64 0]
+    (while (< offset size)
+      (let
+        [remaining : i64 (- size offset)]
+        [chunk : i64
+          (if (>= remaining 16)
+            16
+            (be_scalar.compiler-backend-copy-chunk-size remaining))]
+        [opcode-bytes : i64
+          (cond
+            [(>= remaining 16) (+ 3 rex)]
+            [thunk? (+ 4 rex)]
+            [(= chunk 8) 3]
+            [else (+ 2 rex)])]
+        (set!
+          bytes
+          (+
+            bytes
+            opcode-bytes
+            (compiler-backend-copy-thunk-address-extra base (+ disp offset))))
+        (set! offset (+ offset chunk))))
+    bytes))
+
+;; Charge the 5-byte call, address setup, and a share of the entire thunk
+;; including its ret. Size counts estimate reuse across the emission.
+(define (compiler-backend-copy-thunk-short-profitable?
+  [size : i64]
+  [size-count : i64]
+  [src-base : (& str)]
+  [src-disp : i64]
+  [dst-base : (& str)]
+  [dst-disp : i64]
+  [c-src : (& str)]
+  [c-dst : (& str)]
+  [swap? : bool]) : bool
+  (let
+    [inline-bytes : i64
+      (+
+        (compiler-backend-copy-thunk-short-run-bytes
+          src-base
+          src-disp
+          size
+          false)
+        (compiler-backend-copy-thunk-short-run-bytes
+          dst-base
+          dst-disp
+          size
+          false))]
+    [setup-bytes : i64
+      (if swap?
+        (if (or (string.eq c-src "%rax") (string.eq c-dst "%rax"))
+          2
+          3)
+        (+
+          (compiler-backend-copy-thunk-short-setup-bytes
+            src-base
+            src-disp
+            c-src)
+          (compiler-backend-copy-thunk-short-setup-bytes
+            dst-base
+            dst-disp
+            c-dst)))]
+    [body-bytes : i64
+      (+
+        1
+        (compiler-backend-copy-thunk-short-run-bytes c-src 0 size true)
+        (compiler-backend-copy-thunk-short-run-bytes c-dst 0 size true))]
+    (> (* size-count (- inline-bytes (+ 5 setup-bytes))) body-bytes)))
+
 (define (compiler-backend-copy-thunk-setup-one-asm
   [base : (& base str)]
   [disp : i64]
@@ -1070,6 +1197,15 @@
               (be_state.compiler-backend-function-loop-block?
                 fn-state
                 cur-label))]
+          [short-non-loop? : bool
+            (and
+              (< size 56)
+              (not in-loop?)
+              (be_state.compiler-backend-state-scalar-registers-enabled?
+                backend-state))]
+          [windows? : bool
+            (be_state.compiler-backend-state-emission-target-policy
+              backend-state).windows]
           [chosen-src : String ""]
           [chosen-dst : String ""]
           [chosen-dst-bias : i64 0]
@@ -1112,17 +1248,24 @@
             (set! chosen-dst-bias 8)
             (set! chosen-cost 0)
             (set! found? true))
-          (for [tier (iterator.range 0 3)]
+          (for [tier
+            (iterator.range
+              0
+              (if short-non-loop?
+                4
+                3))]
             (when
               (> chosen-cost 0)
               (let
-                [c-src : String (compiler-backend-copy-thunk-pair-src tier)]
-                [c-dst : String (compiler-backend-copy-thunk-pair-dst tier)]
+                [c-src : String
+                  (compiler-backend-copy-thunk-pair-src tier windows?)]
+                [c-dst : String
+                  (compiler-backend-copy-thunk-pair-dst tier windows?)]
                 ;; Tier 2 (%rcx,%rax) is only considered when dst is already
                 ;; in %rax with displacement 0, avoiding a setup move.
                 [tier-shape-ok? : bool
-                  (if (< tier 2)
-                    true
+                  (or
+                    (not (= tier 2))
                     (and
                       (= dst-disp 0)
                       (string.eq dst-base "%rax")
@@ -1188,65 +1331,88 @@
                         (not dst-needs-write?))
                         0
                         1)))]
-                ;; At -O2:
-                ;; - Outside loops, >=56 B copies use canonical thunks; 48..52 B
-                ;;   uses canonical thunks only when setup-cost == 0.
-                ;; - Inside loops, <=104 B copies needing 2 setup moves stay
-                ;;   inline to avoid per-iteration setup+call+ret overhead.
-                [o2-cost-ok? : bool
-                  (or
-                    size-opt?
-                    (if in-loop?
-                      (not (and (= setup-cost 2) (<= size 104)))
-                      (or (>= size 56) (= setup-cost 0))))]
+                [legacy-cost-ok? : bool
+                  (and
+                    (< tier 3)
+                    (or
+                      size-opt?
+                      (if in-loop?
+                        (not (and (= setup-cost 2) (<= size 104)))
+                        (or
+                          (>= size 56)
+                          (and (= setup-cost 0) (>= size-count 3))))))]
                 (when
                   (and
                     tier-shape-ok?
-                    o2-cost-ok?
                     (< setup-cost chosen-cost)
                     src-ok?
                     dst-ok?
                     parallel-ok?
                     (or
-                      primary?
+                      ;; Require more reuse for small warm copies to justify
+                      ;; the extra executed instructions at the call site.
                       (and
-                        (>=
+                        short-non-loop?
+                        (string.eq (& c-xmm) "%xmm2")
+                        (or
+                          size-opt?
+                          (>=
+                            size-count
+                            (if (< size 48)
+                              16
+                              8)))
+                        (compiler-backend-copy-thunk-short-profitable?
                           size
-                          be_scalar.compiler-backend-copy-thunk-size-opt-min-bytes)
-                        (let
-                          [probe-key : String
-                            (compiler-backend-copy-thunk-key
+                          size-count
+                          src-base
+                          src-disp
+                          dst-base
+                          dst-disp
+                          (& c-src)
+                          (& c-dst)
+                          exact-swap?))
+                      (and
+                        legacy-cost-ok?
+                        (or
+                          primary?
+                          (and
+                            (>=
                               size
-                              (& c-src)
-                              (& c-dst)
-                              0
-                              (& c-xmm))]
-                          (or
-                            (be_scalar.compiler-backend-copy-thunk-registered?
-                              (& probe-key)
-                              backend-state)
-                            (and
-                              (= tier 1)
-                              (string.eq (& c-xmm) "%xmm2")
-                              (>= size-count 6))
-                            (and
-                              (= tier 2)
-                              (string.eq (& c-xmm) "%xmm2")
-                              (<= size 112)
-                              (>= size-count 300))
-                            (and
-                              (>=
-                                size
-                                be_scalar.compiler-backend-copy-thunk-loop-min-bytes)
-                              (>= size-count 32))))))
-                    (compiler-backend-copy-thunk-small-profitable?
-                      size
-                      src-base
-                      src-disp
-                      dst-base
-                      dst-disp
-                      (& c-src)
-                      (& c-dst)))
+                              be_scalar.compiler-backend-copy-thunk-size-opt-min-bytes)
+                            (let
+                              [probe-key : String
+                                (compiler-backend-copy-thunk-key
+                                  size
+                                  (& c-src)
+                                  (& c-dst)
+                                  0
+                                  (& c-xmm))]
+                              (or
+                                (be_scalar.compiler-backend-copy-thunk-registered?
+                                  (& probe-key)
+                                  backend-state)
+                                (and
+                                  (= tier 1)
+                                  (string.eq (& c-xmm) "%xmm2")
+                                  (>= size-count 6))
+                                (and
+                                  (= tier 2)
+                                  (string.eq (& c-xmm) "%xmm2")
+                                  (<= size 112)
+                                  (>= size-count 300))
+                                (and
+                                  (>=
+                                    size
+                                    be_scalar.compiler-backend-copy-thunk-loop-min-bytes)
+                                  (>= size-count 32))))))
+                        (compiler-backend-copy-thunk-small-profitable?
+                          size
+                          src-base
+                          src-disp
+                          dst-base
+                          dst-disp
+                          (& c-src)
+                          (& c-dst)))))
                   (set! chosen-src c-src)
                   (set! chosen-dst c-dst)
                   (set! chosen-dst-bias 0)
@@ -26276,6 +26442,10 @@
                                       (be_operand.compiler-backend-function-section
                                         target
                                         (& symbol))
+                                      "")
+                                    (if (be_state.compiler-backend-state-loop-align-enabled?
+                                      program-index.backend-state)
+                                      (runtime_prune.function-entry-align)
                                       "")
                                     ".globl "
                                     symbol

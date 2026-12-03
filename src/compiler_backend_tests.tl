@@ -26658,6 +26658,9 @@ entry:
     [_setup : unit
       (begin
         (backend.compiler-backend-copy-thunks-reset! backend-state)
+        (be_state.compiler-backend-state-set-scalar-registers-enabled!
+          backend-state
+          true)
         (be_state.compiler-backend-state-set-optimize-for-size!
           backend-state
           optimize-for-size?)

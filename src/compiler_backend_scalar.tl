@@ -17264,9 +17264,13 @@
         (be_state.compiler-backend-function-state-i64
           fn-state
           be_state.compiler-backend-function-i64-current-block-label)]
-      (if (be_state.compiler-backend-function-loop-block? fn-state cur-label)
-        compiler-backend-copy-thunk-loop-min-bytes
-        compiler-backend-copy-thunk-size-opt-min-bytes))))
+      (cond
+        [(be_state.compiler-backend-function-loop-block? fn-state cur-label)
+          compiler-backend-copy-thunk-loop-min-bytes]
+        [(be_state.compiler-backend-state-scalar-registers-enabled?
+            backend-state)
+          compiler-backend-copy-thunk-size-opt-min-bytes]
+        [else compiler-backend-copy-thunk-min-bytes]))))
 
 (define (compiler-backend-copy-thunk-applies?
   [remaining : i64]
@@ -17279,12 +17283,18 @@
         fn-state
         be_state.compiler-backend-scratch-i64-array-scavenge-occupied-masks)]
     [size-opt? : bool (compiler-backend-size-opt-active? backend-state)]
+    [full-opt? : bool
+      (be_state.compiler-backend-state-scalar-registers-enabled? backend-state)]
     [min-sites : i64
       (cond
         [(>= remaining compiler-backend-copy-thunk-loop-min-bytes) 2]
         [size-opt? 2]
-        [(>= remaining 56) 2]
-        [else 3])]
+        [(>= remaining 56)
+          (if full-opt?
+            2
+            8)]
+        [full-opt? 3]
+        [else 32])]
     (and
       (>= remaining (compiler-backend-copy-thunk-min-threshold backend-state))
       (= (% remaining 4) 0)

@@ -1,0 +1,9 @@
+# Native integration cases for generated structure-of-arrays modules (#7015).
+# `stdlib.soa` is not in the embedded payload, so every row stages the stdlib.
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+
+c147_soa_api|all|0,1,2|tests/integration/c147_soa_api.tl|42|-|-|-|stage-stdlib
+c147_soa_foreach|all|0,1,2|tests/integration/c147_soa_foreach.tl|42|-|-|-|stage-stdlib
+c147_soa_simd_plan|all|0,1,2|tests/integration/c147_soa_simd_plan.tl|42|-|-|-|stage-stdlib
+c147_soa_identity|all|0,1,2|tests/integration/c147_soa_identity.tl|42|-|-|c147_soa_identity_defs.tl|stage-stdlib
+c147_soa_particles|all|0,1,2|tests/integration/c147_soa_particles.tl|42|-|-|-|stage-stdlib

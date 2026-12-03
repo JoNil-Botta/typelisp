@@ -276,6 +276,7 @@ time.tl
 text_buf.tl
 text_buf_borrowed.tl
 text_buf_family.tl
+soa.tl
 vector.tl
 x509.tl
 x509_time.tl

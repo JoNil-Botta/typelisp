@@ -1,0 +1,42 @@
+# Generated structure-of-arrays field views (#7015) take the same contiguous
+# SPMD plan as hand-written Slice views: packed loads and adds, a masked tail,
+# and no gathers. The generated view-struct kernel emits exactly the
+# instructions of the hand-written struct-of-slices kernel.
+target -
+opt -
+args --stdlib-root {{root}}/stdlib
+
+case c147-soa-simd-plan-run
+source tests/integration/c147_soa_simd_plan.tl
+do link-run
+mode scalar avx2 avx512
+opt 0 1 2
+exit 42
+in stderr
+empty
+
+case c147-soa-simd-plan-avx2-shape
+source tests/integration/c147_soa_simd_plan.tl
+mode avx2
+opt 2
+in fn _tl_c147_soa_simd_plan_scale_generated_bang
+contains vaddps
+contains %ymm
+not-contains vgather
+in fn _tl_c147_soa_simd_plan_scale_views_bang
+contains vaddps
+contains %ymm
+not-contains vgather
+in fn _tl_c147_soa_simd_plan_scale_manual_bang
+contains vaddps
+contains %ymm
+not-contains vgather
+
+case c147-soa-simd-plan-avx2-same
+hosts linux
+do none
+run compile "{{root}}/tests/integration/c147_soa_simd_plan.tl" --target linux-x86_64 --backend-mode avx2 --opt-level 2 --stdlib-root "{{root}}/stdlib" -o "{{dir}}/plan.s"
+sh sed -n '/^_tl_c147_soa_simd_plan_scale_views_bang:/,/[.]size _tl_c147_soa_simd_plan_scale_views_bang,/p' "{{dir}}/plan.s" | grep -v '^[[:space:]]*[.]\(cfi\|loc\)' | sed -e 's/[.]Lf[0-9]*_/.L_/g' -e 's/_tl_c147_soa_simd_plan_scale_[a-z]*_bang/FN/g' -e 's/_tl_abort_site_[0-9]*/SITE/g' -e 's/_tl_abort_path_[a-z0-9_]*/PATH/g' -e 's/, [0-9]*, tl_oob/, LINE, tl_oob/' > "{{dir}}/views.s"
+sh sed -n '/^_tl_c147_soa_simd_plan_scale_manual_bang:/,/[.]size _tl_c147_soa_simd_plan_scale_manual_bang,/p' "{{dir}}/plan.s" | grep -v '^[[:space:]]*[.]\(cfi\|loc\)' | sed -e 's/[.]Lf[0-9]*_/.L_/g' -e 's/_tl_c147_soa_simd_plan_scale_[a-z]*_bang/FN/g' -e 's/_tl_abort_site_[0-9]*/SITE/g' -e 's/_tl_abort_path_[a-z0-9_]*/PATH/g' -e 's/, [0-9]*, tl_oob/, LINE, tl_oob/' > "{{dir}}/manual.s"
+sh test -s "{{dir}}/views.s" && grep -q vaddps "{{dir}}/views.s"
+sh cmp "{{dir}}/views.s" "{{dir}}/manual.s"

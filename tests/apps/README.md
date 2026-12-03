@@ -131,14 +131,21 @@ Hosted PR verification uses the branch-built compiler.
 
 ### csvstat editor and diagnostics
 
-- `csvstat-editor-quickfix` opens a copy of the app with a misspelled
-  `column-line` call. The case checks the E0201 publication and calls
-  `explain E0201`. Its transcript adapter uses the public-tool corpus framer,
-  verifies the returned edit targets the open file and version, and applies
-  the returned range and text. The saved source must match the original
-  bytes. A fresh LSP session must publish empty diagnostics and pass
-  `tl/check`. CLI `check`, a cold `build`, and the repaired executable's
-  stdin run then verify that the saved edit produces the expected summary.
+- `csvstat-editor-quickfix` drives one LSP session over a copy of the app.
+  It opens the saved source, then a full-text `didChange` misspells a
+  `column-line` call. The case checks the E0201 publication for document
+  version 2 and its quick fix. A second `didChange` sends the repaired text,
+  which must republish empty diagnostics and pass `tl/check` in the same
+  session. The case checks the order of every publication and reply. The
+  repaired file's hierarchical `documentSymbol` outline must list the
+  `Column` struct with its six fields first, then the ten functions and the
+  test in source order, with `column-line` holding its parameter.
+  `prepareRename` on the `column-line` definition must return its name
+  range. The case applies the returned quick fix to the misspelled text and
+  requires the saved source's bytes, then calls `explain E0201` and saves
+  the fix. CLI `check`, a cold `build`, and the repaired executable's stdin
+  run then verify the expected summary. The transcript adapter
+  `scripts/csvstat-editor-transcript.sh` uses the public-tool corpus framer.
 - `csvstat-macro-diagnostic` covers #8477 with a bad operand in an existing
   `cond` arm. It checks the quoted user source, primary operand location and
   macro invocation location, then checks the restored app.
@@ -161,9 +168,10 @@ TYPELISP_BIN=target/bootstrap-fixpoint/stage3 sh scripts/verify-codegen-cases.sh
 Use `stage3.exe` on Windows. Two gaps remain in the editor and diagnostic
 workflows:
 
-- The quick-fix case reopens the saved source in a fresh LSP session. In the
-  original session, `textDocument/didChange` with the repaired source can
-  report E0201 for generated `push-ref!` bindings. [#10388](https://github.com/JoNil-Botta/typelisp/issues/10388)
+- The editor case stops at `prepareRename`. Under a package root,
+  `references` and `rename` return only the declaration, so renaming
+  `column-line` would leave its call unchanged and the build would fail.
+  [#10565](https://github.com/JoNil-Botta/typelisp/issues/10565)
 - The macro diagnostic case checks an operand in a `cond` arm body. An
   integer `cond` predicate fails with E0206, but its primary location is in
   `stdlib/core_macros.tl`. The expansion frame points to the user's `cond`

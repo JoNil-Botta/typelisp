@@ -185,35 +185,38 @@ stdout match ^Fresh .*csvstat
 exec "{{dir}}/csvstat/target/dev/csvstat{{exe}}" data/scores.csv
 same "{{stdout}}" "{{dir}}/csvstat/expected/scores.stdout"
 
-# Apply and save the editor's spelling fix, then check it in a fresh session.
+# One editor session: break a call, apply its quick fix, then check, outline
+# and prepare a rename of the repaired file before building the saved fix.
 case csvstat-editor-quickfix
 sh cp -R "{{root}}/tests/apps/csvstat" "{{dir}}/csvstat"
 sh rm -rf "{{dir}}/csvstat/target"
 cwd csvstat
 step edit
-sh sed 's/(column-line (\& column))/(colmun-line (\& column))/' "{{root}}/tests/apps/csvstat/src/main.tl" > "{{dir}}/csvstat/src/main.tl"
-sh sh "{{root}}/scripts/csvstat-editor-transcript.sh" fix "{{dir}}" "{{native-dir}}"
-step diagnostic-and-quickfix
-run lsp < "{{dir}}/fix.in"
+sh sed 's/(column-line (\& column))/(colmun-line (\& column))/' "{{root}}/tests/apps/csvstat/src/main.tl" > "{{dir}}/main.tl.broken"
+sh sh "{{root}}/scripts/csvstat-editor-transcript.sh" session "{{dir}}" "{{native-dir}}"
+step session
+run lsp < "{{dir}}/session.in"
 stderr empty
-stdout count = 1 "method":"textDocument/publishDiagnostics".*/csvstat/src/main\.tl","diagnostics":\[\{"range":\{"start":\{"line":174,"character":43\},"end":\{"line":174,"character":44\}\}.*"code":"E0201".*"data":\{"version":1,"kind":"compiler","index":0\}.*"message":"typecheck: unbound name colmun-line"
-stdout match ^\{"jsonrpc":"2\.0","id":2,"result":\[\{"title":"Replace misspelled name","kind":"quickfix"
-sh sh "{{root}}/scripts/csvstat-editor-transcript.sh" apply "{{dir}}" "{{native-dir}}" "{{stdout}}"
+stdout count = 3 "method":"textDocument/publishDiagnostics"
+stdout count = 1 "method":"textDocument/publishDiagnostics".*/csvstat/src/main\.tl","diagnostics":\[\{"range":\{"start":\{"line":174,"character":43\},"end":\{"line":174,"character":44\}\}.*"code":"E0201".*"data":\{"version":2,"kind":"compiler","index":0\}.*"message":"typecheck: unbound name colmun-line"
+stdout count = 2 "method":"textDocument/publishDiagnostics".*/csvstat/src/main\.tl","diagnostics":\[\]
+stdout match ^\{"jsonrpc":"2\.0","id":3,"result":\{"success":true
+stdout match ^\{"jsonrpc":"2\.0","id":4,"result":\[\{"name":"Column","kind":23,.*\},\{"name":"usage","kind":12,.*\},\{"name":"read-stdin-all","kind":12,.*\},\{"name":"report-error","kind":12,.*\},\{"name":"new-columns","kind":12,.*\},\{"name":"add-cell","kind":12,.*\},\{"name":"column-line","kind":12,.*\},\{"name":"summarize","kind":12,.*\},\{"name":"run","kind":12,.*\},\{"name":"main","kind":12,.*\},\{"name":"column-equality","kind":12,.*\]\}\]\}
+stdout contains "id":4,"result":[{"name":"Column","kind":23,"range":{"start":{"line":20,"character":0},"end":{"line":26,"character":12}},"selectionRange":{"start":{"line":20,"character":11},"end":{"line":20,"character":17}},"children":[{"name":"name","kind":8,"range":{"start":{"line":21,"character":2},"end":{"line":21,"character":15}},"selectionRange":{"start":{"line":21,"character":3},"end":{"line":21,"character":7}}},{"name":"numeric","kind":8,"range":{"start":{"line":22,"character":2},"end":{"line":22,"character":16}},"selectionRange":{"start":{"line":22,"character":3},"end":{"line":22,"character":10}}},{"name":"filled","kind":8,"range":{"start":{"line":23,"character":2},"end":{"line":23,"character":14}},"selectionRange":{"start":{"line":23,"character":3},"end":{"line":23,"character":9}}},{"name":"sum","kind":8,"range":{"start":{"line":24,"character":2},"end":{"line":24,"character":11}},"selectionRange":{"start":{"line":24,"character":3},"end":{"line":24,"character":6}}},{"name":"min","kind":8,"range":{"start":{"line":25,"character":2},"end":{"line":25,"character":11}},"selectionRange":{"start":{"line":25,"character":3},"end":{"line":25,"character":6}}},{"name":"max","kind":8,"range":{"start":{"line":26,"character":2},"end":{"line":26,"character":11}},"selectionRange":{"start":{"line":26,"character":3},"end":{"line":26,"character":6}}}]},{"name":"usage","kind":12,
+stdout contains },{"name":"column-line","kind":12,"range":{"start":{"line":103,"character":0},"end":{"line":120,"character":13}},"selectionRange":{"start":{"line":103,"character":9},"end":{"line":103,"character":20}},"children":[{"name":"column","kind":13,"range":{"start":{"line":103,"character":21},"end":{"line":103,"character":49}},"selectionRange":{"start":{"line":103,"character":22},"end":{"line":103,"character":28}}}]},{"name":"summarize","kind":12,
+stdout match ^\{"jsonrpc":"2\.0","id":5,"result":\{"range":\{"start":\{"line":103,"character":9\},"end":\{"line":103,"character":20\}\},"placeholder":"column-line"\}\}
+sh cp "{{stdout}}" "{{dir}}/session.out"
+test "$(sh "{{root}}/scripts/csvstat-editor-transcript.sh" events "{{dir}}" "{{native-dir}}" "{{dir}}/session.out")" = "reply 1 publish none publish E0201 reply 2 publish none reply 3 reply 4 reply 5 reply 6"
+step quickfix-applied
+sh sh "{{root}}/scripts/csvstat-editor-transcript.sh" apply "{{dir}}" "{{native-dir}}" "{{dir}}/session.out"
 same "{{dir}}/main.tl.fixed" "{{root}}/tests/apps/csvstat/src/main.tl"
 step explain
 run explain E0201
 stderr empty
 stdout contains E0201: unbound name
 stdout contains correct its spelling
-step save-and-reopen
+step save
 sh cp "{{dir}}/main.tl.fixed" "{{dir}}/csvstat/src/main.tl"
-sh sh "{{root}}/scripts/csvstat-editor-transcript.sh" recheck "{{dir}}" "{{native-dir}}"
-run lsp < "{{dir}}/recheck.in"
-stderr empty
-stdout count = 1 "method":"textDocument/publishDiagnostics"
-stdout match "method":"textDocument/publishDiagnostics".*/csvstat/src/main\.tl","diagnostics":\[\]
-stdout match ^\{"jsonrpc":"2\.0","id":2,"result":\{"success":true
-step check-saved-source
 run check
 stderr empty
 stdout contains Type checking passed!

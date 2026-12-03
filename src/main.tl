@@ -198,6 +198,8 @@ Options:
 
 Summary:
     Build a source file or package artifact.
+    A cross build uses stdlib source when automatic discovery finds no target
+    install. Closed non-debug builds can use the built-in PE and ELF linkers.
 
 Options:
     --message-format <human|json|json-telemetry>  Write NDJSON events to stdout in JSON modes
@@ -218,7 +220,7 @@ Options:
     --link-arg <arg>               Pass a raw native linker argument
     --cfg <name>                   Enable a repeatable compile-time cfg predicate name
     --stdlib-root <dir>            Search root for stdlib/... imports
-    --sysroot <dir>                Select a prebuilt stdlib sysroot
+    --sysroot <dir>                Require the selected target bundle in this sysroot
     --no-prebuilt-stdlib           Skip prebuilt stdlib discovery
 ")
 

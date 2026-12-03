@@ -26,7 +26,7 @@ jq	linux	stage0-release-publication-verifier-self-tests,self-compile-gate-self-t
 C provenance utilities	linux	c-measured-region-instruction-harness-self-tests,linux-instruction-count-baseline,linux-heavy-instruction-count-baseline	command -v sha256sum && command -v realpath && command -v ldd	install coreutils and libc runtime utilities
 realpath	linux	linux-self-compile-measurement	command -v realpath	install coreutils for scratch-path validation
 PowerShell 7 (pwsh)	windows	stage2-compile-profile-verifier,tlci-native-route-sustained-stress	command -v pwsh	install PowerShell 7 (winget install Microsoft.PowerShell)
-GDB	linux	stage2-linux-stack-protection,stage2-dwarf-parameters,stage2-static-elf-link	command -v gdb	install GDB for guard-fault and parameter witnesses
+GDB	linux	stage2-linux-stack-protection,stage2-dwarf-parameters,stage2-archive-cancellation,stage2-static-elf-link	command -v gdb	install GDB for guard-fault, parameter, archive cancellation and static ELF backtrace witnesses
 jq	all	stage2-format-conformance	command -v jq	install jq (Debian/Ubuntu: apt install jq, Fedora: dnf install jq, Windows: winget install jqlang.jq)
 DWARF verification tools	linux	stage2-dwarf-parameters,stage2-static-elf-link	command -v llvm-dwarfdump && command -v readelf && command -v objcopy	install LLVM and GNU binutils for DWARF structure checks
 coreutils timeout	all	stage2-format-conformance	timeout --kill-after=1s 2s sh -c :	install coreutils (on Windows, use the Git Bash coreutils)

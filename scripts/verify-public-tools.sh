@@ -87,6 +87,7 @@ cli_transcripts_files() {
             ;;
         3)
             printf '%s\n' \
+                tests/cli/public-emission-diagnostic-codes.cases \
                 tests/cli/public-check.cases
             ;;
         4)

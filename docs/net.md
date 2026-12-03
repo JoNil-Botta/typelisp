@@ -6,8 +6,9 @@ Linux and Windows host implementations are separate platform leaves. The
 `stdlib.net_fake` adapter and `stdlib.tests.net_conformance` fixture interface
 exercise the contract without network access, sleeps or external programs.
 
-On Windows x64, import `stdlib.net_windows_udp as udp` and pass
-`(udp.adapter)` to `net.udp-bind`. Each IPv4 or IPv6 UDP owner holds a
+On Windows x64, pass `(net_windows.adapter)` to `net.tcp-stream-connect`,
+`net.tcp-listener-bind` or `net.udp-bind`. The UDP entry point
+`net_windows_udp.adapter` also remains available. Each IPv4 or IPv6 owner holds a
 non-inheritable, nonblocking socket and an independent Winsock startup lease.
 The adapter supports up to 256 simultaneous owners, including duplicates.
 Each duplicate holds a reference to the original socket. The last owner closes
@@ -20,7 +21,12 @@ returned a handle with `HANDLE_FLAG_INHERIT` set despite passing
 shares the verified descriptor within the process, as documented in
 [Shared Sockets](https://learn.microsoft.com/en-us/windows/win32/winsock/shared-sockets-2).
 
-An oversized send reports `MessageTooLarge` with its Winsock code.
+TCP connect checks write and exception readiness and consumes `SO_ERROR`
+before publication. Accept checks the new handle’s inheritance flags. If the
+provider returns an inheritable handle, accept closes it and reports
+`Unavailable`. The listener can accept again.
+
+An oversized UDP send reports `MessageTooLarge` with its Winsock code.
 
 `TcpStream`, `TcpListener` and `UdpSocket` are move-only cleanup owners. Use
 `with` and the corresponding `cleanup-tcp-stream`, `cleanup-tcp-listener` or
@@ -85,7 +91,7 @@ interruption retry. UDP first checks the live connected state with a separately
 counted metadata call; this is not a promise of one total syscall. The preflight
 and data attempt share the budget and do not atomically serialize a concurrent
 reconnect. Wait-capable operations retry only bounded interrupted, would-block
-and spurious-readiness transitions. A UDP adapter can return a host-coded
+and spurious-readiness transitions. A socket adapter can return a host-coded
 `WouldBlock` or `Interrupted` transfer error. Try operations preserve that code.
 Wait-capable transfers retry it under the original limits. Native sockets are permanently nonblocking;
 mutable per-socket nonblocking modes and read/write timeouts are omitted.

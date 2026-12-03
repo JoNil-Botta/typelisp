@@ -5405,13 +5405,7 @@
                             ty
                             backend-state)))))))]
             [(Err message)
-              (let
-                [message-view : compiler_diagnostic.CompilerDiagnostic
-                  (deref message)]
-                (be_state.compiler-backend-instr-error
-                  instr-diag
-                  (compiler_diagnostic.compiler-diagnostic-message
-                    (& message-view))))])))]
+              (be_state.compiler-backend-instr-error-from instr-diag message)])))]
     [_
       (be_state.compiler-backend-instr-error
         instr-diag
@@ -6519,6 +6513,14 @@
 (define (compiler-backend-width-suffix [size : i64]) : String
   (cond [(= size 1) "b"] [(= size 2) "w"] [(= size 4) "l"] [else "q"]))
 
+(define (compiler-backend-size-opt-active?
+  [backend-state : be_state.CompilerBackendState]) : bool
+  (or
+    (be_state.compiler-backend-state-optimize-for-size? backend-state)
+    (be_state.compiler-backend-function-scratch-bool?
+      (be_state.compiler-backend-state-function-state backend-state)
+      be_state.compiler-backend-scratch-bool-cold-size-opt)))
+
 (define (compiler-backend-test-self [size : i64] [reg : (& str)]) : String
   (asm-sfx2 "    test" (& (compiler-backend-width-suffix size)) reg reg))
 
@@ -6527,38 +6529,43 @@
   [mnemonic : String]
   [rhs : (& rhs str)]
   [lhs : String]) : String
-  (let
-    [suffix : String (compiler-backend-width-suffix size)]
-    [test? : bool (string.eq mnemonic "test")]
-    [mask : i64
-      (if (and
-        (string.eq suffix "q")
-        (or test? (string.eq mnemonic "and"))
-        (>= (string.string-length lhs) 3)
-        (<= (string.string-length lhs) 4)
-        (= (string.string-ref lhs 0) '%')
-        (= (string.string-ref lhs 1) 'r')
-        (not (string.eq lhs "%rsp")))
-        (compiler-backend-nonnegative-mask rhs)
-        (- 0 1))]
-    [byte? : bool (and test? (<= 0 mask) (<= mask 127))]
-    [operand : String
-      (if (>= mask 0)
-        (compiler-backend-register-part
-          lhs
-          (if byte?
-            1
-            4))
-        lhs)]
-    (str_cat.str-cat
-      "    "
-      mnemonic
-      (cond [byte? "b"] [(>= mask 0) "l"] [else suffix])
-      " "
-      rhs
-      ", "
-      operand
-      "\n")))
+  (if (and
+    (string.eq mnemonic "cmp")
+    (string.eq rhs "$0")
+    (be_operand.compiler-backend-bare-register? (& lhs)))
+    (compiler-backend-test-self size (& lhs))
+    (let
+      [suffix : String (compiler-backend-width-suffix size)]
+      [test? : bool (string.eq mnemonic "test")]
+      [mask : i64
+        (if (and
+          (string.eq suffix "q")
+          (or test? (string.eq mnemonic "and"))
+          (>= (string.string-length lhs) 3)
+          (<= (string.string-length lhs) 4)
+          (= (string.string-ref lhs 0) '%')
+          (= (string.string-ref lhs 1) 'r')
+          (not (string.eq lhs "%rsp")))
+          (compiler-backend-nonnegative-mask rhs)
+          (- 0 1))]
+      [byte? : bool (and test? (<= 0 mask) (<= mask 127))]
+      [operand : String
+        (if (>= mask 0)
+          (compiler-backend-register-part
+            lhs
+            (if byte?
+              1
+              4))
+          lhs)]
+      (str_cat.str-cat
+        "    "
+        mnemonic
+        (cond [byte? "b"] [(>= mask 0) "l"] [else suffix])
+        " "
+        rhs
+        ", "
+        operand
+        "\n"))))
 
 (define (compiler-backend-setcc-result
   [flags : (& str)]
@@ -6583,7 +6590,11 @@
   [result-reg : (& str)]) : String
   (let
     [flags : String
-      (asm-sfx2 "    cmp" (& (compiler-backend-width-suffix size)) rhs lhs)]
+      (if (and
+        (string.eq (& rhs) "$0")
+        (be_operand.compiler-backend-bare-register? (& lhs)))
+        (compiler-backend-test-self size (& lhs))
+        (asm-sfx2 "    cmp" (& (compiler-backend-width-suffix size)) rhs lhs))]
     (compiler-backend-setcc-result flags setcc result-reg)))
 
 (define (compiler-backend-binop-compare-flags-reg-asm
@@ -6809,7 +6820,7 @@
         (str_cat.str-cat
           (if signed
             (str_cat.str-cat "    cqto\n    idivq " divisor "\n")
-            (str_cat.str-cat "    xorq %rdx, %rdx\n    divq " divisor "\n"))
+            (str_cat.str-cat "    xorl %edx, %edx\n    divq " divisor "\n"))
           (if want-remainder
             "    movq %rdx, %rax\n"
             ""))])))
@@ -7359,25 +7370,30 @@
 ;; Zero is never a candidate in either path.
 (define (compiler-backend-const-hoist-instr-constant
   [type-segment-bases : i64]
-  [instr : (& compiler_ir_types.CompilerIrInstr)]) : i64
+  [instr : (& compiler_ir_types.CompilerIrInstr)]
+  [skip-divmod-magic? : bool]) : i64
   (match instr
     [(BinOp _ op _ rhs ty)
       (if (compiler-backend-const-hoist-divmod-op? op)
-        (match (be_operand.compiler-backend-value-as-i64 rhs)
-          [(Some n)
-            (if (and
-              (=
-                (be_operand.compiler-backend-type-size type-segment-bases ty)
-                8)
-              (compiler-backend-divmod-safe-literal-i64?
-                type-segment-bases
-                n
-                ty))
-              (if (be_facts.compiler-backend-type-signed? type-segment-bases ty)
-                (compiler-backend-const-hoist-signed-magic n)
-                (compiler-backend-const-hoist-unsigned-magic (cast n : u64)))
-              0)]
-          [(None) 0])
+        (if skip-divmod-magic?
+          0
+          (match (be_operand.compiler-backend-value-as-i64 rhs)
+            [(Some n)
+              (if (and
+                (=
+                  (be_operand.compiler-backend-type-size type-segment-bases ty)
+                  8)
+                (compiler-backend-divmod-safe-literal-i64?
+                  type-segment-bases
+                  n
+                  ty))
+                (if (be_facts.compiler-backend-type-signed?
+                  type-segment-bases
+                  ty)
+                  (compiler-backend-const-hoist-signed-magic n)
+                  (compiler-backend-const-hoist-unsigned-magic (cast n : u64)))
+                0)]
+            [(None) 0]))
         (if (and
           (compiler-backend-const-hoist-wide-binop-op? op)
           (= (be_operand.compiler-backend-type-size type-segment-bases ty) 8))
@@ -7783,7 +7799,8 @@
 ;; Cheap prescan: any constant-home candidate anywhere in the function?
 (define (compiler-backend-const-hoist-any-constant?
   [type-segment-bases : i64]
-  [orig : (__tl_dyn-array compiler_ir_types.CompilerIrBlock)]) : bool
+  [orig : (__tl_dyn-array compiler_ir_types.CompilerIrBlock)]
+  [skip-divmod-magic? : bool]) : bool
   (let
     [n : i64 (array-length orig)]
     [b : i64 0]
@@ -7800,7 +7817,8 @@
               (if (=
                 (compiler-backend-const-hoist-instr-constant
                   type-segment-bases
-                  (& (array-ref slots k)))
+                  (& (array-ref slots k))
+                  skip-divmod-magic?)
                 0)
                 unit
                 (set! found true))
@@ -7830,13 +7848,16 @@
     (if (<= count 1)
       empty
       (let
+        [skip-divmod-magic? : bool
+          (compiler-backend-size-opt-active? backend-state)]
         [orig : (__tl_dyn-array compiler_ir_types.CompilerIrBlock)
           (match (be_state.compiler-backend-global-shared-view dense-blocks)
             [(Array seq) seq.slots])]
         (if (not
           (compiler-backend-const-hoist-any-constant?
             type-segment-bases
-            (be_state.compiler-backend-global-shared-view orig)))
+            (be_state.compiler-backend-global-shared-view orig)
+            skip-divmod-magic?))
           empty
           (let
             [ids : backend_label_i64_map.Map
@@ -8071,7 +8092,8 @@
                                       [magic : i64
                                         (compiler-backend-const-hoist-instr-constant
                                           type-segment-bases
-                                          instr)]
+                                          instr
+                                          skip-divmod-magic?)]
                                       [wide? : bool
                                         (compiler-backend-const-hoist-instr-wide?
                                           type-segment-bases
@@ -8511,7 +8533,7 @@
     [mask : u64 (- divisor (cast 1 : u64))]
     (if want-remainder
       (if (= mask (cast 0 : u64))
-        "    xorq %rax, %rax\n"
+        "    xorl %eax, %eax\n"
         ;; M-F: imm32 masks use the immediate form (no constant mov).
         (if (be_operand.compiler-backend-imm32? (cast mask : i64))
           (str_cat.str-cat
@@ -8950,17 +8972,39 @@
             "")
           (compiler-backend-divmod-result-move "%rdx" result-reg))))))
 
+(define (compiler-backend-signed-divisor-uses-magic?
+  [type-segment-bases : i64]
+  [rhs : (& compiler_ir_types.CompilerIrValue)]
+  [ty : (& compiler_ast_types.AstType)]) : bool
+  (match (be_operand.compiler-backend-value-as-i64 rhs)
+    [(Some n)
+      (let
+        [divisor : i64
+          (compiler-backend-normalized-signed-immediate type-segment-bases n ty)]
+        (if (or
+          (= divisor (compiler-backend-i64-min-value))
+          (and (>= divisor (- 0 1)) (<= divisor 1)))
+          false
+          (let
+            [abs-divisor : i64
+              (if (< divisor 0)
+                (- 0 divisor)
+                divisor)]
+            (not (compiler-backend-u64-power-of-two? (cast abs-divisor : u64))))))]
+    [(None) false]))
+
 (define (compiler-backend-signed-constant-divmod-src-asm
   [divisor : i64]
   [want-remainder : bool]
   [scratch-reg : String]
   [src-reg : String]
   [result-reg : String]
-  [hoist : CompilerBackendConstHoistHome]) : be_state.CompilerBackendMaybeAsm
+  [hoist : CompilerBackendConstHoistHome]
+  [compact-divmod? : bool]) : be_state.CompilerBackendMaybeAsm
   (if (= divisor 1)
     (Some
       (if want-remainder
-        (asm2 "    xorq " result-reg result-reg)
+        (compiler-backend-emit-load-i64-immediate 0 result-reg)
         (compiler-backend-divmod-result-move src-reg result-reg)))
     (if (= divisor (compiler-backend-i64-min-value))
       (No)
@@ -8980,14 +9024,28 @@
               scratch-reg
               src-reg
               result-reg)
-            (compiler-backend-signed-magic-divmod-src-asm
-              abs-divisor
-              negative-divisor
-              want-remainder
-              scratch-reg
-              src-reg
-              result-reg
-              hoist)))))))
+            (if compact-divmod?
+              (str_cat.str-cat
+                (compiler-backend-emit-load-i64-absolute
+                  divisor
+                  (string.copy (& scratch-reg)))
+                (compiler-backend-divmod-result-move src-reg "%rax")
+                "    cqto\n    idivq "
+                scratch-reg
+                "\n"
+                (compiler-backend-divmod-result-move
+                  (if want-remainder
+                    "%rdx"
+                    "%rax")
+                  result-reg))
+              (compiler-backend-signed-magic-divmod-src-asm
+                abs-divisor
+                negative-divisor
+                want-remainder
+                scratch-reg
+                src-reg
+                result-reg
+                hoist))))))))
 
 (define (compiler-backend-signed-constant-divmod-strength-asm
   [divisor : i64]
@@ -8995,11 +9053,12 @@
   [scratch-reg : String]
   [dividend-reg : String]
   [mask-reg : String]
-  [hoist : CompilerBackendConstHoistHome]) : be_state.CompilerBackendMaybeAsm
+  [hoist : CompilerBackendConstHoistHome]
+  [compact-divmod? : bool]) : be_state.CompilerBackendMaybeAsm
   (if (= divisor 1)
     (Some
       (if want-remainder
-        "    xorq %rax, %rax\n"
+        "    xorl %eax, %eax\n"
         ""))
     (if (= divisor (compiler-backend-i64-min-value))
       (No)
@@ -9010,42 +9069,48 @@
             (- 0 divisor)
             divisor)]
         [abs-u64 : u64 (cast abs-divisor : u64)]
-        (Some
-          (if (compiler-backend-u64-power-of-two? abs-u64)
+        (if (compiler-backend-u64-power-of-two? abs-u64)
+          (Some
             (compiler-backend-signed-power-divmod-asm
               abs-u64
               negative-divisor
               want-remainder
               scratch-reg
               dividend-reg
-              mask-reg)
-            (compiler-backend-signed-magic-divmod-asm
-              abs-divisor
-              negative-divisor
-              want-remainder
-              scratch-reg
-              dividend-reg
-              mask-reg
-              hoist)))))))
+              mask-reg))
+          (if compact-divmod?
+            (No)
+            (Some
+              (compiler-backend-signed-magic-divmod-asm
+                abs-divisor
+                negative-divisor
+                want-remainder
+                scratch-reg
+                dividend-reg
+                mask-reg
+                hoist))))))))
 
 (define (compiler-backend-unsigned-constant-divmod-strength-asm
   [divisor : u64]
   [want-remainder : bool]
   [scratch-reg : String]
   [dividend-reg : String]
-  [hoist : CompilerBackendConstHoistHome]) : be_state.CompilerBackendMaybeAsm
+  [hoist : CompilerBackendConstHoistHome]
+  [compact-divmod? : bool]) : be_state.CompilerBackendMaybeAsm
   (if (compiler-backend-u64-power-of-two? divisor)
     (Some
       (compiler-backend-unsigned-power-divmod-asm
         divisor
         want-remainder
         scratch-reg))
-    (compiler-backend-unsigned-magic-divmod-asm
-      divisor
-      want-remainder
-      scratch-reg
-      dividend-reg
-      hoist)))
+    (if compact-divmod?
+      (No)
+      (compiler-backend-unsigned-magic-divmod-asm
+        divisor
+        want-remainder
+        scratch-reg
+        dividend-reg
+        hoist))))
 
 (define (compiler-backend-constant-divmod-unguarded-asm
   [type-segment-bases : i64]
@@ -9078,7 +9143,8 @@
   [scratch-reg : String]
   [dividend-reg : String]
   [mask-reg : String]
-  [hoist : CompilerBackendConstHoistHome]) : be_state.CompilerBackendMaybeAsm
+  [hoist : CompilerBackendConstHoistHome]
+  [compact-divmod? : bool]) : be_state.CompilerBackendMaybeAsm
   (cond
     [(not (compiler-backend-divmod-safe-literal-i64? type-segment-bases n ty))
       (No)]
@@ -9100,7 +9166,8 @@
           (be_state.compiler-backend-global-shared-view scratch-reg)
           dividend-reg
           mask-reg
-          hoist)
+          hoist
+          compact-divmod?)
           [(Some asm) (Some asm)]
           [(No)
             (Some
@@ -9119,8 +9186,10 @@
             ty)]
         ;; The 64-bit magic search below assumes divisor < 2^63 so rem*2 cannot
         ;; overflow while generating constants. Wider unsigned literals reduce to
-        ;; a compare because the quotient can only be 0 or 1.
-        (if (compiler-backend-u64-high-bit? divisor)
+        ;; a compare because the quotient can only be 0 or 1, except under
+        ;; compact-divmod? where dividend-reg is omitted (2^63 lowers via
+        ;; power-of-two shift/mask and > 2^63 falls back to unguarded divq).
+        (if (and (not compact-divmod?) (compiler-backend-u64-high-bit? divisor))
           (Some
             (compiler-backend-unsigned-high-bit-divmod-asm
               divisor
@@ -9132,7 +9201,8 @@
             want-remainder
             (be_state.compiler-backend-global-shared-view scratch-reg)
             dividend-reg
-            hoist)
+            hoist
+            compact-divmod?)
             [(Some asm) (Some asm)]
             [(No)
               (Some
@@ -9151,7 +9221,8 @@
   [scratch-reg : String]
   [dividend-reg : String]
   [mask-reg : String]
-  [hoist : CompilerBackendConstHoistHome]) : be_state.CompilerBackendMaybeAsm
+  [hoist : CompilerBackendConstHoistHome]
+  [compact-divmod? : bool]) : be_state.CompilerBackendMaybeAsm
   (match (compiler-backend-constant-divmod-asm
     type-segment-bases
     n
@@ -9160,7 +9231,8 @@
     (be_state.compiler-backend-global-shared-view scratch-reg)
     dividend-reg
     mask-reg
-    hoist)
+    hoist
+    compact-divmod?)
     [(Some asm) (Some asm)]
     [(No)
       (if (and
@@ -9185,7 +9257,8 @@
   [scratch-reg : String]
   [dividend-reg : String]
   [mask-reg : String]
-  [hoist : CompilerBackendConstHoistHome]) : be_state.CompilerBackendMaybeAsm
+  [hoist : CompilerBackendConstHoistHome]
+  [compact-divmod? : bool]) : be_state.CompilerBackendMaybeAsm
   (match (be_operand.compiler-backend-value-as-i64 rhs)
     [(Some n)
       (match op
@@ -9198,7 +9271,8 @@
             scratch-reg
             dividend-reg
             mask-reg
-            hoist)]
+            hoist
+            compact-divmod?)]
         [(or (SafeDiv) (SafeMod))
           (compiler-backend-constant-safe-divmod-asm
             type-segment-bases
@@ -9208,7 +9282,8 @@
             scratch-reg
             dividend-reg
             mask-reg
-            hoist)]
+            hoist
+            compact-divmod?)]
         [_ (No)])]
     [(None) (No)]))
 
@@ -9367,7 +9442,8 @@
   [scratch-reg : String]
   [src-reg : String]
   [result-reg : String]
-  [hoist : CompilerBackendConstHoistHome]) : be_state.CompilerBackendMaybeAsm
+  [hoist : CompilerBackendConstHoistHome]
+  [compact-divmod? : bool]) : be_state.CompilerBackendMaybeAsm
   (match (be_operand.compiler-backend-value-as-i64 rhs)
     [(Some n)
       (compiler-backend-signed-constant-divmod-src-asm
@@ -9376,7 +9452,8 @@
         scratch-reg
         src-reg
         result-reg
-        hoist)]
+        hoist
+        compact-divmod?)]
     [(None) (No)]))
 
 ;; Signed i64 literal divmod uses the clang shape: one materialisation register
@@ -9428,16 +9505,21 @@
   ;; actually a literal div/mod; otherwise ordinals 2-4 do not exist.
   (if (compiler-backend-literal-divmod-shape? op rhs)
     (let
+      [compact-divmod? : bool (compiler-backend-size-opt-active? backend-state)]
       [hoist : CompilerBackendConstHoistHome
         (if at-point?
           (CompilerBackendNoConstHoistHome)
           (compiler-backend-const-hoist-here
             (be_state.compiler-backend-state-function-state backend-state)))]
-      (if (compiler-backend-signed-literal-divisor?
-        type-segment-bases
-        op
-        rhs
-        ty)
+      (if (and
+        (compiler-backend-signed-literal-divisor? type-segment-bases op rhs ty)
+        (not
+          (and
+            compact-divmod?
+            (compiler-backend-signed-divisor-uses-magic?
+              type-segment-bases
+              rhs
+              (& ty)))))
         (let
           [needs-material : bool
             (compiler-backend-divisor-needs-material-register?
@@ -9479,7 +9561,8 @@
             magic
             src
             "%rax"
-            hoist)
+            hoist
+            compact-divmod?)
             [(Some asm) (Some (str_cat.str-cat "    movq %rax, " src "\n" asm))]
             [(No) (No)]))
         (let
@@ -9499,29 +9582,33 @@
             (compiler-backend-divmod-dividend-exclude
               (compiler-backend-register-spelling magic))]
           [dividend : String
-            (compiler-backend-literal-divmod-scratch
-              at-point?
-              dst
-              dividend-excl
-              5
-              hoist
-              false
-              "%r10"
-              backend-state)]
+            (if compact-divmod?
+              ""
+              (compiler-backend-literal-divmod-scratch
+                at-point?
+                dst
+                dividend-excl
+                5
+                hoist
+                false
+                "%r10"
+                backend-state))]
           [mask-excl : (__tl_dyn-array String)
             (compiler-backend-divmod-mask-exclude
               (compiler-backend-register-spelling magic)
               (compiler-backend-register-spelling dividend))]
           [mask : String
-            (compiler-backend-literal-divmod-scratch
-              at-point?
-              dst
-              mask-excl
-              6
-              hoist
-              false
-              "%r9"
-              backend-state)]
+            (if compact-divmod?
+              ""
+              (compiler-backend-literal-divmod-scratch
+                at-point?
+                dst
+                mask-excl
+                6
+                hoist
+                false
+                "%r9"
+                backend-state))]
           (compiler-backend-binop-literal-divmod-asm
             type-segment-bases
             op
@@ -9530,7 +9617,8 @@
             magic
             dividend
             mask
-            hoist))))
+            hoist
+            compact-divmod?))))
     (No)))
 
 ;; Same, but at the current emit point (no dst -- tail-return position). The magic
@@ -12552,6 +12640,14 @@
   [result-ty : compiler_ast_types.AstType]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (let
+    [compact-divmod? : bool (compiler-backend-size-opt-active? backend-state)]
+    [compact-idiv? : bool
+      (and
+        compact-divmod?
+        (compiler-backend-signed-divisor-uses-magic?
+          type-segment-bases
+          (& rhs)
+          operand-ty))]
     [hoist : CompilerBackendConstHoistHome
       (compiler-backend-const-hoist-here
         (be_state.compiler-backend-state-function-state backend-state))]
@@ -12591,15 +12687,17 @@
     [dst-home : String
       (compiler-backend-var-register-home backend-state assignments dst)]
     [direct-rax-src? : bool
-      (and
-        lhs-live-after
-        (not (string.eq lhs-home "%rax"))
-        (not (string.eq lhs-home "%rdx"))
-        (compiler-backend-signed-literal-divmod-direct-rax-src?
-          type-segment-bases
-          op
-          rhs
-          operand-ty))]
+      (or
+        compact-idiv?
+        (and
+          lhs-live-after
+          (not (string.eq lhs-home "%rax"))
+          (not (string.eq lhs-home "%rdx"))
+          (compiler-backend-signed-literal-divmod-direct-rax-src?
+            type-segment-bases
+            op
+            rhs
+            operand-ty)))]
     [own-src? : bool
       (and
         (not direct-rax-src?)
@@ -12614,6 +12712,7 @@
           dst-home))]
     [dst-src? : bool
       (and
+        (not direct-rax-src?)
         (not own-src?)
         (compiler-backend-divmod-src-register? dst-home)
         (not (string.eq dst-home magic))
@@ -12644,7 +12743,9 @@
     [result-reg : String
       (if load-dst-home?
         (if (compiler-backend-binop-wants-remainder? op)
-          (owned_view.compiler-owned-shared-view src)
+          (if compact-idiv?
+            "%rdx"
+            (owned_view.compiler-owned-shared-view src))
           ;; Quotient-only strength reductions honor a requested %rax result;
           ;; staging a spilled store there avoids a fixed-register hop.
           "%rax")
@@ -12664,7 +12765,8 @@
       magic
       src
       (be_state.compiler-backend-global-shared-view result-reg)
-      hoist)
+      hoist
+      compact-divmod?)
       [(Some op-asm)
         (Ok
           (str_cat.str-cat
@@ -12689,6 +12791,14 @@
   [operand-ty : compiler_ast_types.AstType]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (let
+    [compact-divmod? : bool (compiler-backend-size-opt-active? backend-state)]
+    [compact-idiv? : bool
+      (and
+        compact-divmod?
+        (compiler-backend-signed-divisor-uses-magic?
+          type-segment-bases
+          (& rhs)
+          (& operand-ty)))]
     [hoist : CompilerBackendConstHoistHome (CompilerBackendNoConstHoistHome)]
     [needs-material : bool
       (compiler-backend-divisor-needs-material-register?
@@ -12712,6 +12822,7 @@
         lhs)]
     [own-src? : bool
       (and
+        (not compact-idiv?)
         (compiler-backend-divmod-src-register? lhs-home)
         (not
           (compiler-backend-value-live-after-here?
@@ -12725,13 +12836,15 @@
           (be_state.compiler-backend-global-shared-view lhs-home)
           ""))]
     [src : String
-      (if own-src?
-        lhs-home
-        (compiler-backend-scavenge-divmod-src-reg-here
-          (compiler-backend-divmod-dividend-exclude
-            (compiler-backend-register-spelling magic))
-          5
-          backend-state))]
+      (cond
+        [compact-idiv? "%rax"]
+        [own-src? lhs-home]
+        [else
+          (compiler-backend-scavenge-divmod-src-reg-here
+            (compiler-backend-divmod-dividend-exclude
+              (compiler-backend-register-spelling magic))
+            5
+            backend-state)])]
     [load-asm
       (try
         (be_operand.compiler-backend-emit-load-value
@@ -12747,7 +12860,8 @@
       magic
       src
       "%rax"
-      hoist)
+      hoist
+      compact-divmod?)
       [(Some op-asm) (Ok (str_cat.str-cat load-asm op-asm))]
       [(No) (backend-err "backend: signed literal divmod shape unavailable")])))
 
@@ -13642,7 +13756,8 @@
             (be_state.compiler-backend-global-shared-view scav-rhs)
             (be_state.compiler-backend-global-shared-view scav-dividend)
             (be_state.compiler-backend-global-shared-view scav-mask)
-            (CompilerBackendNoConstHoistHome))
+            (CompilerBackendNoConstHoistHome)
+            (compiler-backend-size-opt-active? backend-state))
             [(Some op-asm) (Ok (str_cat.str-cat op-asm store))]
             [(No)
               ;; A variable or non-strength-reducible divisor uses the ordinary
@@ -14808,7 +14923,9 @@
       "test"
       rhs
       lhs)
-    (if (and rhs-zero? (be_facts.compiler-backend-compare-uses-zero-test? op))
+    (if (and
+      (or rhs-zero? (string.eq (& rhs) "$0"))
+      (be_facts.compiler-backend-compare-uses-zero-test? op))
       (if lhs-register?
         (compiler-backend-test-self
           (be_operand.compiler-backend-type-size type-segment-bases ty)
@@ -17027,9 +17144,10 @@
 ;; Thresholds:
 ;; - `-O2` in loop blocks: `>= 64 B` (with `<= 104 B` 2-setup-move copies kept
 ;;   inline to avoid per-iteration setup+call+ret overhead).
-;; - `-O2` outside loops: `>= 56 B` always, and `48..52 B` when setup-cost == 0.
-;; - `-Os` everywhere: `>= 32 B` (subject to per-site byte profitability and
-;;   program-wide multiplicity >= 3 so small binaries never inflate).
+;; - `-O2` outside loops: `>= 56 B` at multiplicity >= 2, and `32..52 B`
+;;   zero-setup copies at multiplicity >= 3.
+;; - `-Os` and `(:cold)` at `-O2`: `>= 32 B` (subject to per-site byte
+;;   profitability and program-wide multiplicity >= 2).
 (define compiler-backend-copy-thunk-loop-min-bytes : i64
   64)
 (define compiler-backend-copy-thunk-min-bytes : i64
@@ -17127,7 +17245,7 @@
 
 (define (compiler-backend-copy-thunk-min-threshold
   [backend-state : be_state.CompilerBackendState]) : i64
-  (if (be_state.compiler-backend-state-optimize-for-size? backend-state)
+  (if (compiler-backend-size-opt-active? backend-state)
     compiler-backend-copy-thunk-size-opt-min-bytes
     (let
       [fn-state : be_state.CompilerBackendFunctionState
@@ -17136,9 +17254,13 @@
         (be_state.compiler-backend-function-state-i64
           fn-state
           be_state.compiler-backend-function-i64-current-block-label)]
-      (if (be_state.compiler-backend-function-loop-block? fn-state cur-label)
-        compiler-backend-copy-thunk-loop-min-bytes
-        compiler-backend-copy-thunk-min-bytes))))
+      (cond
+        [(be_state.compiler-backend-function-loop-block? fn-state cur-label)
+          compiler-backend-copy-thunk-loop-min-bytes]
+        [(be_state.compiler-backend-state-scalar-registers-enabled?
+            backend-state)
+          compiler-backend-copy-thunk-size-opt-min-bytes]
+        [else compiler-backend-copy-thunk-min-bytes]))))
 
 (define (compiler-backend-copy-thunk-applies?
   [remaining : i64]
@@ -17150,13 +17272,18 @@
       (be_state.compiler-backend-function-scratch-i64-array
         fn-state
         be_state.compiler-backend-scratch-i64-array-scavenge-occupied-masks)]
-    [opt-size? : bool
-      (be_state.compiler-backend-state-optimize-for-size? backend-state)]
+    [size-opt? : bool (compiler-backend-size-opt-active? backend-state)]
+    [full-opt? : bool
+      (be_state.compiler-backend-state-scalar-registers-enabled? backend-state)]
     [min-sites : i64
       (cond
         [(>= remaining compiler-backend-copy-thunk-loop-min-bytes) 2]
-        [opt-size? 3]
-        [(>= remaining 56) 8]
+        [size-opt? 2]
+        [(>= remaining 56)
+          (if full-opt?
+            2
+            8)]
+        [full-opt? 3]
         [else 32])]
     (and
       (>= remaining (compiler-backend-copy-thunk-min-threshold backend-state))

@@ -15,8 +15,9 @@ set -eu
 #
 # setup prints a lane job's configuration as KEY=VALUE lines: the gates it
 # owns (for scripts/ci-verify.sh --gates), whether it needs the Linux
-# instruction-count tools or runs the self_compile check, and its
-# build-invariance worker count of four where that gate is planned.
+# instruction-count tools, Linux debug tools, forced Intel SDE tools or runs
+# the self_compile check, and its build-invariance worker count of four where
+# that gate is planned.
 #
 # aggregate is a host's required check. LANES_RESULT is the lane jobs' needs
 # result, DOWNLOADS holds the downloaded lane envelopes, JOBS and ARTIFACTS are
@@ -269,6 +270,15 @@ lane_setup() {
         "$ROOT/scripts/ci-host-tools.tsv" | tr ',' ' '); do
         case ",$_ls_planned," in *",$_ls_gate,"*) _ls_tools=1 ;; esac
     done
+    _ls_debug_tools=0
+    for _ls_gate in $(awk -F '\t' -v h="$_ls_host" '!/^#/ && ($1 == "GDB" || $1 == "DWARF verification tools") && ($2 == "all" || $2 == h) { print $3 }' \
+        "$ROOT/scripts/ci-host-tools.tsv" | tr ',' ' '); do
+        case ",$_ls_planned," in *",$_ls_gate,"*) _ls_debug_tools=1 ;; esac
+    done
+    _ls_sde_tools=0
+    case ",$_ls_planned," in
+        *,stage2-sde-fallback-*) _ls_sde_tools=1 ;;
+    esac
     _ls_self_compile=0
     case ",$_ls_planned," in *",$SELF_COMPILE,"*) _ls_self_compile=1 ;; esac
     # The catalog reservation covers the measured four-worker pool.
@@ -276,8 +286,8 @@ lane_setup() {
     case ",$_ls_planned," in
         *",$BUILD_INVARIANCE,"*) _ls_workers=4 ;;
     esac
-    printf 'lane=%s\ngates=%s\ninstruction_tools=%s\nself_compile=%s\nbuild_invariance_workers=%s\n' \
-        "$1" "$_ls_owned" "$_ls_tools" "$_ls_self_compile" "$_ls_workers"
+    printf 'lane=%s\ngates=%s\ninstruction_tools=%s\ndebug_tools=%s\nsde_tools=%s\nself_compile=%s\nbuild_invariance_workers=%s\n' \
+        "$1" "$_ls_owned" "$_ls_tools" "$_ls_debug_tools" "$_ls_sde_tools" "$_ls_self_compile" "$_ls_workers"
 }
 
 # The latest executed instance of a job: a "Re-run failed jobs" copy keeps

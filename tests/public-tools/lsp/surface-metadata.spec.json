@@ -1,0 +1,16 @@
+{
+  "exit": 0,
+  "stderr_exact": "",
+  "message_checks": [
+    {"raw_contains": "\"diagnostics\":[]"},
+    {"jsonpath_id": 2, "json_contains": "\"newText\":\"(extern (foreign [value : i64]) : i64 (:abi c) (:symbol \\\"foreign_value\\\") (:link-lib \\\"ffi\\\") (:link-search \\\"native\\\") (:link-arg \\\"-Lnative\\\"))\\n\\n(test pending (:timeout-ms 25) (:should-fail \\\"known assertion\\\") unit)\""},
+    {"raw_contains": "parse: unknown extern ABI unsupported"},
+    {"raw_contains": "parse: malformed extern :symbol metadata"},
+    {"raw_contains": "parse: malformed extern :link-lib metadata"},
+    {"raw_contains": "parse: malformed extern :link-search metadata"},
+    {"raw_contains": "parse: malformed extern :link-arg metadata"},
+    {"raw_contains": "parse: test :timeout-ms requires a positive signed 64-bit decimal integer"},
+    {"raw_contains": "parse: test :should-fail rationale must not be empty"},
+    {"jsonpath_id": 3, "jsonpath_result": null}
+  ]
+}

@@ -24,9 +24,9 @@ let_obligation_one_arm_reject|check-fail|tests/safety/let_obligation_one_arm_rej
 let_obligation_match_arm_reject|check-fail|tests/safety/let_obligation_match_arm_reject.tl|-|cleanup obligation of `h` is discharged on only some paths through this match
 let_obligation_and_reject|check-fail|tests/safety/let_obligation_and_reject.tl|-|cleanup obligation of `h` is discharged on only some paths
 let_obligation_outer_loop_break_reject|check-fail|tests/safety/let_obligation_outer_loop_break_reject.tl|-|cleanup obligation of `h` is discharged on only some paths out of this loop
-let_obligation_lost_call_reject|check-fail|tests/safety/let_obligation_lost_call_reject.tl|-|cleanup obligation of `h` is lost where it is moved without being discharged
-let_obligation_lookalike_reject|check-fail|tests/safety/let_obligation_lookalike_reject.tl|-|cleanup obligation of `h` is lost where it is moved without being discharged
-let_obligation_partial_reject|check-fail|tests/safety/let_obligation_partial_reject.tl|-|cleanup obligation of `p` is only partly discharged at the end of its let scope
+let_obligation_lost_call_reject|check-fail|tests/safety/let_obligation_lost_call_reject.tl|-|cleanup obligation of `h` is not discharged at the end of its function
+let_obligation_lookalike_reject|check-fail|tests/safety/let_obligation_lookalike_reject.tl|-|cleanup obligation of `_h` is not discharged at the end of its function
+let_obligation_owned_field_moved_ok|run-exit|tests/safety/let_obligation_owned_field_moved_ok.tl|0|-
 let_obligation_double_reject|check-fail|tests/safety/let_obligation_double_reject.tl|-|use of moved value `h`
 let_obligation_value_tails_ok|run-exit|tests/safety/let_obligation_value_tails_ok.tl|42|-
 let_obligation_never_arm_ok|run-exit|tests/safety/let_obligation_never_arm_ok.tl|42|-

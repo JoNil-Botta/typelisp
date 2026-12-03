@@ -1,4 +1,5 @@
-;; A same-shaped function is not the declared cleanup function.
+;; A same-shaped function is not the declared cleanup function: its parameter
+;; takes the obligation over and must discharge it itself.
 (define (close-fd [_fd : i64]) : unit
   unit)
 

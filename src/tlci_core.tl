@@ -15,10 +15,6 @@
 (import compiler_intern as ci)
 (import read as reader)
 
-(defmacro (tlci-host-callback-name-shared-view [place : Expr]) : Expr
-  `(unsafe
-    (ptr-read (ptr-addr-of ,place))))
-
 (define (tlci-symbol-text [name-id : ci.InternSyntaxId]) : String
   (reader.symbol-text-for-syntax-id name-id))
 
@@ -492,10 +488,6 @@
   3)
 (define tlci-image-entry-symbol : String
   "tlci_image_entry")
-
-(define (tlci-image-entry-symbol-shared-view) : String
-  (tlci-host-callback-name-shared-view tlci-image-entry-symbol))
-
 (define tlci-image-entry-param-count : i64
   2)
 (define tlci-image-entry-success : i64
@@ -1278,9 +1270,6 @@
 (define tlci-macro-table-symbol : String
   "tlci_macro_table")
 
-(define (tlci-macro-table-symbol-shared-view) : String
-  (tlci-host-callback-name-shared-view tlci-macro-table-symbol))
-
 (defstruct TlciNativePackageInput
   (rodata (__tl_dyn-array u8))
   (code (__tl_dyn-array u8))
@@ -1443,9 +1432,7 @@
               tlci-callback-abi-version
               compiler-build-hash
               (owned_view.compiler-owned-reference-shared-view metadata)
-              (clone.deep
-                (owned_view.compiler-owned-reference-shared-view
-                  (& input.rodata)))
+              (tlci-copy-bytes (& input.rodata))
               (tlci-native-package-extend-code input)
               (tlci-native-package-fixups input)
               (tlci-native-package-entries input)
@@ -1596,6 +1583,35 @@
       twice)))
 
 ;; Extend `hash` (< p) over bytes [start, end).
+;; Keep the eight-byte polynomial inline for the independent hash lanes.
+(defmacro (tlci-hash-word [bytes : Expr] [index : Expr] [offset : Expr]) : Expr
+  (match offset
+    [(comptime.Expr.Int delta)
+      (let
+        [b0 : Expr
+          `(tlci-byte-at ,bytes (+ ,index ,(comptime.expr-int (+ delta 0))))]
+        [b1 : Expr
+          `(tlci-byte-at ,bytes (+ ,index ,(comptime.expr-int (+ delta 1))))]
+        [b2 : Expr
+          `(tlci-byte-at ,bytes (+ ,index ,(comptime.expr-int (+ delta 2))))]
+        [b3 : Expr
+          `(tlci-byte-at ,bytes (+ ,index ,(comptime.expr-int (+ delta 3))))]
+        [b4 : Expr
+          `(tlci-byte-at ,bytes (+ ,index ,(comptime.expr-int (+ delta 4))))]
+        [b5 : Expr
+          `(tlci-byte-at ,bytes (+ ,index ,(comptime.expr-int (+ delta 5))))]
+        [b6 : Expr
+          `(tlci-byte-at ,bytes (+ ,index ,(comptime.expr-int (+ delta 6))))]
+        [b7 : Expr
+          `(tlci-byte-at ,bytes (+ ,index ,(comptime.expr-int (+ delta 7))))]
+        `(let
+          [a : i64 (+ (* ,b0 131) ,b1)]
+          [b : i64 (+ (* ,b2 131) ,b3)]
+          [c : i64 (+ (* ,b4 131) ,b5)]
+          [d : i64 (+ (* ,b6 131) ,b7)]
+          (+ (* (+ (* a 17161) b) 294499921) (+ (* c 17161) d))))]
+    [_ (comptime-error "expected a hash lane offset")]))
+
 (define (tlci-hash-extend
   [bytes : (& bytes (__tl_dyn-array u8))]
   [hash : i64]
@@ -1628,78 +1644,16 @@
         [h3 : i64 h]
         (while (<= i (- limit 32))
           (let
-            [a : i64
-              (+ (* (tlci-byte-at bytes i) 131) (tlci-byte-at bytes (+ i 1)))]
-            [b : i64
-              (+
-                (* (tlci-byte-at bytes (+ i 2)) 131)
-                (tlci-byte-at bytes (+ i 3)))]
-            [c : i64
-              (+
-                (* (tlci-byte-at bytes (+ i 4)) 131)
-                (tlci-byte-at bytes (+ i 5)))]
-            [d : i64
-              (+
-                (* (tlci-byte-at bytes (+ i 6)) 131)
-                (tlci-byte-at bytes (+ i 7)))]
-            [t : i64 (+ (* (+ (* a 17161) b) 294499921) (+ (* c 17161) d))]
+            [t : i64 (tlci-hash-word bytes i 0)]
             (set! h0 (tlci-hash-reduce (+ (* h0 938964152) t))))
           (let
-            [a : i64
-              (+
-                (* (tlci-byte-at bytes (+ i 8)) 131)
-                (tlci-byte-at bytes (+ i 9)))]
-            [b : i64
-              (+
-                (* (tlci-byte-at bytes (+ i 10)) 131)
-                (tlci-byte-at bytes (+ i 11)))]
-            [c : i64
-              (+
-                (* (tlci-byte-at bytes (+ i 12)) 131)
-                (tlci-byte-at bytes (+ i 13)))]
-            [d : i64
-              (+
-                (* (tlci-byte-at bytes (+ i 14)) 131)
-                (tlci-byte-at bytes (+ i 15)))]
-            [t : i64 (+ (* (+ (* a 17161) b) 294499921) (+ (* c 17161) d))]
+            [t : i64 (tlci-hash-word bytes i 8)]
             (set! h1 (tlci-hash-reduce (+ (* h1 938964152) t))))
           (let
-            [a : i64
-              (+
-                (* (tlci-byte-at bytes (+ i 16)) 131)
-                (tlci-byte-at bytes (+ i 17)))]
-            [b : i64
-              (+
-                (* (tlci-byte-at bytes (+ i 18)) 131)
-                (tlci-byte-at bytes (+ i 19)))]
-            [c : i64
-              (+
-                (* (tlci-byte-at bytes (+ i 20)) 131)
-                (tlci-byte-at bytes (+ i 21)))]
-            [d : i64
-              (+
-                (* (tlci-byte-at bytes (+ i 22)) 131)
-                (tlci-byte-at bytes (+ i 23)))]
-            [t : i64 (+ (* (+ (* a 17161) b) 294499921) (+ (* c 17161) d))]
+            [t : i64 (tlci-hash-word bytes i 16)]
             (set! h2 (tlci-hash-reduce (+ (* h2 938964152) t))))
           (let
-            [a : i64
-              (+
-                (* (tlci-byte-at bytes (+ i 24)) 131)
-                (tlci-byte-at bytes (+ i 25)))]
-            [b : i64
-              (+
-                (* (tlci-byte-at bytes (+ i 26)) 131)
-                (tlci-byte-at bytes (+ i 27)))]
-            [c : i64
-              (+
-                (* (tlci-byte-at bytes (+ i 28)) 131)
-                (tlci-byte-at bytes (+ i 29)))]
-            [d : i64
-              (+
-                (* (tlci-byte-at bytes (+ i 30)) 131)
-                (tlci-byte-at bytes (+ i 31)))]
-            [t : i64 (+ (* (+ (* a 17161) b) 294499921) (+ (* c 17161) d))]
+            [t : i64 (tlci-hash-word bytes i 24)]
             (set! h3 (tlci-hash-reduce (+ (* h3 938964152) t))))
           (+= i 32))
         (set!
@@ -1719,15 +1673,7 @@
         ;; Pair adjacent bytes, then pairs of pairs. This is the same
         ;; eight-byte polynomial with three dependent multiplies instead
         ;; of seven; 131^2 and 131^4 both fit signed immediate operands.
-        [a : i64
-          (+ (* (tlci-byte-at bytes i) 131) (tlci-byte-at bytes (+ i 1)))]
-        [b : i64
-          (+ (* (tlci-byte-at bytes (+ i 2)) 131) (tlci-byte-at bytes (+ i 3)))]
-        [c : i64
-          (+ (* (tlci-byte-at bytes (+ i 4)) 131) (tlci-byte-at bytes (+ i 5)))]
-        [d : i64
-          (+ (* (tlci-byte-at bytes (+ i 6)) 131) (tlci-byte-at bytes (+ i 7)))]
-        [t : i64 (+ (* (+ (* a 17161) b) 294499921) (+ (* c 17161) d))]
+        [t : i64 (tlci-hash-word bytes i 0)]
         [x : i64 (+ (* h tlci-hash-step-8) t)]
         [once : i64 (+ (bit-and x tlci-hash-modulus) (shr x 31))]
         [twice : i64 (+ (bit-and once tlci-hash-modulus) (shr once 31))]
@@ -2125,9 +2071,6 @@
         (+= index 1)))
     valid))
 
-(define (tlci-spmd-result-valid? [result : (& result str)]) : bool
-  (or (string.eq result "unit") (string.eq result "u") (string.eq result "v")))
-
 (define (tlci-spmd-specialization-validation-error
   [specialization : TlciSpmdSpecialization]
   [param-count : i64]) : String
@@ -2164,7 +2107,11 @@
         "tlci metadata: specialization args must contain only `u` and `v`"]
       [(not (= (tlci-string-length args) param-count))
         "tlci metadata: specialization args length must equal signature parameter count"]
-      [(not (tlci-spmd-result-valid? result))
+      [(not
+          (or
+            (string.eq result "unit")
+            (string.eq result "u")
+            (string.eq result "v")))
         "tlci metadata: specialization result must be `unit`, `u`, or `v`"]
       [(not
           (or
@@ -2323,312 +2270,169 @@
         (+= index 1)))
     error))
 
-(define (tlci-spmd-specialization-fields
-  [fields : (& program (Slice reader.SpannedSexpr))]
-  [abi : String]
-  [has-abi : bool]
-  [backend : String]
-  [has-backend : bool]
-  [lanes : i64]
-  [has-lanes : bool]
-  [args : String]
-  [has-args : bool]
-  [result : String]
-  [has-result : bool]
-  [index-param : i64]
-  [has-index-param : bool]
-  [symbol : String]
-  [has-symbol : bool]) : ResultTlciSpmdSpecialization
-  (match fields
-    [(slice)
-      (cond
-        [(not has-abi)
-          (Err "tlci metadata: specialization missing required field `abi`")]
-        [(not has-backend)
-          (Err "tlci metadata: specialization missing required field `backend`")]
-        [(not has-lanes)
-          (Err "tlci metadata: specialization missing required field `lanes`")]
-        [(not has-args)
-          (Err "tlci metadata: specialization missing required field `args`")]
-        [(not has-result)
-          (Err "tlci metadata: specialization missing required field `result`")]
-        [(not has-index-param)
-          (Err
-            "tlci metadata: specialization missing required field `index-param`")]
-        [(not has-symbol)
-          (Err "tlci metadata: specialization missing required field `symbol`")]
-        [else
-          (Ok
-            (TlciSpmdSpecialization
-              abi
-              backend
-              lanes
-              args
-              result
-              index-param
-              symbol))])]
-    [(slice field & rest)
-      (match (reader.sexpr-view field)
-        [(List (slice (Sym fname _) & ftail))
-          (cond
-            [(string.eq (tlci-symbol-text fname) "abi")
-              (if has-abi
-                (Err "tlci metadata: duplicate specialization field `abi`")
-                (let
-                  [value
-                    (try
-                      (tlci-field-string-value ftail (tlci-symbol-text fname)))]
-                  (tlci-spmd-specialization-fields
-                    rest
-                    value
-                    true
-                    backend
-                    has-backend
-                    lanes
-                    has-lanes
-                    args
-                    has-args
-                    result
-                    has-result
-                    index-param
-                    has-index-param
-                    symbol
-                    has-symbol)))]
-            [(string.eq (tlci-symbol-text fname) "backend")
-              (if has-backend
-                (Err "tlci metadata: duplicate specialization field `backend`")
-                (let
-                  [value
-                    (try
-                      (tlci-field-string-value ftail (tlci-symbol-text fname)))]
-                  (tlci-spmd-specialization-fields
-                    rest
-                    abi
-                    has-abi
-                    value
-                    true
-                    lanes
-                    has-lanes
-                    args
-                    has-args
-                    result
-                    has-result
-                    index-param
-                    has-index-param
-                    symbol
-                    has-symbol)))]
-            [(string.eq (tlci-symbol-text fname) "lanes")
-              (if has-lanes
-                (Err "tlci metadata: duplicate specialization field `lanes`")
-                (let
-                  [value
-                    (try (tlci-field-i64-value ftail (tlci-symbol-text fname)))]
-                  (tlci-spmd-specialization-fields
-                    rest
-                    abi
-                    has-abi
-                    backend
-                    has-backend
-                    value
-                    true
-                    args
-                    has-args
-                    result
-                    has-result
-                    index-param
-                    has-index-param
-                    symbol
-                    has-symbol)))]
-            [(string.eq (tlci-symbol-text fname) "args")
-              (if has-args
-                (Err "tlci metadata: duplicate specialization field `args`")
-                (let
-                  [value
-                    (try
-                      (tlci-field-string-value ftail (tlci-symbol-text fname)))]
-                  (tlci-spmd-specialization-fields
-                    rest
-                    abi
-                    has-abi
-                    backend
-                    has-backend
-                    lanes
-                    has-lanes
-                    value
-                    true
-                    result
-                    has-result
-                    index-param
-                    has-index-param
-                    symbol
-                    has-symbol)))]
-            [(string.eq (tlci-symbol-text fname) "result")
-              (if has-result
-                (Err "tlci metadata: duplicate specialization field `result`")
-                (let
-                  [value
-                    (try
-                      (tlci-field-string-value ftail (tlci-symbol-text fname)))]
-                  (tlci-spmd-specialization-fields
-                    rest
-                    abi
-                    has-abi
-                    backend
-                    has-backend
-                    lanes
-                    has-lanes
-                    args
-                    has-args
-                    value
-                    true
-                    index-param
-                    has-index-param
-                    symbol
-                    has-symbol)))]
-            [(string.eq (tlci-symbol-text fname) "index-param")
-              (if has-index-param
-                (Err
-                  "tlci metadata: duplicate specialization field `index-param`")
-                (let
-                  [value
-                    (try (tlci-field-i64-value ftail (tlci-symbol-text fname)))]
-                  (tlci-spmd-specialization-fields
-                    rest
-                    abi
-                    has-abi
-                    backend
-                    has-backend
-                    lanes
-                    has-lanes
-                    args
-                    has-args
-                    result
-                    has-result
-                    value
-                    true
-                    symbol
-                    has-symbol)))]
-            [(string.eq (tlci-symbol-text fname) "symbol")
-              (if has-symbol
-                (Err "tlci metadata: duplicate specialization field `symbol`")
-                (let
-                  [value
-                    (try
-                      (tlci-field-string-value ftail (tlci-symbol-text fname)))]
-                  (tlci-spmd-specialization-fields
-                    rest
-                    abi
-                    has-abi
-                    backend
-                    has-backend
-                    lanes
-                    has-lanes
-                    args
-                    has-args
-                    result
-                    has-result
-                    index-param
-                    has-index-param
-                    value
-                    true)))]
-            [else
-              (Err
-                (str_cat.str-cat
-                  "tlci metadata: unknown specialization field `"
-                  (tlci-symbol-text fname)
-                  "`"))])]
-        [(List (slice _ & _))
-          (Err "tlci metadata: specialization fields must start with a name")]
-        [_ (Err "tlci metadata: specialization fields must be lists")])]))
+(defmacro (tlci-read-metadata-field!
+  [label : Expr]
+  [seen : Expr]
+  [value : Expr]
+  [parsed : Expr]) : Expr
+  `(begin
+    (when ,seen (return (Err ,label)))
+    (set! ,value (try ,parsed))
+    (set! ,seen true)))
 
 (define (tlci-spmd-specialization-from-field
-  [fields : (& program (Slice reader.SpannedSexpr))]) : ResultTlciSpmdSpecialization
-  (tlci-spmd-specialization-fields
-    fields
-    ""
-    false
-    ""
-    false
-    0
-    false
-    ""
-    false
-    ""
-    false
-    0
-    false
-    ""
-    false))
+  [fields : (& (Slice reader.SpannedSexpr))]) : ResultTlciSpmdSpecialization
+  (let
+    [abi : String ""]
+    [has-abi : bool false]
+    [backend : String ""]
+    [has-backend : bool false]
+    [lanes : i64 0]
+    [has-lanes : bool false]
+    [args : String ""]
+    [has-args : bool false]
+    [result : String ""]
+    [has-result : bool false]
+    [index-param : i64 0]
+    [has-index-param : bool false]
+    [symbol : String ""]
+    [has-symbol : bool false]
+    (for [index (iterator.range 0 (length fields))]
+      (match (reader.sexpr-view (array-ref fields index))
+        [(List (slice (Sym fname _) & ftail))
+          (let
+            [name : String (tlci-symbol-text fname)]
+            (match name
+              ["abi"
+                (tlci-read-metadata-field!
+                  "tlci metadata: duplicate specialization field `abi`"
+                  has-abi
+                  abi
+                  (tlci-field-string-value ftail name))]
+              ["backend"
+                (tlci-read-metadata-field!
+                  "tlci metadata: duplicate specialization field `backend`"
+                  has-backend
+                  backend
+                  (tlci-field-string-value ftail name))]
+              ["lanes"
+                (tlci-read-metadata-field!
+                  "tlci metadata: duplicate specialization field `lanes`"
+                  has-lanes
+                  lanes
+                  (tlci-field-i64-value ftail name))]
+              ["args"
+                (tlci-read-metadata-field!
+                  "tlci metadata: duplicate specialization field `args`"
+                  has-args
+                  args
+                  (tlci-field-string-value ftail name))]
+              ["result"
+                (tlci-read-metadata-field!
+                  "tlci metadata: duplicate specialization field `result`"
+                  has-result
+                  result
+                  (tlci-field-string-value ftail name))]
+              ["index-param"
+                (tlci-read-metadata-field!
+                  "tlci metadata: duplicate specialization field `index-param`"
+                  has-index-param
+                  index-param
+                  (tlci-field-i64-value ftail name))]
+              ["symbol"
+                (tlci-read-metadata-field!
+                  "tlci metadata: duplicate specialization field `symbol`"
+                  has-symbol
+                  symbol
+                  (tlci-field-string-value ftail name))]
+              [_
+                (return
+                  (Err
+                    (str_cat.str-cat
+                      "tlci metadata: unknown specialization field `"
+                      name
+                      "`")))]))]
+        [(List (slice _ & _))
+          (return
+            (Err "tlci metadata: specialization fields must start with a name"))]
+        [_ (return (Err "tlci metadata: specialization fields must be lists"))]))
+    (cond
+      [(not has-abi)
+        (Err "tlci metadata: specialization missing required field `abi`")]
+      [(not has-backend)
+        (Err "tlci metadata: specialization missing required field `backend`")]
+      [(not has-lanes)
+        (Err "tlci metadata: specialization missing required field `lanes`")]
+      [(not has-args)
+        (Err "tlci metadata: specialization missing required field `args`")]
+      [(not has-result)
+        (Err "tlci metadata: specialization missing required field `result`")]
+      [(not has-index-param)
+        (Err
+          "tlci metadata: specialization missing required field `index-param`")]
+      [(not has-symbol)
+        (Err "tlci metadata: specialization missing required field `symbol`")]
+      [else
+        (Ok
+          (TlciSpmdSpecialization
+            abi
+            backend
+            lanes
+            args
+            result
+            index-param
+            symbol))])))
 
 (define (tlci-spmd-helper-fields
-  [fields : (& program (Slice reader.SpannedSexpr))]
-  [name : String]
-  [has-name : bool]
-  [signature : String]
-  [has-signature : bool]
-  [specializations : TlciSpmdSpecializations]) : ResultTlciSpmdCallable
-  (match fields
-    [(slice)
-      (cond
-        [(not has-name)
-          (Err "tlci metadata: helper missing required field `name`")]
-        [(not has-signature)
-          (Err "tlci metadata: helper missing required field `signature`")]
-        [else (Ok (TlciSpmdCallable name signature specializations))])]
-    [(slice field & rest)
-      (match (reader.sexpr-view field)
-        [(List (slice (Sym fname _) & ftail))
-          (cond
-            [(string.eq (tlci-symbol-text fname) "name")
-              (if has-name
-                (Err "tlci metadata: duplicate helper field `name`")
-                (let
-                  [value
-                    (try
-                      (tlci-field-string-value ftail (tlci-symbol-text fname)))]
-                  (tlci-spmd-helper-fields
-                    rest
-                    value
-                    true
-                    signature
-                    has-signature
-                    specializations)))]
-            [(string.eq (tlci-symbol-text fname) "signature")
-              (if has-signature
-                (Err "tlci metadata: duplicate helper field `signature`")
-                (let
-                  [value
-                    (try
-                      (tlci-field-string-value ftail (tlci-symbol-text fname)))]
-                  (tlci-spmd-helper-fields
-                    rest
-                    name
-                    has-name
-                    value
-                    true
-                    specializations)))]
-            [(string.eq (tlci-symbol-text fname) "specialization")
-              (let
-                [specialization
-                  (try (tlci-spmd-specialization-from-field ftail))]
-                (tlci-spmd-helper-fields
-                  rest
-                  name
+  [fields : (& (Slice reader.SpannedSexpr))]
+  [existing : TlciSpmdSpecializations]) : ResultTlciSpmdCallable
+  (let
+    [name : String ""]
+    [has-name : bool false]
+    [signature : String ""]
+    [has-signature : bool false]
+    [specializations : TlciSpmdSpecializations existing]
+    (for [index (iterator.range 0 (length fields))]
+      (match (reader.sexpr-view (array-ref fields index))
+        [(List (slice (Sym field-id _) & ftail))
+          (let
+            [field-name : String (tlci-symbol-text field-id)]
+            (match field-name
+              ["name"
+                (tlci-read-metadata-field!
+                  "tlci metadata: duplicate helper field `name`"
                   has-name
-                  signature
+                  name
+                  (tlci-field-string-value ftail field-name))]
+              ["signature"
+                (tlci-read-metadata-field!
+                  "tlci metadata: duplicate helper field `signature`"
                   has-signature
-                  (tlci-spmd-specializations-push
-                    specializations
-                    (& specialization))))]
-            [else
-              (Err
-                (str_cat.str-cat
-                  "tlci metadata: unknown helper field `"
-                  (tlci-symbol-text fname)
-                  "`"))])]
+                  signature
+                  (tlci-field-string-value ftail field-name))]
+              ["specialization"
+                (let
+                  [specialization
+                    (try (tlci-spmd-specialization-from-field ftail))]
+                  (tlci-spmd-specializations-push!
+                    (&mut specializations)
+                    (& specialization)))]
+              [_
+                (return
+                  (Err
+                    (str_cat.str-cat
+                      "tlci metadata: unknown helper field `"
+                      field-name
+                      "`")))]))]
         [(List (slice _ & _))
-          (Err "tlci metadata: helper fields must start with a name")]
-        [_ (Err "tlci metadata: helper fields must be lists")])]))
+          (return (Err "tlci metadata: helper fields must start with a name"))]
+        [_ (return (Err "tlci metadata: helper fields must be lists"))]))
+    (cond
+      [(not has-name)
+        (Err "tlci metadata: helper missing required field `name`")]
+      [(not has-signature)
+        (Err "tlci metadata: helper missing required field `signature`")]
+      [else (Ok (TlciSpmdCallable name signature specializations))])))
 
 (define (tlci-spmd-helper-from-form [form : reader.SpannedSexpr]) : ResultTlciSpmdCallable
   (match (reader.sexpr-view form)
@@ -2638,10 +2442,6 @@
           [field-count : i64 (tlci-sexpr-list-length rest)]
           (tlci-spmd-helper-fields
             rest
-            ""
-            false
-            ""
-            false
             (tlci-spmd-specializations-with-capacity
               (if (< field-count 0)
                 0
@@ -2678,150 +2478,123 @@
           0
           field-count)))))
 
-(define (tlci-package-fields
-  [fields : (& program (Slice reader.SpannedSexpr))]
-  [name : String]
-  [has-name : bool]
-  [version : String]
-  [has-version : bool]) : ResultTlciMetadata
-  (match fields
-    [(slice)
-      (cond
-        [(not has-name)
-          (Err "tlci metadata: package missing required field `name`")]
-        [(not has-version)
-          (Err "tlci metadata: package missing required field `version`")]
-        [(string.eq name "")
-          (Err "tlci metadata: package name must not be empty")]
-        [(string.eq version "")
-          (Err "tlci metadata: package version must not be empty")]
-        [else
-          (Ok
-            (TlciMetadata
-              (string.copy (& tlci-metadata-version))
-              name
-              version
-              (tlci-spmd-callables-empty)))])]
-    [(slice field & rest)
-      (match (reader.sexpr-view field)
-        [(List (slice (Sym fname _) & ftail))
-          (if (string.eq (tlci-symbol-text fname) "name")
-            (if has-name
-              (Err "tlci metadata: duplicate package field `name`")
-              (let
-                [value
-                  (try (tlci-field-string-value ftail (tlci-symbol-text fname)))]
-                (tlci-package-fields rest value true version has-version)))
-            (if (string.eq (tlci-symbol-text fname) "version")
-              (if has-version
-                (Err "tlci metadata: duplicate package field `version`")
-                (let
-                  [value
-                    (try
-                      (tlci-field-string-value ftail (tlci-symbol-text fname)))]
-                  (tlci-package-fields rest name has-name value true)))
-              (Err
-                (str_cat.str-cat
-                  "tlci metadata: unknown package field `"
-                  (tlci-symbol-text fname)
-                  "`"))))]
+(define (tlci-package-fields [fields : (& (Slice reader.SpannedSexpr))]) : ResultTlciMetadata
+  (let
+    [name : String ""]
+    [has-name : bool false]
+    [version : String ""]
+    [has-version : bool false]
+    (for [index (iterator.range 0 (length fields))]
+      (match (reader.sexpr-view (array-ref fields index))
+        [(List (slice (Sym field-id _) & ftail))
+          (let
+            [field-name : String (tlci-symbol-text field-id)]
+            (match field-name
+              ["name"
+                (tlci-read-metadata-field!
+                  "tlci metadata: duplicate package field `name`"
+                  has-name
+                  name
+                  (tlci-field-string-value ftail field-name))]
+              ["version"
+                (tlci-read-metadata-field!
+                  "tlci metadata: duplicate package field `version`"
+                  has-version
+                  version
+                  (tlci-field-string-value ftail field-name))]
+              [_
+                (return
+                  (Err
+                    (str_cat.str-cat
+                      "tlci metadata: unknown package field `"
+                      field-name
+                      "`")))]))]
         [(List (slice _ & _))
-          (Err "tlci metadata: package fields must start with a name")]
-        [_ (Err "tlci metadata: package fields must be lists")])]))
+          (return (Err "tlci metadata: package fields must start with a name"))]
+        [_ (return (Err "tlci metadata: package fields must be lists"))]))
+    (cond
+      [(not has-name)
+        (Err "tlci metadata: package missing required field `name`")]
+      [(not has-version)
+        (Err "tlci metadata: package missing required field `version`")]
+      [(string.eq name "")
+        (Err "tlci metadata: package name must not be empty")]
+      [(string.eq version "")
+        (Err "tlci metadata: package version must not be empty")]
+      [else
+        (Ok
+          (TlciMetadata
+            (string.copy (& tlci-metadata-version))
+            name
+            version
+            (tlci-spmd-callables-empty)))])))
 
-(define (tlci-package-from-field
-  [ftail : (& program (Slice reader.SpannedSexpr))]) : ResultTlciMetadata
-  (tlci-package-fields ftail "" false "" false))
-
-(define (tlci-metadata-fields
-  [fields : (& program (Slice reader.SpannedSexpr))]
-  [version : String]
-  [has-version : bool]
-  [package-name : String]
-  [package-version : String]
-  [has-package : bool]
-  [spmd-callables : TlciSpmdCallables]
-  [has-spmd-callables : bool]) : ResultTlciMetadata
-  (match fields
-    [(slice)
-      (cond
-        [(not has-version)
-          (Err "tlci metadata: missing required field `version`")]
-        [(not
-            (or
-              (string.eq version tlci-metadata-version)
-              (string.eq version tlci-metadata-version-v2)))
-          (Err
-            (str_cat.str-cat "tlci metadata: unsupported version `" version "`"))]
-        [(not has-package)
-          (Err "tlci metadata: missing required field `package`")]
-        [(and (string.eq version tlci-metadata-version) has-spmd-callables)
-          (Err "tlci metadata: field `spmd-callables` requires version `v2`")]
-        [(not
-            (string.eq
-              (tlci-spmd-callables-validation-error (& spmd-callables))
-              ""))
-          (Err (tlci-spmd-callables-validation-error (& spmd-callables)))]
-        [else
-          (Ok
-            (TlciMetadata version package-name package-version spmd-callables))])]
-    [(slice field & rest)
-      (match (reader.sexpr-view field)
-        [(List (slice (Sym fname _) & ftail))
-          (cond
-            [(string.eq (tlci-symbol-text fname) "version")
-              (if has-version
-                (Err "tlci metadata: duplicate field `version`")
+(define (tlci-metadata-fields [fields : (& (Slice reader.SpannedSexpr))]) : ResultTlciMetadata
+  (let
+    [version : String ""]
+    [has-version : bool false]
+    [package-name : String ""]
+    [package-version : String ""]
+    [has-package : bool false]
+    [spmd-callables : TlciSpmdCallables (tlci-spmd-callables-empty)]
+    [has-spmd-callables : bool false]
+    (for [index (iterator.range 0 (length fields))]
+      (match (reader.sexpr-view (array-ref fields index))
+        [(List (slice (Sym field-id _) & ftail))
+          (let
+            [field-name : String (tlci-symbol-text field-id)]
+            (match field-name
+              ["version"
+                (tlci-read-metadata-field!
+                  "tlci metadata: duplicate field `version`"
+                  has-version
+                  version
+                  (tlci-field-string-value ftail field-name))]
+              ["package"
+                (when
+                  has-package
+                  (return (Err "tlci metadata: duplicate field `package`")))
                 (let
-                  [value
-                    (try
-                      (tlci-field-string-value ftail (tlci-symbol-text fname)))]
-                  (tlci-metadata-fields
-                    rest
-                    value
-                    true
-                    package-name
-                    package-version
-                    has-package
-                    spmd-callables
-                    has-spmd-callables)))]
-            [(string.eq (tlci-symbol-text fname) "package")
-              (if has-package
-                (Err "tlci metadata: duplicate field `package`")
-                (let
-                  [parsed (try (tlci-package-from-field ftail))]
-                  (tlci-metadata-fields
-                    rest
-                    version
-                    has-version
-                    parsed.package-name
-                    parsed.package-version
-                    true
-                    spmd-callables
-                    has-spmd-callables)))]
-            [(string.eq (tlci-symbol-text fname) "spmd-callables")
-              (if has-spmd-callables
-                (Err "tlci metadata: duplicate field `spmd-callables`")
-                (let
-                  [parsed (try (tlci-spmd-callables-from-field ftail))]
-                  (tlci-metadata-fields
-                    rest
-                    version
-                    has-version
-                    package-name
-                    package-version
-                    has-package
-                    parsed
-                    true)))]
-            [else
-              (Err
-                (str_cat.str-cat
-                  "tlci metadata: unknown field `"
-                  (tlci-symbol-text fname)
-                  "`"))])]
+                  [parsed (try (tlci-package-fields ftail))]
+                  (set! package-name parsed.package-name)
+                  (set! package-version parsed.package-version)
+                  (set! has-package true))]
+              ["spmd-callables"
+                (tlci-read-metadata-field!
+                  "tlci metadata: duplicate field `spmd-callables`"
+                  has-spmd-callables
+                  spmd-callables
+                  (tlci-spmd-callables-from-field ftail))]
+              [_
+                (return
+                  (Err
+                    (str_cat.str-cat
+                      "tlci metadata: unknown field `"
+                      field-name
+                      "`")))]))]
         [(List (slice _ & _))
-          (Err "tlci metadata: fields must start with a field name")]
-        [_ (Err "tlci metadata: fields must be lists")])]))
+          (return (Err "tlci metadata: fields must start with a field name"))]
+        [_ (return (Err "tlci metadata: fields must be lists"))]))
+    (cond
+      [(not has-version)
+        (Err "tlci metadata: missing required field `version`")]
+      [(not
+          (or
+            (string.eq version tlci-metadata-version)
+            (string.eq version tlci-metadata-version-v2)))
+        (Err
+          (str_cat.str-cat "tlci metadata: unsupported version `" version "`"))]
+      [(not has-package)
+        (Err "tlci metadata: missing required field `package`")]
+      [(and (string.eq version tlci-metadata-version) has-spmd-callables)
+        (Err "tlci metadata: field `spmd-callables` requires version `v2`")]
+      [(not
+          (string.eq
+            (tlci-spmd-callables-validation-error (& spmd-callables))
+            ""))
+        (Err (tlci-spmd-callables-validation-error (& spmd-callables)))]
+      [else
+        (Ok (TlciMetadata version package-name package-version spmd-callables))])))
 
 (define (tlci-metadata-from-form [form : reader.SpannedSexpr]) : ResultTlciMetadata
   (match (reader.sexpr-view form)
@@ -2835,15 +2608,7 @@
       (match (reader.sexpr-view head)
         [(Sym name)
           (if (string.eq (tlci-symbol-text name) "typelisp-tlci-metadata")
-            (tlci-metadata-fields
-              rest
-              ""
-              false
-              ""
-              ""
-              false
-              (tlci-spmd-callables-empty)
-              false)
+            (tlci-metadata-fields rest)
             (Err
               (str_cat.str-cat
                 "expected `typelisp-tlci-metadata` form, got `"
@@ -2862,18 +2627,12 @@
     (reader.sp-node-pool-truncate! mark)
     result))
 
-(define (tlci-quote-text) : String
-  "\"")
-
-(define (tlci-backslash-text) : String
-  "\\")
-
 (define (tlci-escape-string [text : (& str)]) : String
   (let
     [n : i64 (tlci-string-length text)]
     [out : String ""]
-    [slash : String (tlci-backslash-text)]
-    [quote : String (tlci-quote-text)]
+    [slash : String "\\"]
+    [quote : String "\""]
     (for [i (iterator.range 0 n)]
       (let
         [code : i64 (tlci-char-code-at text i)]
@@ -2893,10 +2652,7 @@
     out))
 
 (define (tlci-quote-string [text : (& str)]) : String
-  (str_cat.str-cat
-    (tlci-quote-text)
-    (tlci-escape-string text)
-    (tlci-quote-text)))
+  (str_cat.str-cat "\"" (tlci-escape-string text) "\""))
 
 (define (tlci-spmd-specializations-emit [items : (& TlciSpmdSpecializations)]) : String
   (let
@@ -2967,7 +2723,7 @@
 (define (tlci-metadata-validation-error [metadata : (& metadata TlciMetadata)]) : String
   (let
     [version : (& metadata str) (& metadata.version)]
-    [callables : (& metadata TlciSpmdCallables) (& metadata.spmd-callables)]
+    [callables (& metadata.spmd-callables)]
     (cond
       [(not
           (or
@@ -2987,7 +2743,7 @@
         "tlci metadata: field `spmd-callables` requires version `v2`"]
       [else (tlci-spmd-callables-validation-error callables)])))
 
-(define (tlci-metadata-emit [metadata : (& TlciMetadata)]) : String
+(define (tlci-metadata-emit [metadata : (& metadata TlciMetadata)]) : String
   (let
     [prefix : String
       (str_cat.str-cat
@@ -2999,16 +2755,10 @@
         (tlci-quote-string (& metadata.package-name))
         ") (version "
         (tlci-quote-string (& metadata.package-version)))]
-    [callables : TlciSpmdCallables
-      (owned_view.compiler-owned-reference-shared-view
-        (& metadata.spmd-callables))]
+    [callables (& metadata.spmd-callables)]
     (if (= (tlci-spmd-callables-len callables) 0)
       (str_cat.str-cat prefix ")))\n")
-      (str_cat.str-cat
-        prefix
-        "))\n"
-        (tlci-spmd-callables-emit (& callables))
-        ")\n"))))
+      (str_cat.str-cat prefix "))\n" (tlci-spmd-callables-emit callables) ")\n"))))
 
 (define (tlci-section-offset [cursor : i64] [len : i64] [align : i64]) : i64
   (if (= len 0)
@@ -3076,6 +2826,15 @@
                 (set! error "import name is outside the import section")]
               [else (+= index 1)])))
         error])))
+
+(define (tlci-append-section!
+  [out : (&mut byte_buf_core.ByteBufBuilder)]
+  [offset : i64]
+  [bytes : (& (__tl_dyn-array u8))]) : unit
+  (when
+    (> (array-length bytes) 0)
+    (tlci-pad-to! out offset)
+    (tlci-append-bytes! out bytes)))
 
 (define (tlci-emit-image-v2-legacy-compatible [image : (& TlciImage)]) : ResultTlciBytes
   (cond
@@ -3173,30 +2932,12 @@
         (tlci-append-bytes! (&mut out) compiler-hash-bytes)
         (tlci-pad-to! (&mut out) metadata-offset)
         (tlci-append-bytes! (&mut out) metadata-bytes)
-        (when
-          (> rodata-len 0)
-          (tlci-pad-to! (&mut out) rodata-offset)
-          (tlci-append-bytes! (&mut out) image.rodata))
-        (when
-          (> code-len 0)
-          (tlci-pad-to! (&mut out) code-offset)
-          (tlci-append-bytes! (&mut out) image.code))
-        (when
-          (> fixups-len 0)
-          (tlci-pad-to! (&mut out) fixups-offset)
-          (tlci-append-bytes! (&mut out) image.fixups))
-        (when
-          (> entries-len 0)
-          (tlci-pad-to! (&mut out) entries-offset)
-          (tlci-append-bytes! (&mut out) image.entries))
-        (when
-          (> symbols-len 0)
-          (tlci-pad-to! (&mut out) symbols-offset)
-          (tlci-append-bytes! (&mut out) image.symbols))
-        (when
-          (> imports-len 0)
-          (tlci-pad-to! (&mut out) imports-offset)
-          (tlci-append-bytes! (&mut out) image.imports))
+        (tlci-append-section! (&mut out) rodata-offset image.rodata)
+        (tlci-append-section! (&mut out) code-offset image.code)
+        (tlci-append-section! (&mut out) fixups-offset image.fixups)
+        (tlci-append-section! (&mut out) entries-offset image.entries)
+        (tlci-append-section! (&mut out) symbols-offset image.symbols)
+        (tlci-append-section! (&mut out) imports-offset image.imports)
         (let
           [out-bytes : (__tl_dyn-array u8)
             (byte_buf_core.byte-buf-builder-finish-array (& out))]
@@ -3225,9 +2966,6 @@
 
 (define (tlci-section-aligned? [offset : i64] [len : i64] [align : i64]) : bool
   (or (= len 0) (= (% offset align) 0)))
-
-(define (tlci-table-len-ok? [len : i64] [record-size : i64]) : bool
-  (= (% len record-size) 0))
 
 (define (tlci-section-error [name : String]) : ResultTlciImage
   (Err (str_cat.str-cat "tlci: section `" name "` extends past end")))
@@ -3352,14 +3090,11 @@
             [(not
                 (tlci-section-ordered? entries-end symbols-offset symbols-len))
               (Err "tlci: symbol table overlaps previous section")]
-            [(not
-                (tlci-table-len-ok? fixups-len tlci-section-fixup-record-size))
+            [(not (= (% fixups-len tlci-section-fixup-record-size) 0))
               (Err "tlci: malformed fixup table length")]
-            [(not
-                (tlci-table-len-ok? entries-len tlci-section-entry-record-size))
+            [(not (= (% entries-len tlci-section-entry-record-size) 0))
               (Err "tlci: malformed entry table length")]
-            [(not
-                (tlci-table-len-ok? symbols-len tlci-section-symbol-record-size))
+            [(not (= (% symbols-len tlci-section-symbol-record-size) 0))
               (Err "tlci: malformed symbol table length")]
             [(not
                 (tlci-section-range-ok? actual-size imports-offset imports-len))

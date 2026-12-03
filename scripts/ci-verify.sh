@@ -325,8 +325,9 @@ gate_bootstrap_compiler() {
         # gates see it without affecting fixpoint.
         sysroot_target=linux-x86_64
         [ "$HOST_OS" != windows ] || sysroot_target=windows-x86_64
-        scripts/build-stdlib-sysroot.sh "$STAGE2_BIN" "$(dirname -- "$STAGE2_BIN")" \
-            --target "$sysroot_target" --opt-level 2 || return $?
+        ci_timing_run bootstrap-sysroot sysroot \
+            scripts/build-stdlib-sysroot.sh "$STAGE2_BIN" "$(dirname -- "$STAGE2_BIN")" \
+            --target "$sysroot_target" --opt-level 2 --jobs "$CI_VERIFY_JOBS" || return $?
     fi
 
     # Fail-closed run-capability probe: stage2 must compile -> assemble -> link ->

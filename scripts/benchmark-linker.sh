@@ -709,19 +709,6 @@ stage_workload() {
             printf 'real\n' > "$_sw_dir/kind"
             inspect_real_object_stats "$_sw_name" "$_sw_dir/main.o" "$_sw_ar" "$_sw_dir/stats.row"
             cat "$_sw_dir/stats.row" >> "$WORKLOADS_TSV"
-            # Verify typelisp-static-elf-v1 fails cleanly on tl_backtrace_map_data for stage0_debug_hydrated
-            if [ "$_sw_name" = stage0_debug_hydrated ]; then
-                rm -f "$_sw_dir/probe.tl"
-                _sw_pstatus=0
-                invoke_linker typelisp-static-elf-v1 default "" "$_sw_dir/inputs.rsp" "$_sw_dir/probe.tl" direct \
-                    >"$_sw_dir/probe.tl.stdout" 2>"$_sw_dir/probe.tl.stderr" || _sw_pstatus=$?
-                rm -f "$_sw_dir/probe.tl"
-                if [ "$_sw_pstatus" -eq 0 ] || ! grep -Fq 'tl_backtrace_map_data' "$_sw_dir/probe.tl.stderr"; then
-                    bench_show_logs "$_sw_dir/probe.tl.stdout" "$_sw_dir/probe.tl.stderr"
-                    fail "expected typelisp-static-elf-v1 to reject stage0_debug_hydrated on tl_backtrace_map_data"
-                fi
-                head -n 1 "$_sw_dir/probe.tl.stderr" > "$_sw_dir/tl-unsupported-reason.txt"
-            fi
             ;;
         *)
             fail "cannot stage unknown workload $_sw_name"
@@ -750,10 +737,8 @@ benchmark_workload_variant() {
             *) _bwv_l=$_bwv_rem; _bwv_rem= ;;
         esac
         _bwv_unsup=
-        if [ "$_bwv_l" = typelisp-static-elf-v1 ] && [ "$_bwv_workload" = stage0_debug_hydrated ]; then
-            _bwv_unsup="unsupported ELF section: tl_backtrace_map_data"
-        elif [ "$_bwv_l" = typelisp-static-elf-v1 ] && [ "$_bwv_variant" = full-dwarf ]; then
-            _bwv_unsup="strips non-allocatable debug sections (see strip-debug variant)"
+        if [ "$_bwv_l" = typelisp-static-elf-v1 ] && [ "$_bwv_variant" = full-dwarf ]; then
+            _bwv_unsup="synthetic DWARF is unsupported (see strip-debug variant)"
         fi
         if [ -n "$_bwv_unsup" ]; then
             printf '%s\t%s\t%s\t%s\tunsupported\t0\tn/a\tn/a\tn/a\tn/a\tn/a\tn/a\tn/a\tn/a\tn/a\tn/a\tn/a\t%s\n' \

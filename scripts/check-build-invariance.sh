@@ -447,8 +447,29 @@ prepare_compile_batches() {
         exit 1
     fi
 
-    awk -F'|' '$5 == 1' "$all_cases" > "$batch_root/opt1/cases.txt"
-    awk -F'|' '$5 == 2' "$all_cases" > "$batch_root/opt2/cases.txt"
+    # Group each opt-level's rows by lane and compile input so logical aliases
+    # share one canonical compile and ordinary/hydrated lanes are not split into
+    # tiny fragments by manifest interleaving. Both producers sort by the same
+    # producer-independent keys (lane, compile_source, name).
+    for opt_level in 1 2; do
+        opt_dir="$batch_root/opt$opt_level"
+        awk -F'|' -v opt="$opt_level" '
+            $5 != opt { next }
+            {
+                if ($1 ~ /^selfhost_main_/ || $2 == "src/main.tl" ||
+                    $2 == "src/tests/compiler_codegen_smoke_suite.tl") {
+                    lane = 0
+                } else if ($2 ~ /^src\//) {
+                    lane = 1
+                } else {
+                    lane = 2
+                }
+                print lane "|" $3 "|" $1 "|" $0
+            }
+        ' "$all_cases" |
+            LC_ALL=C sort -t '|' -k1,1n -k2,2 -k3,3 |
+            cut -d '|' -f 4- > "$opt_dir/cases.txt"
+    done
 
     for opt_level in 1 2; do
         opt_dir="$batch_root/opt$opt_level"
@@ -657,10 +678,14 @@ case_record_field() {
     ' "$record_field_records"
 }
 
-run_batch_sentinel() {
+BATCH_SENTINEL_NAMES='integration_aggregate_globals integration_sym_i64_env integration_doc_html_smoke'
+BATCH_SENTINEL_CAP_MIB=2048
+
+compile_batch_sentinel() {
     sentinel_compiler_label=$1
     sentinel_compiler=$2
     sentinel_name=$3
+    sentinel_cap_mib=$4
     records="$WORKDIR/batches/$sentinel_compiler_label/cases.txt"
     sentinel_source=$(case_record_field "$records" "$sentinel_name" 2)
     compile_source=$(case_record_field "$records" "$sentinel_name" 3)
@@ -676,8 +701,9 @@ run_batch_sentinel() {
     standalone_output="$sentinel_dir/$sentinel_name.standalone.s"
     stdout="$standalone_output.stdout"
     stderr="$standalone_output.stderr"
+    sentinel_mem="$WORKDIR/backend-memory/sentinel.$sentinel_compiler_label.$sentinel_name.memory"
     mkdir -p "$sentinel_dir"
-    echo "[build-invariance] $sentinel_compiler_label standalone sentinel $sentinel_name opt$opt_level"
+    echo "[build-invariance] $sentinel_compiler_label standalone sentinel $sentinel_name opt$opt_level (cap $sentinel_cap_mib MiB)"
     set -- "$sentinel_compiler" compile "$compile_source" \
         -o "$standalone_output" \
         --target "$NL_BOOTSTRAP_TARGET" \
@@ -689,7 +715,11 @@ run_batch_sentinel() {
     if build_invariance_source_uses_src_core_tli "$sentinel_name" "$sentinel_source"; then
         set -- "$@" --extra-tli "$WORKDIR/src-core-tli/$sentinel_compiler_label/src_core.tli"
     fi
-    if ! run_with_heartbeat_capture \
+    set -- "$ROOT/scripts/run-memory-bounded.sh" \
+        --limit-mib "$sentinel_cap_mib" --report "$sentinel_mem" \
+        --timeout-seconds "$POOL_JOB_TIMEOUT_SECONDS" -- "$@"
+    if ! ci_timing_run "sentinel:$sentinel_compiler_label:$sentinel_name" compile \
+        run_with_heartbeat_capture \
         "build-invariance $sentinel_compiler_label standalone sentinel $sentinel_name opt$opt_level" \
         "$stdout" \
         "$stderr" \
@@ -697,9 +727,22 @@ run_batch_sentinel() {
         print_log_pair "build-invariance $sentinel_compiler_label standalone sentinel $sentinel_name failed" "$stdout" "$stderr"
         exit 1
     fi
+    check_backend_memory_report "$sentinel_mem" "$sentinel_cap_mib"
     if [ ! -s "$standalone_output" ]; then
         print_log_pair "build-invariance $sentinel_compiler_label standalone sentinel $sentinel_name output" "$stdout" "$stderr"
         echo "[build-invariance] empty standalone sentinel assembly for $sentinel_name: $standalone_output" >&2
+        exit 1
+    fi
+}
+
+compare_batch_sentinel() {
+    sentinel_compiler_label=$1
+    sentinel_name=$2
+    records="$WORKDIR/batches/$sentinel_compiler_label/cases.txt"
+    batch_output=$(case_record_field "$records" "$sentinel_name" 4)
+    standalone_output="$WORKDIR/sentinels/$sentinel_compiler_label/$sentinel_name.standalone.s"
+    if [ -z "$batch_output" ] || [ ! -s "$batch_output" ] || [ ! -s "$standalone_output" ]; then
+        echo "[build-invariance] missing batch sentinel outputs for $sentinel_compiler_label $sentinel_name" >&2
         exit 1
     fi
     if ! cmp -s "$batch_output" "$standalone_output"; then
@@ -715,16 +758,15 @@ run_batch_sentinel() {
     fi
 }
 
-run_batch_sentinels() {
+compare_batch_sentinels() {
     sentinel_compiler_label=$1
-    sentinel_compiler=$2
     # Cover an ordinary imported source, the staged-input case, and a hydrated
     # `--extra-tli src_core.tli` src/ test on each compiler side. All three
     # occur inside multi-entry chunks, so comparing them with standalone
     # outputs catches state or batch-cache leakage without weakening the
     # ordinary opt1-vs-opt2 byte comparisons.
-    for sentinel_name in integration_aggregate_globals integration_sym_i64_env integration_doc_html_smoke; do
-        run_batch_sentinel "$sentinel_compiler_label" "$sentinel_compiler" "$sentinel_name"
+    for sentinel_name in $BATCH_SENTINEL_NAMES; do
+        compare_batch_sentinel "$sentinel_compiler_label" "$sentinel_name"
     done
 }
 
@@ -750,6 +792,16 @@ bounded_pool_run_job() {
         extract_src_core_tli opt2-built "$OPT2_STAGE4"
         return 0
     fi
+    case "$pool_job" in
+        sentinel.opt1-built.*)
+            compile_batch_sentinel opt1-built "$OPT1_COMPILER" "${pool_job#sentinel.opt1-built.}" "$pool_job_cap"
+            return 0
+            ;;
+        sentinel.opt2-built.*)
+            compile_batch_sentinel opt2-built "$OPT2_STAGE4" "${pool_job#sentinel.opt2-built.}" "$pool_job_cap"
+            return 0
+            ;;
+    esac
     pool_job_fields=$(awk -F'|' -v job="$pool_job" '
         $1 == job { print; found += 1 }
         END { exit found != 1 }
@@ -785,7 +837,7 @@ pool_merge_rows() {
             case "$merge_kind" in
                 metrics)
                     case "$merge_job" in
-                        backend-tests | src-core-tli.*) continue ;;
+                        backend-tests | src-core-tli.* | sentinel.*) continue ;;
                     esac
                     merge_target=$CHUNK_METRICS
                     ;;
@@ -834,18 +886,35 @@ run_batched_comparison() {
     POOL_PAIRS="$WORKDIR/pool-pairs.txt"
     # Rows of `rank|producer|weight|order|job|cap` and
     # `rank|weight|order|left|right|cases`, sorted into the queue and the
-    # comparison order below. The two 8 GiB jobs have first claim on the
-    # budget, starting with the opt1-built codegen smoke. The two extractions
-    # can start alongside it on four workers. As each extraction finishes,
-    # its slot can run a selfhost compile or hydrated work. Within each rank,
-    # the opt1-built producer starts first, heaviest transitive LOC first.
+    # comparison order below. The opt1-built codegen smoke (8 GiB, rank 0)
+    # starts first alongside both src_core.tli extractions (3 GiB each, rank 2).
+    # Placing backend-tests (8 GiB) at rank 4 (after the 3 GiB selfhost/smoke
+    # compiles and before the 2 GiB chunks) lets the fourth worker wake up as
+    # soon as opt1-built codegen smoke finishes, and then pairs backend-tests
+    # with three concurrent 2 GiB workers instead of two 3 GiB ones.
     pool_order="$WORKDIR/pool-order.txt"
     pair_order="$WORKDIR/pair-order.txt"
     {
-        printf '1|0|0|0|backend-tests|%s\n' "$POOL_FULL_CAP_MIB"
+        printf '4|0|0|0|backend-tests|%s\n' "$POOL_FULL_CAP_MIB"
         printf '2|1|0|1|src-core-tli.opt1-built|%s\n' "$SRC_CORE_TLI_CAP_MIB"
         printf '2|2|0|2|src-core-tli.opt2-built|%s\n' "$SRC_CORE_TLI_CAP_MIB"
     } > "$pool_order"
+    sentinel_order=10000
+    for sentinel_name in $BATCH_SENTINEL_NAMES; do
+        sentinel_source=$(case_record_field "$left_batches/cases.txt" "$sentinel_name" 2)
+        if [ -z "$sentinel_source" ]; then
+            echo "[build-invariance] missing batch sentinel case: $sentinel_name" >&2
+            exit 1
+        fi
+        sentinel_order=$((sentinel_order + 1))
+        if build_invariance_source_uses_src_core_tli "$sentinel_name" "$sentinel_source"; then
+            printf '5|1|0|%s|sentinel.opt1-built.%s|%s|src-core-tli.opt1-built\n' "$sentinel_order" "$sentinel_name" "$BATCH_SENTINEL_CAP_MIB" >> "$pool_order"
+            printf '5|2|0|%s|sentinel.opt2-built.%s|%s|src-core-tli.opt2-built\n' "$sentinel_order" "$sentinel_name" "$BATCH_SENTINEL_CAP_MIB" >> "$pool_order"
+        else
+            printf '6|1|0|%s|sentinel.opt1-built.%s|%s\n' "$sentinel_order" "$sentinel_name" "$BATCH_SENTINEL_CAP_MIB" >> "$pool_order"
+            printf '6|2|0|%s|sentinel.opt2-built.%s|%s\n' "$sentinel_order" "$sentinel_name" "$BATCH_SENTINEL_CAP_MIB" >> "$pool_order"
+        fi
+    done
     : > "$pair_order"
     : > "$POOL_JOBS"
 
@@ -896,7 +965,8 @@ run_batched_comparison() {
     LC_ALL=C sort -t '|' -k1,1n -k2,2nr -k3,3n "$pair_order" | cut -d '|' -f 4- > "$POOL_PAIRS"
     POOL_DIR="$WORKDIR/pool"
     bounded_pool_init "$POOL_DIR" "$POOL_BUDGET_MIB" "$POOL_QUEUE"
-    mkdir -p "$POOL_DIR/metrics" "$POOL_DIR/timing" "$WORKDIR/backend-memory"
+    mkdir -p "$POOL_DIR/metrics" "$POOL_DIR/timing" "$WORKDIR/backend-memory" \
+        "$WORKDIR/sentinels/opt1-built" "$WORKDIR/sentinels/opt2-built"
     pool_job_count=$(wc -l < "$POOL_QUEUE" | tr -d ' ')
     echo "[build-invariance] worker pool: $pool_job_count job(s), $POOL_WORKERS worker(s), $POOL_BUDGET_MIB MiB of enforced caps at once"
     tli_inputs=$(src_core_tli_inputs "$OPT2_STAGE4" 2>/dev/null) || tli_inputs=
@@ -921,6 +991,11 @@ run_batched_comparison() {
         bounded_pool_wait_for "$POOL_DIR" "$pair_left_job" "$pair_right_job" || exit 1
         compare_batch_cases "$pair_cases" "$LEFT_DIR" "$RIGHT_DIR"
     done < "$POOL_PAIRS"
+    for sentinel_name in $BATCH_SENTINEL_NAMES; do
+        bounded_pool_wait_for "$POOL_DIR" \
+            "sentinel.opt1-built.$sentinel_name" \
+            "sentinel.opt2-built.$sentinel_name" || exit 1
+    done
     bounded_pool_wait_for "$POOL_DIR" backend-tests || exit 1
     bounded_pool_join "$POOL_DIR" || exit 1
     POOL_ACTIVE=0
@@ -928,13 +1003,21 @@ run_batched_comparison() {
 
     pool_merge_rows required
     pool_serial_ms=$(awk -F '\t' '{ total += $1 } END { print total + 0 }' "$CHUNK_METRICS")
-    echo "[build-invariance] worker pool: $((pool_finished - pool_started))ms wall for ${pool_serial_ms}ms of chunk compiles plus the backend-tests build and src_core.tli extractions"
+    echo "[build-invariance] worker pool: $((pool_finished - pool_started))ms wall for ${pool_serial_ms}ms of chunk compiles plus the backend-tests build, src_core.tli extractions, and 6 standalone sentinels"
 
     for required_report in backend-tests codegen-smoke src-core-tli.opt1-built src-core-tli.opt2-built; do
         if [ ! -s "$WORKDIR/backend-memory/$required_report.memory" ]; then
             echo "[build-invariance] missing complete-fixture memory report: $required_report" >&2
             exit 1
         fi
+    done
+    for sentinel_name in $BATCH_SENTINEL_NAMES; do
+        for sentinel_producer in opt1-built opt2-built; do
+            if [ ! -s "$WORKDIR/backend-memory/sentinel.$sentinel_producer.$sentinel_name.memory" ]; then
+                echo "[build-invariance] missing sentinel memory report: sentinel.$sentinel_producer.$sentinel_name" >&2
+                exit 1
+            fi
+        done
     done
     if [ "$batch_index" -ne "$left_chunk_count" ]; then
         echo "[build-invariance] planned $batch_index chunks, expected $left_chunk_count" >&2
@@ -1038,8 +1121,8 @@ trap 'exit 143' TERM
 run_batched_comparison
 batch_comparison_end=$(date +%s)
 sentinel_start=$batch_comparison_end
-run_batch_sentinels "opt1-built" "$OPT1_COMPILER"
-run_batch_sentinels "opt2-built" "$OPT2_STAGE4"
+compare_batch_sentinels "opt1-built"
+compare_batch_sentinels "opt2-built"
 sentinel_end=$(date +%s)
 corpus_end=$(date +%s)
 corpus_seconds=$((corpus_end - corpus_start))

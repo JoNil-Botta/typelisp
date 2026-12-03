@@ -5,13 +5,14 @@
 (import stdlib.string)
 
 ;; Additional kernel32 functions declared by the Windows stdlib, CLI and TLCI runtime.
-(define stdlib-kernel-functions : (Array String 76)
+(define stdlib-kernel-functions : (Array String 80)
   (array
     "AreFileApisANSI"
     "CloseHandle"
     "CompareStringOrdinal"
     "CreateDirectoryA"
     "CreateFileA"
+    "CreateFileMappingW"
     "CreateJobObjectA"
     "CreatePipe"
     "CreateProcessA"
@@ -53,6 +54,7 @@
     "LoadLibraryA"
     "LoadLibraryExW"
     "LockFileEx"
+    "MapViewOfFile"
     "MoveFileExA"
     "MultiByteToWideChar"
     "OpenProcess"
@@ -79,8 +81,10 @@
     "TlsGetValue"
     "TlsSetValue"
     "UnlockFileEx"
+    "UnmapViewOfFile"
     "UpdateProcThreadAttribute"
     "VirtualProtect"
+    "VirtualQuery"
     "WaitForSingleObject"
     "WideCharToMultiByte"))
 
@@ -99,7 +103,7 @@
     n.SystemImport)
   (let
     [length (string.string-length text)]
-    [count (array-length stdlib-kernel-functions)]
+    [count (+ (array-length stdlib-kernel-functions) 1)]
     [at : i64 0]
     (while (< at length)
       (let
@@ -130,6 +134,9 @@
           (n.SystemImport
             (string.copy (& (array-ref stdlib-kernel-functions i)))
             "kernel32.dll")))
+      (set!
+        (array-ref imports (- count 1))
+        (n.SystemImport "NtMapViewOfSection" "ntdll.dll"))
       imports)))
 
 (define (windows-system-imports) : (__tl_dyn-array n.SystemImport)

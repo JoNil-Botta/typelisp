@@ -42,6 +42,18 @@ bytes preceding the runtime thread pointer, with at most 16-byte alignment.
   COMDAT groups. Local symbols keep their input identity. The output groups live `tl_abort_sites` rows and resolves their
   start/stop references only when a contribution survives. Included byte-aligned mergeable strings keep their
   original bytes and offsets.
+* The explicit linker preserves one compiler-produced DWARF32 compilation unit
+  in non-allocated file sections. Opt0 uses DWARF5 range and location lists.
+  Optimized units use DWARF4 range pairs. The linker checks physical RELA
+  targets and rewrites line sequences, CU ranges, subprograms and parameter
+  locations against the selected code layout. Dead and losing COMDAT owners
+  contribute no rows or DIEs. The content build ID covers the final debug bytes.
+* The explicit linker with `-S` strips non-allocated DWARF. It decodes
+  allocated x86-64 `.eh_frame` records in the shared bounded CFI codec's
+  DWARF32 v1 `zR` profile. Each FDE needs a PC32 RELA to a defined code
+  range in its own object. After code GC it encodes the surviving FDEs,
+  merges equivalent CIEs and relocates initial PCs into the final text.
+  The output frame section has eight-byte alignment in the read-only load.
 * Accepted loadable data is executable or read-only `PROGBITS`, writable
   `PROGBITS`, writable `NOBITS`, and zero-initialized TLS. Section alignment
   is a power of two through 4096. The image limit is 256 MiB and the object and

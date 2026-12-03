@@ -2789,7 +2789,7 @@
 
 ;; `mode` must be the backend mode the program was lowered for: SIMD lower
 ;; modes produce vector IR that only the matching backend mode can encode.
-(define (compiler-driver-emit-lowered-with-level-and-mode
+(define (compiler-driver-emit-lowered-with-harness-entry
   [input-path : String]
   [program : compiler_ir_types.CompilerIrProgram]
   [spans : compiler_ir_types.CompilerSourceSpans]
@@ -2797,7 +2797,8 @@
   [has-target : bool]
   [mode : be_state.CompilerBackendMode]
   [opt-level : i64]
-  [lower-state : compiler_lower.CompilerLowerState]) : ResultCompilerDriver
+  [lower-state : compiler_lower.CompilerLowerState]
+  [harness-entry? : bool]) : ResultCompilerDriver
   (let
     [profile-state : profile_state.CompilerProfileState
       (profile_state.compiler-profile-state-new)]
@@ -2806,6 +2807,11 @@
         (ci.intern-compat-state-capture-active)
         (profile_state.compiler-profile-state-metrics profile-state)
         (& (compiler_load.compiler-load-invocation-debug-path-remap)))]
+    [_harness-entry : unit
+      (when
+        harness-entry?
+        (be_state.compiler-backend-state-enable-test-harness-entry!
+          backend-state))]
     [_apply-tli : unit
       (compiler-driver-apply-cached-tli-to-backend! backend-state)]
     [result : ResultCompilerDriver
@@ -2839,6 +2845,26 @@
     (compiler_backend.compiler-backend-state-release-final-arenas!
       backend-state)
     result))
+
+(define (compiler-driver-emit-lowered-with-level-and-mode
+  [input-path : String]
+  [program : compiler_ir_types.CompilerIrProgram]
+  [spans : compiler_ir_types.CompilerSourceSpans]
+  [target : be_state.CompilerBackendTarget]
+  [has-target : bool]
+  [mode : be_state.CompilerBackendMode]
+  [opt-level : i64]
+  [lower-state : compiler_lower.CompilerLowerState]) : ResultCompilerDriver
+  (compiler-driver-emit-lowered-with-harness-entry
+    input-path
+    program
+    spans
+    target
+    has-target
+    mode
+    opt-level
+    lower-state
+    false))
 
 (define (compiler-driver-emit-lowered-with-level
   [input-path : String]

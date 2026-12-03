@@ -50,21 +50,21 @@
       "")))
 
 ;; Replace every OLD in TEXT; NEW must not contain OLD.
-(define (compiler-backend-runtime-replace-all
+(define (compiler-backend-runtime-replace-ref
   [text : String]
-  [old : String]
-  [new : String]) : String
+  [old : (& str)]
+  [new : (& str)]) : String
   ;; One left-to-right pass over `text`: no replacement value spells a
   ;; placeholder, so this is the fixpoint of replacing the first occurrence.
   (let
     [limit : i64 (string.string-length (& text))]
-    [old-len : i64 (string.string-length (& old))]
-    [first : u8 (cast (string.string-ref (& old) 0) : u8)]
+    [old-len : i64 (string.string-length old)]
+    [first : u8 (cast (string.string-ref old 0) : u8)]
     [out : String ""]
     [run-start : i64 0]
     [at : i64 (string.index-of-byte (& text) 0 first)]
     (while (>= at 0)
-      (if (string.is-string-prefix-at (& text) (& old) at)
+      (if (string.is-string-prefix-at (& text) old at)
         (begin
           (set!
             out
@@ -80,6 +80,36 @@
       (str_cat.str-cat
         out
         (string.substring (& text) run-start (- limit run-start))))))
+
+(define (compiler-backend-runtime-replace-all
+  [text : String]
+  [old : String]
+  [new : String]) : String
+  (compiler-backend-runtime-replace-ref text (& old) (& new)))
+
+(define (compiler-backend-runtime-sub2
+  [text : String]
+  [k1 : (& str)]
+  [v1 : (& str)]
+  [k2 : (& str)]
+  [v2 : (& str)]) : String
+  (compiler-backend-runtime-replace-ref
+    (compiler-backend-runtime-replace-ref text k1 v1)
+    k2
+    v2))
+
+(define (compiler-backend-runtime-sub3
+  [text : String]
+  [k1 : (& str)]
+  [v1 : (& str)]
+  [k2 : (& str)]
+  [v2 : (& str)]
+  [k3 : (& str)]
+  [v3 : (& str)]) : String
+  (compiler-backend-runtime-replace-ref
+    (compiler-backend-runtime-sub2 text k1 v1 k2 v2)
+    k3
+    v3))
 
 ;; SSE2 and these scratch registers are volatile on both x86-64 ABIs. Every
 ;; vector load has at least 16 bytes remaining; the byte tail reads only the
@@ -829,3 +859,173 @@ tl_profile_alloc_reset_peak:
     ret
 
 ")
+
+(define (compiler-backend-runtime-elf-type [elf? : bool] [sym : (& str)]) : String
+  (if elf?
+    (str_cat.str-cat "    .type " sym ",@function\n")
+    ""))
+
+(define (compiler-backend-runtime-elf-size [elf? : bool] [sym : (& str)]) : String
+  (if elf?
+    (str_cat.str-cat "    .size " sym ", . - " sym "\n")
+    ""))
+
+(define (rt-atomic-spinlock [prefix : (& str)] [win? : bool]) : String
+  (compiler-backend-runtime-sub3
+    (str_cat.str-cat
+      "PREFIX_ENTRY:\n"
+      (if win?
+        "    movq -24(%rbp), %r9\n"
+        "")
+      "    movq $1, %rax
+    movq $3, REG
+    lock cmpxchgq REG, 48(%r9)
+    je PREFIX_locked
+    pause
+    jmp PREFIX_ENTRY
+PREFIX_locked:
+    movq 56(%r9), %r8
+    movq 16(%r8), %rax
+PREFIX_locked_cas:
+")
+    "PREFIX"
+    prefix
+    "ENTRY"
+    (if win?
+      "lock"
+      "new_arena")
+    "REG"
+    (if win?
+      "%r10"
+      "%rcx")))
+
+(define (compiler-backend-runtime-arena-basic-functions
+  [arg-reg : (& str)]
+  [load-current : (& str)]
+  [store-current : (& str)]
+  [elf? : bool]) : String
+  (str_cat.str-cat
+    "    .globl tl_arena_current\n"
+    (compiler-backend-runtime-elf-type elf? "tl_arena_current")
+    "tl_arena_current:\n"
+    load-current
+    "    testb $16, 48(%rax)
+    cmovnzq .L_tl_null_arena(%rip), %rax
+    ret
+"
+    (compiler-backend-runtime-elf-size elf? "tl_arena_current")
+    "
+    .globl tl_arena_set
+"
+    (compiler-backend-runtime-elf-type elf? "tl_arena_set")
+    (compiler-backend-runtime-replace-ref
+      "tl_arena_set:
+    leaq .L_tl_null_arena(%rip), %rax
+    testq ARG, ARG
+    cmovzq %rax, ARG
+    movq 40(ARG), %rax
+    testq %rax, %rax
+    jz .L_tl_arena_set_store
+    movq %rax, ARG
+.L_tl_arena_set_store:
+"
+      "ARG"
+      arg-reg)
+    store-current
+    "    ret\n"
+    (compiler-backend-runtime-elf-size elf? "tl_arena_set")
+    "
+    .globl tl_arena_poison_enable
+"
+    (compiler-backend-runtime-elf-type elf? "tl_arena_poison_enable")
+    "tl_arena_poison_enable:
+    movq $1, .L_tl_arena_poison_enabled(%rip)
+    ret
+"
+    (compiler-backend-runtime-elf-size elf? "tl_arena_poison_enable")
+    "\n"))
+
+;; Fill `count` pointer-sized slots at `buf` with `value`, one instruction per
+;; slot under the deterministic instruction-count gate (`rep stosq` is one Ir
+;; per iteration). Deliberately not `tl_array_zero` (no virgin-arena skip);
+;; the explicit `jle` guards unsigned `%rcx` against non-positive counts.
+(define (compiler-backend-runtime-mem-fill8-body [elf? : bool]) : String
+  (compiler-backend-runtime-sub2
+    (str_cat.str-cat
+      "    .globl tl_mem_fill8
+tl_mem_fill8:
+    testq CNT, CNT
+    jle .Ltl_mem_fill8_done
+"
+      (if elf?
+        ""
+        "    pushq %rdi
+    movq %rcx, %rdi
+")
+      "    movq CNT, %rcx
+    movq VAL, %rax
+    rep stosq
+"
+      (if elf?
+        ""
+        "    popq %rdi\n")
+      ".Ltl_mem_fill8_done:
+    ret
+")
+    "CNT"
+    (if elf?
+      "%rsi"
+      "%rdx")
+    "VAL"
+    (if elf?
+      "%rdx"
+      "%r8")))
+
+;; Arena pages arrive zeroed from the OS and bump forward until
+;; `tl_region_reset` marks the arena reused (flags bit 2). While virgin and
+;; non-atomic, fills of >=64 bytes are a no-op; smaller fills skip the check.
+(define (compiler-backend-runtime-array-zero-body
+  [elf? : bool]
+  [current-arena-load : (& str)]) : String
+  (str_cat.str-cat
+    "    .globl tl_array_zero\n"
+    (compiler-backend-runtime-elf-type elf? "tl_array_zero")
+    (compiler-backend-runtime-replace-ref
+      (str_cat.str-cat
+        "tl_array_zero:
+    cmpq $64, CNT
+    jb .Ltl_array_zero_fill
+"
+        current-arena-load
+        "    testq %r8, %r8
+    jz .Ltl_array_zero_fill
+    movq 56(%r8), %r8
+    testq %r8, %r8
+    jz .Ltl_array_zero_fill
+    testq $5, 48(%r8)
+    jnz .Ltl_array_zero_fill
+    ret
+.Ltl_array_zero_fill:
+"
+        (if elf?
+          ""
+          "    pushq %rdi
+    movq %rcx, %rdi
+")
+        "    movq CNT, %rcx
+    shrq $3, %rcx
+    xorl %eax, %eax
+    rep stosq
+    movq CNT, %rcx
+    andq $7, %rcx
+    rep stosb
+"
+        (if elf?
+          ""
+          "    popq %rdi\n")
+        "    ret\n")
+      "CNT"
+      (if elf?
+        "%rsi"
+        "%rdx"))
+    (compiler-backend-runtime-elf-size elf? "tl_array_zero")))

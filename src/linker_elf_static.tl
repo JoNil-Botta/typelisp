@@ -121,7 +121,8 @@
   [plan : (& native.NativeLinkManifest)]
   [object : (& str)]
   [archive : (& str)]
-  [path : (& str)]) : graph.Status
+  [path : (& str)]
+  [strip-debug : bool]) : graph.Status
   (let
     [groups : names.Map (names.with-capacity 32)]
     [entry : String ""]
@@ -141,7 +142,8 @@
                     (input.add-object!
                       g
                       (&mut groups)
-                      (& (byte_buf.to-array contents))))])]
+                      (& (byte_buf.to-array contents))
+                      strip-debug))])]
             [(native.StaticArchiveFile)
               (when
                 (> (fs.file-size-status archive) input.max-input)
@@ -163,7 +165,8 @@
                       g
                       (&mut groups)
                       archive
-                      (& (byte_buf.to-string contents))))])]
+                      (& (byte_buf.to-string contents))
+                      strip-debug))])]
             [_ (return (Err "unsupported closed ELF input kind"))])]
         [(native.Control (native.EntryControl (native.CompilerEntry name)))
           (set! entry (string.copy (& name)))]
@@ -184,7 +187,8 @@
   [object : (& str)]
   [archive : (& str)]
   [path : (& str)]
-  [origins : LinkInputOrigins]) : LinkResult
+  [origins : LinkInputOrigins]
+  [strip-debug : bool]) : LinkResult
   (let
     [profile (profiles.freestanding-profile (native.LinuxX86_64))]
     [limits (manifest.default-limits)]
@@ -211,7 +215,13 @@
               (string.copy (& diagnostic.detail)))))))
     (let
       [g : graph.Graph (graph.new)]
-      (match (link-graph (&mut g) (& semantic.manifest) object archive path)
+      (match (link-graph
+        (&mut g)
+        (& semantic.manifest)
+        object
+        archive
+        path
+        strip-debug)
         [(Ok) (Linked)]
         [(Err reason)
           (if g.capacity-exceeded

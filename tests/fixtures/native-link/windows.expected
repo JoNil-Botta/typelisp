@@ -1339,6 +1339,10 @@ native-link-v1 {
       },
       {
         "dll": "kernel32.dll",
+        "symbol": "CreateFileMappingW"
+      },
+      {
+        "dll": "kernel32.dll",
         "symbol": "CreateJobObjectA"
       },
       {
@@ -1519,6 +1523,10 @@ native-link-v1 {
       },
       {
         "dll": "kernel32.dll",
+        "symbol": "MapViewOfFile"
+      },
+      {
+        "dll": "kernel32.dll",
         "symbol": "MoveFileExA"
       },
       {
@@ -1528,6 +1536,10 @@ native-link-v1 {
       {
         "dll": "ntdll.dll",
         "symbol": "NtCreateFile"
+      },
+      {
+        "dll": "ntdll.dll",
+        "symbol": "NtMapViewOfSection"
       },
       {
         "dll": "kernel32.dll",
@@ -1643,6 +1655,10 @@ native-link-v1 {
       },
       {
         "dll": "kernel32.dll",
+        "symbol": "UnmapViewOfFile"
+      },
+      {
+        "dll": "kernel32.dll",
         "symbol": "UpdateProcThreadAttribute"
       },
       {
@@ -1656,6 +1672,10 @@ native-link-v1 {
       {
         "dll": "kernel32.dll",
         "symbol": "VirtualProtect"
+      },
+      {
+        "dll": "kernel32.dll",
+        "symbol": "VirtualQuery"
       },
       {
         "dll": "kernel32.dll",

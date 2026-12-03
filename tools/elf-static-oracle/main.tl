@@ -36,7 +36,7 @@
     [g : graph.Graph (graph.new)]
     [groups : names.Map (names.with-capacity 8)]
     [raw : (__tl_dyn-array u8) (byte_buf.to-array (io.read-file object))]
-    (try (input.add-object! (&mut g) (&mut groups) (& raw)))
+    (try (input.add-object! (&mut g) (&mut groups) (& raw) false))
     (let
       [bytes : (__tl_dyn-array u8) (try (image.render! (&mut g) "_tl_start"))]
       [p : layout.Plan
@@ -74,7 +74,8 @@
         (io.arg 3)
         (linker.LinkInputOrigins
           (native.CommandLineOrigin (cast 1 : u64))
-          (native.CommandLineOrigin (cast 2 : u64))))
+          (native.CommandLineOrigin (cast 2 : u64)))
+        false)
         [(Linked) (graph.Status.Ok)]
         [(or (Capacity reason) (Failed reason)) (graph.Status.Err reason)])])
     [(Ok) 0]

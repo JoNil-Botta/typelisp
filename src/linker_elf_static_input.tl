@@ -3,6 +3,7 @@
 (import linker_elf_object_reader as elf)
 (import linker_ar_dialect_reader as ar)
 (import linker_archive_core as archive)
+(import linker_elf_static_dwarf_profile as dwarf)
 (import linker_static_graph as graph)
 (import stdlib.byte_buf_core as buf)
 (import stdlib.byte_buf)
@@ -15,6 +16,11 @@
 
 (define code : i64
   1)
+
+;; Keep the physical extent for DWARF references to a losing COMDAT. Its
+;; local section symbol still identifies that input, independent of the winner.
+(define discarded-code : i64
+  -2)
 (define rodata : i64
   2)
 (define abort-rows : i64
@@ -25,6 +31,20 @@
   5)
 (define tbss : i64
   6)
+(define backtrace-map : i64
+  7)
+(define backtrace-strings : i64
+  8)
+(define unwind : i64
+  9)
+(define first-map : i64
+  -7)
+(define past-map : i64
+  -8)
+(define first-string : i64
+  -9)
+(define past-string : i64
+  -10)
 (define first-row : i64
   -4)
 (define past-rows : i64
@@ -36,10 +56,52 @@
       (ptr-offset (__tl_array-data (deref bytes)) span.offset)
       span.size)))
 
-(define (storage [s : (& elf.ElfSection)] [name : (& str)]) : i64
+(define (debug-name? [name : (& str)]) : bool
+  (or
+    (string.is-string-prefix-at name ".debug_" 0)
+    (string.is-string-prefix-at name ".zdebug_" 0)))
+
+(define (metadata-use? [name : (& str)]) : bool
+  (or
+    (string.eq name "tl_backtrace_map_data")
+    (string.eq name ".eh_frame")
+    (debug-name? name)))
+
+(define (storage [s : (& elf.ElfSection)] [name : (& str)] [strip-debug : bool]) : i64
   (let
     [flags : i64 (bit-and (cast s.flags : i64) (bit-not 512))]
     (cond
+      [(string.eq name "tl_backtrace_map_data")
+        (if (and
+          (= flags 130)
+          (= s.section-type 1)
+          (= s.alignment (cast 8 : u64))
+          (= (% (cast s.size : i64) 64) 0))
+          backtrace-map
+          -1)]
+      [(string.eq name "tl_backtrace_string_data")
+        (if (and (= flags 2) (= s.section-type 1))
+          backtrace-strings
+          -1)]
+      [(debug-name? name)
+        (cond
+          [(and strip-debug (= (bit-and flags 2) 0)) 0]
+          [(and
+              (= s.flags (cast 0 : u64))
+              (= s.section-type 1)
+              (= s.alignment (cast 1 : u64))
+              (= s.link 0)
+              (= s.info 0)
+              (= s.entry-size (cast 0 : u64)))
+            (dwarf.storage name)]
+          [else -1])]
+      [(string.eq name ".eh_frame")
+        (if (and
+          (= flags 2)
+          (= s.section-type 1)
+          (<= s.alignment (cast 8 : u64)))
+          unwind
+          -1)]
       [(= (bit-and flags 2) 0) 0]
       [(and (= flags 6) (= s.section-type 1)) code]
       [(and
@@ -61,14 +123,41 @@
   [id : (& elf.ElfEntryId)]) : i64
   (+ (array-ref obj.sections id.section.index).symbol-start id.index))
 
+;; Mark an undefined referenced only from metadata (1), preserving ordinary
+;; archive demand for mixed uses (2) and unreferenced declarations (0).
+(define (metadata-symbol-uses
+  [g : (& g graph.Graph)]
+  [obj : (& o (elf.ElfObject input))]
+  [base : i64]) : (__tl_dyn-array u8)
+  (let
+    [uses : (__tl_dyn-array u8) (__tl_make-array u8 (array-length obj.symbols))]
+    (for [i (iterator.range 0 (array-length obj.relocations))]
+      (let
+        [r : (& o elf.ElfRelocation) (& (array-ref obj.relocations i))]
+        [id : i64 (symbol-index obj (& r.symbol))]
+        [s : (& g graph.LinkSection)
+          (& (array-ref g.sections.slots (+ base r.target.index)))]
+        (if (metadata-use? (& s.name))
+          (when
+            (= (array-ref uses id) (cast 0 : u8))
+            (set! (array-ref uses id) (cast 1 : u8)))
+          (set! (array-ref uses id) (cast 2 : u8)))))
+    uses))
+
 (define (consume!
-  [g : (&mut graph.Graph)]
+  [g : (&mut g graph.Graph)]
   [signatures : (&mut names.Map)]
-  [obj : (& o (elf.ElfObject input))]) : graph.Status
+  [obj : (& o (elf.ElfObject input))]
+  [strip-debug : bool]) : graph.Status
   (let
     [base : i64 g.sections.len]
     [first-symbol : i64 g.symbols.len]
+    [has-metadata : bool false]
+    [uses : (__tl_dyn-array u8) (__tl_make-array u8 0)]
     [count : i64 (array-length obj.sections)]
+    [debug-seen : (Array bool 6) (make-array bool 6)]
+    [debug-count : i64 0]
+    [debug-bytes : i64 0]
     [discard : (__tl_dyn-array bool) (__tl_make-array bool count)]
     (unless
       (and
@@ -98,11 +187,42 @@
     (for [i (iterator.range 0 count)]
       (let
         [s : (& o elf.ElfSection) (& (array-ref obj.sections i))]
+        (when
+          (and
+            (elf.flag? s.flags 128)
+            (> s.link 0)
+            (< s.link count)
+            (array-ref discard s.link))
+          (set! (array-ref discard i) true))))
+    (for [i (iterator.range 0 count)]
+      (let
+        [s : (& o elf.ElfSection) (& (array-ref obj.sections i))]
         [name : String (span-name obj.bytes (& s.name))]
         [class : i64
-          (if (array-ref discard i)
+          (if (and (array-ref discard i) (not (debug-name? (& name))))
             0
-            (storage s (& name)))]
+            (storage s (& name) strip-debug))]
+        (when
+          (>= class dwarf.first)
+          (let
+            [slot (- class dwarf.first)]
+            (when
+              (= debug-count 0)
+              (for [j (iterator.range 0 base)]
+                (when
+                  (>= (array-ref g.sections.slots j).class dwarf.first)
+                  (return
+                    (Err "multiple DWARF compilation units are unsupported")))))
+            (when
+              (array-ref debug-seen slot)
+              (return (Err "duplicate DWARF section")))
+            (set! (array-ref debug-seen slot) true)
+            (+= debug-count 1)
+            (+= debug-bytes s.payload.size)
+            (when
+              (> debug-bytes 268435456)
+              (return (Err (graph.capacity! g "DWARF exceeds image limit"))))))
+        (when (metadata-use? (& name)) (set! has-metadata true))
         (when
           (or (< class 0) (and s.gnu-stack (elf.flag? s.flags 4)))
           (return (Err (cat.str-cat "unsupported ELF section: " name))))
@@ -117,6 +237,12 @@
               (> s.size (cast 268435456 : u64))))
           (return (Err (graph.capacity! g "ELF section exceeds layout limits"))))
         (let
+          [graph-class
+            (if (and
+              (array-ref discard i)
+              (= (storage s (& name) strip-debug) code))
+              discarded-code
+              class)]
           [n : i64
             (if (and (> class 0) (!= s.section-type 8))
               s.payload.size
@@ -132,7 +258,7 @@
             g
             (graph.LinkSection
               name
-              class
+              graph-class
               (cast s.alignment : i64)
               (cast s.size : i64)
               contents
@@ -141,7 +267,24 @@
               -1
               -1
               false
-              0)))))
+              ;; Non-allocated debug spans keep the input base for scanner provenance.
+              (if (>= class dwarf.first)
+                base
+                0))))))
+    (when
+      (> debug-count 0)
+      (unless
+        (and
+          (array-ref debug-seen dwarf.abbrev)
+          (array-ref debug-seen dwarf.line)
+          (array-ref debug-seen dwarf.info)
+          (or
+            (and (= debug-count 4) (array-ref debug-seen dwarf.ranges))
+            (and
+              (= debug-count 5)
+              (array-ref debug-seen dwarf.rnglists)
+              (array-ref debug-seen dwarf.loclists))))
+        (return (Err "incomplete TypeLisp DWARF section set"))))
     ;; A ring keeps every allocated peer live from any entry into a winning group.
     (for [i (iterator.range 0 (array-length obj.groups))]
       (let
@@ -153,7 +296,9 @@
             [sec : i64
               (+ base (array-ref obj.members (+ group.member-start j)).index)]
             (when
-              (> (array-ref g.sections.slots sec).class 0)
+              (and
+                (> (array-ref g.sections.slots sec).class 0)
+                (< (array-ref g.sections.slots sec).class backtrace-map))
               (if (< last 0)
                 (set! first sec)
                 (set! (array-ref g.sections.slots last).group-peer sec))
@@ -170,6 +315,7 @@
             (and (> owner 0) (< owner count))
             (return (Err "invalid abort row owner")))
           (graph.associate! g (+ base owner) (+ base i)))))
+    (when has-metadata (set! uses (metadata-symbol-uses g obj base)))
     (for [i (iterator.range 0 (array-length obj.symbols))]
       (let
         [s : (& o elf.ElfSymbol) (& (array-ref obj.symbols i))]
@@ -177,7 +323,19 @@
         [sec : i64
           (match s.section
             [(DefinedSection id)
-              (if (array-ref discard id.index)
+              (if (and
+                (array-ref discard id.index)
+                (not
+                  (and
+                    (=
+                      (array-ref g.sections.slots (+ base id.index)).class
+                      discarded-code)
+                    (match s.binding
+                      [(Local) true]
+                      [_ false])
+                    (match s.symbol-type
+                      [(SectionSymbol) true]
+                      [_ false]))))
                 graph.undefined
                 (+ base id.index))]
             [(CommonSection) g.sections.len]
@@ -210,6 +368,13 @@
             [(Local) true]
             [_ external])
           (return (Err "unsupported ELF symbol binding")))
+        (when
+          (and
+            (>= sec base)
+            (< sec (+ base count))
+            (>= (array-ref g.sections.slots sec).class dwarf.first)
+            external)
+          (return (Err "external symbol in DWARF section")))
         (when
           (or
             (= sec -9)
@@ -266,7 +431,13 @@
               (if common
                 0
                 (cast s.value : i64))
-              external
+              (and
+                external
+                (not
+                  (and
+                    has-metadata
+                    (= sec graph.undefined)
+                    (= (array-ref uses i) (cast 1 : u8)))))
               weak
               tls
               common
@@ -277,17 +448,95 @@
       (let
         [r : (& o elf.ElfRelocation) (& (array-ref obj.relocations i))]
         [source : i64 (+ base r.target.index)]
+        [class (array-ref g.sections.slots source).class]
+        [symbol (+ first-symbol (symbol-index obj (& r.symbol)))]
         (when
-          (> (array-ref g.sections.slots source).class 0)
+          (> class 0)
+          (when
+            (= (array-ref g.sections.slots source).class backtrace-strings)
+            (return (Err "unexpected relocation in backtrace string data")))
+          (when
+            (= (array-ref g.sections.slots source).class unwind)
+            (let
+              [sym : (& o elf.ElfSymbol)
+                (& (array-ref obj.symbols (symbol-index obj (& r.symbol))))]
+              (match sym.section
+                [(DefinedSection id)
+                  (let
+                    [owner : i64 (+ base id.index)]
+                    [section : (& g graph.LinkSection)
+                      (& (array-ref g.sections.slots owner))]
+                    (unless
+                      (and
+                        (= r.number 2)
+                        (or
+                          (= section.class code)
+                          (= section.class discarded-code)))
+                      (return
+                        (Err
+                          "eh_frame: expected PC32 relocation to defined code")))
+                    ;; Keep ordinary name resolution unchanged. Only the FDE
+                    ;; uses this private symbol for a discarded named definition.
+                    (when
+                      (< (array-ref g.symbols.slots symbol).section 0)
+                      (unless
+                        (<= sym.value (cast section.size : u64))
+                        (return (Err "eh_frame: FDE range outside code owner")))
+                      (set! symbol g.symbols.len)
+                      (try
+                        (graph.add-symbol!
+                          g
+                          (graph.LinkSymbol
+                            ""
+                            owner
+                            (cast sym.value : i64)
+                            false
+                            false
+                            false
+                            false
+                            0
+                            0
+                            0)))))]
+                [_
+                  (return
+                    (Err "eh_frame: expected PC32 relocation to defined code"))])))
+          (let
+            [sym : (& g graph.LinkSymbol)
+              (& (array-ref g.symbols.slots symbol))]
+            (if (>= class dwarf.first)
+              (unless
+                (and
+                  (= sym.info 3)
+                  (>= sym.section base)
+                  (< sym.section (+ base count))
+                  (= sym.value 0))
+                (return (Err "DWARF RELA requires a local section symbol")))
+              (when
+                (and
+                  (>= sym.section 0)
+                  (>=
+                    (array-ref g.sections.slots sym.section).class
+                    dwarf.first))
+                (return (Err "allocated relocation references DWARF metadata")))))
           (graph.add-edge!
             g
             source
-            (graph.LinkEdge
-              (+ first-symbol (symbol-index obj (& r.symbol)))
-              (cast r.offset : i64)
-              r.number
-              r.addend
-              -1)))))
+            (graph.LinkEdge symbol (cast r.offset : i64) r.number r.addend -1)))))
+    (for [i (iterator.range 0 count)]
+      (when
+        (= (array-ref g.sections.slots (+ base i)).class unwind)
+        (graph.defer-associated! g graph.per-record-owner (+ base i)))
+      (when
+        (= (array-ref g.sections.slots (+ base i)).class backtrace-map)
+        (let
+          [owner : i64 (array-ref obj.sections i).link]
+          (unless
+            (and
+              (> owner 0)
+              (< owner count)
+              (= (array-ref g.sections.slots (+ base owner)).class code))
+            (return (Err "invalid backtrace map owner")))
+          (graph.defer-associated! g (+ base owner) (+ base i)))))
     (Ok)))
 
 (define max-input : i64
@@ -331,9 +580,10 @@
 (define (add-object!
   [g : (&mut graph.Graph)]
   [signatures : (&mut names.Map)]
-  [bytes : (& b (__tl_dyn-array u8))]) : graph.Status
+  [bytes : (& b (__tl_dyn-array u8))]
+  [strip-debug : bool]) : graph.Status
   (match (elf.read-object bytes (& (compiler-request g.sections.len)))
-    [(ReadObject obj) (consume! g signatures (& obj))]
+    [(ReadObject obj) (consume! g signatures (& obj) strip-debug)]
     [(ReadFailed error) (read-error g (& error) "" -1 0)]))
 
 ;; Heap keys are (archive pass * hint count + index). Demands introduced
@@ -477,7 +727,8 @@
   [g : (&mut graph.Graph)]
   [signatures : (&mut names.Map)]
   [path : (& str)]
-  [bytes : (& input str)]) : graph.Status
+  [bytes : (& input str)]
+  [strip-debug : bool]) : graph.Status
   (match (ar.read
     bytes
     (archive.ArchiveIdentity (cast 1 : u64) (cast 0 : u64))
@@ -578,7 +829,7 @@
                       (or (= prior graph.undefined) (eligible? state name))
                       (let
                         [start : i64 g.symbols.len]
-                        (match (consume! g signatures (& obj))
+                        (match (consume! g signatures (& obj) strip-debug)
                           [(Ok) unit]
                           [(Err reason)
                             (return

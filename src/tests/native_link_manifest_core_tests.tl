@@ -263,47 +263,60 @@
       (test.assert-true found "unknown function/DLL reports its original event"))))
 
 (test
-  native-link-windows-file-and-process-imports-require-kernel32
+  native-link-windows-file-and-process-imports-require-exact-provider
   (let
     [input : n.NativeLinkSemanticInput (support.golden-sample true)]
     [limits : core.NativeLinkLimits (core.default-limits)]
     [ordinal (- (array-length input.manifest.events) 2)]
-    [symbols : (Array String 11)
+    [symbols : (Array String 16)
       (array
+        "CreateFileMappingW"
         "GetFileInformationByHandle"
         "GetFileSizeEx"
         "CreateJobObjectA"
         "GetTickCount64"
         "IsProcessInJob"
+        "MapViewOfFile"
         "OpenProcess"
         "QueryInformationJobObject"
         "ReOpenFile"
         "ResumeThread"
         "SetInformationJobObject"
-        "TerminateJobObject")]
+        "TerminateJobObject"
+        "UnmapViewOfFile"
+        "VirtualQuery"
+        "NtMapViewOfSection")]
     (for [i (iterator.range 0 (array-length symbols))]
-      (set!
-        (array-ref input.manifest.events ordinal).payload
-        (n.SystemImportRequest
-          (n.SystemImport
-            (string.copy (& (array-ref symbols i)))
-            "kernel32.dll")))
-      (test.assert-true
-        (core.validate (& input) (& limits)).ok
-        "file or process import admits the exact kernel32 provider")
-      (set!
-        (array-ref input.manifest.events ordinal).payload
-        (n.SystemImportRequest
-          (n.SystemImport (string.copy (& (array-ref symbols i))) "ntdll.dll")))
       (let
-        [checked : core.NativeLinkValidation
-          (core.validate (& input) (& limits))]
+        [symbol (& (array-ref symbols i))]
+        [ntdll? (string.eq symbol "NtMapViewOfSection")]
+        [provider
+          (if ntdll?
+            "ntdll.dll"
+            "kernel32.dll")]
+        [wrong-provider
+          (if ntdll?
+            "kernel32.dll"
+            "ntdll.dll")]
+        (set!
+          (array-ref input.manifest.events ordinal).payload
+          (n.SystemImportRequest (n.SystemImport (string.copy symbol) provider)))
         (test.assert-true
-          (and
-            (not checked.ok)
-            (= (array-ref checked.diagnostics 0).reason (core.InvalidImport))
-            (= (array-ref checked.diagnostics 0).event-ordinal ordinal))
-          "file or process import rejects ntdll at the requesting event")))))
+          (core.validate (& input) (& limits)).ok
+          "file or process import admits its exact provider")
+        (set!
+          (array-ref input.manifest.events ordinal).payload
+          (n.SystemImportRequest
+            (n.SystemImport (string.copy symbol) wrong-provider)))
+        (let
+          [checked : core.NativeLinkValidation
+            (core.validate (& input) (& limits))]
+          (test.assert-true
+            (and
+              (not checked.ok)
+              (= (array-ref checked.diagnostics 0).reason (core.InvalidImport))
+              (= (array-ref checked.diagnostics 0).event-ordinal ordinal))
+            "file or process import rejects a wrong provider at the requesting event"))))))
 
 (test
   native-link-independent-backend-reasons

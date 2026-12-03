@@ -10940,7 +10940,12 @@
               (and
                 (= head-position 3)
                 (= start (+ metadata-colon 1))
-                (string.eq spelling "cold"))
+                (or
+                  (string.eq spelling "cold")
+                  (string.eq spelling "ignore")
+                  (string.eq spelling "slow")
+                  (string.eq spelling "should-fail")
+                  (string.eq spelling "timeout-ms")))
               (lsp-semantic-token-add-split-span!
                 tokens
                 text

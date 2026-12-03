@@ -330,14 +330,66 @@ FAKE_WEIGHTS="$WORKDIR/fake-weights.txt"
 } > "$WORKDIR/fake-cases.txt"
 build_invariance_write_src_weights "$WORKDIR/fake-cases.txt" "$FAKE_WEIGHTS" "$FAKE_ROOT"
 build_invariance_write_chunks "$WORKDIR/fake-cases.txt" "$CHUNK_ROOT/fake-chunks" 64 "$FAKE_WEIGHTS" "$FAKE_ROOT"
-test "$(find "$CHUNK_ROOT/fake-chunks" -name 'cases.*.txt' | wc -l)" -eq 4
+# Measured small compiler_*.tl groups with compatible small src/ entries in the
+# 2048 MiB tier without mixing with medium (3072) or heavy (4096) tiers.
+test "$(find "$CHUNK_ROOT/fake-chunks" -name 'cases.*.txt' | wc -l)" -eq 3
+test "$(cut -d '|' -f 1 "$CHUNK_ROOT/fake-chunks/cases.0002.txt" | paste -sd, -)" = comp-small,plain-small
 test "$(build_invariance_chunk_class "$CHUNK_ROOT/fake-chunks/cases.0000.txt" opt1-built "$FAKE_WEIGHTS" "$FAKE_ROOT")" = '4096 3'
 test "$(build_invariance_chunk_class "$CHUNK_ROOT/fake-chunks/cases.0001.txt" opt1-built "$FAKE_WEIGHTS" "$FAKE_ROOT")" = '3072 4'
 test "$(build_invariance_chunk_class "$CHUNK_ROOT/fake-chunks/cases.0002.txt" opt1-built "$FAKE_WEIGHTS" "$FAKE_ROOT")" = '2048 5'
-test "$(build_invariance_chunk_class "$CHUNK_ROOT/fake-chunks/cases.0003.txt" opt1-built "$FAKE_WEIGHTS" "$FAKE_ROOT")" = '2048 5'
 test "$(build_invariance_chunk_weight "$CHUNK_ROOT/fake-chunks/cases.0000.txt" "$FAKE_WEIGHTS" "$FAKE_ROOT")" -eq 410002
 test "$(build_invariance_chunk_weight "$CHUNK_ROOT/fake-chunks/cases.0001.txt" "$FAKE_WEIGHTS" "$FAKE_ROOT")" -eq 150002
-test "$(build_invariance_chunk_weight "$CHUNK_ROOT/fake-chunks/cases.0002.txt" "$FAKE_WEIGHTS" "$FAKE_ROOT")" -eq 502
+test "$(build_invariance_chunk_weight "$CHUNK_ROOT/fake-chunks/cases.0002.txt" "$FAKE_WEIGHTS" "$FAKE_ROOT")" -eq 1004
+
+# Tiered full-source src/ grouping packs 2-3 compatible compiler_*.tl / src/
+# entries per chunk within each memory tier's unique-input and LOC weight caps
+# while keeping whole-compiler and unmeasured compiler_* sources as singletons.
+TIER_WEIGHTS="$WORKDIR/tier-weights.txt"
+cat > "$TIER_WEIGHTS" <<EOF
+$FAKE_TESTS/compiler_s1.tl|20000
+$FAKE_TESTS/compiler_s2.tl|30000
+$FAKE_TESTS/compiler_s3.tl|40000
+$FAKE_TESTS/compiler_s4.tl|25000
+$FAKE_TESTS/compiler_m1.tl|180000
+$FAKE_TESTS/compiler_m2.tl|190000
+$FAKE_TESTS/compiler_m3.tl|200000
+$FAKE_TESTS/compiler_m4.tl|210000
+$FAKE_TESTS/compiler_h1.tl|500000
+$FAKE_TESTS/compiler_h2.tl|600000
+$FAKE_TESTS/compiler_h3.tl|550000
+$FAKE_TESTS/compiler_unmeasured.tl|-1
+$FAKE_TESTS/compiler_codegen_smoke_suite.tl|810000
+EOF
+{
+    record s1 "$FAKE_TESTS/compiler_s1.tl" "$WORKDIR/left" 2
+    record s2 "$FAKE_TESTS/compiler_s2.tl" "$WORKDIR/left" 2
+    record s3 "$FAKE_TESTS/compiler_s3.tl" "$WORKDIR/left" 2
+    record s4 "$FAKE_TESTS/compiler_s4.tl" "$WORKDIR/left" 2
+    record m1 "$FAKE_TESTS/compiler_m1.tl" "$WORKDIR/left" 2
+    record m2 "$FAKE_TESTS/compiler_m2.tl" "$WORKDIR/left" 2
+    record m3 "$FAKE_TESTS/compiler_m3.tl" "$WORKDIR/left" 2
+    record m4 "$FAKE_TESTS/compiler_m4.tl" "$WORKDIR/left" 2
+    record h1 "$FAKE_TESTS/compiler_h1.tl" "$WORKDIR/left" 2
+    record h2 "$FAKE_TESTS/compiler_h2.tl" "$WORKDIR/left" 2
+    record h3 "$FAKE_TESTS/compiler_h3.tl" "$WORKDIR/left" 2
+    record unm "$FAKE_TESTS/compiler_unmeasured.tl" "$WORKDIR/left" 2
+    record cg "$FAKE_TESTS/compiler_codegen_smoke_suite.tl" "$WORKDIR/left" 2
+} > "$CHUNK_ROOT/tier-cases.txt"
+build_invariance_write_chunks "$CHUNK_ROOT/tier-cases.txt" "$CHUNK_ROOT/tier-chunks" 64 "$TIER_WEIGHTS" "$ROOT" 0
+test "$(find "$CHUNK_ROOT/tier-chunks" -name 'cases.*.txt' | wc -l)" -eq 8
+test "$(cut -d '|' -f 1 "$CHUNK_ROOT/tier-chunks/cases.0000.txt" | paste -sd, -)" = s1,s2,s3
+test "$(cut -d '|' -f 1 "$CHUNK_ROOT/tier-chunks/cases.0001.txt" | paste -sd, -)" = s4
+test "$(cut -d '|' -f 1 "$CHUNK_ROOT/tier-chunks/cases.0002.txt" | paste -sd, -)" = m1,m2,m3
+test "$(cut -d '|' -f 1 "$CHUNK_ROOT/tier-chunks/cases.0003.txt" | paste -sd, -)" = m4
+test "$(cut -d '|' -f 1 "$CHUNK_ROOT/tier-chunks/cases.0004.txt" | paste -sd, -)" = h1,h2
+test "$(cut -d '|' -f 1 "$CHUNK_ROOT/tier-chunks/cases.0005.txt" | paste -sd, -)" = h3
+test "$(cut -d '|' -f 1 "$CHUNK_ROOT/tier-chunks/cases.0006.txt" | paste -sd, -)" = unm
+test "$(cut -d '|' -f 1 "$CHUNK_ROOT/tier-chunks/cases.0007.txt" | paste -sd, -)" = cg
+test "$(build_invariance_chunk_class "$CHUNK_ROOT/tier-chunks/cases.0000.txt" opt1-built "$TIER_WEIGHTS" "$ROOT" 0)" = '2048 5'
+test "$(build_invariance_chunk_class "$CHUNK_ROOT/tier-chunks/cases.0002.txt" opt1-built "$TIER_WEIGHTS" "$ROOT" 0)" = '3072 4'
+test "$(build_invariance_chunk_class "$CHUNK_ROOT/tier-chunks/cases.0004.txt" opt1-built "$TIER_WEIGHTS" "$ROOT" 0)" = '4096 3'
+test "$(build_invariance_chunk_class "$CHUNK_ROOT/tier-chunks/cases.0006.txt" opt1-built "$TIER_WEIGHTS" "$ROOT" 0)" = '4096 3'
+test "$(build_invariance_chunk_class "$CHUNK_ROOT/tier-chunks/cases.0007.txt" opt1-built "$TIER_WEIGHTS" "$ROOT" 0)" = '8192 0'
 
 # Hydrated src_core.tli mode: eligible src/ tests batch separately from
 # full-source src/ entries and ordinary test programs (capped at 10 per chunk,
@@ -395,7 +447,8 @@ if build_invariance_chunk_uses_src_core_tli "$CHUNK_ROOT/tli-mixed.txt"; then
     echo "mixed chunk acquired src_core.tli flag" >&2
     exit 1
 fi
-# Hydrated src/ chunks split at 10 entries to keep 4 workers parallel.
+# Hydrated src/ chunks split at 10 unique inputs while keeping adjacent logical
+# aliases of the same source in one chunk up to the 64-case ceiling.
 : > "$CHUNK_ROOT/tli-cap-cases.txt"
 i=0
 while [ "$i" -lt 12 ]; do
@@ -406,6 +459,19 @@ build_invariance_write_chunks "$CHUNK_ROOT/tli-cap-cases.txt" "$CHUNK_ROOT/tli-c
 test "$(find "$CHUNK_ROOT/tli-cap-chunks" -name 'cases.*.txt' | wc -l)" -eq 2
 test "$(wc -l < "$CHUNK_ROOT/tli-cap-chunks/cases.0000.txt")" -eq 10
 test "$(wc -l < "$CHUNK_ROOT/tli-cap-chunks/cases.0001.txt")" -eq 2
+: > "$CHUNK_ROOT/tli-alias-cases.txt"
+i=0
+while [ "$i" -lt 15 ]; do
+    record "hyd-alias-$i" "$FAKE_TESTS/shared_abort.tl" "$WORKDIR/left" 2 >> "$CHUNK_ROOT/tli-alias-cases.txt"
+    i=$((i + 1))
+done
+record "hyd-other" "$FAKE_TESTS/other_smoke.tl" "$WORKDIR/left" 2 >> "$CHUNK_ROOT/tli-alias-cases.txt"
+build_invariance_write_chunks "$CHUNK_ROOT/tli-alias-cases.txt" "$CHUNK_ROOT/tli-alias-chunks" 64 "$WEIGHTS" "$ROOT" 1
+test "$(find "$CHUNK_ROOT/tli-alias-chunks" -name 'cases.*.txt' | wc -l)" -eq 1
+test "$(wc -l < "$CHUNK_ROOT/tli-alias-chunks/cases.0000.txt")" -eq 16
+build_invariance_plan_chunk "$CHUNK_ROOT/tli-alias-chunks/cases.0000.txt" "$ENTRIES" "$ALIASES" 2 "$WORKDIR/left"
+test "$(wc -l < "$ENTRIES")" -eq 2
+test "$(wc -l < "$ALIASES")" -eq 14
 
 # Worker pool: jobs start in queue order, only inside the memory budget, exactly
 # once; a drained pool passes only with one successful result per queued job.

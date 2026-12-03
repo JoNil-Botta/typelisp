@@ -3,6 +3,7 @@
 (import stdlib.io)
 (cfg windows (import stdlib.iterator))
 (import stdlib.process)
+(import stdlib.process_harness as harness)
 (import stdlib.process_runtime as runtime)
 (import stdlib.str_cat)
 (import stdlib.string)
@@ -318,12 +319,29 @@
   (process.start-contained (leader-command name)))
 
 (define (launch-capture [name : (& str)] [stdout-cap : i64] [stderr-cap : i64]) : process.ResultProcessChild
+  (launch-capture-with-channel name stdout-cap stderr-cap false))
+
+(define (launch-capture-with-channel
+  [name : (& str)]
+  [stdout-cap : i64]
+  [stderr-cap : i64]
+  [private? : bool]) : process.ResultProcessChild
   (match (process.capture-limits
     stdout-cap
     stderr-cap
     (process.FailAndTerminate))
     [(process.OkProcessCaptureLimits limits)
-      (process.start-bounded (leader-command name) (& limits))]
+      (if private?
+        (with
+          ([channel
+              (harness.open-parent-channel 0 0 0 false)
+              harness.cleanup-parent-channel])
+          (unsafe
+            (process.start-test-harness
+              (leader-command name)
+              (&mut channel)
+              (& limits))))
+        (process.start-bounded (leader-command name) (& limits)))]
     [_ (io.panic "valid tree capture limits")]))
 
 (define (clear-markers [name : (& str)]) : unit
@@ -654,19 +672,26 @@
             detail
             "WaitForSingleObject(job member) failed (258)")
           "bounded wait reports the outstanding member")]
+      [(process.ProcessCaptureTimeout child)
+        (process.cleanup-process-child child)
+        (io.panic "expected recoverable bounded Job drain timeout")]
       [_ (io.panic "expected recoverable bounded Job drain timeout")])))
 
 (cfg
   process-windows-test-hooks
-  (define (run-bounded-partial-drain [limit? : bool] [drop? : bool]) : unit
+  (define (run-bounded-partial-drain
+    [limit? : bool]
+    [drop? : bool]
+    [private? : bool]) : unit
     (let
       [before : i64 (handle-count)]
-      (match (launch-capture
+      (match (launch-capture-with-channel
         "partial"
         (if limit?
           0
           16384)
-        16384)
+        16384
+        private?)
         [(process.OkProcessChild child)
           (let
             [leader : i64 (target-handle "partial" "leader")]
@@ -826,7 +851,7 @@
 
 (cfg
   (not windows)
-  (define (run-capture-late-drain) : unit
+  (define (run-capture-late-drain [private? : bool]) : unit
     (let
       [before : i64 (handle-count)]
       (cfg
@@ -834,13 +859,14 @@
         (begin
           (hooks.reset!)
           (hooks.fail-on! runtime.process-linux-syscall-kill 1 1)))
-      (match (launch-capture "late-drain" 16384 16384)
+      (match (launch-capture-with-channel "late-drain" 16384 16384 private?)
         [(process.OkProcessChild child)
           (with
             ([owner child process.cleanup-process-child])
             (let
               [worker : i64 (target-handle "late-drain" "worker")]
               [grandchild : i64 (target-handle "late-drain" "grandchild")]
+              [active-handles : i64 (handle-count)]
               (write-marker (marker "late-drain" "release") "go")
               (cfg
                 process-linux-test-hooks
@@ -866,6 +892,12 @@
                   (match (process.capture-sizes (&mut owner))
                     [(process.ProcessCaptureSizesReady sizes) sizes]
                     [_ (io.panic "sample retained captures while draining")])]
+                (when
+                  private?
+                  (test.assert-i64-eq
+                    (handle-count)
+                    active-handles
+                    "retry retains the private launch handles"))
                 (write-marker (marker "late-drain" "release-late") "go")
                 (match (process.terminate-and-wait-capture (&mut owner))
                   [(process.ProcessCaptureReady output)
@@ -1542,7 +1574,8 @@
         (unsafe
           (run-early-owner-exit)))
       (cfg (not windows) (run-late-drain))
-      (cfg (not windows) (run-capture-late-drain))
+      (cfg (not windows) (run-capture-late-drain false))
+      (cfg process-linux-test-hooks (run-capture-late-drain true))
       (run-bounded "bounded-natural" false 0)
       (run-bounded "bounded-forced" true 25)
       (run-force-after-natural)
@@ -1556,9 +1589,11 @@
       (cfg
         process-windows-test-hooks
         (begin
-          (run-bounded-partial-drain false false)
-          (run-bounded-partial-drain true false)
-          (run-bounded-partial-drain true true)))
+          (run-bounded-partial-drain false false false)
+          (run-bounded-partial-drain true false false)
+          (run-bounded-partial-drain true true false)
+          (run-bounded-partial-drain false false true)
+          (run-bounded-partial-drain true true true)))
       (cfg
         (any process-linux-test-hooks process-windows-test-hooks)
         (check-stdin)

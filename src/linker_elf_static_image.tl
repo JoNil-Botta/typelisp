@@ -1,6 +1,9 @@
 ;; Layout and relocate the selected graph for TypeLisp's non-PIE syscall ABI.
 (import linker_static_graph as graph)
 (import linker_elf_static_input as input)
+(import linker_elf_static_dwarf as dwarf)
+(import linker_elf_static_backtrace as backtrace)
+(import linker_elf_static_unwind as unwind)
 (import stdlib.iterator)
 (import stdlib.byte_le as le)
 (import stdlib.byte_buf_core as buf)
@@ -70,14 +73,8 @@
                 (and sec.live (= tls (= sec.class input.tbss)))
                 (return (Err "invalid relocation symbol section")))
               (+= value (+ plan.image-base sec.offset)))]
-          [(= sym.section input.first-row)
-            (set!
-              value
-              (+ plan.image-base (array-ref p.ranges input.abort-rows).start))]
-          [(= sym.section input.past-rows)
-            (set!
-              value
-              (+ plan.image-base (array-ref p.ranges input.abort-rows).end))]
+          [(> (plan.boundary-class sym.section) 0)
+            (set! value (plan.boundary-address p sym.section))]
           [(= sym.section graph.absolute)
             (when
               (< value 0)
@@ -245,7 +242,15 @@
   [boundary : i64]) : graph.Status
   (let
     [prior : i64 (graph.global g (& name))]
-    (if (or (= prior graph.undefined) (= prior graph.weak-undefined))
+    (when
+      (and (>= prior 0) (!= (plan.boundary-class boundary) input.abort-rows))
+      (return (Err "conflicting backtrace table boundary definition")))
+    (if (or
+      (= prior graph.undefined)
+      (= prior graph.weak-undefined)
+      (and
+        (= prior graph.absent)
+        (!= (plan.boundary-class boundary) input.abort-rows)))
       (graph.add-symbol!
         g
         (graph.LinkSymbol name boundary 0 true false false false 16 2 0))
@@ -275,6 +280,74 @@
             (sha.digest-byte (& digest) i)))
         (Ok)])))
 
+(define (plan-selected! [g : (&mut g graph.Graph)] [entry : i64]) : plan.ResultPlan
+  (try (backtrace.prepare! g))
+  (let
+    [frames : unwind.Prepared (try (unwind.prepare! g))]
+    [p : plan.Plan (try (plan.plan! g entry))]
+    (try (unwind.relocate! g (& p) (& frames)))
+    ;; With start-stop-gc the reference cannot root the rows. Only a
+    ;; surviving output table can provide either boundary symbol.
+    (when
+      (> (array-ref p.ranges input.abort-rows).alignment 0)
+      (try (provide-boundary! g "__start_tl_abort_sites" input.first-row))
+      (try (provide-boundary! g "__stop_tl_abort_sites" input.past-rows)))
+    (when
+      (> (array-ref p.ranges input.backtrace-map).alignment 0)
+      (try
+        (provide-boundary! g "__start_tl_backtrace_map_data" input.first-map))
+      (try (provide-boundary! g "__stop_tl_backtrace_map_data" input.past-map))
+      (try
+        (provide-boundary!
+          g
+          "__start_tl_backtrace_string_data"
+          input.first-string))
+      (try
+        (provide-boundary!
+          g
+          "__stop_tl_backtrace_string_data"
+          input.past-string)))
+    (try (dwarf.prepare! g (&mut p)))
+    (Ok p)))
+
+(define (emit
+  [g : (& g graph.Graph)]
+  [p : (& plan.Plan)]
+  [metadata : (& tables.Tables)]) : ResultImage
+  (let
+    [out : (__tl_dyn-array u8) (__tl_make-array u8 metadata.end)]
+    [written : (__tl_dyn-array u8)
+      (__tl_make-array u8 (/ (+ (array-ref p.ranges input.data).end 7) 8))]
+    (headers! (&mut out) p)
+    (for [i (iterator.range 0 g.sections.len)]
+      (let
+        [s : (& g graph.LinkSection) (& (array-ref g.sections.slots i))]
+        (when
+          s.live
+          (when
+            (> (array-length s.bytes) 0)
+            (buf.byte-buf-builder-copy-array-range-into
+              (&mut out)
+              s.offset
+              (& s.bytes)
+              0
+              s.size))
+          (let
+            [e : i64 s.first-edge]
+            (while (>= e 0)
+              (try
+                (patch!
+                  (&mut written)
+                  (&mut out)
+                  g
+                  p
+                  s
+                  (& (array-ref g.edges.slots e))))
+              (set! e (array-ref g.edges.slots e).next))))))
+    (backtrace.relocate! (&mut out) g p)
+    (tables.install! (&mut out) metadata p)
+    (Ok out)))
+
 (define (render! [g : (&mut g graph.Graph)] [entry-name : (& str)]) : ResultImage
   (let
     [entry : i64 (graph.global g entry-name)]
@@ -284,46 +357,9 @@
       (unless (>= section 0) (return (Err "invalid ELF entry symbol")))
       (graph.select! g section))
     (let
-      [p : plan.Plan (try (plan.plan! g entry))]
-      [_
-        : unit
-        ;; With start-stop-gc the reference cannot root the rows. Only a
-        ;; surviving output table can provide either boundary symbol.
-        (when
-          (> (array-ref p.ranges input.abort-rows).alignment 0)
-          (try (provide-boundary! g "__start_tl_abort_sites" input.first-row))
-          (try (provide-boundary! g "__stop_tl_abort_sites" input.past-rows)))]
+      [p : plan.Plan (try (plan-selected! g entry))]
       [metadata : tables.Tables (try (tables.build g (& p)))]
-      [out : (__tl_dyn-array u8) (__tl_make-array u8 metadata.end)]
-      [written : (__tl_dyn-array u8)
-        (__tl_make-array u8 (/ (+ (array-ref p.ranges input.data).end 7) 8))]
-      (headers! (&mut out) (& p))
-      (for [i (iterator.range 0 g.sections.len)]
-        (let
-          [s : (& g graph.LinkSection) (& (array-ref g.sections.slots i))]
-          (when
-            s.live
-            (when
-              (> (array-length s.bytes) 0)
-              (buf.byte-buf-builder-copy-array-range-into
-                (&mut out)
-                s.offset
-                (& s.bytes)
-                0
-                s.size))
-            (let
-              [e : i64 s.first-edge]
-              (while (>= e 0)
-                (try
-                  (patch!
-                    (&mut written)
-                    (&mut out)
-                    g
-                    (& p)
-                    s
-                    (& (array-ref g.edges.slots e))))
-                (set! e (array-ref g.edges.slots e).next))))))
-      (tables.install! (&mut out) (& metadata))
+      [out : (__tl_dyn-array u8) (try (emit g (& p) (& metadata)))]
       (try (verify.structure (& out) (& p)))
       (try (write-build-id! (&mut out) (& p)))
       (try (build_id.verify-content (& out)))

@@ -41,6 +41,9 @@ fail() {
 RELEASE_RECORD_JQ='[ (.id | tostring), (.draft | tostring), .tag_name, .target_commitish, (.published_at // ""), .upload_url ] | join("|")'
 FINAL_TAG=stage0-latest
 STAGE0_API_NOT_FOUND=44
+STAGE0_API_RETRYABLE=45
+STAGE0_MAX_RETRY_AFTER=60
+STAGE0_PROMOTE_RETRY_AFTER_FILE=
 CANDIDATE_ID=
 CUTOVER_STARTED=0
 
@@ -139,20 +142,136 @@ select_single_optional_release() {
     printf '%s\n' "$releases"
 }
 
+stage0_clamp_retry_seconds() {
+    _crs_raw=$1
+    case "$_crs_raw" in '' | *[!0-9]*) return 0 ;; esac
+    _crs_val=$(printf '%s\n' "$_crs_raw" | awk '{printf "%d\n", $1 + 0}')
+    if [ "$_crs_val" -gt "$STAGE0_MAX_RETRY_AFTER" ]; then
+        printf '%s\n' "$STAGE0_MAX_RETRY_AFTER"
+    else
+        printf '%s\n' "$_crs_val"
+    fi
+}
+
+stage0_parse_retry_after_value() {
+    _prav_raw=$1
+    [ -n "$_prav_raw" ] || return 0
+    case "$_prav_raw" in
+        *[!0-9]*)
+            _prav_target=$(date -u -d "$_prav_raw" +%s 2>/dev/null || true)
+            _prav_now=$(date -u +%s 2>/dev/null || true)
+            case "$_prav_target" in '' | *[!0-9]*) return 0 ;; esac
+            case "$_prav_now" in '' | *[!0-9]*) return 0 ;; esac
+            _prav_diff=$((_prav_target - _prav_now))
+            if [ "$_prav_diff" -le 0 ]; then
+                printf '0\n'
+            else
+                stage0_clamp_retry_seconds "$_prav_diff"
+            fi
+            ;;
+        *)
+            stage0_clamp_retry_seconds "$_prav_raw"
+            ;;
+    esac
+}
+
+stage0_extract_header_hint() {
+    _ehh_err=$1
+    _ehh_out=$2
+    _ehh_ra=$(awk '
+        {
+            line = $0
+            sub(/\r$/, "", line)
+            lower = tolower(line)
+            if (lower ~ /^[[:space:]]*retry-after[[:space:]]*:/) {
+                sub(/^[^:]*:[[:space:]]*/, "", line)
+                sub(/[[:space:]]+$/, "", line)
+                val = line
+            }
+        }
+        END { if (val != "") print val }
+    ' "$_ehh_err" "$_ehh_out" 2>/dev/null || true)
+    if [ -n "$_ehh_ra" ]; then
+        stage0_parse_retry_after_value "$_ehh_ra"
+        return 0
+    fi
+    _ehh_reset=$(awk '
+        {
+            line = $0
+            sub(/\r$/, "", line)
+            lower = tolower(line)
+            if (lower ~ /^[[:space:]]*x-ratelimit-reset[[:space:]]*:/) {
+                sub(/^[^:]*:[[:space:]]*/, "", line)
+                sub(/[[:space:]]+$/, "", line)
+                val = line
+            }
+        }
+        END { if (val != "") print val }
+    ' "$_ehh_err" "$_ehh_out" 2>/dev/null || true)
+    case "$_ehh_reset" in
+        '' | *[!0-9]*) ;;
+        *)
+            _ehh_now=$(date -u +%s 2>/dev/null || true)
+            case "$_ehh_now" in '' | *[!0-9]*) return 0 ;; esac
+            _ehh_epoch=$(printf '%s\n' "$_ehh_reset" | awk '{printf "%d\n", $1 + 0}')
+            _ehh_diff=$((_ehh_epoch - _ehh_now))
+            if [ "$_ehh_diff" -gt 0 ]; then
+                stage0_clamp_retry_seconds "$_ehh_diff"
+            fi
+            ;;
+    esac
+}
+
+stage0_is_retryable_gh_error() {
+    _irge_err=$1
+    _irge_out=$2
+    if grep -Eq '^gh: (.* \(HTTP 429\)|HTTP 429)$' "$_irge_err"; then
+        return 0
+    fi
+    if grep -Eq '^gh: (.* \(HTTP 403\)|HTTP 403)$' "$_irge_err"; then
+        if grep -Eiq \
+            'secondary rate limit|rate limit exceeded|api rate limit|abuse detection|retry-after:|x-ratelimit-remaining:[[:space:]]*0|too many requests|try again later|please wait a few minutes|temporarily unavailable' \
+            "$_irge_err" "$_irge_out" 2>/dev/null; then
+            return 0
+        fi
+        return 1
+    fi
+    if grep -Eq '^gh: (.* \(HTTP 408\)|HTTP 408)$' "$_irge_err"; then
+        return 0
+    fi
+    if grep -Eq '^gh: (.* \(HTTP 4[0-9]{2}\)|HTTP 4[0-9]{2})$' "$_irge_err"; then
+        return 1
+    fi
+    # Retry only recognized transport failures when no HTTP error is given.
+    api_transport='connection reset by peer|connection refused|i/o timeout|TLS handshake timeout|timeout awaiting response headers|context deadline exceeded|temporary failure in name resolution'
+    grep -Eq \
+        -e '^gh: (.* \(HTTP 5[0-9]{2}\)|HTTP 5[0-9]{2})$' \
+        -e '^(gh: )?(Get|Post|Patch|Delete) "https?://[^"]+": (EOF$|unexpected EOF$|.*('"$api_transport"'))' \
+        "$_irge_err"
+}
+
 # Buffer each response so a failed attempt (including a partial paginated
 # result) cannot reach the caller. Only ref probes may treat a 404 as absence.
 stage0_api() (
     api_allow_not_found=false
     api_reconcile=
-    case "$1" in
-        --allow-not-found) api_allow_not_found=true; shift ;;
-        --reconcile) api_reconcile=$2; shift 2 ;;
-    esac
+    api_attempts=3
+    api_return_retryable=false
+    api_retry_after_file=
+    while [ "$#" -gt 0 ]; do
+        case "$1" in
+            --allow-not-found) api_allow_not_found=true; shift ;;
+            --reconcile) api_reconcile=$2; shift 2 ;;
+            --attempts) api_attempts=$2; shift 2 ;;
+            --return-retryable) api_return_retryable=true; shift ;;
+            --retry-after-file) api_retry_after_file=$2; shift 2 ;;
+            *) break ;;
+        esac
+    done
     api_endpoint=$1
     api_tmp=$(mktemp -d "${TMPDIR:-/tmp}/stage0-api.XXXXXX") || return 1
     trap 'rm -rf "$api_tmp"' 0
     api_attempt=1
-    api_attempts=3
     api_delay=2
     while :; do
         if gh api "$@" >"$api_tmp/out" 2>"$api_tmp/err"; then
@@ -169,18 +288,25 @@ stage0_api() (
         if [ -s "$api_tmp/err" ]; then
             tail -n 20 "$api_tmp/err" | sed 's/^/[stage0-publish]   /' >&2
         fi
-        if grep -Eq '^gh: (.* \(HTTP 4[0-9]{2}\)|HTTP 4[0-9]{2})$' "$api_tmp/err"; then
+        if ! stage0_is_retryable_gh_error "$api_tmp/err" "$api_tmp/out"; then
             return 1
         fi
-        # Retry only recognized transport failures when no HTTP error is given.
-        api_transport='connection reset by peer|connection refused|i/o timeout|TLS handshake timeout|timeout awaiting response headers|context deadline exceeded|temporary failure in name resolution'
-        grep -Eq \
-            -e '^gh: (.* \(HTTP 5[0-9]{2}\)|HTTP 5[0-9]{2})$' \
-            -e '^(gh: )?(Get|Post|Patch|Delete) "https?://[^"]+": (EOF$|unexpected EOF$|.*('"$api_transport"'))' \
-            "$api_tmp/err" || return 1
+        api_hint=$(stage0_extract_header_hint "$api_tmp/err" "$api_tmp/out")
+        if [ -n "$api_retry_after_file" ]; then
+            printf '%s\n' "$api_hint" > "$api_retry_after_file"
+        fi
         if [ "$api_attempt" -lt "$api_attempts" ]; then
-            echo "[stage0-publish] waiting ${api_delay}s before retrying gh api $api_endpoint" >&2
-            sleep "$api_delay" || return 1
+            api_wait=$api_delay
+            case "$api_hint" in
+                '' | *[!0-9]*) ;;
+                *)
+                    if [ "$api_hint" -gt "$api_wait" ]; then
+                        api_wait=$api_hint
+                    fi
+                    ;;
+            esac
+            echo "[stage0-publish] waiting ${api_wait}s before retrying gh api $api_endpoint" >&2
+            sleep "$api_wait" || return 1
         fi
         # An ambiguous write may have succeeded, even on the last attempt.
         # A failed lookup must stop the retry because absence is unconfirmed.
@@ -191,9 +317,15 @@ stage0_api() (
                 return $?
             fi
         fi
-        [ "$api_attempt" -lt "$api_attempts" ] || return 1
+        if [ "$api_attempt" -ge "$api_attempts" ]; then
+            if [ "$api_return_retryable" = true ]; then
+                return "$STAGE0_API_RETRYABLE"
+            fi
+            return 1
+        fi
         api_attempt=$((api_attempt + 1))
         api_delay=$((api_delay * 2))
+        [ "$api_delay" -le 30 ] || api_delay=30
     done
 )
 
@@ -274,14 +406,66 @@ upload_candidate_asset() {
         fail "GH_TOKEN or GITHUB_TOKEN is required for asset upload"
         return 1
     }
-    curl --fail --show-error --silent \
-        -X POST \
-        -H "Accept: application/vnd.github+json" \
-        -H "Authorization: Bearer $api_token" \
-        -H "X-GitHub-Api-Version: 2022-11-28" \
-        -H "Content-Type: application/octet-stream" \
-        --data-binary "@$asset_path" \
-        "$upload_base?name=$asset_name" >/dev/null
+    upload_tmp=$(mktemp -d "${TMPDIR:-/tmp}/stage0-upload.XXXXXX") || return 1
+    upload_attempt=1
+    upload_attempts=3
+    upload_delay=2
+    while :; do
+        upload_rc=0
+        upload_code=$(curl --show-error --silent \
+            -D "$upload_tmp/headers" \
+            -w '%{http_code}' \
+            -X POST \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer $api_token" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            -H "Content-Type: application/octet-stream" \
+            --data-binary "@$asset_path" \
+            -o "$upload_tmp/body" \
+            "$upload_base?name=$asset_name" 2>"$upload_tmp/err") || upload_rc=$?
+        upload_code=$(printf '%s' "$upload_code" | tr -d '\r\n')
+        if [ "$upload_rc" -eq 0 ]; then
+            case "$upload_code" in
+                2[0-9][0-9])
+                    rm -rf "$upload_tmp"
+                    return 0
+                    ;;
+            esac
+        fi
+        echo "[stage0-publish] upload of $asset_name failed (HTTP ${upload_code:-000}, curl exit $upload_rc, attempt $upload_attempt/$upload_attempts)" >&2
+        if [ -s "$upload_tmp/body" ]; then
+            head -c 512 "$upload_tmp/body" | sed 's/^/[stage0-publish]   /' >&2
+            printf '\n' >&2
+        fi
+        upload_retryable=0
+        case "$upload_code" in
+            408 | 429 | 5[0-9][0-9]) upload_retryable=1 ;;
+            403)
+                if grep -Eiq \
+                    'secondary rate limit|rate limit exceeded|api rate limit|abuse detection|retry-after:|x-ratelimit-remaining:[[:space:]]*0|too many requests|try again later|please wait a few minutes|temporarily unavailable' \
+                    "$upload_tmp/headers" "$upload_tmp/body" 2>/dev/null; then
+                    upload_retryable=1
+                fi
+                ;;
+            '' | 000)
+                [ "$upload_rc" -eq 0 ] || upload_retryable=1
+                ;;
+        esac
+        if [ "$upload_retryable" -ne 1 ] || [ "$upload_attempt" -ge "$upload_attempts" ]; then
+            rm -rf "$upload_tmp"
+            return 1
+        fi
+        upload_hint=$(stage0_extract_header_hint "$upload_tmp/headers" "$upload_tmp/body")
+        upload_wait=$upload_delay
+        case "$upload_hint" in
+            '' | *[!0-9]*) ;;
+            *) [ "$upload_hint" -le "$upload_wait" ] || upload_wait=$upload_hint ;;
+        esac
+        echo "[stage0-publish] waiting ${upload_wait}s before retrying upload of $asset_name" >&2
+        sleep "$upload_wait" || { rm -rf "$upload_tmp"; return 1; }
+        upload_attempt=$((upload_attempt + 1))
+        upload_delay=$((upload_delay * 2))
+    done
 }
 
 candidate_asset_records() {
@@ -346,14 +530,27 @@ delete_candidate_tag() {
 
 promote_candidate_release() {
     notes=$(cat "$NOTES_FILE") || return 1
-    stage0_api "repos/$REPO/releases/$CANDIDATE_ID" --method PATCH \
-        -f tag_name="$FINAL_TAG" \
-        -f target_commitish="$EXPECTED_SHA" \
-        -f name="Stage0 latest" \
-        -f body="$notes" \
-        -F draft=false \
-        -F prerelease=false \
-        --jq "$RELEASE_RECORD_JQ"
+    if [ -n "$STAGE0_PROMOTE_RETRY_AFTER_FILE" ]; then
+        stage0_api --attempts 1 --return-retryable --retry-after-file "$STAGE0_PROMOTE_RETRY_AFTER_FILE" \
+            "repos/$REPO/releases/$CANDIDATE_ID" --method PATCH \
+            -f tag_name="$FINAL_TAG" \
+            -f target_commitish="$EXPECTED_SHA" \
+            -f name="Stage0 latest" \
+            -f body="$notes" \
+            -F draft=false \
+            -F prerelease=false \
+            --jq "$RELEASE_RECORD_JQ"
+    else
+        stage0_api --attempts 1 --return-retryable \
+            "repos/$REPO/releases/$CANDIDATE_ID" --method PATCH \
+            -f tag_name="$FINAL_TAG" \
+            -f target_commitish="$EXPECTED_SHA" \
+            -f name="Stage0 latest" \
+            -f body="$notes" \
+            -F draft=false \
+            -F prerelease=false \
+            --jq "$RELEASE_RECORD_JQ"
+    fi
 }
 
 cleanup_candidate() {
@@ -428,13 +625,13 @@ publish_latest() {
     attempts=${TYPELISP_STAGE0_PROMOTE_ATTEMPTS:-4}
     delay=${TYPELISP_STAGE0_PROMOTE_DELAY:-2}
     case "$attempts" in
-        "" | *[!0-9]* | 0)
+        "" | 0* | *[!0-9]*)
             fail "TYPELISP_STAGE0_PROMOTE_ATTEMPTS must be a positive integer"
             return 1
             ;;
     esac
     case "$delay" in
-        "" | *[!0-9]*)
+        "" | *[!0-9]* | 0?*)
             fail "TYPELISP_STAGE0_PROMOTE_DELAY must be a non-negative integer"
             return 1
             ;;
@@ -542,22 +739,60 @@ EOF
         echo "[stage0-publish] removing previous $FINAL_TAG release $existing_id"
         delete_release "$existing_id" || return 1
     fi
+    promote_retry_file=$(mktemp "${TMPDIR:-/tmp}/stage0-promote-retry.XXXXXX") || return 1
+    STAGE0_PROMOTE_RETRY_AFTER_FILE=$promote_retry_file
     promoted=false
     attempt=1
+    promote_delay=$delay
     while [ "$attempt" -le "$attempts" ]; do
-        promoted_record=$(promote_candidate_release) || return 1
-        if validate_release_record \
-                "$promoted_record" "$CANDIDATE_ID" false "$FINAL_TAG" \
-                "$EXPECTED_SHA" 1; then
-            promoted=true
-            break
-        fi
-        if [ "$attempt" -lt "$attempts" ]; then
-            echo "[stage0-publish] promotion not authoritative yet (attempt $attempt/$attempts); retrying in ${delay}s" >&2
-            sleep "$delay"
+        : > "$promote_retry_file"
+        promote_rc=0
+        promoted_record=$(promote_candidate_release) || promote_rc=$?
+        if [ "$promote_rc" -eq 0 ]; then
+            if validate_release_record \
+                    "$promoted_record" "$CANDIDATE_ID" false "$FINAL_TAG" \
+                    "$EXPECTED_SHA" 1; then
+                promoted=true
+                break
+            fi
+            if [ "$attempt" -lt "$attempts" ]; then
+                echo "[stage0-publish] promotion not authoritative yet (attempt $attempt/$attempts); retrying in ${delay}s" >&2
+                if [ "$delay" -gt 0 ]; then
+                    sleep "$delay"
+                fi
+            fi
+        elif [ "$promote_rc" -eq "$STAGE0_API_RETRYABLE" ]; then
+            if [ "$attempt" -lt "$attempts" ]; then
+                promote_hint=$(cat "$promote_retry_file" 2>/dev/null || true)
+                promote_wait=$promote_delay
+                case "$promote_hint" in
+                    '' | *[!0-9]*) ;;
+                    *)
+                        if [ "$promote_hint" -gt "$promote_wait" ]; then
+                            promote_wait=$promote_hint
+                        fi
+                        ;;
+                esac
+                echo "[stage0-publish] promotion request failed transiently (attempt $attempt/$attempts); retrying in ${promote_wait}s" >&2
+                if [ "$promote_wait" -gt 0 ]; then
+                    sleep "$promote_wait"
+                fi
+                if [ "$promote_delay" -gt 0 ]; then
+                    promote_delay=$((promote_delay * 2))
+                    promote_cap=30
+                    [ "$delay" -le "$promote_cap" ] || promote_cap=$delay
+                    [ "$promote_delay" -le "$promote_cap" ] || promote_delay=$promote_cap
+                fi
+            fi
+        else
+            rm -f "$promote_retry_file"
+            STAGE0_PROMOTE_RETRY_AFTER_FILE=
+            return 1
         fi
         attempt=$((attempt + 1))
     done
+    rm -f "$promote_retry_file"
+    STAGE0_PROMOTE_RETRY_AFTER_FILE=
     if [ "$promoted" != true ]; then
         fail "candidate release $CANDIDATE_ID could not be promoted to $FINAL_TAG"
         return 1
@@ -597,6 +832,7 @@ self_test() {
     mock_existing_ids=90
     mock_promote_drafts=false
     mock_promote_error=
+    mock_promote_errors=
     mock_promote_published=2026-08-09T00:00:00Z
     mock_release_visibility=public
     mock_annotated_sha=$older_sha
@@ -618,6 +854,16 @@ self_test() {
                 case "$latest_value" in
                     none) echo 'gh: Not Found (HTTP 404)' >&2; return 1 ;;
                     denied) echo 'gh: Forbidden (HTTP 403)' >&2; return 1 ;;
+                    permission-denied) echo 'gh: Resource not accessible by integration (HTTP 403)' >&2; return 1 ;;
+                    secondary-rate-limit)
+                        echo 'gh: You have exceeded a secondary rate limit. Please wait a few minutes before you try again. (HTTP 403)' >&2
+                        return 1
+                        ;;
+                    rate-limit-429)
+                        echo 'Retry-After: 7' >&2
+                        echo 'gh: Too Many Requests (HTTP 429)' >&2
+                        return 1
+                        ;;
                     unavailable)
                         printf 'commit|%s\n' "$newer_sha"
                         echo 'gh: Service Unavailable (HTTP 503)' >&2
@@ -783,6 +1029,33 @@ self_test() {
         promote_count=$((promote_count + 1))
         printf '%s\n' "$promote_count" > "$promote_counter"
         printf 'promote:%s\n' "$CANDIDATE_ID" >> "$action_log"
+        if [ -n "$mock_promote_errors" ]; then
+            promote_step_err=$(printf '%s\n' "$mock_promote_errors" | sed -n "${promote_count}p")
+            case "$promote_step_err" in
+                "" | ok) ;;
+                secondary-403)
+                    echo 'gh: You have exceeded a secondary rate limit (HTTP 403)' >&2
+                    return 1
+                    ;;
+                rate-limit-429)
+                    echo 'Retry-After: 7' >&2
+                    echo 'gh: Too Many Requests (HTTP 429)' >&2
+                    return 1
+                    ;;
+                503)
+                    echo 'gh: Service Unavailable (HTTP 503)' >&2
+                    return 1
+                    ;;
+                perm-403)
+                    echo 'gh: Resource not accessible by integration (HTTP 403)' >&2
+                    return 1
+                    ;;
+                *)
+                    printf '%s\n' "$promote_step_err" >&2
+                    return 1
+                    ;;
+            esac
+        fi
         if [ -n "$mock_promote_error" ]; then
             printf '%s\n' "$mock_promote_error" >&2
             return 1
@@ -970,13 +1243,16 @@ false'
     mock_promote_drafts=false
 
     # Invalid retry configuration is rejected before any lookup, so it cannot
-    # create a draft or enter the stable cutover.
-    reset_case "$expected_sha" "$older_sha" "$advance"
-    TYPELISP_STAGE0_PROMOTE_ATTEMPTS=invalid
-    run_case invalid-config 1 || return 1
+    # create a draft or enter the stable cutover (including zero/leading-zero
+    # values like 0 and 00).
+    for invalid_attempts in invalid 0 00 000; do
+        reset_case "$expected_sha" "$older_sha" "$advance"
+        TYPELISP_STAGE0_PROMOTE_ATTEMPTS=$invalid_attempts
+        run_case "invalid-config-$invalid_attempts" 1 || return 1
+        [ ! -s "$action_log" ] ||
+            self_test_fail "invalid configuration ($invalid_attempts) touched release state" || return 1
+    done
     TYPELISP_STAGE0_PROMOTE_ATTEMPTS=4
-    [ ! -s "$action_log" ] ||
-        self_test_fail "invalid configuration touched release state" || return 1
 
     # Skips before staging create no release at all: a candidate no longer on
     # main, one older than the alias, and one the alias already targets.
@@ -985,7 +1261,7 @@ false'
             self_test_fail "$1 created a candidate before skipping" || return 1
         fi
     }
-    for retryable_ref in unavailable timeout; do
+    for retryable_ref in unavailable timeout secondary-rate-limit; do
         reset_case "$expected_sha
 $expected_sha
 $expected_sha" "$retryable_ref
@@ -995,7 +1271,15 @@ $older_sha" "$advance"
         [ "$(cat "$latest_counter")" -eq 3 ] && [ "$(cat "$sleep_log")" = 2 ] ||
             self_test_fail "$retryable_ref did not retry the first alias lookup once" || return 1
     done
-    for permanent_ref in denied bad-cert; do
+    reset_case "$expected_sha
+$expected_sha
+$expected_sha" "rate-limit-429
+$older_sha
+$older_sha" "$advance"
+    run_case retry-rate-limit-429 0 || return 1
+    [ "$(cat "$latest_counter")" -eq 3 ] && [ "$(cat "$sleep_log")" = 7 ] ||
+        self_test_fail "429 Retry-After did not honor server wait (got '$(cat "$sleep_log")', want 7)" || return 1
+    for permanent_ref in denied permission-denied bad-cert; do
         reset_case "$expected_sha" "$permanent_ref
 $older_sha" "$advance"
         run_case "permanent-$permanent_ref" 1 || return 1
@@ -1015,8 +1299,10 @@ unavailable' "$advance"
         grep -F 'Service Unavailable (HTTP 503)' "$case_output" >/dev/null ||
         self_test_fail "exhausted alias lookup did not log its failure" || return 1
 
-    # A failed promotion request must terminate the outer loop, which only
-    # retries successful PATCH responses whose release record is still a draft.
+    # Genuine permission 403 fails fast on attempt 1, while retryable HTTP
+    # failures (503, 403 secondary rate limit, 429+Retry-After) consume the
+    # remaining TYPELISP_STAGE0_PROMOTE_ATTEMPTS budget instead of aborting on
+    # attempt 1.
     for promote_http_status in 403 503; do
         reset_case "$expected_sha
 $expected_sha
@@ -1024,7 +1310,7 @@ $expected_sha" "$older_sha
 $older_sha" "$advance"
         mock_promote_error="gh: injected promotion failure (HTTP $promote_http_status)"
         expected_promote_attempts=1
-        [ "$promote_http_status" != 503 ] || expected_promote_attempts=3
+        [ "$promote_http_status" != 503 ] || expected_promote_attempts=$TYPELISP_STAGE0_PROMOTE_ATTEMPTS
         set +e
         publish_latest "$asset_a" "$asset_b" > "$test_dir/promote-error-output" 2>&1
         failed_promote_status=$?
@@ -1032,9 +1318,57 @@ $older_sha" "$advance"
         [ "$failed_promote_status" -eq 1 ] &&
             [ "$(cat "$promote_counter")" -eq "$expected_promote_attempts" ] &&
             [ "$(cat "$main_counter")" -eq 2 ] ||
-            self_test_fail "promotion HTTP $promote_http_status did not fail at the API retry boundary" || return 1
+            self_test_fail "promotion HTTP $promote_http_status did not respect promotion retry budget (got $(cat "$promote_counter"), want $expected_promote_attempts)" || return 1
     done
     mock_promote_error=
+
+    reset_case "$expected_sha
+$expected_sha
+$expected_sha" "$older_sha
+$older_sha" "$advance"
+    mock_promote_errors='secondary-403
+ok'
+    run_case promote-secondary-403-retry 0 || return 1
+    [ "$(cat "$promote_counter")" -eq 2 ] ||
+        self_test_fail "promote secondary 403 did not retry and succeed" || return 1
+
+    reset_case "$expected_sha
+$expected_sha
+$expected_sha" "$older_sha
+$older_sha" "$advance"
+    mock_promote_errors='rate-limit-429
+ok'
+    run_case promote-429-retry-after 0 || return 1
+    [ "$(cat "$promote_counter")" -eq 2 ] && [ "$(cat "$sleep_log")" = 7 ] ||
+        self_test_fail "promote 429 did not honor Retry-After (attempts=$(cat "$promote_counter"), sleeps='$(cat "$sleep_log")')" || return 1
+
+    reset_case "$expected_sha
+$expected_sha
+$expected_sha" "$older_sha
+$older_sha" "$advance"
+    mock_promote_errors='503
+503
+503
+ok'
+    run_case promote-503-consumes-budget 0 || return 1
+    [ "$(cat "$promote_counter")" -eq 4 ] ||
+        self_test_fail "promote 503 did not consume remaining TYPELISP_STAGE0_PROMOTE_ATTEMPTS" || return 1
+
+    reset_case "$expected_sha
+$expected_sha
+$expected_sha" "$older_sha
+$older_sha" "$advance"
+    mock_promote_errors='perm-403
+ok'
+    set +e
+    publish_latest "$asset_a" "$asset_b" > "$test_dir/promote-perm-403-output" 2>&1
+    perm_403_status=$?
+    set -e
+    [ "$perm_403_status" -eq 1 ] &&
+        [ "$(cat "$promote_counter")" -eq 1 ] &&
+        [ ! -s "$sleep_log" ] ||
+        self_test_fail "promote permission 403 did not fail fast" || return 1
+    mock_promote_errors=
 
     reset_case "$newer_sha" "$older_sha" "$expected_sha $newer_sha diverged"
     run_case not-on-main 3 || return 1

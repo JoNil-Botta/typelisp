@@ -1267,11 +1267,14 @@
     (& blocks))
     [(State _ _ env _ _)
       (if (opt.opt-sccp-env-any-const? env 0)
-        (opt.opt-cfg-simplify-blocks-with-context-result
-          (Result
-            (opt.opt-sccp-rewrite-blocks (& env) (& blocks))
-            context
-            (not (opt.opt-sccp-blocks-change-successors? (& env) blocks))))
+        (let
+          [rewritten : ir.CompilerIrBlockList
+            (opt.opt-sccp-rewrite-blocks (& env) (& context) (& blocks))]
+          (opt.opt-cfg-simplify-blocks-with-context-result
+            (Result
+              rewritten
+              context
+              (not (opt.opt-sccp-blocks-change-successors? (& env) blocks)))))
         ;; No constants: the rewrite is the identity and no branch condition
         ;; can have folded to a literal, so the context is valid as-is.
         (opt.opt-cfg-simplify-blocks-with-context-result
@@ -29982,6 +29985,137 @@
     (compiler-optimize-sccp-wide-literal-operand-self-test)
     42
     "sccp refuses to fold a wide literal into a BinOp's left operand and keeps its Mov alive, while imm32 left operands, right operands and fully-constant expressions still fold"))
+
+;; --- sccp keeps a float literal's Var inside a loop ------------------------
+;;
+;; Pins `opt-sccp-keep-float-literal?`: SSE has no immediate operands, so a
+;; float constant substituted into a loop BinOp is reloaded from memory on
+;; every iteration; sccp keeps the Var (and the Mov LICM hoists) instead. A
+;; non-NaN constant on the left of a commutative op moves to the right
+;; (`opt-sccp-commute-float-literal-lhs?`). Straight-line uses, unit
+;; multipliers and fully-constant expressions still fold.
+;;
+;; `loop` puts the constant and its use in a self-loop, `straight` in two
+;; straight-line blocks; `%3` is the constant and `%1` the f64 parameter.
+(define (opt-sccp-float-literal-loop [bits : String] [op : String]) : ir.CompilerIrBlockList
+  (irt.blocks
+    (string.concat-all
+      (&
+        (array
+          "entry:\n jump body\nbody:\n %3 = mov float-bits:"
+          bits
+          " : f64\n %4 = "
+          op
+          " : f64\n branch %0, body, exit\nexit:\n return %4")))))
+
+(define (opt-sccp-float-literal-straight [bits : String] [op : String]) : ir.CompilerIrBlockList
+  (irt.blocks
+    (string.concat-all
+      (&
+        (array
+          "entry:\n %3 = mov float-bits:"
+          bits
+          " : f64\n jump use\nuse:\n %4 = "
+          op
+          " : f64\n return %4")))))
+
+(define (opt-sccp-float-literal-run [blocks : ir.CompilerIrBlockList]) : ir.CompilerIrBlockList
+  (opt.opt-sccp-blocks
+    (ast.ast-node-pool-reader-type-segment-bases)
+    (& (irt.params "cond=%0:bool, x=%1:f64"))
+    (& blocks)))
+
+(define (opt-sccp-float-literal-lhs [blocks : ir.CompilerIrBlockList]) : i64
+  (let
+    [result : ir.CompilerIrBlockList (opt-sccp-float-literal-run blocks)]
+    (opt-wide-literal-lhs-var (ir.compiler-ir-block-list-view result) 4)))
+
+(define (opt-sccp-float-literal-rhs [blocks : ir.CompilerIrBlockList]) : i64
+  (let
+    [result : ir.CompilerIrBlockList (opt-sccp-float-literal-run blocks)]
+    (opt-wide-literal-rhs-var (ir.compiler-ir-block-list-view result) 4)))
+
+;; Two Movs of one float literal, the first dominating the second: global GVN
+;; keys them by bits, so the use of the second reads the first.
+(define (opt-gvn-float-literal-merge-lhs) : i64
+  (let
+    [function : ir.CompilerIrFunction
+      (opt-global-value-number-function
+        (ast.ast-node-pool-reader-type-segment-bases)
+        (opt-gvn-function
+          "gvn_float_literal"
+          (irt.params "cond=%0:bool, x=%1:f64")
+          (F64)
+          (irt.blocks
+            "entry:
+               %3 = mov float-bits:4600877379321698714 : f64
+               %5 = add %1, %3 : f64
+               jump use
+             use:
+               %4 = mov float-bits:4600877379321698714 : f64
+               %6 = mul %4, %5 : f64
+               return %6")))]
+    [result : ir.CompilerIrBlockList (opt.opt-function-blocks function)]
+    (opt-wide-literal-lhs-var (ir.compiler-ir-block-list-view result) 6)))
+
+(define (compiler-optimize-sccp-float-literal-self-test) : i64
+  ;; 0.4, 1.0 and a quiet NaN with a non-zero payload.
+  (cond
+    ;; In a loop the constant stays a Var, moved to the right of `mul`.
+    [(not
+        (=
+          (opt-sccp-float-literal-lhs
+            (opt-sccp-float-literal-loop "4600877379321698714" "mul %3, %1"))
+          1))
+      1]
+    [(not
+        (=
+          (opt-sccp-float-literal-rhs
+            (opt-sccp-float-literal-loop "4600877379321698714" "mul %3, %1"))
+          3))
+      2]
+    ;; A right operand stays where it is, and a non-commutative left one too.
+    [(not
+        (=
+          (opt-sccp-float-literal-rhs
+            (opt-sccp-float-literal-loop "4600877379321698714" "add %1, %3"))
+          3))
+      3]
+    [(not
+        (=
+          (opt-sccp-float-literal-lhs
+            (opt-sccp-float-literal-loop "4600877379321698714" "sub %3, %1"))
+          3))
+      4]
+    ;; A NaN constant is kept but never commuted: its payload is observable.
+    [(not
+        (=
+          (opt-sccp-float-literal-lhs
+            (opt-sccp-float-literal-loop "9221120237041090561" "mul %3, %1"))
+          3))
+      5]
+    ;; Straight-line code still takes the literal (memory operand).
+    [(not
+        (=
+          (opt-sccp-float-literal-lhs
+            (opt-sccp-float-literal-straight "4600877379321698714" "mul %3, %1"))
+          (- 0 1)))
+      6]
+    ;; A unit multiplier is still substituted so the multiply can go.
+    [(=
+        (opt-sccp-float-literal-lhs
+          (opt-sccp-float-literal-loop "4607182418800017408" "mul %3, %1"))
+        3)
+      7]
+    [(not (= (opt-gvn-float-literal-merge-lhs) 3)) 8]
+    [else 42]))
+
+(test
+  optimize-sccp-float-literal-loop-operand
+  (test.assert-i64-eq
+    (compiler-optimize-sccp-float-literal-self-test)
+    42
+    "sccp keeps a float literal's Var in a loop BinOp (commuting a non-NaN left constant of add/mul to the right) while straight-line uses and unit multipliers still fold, and global GVN merges repeated float literal Movs"))
 
 (define (opt-cfg-constant-if-blocks) : ir.CompilerIrBlockList
   (irt.blocks

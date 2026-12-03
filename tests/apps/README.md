@@ -61,7 +61,7 @@ TYPELISP_BIN=target/dev/typelisp sh scripts/verify-codegen-cases.sh \
 ### Interruption
 
 `csvstat-interrupted-build` and `csvstat-leaked-child` source
-`lib-interrupt.sh`. It runs a workflow under the process-tree containment of
+`scripts/app-corpus-interrupt.sh`. It runs a workflow under the process-tree containment of
 `scripts/run-memory-bounded.sh` and lets the 10-second containment timeout
 end the whole tree. The workflow's stdout and stderr go to one pipe, so the
 pipe closes only after every process of the tree has exited. The helper

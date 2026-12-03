@@ -1,6 +1,6 @@
 #!/usr/bin/env sh
 # Interruption helpers for the application corpus (#7772), sourced by case
-# steps with `sh . "{{root}}/tests/apps/lib-interrupt.sh"`.
+# steps with `sh . "{{root}}/scripts/app-corpus-interrupt.sh"`.
 #
 # A workflow's processes all inherit its stdout and stderr. Both go to one pipe
 # here, so the pipe reaches end-of-file only after every process of the tree,

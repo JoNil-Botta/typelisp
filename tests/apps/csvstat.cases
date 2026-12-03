@@ -295,7 +295,7 @@ case csvstat-interrupted-build
 sh cp -R "{{root}}/tests/apps/csvstat" "{{dir}}/csvstat"
 sh rm -rf "{{dir}}/csvstat/target"
 cwd csvstat
-sh . "{{root}}/tests/apps/lib-interrupt.sh"
+sh . "{{root}}/scripts/app-corpus-interrupt.sh"
 step leak-self-check
 sh app_tree_self_check "{{dir}}"
 step first-build
@@ -332,7 +332,7 @@ case csvstat-leaked-child
 sh cp -R "{{root}}/tests/apps/csvstat" "{{dir}}/csvstat"
 sh rm -rf "{{dir}}/csvstat/target"
 cwd csvstat
-sh . "{{root}}/tests/apps/lib-interrupt.sh"
+sh . "{{root}}/scripts/app-corpus-interrupt.sh"
 step leak-self-check
 sh app_tree_self_check "{{dir}}"
 step build

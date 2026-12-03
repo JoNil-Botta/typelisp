@@ -1,0 +1,8 @@
+path	required	advisory	reason
+stdlib/crypto_x25519.tl	stage2-regalloc-backend-asm-shape-gates	@stdlib	Production ladder, cleanup and fixed-work probes consume the current X25519 source.
+tests/public-tools/x25519-flow.sh	stage2-regalloc-backend-asm-shape-gates	@corpus	Memcheck follows scalar bytes through both emitted x86-64 ABI schedules.
+tests/public-tools/x25519-million.sh	stage2-regalloc-backend-asm-shape-gates	@corpus	Extended vector uses the iteration driver checked by the ordinary gate.
+tests/fixtures/x25519/vectors.tl	stage2-regalloc-backend-asm-shape-gates	@corpus	Lifecycle driver compares the reviewed public corpus through the secret sink.
+tests/fixtures/x25519/vectors.bin	stage2-regalloc-backend-asm-shape-gates	@corpus	Independent RFC, Wycheproof, alias and mutation expectations.
+tests/fixtures/x25519/iterate.tl	stage2-regalloc-backend-asm-shape-gates	@corpus	Fast and extended RFC 7748 iteration driver.
+tests/fixtures/x25519/identity.tl	stage2-regalloc-backend-asm-shape-gates	@corpus	The compiled equality fixture verifies that comparison never reads secret bytes.

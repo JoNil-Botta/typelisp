@@ -297,6 +297,12 @@
       [(BodyFilling) true]
       [_ false])))
 
+;: EOF was accepted and the live source awaits finalization or close.
+(define (source-awaits-finish? [source : (& (HttpBodySource input))]) : bool
+  (match source.phase
+    [(BodyEnding) true]
+    [_ false]))
+
 ;: Snapshot cumulative work and committed bytes.
 (define (source-counts [source : (& (HttpBodySource input))]) : HttpBodySourceCounts
   (HttpBodySourceCounts
@@ -653,6 +659,12 @@
             (dispatch-body-finish source rules))]
         (when
           (cancel.check cancel.context)
+          (match result
+            [(BodyPreparedTrailers fields)
+              (let
+                [trailers (HttpBodyTrailers fields)]
+                (wipe-body-trailers! (&mut trailers)))]
+            [_ unit])
           (return (source-finish-error source (HttpBodyCanceled))))
         (match result
           [(BodyPreparedFinishError error) (source-finish-error source error)]

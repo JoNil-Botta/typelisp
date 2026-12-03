@@ -10,6 +10,9 @@
 ;# attempt through rejection, failure, the final response head or abandonment.
 ;# Advance it with exchange-source-step. The terminal report carries source
 ;# counts and its close outcome independently of the connection's disposition.
+;# EOF yields HttpExchangeAdvance before trailers are finalized. Recheck
+;# cancellation and the deadline on that step as on any other step. To poll
+;# live cancellation around producer callbacks, use exchange-source-step-with-cancellation.
 ;# Expect (including 100-continue), CONNECT, and switching protocols are unsupported.
 ;#
 ;# Drive uploads with exchange-upload-step, presenting borrowed payload bytes
@@ -1203,6 +1206,7 @@
 ;: Report whether encoding input or finish failed before any write.
 (defenum HttpExchangeStageResult
   (ExchangeStageOk)
+  (ExchangeStageSourceEnd)
   (ExchangeStageEncoderErr encode.HttpRequestBodyError)
   (ExchangeStageSourceErr source.HttpBodySourceError))
 
@@ -1245,13 +1249,15 @@
 (defenum HttpExchangeDriveInput
   (:lifetimes step input)
   (ExchangePushed (HttpExchangeUploadInput step))
-  (ExchangeDriven (&mut step (HttpExchangeSourceDriver input))))
+  (ExchangeDriven
+    (&mut step (HttpExchangeSourceDriver input))
+    source.HttpBodyCancellation))
 
 ;: Determine whether a blocked response probe can yield to upload staging.
 (define (drive-has-input? [input : (& (HttpExchangeDriveInput step input))]) : bool
   (match input
     [(ExchangePushed pushed) (upload-has-input? pushed)]
-    [(ExchangeDriven _) true]))
+    [(ExchangeDriven _ _) true]))
 
 ;: Finalize only when the encoder can accept finish in this step. The
 ;: validated ordered fields stay alive through encoding into the terminal frame.
@@ -1280,7 +1286,11 @@
 (define (stage-source!
   [upload : (&mut HttpExchangeUpload)]
   [driver : (&mut (HttpExchangeSourceDriver input))]
-  [rules : (& policy.HttpTrailerPolicy)]) : HttpExchangeStageResult
+  [rules : (& policy.HttpTrailerPolicy)]
+  [cancel : source.HttpBodyCancellation]) : HttpExchangeStageResult
+  (when
+    (source.source-awaits-finish? (& driver.attempt))
+    (return (finish-source! upload driver rules cancel)))
   (let
     [counts (source.source-counts (& driver.attempt))]
     [remaining : i64 (- counts.produced upload.encoder.progress.payload-bytes)]
@@ -1291,20 +1301,17 @@
           (byte_buf.as-mut-bytes (&mut driver.staging))
           0
           driver.size))
-      (let
-        [cancel (source.body-cancellation false)]
-        (match (source.body-fill!
-          (&mut driver.attempt)
-          (byte_buf.as-mut-bytes (&mut driver.staging))
-          cancel)
-          [(HttpBodyFillOk size)
-            (set! driver.size size)
-            (set! remaining size)]
-          [(HttpBodyFillErr error close)
-            (set! driver.close (ExchangeSourceRetired close))
-            (return (ExchangeStageSourceErr error))]
-          [(HttpBodyFillEnd)
-            (return (finish-source! upload driver rules cancel))])))
+      (match (source.body-fill!
+        (&mut driver.attempt)
+        (byte_buf.as-mut-bytes (&mut driver.staging))
+        cancel)
+        [(HttpBodyFillOk size)
+          (set! driver.size size)
+          (set! remaining size)]
+        [(HttpBodyFillErr error close)
+          (set! driver.close (ExchangeSourceRetired close))
+          (return (ExchangeStageSourceErr error))]
+        [(HttpBodyFillEnd) (return (ExchangeStageSourceEnd))]))
     (stage-upload!
       upload
       (HttpExchangeUploadPush
@@ -1371,8 +1378,8 @@
       (match (match input
         [(ExchangePushed pushed)
           (stage-upload! (&mut upload) pushed (& pending.trailer-policy))]
-        [(ExchangeDriven driver)
-          (stage-source! (&mut upload) driver (& pending.trailer-policy))])
+        [(ExchangeDriven driver cancel)
+          (stage-source! (&mut upload) driver (& pending.trailer-policy) cancel)])
         [(ExchangeStageEncoderErr error)
           (wipe-upload-buffer upload.frame)
           (return
@@ -1381,6 +1388,10 @@
           (wipe-upload-buffer upload.frame)
           (return
             (fail-head pending phase (HttpExchangeSourceError error) false))]
+        [(ExchangeStageSourceEnd)
+          ;; The response probe already allowed staging. Finalize on the
+          ;; next step under fresh control, with no intervening I/O.
+          (set! pending.probe-upload false)]
         [(ExchangeStageOk)
           (set!
             pending.counts.request-payload-consumed
@@ -1574,15 +1585,31 @@
     [(HttpExchangeHeadFailed error)
       (HttpExchangeSourceFailed error (retire-source driver))]))
 
-;: Drive at most one bounded transport call or producer staging operation.
-(define (exchange-source-step
+;: Drive one step under the caller's control decision, polling live cancellation
+;: before and after fill or finalization. Live cancellation reports HttpBodyCanceled
+;: as a source error. The probe must stay valid and must not reenter this exchange.
+(define (exchange-source-step-with-cancellation
   [pending : (HttpExchangeSourcePending input)]
-  [control : HttpExchangeControl]) : (HttpExchangeSourceStep input)
+  [control : HttpExchangeControl]
+  [cancel : source.HttpBodyCancellation]) : (HttpExchangeSourceStep input)
   (let
     [driver pending.driver]
     [step
-      (drive-head pending.pending.cursor control (ExchangeDriven (&mut driver)))]
+      (drive-head
+        pending.pending.cursor
+        control
+        (ExchangeDriven (&mut driver) cancel))]
     (continue-source step driver)))
+
+;: Drive at most one bounded transport call or producer staging operation.
+;: A producer's EOF and finalization consume separate steps under caller control.
+(define (exchange-source-step
+  [pending : (HttpExchangeSourcePending input)]
+  [control : HttpExchangeControl]) : (HttpExchangeSourceStep input)
+  (exchange-source-step-with-cancellation
+    pending
+    control
+    (source.body-cancellation false)))
 
 ;: Same transport attestation as receive-after-send. The caller must attest
 ;: that the exact pending request head, including any checked sensitive field,

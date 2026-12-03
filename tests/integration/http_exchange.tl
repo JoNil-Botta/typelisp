@@ -1682,6 +1682,151 @@
   (set! source-close-calls (+ source-close-calls 1))
   (cast 73 : u16))
 
+(define source-probe-calls : i64
+  0)
+
+(define (cancel-on-probe [stop : i64]) : bool
+  (set! source-probe-calls (+ source-probe-calls 1))
+  (= source-probe-calls stop))
+
+(define (eof-source-fill [_context : i64] [_output : (&mut bytes)]) : source.HttpBodyProducerFill
+  (source.HttpBodyEndReady))
+
+(define (eof-source-finish [_context : i64]) : source.HttpBodyProducerFinish
+  ;; A late cancellation must take priority over a callback's failure.
+  (source.HttpBodyFinalizeFailure (cast 23 : u16)))
+
+(define (drive-to-source-interruption
+  [pending : (exchange.HttpExchangeSourcePending input)]
+  [after-eof : exchange.HttpExchangeControl]
+  [probe : source.HttpBodyCancellation]
+  [steps-left : i64]) : (exchange.HttpExchangeSourceStep input)
+  (test.assert-true (> steps-left 0) "source interruption progress")
+  (let
+    [before (exchange.exchange-source-counts (& pending))]
+    [calls : i64 (+ script-read-calls script-write-calls)]
+    [next-step
+      (match after-eof
+        [(HttpExchangeContinue)
+          (exchange.exchange-source-step-with-cancellation
+            pending
+            after-eof
+            probe)]
+        [_
+          (exchange.exchange-source-step
+            pending
+            (if (= before.fills 1)
+              after-eof
+              (exchange.HttpExchangeContinue)))])]
+    (match next-step
+      [(HttpExchangeSourcePendingStep interest next)
+        (test.assert-i64-eq
+          before.fills
+          0
+          "the step immediately after EOF must interrupt")
+        (let
+          [after (exchange.exchange-source-counts (& next))]
+          (when
+            (> after.fills before.fills)
+            (test.assert-true
+              (match interest
+                [(HttpExchangeAdvance) true]
+                [_ false])
+              "EOF yields an immediate step")
+            (test.assert-i64-eq after.finalizes 0 "EOF retains finalization")
+            (test.assert-i64-eq after.closes 0 "EOF retains the source")
+            (test.assert-i64-eq
+              (+ script-read-calls script-write-calls)
+              calls
+              "EOF step performs no transport I/O")))
+        (drive-to-source-interruption next after-eof probe (- steps-left 1))]
+      [(HttpExchangeSourceFailed error report)
+        (test.assert-i64-eq
+          (+ script-read-calls script-write-calls)
+          calls
+          "interruption performs no transport I/O")
+        (exchange.HttpExchangeSourceFailed error report)]
+      [_ (io.panic "source interruption did not stop the exchange")])))
+
+(define (source-callback-interruption-fixture
+  [after-eof : exchange.HttpExchangeControl]
+  [cancel-at : i64]) : unit
+  (reset-script "" 0)
+  (set! script-final-after-bytes 256)
+  (set! source-close-calls 0)
+  (set! source-probe-calls 0)
+  (let
+    [plan
+      (http.HttpRequestPlanChunked
+        (http.Http11ChunkedAuthorized)
+        (http.header-name-set-empty))]
+    [probe
+      (unsafe
+        (source.body-cancellation-custom cancel-at cancel-on-probe))]
+    (match (unsafe
+      (source.body-custom
+        (source.body-descriptor
+          (& plan)
+          (source.default-source-limits)
+          (http.HttpHeaderSensitive))
+        17
+        eof-source-fill
+        eof-source-finish
+        failure-source-close))
+      [(HttpBodySourceReady attempt)
+        (match (drive-to-source-interruption
+          (source-started
+            (start-source
+              attempt
+              (request-headers)
+              (http.HttpRequestBodyChunked (http.Http11ChunkedAuthorized))
+              32))
+          after-eof
+          probe
+          32)
+          [(HttpExchangeSourceFailed error report)
+            (test.assert-true
+              (match error.phase
+                [(HttpExchangeRequestBody) true]
+                [_ false])
+              "interrupted during upload")
+            (test.assert-true
+              (match error.cause
+                [(HttpExchangeTransport (HttpBodyTimeout))
+                  (match after-eof
+                    [(HttpExchangeTimeout) true]
+                    [_ false])]
+                [(HttpExchangeTransport (HttpBodyCancelled))
+                  (match after-eof
+                    [(HttpExchangeCancel) true]
+                    [_ false])]
+                [(HttpExchangeSourceError (HttpBodyCanceled)) (> cancel-at 0)]
+                [_ false])
+              "preserved the primary interruption")
+            (test.assert-i64-eq
+              report.counts.fills
+              (if (= cancel-at 1)
+                0
+                1)
+              "EOF fill calls")
+            (test.assert-i64-eq
+              report.counts.finalizes
+              (if (= cancel-at 4)
+                1
+                0)
+              "finalizer calls")
+            (test.assert-i64-eq report.counts.closes 1 "source closes once")
+            (test.assert-true
+              (match report.close
+                [(HttpBodyCloseError 73) true]
+                [_ false])
+              "preserved the independent source close error")]
+          [_ (io.panic "expected an interrupted source exchange")])]
+      [_ (io.panic "interruption source rejected")]))
+  (test.assert-i64-eq source-probe-calls cancel-at "callback checks")
+  (test.assert-i64-eq source-close-calls 1 "producer close called once")
+  (test.assert-i64-eq script-close-calls 1 "transport closes once"))
+
 (define (source-failure-fixture [mode : i64]) : unit
   (reset-script "" 0)
   (set! source-close-calls 0)
@@ -2129,6 +2274,10 @@
   (upload-wire-fixture true true 3)
   (upload-terminal-fixtures)
   (source-upload-fixtures)
+  (source-callback-interruption-fixture (exchange.HttpExchangeCancel) 0)
+  (source-callback-interruption-fixture (exchange.HttpExchangeTimeout) 0)
+  (for [check (iterator.range 1 5)]
+    (source-callback-interruption-fixture (exchange.HttpExchangeContinue) check))
   (source-producer-failure-fixture false)
   (source-producer-failure-fixture true)
   (source-preflight-fixture true)

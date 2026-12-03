@@ -78169,9 +78169,12 @@ done:
 ;; the source branched on, read by nothing else, the pass flips its predicate
 ;; and emits that same cast, so the negation costs one `setcc`; an integer pair
 ;; over any other condition keeps its branch. Two vars become a `Select` on
-;; either join when the condition is a compare only the branch reads. Arms
-;; holding INSTRUCTIONS are still refused: the pass never moves work above the
-;; branch, so it never speculates.
+;; either join when the condition is a compare only the branch reads; a join
+;; opening with up to three such phis takes one select per phi, each behind its
+;; own copy of the compare, unless the compare is a bit test or some phi's
+;; select cannot read its flags (a float compare carrying an integer). Arms holding
+;; INSTRUCTIONS are still refused: the pass never moves work above the branch,
+;; so it never speculates.
 (define (opt-ifc-instr-kind [instr : (& ir.CompilerIrInstr)]) : i64
   (match instr
     [(Cast _ _ _ _) 1]
@@ -78439,6 +78442,72 @@ done:
        %13 = add %11, %12 : i64
        return %13"))
 
+;; (k) The running maximum: one compare, a join carrying the value AND its
+;; index. Both phis become selects, each behind its own copy of the compare.
+(define (opt-ifc-two-phi-blocks) : ir.CompilerIrBlockList
+  (irt.blocks
+    "entry:
+       %10 = lt %0, %1 : i64
+       branch %10, arm, merge
+     arm:
+       jump merge
+     merge:
+       %11 = phi [%1, arm], [%0, entry] : i64
+       %12 = phi [%0, arm], [%1, entry] : i64
+       %13 = add %11, %12 : i64
+       return %13"))
+
+;; ... over a float compare: two phis of the compare's width take the
+;; `mins`/`maxs` or mask-blend select, so both convert.
+(define (opt-ifc-two-float-phi-blocks) : ir.CompilerIrBlockList
+  (irt.blocks
+    "entry:
+       %20 = cast %0 : i64 to f64
+       %21 = cast %1 : i64 to f64
+       %10 = gt %20, %21 : f64
+       branch %10, arm, merge
+     arm:
+       jump merge
+     merge:
+       %11 = phi [%20, arm], [%21, entry] : f64
+       %12 = phi [%21, arm], [%20, entry] : f64
+       %13 = add %11, %12 : f64
+       %14 = cast %13 : f64 to i64
+       return %14"))
+
+;; ... and the float running maximum carrying an integer index: the i64
+;; select could not read the float compare's flags, so the branch stays.
+(define (opt-ifc-mixed-phi-blocks) : ir.CompilerIrBlockList
+  (irt.blocks
+    "entry:
+       %20 = cast %0 : i64 to f64
+       %21 = cast %1 : i64 to f64
+       %10 = gt %20, %21 : f64
+       branch %10, arm, merge
+     arm:
+       jump merge
+     merge:
+       %11 = phi [%20, arm], [%21, entry] : f64
+       %12 = phi [%0, arm], [%1, entry] : i64
+       %13 = cast %11 : f64 to i64
+       %14 = add %13, %12 : i64
+       return %14"))
+
+;; (l) The same join over a bit test. Its selects could not lower off the
+;; test's flags, so every copy would materialise the bool: the branch stays.
+(define (opt-ifc-two-phi-bit-test-blocks) : ir.CompilerIrBlockList
+  (irt.blocks
+    "entry:
+       %10 = bit_test_ne %0, %1 : i64
+       branch %10, arm, merge
+     arm:
+       jump merge
+     merge:
+       %11 = phi [%1, arm], [%0, entry] : i64
+       %12 = phi [%0, arm], [%1, entry] : i64
+       %13 = add %11, %12 : i64
+       return %13"))
+
 ;; Returns 42 only when every conversion and every refusal holds.
 (define (compiler-optimize-join-select-self-test) : i64
   (let
@@ -78457,6 +78526,13 @@ done:
     [load-arm : ir.CompilerIrBlockList (opt-ifc-run (opt-ifc-load-arm-blocks))]
     [var-read-again : ir.CompilerIrBlockList
       (opt-ifc-run (opt-ifc-var-read-again-blocks))]
+    [two-phi : ir.CompilerIrBlockList (opt-ifc-run (opt-ifc-two-phi-blocks))]
+    [two-phi-bit-test : ir.CompilerIrBlockList
+      (opt-ifc-run (opt-ifc-two-phi-bit-test-blocks))]
+    [two-float-phi : ir.CompilerIrBlockList
+      (opt-ifc-run (opt-ifc-two-float-phi-blocks))]
+    [mixed-phi : ir.CompilerIrBlockList
+      (opt-ifc-run (opt-ifc-mixed-phi-blocks))]
     (cond
       ;; (a) `phi [1, then], [0, else]` is the condition itself: one cast, no
       ;; select, no phi, no negation, and the predicate untouched.
@@ -78531,6 +78607,35 @@ done:
             (opt-ifc-count (ir.compiler-ir-block-list-view var-read-again) 2)
             0))
         35]
+      ;; (k) two selects, two compares, no phi.
+      [(not (= (opt-ifc-count (ir.compiler-ir-block-list-view two-phi) 2) 2))
+        36]
+      [(not (= (opt-ifc-count (ir.compiler-ir-block-list-view two-phi) 6) 2))
+        37]
+      [(not (= (opt-ifc-count (ir.compiler-ir-block-list-view two-phi) 3) 0))
+        38]
+      ;; (l) the bit-test join keeps both phis and grows no select.
+      [(not
+          (=
+            (opt-ifc-count (ir.compiler-ir-block-list-view two-phi-bit-test) 3)
+            2))
+        39]
+      [(not
+          (=
+            (opt-ifc-count (ir.compiler-ir-block-list-view two-phi-bit-test) 2)
+            0))
+        40]
+      ;; (k) over a float compare: two f64 phis convert, f64 + i64 stays.
+      [(not
+          (= (opt-ifc-count (ir.compiler-ir-block-list-view two-float-phi) 2) 2))
+        41]
+      [(not
+          (= (opt-ifc-count (ir.compiler-ir-block-list-view two-float-phi) 3) 0))
+        43]
+      [(not (= (opt-ifc-count (ir.compiler-ir-block-list-view mixed-phi) 3) 2))
+        44]
+      [(not (= (opt-ifc-count (ir.compiler-ir-block-list-view mixed-phi) 2) 0))
+        45]
       [else 42])))
 
 (test
@@ -78538,7 +78643,7 @@ done:
   (test.assert-i64-eq
     (compiler-optimize-join-select-self-test)
     42
-    "join selection finds the arms and the merge through the CFG index rather than the block layout, folds the triangle as well as the diamond, and spells a literal 1/0 join as a bool zero-extension, with the reversed pair flipping a single-use comparison's predicate; computed vars fold to a select on either join when only the branch reads the compare, a comparison the join also reads is never flipped, and an arm holding an instruction or a load is still refused"))
+    "join selection finds the arms and the merge through the CFG index rather than the block layout, folds the triangle as well as the diamond, and spells a literal 1/0 join as a bool zero-extension, with the reversed pair flipping a single-use comparison's predicate; computed vars fold to a select on either join when only the branch reads the compare, a join of several phis takes one select and one compare copy per phi unless the compare is a bit test or a phi's select cannot read the compare's flags, a comparison the join also reads is never flipped, and an arm holding an instruction or a load is still refused"))
 
 ;; --- T2-2: load-CSE precision (MF-1 keys, MF-4 call filtering, MF-5 cells) ---
 ;;

@@ -1,0 +1,1 @@
+benchmark/typelisp/sim_des_events	+1300000	join_select turns this integer multi-phi join into one cmov select per phi; select staging (false-value copy, trailing mov, cmp $0) retires more insns than the skipped branch: +1258228 Ir (+0.294%) vs main 57dcbcdc8; cycles flat (-0.6%)

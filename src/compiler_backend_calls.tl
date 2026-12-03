@@ -10682,7 +10682,7 @@
             [dst : String
               (compiler-backend-spmd-private-vector-arg-reg vector-index)]
             (if (= (string.string-length dst) 0)
-              (be_scalar.compiler-backend-error-at-instruction
+              (be_state.compiler-backend-private-argument-error
                 instr-diag
                 "backend: private AVX-512 SPMD call supports at most 8 varying value arguments")
               (if (not (be_operand.compiler-backend-avx512-shape-ok? ty lanes))
@@ -10781,7 +10781,7 @@
       [(Arg class value _)
         (if (compiler-backend-spmd-class-mask? class)
           (if (>= mask-index 5)
-            (be_scalar.compiler-backend-error-at-instruction
+            (be_state.compiler-backend-private-argument-error
               instr-diag
               "backend: private AVX-512 SPMD call supports at most 5 varying bool arguments")
             (let
@@ -11578,7 +11578,13 @@
   [args : compiler_ir_types.CompilerIrCallArgs]
   [backend-state : be_state.CompilerBackendState]) : be_state.ResultCompilerBackend
   (if (not target-policy.linux-syscall)
-    (be_scalar.backend-err (be_state.compiler-backend-raw-syscall-diagnostic))
+    (Err
+      (box
+        (compiler_diagnostic.compiler-diagnostic-emission
+          (SyscallTarget)
+          (compiler_diagnostic.compiler-diagnostic-at-start
+            ""
+            (be_state.compiler-backend-raw-syscall-diagnostic)))))
     (let
       [count : i64 (compiler_ir_types.compiler-ir-call-args-count args)]
       [setup-asm

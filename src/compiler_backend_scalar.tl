@@ -5405,13 +5405,7 @@
                             ty
                             backend-state)))))))]
             [(Err message)
-              (let
-                [message-view : compiler_diagnostic.CompilerDiagnostic
-                  (deref message)]
-                (be_state.compiler-backend-instr-error
-                  instr-diag
-                  (compiler_diagnostic.compiler-diagnostic-message
-                    (& message-view))))])))]
+              (be_state.compiler-backend-instr-error-from instr-diag message)])))]
     [_
       (be_state.compiler-backend-instr-error
         instr-diag

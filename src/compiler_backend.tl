@@ -14033,7 +14033,8 @@
     (set! seq.len (+ index 1))))
 
 (define (compiler-backend-spmd-mask-entry-error [message : String]) : be_state.ResultCompilerBackend
-  (Err (box (compiler_diagnostic.compiler-diagnostic-at-start "" message))))
+  (Err
+    (box (compiler_diagnostic.compiler-diagnostic-internal-at-start message))))
 
 (define (compiler-backend-spmd-mask-entry-abi-reg? [reg : i64]) : bool
   (and
@@ -14260,7 +14261,7 @@
         "backend: duplicate live private AVX-512 SPMD mask entry destination")]
     [(>= plan.destination-count (array-length plan.destinations))
       (compiler-backend-spmd-mask-entry-error
-        "backend: private AVX-512 SPMD call supports at most 6 live mask parameters")]
+        "backend: private AVX-512 SPMD mask entry plan exceeds destination capacity")]
     [else
       (set! (array-ref plan.destinations plan.destination-count) destination)
       (+= plan.destination-count 1)
@@ -14357,7 +14358,9 @@
                 (when
                   (= source compiler_abi.compiler-reg-id-invalid)
                   (return
-                    (compiler-backend-spmd-mask-entry-error
+                    (be_state.compiler-backend-private-argument-error
+                      (&
+                        (compiler_diagnostic.compiler-diagnostic-at-start "" ""))
                       "backend: private AVX-512 SPMD call supports at most 5 varying bool arguments")))
                 (match (be_operand.compiler-backend-emit-assignment-lookup
                   backend-state
@@ -14492,9 +14495,11 @@
           (if (= (string.string-length incoming) 0)
             (Err
               (box
-                (compiler_diagnostic.compiler-diagnostic-at-start
-                  ""
-                  "backend: private AVX-512 SPMD call supports at most 8 varying value arguments")))
+                (compiler_diagnostic.compiler-diagnostic-emission
+                  (PrivateArguments)
+                  (compiler_diagnostic.compiler-diagnostic-at-start
+                    ""
+                    "backend: private AVX-512 SPMD call supports at most 8 varying value arguments"))))
             (match (be_simd.compiler-backend-vector-dst-reg
               assignments
               var-id
@@ -28908,10 +28913,10 @@ tl_shared_object_init:
                   (Err (string.copy (& compiler-backend-pic-slot-message))))])))))
     (Ok slots count)))
 
-(define (compiler-backend-pic-check-externs
+(define (compiler-backend-pic-has-extern?
   [text : (& str)]
   [table : (& asm_sym.Table)]
-  [values : (& asm_resolve.Values)]) : asm.Status
+  [values : (& asm_resolve.Values)]) : bool
   ;; The emitter declares the program's referenced externs explicitly.
   ;; Implicit references to runtime helpers and linker-defined symbols can
   ;; remain in runtime-free PIC assembly.
@@ -28938,13 +28943,13 @@ tl_shared_object_init:
                 (=
                   (array-ref values.items symbol).section
                   asm_resolve.undefined))
-              (return
-                (Err (string.copy (& compiler-backend-pic-extern-message)))))))
+              (return true))))
         (set! start (+ end 1))))
-    (Ok unit)))
+    false))
 
 (defenum ResultCompilerBackendPicPatches
   (Ok (__tl_dyn-array i64) String)
+  (ExternalSymbol)
   (Err String))
 
 (clone.gen-clone ResultCompilerBackendPicPatches)
@@ -29043,22 +29048,29 @@ tl_shared_object_init:
       (if (be_state.compiler-backend-target-elf? target)
         (asm_reader.new-reader)
         (asm_reader.new-windows-reader))]
-    (try (asm_reader.parse-final! (&mut parser) final-text))
+    (match (asm_reader.parse-final! (&mut parser) final-text)
+      [(Ok _) unit]
+      [(Err reason) (return (Err reason))])
     (let
       [image (&mut parser.image)]
       (for [id (iterator.range 0 image.items.len)]
-        (try
-          (asm.relax!
-            (&mut (array-ref image.items.slots id))
-            id
-            (& image.table))))
+        (match (asm.relax!
+          (&mut (array-ref image.items.slots id))
+          id
+          (& image.table))
+          [(Ok _) unit]
+          [(Err reason) (return (Err reason))]))
       (let
-        [values (try (asm_resolve.resolve-all image))]
-        (try
-          (compiler-backend-pic-check-externs
+        [values
+          (match (asm_resolve.resolve-all image)
+            [(Ok resolved) resolved]
+            [(Err reason) (return (Err reason))])]
+        (when
+          (compiler-backend-pic-has-extern?
             final-text
             (& image.table)
-            (& values)))
+            (& values))
+          (return (ExternalSymbol)))
         (match (compiler-backend-pic-slots! image (&mut values))
           [(Ok slots count)
             (compiler-backend-pic-patches
@@ -29103,8 +29115,18 @@ tl_shared_object_init:
         (be_state.CompilerBackendPicOutput
           (compiler-backend-pic-render final-text (& patches))
           rows))]
+    [(ExternalSymbol)
+      (Err
+        (box
+          (compiler_diagnostic.compiler-diagnostic-emission
+            (PicExternal)
+            (compiler_diagnostic.compiler-diagnostic-at-start
+              ""
+              (string.copy (& compiler-backend-pic-extern-message))))))]
     [(Err message)
-      (Err (box (compiler_diagnostic.compiler-diagnostic-at-start "" message)))]))
+      (Err
+        (box
+          (compiler_diagnostic.compiler-diagnostic-internal-at-start message)))]))
 
 (define (compiler-backend-emit-program-pic-target-with-mode-with-type-segment-bases-and-crt-and-profile-state-backend-state
   [backend-state : be_state.CompilerBackendState]

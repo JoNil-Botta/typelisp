@@ -3238,6 +3238,18 @@
 (define (normalize-primitive-type? [type : i64]) : bool
   (and (>= type 0) (< type normalize-first-value-type)))
 
+;; Whether `place` holds a view read out of a writable view's loan (a binder
+;; of a match through `&mut`, `normalize-note-view-binder!`, or a value moved
+;; on from one, `normalize-carry-route!`): its reference kind is shared until
+;; it is written, but it is the way to its referent as a `&mut` is, so moving
+;; it takes that referent as moving a `&mut` does (#10488).
+(define (normalize-writable-view-binder?
+  [state : (& state NormalizeState)]
+  [place : i64]) : bool
+  (let
+    [view : i64 (normalize-route-parent state (- -2 place))]
+    (and (>= view 0) (normalize-writable-loan? state view))))
+
 ;; Moving `place`, or borrowing it exclusively, takes every mutable reference
 ;; it holds, and a mutable reference is the only way to its referent, so
 ;; either is a write (`write?`) of each referent behind it (Rust's deep access
@@ -3295,7 +3307,11 @@
             [loan : i64 state.loan-count]
             (when
               (and
-                (= (array-ref state.opaque-kinds index) 2)
+                (or
+                  (= (array-ref state.opaque-kinds index) 2)
+                  (normalize-writable-view-binder?
+                    (& state)
+                    (array-ref state.opaque-binders index)))
                 (own.ownership-descendant?
                   (& state.body)
                   (array-ref state.opaque-binders index)

@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/cli/public-lint-integration.cases	stage2-public-tool-cli-transcripts-4	-	Checks package lint policy, baseline bindings, artifact ownership, and path remapping on both hosts.

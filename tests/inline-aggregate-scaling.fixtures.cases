@@ -5,3 +5,7 @@ do none
 case binary-40-gated
 source tests/fixtures/inline_aggregate_binary_40_gated.tl
 do none
+
+case tuple-dag-u8-17
+source tests/fixtures/tuple_dag_u8_17.tl
+do none

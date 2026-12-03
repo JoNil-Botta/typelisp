@@ -8,10 +8,12 @@ args --stdlib-root {{root}}/stdlib --stdlib-root {{root}}/src
 # no emergency save/restore through the frame between the shift and the loop.
 # Baseline liveness kept the loop counter's back-edge phi input live from
 # function entry, so its register read occupied there and the scratch pick
-# spilled and reloaded it for nothing.
+# spilled and reloaded it for nothing. The range ends at the inner loop's land
+# block, which takes the `__bce_fast` suffix after `__rotate_land` when
+# flag_exit converts `refine`'s `settled` loop before versioning.
 case scavenge-phi-edge-liveness
 source tests/integration/scavenge_phi_edge_liveness.tl
 in fn _tl_scavenge_phi_edge_liveness_pairs
 count >= 1 ^[[:space:]]+shlq %cl, %r
-narrow ranges:shlq %cl, %r~_rotate_land:$
+narrow ranges:shlq %cl, %r~_rotate_land(__bce_fast)?:$
 not-match \(%rsp\)

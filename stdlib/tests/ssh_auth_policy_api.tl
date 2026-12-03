@@ -476,6 +476,34 @@
             (& (array-ref (array-ref command-table command) phase))
             label))))))
 
+(define (initial-extension-after-service-request) : unit
+  (match (auth.configure (config) (auth.Extensions 0 (auth.Unadvertised)) true 0)
+    [(ConfigError _) (test.assert-true false "configure before initial EXT_INFO")]
+    [(ConfiguredAuth s)
+      (expect (auth.command! (&mut s) (auth.Start) 1) "service")
+      (expect
+        (auth.peer!
+          (&mut s)
+          (auth.Extension
+            (auth.AfterInitialNewKeys)
+            (auth.Extensions 1 (auth.Advertised false false true)))
+          2)
+        "waiting")
+      (expect (auth.peer! (&mut s) (auth.ServiceAccepted "ssh-userauth") 3) "identities")
+      (let
+        [keys (array (rsa 12 3 (caps-rsa)))]
+        (match (auth.command! (&mut s) (auth.Identities (auth.identity-snapshot (& keys))) 4)
+          [(Probe req)
+            (test.assert-owned-string-eq
+              (auth.algorithm-name req.algorithm) "rsa-sha2-256" "first EXT_INFO filters probe")]
+          [_ (test.assert-true false "expected an RSA probe")]))
+      (expect
+        (auth.peer!
+          (&mut s)
+          (auth.Extension (auth.InAuth) (auth.Extensions 2 (auth.Unadvertised)))
+          5)
+        "waiting")]))
+
 (define (requests-and-extensions) : unit
   (let
     [s (state-at 3)]
@@ -941,6 +969,7 @@
 
 (define (main) : i32
   (transition-table)
+  (initial-extension-after-service-request)
   (requests-and-extensions)
   (provider-outcomes)
   (duplicate-rsa-blobs)

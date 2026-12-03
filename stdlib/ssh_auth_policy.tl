@@ -57,10 +57,11 @@
   (generation u64)
   (algorithms ServerAlgorithms))
 
-;: The one late EXT_INFO slot has either RFC or negotiated OpenSSH timing.
+;: The transport identifies the initial post-NEWKEYS slot or the one later slot.
 (defenum ExtensionTiming
   (BeforeSuccess)
-  (InAuth))
+  (InAuth)
+  (AfterInitialNewKeys))
 
 ;: Caller bounds. Candidate slots bound enumeration before deduplication.
 ;: Work covers messages, scans, byte validation, comparisons, and copies.
@@ -699,16 +700,31 @@
   [timing : ExtensionTiming]
   [snapshot : Extensions]) : Action
   (unless
-    (and
-      (= s.replacements 0)
-      (> snapshot.generation s.extensions.generation)
-      (match timing
-        [(BeforeSuccess)
-          (match s.phase
-            [(AwaitSignedResponse) true]
-            [_ false])]
-        [(InAuth) (and s.in-auth-extension (> s.attempts 0))]))
+    (> snapshot.generation s.extensions.generation)
     (return (fail! s (ProtocolViolation))))
+  (match timing
+    [(AfterInitialNewKeys)
+      (unless
+        (and
+          (= s.extensions.generation 0)
+          (= snapshot.generation 1)
+          (match s.phase
+            [(or (Configured) (AwaitService)) true]
+            [_ false]))
+        (return (fail! s (ProtocolViolation))))
+      (set! s.extensions snapshot)
+      (return (Waiting))]
+    [(BeforeSuccess)
+      (unless
+        (match s.phase
+          [(AwaitSignedResponse) true]
+          [_ false])
+        (return (fail! s (ProtocolViolation))))]
+    [(InAuth)
+      (unless
+        (and s.in-auth-extension (> s.attempts 0))
+        (return (fail! s (ProtocolViolation))))])
+  (unless (= s.replacements 0) (return (fail! s (ProtocolViolation))))
   (when
     (>= s.replacements s.config.limits.replacements)
     (return (fail! s (ResourceExhausted))))

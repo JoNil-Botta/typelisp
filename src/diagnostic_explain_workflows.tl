@@ -255,10 +255,11 @@ Setup in an empty directory (shell):
     printf '%s\\n' '(define (answer) : i64 42)' > helper/src/lib.tl
     printf '%s\\n' '(package (name \"app\") (version \"1\") (kind bin) (dependencies (helper \"helper\")))' > typelisp.pkg
     printf '%s\\n' '(package (name \"helper\") (version \"1\") (kind staticlib))' > helper/typelisp.pkg
-    printf '%s\\n' '(import stdlib.test)
-    (import helper.src.lib as h)
-    (define (main) : i64 (h.answer))
-    (test helper-value (test.assert-i64-eq 42 (h.answer) \"answer\"))' > src/main.tl
+    printf '%s\\n' \\
+        '(import stdlib.test)' \\
+        '(import helper.src.lib as h)' \\
+        '(define (main) : i64 (h.answer))' \\
+        '(test helper-value (test.assert-i64-eq 42 (h.answer) \"answer\"))' > src/main.tl
     typelisp check --manifest-path typelisp.pkg
 
 Minimal failing example:
@@ -294,10 +295,11 @@ Setup in an empty directory (shell):
     printf '%s\\n' '(define (answer) : i64 42)' > helper/src/lib.tl
     printf '%s\\n' '(package (name \"app\") (version \"1\") (kind bin) (dependencies (helper \"helper\")))' > typelisp.pkg
     printf '%s\\n' '(package (name \"helper\") (version \"1\") (kind staticlib))' > helper/typelisp.pkg
-    printf '%s\\n' '(import stdlib.test)
-    (import helper.src.lib as h)
-    (define (main) : i64 (h.answer))
-    (test helper-value (test.assert-i64-eq 42 (h.answer) \"answer\"))' > src/main.tl
+    printf '%s\\n' \\
+        '(import stdlib.test)' \\
+        '(import helper.src.lib as h)' \\
+        '(define (main) : i64 (h.answer))' \\
+        '(test helper-value (test.assert-i64-eq 42 (h.answer) \"answer\"))' > src/main.tl
     typelisp check --manifest-path typelisp.pkg
 
 Minimal failing example:
@@ -540,8 +542,9 @@ Description:
     package integration test source has no main function.
 
 Setup in an empty directory (shell):
-    printf '%s\\n' '(import stdlib.io)
-    (test example (io.panic \"child crashed\"))' > test.tl
+    printf '%s\\n' \\
+        '(import stdlib.io)' \\
+        '(test example (io.panic \"child crashed\"))' > test.tl
 
 Minimal failing example:
     typelisp test test.tl
@@ -551,8 +554,9 @@ Fix:
     process failure, inspect its output and exit status.
 
 Corrected example:
-    printf '%s\\n' '(import stdlib.test)
-    (test example (test.assert-i64-eq 42 42 \"answer\"))' > test.tl
+    printf '%s\\n' \\
+        '(import stdlib.test)' \\
+        '(test example (test.assert-i64-eq 42 42 \"answer\"))' > test.tl
     typelisp test test.tl
 
 See also:
@@ -567,8 +571,9 @@ Description:
     A generated inline test executable finished with one or more failed tests.
 
 Setup in an empty directory (shell):
-    printf '%s\\n' '(import stdlib.test)
-    (test sum (test.assert-i64-eq 3 (+ 2 2) \"sum\"))' > test.tl
+    printf '%s\\n' \\
+        '(import stdlib.test)' \\
+        '(test sum (test.assert-i64-eq 3 (+ 2 2) \"sum\"))' > test.tl
 
 Minimal failing example:
     typelisp test test.tl
@@ -578,8 +583,9 @@ Fix:
     behavior or expected result.
 
 Corrected example:
-    printf '%s\\n' '(import stdlib.test)
-    (test sum (test.assert-i64-eq 4 (+ 2 2) \"sum\"))' > test.tl
+    printf '%s\\n' \\
+        '(import stdlib.test)' \\
+        '(test sum (test.assert-i64-eq 4 (+ 2 2) \"sum\"))' > test.tl
     typelisp test test.tl
 
 See also:

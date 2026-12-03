@@ -9,6 +9,7 @@ if (-not $IsWindows -and $PSVersionTable.PSEdition -eq 'Core') {
 
 $Root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $Wrapper = Join-Path $Root 'scripts\run-bounded-process.ps1'
+. (Join-Path $PSScriptRoot 'lib-windows-native-argument.ps1')
 $Workdir = Join-Path $Root 'target\windows-memory-limit-verify'
 if (Test-Path -LiteralPath $Workdir) {
     Remove-Item -LiteralPath $Workdir -Recurse -Force
@@ -75,18 +76,29 @@ function Invoke-BoundedCase(
     $report = Join-Path $Workdir "$Name.report"
     $stdout = Join-Path $Workdir "$Name.stdout"
     $stderr = Join-Path $Workdir "$Name.stderr"
-    $previousErrorAction = $ErrorActionPreference
-    $ErrorActionPreference = 'Continue'
+    # Capture the wrapper's streams as raw text. `& powershell.exe ... 2> file`
+    # would let Windows PowerShell 5.1 parse any stream whose first line is
+    # `#< CLIXML` (a descendant PowerShell's progress or crash record), and a
+    # later plain-text line then aborts the parse and drops the wrapper's own
+    # diagnostics.
+    $arguments = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $Wrapper,
+        '-LimitMiB', $LimitMiB, '-TimeoutSeconds', $TimeoutSeconds,
+        '-ReportPath', $report, '-WorkingDirectory', $Root, '--') + $Command
+    $start = New-Object Diagnostics.ProcessStartInfo 'powershell.exe'
+    $start.Arguments = (@($arguments) | ForEach-Object { Format-NativeArgument ([string]$_) }) -join ' '
+    $start.UseShellExecute = $false
+    $start.RedirectStandardOutput = $true
+    $start.RedirectStandardError = $true
+    $process = [Diagnostics.Process]::Start($start)
     try {
-        & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $Wrapper `
-            -LimitMiB $LimitMiB `
-            -TimeoutSeconds $TimeoutSeconds `
-            -ReportPath $report `
-            -WorkingDirectory $Root `
-            -- @Command > $stdout 2> $stderr
-        $status = $LASTEXITCODE
+        $stdoutText = $process.StandardOutput.ReadToEndAsync()
+        $stderrText = $process.StandardError.ReadToEndAsync()
+        $process.WaitForExit()
+        [IO.File]::WriteAllText($stdout, $stdoutText.GetAwaiter().GetResult())
+        [IO.File]::WriteAllText($stderr, $stderrText.GetAwaiter().GetResult())
+        $status = $process.ExitCode
     } finally {
-        $ErrorActionPreference = $previousErrorAction
+        $process.Dispose()
     }
     $case = [pscustomobject]@{
         Status = $status
@@ -130,7 +142,14 @@ if ($forward.Status -ne 23 -or $forward.Report.reason -ne 'command-failure' -or
 # List[byte[]] keeps each 1 MiB array as its own root (`+=` on an object array
 # would copy boxed bytes), and 1 MiB steps stay well inside the wrapper's 5%
 # memory-limit window. The progress trace is evidence, never the oracle.
+# cmd.exe sends the grandchild's stdout and stderr to their own evidence files:
+# a PowerShell dying of memory exhaustion writes CLIXML and crash text, which
+# must never interleave with the wrapper's diagnostics. The relative paths
+# resolve against the wrapper's working directory and keep cmd.exe
+# metacharacters out of the command line.
 $memoryProgress = Join-Path $Workdir 'child-memory.progress'
+$grandchildStdout = 'target\windows-memory-limit-verify\child-memory.grandchild.stdout'
+$grandchildStderr = 'target\windows-memory-limit-verify\child-memory.grandchild.stderr'
 $grandchildScript = @'
 $ErrorActionPreference = 'Stop'
 $progress = '__PROGRESS__'
@@ -157,7 +176,8 @@ $grandchildScript = $grandchildScript.Replace('__PROGRESS__', $memoryProgress.Re
 $encodedGrandchild = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($grandchildScript))
 $memory = Invoke-BoundedCase 'child-memory' 96 30 @(
     'cmd.exe', '/d', '/c', 'powershell.exe', '-NoProfile', '-NonInteractive',
-    '-EncodedCommand', $encodedGrandchild) @($memoryProgress)
+    '-EncodedCommand', $encodedGrandchild, '1>', $grandchildStdout, '2>', $grandchildStderr) @(
+    $memoryProgress, (Join-Path $Root $grandchildStdout), (Join-Path $Root $grandchildStderr))
 if ($memory.Status -ne 137 -or $memory.Report.reason -ne 'memory-limit' -or
     [uint64]$memory.Report.peak_memory_bytes -lt 90000000) {
     Fail "child-process memory cap was not enforced: exit=$($memory.Status) reason=$($memory.Report.reason)" $memory

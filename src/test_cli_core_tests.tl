@@ -231,11 +231,12 @@
               (ast.ast-decl-root-path-cons
                 (owned_view.compiler-owned-shared-view source)
                 (ast.ast-decl-path-list-new))))))]
-    (match (tltest.tltest-build-harness
-      source
-      decls
-      paths
-      (& (tltest.tltest-invocation)))
+    (match (tltest.tltest-build-file-harness
+      (& source)
+      (& decls)
+      (& paths)
+      (& (tltest.tltest-invocation))
+      false)
       [(Harness program _ count _)
         (match program
           [(Program harness-decls-box)
@@ -285,11 +286,12 @@
         (ast.ast-decl-root-path-cons
           "driver.tl"
           (ast.ast-decl-root-path-cons "driver.tl" (ast.ast-decl-path-list-new))))]
-    (match (tltest.tltest-build-harness
-      "driver.tl"
-      decls
-      paths
-      (& (tltest.tltest-invocation)))
+    (match (tltest.tltest-build-file-harness
+      (& "driver.tl")
+      (& decls)
+      (& paths)
+      (& (tltest.tltest-invocation))
+      false)
       [(Harness program harness-paths count _)
         (match program
           [(Program harness-decls-box)
@@ -357,11 +359,12 @@
             (ast.ast-decl-root-path-cons
               "field-root.tl"
               (ast.ast-decl-path-list-new)))))]
-    (match (tltest.tltest-build-harness
-      "field-root.tl"
-      decls
-      paths
-      (& (tltest.tltest-invocation)))
+    (match (tltest.tltest-build-file-harness
+      (& "field-root.tl")
+      (& decls)
+      (& paths)
+      (& (tltest.tltest-invocation))
+      false)
       [(Harness program _ count _)
         (match program
           [(Program harness-decls-box)
@@ -532,11 +535,12 @@
             (ast.ast-decl-root-path-cons
               "driver.tl"
               (ast.ast-decl-path-list-new)))))]
-    (match (tltest.tltest-build-harness
-      "driver.tl"
-      decls
-      paths
-      (& (tltest.tltest-invocation)))
+    (match (tltest.tltest-build-file-harness
+      (& "driver.tl")
+      (& decls)
+      (& paths)
+      (& (tltest.tltest-invocation))
+      false)
       [(Harness program _ count _)
         (match program
           [(Program harness-decls-box)
@@ -602,11 +606,12 @@
         (ast.ast-decl-root-path-cons
           "driver.tl"
           (ast.ast-decl-root-path-cons "driver.tl" (ast.ast-decl-path-list-new))))]
-    (match (tltest.tltest-build-harness
-      "driver.tl"
-      decls
-      paths
-      (& (tltest.tltest-invocation)))
+    (match (tltest.tltest-build-file-harness
+      (& "driver.tl")
+      (& decls)
+      (& paths)
+      (& (tltest.tltest-invocation))
+      false)
       [(Harness program _ count _)
         (match program
           [(Program harness-decls-box)
@@ -671,11 +676,12 @@
         (ast.ast-decl-root-path-cons
           "driver.tl"
           (ast.ast-decl-root-path-cons "driver.tl" (ast.ast-decl-path-list-new))))]
-    (match (tltest.tltest-build-harness
-      "driver.tl"
-      decls
-      paths
-      (& (tltest.tltest-invocation)))
+    (match (tltest.tltest-build-file-harness
+      (& "driver.tl")
+      (& decls)
+      (& paths)
+      (& (tltest.tltest-invocation))
+      false)
       [(Harness program _ count _)
         (match program
           [(Program harness-decls-box)
@@ -733,11 +739,12 @@
           (ast.ast-decl-root-path-cons
             "imported.tl"
             (ast.ast-decl-path-list-new))))]
-    (match (tltest.tltest-build-harness
-      "driver.tl"
-      decls
-      paths
-      (& (tltest.tltest-invocation)))
+    (match (tltest.tltest-build-file-harness
+      (& "driver.tl")
+      (& decls)
+      (& paths)
+      (& (tltest.tltest-invocation))
+      false)
       [(Harness program harness-paths count _)
         (match program
           [(Program harness-decls-box)
@@ -803,11 +810,12 @@
       (ast.ast-decl-root-path-cons
         "alias.tl"
         (ast.ast-decl-root-path-cons "alias.tl" (ast.ast-decl-path-list-new)))]
-    (match (tltest.tltest-build-harness
-      "alias.tl"
-      decls
-      paths
-      (& (tltest.tltest-invocation)))
+    (match (tltest.tltest-build-file-harness
+      (& "alias.tl")
+      (& decls)
+      (& paths)
+      (& (tltest.tltest-invocation))
+      false)
       [(Harness program _ count _)
         (match program
           [(Program harness-decls-box)
@@ -889,11 +897,12 @@
               (ast.ast-decl-root-path-cons
                 "driver.tl"
                 (ast.ast-decl-path-list-new))))))]
-    (match (tltest.tltest-build-harness
-      "driver.tl"
-      decls
-      paths
-      (& (tltest.tltest-invocation)))
+    (match (tltest.tltest-build-file-harness
+      (& "driver.tl")
+      (& decls)
+      (& paths)
+      (& (tltest.tltest-invocation))
+      false)
       [(Harness program _ count _)
         (match program
           [(Program harness-decls-box)
@@ -964,11 +973,12 @@
             (ast.ast-decl-root-path-cons
               "driver.tl"
               (ast.ast-decl-path-list-new)))))]
-    (match (tltest.tltest-build-harness
-      "driver.tl"
-      decls
-      paths
-      (& (tltest.tltest-invocation)))
+    (match (tltest.tltest-build-file-harness
+      (& "driver.tl")
+      (& decls)
+      (& paths)
+      (& (tltest.tltest-invocation))
+      false)
       [(Harness program _ count _)
         (match program
           [(Program harness-decls-box)
@@ -1051,11 +1061,12 @@
             (ast.ast-decl-root-path-cons
               "driver.tl"
               (ast.ast-decl-path-list-new)))))]
-    (match (tltest.tltest-build-harness
-      "driver.tl"
-      decls
-      paths
-      (& (tltest.tltest-invocation)))
+    (match (tltest.tltest-build-file-harness
+      (& "driver.tl")
+      (& decls)
+      (& paths)
+      (& (tltest.tltest-invocation))
+      false)
       [(Harness program _ count _)
         (match program
           [(Program harness-decls-box)
@@ -1114,11 +1125,12 @@
         (ast.ast-decl-root-path-cons
           "generated.tl"
           (ast.ast-decl-root-path-cons "driver.tl" (ast.ast-decl-path-list-new))))]
-    (match (tltest.tltest-build-harness
-      "driver.tl"
-      decls
-      paths
-      (& (tltest.tltest-invocation)))
+    (match (tltest.tltest-build-file-harness
+      (& "driver.tl")
+      (& decls)
+      (& paths)
+      (& (tltest.tltest-invocation))
+      false)
       [(Harness program _ count _)
         (match program
           [(Program harness-decls-box)
@@ -1176,11 +1188,12 @@
           (ast.ast-decl-root-path-cons
             "macro-deps.tl"
             (ast.ast-decl-path-list-new))))]
-    (match (tltest.tltest-build-harness
-      "macro-deps.tl"
-      decls
-      paths
-      (& (tltest.tltest-invocation)))
+    (match (tltest.tltest-build-file-harness
+      (& "macro-deps.tl")
+      (& decls)
+      (& paths)
+      (& (tltest.tltest-invocation))
+      false)
       [(Harness program _ count _)
         (match program
           [(Program harness-decls-box)
@@ -1274,11 +1287,12 @@
   [paths : ast.AstDeclPathList]
   [roots : cli_svec.Vec]
   [target : be_state.CompilerBackendTarget]) : bool
-  (match (tltest.tltest-build-harness
-    (owned_view.compiler-owned-shared-view source)
-    decls
-    paths
-    (& (tltest.tltest-invocation)))
+  (match (tltest.tltest-build-file-harness
+    (& source)
+    (& decls)
+    (& paths)
+    (& (tltest.tltest-invocation))
+    false)
     [(Harness program harness-paths count _)
       (unless (= count 3) (return false))
       (unless
@@ -1393,11 +1407,12 @@
   [paths : ast.AstDeclPathList]
   [roots : cli_svec.Vec]
   [target : be_state.CompilerBackendTarget]) : bool
-  (match (tltest.tltest-build-harness
-    source
-    decls
-    paths
-    (& (tltest.tltest-invocation)))
+  (match (tltest.tltest-build-file-harness
+    (& source)
+    (& decls)
+    (& paths)
+    (& (tltest.tltest-invocation))
+    false)
     [(Harness program harness-paths count _)
       (unless (= count 1) (return false))
       (tltest-nested-module-macro-vector-typecheck-ok?
@@ -1510,11 +1525,12 @@
                       "."
                       (& legacy-roots)
                       source)]
-                  (match (tltest.tltest-build-harness
-                    owned-source
-                    decls
-                    paths
-                    (& (tltest.tltest-invocation)))
+                  (match (tltest.tltest-build-file-harness
+                    (& owned-source)
+                    (& decls)
+                    (& paths)
+                    (& (tltest.tltest-invocation))
+                    false)
                     [(Harness _ _ count _) (= count 1)]))])))])
     (io.panic "test CLI package loader did not enable test cfg")))
 
@@ -1956,10 +1972,10 @@
               owner-id
               provenance-id
               (ast.ast-decl-path-list-new)))))]
-    (match (tltest.tltest-collect
+    (match (tltest.tltest-collect-file
       (& display)
-      decls
-      paths
+      (& decls)
+      (& paths)
       (& (tltest.tltest-invocation)))
       [(Collect runtime-decls runtime-paths tests)
         (and

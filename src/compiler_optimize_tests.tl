@@ -59699,6 +59699,195 @@ done:
         26]
       [else 42])))
 
+;; 32-bit load_combine fixtures: a little-endian u32 compose of the four bytes
+;; at base+at .. base+at+3, xor'ed with `len`, stored back as four byte-split
+;; u8 stores of the same value.
+;;   mode 0: exact shape -> one u32 load and one u32 store
+;;   mode 1: a byte load between the second and third store -> stores stay
+;;   mode 2: big-endian store order (byte i at offset 3-i) -> stores stay
+;;   mode 3: a bounds check between the stores -> stores stay
+;;   mode 4: byte 1's `bit_and` also feeds a dead mov -> the stores still
+;;           fold; that `bit_and` and its `shr` stay
+;;   mode 5: a pure add reading an address-taken local between the stores
+;;           (a load of its storage) -> stores stay
+;;   mode 6: a mov from a global cell between the stores -> stores stay
+(define (opt-sc-test-store-text [mode : i64] [byte : i64] [off : String]) : String
+  (let
+    [v : String
+      (if (= byte 0)
+        "%30"
+        (str_cat.str-cat "%4" (string.int->string byte)))]
+    (str_cat.str-cat
+      (if (= byte 0)
+        ""
+        (str_cat.str-cat
+          "%4"
+          (string.int->string byte)
+          " = shr %30, "
+          (string.int->string (* 8 byte))
+          " : u32\n"))
+      (if (= byte 3)
+        ""
+        (str_cat.str-cat
+          "%5"
+          (string.int->string byte)
+          " = bit_and "
+          v
+          ", 255 : u32\n"))
+      (if (and (= mode 4) (= byte 1))
+        "%60 = mov %51 : u8\n"
+        "")
+      "%6"
+      (string.int->string byte)
+      "1 = gep %0, "
+      off
+      " : u8\n"
+      "store_ptr %6"
+      (string.int->string byte)
+      "1, "
+      (if (= byte 3)
+        "%43"
+        (str_cat.str-cat "%5" (string.int->string byte)))
+      " : u8\n"
+      (if (and (= mode 1) (= byte 1))
+        "%62 = load %0 : u8\n"
+        "")
+      (if (and (= mode 3) (= byte 1))
+        "bounds_check %1, %2 message \"sc_b\"\n"
+        "")
+      (if (and (= mode 5) (= byte 1))
+        "%72 = add %70, 1 : u32\n"
+        "")
+      (if (and (= mode 6) (= byte 1))
+        "%73 = mov @sc_g : u32\n"
+        ""))))
+
+(define (opt-sc-test-store-offset [mode : i64] [byte : i64]) : String
+  (let
+    [k : i64
+      (if (= mode 2)
+        (- 3 byte)
+        byte)]
+    (if (= k 0)
+      "%1"
+      (str_cat.str-cat "%10" (string.int->string k)))))
+
+(define (opt-sc-test-blocks [mode : i64]) : ir.CompilerIrBlockList
+  (irt.blocks
+    (str_cat.str-cat
+      "sc_main:\n"
+      (if (= mode 5)
+        "%70 = mov 7 : u32\n%71 = addr_of %70\n"
+        "")
+      "%10 = gep %0, %1 : u8\n%11 = load %10 : u8\n%12 = cast %11 : u8 to u32\n"
+      "%101 = add %1, 1 : i64\n%13 = gep %0, %101 : u8\n%14 = load %13 : u8\n"
+      "%15 = cast %14 : u8 to u32\n%16 = shl %15, 8 : u32\n%17 = bit_or %12, %16 : u32\n"
+      "%102 = add %1, 2 : i64\n%18 = gep %0, %102 : u8\n%19 = load %18 : u8\n"
+      "%20 = cast %19 : u8 to u32\n%21 = shl %20, 16 : u32\n%22 = bit_or %17, %21 : u32\n"
+      "%103 = add %1, 3 : i64\n%23 = gep %0, %103 : u8\n%24 = load %23 : u8\n"
+      "%25 = cast %24 : u8 to u32\n%26 = shl %25, 24 : u32\n%27 = bit_or %22, %26 : u32\n"
+      "%30 = bit_xor %27, %2 : u32\n"
+      (opt-sc-test-store-text mode 0 (opt-sc-test-store-offset mode 0))
+      (opt-sc-test-store-text mode 1 (opt-sc-test-store-offset mode 1))
+      (opt-sc-test-store-text mode 2 (opt-sc-test-store-offset mode 2))
+      (opt-sc-test-store-text mode 3 (opt-sc-test-store-offset mode 3))
+      "return %1")))
+
+;; Stores of byte width `width` (1 or 4) and loads of that width in `blocks`.
+(define (opt-sc-test-count
+  [blocks : (& blocks ir.CompilerIrBlockList)]
+  [store? : bool]
+  [width : i64]) : i64
+  (let
+    [n : i64 0]
+    (match blocks
+      [(Array seq)
+        (for [b (iterator.range 0 (ir.compiler-ir-block-seq-count seq))]
+          (match (ir.compiler-ir-block-seq-borrow seq b)
+            [(Block _ instrs)
+              (for [index
+                (iterator.range 0 (ir.compiler-ir-instr-seq-count instrs))]
+                (let
+                  [w : i64
+                    (match (ir.compiler-ir-instr-seq-borrow instrs index)
+                      [(StorePtr _ _ ty)
+                        (if store?
+                          (match ty
+                            [(U8) 1]
+                            [(U32) 4]
+                            [_ 0])
+                          0)]
+                      [(Load _ _ ty)
+                        (if store?
+                          0
+                          (match ty
+                            [(U8) 1]
+                            [(U32) 4]
+                            [_ 0]))]
+                      [_ 0])]
+                  (when (= w width) (+= n 1))))]))])
+    n))
+
+(define (opt-sc-test-run [mode : i64]) : ir.CompilerIrBlockList
+  (opt.opt-load-combine-blocks
+    700
+    (opt-test-addr-taken-blocks 700 (opt-sc-test-blocks mode))))
+
+(define (opt-sc-test-verifies? [blocks : ir.CompilerIrBlockList]) : bool
+  (opt.opt-verify-ok?
+    (&
+      (opt.opt-verify-function
+        (&
+          (Function
+            (opt-test-symbol "sc_fixture")
+            (opt-lc-test-params)
+            (I64)
+            700
+            blocks
+            Ordinary
+            false))))))
+
+(define (compiler-optimize-load-store-combine-32-self-test) : i64
+  (let
+    [m0 : ir.CompilerIrBlockList (opt-sc-test-run 0)]
+    [m1 : ir.CompilerIrBlockList (opt-sc-test-run 1)]
+    [m2 : ir.CompilerIrBlockList (opt-sc-test-run 2)]
+    [m3 : ir.CompilerIrBlockList (opt-sc-test-run 3)]
+    [m4 : ir.CompilerIrBlockList (opt-sc-test-run 4)]
+    [m5 : ir.CompilerIrBlockList (opt-sc-test-run 5)]
+    [m6 : ir.CompilerIrBlockList (opt-sc-test-run 6)]
+    (cond
+      ;; The u32 compose is one u32 load; the four byte stores one u32 store
+      ;; through the byte-0 gep, and the shr/bit_and extraction is gone.
+      [(not (= (opt-sc-test-count (& m0) false 4) 1)) 1]
+      [(not (= (opt-sc-test-count (& m0) false 1) 0)) 2]
+      [(not (= (opt-sc-test-count (& m0) true 4) 1)) 3]
+      [(not (= (opt-sc-test-count (& m0) true 1) 0)) 4]
+      [(not
+          (=
+            (opt-lc-test-block-instr-count m0 (ir.compiler-ir-label "sc_main"))
+            15))
+        6]
+      [(not (opt-sc-test-verifies? m0)) 5]
+      ;; A load, a big-endian order, or a check between the stores keeps the
+      ;; four byte stores (the compose still folds).
+      [(not (= (opt-sc-test-count (& m1) true 1) 4)) 7]
+      [(not (= (opt-sc-test-count (& m1) false 4) 1)) 8]
+      [(not (= (opt-sc-test-count (& m2) true 1) 4)) 9]
+      [(not (= (opt-sc-test-count (& m3) true 1) 4)) 10]
+      ;; An extraction element with a second reader stays with its inner shr;
+      ;; the stores still fold and the result verifies.
+      [(not (= (opt-sc-test-count (& m4) true 4) 1)) 11]
+      [(not (= (opt-sc-test-count (& m4) true 1) 0)) 12]
+      [(not (opt-sc-test-verifies? m4)) 13]
+      ;; A read of an address-taken local or of a global cell between the
+      ;; stores is a memory read: the four byte stores stay.
+      [(not (= (opt-sc-test-count (& m5) true 1) 4)) 14]
+      [(not (= (opt-sc-test-count (& m5) true 4) 0)) 15]
+      [(not (= (opt-sc-test-count (& m6) true 1) 4)) 16]
+      [(not (= (opt-sc-test-count (& m6) true 4) 0)) 17]
+      [else 42])))
+
 (define (compiler-optimize-unroll-const-pipeline-self-test) : i64
   (let
     [func : ir.CompilerIrFunction
@@ -59971,6 +60160,13 @@ done:
     (compiler-optimize-unroll-const-self-test)
     42
     "constant-trip loops fully unroll; over-16-trip, non-literal-bound, and store loops stay rolled"))
+
+(test
+  load-store-combine-32
+  (test.assert-i64-eq
+    (compiler-optimize-load-store-combine-32-self-test)
+    42
+    "4-byte little-endian compose folds to one u32 load; byte-split stores to one u32 store"))
 
 (test
   load-combine-byte-compose

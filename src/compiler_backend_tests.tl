@@ -10,6 +10,7 @@
 (import compiler_object_asm as object_asm)
 (import compiler_object_elf as elf)
 (import compiler_object_layout as layout)
+(import compiler_assemble_windows_x64 as windows_asm)
 (import compiler_backend as backend)
 (import compiler_backend_calls as be_calls)
 (import compiler_backend_scalar as be_scalar)
@@ -16035,8 +16036,10 @@ f:
         "framed:\n    pushq %rbp\n    movq %rsp, %rbp\n    leave\n    ret\n"
         ".L_tl_seh_end_5:\n    .pushsection .xdata,\"dr\"\n    .p2align 2\n.L_tl_xdata_4:\n    .byte 1, 4, 2, 5\n    .byte 4, 3    # UWOP_SET_FPREG %rbp, 0\n    .byte 1, 80    # UWOP_PUSH_NONVOL %rbp\n    .popsection\n"
         "    .pushsection .pdata,\"dr\"\n    .rva framed, .L_tl_seh_end_5, .L_tl_xdata_4\n    .popsection\n\n"
-        ".seh_proc savereg\nsavereg:\n    subq $40, %rsp\n    .seh_stackalloc 40\n    movq %rbx, 16(%rsp)\n    .seh_savereg %rbx, 16\n    .seh_endprologue\n    movq 16(%rsp), %rbx\n    addq $40, %rsp\n    ret\n    .seh_endproc\n")
-      "push/alloc/probe/setframe prologues share interned records, leaves drop, savereg keeps directives")
+        "savereg:\n    subq $40, %rsp\n    movq %rbx, 16(%rsp)\n    movq 16(%rsp), %rbx\n    addq $40, %rsp\n    ret\n"
+        ".L_tl_seh_end_6:\n    .pushsection .xdata,\"dr\"\n    .p2align 2\n.L_tl_xdata_5:\n    .byte 1, 9, 3, 0\n    .byte 9, 52, 2, 0    # UWOP_SAVE_NONVOL %rbx, 16\n    .byte 4, 66    # UWOP_ALLOC_SMALL 40\n    .byte 0, 0\n    .popsection\n"
+        "    .pushsection .pdata,\"dr\"\n    .rva savereg, .L_tl_seh_end_6, .L_tl_xdata_5\n    .popsection\n")
+      "push/alloc/probe/setframe/savereg prologues share interned records and leaves drop")
     (backend.compiler-backend-state-release-final-arenas! state)))
 
 (test
@@ -16125,6 +16128,241 @@ f:
         ".L_tl_seh_end_1:\n    .pushsection .xdata,\"dr\"\n    .p2align 2\n.L_tl_xdata_1:\n    .byte 1, 10, 3, 69\n    .byte 10, 3    # UWOP_SET_FPREG %rbp, 64\n    .byte 5, 114    # UWOP_ALLOC_SMALL 64\n    .byte 1, 80    # UWOP_PUSH_NONVOL %rbp\n    .byte 0, 0\n    .popsection\n"
         "    .pushsection .pdata,\"dr\"\n    .rva after_ifdef, .L_tl_seh_end_1, .L_tl_xdata_1\n    .popsection\n")
       "discard COMDAT gets associative .pdata and .ifdef xdata is not published to unconditional callers")
+    (backend.compiler-backend-state-release-final-arenas! state)))
+
+(test
+  win64-unwind-lowering-savereg-savexmm-and-prologue-movq
+  (let
+    [state
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    [stream (be_state.compiler-backend-state-stream-state state)]
+    [text : String
+      (str_cat.str-cat
+        ".seh_proc f_savereg_far\nf_savereg_far:\n"
+        "    pushq %rbp\n    .seh_pushreg %rbp\n    movq %rsp, %rbp\n"
+        "    movl $600000, %eax\n    callq __chkstk\n    subq %rax, %rsp\n    .seh_stackalloc 600000\n"
+        "    movq %r12, -32(%rbp)\n    .seh_savereg %r12, 599968\n"
+        "    movq %r13, -40(%rbp)\n    .seh_savereg %r13, 599960\n"
+        "    .seh_endprologue\n    leave\n    ret\n    .seh_endproc\n\n"
+        ".seh_proc f_xmm_mixed\nf_xmm_mixed:\n"
+        "    pushq %rbp\n    .seh_pushreg %rbp\n    movq %rsp, %rbp\n"
+        "    subq $224, %rsp\n    .seh_stackalloc 224\n"
+        "    movdqu %xmm6, -96(%rbp)\n    .seh_savexmm %xmm6, 128\n"
+        "    movdqu %xmm15, -224(%rbp)\n    .seh_savexmm %xmm15, 0\n"
+        "    movq %rbx, 0(%rsp)\n    .seh_savereg %rbx, 0\n"
+        "    .seh_endprologue\n    leave\n    ret\n    .seh_endproc\n\n"
+        ".seh_proc f_xmm_far_and_movq\nf_xmm_far_and_movq:\n"
+        "    movq %rcx, %rax\n    movq %rdx, %rcx\n    movq %r8, %rdx\n"
+        "    subq $40, %rsp\n    .seh_stackalloc 40\n"
+        "    movdqu %xmm14, 1048576(%rsp)\n    .seh_savexmm %xmm14, 1048576\n"
+        "    .seh_endprologue\n    call *%rax\n    addq $40, %rsp\n    ret\n    .seh_endproc\n")]
+    [lowered : String
+      (be_peephole.compiler-backend-win64-lower-unwind
+        stream
+        text
+        (arena.current))]
+    (test.assert-false
+      (string.contains (& lowered) ".seh_proc")
+      "all savereg, savexmm, and prologue movq functions lower with 0 surviving .seh_proc")
+    (test.assert-owned-string-eq
+      lowered
+      (str_cat.str-cat
+        "f_savereg_far:\n"
+        "    pushq %rbp\n    movq %rsp, %rbp\n"
+        "    movl $600000, %eax\n    callq __chkstk\n    subq %rax, %rsp\n"
+        "    movq %r12, -32(%rbp)\n    movq %r13, -40(%rbp)\n"
+        "    leave\n    ret\n"
+        ".L_tl_seh_end_0:\n    .pushsection .xdata,\"dr\"\n    .p2align 2\n.L_tl_xdata_0:\n"
+        "    .byte 1, 25, 10, 0\n"
+        "    .byte 25, 213, 152, 39, 9, 0    # UWOP_SAVE_NONVOL_FAR %r13, 599960\n"
+        "    .byte 21, 197, 160, 39, 9, 0    # UWOP_SAVE_NONVOL_FAR %r12, 599968\n"
+        "    .byte 17, 17, 192, 39, 9, 0    # UWOP_ALLOC_LARGE 600000\n"
+        "    .byte 1, 80    # UWOP_PUSH_NONVOL %rbp\n"
+        "    .popsection\n"
+        "    .pushsection .pdata,\"dr\"\n    .rva f_savereg_far, .L_tl_seh_end_0, .L_tl_xdata_0\n    .popsection\n\n"
+        "f_xmm_mixed:\n"
+        "    pushq %rbp\n    movq %rsp, %rbp\n"
+        "    subq $224, %rsp\n"
+        "    movdqu %xmm6, -96(%rbp)\n    movdqu %xmm15, -224(%rbp)\n    movq %rbx, 0(%rsp)\n"
+        "    leave\n    ret\n"
+        ".L_tl_seh_end_1:\n    .pushsection .xdata,\"dr\"\n    .p2align 2\n.L_tl_xdata_1:\n"
+        "    .byte 1, 29, 9, 0\n"
+        "    .byte 29, 52, 0, 0    # UWOP_SAVE_NONVOL %rbx, 0\n"
+        "    .byte 25, 248, 0, 0    # UWOP_SAVE_XMM128 %xmm15, 0\n"
+        "    .byte 16, 104, 8, 0    # UWOP_SAVE_XMM128 %xmm6, 128\n"
+        "    .byte 11, 1, 28, 0    # UWOP_ALLOC_LARGE 224\n"
+        "    .byte 1, 80    # UWOP_PUSH_NONVOL %rbp\n"
+        "    .byte 0, 0\n"
+        "    .popsection\n"
+        "    .pushsection .pdata,\"dr\"\n    .rva f_xmm_mixed, .L_tl_seh_end_1, .L_tl_xdata_1\n    .popsection\n\n"
+        "f_xmm_far_and_movq:\n"
+        "    movq %rcx, %rax\n    movq %rdx, %rcx\n    movq %r8, %rdx\n"
+        "    subq $40, %rsp\n    movdqu %xmm14, 1048576(%rsp)\n"
+        "    call *%rax\n    addq $40, %rsp\n    ret\n"
+        ".L_tl_seh_end_2:\n    .pushsection .xdata,\"dr\"\n    .p2align 2\n.L_tl_xdata_2:\n"
+        "    .byte 1, 23, 4, 0\n"
+        "    .byte 23, 233, 0, 0, 16, 0    # UWOP_SAVE_XMM128_FAR %xmm14, 1048576\n"
+        "    .byte 13, 66    # UWOP_ALLOC_SMALL 40\n"
+        "    .popsection\n"
+        "    .pushsection .pdata,\"dr\"\n    .rva f_xmm_far_and_movq, .L_tl_seh_end_2, .L_tl_xdata_2\n    .popsection\n")
+      "savereg near/far, savexmm near/far, and prologue movq lower to exact Win64 UNWIND_INFO bytes")
+    (backend.compiler-backend-state-release-final-arenas! state)))
+
+(test
+  win64-unwind-lowering-pdata-begin-address-strictly-ascending
+  (let
+    [state
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    [stream (be_state.compiler-backend-state-stream-state state)]
+    [raw : String
+      (str_cat.str-cat
+        "    .text\n"
+        "    .seh_proc first_movq\nfirst_movq:\n"
+        "    movq %rcx, %rax\n    movq %rdx, %rcx\n    movq %r8, %rdx\n"
+        "    subq $40, %rsp\n    .seh_stackalloc 40\n    .seh_endprologue\n"
+        "    call *%rax\n    addq $40, %rsp\n    ret\n    .seh_endproc\n\n"
+        "    .seh_proc second_savereg\nsecond_savereg:\n"
+        "    pushq %rbp\n    .seh_pushreg %rbp\n    movq %rsp, %rbp\n"
+        "    subq $128, %rsp\n    .seh_stackalloc 128\n"
+        "    movq %r12, 32(%rsp)\n    .seh_savereg %r12, 32\n"
+        "    movq %rbx, 0(%rsp)\n    .seh_savereg %rbx, 0\n"
+        "    .seh_endprologue\n    leave\n    ret\n    .seh_endproc\n\n"
+        "    .seh_proc third_savexmm\nthird_savexmm:\n"
+        "    pushq %r12\n    .seh_pushreg %r12\n"
+        "    subq $80, %rsp\n    .seh_stackalloc 80\n"
+        "    movdqu %xmm6, 0(%rsp)\n    .seh_savexmm %xmm6, 0\n"
+        "    .seh_endprologue\n    addq $80, %rsp\n    popq %r12\n    ret\n    .seh_endproc\n\n"
+        "    .seh_proc fourth_plain\nfourth_plain:\n"
+        "    pushq %rsi\n    .seh_pushreg %rsi\n"
+        "    subq $40, %rsp\n    .seh_stackalloc 40\n    .seh_endprologue\n"
+        "    addq $40, %rsp\n    popq %rsi\n    ret\n    .seh_endproc\n")]
+    [lowered : String
+      (be_peephole.compiler-backend-win64-lower-unwind
+        stream
+        (string.copy (& raw))
+        (arena.current))]
+    (test.assert-false
+      (string.contains (& lowered) ".seh_proc")
+      "lowered Win64 sequence must have 0 surviving .seh_proc directives")
+    (let
+      [obj-lowered : String
+        (match (windows_asm.assemble-windows-x64 (& lowered))
+          [(Ok bytes) bytes]
+          [(Err msg) (io.panic msg)])]
+      [obj-raw : String
+        (match (windows_asm.assemble-windows-x64 (& raw))
+          [(Ok bytes) bytes]
+          [(Err msg) (io.panic msg)])]
+      [pdata-hdr : i64 -1]
+      [xdata-lowered-hdr : i64 -1]
+      [xdata-raw-hdr : i64 -1]
+      (for [i
+        (iterator.range
+          0
+          (layout.compiler-object-layout-u16-at (& obj-lowered) 2))]
+        (let
+          [at (+ 20 (* i 40))]
+          (when
+            (string.is-string-prefix-at (& obj-lowered) ".pdata" at)
+            (set! pdata-hdr at))
+          (when
+            (string.is-string-prefix-at (& obj-lowered) ".xdata" at)
+            (set! xdata-lowered-hdr at))))
+      (for [i
+        (iterator.range 0 (layout.compiler-object-layout-u16-at (& obj-raw) 2))]
+        (let
+          [at (+ 20 (* i 40))]
+          (when
+            (string.is-string-prefix-at (& obj-raw) ".xdata" at)
+            (set! xdata-raw-hdr at))))
+      (test.assert-true (>= pdata-hdr 0) "lowered object has .pdata section")
+      (test.assert-true
+        (and (>= xdata-lowered-hdr 0) (>= xdata-raw-hdr 0))
+        "both objects have .xdata section")
+      (let
+        [pdata-size
+          (layout.compiler-object-layout-u32-at
+            (& obj-lowered)
+            (+ pdata-hdr 16))]
+        [pdata-raw
+          (layout.compiler-object-layout-u32-at
+            (& obj-lowered)
+            (+ pdata-hdr 20))]
+        [pdata-relocs
+          (layout.compiler-object-layout-u32-at
+            (& obj-lowered)
+            (+ pdata-hdr 24))]
+        [pdata-reloc-count
+          (layout.compiler-object-layout-u16-at
+            (& obj-lowered)
+            (+ pdata-hdr 32))]
+        [symtab (layout.compiler-object-layout-u32-at (& obj-lowered) 8)]
+        [rows (/ pdata-size 12)]
+        [prev-begin : i64 -1]
+        (test.assert-i64-eq rows 4 "four .pdata rows emitted")
+        (for [r (iterator.range 0 rows)]
+          (let
+            [row-off (* r 12)]
+            [inline-val
+              (layout.compiler-object-layout-u32-at
+                (& obj-lowered)
+                (+ pdata-raw row-off))]
+            [sym-val : i64 -1]
+            (for [k (iterator.range 0 pdata-reloc-count)]
+              (let
+                [rel (+ pdata-relocs (* k 10))]
+                (when
+                  (=
+                    (layout.compiler-object-layout-u32-at (& obj-lowered) rel)
+                    row-off)
+                  (let
+                    [sym-idx
+                      (layout.compiler-object-layout-u32-at
+                        (& obj-lowered)
+                        (+ rel 4))]
+                    (set!
+                      sym-val
+                      (layout.compiler-object-layout-u32-at
+                        (& obj-lowered)
+                        (+ symtab (* sym-idx 18) 8)))))))
+            (test.assert-true (>= sym-val 0) "found BeginAddress relocation")
+            (let
+              [begin (+ sym-val inline-val)]
+              (test.assert-true
+                (> begin prev-begin)
+                ".pdata BeginAddress rows must be strictly ascending")
+              (set! prev-begin begin))))
+        ;; Verify lowered .xdata bytes match assembler-encoded .seh_* .xdata bytes.
+        (let
+          [x-l-size
+            (layout.compiler-object-layout-u32-at
+              (& obj-lowered)
+              (+ xdata-lowered-hdr 16))]
+          [x-l-raw
+            (layout.compiler-object-layout-u32-at
+              (& obj-lowered)
+              (+ xdata-lowered-hdr 20))]
+          [x-r-size
+            (layout.compiler-object-layout-u32-at
+              (& obj-raw)
+              (+ xdata-raw-hdr 16))]
+          [x-r-raw
+            (layout.compiler-object-layout-u32-at
+              (& obj-raw)
+              (+ xdata-raw-hdr 20))]
+          (test.assert-i64-eq
+            x-l-size
+            x-r-size
+            "lowered .xdata size matches COFF assembler .seh_* .xdata size")
+          (for [b (iterator.range 0 x-l-size)]
+            (test.assert-i64-eq
+              (layout.compiler-object-layout-u8-at
+                (& obj-lowered)
+                (+ x-l-raw b))
+              (layout.compiler-object-layout-u8-at (& obj-raw) (+ x-r-raw b))
+              "lowered .xdata byte matches COFF assembler .seh_* byte")))))
     (backend.compiler-backend-state-release-final-arenas! state)))
 
 (test
@@ -41387,6 +41625,34 @@ b_keep:
       (compiler-backend-placement-search-exit-blocks true))
     (__tl_make-array 0 1 3 5 2 4)))
 
+;; GATHERING. A boundary block a register-allocation rewrite spliced onto the
+;; body's edge to the latch and appended to the function:
+;;
+;;   entry / header / body / latch / exit / splice
+;;
+;; leaves the counting loop two runs, so it could not rotate. The splice moves
+;; into the run -- behind the latch, since the body already falls into the
+;; latch -- and the now contiguous loop rotates: the header goes to the bottom.
+(define (compiler-backend-placement-gather-blocks) : ir.CompilerIrBlockList
+  (ir.compiler-ir-blocks
+    (compiler-backend-placement-test-entry-block)
+    (compiler-backend-placement-test-header-block)
+    (irt.block
+      "body:
+         %5 = eq %1, 7 : i64
+         branch %5, splice, latch")
+    (compiler-backend-placement-test-latch-block true)
+    (compiler-backend-placement-test-exit-block)
+    (irt.block "splice:
+         %6 = mov %1 : i64
+         jump latch")))
+
+(define (compiler-backend-placement-gather-rotates-ok?) : bool
+  (compiler-backend-placement-test-order-eq?
+    (compiler-backend-placement-order-for-blocks
+      (compiler-backend-placement-gather-blocks))
+    (__tl_make-array 0 2 3 5 1 4)))
+
 ;; A second way INTO the loop laid out inside its run -- `side` jumps to the
 ;; header from outside -- is not an exit, and moving it would cost its own path
 ;; a jump: the order is untouched.
@@ -41728,6 +41994,7 @@ b_keep:
     (compiler-backend-placement-exit-sinking-ok?)
     (compiler-backend-placement-exit-sinking-keeps-top-test-ok?)
     (compiler-backend-placement-entry-path-stays-ok?)
+    (compiler-backend-placement-gather-rotates-ok?)
     (compiler-backend-placement-tail-loop-keeps-exit-ok?)
     (compiler-backend-placement-tail-loop-skips-run-ok?)
     (compiler-backend-placement-return-arm-sinks-ok?)

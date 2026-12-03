@@ -20,6 +20,7 @@
       [value : i64 (mutex_i64.get guard)]
       (begin
         (mutex_i64.unlock guard)
+        (mutex_i64.release mutex)
         value))))
 
 (define (count-items) : i64

@@ -11,23 +11,25 @@
     [scratch : arena.Arena (arena.make)]
     (match (texts.create 1)
       [(CreateErr _) 1]
-      [(CreateOk channel)
-        (let
-          [code : i64
-            (with-escape
-              scratch
-              (match (texts.send
-                (& channel)
-                (in-arena owner (string.append "abcdefgh" "ijklmnop")))
-                [(SendOk) 0]
-                [_ 2]))]
-          [junk : i64
-            (with-escape
-              scratch
-              (string.string-length (string.append "XXXXXXXX" "YYYYYYYY")))]
-          (match (texts.recv (& channel))
-            [(RecvOk message)
-              (if (string.eq message "abcdefghijklmnop")
-                (+ 42 code)
-                (+ 100 junk))]
-            [_ 4]))])))
+      [(CreateOk channel-owned)
+        (with
+          ([channel channel-owned texts.release])
+          (let
+            [code : i64
+              (with-escape
+                scratch
+                (match (texts.send
+                  (& channel)
+                  (in-arena owner (string.append "abcdefgh" "ijklmnop")))
+                  [(SendOk) 0]
+                  [_ 2]))]
+            [junk : i64
+              (with-escape
+                scratch
+                (string.string-length (string.append "XXXXXXXX" "YYYYYYYY")))]
+            (match (texts.recv (& channel))
+              [(RecvOk message)
+                (if (string.eq message "abcdefghijklmnop")
+                  (+ 42 code)
+                  (+ 100 junk))]
+              [_ 4])))])))

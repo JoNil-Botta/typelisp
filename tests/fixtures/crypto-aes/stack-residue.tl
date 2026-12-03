@@ -3,8 +3,11 @@
 (import stdlib.crypto_secret as secret)
 (import stdlib.crypto_p256 as p)
 (import stdlib.crypto_p256_secret as curve)
+(cfg test (import stdlib.crypto_p256_ecdh as ecdh))
+(cfg test (import stdlib.crypto_random as random))
 (import stdlib.byte_buf as buf)
 (import stdlib.test)
+(cfg test (import stdlib.iterator))
 
 ;: Public probe phase; the assembly harness uses it to isolate every boundary.
 (define probe-phase : i64
@@ -104,6 +107,9 @@
     (set! probe-phase 9)
     (match (curve.construct (secret.SecretTransferInput zero))
       [(ScalarErr (InvalidScalar)) unit]
+      [(ScalarOk unexpected)
+        (curve.close-scalar unexpected)
+        (test.assert-true false "zero scalar")]
       [_ (test.assert-true false "zero scalar")])
     (unsafe
       (ptr-write! (ptr-offset (secret.storage-data storage) 31) (cast 1 : u8)))
@@ -139,7 +145,41 @@
             [(DeriveErr (UnexpectedInfinity)) unit]
             [_ (test.assert-true false "faulted peer")]))])))
 
+;; Exercise the retired candidate frame on rejection and on a host failure
+;; after a write. Successful agreement uses the existing P-256 peer phase.
+(cfg
+  test
+  (define (ecdh-reject [out : (&mut bytes)]) : random.CryptoRandomHostStep
+    (for [i (iterator.range 0 32)]
+      (buf.bytes-set! out i (cast 255 : u8)))
+    (random.CryptoRandomHostFilled 32)))
+
+(cfg
+  test
+  (define (ecdh-fail [out : (&mut bytes)]) : random.CryptoRandomHostStep
+    (buf.bytes-set! out 0 (cast 165 : u8))
+    (random.CryptoRandomHostFailure (random.CryptoRandomLinuxSystemError -5))))
+
+(cfg
+  test
+  (define (ecdh-candidates) : unit
+    (set! probe-phase 16)
+    (match (ecdh.generate-from (ecdh.Injected 1 ecdh-reject))
+      [(KeyGenErr (RejectionExhausted 1)) unit]
+      [(KeyGenErr _) (test.assert-true false "candidate rejection")]
+      [(KeyGenOk pair)
+        (ecdh.close-key-pair pair)
+        (test.assert-true false "key from rejected candidate")])
+    (set! probe-phase 17)
+    (match (ecdh.generate-from (ecdh.Injected 1 ecdh-fail))
+      [(KeyGenErr (RandomFailure (CryptoRandomLinuxSystemError -5))) unit]
+      [(KeyGenErr _) (test.assert-true false "candidate provider failure")]
+      [(KeyGenOk pair)
+        (ecdh.close-key-pair pair)
+        (test.assert-true false "key from provider failure")])))
+
 (define (main) : i64
+  (cfg test (ecdh-candidates) unit)
   (p256)
   (blocks)
   (records)

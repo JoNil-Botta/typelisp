@@ -3854,7 +3854,7 @@
 (define (build-compiler-field-registry-list
   [fields : (& ast.AstFieldDefList)]
   [registries : CompilerRegistries]
-  [seen : sym_i64_env.SymI64Env]
+  [seen : (&mut seen CompilerSymbolMap)]
   [module-id : i64]
   [path : String]
   [struct-name-id : i64]
@@ -3869,7 +3869,8 @@
       [(Def name _ _ _)
         (let
           [name-id : i64 (ci.intern-syntax-id-value name)]
-          (if (sym_i64_env.sym-i64-contains-id seen name-id)
+          (if (not
+            (compiler-symbol-map-put-if-absent! seen name-id field-index))
             (begin
               (set! compiler-symbols-last-error-path path)
               (compiler-symbols-note-last-error-member-span!
@@ -3892,7 +3893,7 @@
                 (build-compiler-field-registry-list
                   fields
                   next-registries
-                  (sym_i64_env.sym-i64-bind-id seen name-id field-index)
+                  seen
                   module-id
                   path
                   struct-name-id
@@ -3983,7 +3984,9 @@
               (match (build-compiler-field-registry-list
                 (& fields)
                 (compiler-registries-shared-view cur-registries)
-                (sym_i64_env.sym-i64-empty)
+                (&mut
+                  (compiler-symbol-map-with-capacity
+                    (* 2 (ast.ast-field-def-list-len (& fields)))))
                 cur-module-id
                 decl-path
                 name

@@ -1,0 +1,7 @@
+# Safety corpus cases: a scalar field of an arena-region-tagged struct parameter beside its :invalidate owner is a place of the owned struct (#9509).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+arena_region_param_string_field_read_before_end_ok|check-ok|tests/safety/arena_region_param_string_field_read_before_end_ok.tl|-|-
+arena_region_param_string_field_read_after_end_reject|check-fail|tests/safety/arena_region_param_string_field_read_after_end_reject.tl|tests/safety/arena_region_param_string_field_read_after_end_reject.tl:13:5|use of moved value `nm`
+arena_region_param_owner_field_read_before_end_ok|check-ok|tests/safety/arena_region_param_owner_field_read_before_end_ok.tl|-|-
+arena_region_param_owner_field_read_after_end_reject|check-fail|tests/safety/arena_region_param_owner_field_read_after_end_reject.tl|tests/safety/arena_region_param_owner_field_read_after_end_reject.tl:15:5|use of moved value `lv`

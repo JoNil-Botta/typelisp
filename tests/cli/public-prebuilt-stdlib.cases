@@ -274,8 +274,12 @@ file pkg/src/main.tl
   (test.assert-i64-eq (pkg-test-only) 7 "pkg cfg test"))
 end-file
 cwd {{dir}}
-step single-prebuilt
+step default-prebuilt
 run test "test_a.tl" --target {{host-target}}
+stderr contains TypeLisp tests: 1 passed; 0 failed
+stdout empty
+step single-prebuilt
+run test "test_a.tl" --target {{host-target}} --show-output all
 stderr contains TypeLisp tests: 1 passed; 0 failed
 stdout contains hello prebuilt test a
 step single-missing-sysroot
@@ -283,7 +287,7 @@ run test "test_a.tl" --target {{host-target}} --sysroot "{{dir}}/missing-sysroot
 exit 1
 stderr contains sysroot: missing prebuilt stdlib archive:
 step single-no-prebuilt
-run test "test_a.tl" --target {{host-target}} --sysroot "{{dir}}/missing-sysroot" --no-prebuilt-stdlib
+run test "test_a.tl" --target {{host-target}} --sysroot "{{dir}}/missing-sysroot" --no-prebuilt-stdlib --show-output all
 stderr contains TypeLisp tests: 1 passed; 0 failed
 stdout contains hello prebuilt test a
 step batch-prebuilt

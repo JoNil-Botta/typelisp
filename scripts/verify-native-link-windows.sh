@@ -630,6 +630,36 @@ cmp "$WORKDIR/foreign-first.lib" "$LINK_LIB_DIR/ffi_add7.lib"
 echo "[windows-native-link:$SMOKE_NAME] smoke passed"
 }
 
+inspect_msvc_archive() (
+    msvc_tools=$(dirname "$(to_unix_path "$MSVC_ARCHIVE_LINK")")
+    archive_win=$(to_windows_path "$ARCHIVE_LIB")
+    export PATH="$msvc_tools:$PATH" MSYS2_ARG_CONV_EXCL='*'
+
+    MSVC_MEMBERS="$ARCHIVE_WORKDIR/msvc-members.txt"
+    if ! "$msvc_tools/lib.exe" /NOLOGO /LIST "$archive_win" > "$MSVC_MEMBERS" 2>&1 ||
+        [ "$(tr -d '\r' < "$MSVC_MEMBERS" | awk 'NF { print $1 }')" != 000_archive_lib_src_lib.obj ]; then
+        cat "$MSVC_MEMBERS" >&2
+        fail "MSVC lib.exe did not list the expected archive member"
+    fi
+
+    MSVC_INDEX="$ARCHIVE_WORKDIR/msvc-linkermember.txt"
+    if ! "$msvc_tools/dumpbin.exe" /NOLOGO /LINKERMEMBER:2 "$archive_win" > "$MSVC_INDEX" 2>&1 ||
+        ! awk -v prefix=_tl___tl_package_archive_5flib_2fsrc_2flib_2etl_3a_3aarchive_2d '
+            { sub(/\r$/, "") }
+            $2 == prefix "answer" || $2 == prefix "base" {
+                if ($1 !~ /^0*1$/) bad_index = 1
+                symbols[$2]++
+            }
+            END { exit !(symbols[prefix "answer"] == 1 && symbols[prefix "base"] == 1 && !bad_index) }
+        ' "$MSVC_INDEX"; then
+        cat "$MSVC_INDEX" >&2
+        fail "MSVC dumpbin did not index both archive exports under member 1"
+    fi
+    cmp -s "$ARCHIVE_WORKDIR/archive-first.lib" "$ARCHIVE_LIB" ||
+        fail "MSVC inspection changed the archive bytes"
+    echo "[windows-native-archive:$ARCHIVE_SMOKE_NAME] MSVC member and index inspection passed"
+)
+
 run_windows_archive_smoke() (
     ARCHIVE_SMOKE_NAME=$1
     ARCHIVER_OVERRIDE=$2
@@ -723,15 +753,15 @@ EOF
     if ! cmp -s "$ARCHIVE_WORKDIR/archive-first.lib" "$ARCHIVE_LIB"; then
         fail "clean package builds produced nondeterministic .lib archives ($ARCHIVE_SMOKE_NAME)"
     fi
+    if [ "$ARCHIVE_SMOKE_NAME" = poisoned ]; then
+        inspect_msvc_archive
+    fi
 
     # Auto-discovery may legitimately fall back to LLD. Exercise the installed
     # MSVC toolchain explicitly for the consumer that requires link.exe.
     if [ "$EXPECTED_LINKER" = link ]; then
-        "$ROOT/scripts/ci-msvc-x64-link-env.sh" > "$ARCHIVE_WORKDIR/msvc.env"
-        TYPELISP_WINDOWS_LINK=$(sed -n 's/^TYPELISP_WINDOWS_LINK=//p' "$ARCHIVE_WORKDIR/msvc.env" | tr -d '\r')
-        LIB=$(sed -n 's/^LIB=//p' "$ARCHIVE_WORKDIR/msvc.env" | tr -d '\r')
-        [ -n "$TYPELISP_WINDOWS_LINK" ] && [ -n "$LIB" ] || fail "incomplete MSVC linker environment"
-        export TYPELISP_WINDOWS_LINK LIB
+        printf '%s\n' "$MSVC_ARCHIVE_ENV" > "$ARCHIVE_WORKDIR/msvc.env"
+        export TYPELISP_WINDOWS_LINK="$MSVC_ARCHIVE_LINK" LIB="$MSVC_ARCHIVE_LIB"
     fi
 
     if ! "$COMPILER" build --manifest-path "$ARCHIVE_APP_PKG/typelisp.pkg" \
@@ -789,9 +819,128 @@ if [ -z "$LLD_LINK_COMMAND" ]; then
 fi
 run_windows_link_smoke lld-link "$LLD_LINK_COMMAND"
 
+MSVC_ARCHIVE_ENV=$("$ROOT/scripts/ci-msvc-x64-link-env.sh")
+MSVC_ARCHIVE_LINK=$(printf '%s\n' "$MSVC_ARCHIVE_ENV" | sed -n 's/^TYPELISP_WINDOWS_LINK=//p' | tr -d '\r')
+MSVC_ARCHIVE_LIB=$(printf '%s\n' "$MSVC_ARCHIVE_ENV" | sed -n 's/^LIB=//p' | tr -d '\r')
+[ -n "$MSVC_ARCHIVE_LINK" ] && [ -n "$MSVC_ARCHIVE_LIB" ] || fail "incomplete MSVC linker environment"
+
+run_windows_msvc_debug_smoke() (
+    DEBUG_WORKDIR="$ROOT/target/native-debug-windows-msvc"
+    DEBUG_PKG="$DEBUG_WORKDIR/debug-app"
+    DEBUG_ASM="$DEBUG_PKG/target/dev/debug_app.s"
+    DEBUG_OBJ="$DEBUG_PKG/target/dev/debug_app.obj"
+    DEBUG_APP="$DEBUG_PKG/target/dev/debug_app.exe"
+    NATIVE_EXE="$DEBUG_WORKDIR/native.exe"
+    NATIVE_PDB="$DEBUG_WORKDIR/native.pdb"
+    msvc_tools=$(dirname "$(to_unix_path "$MSVC_ARCHIVE_LINK")")
+
+    rm -rf "$DEBUG_WORKDIR"
+    mkdir -p "$DEBUG_PKG/src"
+    cat > "$DEBUG_PKG/typelisp.pkg" <<'EOF'
+(package
+  (name "debug_app")
+  (version "0.1.0")
+  (kind bin))
+EOF
+    cat > "$DEBUG_PKG/src/main.tl" <<'EOF'
+;; debug line 1
+(define (main) : i64 42)
+EOF
+
+    export TYPELISP_WINDOWS_LINK="$MSVC_ARCHIVE_LINK" LIB="$MSVC_ARCHIVE_LIB"
+    if ! "$COMPILER" build --manifest-path "$DEBUG_PKG/typelisp.pkg" \
+        --target windows-x86_64 --opt-level 0 --no-prebuilt-stdlib \
+        --message-format json -g \
+        > "$DEBUG_WORKDIR/build.stdout" \
+        2> "$DEBUG_WORKDIR/build.stderr"; then
+        sed 's/^/  /' "$DEBUG_WORKDIR/build.stdout" >&2 || true
+        sed 's/^/  /' "$DEBUG_WORKDIR/build.stderr" >&2 || true
+        fail "MSVC -g opt0 --no-prebuilt-stdlib package build failed"
+    fi
+    jq -e -s '
+        ([.[] | select(.kind == "native-tool" and .role == "linker")] |
+            length == 1 and
+            all(.[]; .exit_code == 0 and
+                (.tool | ascii_downcase | gsub("\\\\"; "/") | split("/") | last |
+                    rtrimstr(".exe")) == "link"))
+    ' "$DEBUG_WORKDIR/build.stdout" >/dev/null || {
+        cat "$DEBUG_WORKDIR/build.stdout" >&2
+        fail "MSVC -g package build did not complete with MSVC link.exe"
+    }
+    [ -s "$DEBUG_ASM" ] || fail "MSVC -g package build did not write $DEBUG_ASM"
+    [ -s "$DEBUG_OBJ" ] || fail "MSVC -g package build did not write $DEBUG_OBJ"
+    [ -x "$DEBUG_APP" ] || fail "MSVC -g package build did not write $DEBUG_APP"
+    if grep -qE '^[[:space:]]*\.seh_proc([[:space:]]|$)' "$DEBUG_ASM"; then
+        grep -nE '^[[:space:]]*\.seh_proc([[:space:]]|$)' "$DEBUG_ASM" >&2 || true
+        fail "MSVC -g package assembly still contains unlowered .seh_proc directives"
+    fi
+
+    set +e
+    "$DEBUG_APP" > "$DEBUG_WORKDIR/app.stdout" 2> "$DEBUG_WORKDIR/app.stderr"
+    debug_app_status=$?
+    set -e
+    if [ "$debug_app_status" -ne 42 ]; then
+        sed 's/^/  /' "$DEBUG_WORKDIR/app.stdout" >&2 || true
+        sed 's/^/  /' "$DEBUG_WORKDIR/app.stderr" >&2 || true
+        fail "MSVC -g package executable expected exit 42, got $debug_app_status"
+    fi
+    assert_empty "$DEBUG_WORKDIR/app.stdout"
+    assert_empty "$DEBUG_WORKDIR/app.stderr"
+
+    # Link the package object directly with MSVC link.exe /DEBUG /PDB and verify
+    # both the PE debug directory and emitted PDB file.
+    export PATH="$msvc_tools:$PATH" MSYS2_ARG_CONV_EXCL='*'
+    if ! "$msvc_tools/link.exe" /NOLOGO /Brepro /OPT:REF /DEBUG \
+        "$(to_windows_path "$DEBUG_OBJ")" \
+        "/OUT:$(to_windows_path "$NATIVE_EXE")" \
+        /SUBSYSTEM:CONSOLE /ENTRY:_tl_start /NODEFAULTLIB /DYNAMICBASE:NO \
+        /STACK:268435456 \
+        "/PDB:$(to_windows_path "$NATIVE_PDB")" /PDBALTPATH:native.pdb \
+        kernel32.lib ntdll.lib \
+        > "$DEBUG_WORKDIR/native-link.stdout" 2> "$DEBUG_WORKDIR/native-link.stderr"; then
+        sed 's/^/  /' "$DEBUG_WORKDIR/native-link.stdout" >&2 || true
+        sed 's/^/  /' "$DEBUG_WORKDIR/native-link.stderr" >&2 || true
+        fail "explicit MSVC /DEBUG link of package object failed"
+    fi
+    [ -x "$NATIVE_EXE" ] || fail "explicit MSVC /DEBUG link did not write $NATIVE_EXE"
+    [ -s "$NATIVE_PDB" ] || fail "explicit MSVC /DEBUG link did not write $NATIVE_PDB"
+    head -c 29 "$NATIVE_PDB" | grep -qF "Microsoft C/C++ MSF 7.00" ||
+        fail "MSVC /DEBUG output is not a valid MSF 7.00 PDB: $NATIVE_PDB"
+
+    if ! "$msvc_tools/dumpbin.exe" /NOLOGO /HEADERS "$(to_windows_path "$NATIVE_EXE")" \
+        > "$DEBUG_WORKDIR/native-headers.txt" 2>&1 ||
+        ! grep -q 'Format: RSDS' "$DEBUG_WORKDIR/native-headers.txt" ||
+        ! grep -q 'native\.pdb' "$DEBUG_WORKDIR/native-headers.txt"; then
+        cat "$DEBUG_WORKDIR/native-headers.txt" >&2
+        fail "MSVC /DEBUG executable missing RSDS CodeView debug directory for native.pdb"
+    fi
+    if command -v llvm-pdbutil >/dev/null 2>&1; then
+        if ! llvm-pdbutil dump -l "$(to_windows_path "$NATIVE_PDB")" \
+            > "$DEBUG_WORKDIR/native-pdb-lines.txt" 2>&1 ||
+            ! grep -qi 'main\.tl' "$DEBUG_WORKDIR/native-pdb-lines.txt"; then
+            cat "$DEBUG_WORKDIR/native-pdb-lines.txt" >&2
+            fail "MSVC PDB line table missing main.tl"
+        fi
+    fi
+
+    set +e
+    "$NATIVE_EXE" > "$DEBUG_WORKDIR/native.stdout" 2> "$DEBUG_WORKDIR/native.stderr"
+    native_exe_status=$?
+    set -e
+    if [ "$native_exe_status" -ne 42 ]; then
+        sed 's/^/  /' "$DEBUG_WORKDIR/native.stdout" >&2 || true
+        sed 's/^/  /' "$DEBUG_WORKDIR/native.stderr" >&2 || true
+        fail "MSVC /DEBUG executable expected exit 42, got $native_exe_status"
+    fi
+    assert_empty "$DEBUG_WORKDIR/native.stdout"
+    assert_empty "$DEBUG_WORKDIR/native.stderr"
+    echo "[windows-native-debug:msvc] -g opt0 --no-prebuilt-stdlib package link, run, and PDB check passed"
+)
+
 run_windows_archive_smoke msvc "" "" link
 LLVM_AR_OVERRIDE=$(to_windows_path "$LLVM_AR_PATH")
 run_windows_archive_smoke llvm-ar "$LLVM_AR_OVERRIDE" "$LLD_LINK_COMMAND" lld-link
 run_windows_archive_smoke poisoned "$(to_windows_path "$COMPILER")" "$LLD_LINK_COMMAND" lld-link
+run_windows_msvc_debug_smoke
 
 echo "windows native link smoke passed"

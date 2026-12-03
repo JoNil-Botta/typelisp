@@ -142,14 +142,20 @@ grep -E '^[0-9]+[[:space:]]+\(set! mutable ' "$WORK/guards.txt"
 [ "$(grep -cFx 'copied = 71' "$WORK/guards.txt")" -eq 2 ] || fail "GDB lost the copied scalar at the output store"
 grep -F 'exited normally' "$WORK/guards.txt" >/dev/null
 
+"$COMPILER" compile "$FIXTURES/structs.tl" --debug --verify-ir --opt-level 0 -o "$WORK/structs.s"
+"$COMPILER" build "$FIXTURES/structs.tl" --debug --opt-level 0 -o "$WORK/structs"
+sh scripts/verify-dwarf-struct-values.sh "$WORK"
+
 "$COMPILER" build tools/dwarf-inventory/main.tl --stdlib-root src --stdlib-root stdlib -o "$WORK/dwarf-inventory"
-: > "$WORK/sections/sections.tsv"
-index=0
-for section in .debug_info .debug_abbrev .debug_line .debug_rnglists .debug_loclists; do
-    index=$((index + 1))
-    objcopy --dump-section "$section=$WORK/sections/$section.bin" "$WORK/debug" "$WORK/extracted"
-    printf '%s\t%s\t%s\tno\t%s.bin\n' "$index" "$section" "$(wc -c < "$WORK/sections/$section.bin")" "$section" \
-        >> "$WORK/sections/sections.tsv"
+for fixture in debug structs; do
+    : > "$WORK/sections/sections.tsv"
+    index=0
+    for section in .debug_info .debug_abbrev .debug_line .debug_rnglists .debug_loclists; do
+        index=$((index + 1))
+        objcopy --dump-section "$section=$WORK/sections/$section.bin" "$WORK/$fixture" "$WORK/extracted"
+        printf '%s\t%s\t%s\tno\t%s.bin\n' "$index" "$section" "$(wc -c < "$WORK/sections/$section.bin")" "$section" \
+            >> "$WORK/sections/sections.tsv"
+    done
+    "$WORK/dwarf-inventory" "$WORK/sections" | tee "$WORK/$fixture.scanner.txt"
+    grep -q '^units=1 ' "$WORK/$fixture.scanner.txt" || fail "TypeLisp DWARF scanner did not find one unit for $fixture"
 done
-"$WORK/dwarf-inventory" "$WORK/sections" | tee "$WORK/scanner.txt"
-grep -q '^units=1 ' "$WORK/scanner.txt" || fail "TypeLisp DWARF scanner did not find one unit"

@@ -7918,7 +7918,7 @@
                   [metadata-link-inputs : build_run_core.SourceToolLinkInputs
                     (build_run_core.source-tool-link-inputs-from-decls
                       (& decls)
-                      (build_run_core.source-tool-link-inputs-empty))]
+                      (& paths))]
                   ;; The dependency section keeps each package's raw arguments.
                   [effective-link-inputs : build_run_core.SourceToolLinkInputs
                     (build_run_core.clone-source-tool-link-inputs
@@ -9022,6 +9022,7 @@
           (&mut next-built)
           announce
           (&mut next-failed-status))
+        (cleanup-build-package-graph-worker worker)
         (build-package-wait-workers-with
           (deref tail)
           next-built
@@ -9061,6 +9062,7 @@
       [(Ok pass)
         (if (build-package-graph-worker-list-empty? (& pass.workers))
           (begin
+            (cleanup-build-package-schedule-pass pass)
             (build-package-print-failure
               (build-package-failure
                 DependencyGraph
@@ -9188,9 +9190,13 @@
       (string.copy executable)
       (build_run_core.source-tool-args-append (process.args-empty) "--version")))
     [(OkProcessChild child)
-      (match (process.wait (&mut child))
-        [(OkProcessOutput output) (= (process.output-status output) 0)]
-        [(ErrProcessOutput _) false])]
+      (let
+        [ok : bool
+          (match (process.wait (&mut child))
+            [(OkProcessOutput output) (= (process.output-status output) 0)]
+            [(ErrProcessOutput _) false])]
+        (process.cleanup-process-child child)
+        ok)]
     [(ErrProcessChild _) false]))
 
 (define (build-package-emit-graph-nodes

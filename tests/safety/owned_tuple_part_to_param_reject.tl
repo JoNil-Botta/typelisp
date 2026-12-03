@@ -13,8 +13,8 @@
 (define (take [_t : Token]) : unit
   unit)
 
-;; A slot moved out of a tuple owner carries its obligation: a plain
-;; parameter would lose it.
+;; A slot moved out of a tuple owner carries its obligation into the
+;; parameter, which must discharge it.
 (define (main) : i64
   (let
     [pair (tuple (Token 1) (Token 2))]

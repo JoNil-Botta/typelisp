@@ -59,24 +59,28 @@
     [alias-code : i64
       (match (mutex_i64.share mutex)
         [(ShareErr) 1]
-        [(Shared alias)
-          (let
-            [value : i64
-              (with
-                ([guard (mutex_i64.lock (& alias)) mutex_i64.unlock])
-                (mutex_i64.get guard))]
-            [closed : bool (mutex_i64.close mutex)]
-            [alias-close : bool (mutex_i64.close (& alias))]
-            [alias-share-code : i64
-              (match (mutex_i64.share (& alias))
-                [(ShareErr) 0]
-                [(Shared _) 1])]
-            (cond
-              [(not (= value 43)) 2]
-              [(not closed) 3]
-              [alias-close 4]
-              [(not (= alias-share-code 0)) 5]
-              [else 0]))])]
+        [(Shared alias-owned)
+          (with
+            ([alias alias-owned mutex_i64.release])
+            (let
+              [value : i64
+                (with
+                  ([guard (mutex_i64.lock (& alias)) mutex_i64.unlock])
+                  (mutex_i64.get guard))]
+              [closed : bool (mutex_i64.close mutex)]
+              [alias-close : bool (mutex_i64.close (& alias))]
+              [alias-share-code : i64
+                (match (mutex_i64.share (& alias))
+                  [(ShareErr) 0]
+                  [(Shared unexpected)
+                    (mutex_i64.release unexpected)
+                    1])]
+              (cond
+                [(not (= value 43)) 2]
+                [(not closed) 3]
+                [alias-close 4]
+                [(not (= alias-share-code 0)) 5]
+                [else 0])))])]
     (cond
       [(not (= first 42)) 2]
       [blocked 3]
@@ -132,28 +136,30 @@
       0
       0))
     [(ConcurrencyShareErr) 5]
-    [(ConcurrencyShared authority)
-      (let
-        [words : (__tl_dyn-array i64) (__tl_make-array i64 1)]
-        (match (unsafe
-          (registry.concurrency-share-token
-            (& authority)
-            registry.concurrency-family-semaphore))
-          [(ConcurrencyTokenErr) 6]
-          [(ConcurrencyToken token)
-            (set!
-              (array-ref words 0)
-              (registry.concurrency-token-address (& token)))
-            (with
-              ([mutex
-                  (unsafe
-                    (mutex_i64.load-raw (& words) 0))
-                  mutex_i64.release])
-              (let
-                [refused : i64 (wrong-family-refusals (& mutex))]
-                (if (= refused 0)
-                  (wrong-family-reclaim (& authority))
-                  refused)))]))]))
+    [(ConcurrencyShared authority-owned)
+      (with
+        ([authority authority-owned registry.cleanup-concurrency-authority])
+        (let
+          [words : (__tl_dyn-array i64) (__tl_make-array i64 1)]
+          (match (unsafe
+            (registry.concurrency-share-token
+              (& authority)
+              registry.concurrency-family-semaphore))
+            [(ConcurrencyTokenErr) 6]
+            [(ConcurrencyToken token)
+              (set!
+                (array-ref words 0)
+                (registry.concurrency-token-address (& token)))
+              (with
+                ([mutex
+                    (unsafe
+                      (mutex_i64.load-raw (& words) 0))
+                    mutex_i64.release])
+                (let
+                  [refused : i64 (wrong-family-refusals (& mutex))]
+                  (if (= refused 0)
+                    (wrong-family-reclaim (& authority))
+                    refused)))])))]))
 
 (define (main) : i64
   (let
@@ -162,7 +168,8 @@
     [code : i64
       (match (mutex_i64.create 0)
         [(CreateErr _) 1]
-        [(CreateOk mutex) (run (& mutex))])]
+        [(CreateOk mutex-owned)
+          (with ([mutex mutex-owned mutex_i64.release]) (run (& mutex)))])]
     [wrong-family : i64 (wrong-family-code)]
     (cond
       [(not (= code 42)) code]

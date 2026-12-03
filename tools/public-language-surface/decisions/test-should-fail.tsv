@@ -1,0 +1,8 @@
+id	surface::should-fail
+rationale	The test runner must know the expected assertion outcome before lowering the test body. A function, typed Lisp macro, or comptime generation inside the body cannot classify a completed assertion failure, unexpected pass, or abnormal process outcome for the test runner.
+diagnostic	tests/public-tools/lsp/surface-metadata.spec.json
+parser	src/compiler_parse_core_tests.tl
+typechecker	tests/cli/public-inline-isolation.cases
+formatter	tests/public-tools/lsp/surface-metadata.spec.json
+docs	SPEC.md
+lsp	tests/public-tools/lsp/surface-metadata.spec.json

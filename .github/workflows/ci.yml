@@ -133,6 +133,26 @@ jobs:
         with:
           artifact-suffix: ${{ matrix.lane }}-r${{ github.run_id }}-a${{ github.run_attempt }}
 
+      - name: Install Linux debug verification tools
+        if: runner.os == 'Linux' && steps.plan.outputs.debug_tools == '1'
+        shell: bash
+        run: |
+          apt_get() {
+            sudo apt-get -o APT::Get::AllowUnauthenticated=false \
+              -o Acquire::AllowInsecureRepositories=false \
+              -o Acquire::AllowDowngradeToInsecureRepositories=false "$@"
+          }
+          if ! apt_get -y --no-install-recommends install gdb llvm-18; then
+            apt_get -o APT::Update::Error-Mode=any update
+            apt_get -y --no-install-recommends install gdb llvm-18
+          fi
+          # Expose the verifier without changing tool selection in other gates.
+          mkdir -p "$RUNNER_TEMP/dwarf-tools"
+          ln -sf "$(command -v llvm-dwarfdump-18)" "$RUNNER_TEMP/dwarf-tools/llvm-dwarfdump"
+          echo "$RUNNER_TEMP/dwarf-tools" >> "$GITHUB_PATH"
+          gdb --version
+          "$RUNNER_TEMP/dwarf-tools/llvm-dwarfdump" --version
+
       - name: Add Linux swap headroom
         if: runner.os == 'Linux'
         shell: bash
@@ -164,13 +184,37 @@ jobs:
             exit 1
           }
 
+      - name: Check whether runner needs Intel SDE
+        id: sde_need
+        shell: bash
+        env:
+          SDE_TOOLS: ${{ steps.plan.outputs.sde_tools }}
+        run: |
+          # Lanes with stage2-sde-fallback-* always require SDE (even on native
+          # AVX-512 hosts). Other lanes still run AVX-512 cases (e.g. ISPC and
+          # public CLI dispatch transcripts), so skip SDE only when the runner
+          # already executes AVX-512 natively.
+          if [ "$SDE_TOOLS" = 1 ]; then
+            echo 'needed=1' >> "$GITHUB_OUTPUT"
+          elif [ "$RUNNER_OS" = Linux ]; then
+            native_isas=$(sh scripts/detect-simd-isa.sh | tr -d '\r' | tr '\n' ' ')
+            case " $native_isas " in
+              *' avx512 '*) echo 'needed=0' >> "$GITHUB_OUTPUT" ;;
+              *) echo 'needed=1' >> "$GITHUB_OUTPUT" ;;
+            esac
+          else
+            echo 'needed=1' >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Cache pinned Intel SDE archive
+        if: steps.sde_need.outputs.needed == '1'
         uses: actions/cache@v4
         with:
           path: target/sde/*.tar.xz
           key: intel-sde-${{ runner.os }}-${{ hashFiles('scripts/fetch-sde.sh') }}
 
       - name: Verify and unpack Intel SDE
+        if: steps.sde_need.outputs.needed == '1'
         shell: bash
         run: |
           sde_bin=$(sh scripts/fetch-sde.sh)

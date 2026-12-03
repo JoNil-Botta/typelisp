@@ -1,0 +1,9 @@
+[
+  {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"rootUri":"${{TMP_URI}}","capabilities":{}}},
+  {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"${{TMP_URI}}/alpha.tl","languageId":"typelisp","version":1,"text":"(module my.alpha)\n(defstruct Banana (yellow i64))\n(define (foo [fruit : Banana]) : i64\n  fruit.yellow)"}}},
+  {"jsonrpc":"2.0","id":2,"method":"textDocument/completion","params":{"textDocument":{"uri":"${{TMP_URI}}/alpha.tl"},"position":{"line":3,"character":8}}},
+  {"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"${{TMP_URI}}/beta.tl","languageId":"typelisp","version":1,"text":"(module his.beta)\n(defstruct Strawberry (red i64))\n(define (bar [berry : Strawberry]) : i64\n  berry.red)"}}},
+  {"jsonrpc":"2.0","id":3,"method":"textDocument/completion","params":{"textDocument":{"uri":"${{TMP_URI}}/alpha.tl"},"position":{"line":3,"character":8}}},
+  {"jsonrpc":"2.0","id":4,"method":"shutdown","params":null},
+  {"jsonrpc":"2.0","method":"exit"}
+]

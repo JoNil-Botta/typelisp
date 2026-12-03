@@ -89909,7 +89909,7 @@ inl.entry.0.cont:
       [blocks : ir.CompilerIrBlockList
         (ir.compiler-ir-block-builder-to-list builder)]
       [context : opt.OptCfgContext
-        (opt.opt-cfg-context-build (opt.compiler-opt-global-shared-view blocks))]
+        (opt.opt-cfg-context-build-borrowed (& blocks))]
       [loops : opt_natural_loop_vec.Vec
         (opt.opt-cfg-natural-loops-with-context (& blocks) context)]
       (match (opt.opt-natural-loop-find

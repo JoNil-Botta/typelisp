@@ -27587,6 +27587,135 @@
               (lower-context-expr-get ctx init-id))))]
       (Ok (tc_core.tc-let-binding-plain-bind-type ctx resolved source-ty)))))
 
+;; A frame object is addressed rsp-relative through a signed 32-bit
+;; displacement. Inline storage keeps 1 MiB of that range for the spill slots,
+;; saved registers and call area the backend adds to the frame.
+(define lower-frame-inline-storage-limit : i64
+  2146435072)
+
+;; Lowering emits one IR var per inline storage word, so a frame beyond the
+;; target's reach would exhaust the compiler long before the backend sees it.
+;; When a function's var count first passes each power of two from 4096 on, the
+;; `let` bindings in reach are summed once (`lower-let-frame-bytes`).
+(define lower-frame-check-first-vars : i64
+  4096)
+
+(define (lower-frame-check-due? [before : i64] [after : i64]) : bool
+  (and
+    (>= after lower-frame-check-first-vars)
+    (let
+      [mark : i64 lower-frame-check-first-vars]
+      (while (<= mark (- after mark))
+        (set! mark (* mark 2)))
+      (< before mark))))
+
+(define (lower-frame-bytes-add [total : i64] [bytes : i64]) : i64
+  (if (> bytes (- lower-frame-inline-storage-limit total))
+    (+ lower-frame-inline-storage-limit 1)
+    (+ total bytes)))
+
+;; The checked type of one binding (typecheck's let facts, else its
+;; annotation) and that type's inline layout size; 0 when either is unknown.
+(define (lower-let-binding-frame-bytes
+  [ctx : tc_core.TcContext]
+  [body-id : i64]
+  [ordinal : i64]
+  [binding : (& ast.AstLetBinding)]) : i64
+  (match binding
+    [(ast.AstLetBinding.Binding name maybe-ty init-id)
+      (let
+        [facts : tc_core.TcCheckedLetBindingFactState
+          (tc_core.tc-job-state-checked-let-binding-facts
+            (tc_core.tc-context-job-state ctx))]
+        [data : tc_core.TcCheckedLetBindingFactStateData
+          (tc_core.tc-checked-let-binding-fact-state-data facts)]
+        [ty : ast.AstType
+          (match (tc_core.tc-checked-let-binding-fact-lookup
+            facts
+            data.current-declaration-ordinal
+            body-id
+            ordinal
+            name
+            init-id)
+            [(Hit ty _) ty]
+            [_
+              (match maybe-ty
+                [(Some ty)
+                  (tc_core.tc-resolve-type ctx (ast.clone-ast-type (& ty)))]
+                [(No) (return 0)])])]
+        (match (tc_core.tc-inline-aggregate-type-layout ctx ty)
+          [(Ok info) (tc_core.tc-layout-info-size info)]
+          [(Err _) 0]))]))
+
+(define (lower-let-bindings-frame-bytes
+  [ctx : tc_core.TcContext]
+  [bindings : (& bindings ast.AstLetBindingList)]
+  [body-id : i64]
+  [total : i64]) : i64
+  (let
+    [sum : i64 total]
+    (for [index (iterator.range 0 (ast.ast-let-binding-list-len bindings))]
+      (set!
+        sum
+        (lower-frame-bytes-add
+          sum
+          (lower-let-binding-frame-bytes
+            ctx
+            body-id
+            index
+            (&
+              (ast.ast-let-binding-list-get
+                bindings
+                index
+                (ast.ast-let-binding-fallback)))))))
+    sum))
+
+;; Adds the bindings of every `let` under `expr-id` that shares its frame (a
+;; lambda body is its own function). Stops once the sum is past the limit.
+(define (lower-expr-let-frame-bytes
+  [ctx : tc_core.TcContext]
+  [expr-id : i64]
+  [total : i64]) : i64
+  (if (or (< expr-id 0) (> total lower-frame-inline-storage-limit))
+    total
+    (let
+      [expr : ast.AstExpr (lower-context-expr-get ctx expr-id)]
+      [children : ast.AstExprList
+        (ast.ast-expr-child-ids (lower-clone-ast-expr (& expr)))]
+      [sum : i64
+        (match expr
+          [(or (ast.AstExpr.Lambda _) (ast.AstExpr.Quote _)
+               (ast.AstExpr.Quasiquote _) (ast.AstExpr.Comptime _))
+            (return total)]
+          [(ast.AstExpr.Let let-box)
+            (match (__tl-box-place let-box)
+              [(ast.AstLet.Let bindings body)
+                (lower-let-bindings-frame-bytes ctx (& bindings) body total)])]
+          [_ total])]
+      (for [index (iterator.range 0 children.len)]
+        (set!
+          sum
+          (lower-expr-let-frame-bytes
+            ctx
+            (ast.ast-expr-list-get (& children) index -1)
+            sum)))
+      sum)))
+
+(define (lower-let-frame-bytes
+  [ctx : tc_core.TcContext]
+  [bindings : (& bindings ast.AstLetBindingList)]
+  [body-id : i64]) : i64
+  (lower-expr-let-frame-bytes
+    ctx
+    body-id
+    (lower-let-bindings-frame-bytes ctx bindings body-id 0)))
+
+(define (lower-frame-too-big-message) : String
+  (str_cat.str-cat
+    "lower: the `let` bindings of this function need more than "
+    (string.int->string lower-frame-inline-storage-limit)
+    " bytes of stack frame; the value is too big for the target frame, whose slots are addressed through a signed 32-bit displacement"))
+
 (define (lower-let-bindings-source-env
   [ctx : tc_core.TcContext]
   [type-env : tc_core.TcTypeEnv]
@@ -42447,6 +42576,21 @@
           (match lowered
             [(LowerExpr.Expr init-state init-value init-ty)
               (let
+                [_frame : unit
+                  (when
+                    (and
+                      (lower-frame-check-due?
+                        init-mark
+                        (lower-state-next-var init-state))
+                      (>
+                        (lower-let-frame-bytes scope.ctx bindings body-id)
+                        lower-frame-inline-storage-limit))
+                    (return
+                      (ResultLowerEnv.Err
+                        (lower-err-at
+                          scope.ctx
+                          init
+                          (lower-frame-too-big-message)))))]
                 [binding-ty : ast.AstType
                   (lower-let-binding-type scope.ctx maybe-ty init-ty)]
                 [source-ty : ast.AstType

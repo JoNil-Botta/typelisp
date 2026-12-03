@@ -9,7 +9,7 @@
 
 (defenum FormatCst
   (Atom tokens.FormatToken)
-  (Comment String)
+  (Comment String bool)
   (Prefix tokens.FormatToken (Box FormatCst))
   (Projection (Box FormatCst) String)
   (List (Box FormatCstList))
@@ -250,7 +250,20 @@
             [(ParsedList items next)
               (Ok (Parsed (BracketList (box items)) next))]))]
       [(= tag (tokens.fmt-tag-comment))
-        (Ok (Parsed (Comment (tokens.format-token-text tok)) (+ idx 1)))]
+        (let
+          [text : String (tokens.format-token-text tok)]
+          [n : i64 (string.string-length text)]
+          [end : i64 n]
+          (while (and (> end 0) (= (string.string-ref text (- end 1)) '\r'))
+            (-= end 1))
+          (Ok
+            (Parsed
+              (Comment
+                (if (= end n)
+                  text
+                  (string.substring text 0 end))
+                (tokens.format-comment-trailing? (& stream) idx))
+              (+ idx 1))))]
       [(fmt-prefix-tag? tag)
         (let
           [parsed (try (fmt-parse-one-result stream (+ idx 1)))]

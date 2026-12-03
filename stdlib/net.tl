@@ -717,12 +717,23 @@
                             (begin
                               (set! step result)
                               (set! done true)))]
+                        [(Failed failure)
+                          (if (and
+                            wait?
+                            (not waiting)
+                            (match req.operation
+                              [(Accept) true]
+                              [_ false])
+                            (match failure.kind
+                              [(WouldBlock) true]
+                              [_ false]))
+                            (set! waiting true)
+                            (begin
+                              (set! step (Failed (checked-error failure)))
+                              (set! done true)))]
                         [_
                           (if waiting
-                            (match result
-                              [(Failed failure)
-                                (set! step (Failed (checked-error failure)))]
-                              [_ (set! step (Failed (error (AdapterCorrupt))))])
+                            (set! step (Failed (error (AdapterCorrupt))))
                             (set! step result))
                           (set! done true)]))))))]))
       (NetAttempt step left))))

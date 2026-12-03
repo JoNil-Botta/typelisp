@@ -1,5 +1,7 @@
 ;; Build identity for the owned Linux x86-64 static ET_EXEC row.
 (import linker_elf_static_layout as layout)
+(import linker_elf_static_input as input)
+(import linker_elf_static_dwarf_profile as dwarf)
 (import linker_static_graph as graph)
 (import stdlib.byte_le as le)
 (import stdlib.byte_reader as reader)
@@ -73,7 +75,8 @@
       (unless
         (and
           (or (= ph-count 6) (= ph-count 7))
-          (= sh-count 10)
+          (>= sh-count (+ input.tbss 4))
+          (<= sh-count (+ (+ input.unwind 4) dwarf.count))
           (> str-index 0)
           (< str-index sh-count)
           (>= ph 64)

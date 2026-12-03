@@ -137,6 +137,18 @@ cli_transcripts_inventory() {
 verify_cli_transcripts() {
     cli_transcripts_inventory
     require_compiler
+    if [ -z "${TYPELISP_CODEGEN_CASES_WORKERS:-}" ]; then
+        case "$(uname -s):$1" in
+            MINGW*:1 | MSYS*:1 | CYGWIN*:1 | \
+            MINGW*:3 | MSYS*:3 | CYGWIN*:3 | \
+            MINGW*:4 | MSYS*:4 | CYGWIN*:4)
+                export TYPELISP_CODEGEN_CASES_WORKERS=6
+                ;;
+            MINGW*:2 | MSYS*:2 | CYGWIN*:2)
+                export TYPELISP_CODEGEN_CASES_WORKERS=4
+                ;;
+        esac
+    fi
     set -f
     # Each public fragment keeps mutable fixtures under its own work directory.
     # The native runner still serializes cases that can write shared file state.

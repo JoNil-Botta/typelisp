@@ -384,12 +384,12 @@ build_bootstrap_stage2_image() {
 sync_bootstrap_embedded_dir() {
     _sbed_src_dir=$1
     _sbed_src_image=$2
-    mkdir -p "$BOOTSTRAP_EMBEDDED_WORKDIR"
-    cp "$_sbed_src_image" "$BOOTSTRAP_EMBEDDED_IMAGE"
-    cp "$_sbed_src_image.tlch" "$BOOTSTRAP_EMBEDDED_IMAGE.tlch"
+    mkdir -p "$BOOTSTRAP_EMBEDDED_WORKDIR" || return $?
+    cp "$_sbed_src_image" "$BOOTSTRAP_EMBEDDED_IMAGE" || return $?
+    cp "$_sbed_src_image.tlch" "$BOOTSTRAP_EMBEDDED_IMAGE.tlch" || return $?
     for _sbed_name in source-hash.txt builder-key.txt modules.txt "prelude-surface-$HOST_OS.rodata"; do
         if [ -f "$_sbed_src_dir/$_sbed_name" ]; then
-            cp "$_sbed_src_dir/$_sbed_name" "$BOOTSTRAP_EMBEDDED_WORKDIR/$_sbed_name"
+            cp "$_sbed_src_dir/$_sbed_name" "$BOOTSTRAP_EMBEDDED_WORKDIR/$_sbed_name" || return $?
         fi
     done
 }

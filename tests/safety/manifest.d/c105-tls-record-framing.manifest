@@ -1,0 +1,1 @@
+c105_tls_record_foreign_decode_reject|check-fail|tests/safety/c105_tls_record_foreign_decode_reject.tl|-|record.accept-key-update-input expected 1 argument, got 2 arguments

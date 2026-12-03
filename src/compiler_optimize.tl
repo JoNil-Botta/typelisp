@@ -16109,8 +16109,13 @@
 ;; (single-def under this pass's SSA gate) and unambiguous scalar literals.
 (define (opt-global-key-for-instr [instr : (& instr ir.CompilerIrInstr)]) : OptMaybeGlobalExprKey
   (match instr
+    ;; A float literal Mov is keyed by its bits too. Copy propagation never
+    ;; forwards a float literal, and sccp keeps one as a Var inside a loop
+    ;; (opt-sccp-keep-float-literal?), so the Movs an inlined or unrolled body
+    ;; repeats for one constant are only merged here: LICM then hoists one
+    ;; register per constant instead of one per copy.
     [(Mov _ src ty)
-      (if (opt-copy-safe-source? src)
+      (if (or (opt-copy-safe-source? src) (opt-value-f64? src))
         (Some (MovKey (ir.compiler-ir-clone-value src) (ast.clone-ast-type ty)))
         (No))]
     [(Gep _ base offset ty)
@@ -45154,9 +45159,94 @@
         (opt-sccp-rewrite-value env (& (ir.compiler-ir-use-value (& use)))))))
   (ir.compiler-ir-instr-rewrite-finish rw instr))
 
+;; A float literal is never an operand encoding: SSE has no immediate forms, so
+;; a `float-bits` operand is a rip-relative load of the constant at every
+;; execution of the instruction, whichever position it sits in. The lowerer
+;; materializes each literal as its own `Mov`, and sccp is the only pass that
+;; propagates a float constant into a use (the global copy sweep's safe sources
+;; exclude F64), so keeping the Var here is what leaves the `Mov` for LICM to
+;; hoist into the preheader, where the allocator holds the constant in an xmm
+;; register across the loop. On fp_stencil_2d the reload costs ~50% cycles even
+;; as a `mulsd K(%rip), %xmm` memory operand; the register form matches clang.
+;; The allocator cannot recompute an F64 constant at its uses
+;; (compiler-reg-remat-recompute-literal? refuses F64: no backend support), so
+;; under register pressure the hoisted value spills like any other.
+;;
+;; The Var is kept only for a use inside a natural loop
+;; (opt-sccp-loop-block-marks); in straight-line code the substitution is the
+;; shorter spelling.
+;;
+;; Folds stay intact: a fully-constant BinOp collapses through
+;; `opt-sccp-rewrite-scalar-def` before this fallback is used, the operand is
+;; kept only against a Var on the other side, and a unit multiplier is still
+;; substituted so `opt-sccp-rewrite-instr-seq` can drop the multiply.
+(define (opt-sccp-keep-float-literal?
+  [in-loop? : bool]
+  [op : (& op ir.CompilerIrBinOp)]
+  [original : (& original ir.CompilerIrValue)]
+  [resolved : (& resolved ir.CompilerIrValue)]
+  [other : (& other ir.CompilerIrValue)]
+  [ty : (& ty ast.AstType)]) : bool
+  (and
+    in-loop?
+    (match original
+      [(Var _) true]
+      [_ false])
+    (match other
+      [(Var _) true]
+      [_ false])
+    (match resolved
+      [(F64 _)
+        (not
+          (and
+            (match op
+              [(Mul) true]
+              [_ false])
+            (opt-sccp-float-unit-mul? resolved ty)))]
+      [_ false])))
+
+;; A kept float constant on the LEFT of a commutative op also moves to the
+;; right. The backend's two-address float lowering keys off the left operand:
+;; `K * x` with the hoisted K in a register copies K into a scratch, multiplies
+;; and copies the product back (`movapd/mulsd/movapd`), where `x * K` is one
+;; `mulsd %K, %x`. The integer canonicalization (opt-binop-commute-constant-lhs?)
+;; excludes floats because `addsd`/`mulsd` return the FIRST operand's NaN
+;; payload; a constant that is not itself a NaN can never be that payload, so
+;; for it the swap is unobservable -- one NaN operand propagates from either
+;; position, and an invalid operation yields the default NaN in both orders.
+(define (opt-float-literal-nan?
+  [value : (& value ir.CompilerIrValue)]
+  [ty : (& ty ast.AstType)]) : bool
+  (match value
+    [(F64 bits)
+      (match ty
+        [(F32)
+          (and
+            (= (bit-and bits 0x7f800000) 0x7f800000)
+            (not (= (bit-and bits 0x007fffff) 0)))]
+        [_
+          (and
+            (= (bit-and bits 0x7ff0000000000000) 0x7ff0000000000000)
+            (not (= (bit-and bits 0x000fffffffffffff) 0)))])]
+    [_ true]))
+
+(define (opt-sccp-commute-float-literal-lhs?
+  [op : (& op ir.CompilerIrBinOp)]
+  [resolved : (& resolved ir.CompilerIrValue)]
+  [ty : (& ty ast.AstType)]) : bool
+  (and
+    (match op
+      [(or (Add) (Mul)) true]
+      [_ false])
+    (match ty
+      [(or (F64) (F32)) true]
+      [_ false])
+    (not (opt-float-literal-nan? resolved ty))))
+
 (define (opt-sccp-rewrite-instr
   [rw : (&mut rw ir.CompilerIrInstrRewrite)]
   [env : (& OptSccpEnv)]
+  [in-loop? : bool]
   [instr : ir.CompilerIrInstr]) : ir.CompilerIrInstr
   (match (& instr)
     ;; Register-group ops carry no SCCP-constant operands to fold.
@@ -45194,15 +45284,51 @@
             [(Some reciprocal)
               (BinOp dst (Mul) resolved-lhs reciprocal (ast.ty-node-persist ty))]
             [(No)
-              (BinOp
-                dst
-                (ir.clone-compiler-ir-bin-op op)
-                (opt-global-copy-keep-wide-left
-                  (ir.compiler-ir-clone-value lhs)
-                  resolved-lhs
-                  (& resolved-rhs))
-                resolved-rhs
-                (ast.ty-node-persist ty))])))]
+              (let
+                [keep-rhs? : bool
+                  (opt-sccp-keep-float-literal?
+                    in-loop?
+                    op
+                    rhs
+                    (& resolved-rhs)
+                    (& resolved-lhs)
+                    ty)]
+                [keep-lhs? : bool
+                  (opt-sccp-keep-float-literal?
+                    in-loop?
+                    op
+                    lhs
+                    (& resolved-lhs)
+                    (& resolved-rhs)
+                    ty)]
+                [commute? : bool
+                  (and
+                    keep-lhs?
+                    (opt-sccp-commute-float-literal-lhs? op (& resolved-lhs) ty))]
+                [kept-rhs : ir.CompilerIrValue
+                  (if keep-rhs?
+                    (ir.compiler-ir-clone-value rhs)
+                    resolved-rhs)]
+                [kept-lhs : ir.CompilerIrValue
+                  (if keep-lhs?
+                    (ir.compiler-ir-clone-value lhs)
+                    resolved-lhs)]
+                (if commute?
+                  (BinOp
+                    dst
+                    (ir.clone-compiler-ir-bin-op op)
+                    kept-rhs
+                    kept-lhs
+                    (ast.ty-node-persist ty))
+                  (BinOp
+                    dst
+                    (ir.clone-compiler-ir-bin-op op)
+                    (opt-global-copy-keep-wide-left
+                      (ir.compiler-ir-clone-value lhs)
+                      kept-lhs
+                      (& kept-rhs))
+                    kept-rhs
+                    (ast.ty-node-persist ty))))])))]
     [(Branch cond true-label false-label)
       (let
         [rewritten-cond : ir.CompilerIrValue (opt-sccp-rewrite-value env cond)]
@@ -45263,6 +45389,7 @@
 ;; Output is fresh; `instrs` is untouched.
 (define (opt-sccp-rewrite-instr-seq
   [env : (& OptSccpEnv)]
+  [in-loop? : bool]
   [instrs : (& ir.CompilerIrInstrSeq)]) : ir.CompilerIrInstrSeq
   (let
     [rw : ir.CompilerIrInstrRewrite (ir.compiler-ir-instr-rewrite-new)]
@@ -45281,6 +45408,7 @@
           (opt-sccp-rewrite-instr
             (&mut rw)
             env
+            in-loop?
             (ir.compiler-ir-instr-seq-ref instrs index))]
         (when
           (and (= prefix index) phi-input?)
@@ -45322,17 +45450,74 @@
       (when (= state 2) (opt-cfg-clean-hoist-phis! (&mut out.slots) prefix))
       out)))
 
+(define (opt-sccp-env-any-float-const? [env : (& OptSccpEnv)]) : bool
+  (for [slot (iterator.range 0 env.cap)]
+    (match (& (array-ref env.slots slot))
+      [(Const value _)
+        (match value
+          [(F64 _) (return true)]
+          [_ unit])]
+      [_ unit]))
+  false)
+
+;; Which blocks, by list position, sit inside a natural loop: the only place a
+;; float literal's Var is worth keeping (opt-sccp-keep-float-literal?). Outside
+;; a loop the `Mov` runs exactly as often as its use, so the memory-operand
+;; form the substitution gives is one instruction shorter. Loop topology is
+;; read only when the lattice holds a float constant at all.
+(define (opt-sccp-loop-block-marks
+  [env : (& env OptSccpEnv)]
+  [context : (& context OptCfgContext)]
+  [blocks : (& blocks ir.CompilerIrBlockList)]) : (__tl_dyn-array bool)
+  (let
+    [count : i64 (ir.compiler-ir-block-list-count blocks)]
+    [marks : (__tl_dyn-array bool)
+      (__tl_make-array
+        bool
+        (if (< count 1)
+          1
+          count))]
+    (for [index (iterator.range 0 (array-length marks))]
+      (set! (array-ref marks index) false))
+    (when
+      (opt-sccp-env-any-float-const? env)
+      (let
+        [loops : opt_natural_loop_vec.Vec
+          (opt-cfg-natural-loops-with-context blocks context)]
+        (when
+          (> (opt_natural_loop_vec.len (& loops)) 0)
+          (match blocks
+            [(Array seq)
+              (for [index (iterator.range 0 count)]
+                (match (ir.compiler-ir-block-seq-borrow seq index)
+                  [(Block label _)
+                    (set!
+                      (array-ref marks index)
+                      (opt-successor-sink-in-loop?
+                        (& context.index)
+                        (opt_natural_loop_vec.view loops)
+                        label))]))]))))
+    marks))
+
 (define (opt-sccp-rewrite-block
   [env : (& OptSccpEnv)]
+  [loop-marks : (& loop-marks (__tl_dyn-array bool))]
+  [at : i64]
   [block : ir.CompilerIrBlock]) : ir.CompilerIrBlock
   (match block
     [(Block label instrs)
-      (Block label (opt-sccp-rewrite-instr-seq env (& instrs)))]))
+      (Block
+        label
+        (opt-sccp-rewrite-instr-seq env (array-ref loop-marks at) (& instrs)))]))
 
 (define (opt-sccp-rewrite-blocks
   [env : (& OptSccpEnv)]
+  [context : (& context OptCfgContext)]
   [blocks : (& ir.CompilerIrBlockList)]) : ir.CompilerIrBlockList
-  (opt-blocks-map blocks opt-sccp-rewrite-block env))
+  (let
+    [loop-marks : (__tl_dyn-array bool)
+      (opt-sccp-loop-block-marks env context blocks)]
+    (opt-blocks-map-at blocks opt-sccp-rewrite-block env (& loop-marks))))
 
 (define (opt-sccp-blocks
   [type-segment-bases : i64]
@@ -45343,7 +45528,8 @@
     (match (opt-sccp-analyze type-segment-bases (& context) params blocks)
       [(State _ _ env _ _)
         (if (opt-sccp-env-any-const? env 0)
-          (opt-cfg-simplify-blocks (& (opt-sccp-rewrite-blocks (& env) blocks)))
+          (opt-cfg-simplify-blocks
+            (& (opt-sccp-rewrite-blocks (& env) (& context) blocks)))
           ;; No constants bound anywhere: the rewrite is the identity, so
           ;; the simplify sees the input blocks either way.
           (opt-cfg-simplify-blocks blocks))])))
@@ -45388,7 +45574,7 @@
           [successors-changed? : bool
             (opt-sccp-blocks-change-successors? (& env) blocks)]
           [rewritten : ir.CompilerIrBlockList
-            (opt-sccp-rewrite-blocks (& env) (& blocks))]
+            (opt-sccp-rewrite-blocks (& env) (& context) (& blocks))]
           (Result
             (if successors-changed?
               (opt-cfg-simplify-blocks (& rewritten))

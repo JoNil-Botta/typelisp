@@ -14820,6 +14820,30 @@
         var-id)
       "")))
 
+;; Is this stack-passed parameter an integer entry copy: at most eight bytes and
+;; homed in a frame slot? Copied in Phase 3 it needs a staging register while
+;; every earlier parameter already holds its home; when those homes take every
+;; GP register the scavenger falls back to a pinned one and overwrites that
+;; parameter. As an entry copy it is staged through RAX, which no incoming
+;; argument uses (compiler-backend-param-entry-memory-copy), and the load
+;; widens it the way a Phase 3 load would.
+(define (compiler-backend-param-entry-int-copy?
+  [type-segment-bases : i64]
+  [is-float : bool]
+  [assignments : compiler_regalloc.CompilerRegAssignmentTable]
+  [var-id : i64]
+  [ty : (& compiler_ast_types.AstType)]
+  [backend-state : be_state.CompilerBackendState]) : bool
+  (and
+    (not is-float)
+    (<= (be_operand.compiler-backend-type-size type-segment-bases ty) 8)
+    (string.eq
+      (be_scalar.compiler-backend-var-register-home
+        backend-state
+        assignments
+        var-id)
+      "")))
+
 ;; Append the entry copy of the float parameter `var-id` from its incoming
 ;; stack slot `addr` to its frame home.
 (define (compiler-backend-param-entry-float-copy!
@@ -15776,56 +15800,78 @@
                           assignments
                           var-id
                           backend-state)]
-                      (if entry-copy?
-                        (compiler-backend-param-entry-float-copy!
-                          entry
-                          target
+                      (cond
+                        [entry-copy?
+                          (compiler-backend-param-entry-float-copy!
+                            entry
+                            target
+                            assignments
+                            var-id
+                            addr
+                            ty
+                            backend-state)]
+                        [(compiler-backend-param-entry-int-copy?
+                          type-segment-bases
+                          is-float
                           assignments
                           var-id
-                          addr
-                          ty
+                          (& ty)
                           backend-state)
-                        (let
-                          [exclude-n : i64
-                            (be_scalar.compiler-backend-param-register-exclude-count
-                              backend-state
-                              (owned_view.compiler-owned-reference-shared-view
-                                all-params)
-                              assignments)]
-                          [exclude : (__tl_dyn-array String)
-                            (be_scalar.compiler-backend-param-register-exclude
-                              backend-state
-                              (owned_view.compiler-owned-reference-shared-view
-                                all-params)
-                              assignments)]
                           (be_state.compiler-backend-asm-append
-                            phase3
-                            (if is-float
-                              (be_scalar.compiler-backend-emit-load-float-address-to-var
-                                assignments
-                                var-id
-                                addr
-                                ty
-                                backend-state)
-                              (be_scalar.compiler-backend-emit-load-scalar-address-to-var
-                                type-segment-bases
-                                assignments
-                                var-id
-                                addr
-                                ty
+                            entry
+                            (be_scalar.compiler-backend-emit-load-memory-to-reg
+                              type-segment-bases
+                              addr
+                              (& ty)
+                              "%rax"))
+                          (be_operand.compiler-backend-emit-store-var-into
+                            entry
+                            assignments
+                            var-id
+                            "%rax"
+                            backend-state)]
+                        [else
+                          (let
+                            [exclude-n : i64
+                              (be_scalar.compiler-backend-param-register-exclude-count
+                                backend-state
                                 (owned_view.compiler-owned-reference-shared-view
-                                  (& exclude))
-                                exclude-n
-                                (be_operand.compiler-backend-scavenge-pick-with-mask
-                                  (be_state.compiler-backend-state-function-state
-                                    backend-state)
-                                  true
-                                  0
-                                  0
-                                  exclude
+                                  all-params)
+                                assignments)]
+                            [exclude : (__tl_dyn-array String)
+                              (be_scalar.compiler-backend-param-register-exclude
+                                backend-state
+                                (owned_view.compiler-owned-reference-shared-view
+                                  all-params)
+                                assignments)]
+                            (be_state.compiler-backend-asm-append
+                              phase3
+                              (if is-float
+                                (be_scalar.compiler-backend-emit-load-float-address-to-var
+                                  assignments
+                                  var-id
+                                  addr
+                                  ty
+                                  backend-state)
+                                (be_scalar.compiler-backend-emit-load-scalar-address-to-var
+                                  type-segment-bases
+                                  assignments
+                                  var-id
+                                  addr
+                                  ty
+                                  (owned_view.compiler-owned-reference-shared-view
+                                    (& exclude))
                                   exclude-n
-                                  "%r8")
-                                backend-state)))))))
+                                  (be_operand.compiler-backend-scavenge-pick-with-mask
+                                    (be_state.compiler-backend-state-function-state
+                                      backend-state)
+                                    true
+                                    0
+                                    0
+                                    exclude
+                                    exclude-n
+                                    "%r8")
+                                  backend-state))))])))
                   (compiler-backend-emit-param-spills-from
                     entry
                     phase1

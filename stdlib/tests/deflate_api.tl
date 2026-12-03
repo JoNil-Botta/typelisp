@@ -1507,6 +1507,61 @@
   (work i64)
   (bytes byte_buf.ByteBuf))
 
+(define (observe-state
+  [state : (&mut state deflate.Decoder)]
+  [input : (& input bytes)]
+  [limits : (& limits deflate.DeflateLimits)]
+  [split : i64]
+  [capacity : i64]) : RunObservation
+  (let
+    [out : byte_buf.ByteBuf (repeat-byte capacity (cast 204 : u8))]
+    [collected : byte_buf.ByteBuf (byte_buf.new)]
+    [position : i64 0]
+    [front : bool true]
+    (for [_call (iterator.range 0 2048)]
+      (let
+        [end : i64
+          (if front
+            split
+            (byte_buf.bytes-length input))]
+        [result : deflate.DeflateStep
+          (deflate.step!
+            state
+            (byte_buf.bytes-slice-view input position (- end position))
+            (byte_buf.as-mut-bytes (&mut out))
+            (not front))]
+        (set! position (+ position result.consumed))
+        (set!
+          collected
+          (byte_buf.append-bytes-range
+            collected
+            (byte_buf.as-bytes (& out))
+            0
+            result.produced))
+        (test.assert-true (<= position limits.max-input) "run input bounded")
+        (test.assert-true
+          (<= collected.len limits.max-output)
+          "run output bounded")
+        (test.assert-true (<= state.work limits.max-work) "run work bounded")
+        (match result.status
+          [(deflate.NeedInput)
+            (test.assert-true front "explicit EOF is terminal")
+            (set! front false)]
+          [(deflate.NeedOutput) unit]
+          [(deflate.Done)
+            (return
+              (RunObservation -1 position collected.len state.work collected))]
+          [(deflate.Error error)
+            (return
+              (RunObservation
+                (kind-code (& error.kind))
+                error.input
+                error.output
+                state.work
+                collected))])))
+    (test.assert-true false "bounded run terminates")
+    (RunObservation -2 position collected.len state.work collected)))
+
 (define (observe-run
   [input : (& input bytes)]
   [limits : (& limits deflate.DeflateLimits)]
@@ -1521,63 +1576,7 @@
         0
         (byte_buf.new))]
     [(deflate.DeflateNewOk state)
-      (let
-        [out : byte_buf.ByteBuf (repeat-byte capacity (cast 204 : u8))]
-        [collected : byte_buf.ByteBuf (byte_buf.new)]
-        [position : i64 0]
-        [front : bool true]
-        (for [_call (iterator.range 0 2048)]
-          (let
-            [end : i64
-              (if front
-                split
-                (byte_buf.bytes-length input))]
-            [result : deflate.DeflateStep
-              (deflate.step!
-                (&mut state)
-                (byte_buf.bytes-slice-view input position (- end position))
-                (byte_buf.as-mut-bytes (&mut out))
-                (not front))]
-            (set! position (+ position result.consumed))
-            (set!
-              collected
-              (byte_buf.append-bytes-range
-                collected
-                (byte_buf.as-bytes (& out))
-                0
-                result.produced))
-            (test.assert-true
-              (<= position limits.max-input)
-              "run input bounded")
-            (test.assert-true
-              (<= collected.len limits.max-output)
-              "run output bounded")
-            (test.assert-true
-              (<= state.work limits.max-work)
-              "run work bounded")
-            (match result.status
-              [(deflate.NeedInput)
-                (test.assert-true front "explicit EOF is terminal")
-                (set! front false)]
-              [(deflate.NeedOutput) unit]
-              [(deflate.Done)
-                (return
-                  (RunObservation
-                    -1
-                    position
-                    collected.len
-                    state.work
-                    collected))]
-              [(deflate.Error error)
-                (return
-                  (RunObservation
-                    (kind-code (& error.kind))
-                    error.input
-                    error.output
-                    state.work
-                    collected))])))
-        (test.assert-true false "bounded run terminates")
-        (RunObservation -2 position collected.len state.work collected))]))
+      (observe-state (&mut state) input limits split capacity)]))
 
 (define (assert-observation
   [actual : (& actual RunObservation)]
@@ -1991,6 +1990,102 @@
                   actual.work
                   "oracle terminal repetition and work")))))))))
 
+;; Resetting a completed raw decoder matches fresh construction, including the
+;; repeated fixed-alphabet charge and work-limit outcomes. A rejection leaves
+;; the completed decoder unchanged.
+(define (assert-reset) : unit
+  (let
+    [first : byte_buf.ByteBuf (fixed-empty-chain 1)]
+    (for [case (iterator.range 0 12)]
+      (let
+        [input : byte_buf.ByteBuf (fixed-empty-chain (+ 1 (% case 4)))]
+        [limits : deflate.DeflateLimits (deflate.default-limits)]
+        (cond
+          [(< case 4) unit]
+          [(< case 8) (set! limits.max-work (+ 34543 (* (% case 4) 10)))]
+          [else (set! limits.max-work (- (+ 34543 (* (% case 4) 10)) 1))])
+        (match (deflate.decoder-new (& (deflate.default-limits)))
+          [(deflate.DeflateNewErr _) (test.assert-true false "reset setup")]
+          [(deflate.DeflateNewOk state)
+            (let
+              [done : RunObservation
+                (observe-state
+                  (&mut state)
+                  (byte_buf.as-bytes (& first))
+                  (& (deflate.default-limits))
+                  first.len
+                  1)]
+              [fresh : RunObservation
+                (observe-run
+                  (byte_buf.as-bytes (& input))
+                  (& limits)
+                  (% case (+ input.len 1))
+                  1)]
+              (test.assert-i64-eq done.kind -1 "reset setup completes")
+              (match (deflate.decoder-reset! (&mut state) (& limits))
+                [(deflate.DeflateResetErr _)
+                  (test.assert-true false "reset accepted")]
+                [(deflate.DeflateResetOk)
+                  (assert-observation
+                    (&
+                      (observe-state
+                        (&mut state)
+                        (byte_buf.as-bytes (& input))
+                        (& limits)
+                        (% case (+ input.len 1))
+                        1))
+                    (& fresh))]))])))
+    (match (deflate.decoder-new (& (deflate.default-limits)))
+      [(deflate.DeflateNewErr _) (test.assert-true false "rejection setup")]
+      [(deflate.DeflateNewOk state)
+        (match (deflate.decoder-reset!
+          (&mut state)
+          (& (deflate.default-limits)))
+          [(deflate.DeflateResetOk) (test.assert-true false "unfinished reset")]
+          [(deflate.DeflateResetErr error)
+            (test.assert-i64-eq
+              (kind-code (& error.kind))
+              (kind-code (& (deflate.InvalidState)))
+              "unfinished reset")])
+        (test.assert-i64-eq
+          (observe-state
+            (&mut state)
+            (byte_buf.as-bytes (& first))
+            (& (deflate.default-limits))
+            first.len
+            1).kind
+          -1
+          "rejection setup completes")
+        (for [case (iterator.range 0 3)]
+          (let
+            [limits : deflate.DeflateLimits (deflate.default-limits)]
+            [work : i64 state.work]
+            [expected : i64
+              (cond
+                [(= case 0)
+                  (set! limits.window-bytes 1024)
+                  (kind-code (& (deflate.InvalidLimits)))]
+                [(= case 1)
+                  (set! limits.max-output -1)
+                  (kind-code (& (deflate.InvalidLimits)))]
+                [else
+                  (set! limits.max-work 33488)
+                  (kind-code (& (deflate.WorkLimit)))])]
+            (match (deflate.decoder-reset! (&mut state) (& limits))
+              [(deflate.DeflateResetOk)
+                (test.assert-true false "rejected reset")]
+              [(deflate.DeflateResetErr error)
+                (test.assert-i64-eq
+                  (kind-code (& error.kind))
+                  expected
+                  "rejected reset kind")])
+            (test.assert-i64-eq state.phase 17 "rejected reset keeps Done")
+            (test.assert-i64-eq state.work work "rejected reset keeps work")
+            (test.assert-i64-eq
+              state.total-input
+              2
+              "rejected reset keeps input")))])))
+
 (test deflate-ratio-precision (assert-ratio-precision))
 
 (test deflate-dynamic-work (assert-dynamic-work))
@@ -2006,6 +2101,8 @@
 (test deflate-run-mutations (assert-run-mutations))
 
 (test deflate-fixed-reuse (assert-fixed-reuse))
+
+(test deflate-reset-completed-decoder (assert-reset))
 
 (test deflate-mixed-tables (assert-mixed-tables))
 
@@ -2055,6 +2152,7 @@
   (assert-all-codes)
   (assert-preset-history)
   (assert-fixed-reuse)
+  (assert-reset)
   (assert-mixed-tables)
   (assert-run-boundaries)
   (assert-run-mutations)

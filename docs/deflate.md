@@ -42,6 +42,8 @@ Set `eof` when no input follows the offered chunk. After `NeedOutput`, continue 
 
 An empty call can progress using buffered bits or pending output. Otherwise it needs input. Zero output capacity can parse metadata and complete an empty member; a pending output byte gives `NeedOutput`. If that byte violates a limit, the typed limit failure takes precedence. Repeated terminal calls produce zero counts and repeat their terminal status. After an error, the first error kind and offsets remain sticky even if forged public fields caused the failure; active workspace validation never replaces the saved error. Callers must not mutate decoder fields between calls. No automatic reset or next-member decoding occurs.
 
+`decoder-reset! (&mut decoder) (& limits)` prepares a decoder that reported `Done` for another member, returning `DeflateResetOk` or `DeflateResetErr error`. It checks the limits and initial work exactly as `decoder-new` does and leaves the same state, but keeps the history allocation, so `limits.window-bytes` must equal the decoder's window (`InvalidLimits` otherwise). The old history bytes are never reachable. A decoder that has not completed is rejected with `InvalidState`. A rejection changes nothing and allocates nothing.
+
 ## Containers and preset history
 
 `decoder-prime! (&mut decoder) prefix dictionary` prepares a fresh decoder, before its first `step!`, for a containing format such as [zlib](zlib.md):

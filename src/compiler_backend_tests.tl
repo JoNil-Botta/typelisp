@@ -26898,7 +26898,41 @@ entry:
         (& (U64))
         false
         "%r8")
-      "    xorl %edx, %edx\n    divq %r8\n")))
+      "    xorl %edx, %edx\n    divq %r8\n")
+    ;; Compact (-Os / :cold) u64 high-bit div/mod passes empty dividend-reg:
+    ;; 2^63 uses power-of-two lowering and > 2^63 falls back to compact divq.
+    (match (be_scalar.compiler-backend-constant-divmod-asm
+      (ast.ast-node-pool-reader-type-segment-bases)
+      (cast (shl (cast 1 : u64) 63) : i64)
+      (& (U64))
+      true
+      "%r8"
+      ""
+      ""
+      (be_scalar.CompilerBackendNoConstHoistHome)
+      true)
+      [(Some asm)
+        (asm-ok?
+          (be_state.ResultCompilerBackend.Ok asm)
+          (has "    andq %r8, %rax\n")
+          (lacks "divq" "movq %rax, \n" "movq , %rax"))]
+      [(No) false])
+    (match (be_scalar.compiler-backend-constant-divmod-asm
+      (ast.ast-node-pool-reader-type-segment-bases)
+      (- 0 5)
+      (& (U64))
+      true
+      "%r8"
+      ""
+      ""
+      (be_scalar.CompilerBackendNoConstHoistHome)
+      true)
+      [(Some asm)
+        (asm-ok?
+          (be_state.ResultCompilerBackend.Ok asm)
+          (has "    xorl %edx, %edx\n    divq %r8\n    movq %rdx, %rax\n")
+          (lacks "movq %rax, \n" "movq , %rax"))]
+      [(No) false])))
 
 (define (compiler-backend-scratch-staging-direct-home-shape-ok?) : bool
   (and

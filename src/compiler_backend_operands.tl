@@ -3422,6 +3422,12 @@
     reg
     (compiler-backend-type-size type-segment-bases ty)))
 
+(define (compiler-backend-bare-register? [operand : (& operand str)]) : bool
+  (and
+    (compiler-backend-string-prefix-at? operand "%" 0)
+    (not (compiler-backend-string-contains? operand "("))
+    (not (compiler-backend-string-contains? operand ":"))))
+
 (define (compiler-backend-binop-cmp-reg-asm
   [type-segment-bases : i64]
   [ty : compiler_ast_types.AstType]
@@ -3430,11 +3436,7 @@
   (let
     [suffix : String
       (compiler-backend-int-instruction-suffix type-segment-bases ty)]
-    (if (and
-      (string.eq (& rhs) "$0")
-      (compiler-backend-string-prefix-at? (& lhs) "%" 0)
-      (not (compiler-backend-string-contains? (& lhs) "("))
-      (not (compiler-backend-string-contains? (& lhs) ":")))
+    (if (and (string.eq (& rhs) "$0") (compiler-backend-bare-register? (& lhs)))
       (str_cat.str-cat
         "    test"
         suffix

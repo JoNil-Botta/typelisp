@@ -6519,12 +6519,6 @@
 (define (compiler-backend-width-suffix [size : i64]) : String
   (cond [(= size 1) "b"] [(= size 2) "w"] [(= size 4) "l"] [else "q"]))
 
-(define (compiler-backend-bare-register? [operand : (& operand str)]) : bool
-  (and
-    (be_operand.compiler-backend-string-prefix-at? operand "%" 0)
-    (not (be_operand.compiler-backend-string-contains? operand "("))
-    (not (be_operand.compiler-backend-string-contains? operand ":"))))
-
 (define (compiler-backend-size-opt-active?
   [backend-state : be_state.CompilerBackendState]) : bool
   (or
@@ -6544,7 +6538,7 @@
   (if (and
     (string.eq mnemonic "cmp")
     (string.eq rhs "$0")
-    (compiler-backend-bare-register? (& lhs)))
+    (be_operand.compiler-backend-bare-register? (& lhs)))
     (compiler-backend-test-self size (& lhs))
     (let
       [suffix : String (compiler-backend-width-suffix size)]
@@ -6604,7 +6598,7 @@
     [flags : String
       (if (and
         (string.eq (& rhs) "$0")
-        (compiler-backend-bare-register? (& lhs)))
+        (be_operand.compiler-backend-bare-register? (& lhs)))
         (compiler-backend-test-self size (& lhs))
         (asm-sfx2 "    cmp" (& (compiler-backend-width-suffix size)) rhs lhs))]
     (compiler-backend-setcc-result flags setcc result-reg)))
@@ -9198,8 +9192,10 @@
             ty)]
         ;; The 64-bit magic search below assumes divisor < 2^63 so rem*2 cannot
         ;; overflow while generating constants. Wider unsigned literals reduce to
-        ;; a compare because the quotient can only be 0 or 1.
-        (if (compiler-backend-u64-high-bit? divisor)
+        ;; a compare because the quotient can only be 0 or 1, except under
+        ;; compact-divmod? where dividend-reg is omitted (2^63 lowers via
+        ;; power-of-two shift/mask and > 2^63 falls back to unguarded divq).
+        (if (and (not compact-divmod?) (compiler-backend-u64-high-bit? divisor))
           (Some
             (compiler-backend-unsigned-high-bit-divmod-asm
               divisor

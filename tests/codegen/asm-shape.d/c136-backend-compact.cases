@@ -93,9 +93,45 @@ file c136_backend_compact.tl
     a
     b))
 
+(define (warm-high-bit-u64-divmod [u : u64] [mode : i64]) : u64
+  (let
+    [i : i64 0]
+    [acc : u64 (cast 0 : u64)]
+    (while (< i 2)
+      (let
+        [v : u64 (+ u (cast i : u64))]
+        (set!
+          acc
+          (+
+            acc
+            (cond
+              [(= mode 0) (% v (shl (cast 1 : u64) 63))]
+              [(= mode 1) (/ v (shl (cast 1 : u64) 63))]
+              [(= mode 2) (% v (cast (- 0 5) : u64))]
+              [(= mode 3) (/ v (cast (- 0 5) : u64))]
+              [(= mode 4) (% v (cast (- 0 1) : u64))]
+              [else (/ v (cast (- 0 1) : u64))]))))
+      (set! i (+ i 1)))
+    acc))
+
+(define (cold-high-bit-u64-divmod [u : u64] [mode : i64])
+  (:cold) : u64
+  (cond
+    [(= mode 0) (% u (shl (cast 1 : u64) 63))]
+    [(= mode 1) (/ u (shl (cast 1 : u64) 63))]
+    [(= mode 2) (% u (cast (- 0 5) : u64))]
+    [(= mode 3) (/ u (cast (- 0 5) : u64))]
+    [(= mode 4) (% u (cast (- 0 1) : u64))]
+    [else (/ u (cast (- 0 1) : u64))]))
+
 (define (main) : i64
   (let
     [q : Quad (Quad 1 2 3 4)]
+    [pow63 : u64 (shl (cast 1 : u64) 63)]
+    [u-m5 : u64 (cast (- 0 5) : u64)]
+    [u-m3 : u64 (cast (- 0 3) : u64)]
+    [u-m2 : u64 (cast (- 0 2) : u64)]
+    [u-max : u64 (cast (- 0 1) : u64)]
     [r1 : i64 (+ (warm-divmod 123 (cast 100 : u64)) (warm-divmod 50 (cast 40 : u64)))]
     [r2 : i64 (cold-divmod (- 0 123) (cast 100 : u64))]
     [r3 : i64 (+ (pow2-divmod (- 0 35) (cast 35 : u64)) (pow2-divmod 19 (cast 19 : u64)))]
@@ -104,6 +140,25 @@ file c136_backend_compact.tl
     [r6 : i64 (cold-copy-pair (& q))]
     [r7 : i64 (zero-select (- 0 5) 11 22)]
     [r8 : i64 (zero-select 5 11 22)]
+    [hb-warm-ok : bool
+      (and
+        (= (warm-high-bit-u64-divmod u-m5 0) (cast (- 0 9) : u64))
+        (= (warm-high-bit-u64-divmod u-m5 1) (cast 2 : u64))
+        (= (warm-high-bit-u64-divmod u-m5 2) (cast 1 : u64))
+        (= (warm-high-bit-u64-divmod u-m5 3) (cast 2 : u64))
+        (= (warm-high-bit-u64-divmod u-m2 4) u-m2)
+        (= (warm-high-bit-u64-divmod u-m2 5) (cast 1 : u64)))]
+    [hb-cold-ok : bool
+      (and
+        (= (cold-high-bit-u64-divmod pow63 0) (cast 0 : u64))
+        (= (cold-high-bit-u64-divmod pow63 1) (cast 1 : u64))
+        (= (cold-high-bit-u64-divmod pow63 2) pow63)
+        (= (cold-high-bit-u64-divmod u-m3 0) (- pow63 (cast 3 : u64)))
+        (= (cold-high-bit-u64-divmod u-m3 2) (cast 2 : u64))
+        (= (cold-high-bit-u64-divmod u-m3 3) (cast 1 : u64))
+        (= (cold-high-bit-u64-divmod u-m3 4) u-m3)
+        (= (cold-high-bit-u64-divmod u-max 4) (cast 0 : u64))
+        (= (cold-high-bit-u64-divmod u-max 5) (cast 1 : u64)))]
     (if (and
       (= r1 (+ (+ 24 26) (+ 16 18)))
       (= r2 (+ (+ (- 0 12) (- 0 4)) (+ 7 1)))
@@ -112,7 +167,9 @@ file c136_backend_compact.tl
       (= r5 (+ 14 12))
       (= r6 20)
       (= r7 11)
-      (= r8 22))
+      (= r8 22)
+      hb-warm-ok
+      hb-cold-ok)
       42
       1)))
 end-file
@@ -135,6 +192,12 @@ count >= 2 ^[[:space:]]+xorl %edx, %edx$
 count = 0 ^[[:space:]]+movabsq 
 in fn _tl_c136_backend_compact_cold_copy_pair
 count >= 2 ^[[:space:]]+call tl_copy_chunks_
+in fn _tl_c136_backend_compact_warm_high_bit_u64_divmod
+count = 0 ^[[:space:]]+divq 
+in fn _tl_c136_backend_compact_cold_high_bit_u64_divmod
+count = 4 ^[[:space:]]+divq 
+count >= 1 ^[[:space:]]+shrq [$]63, %rax$
+count >= 1 ^[[:space:]]+andq %
 
 # At -Os, both warm and cold non-power-of-two div/mod use compact idivq/divq,
 # while power-of-two keeps shifts and -1 / variable divisors keep abort guards.
@@ -157,6 +220,14 @@ in fn _tl_c136_backend_compact_zero_guarded_div
 contains tl_div_abort
 in fn _tl_c136_backend_compact_cold_copy_pair
 count >= 2 ^[[:space:]]+call tl_copy_chunks_
+in fn _tl_c136_backend_compact_warm_high_bit_u64_divmod
+count = 4 ^[[:space:]]+divq 
+count >= 1 ^[[:space:]]+shrq [$]63, %rax$
+count >= 1 ^[[:space:]]+andq %
+in fn _tl_c136_backend_compact_cold_high_bit_u64_divmod
+count = 4 ^[[:space:]]+divq 
+count >= 1 ^[[:space:]]+shrq [$]63, %rax$
+count >= 1 ^[[:space:]]+andq %
 
 # Zero-comparison select uses testq instead of cmpq $0.
 case c136-zero-select-testq

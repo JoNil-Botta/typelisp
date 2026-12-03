@@ -1212,17 +1212,14 @@
   [inherit-clean? : bool]) : i64
   (match (ast.ast-node-pool-context-expr-get pools child)
     [(Literal _) child]
-    [(Spanned inner span)
-      (match (ast.ast-node-pool-context-expr-get pools inner)
-        [(Literal _) child]
-        [_
-          (ctfe-expr-rewrap-macro-expansions-with-span
-            pools
-            wrapper-node
-            child
-            inherit-clean?
-            true
-            span)])]
+    [(Spanned _ span)
+      (ctfe-expr-rewrap-macro-expansions-with-span
+        pools
+        wrapper-node
+        child
+        inherit-clean?
+        true
+        span)]
     [_
       (ctfe-expr-rewrap-macro-expansions-with-span
         pools
@@ -9440,6 +9437,7 @@
   [ty : (& ast.AstType)]
   [pools : ast.AstNodePoolContext]
   [captured? : bool]
+  [env : (& env CtfeEnv)]
   [fuel : i64]) : ResultCtfe
   (let
     [inspected : ast.AstExpr
@@ -9468,32 +9466,46 @@
               [(If _ _ _) true]
               [_ false]))
           fuel)]
-      ;; The arguments of a call, in the pool that holds them; any other
-      ;; expression has none.
+      ;; Project through the same marker chain as native CTFE. The spans on
+      ;; a captured call's arguments still belong to the call's source file.
       [(string.eq name "expr-call-args")
         (Ok
           (match inspected
             [(Call _ call-args)
-              (if captured?
-                (CapturedExprList call-args pools)
-                (ExprList call-args))]
+              (let
+                [wrapped : ast.AstExprList
+                  (ctfe-expr-list-rewrap-macro-expansions-with-pools
+                    pools
+                    node
+                    call-args)]
+                (ctfe-env-adopt-captured-pools! env pools)
+                (if captured?
+                  (CapturedExprList wrapped pools)
+                  (ExprList wrapped)))]
             [_ (ExprList (ast.ast-expr-list-new))])
           fuel)]
       [else
         (match inspected
           [(If cond then-expr else-expr)
-            (Ok
-              (ctfe-direct-inspector-expr-result
-                (cond
-                  [(string.eq name "expr-if-cond") cond]
-                  [(string.eq name "expr-if-then") then-expr]
-                  [else else-expr])
-                (if (string.eq name "expr-if-cond")
-                  (Bool)
-                  (ast.clone-ast-type ty))
-                pools
-                captured?)
-              fuel)]
+            (let
+              [child : i64
+                (ctfe-expr-rewrap-macro-expansions-with-pools
+                  pools
+                  node
+                  (cond
+                    [(string.eq name "expr-if-cond") cond]
+                    [(string.eq name "expr-if-then") then-expr]
+                    [else else-expr]))]
+              (ctfe-env-adopt-captured-pools! env pools)
+              (Ok
+                (ctfe-direct-inspector-expr-result
+                  child
+                  (if (string.eq name "expr-if-cond")
+                    (Bool)
+                    (ast.clone-ast-type ty))
+                  pools
+                  captured?)
+                fuel))]
           [_
             (Ok
               (ctfe-direct-inspector-expr-result
@@ -9557,12 +9569,14 @@
       [_ (ctfe-direct-inspector-type-error name "ExprClause" expr)])
     (match value
       [(Expr node ty)
+        (ctfe-env-adopt-active-pools! (& env))
         (ctfe-direct-inspector-expr-call-with-pools
           name
           node
           (& ty)
           (ctfe-env-pools env)
           false
+          (& env)
           fuel)]
       [(CapturedExpr node ty pools)
         (ctfe-direct-inspector-expr-call-with-pools
@@ -9571,6 +9585,7 @@
           (& ty)
           pools
           true
+          (& env)
           fuel)]
       [_ (ctfe-direct-inspector-type-error name "Expr" expr)])))
 

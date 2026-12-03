@@ -1,0 +1,2 @@
+macro_location_nested_template|all|0,2|tests/integration/macro_instruction_locations/nested_template.tl|135|-|-|template_root.tl|expected-stderr:tl: $CASEDIR/template_root.tl:2:4: integer division or remainder error: dividend=42 divisor=0\n
+macro_location_tail_capture|all|0,2|tests/integration/macro_instruction_locations/tail_capture.tl|135|-|-|template_root.tl|expected-stderr:tl: $SRC:6:5: integer division or remainder error: dividend=42 divisor=0\n

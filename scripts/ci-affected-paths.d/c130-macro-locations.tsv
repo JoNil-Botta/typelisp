@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/integration/macro_instruction_locations/*	stage2-regalloc-backend-asm-shape-gates	@corpus	Macro template and operand locations are inspected in native debug assembly.

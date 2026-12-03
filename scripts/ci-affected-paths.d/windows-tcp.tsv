@@ -1,0 +1,4 @@
+path	required	advisory	reason
+stdlib/net_windows.tl	no-libc-dependency-guard,stage2-inline-typelisp-tests	@stdlib	Windows native socket dispatch and setup.
+stdlib/net_windows_tcp.tl	no-libc-dependency-guard	@stdlib	TCP operations consume the checked Winsock ABI.
+tests/integration/windows_tcp_loopback.tl	no-libc-dependency-guard	@corpus	Windows TCP COFF and PE import fixture.

@@ -19402,8 +19402,9 @@
        return %4
      }"))
 
-;; The same arguments forwarded by a tail call: that marshaller stages group
-;; words one at a time, so every argument stays memory-sourced.
+;; The same arguments forwarded by a tail call: the backend marshals it with
+;; the same group call plan (into the incoming area for a true tail jump with
+;; stack words), so the GP scalar stays register-eligible there too.
 (define (compiler-reg-group-tail-call-scalar-arg-function) : ir.CompilerIrFunction
   (irt.func
     "function @group_tail(s=%0:String, n=%1:i64) -> i64 vars 3 {
@@ -19466,8 +19467,8 @@
   (test.assert-true
     (compiler-reg-group-call-arg-vars-ok?
       (compiler-reg-group-tail-call-scalar-arg-function)
-      true)
-    "a group tail call keeps every argument memory-sourced")
+      false)
+    "an Internal group tail call keeps its GP scalar argument register-eligible")
   (test.assert-true
     (compiler-reg-group-call-scalar-arg-csr?)
     "a call-spanning scalar argument of a group call takes a callee-saved register"))

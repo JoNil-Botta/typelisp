@@ -19,7 +19,7 @@ Linux and Windows.
 
 | App | What it is | Workflows |
 | --- | --- | --- |
-| `samplegate` | Subtracts the batch mean from signed sensor readings and clamps values below the mean to zero. | Local C pointer-plus-length provider, package `build` and `run --`, SSE2 full gangs and masked tails |
+| `samplegate` | Subtracts the batch mean from signed sensor readings and clamps values below the mean to zero. | Local C pointer-plus-length provider, package `build` and `run --` at opt levels 0, 1 and 2, SSE2 full gangs and multi-lane masked tails checked against a scalar reference |
 | `csvstat` | Summarizes the columns of a CSV file from a path or stdin. It reports malformed input as `PATH:LINE:COL: error: ...`. | check, fmt, lint, inline tests, doctests, docs site, build, file, stdin and CRLF input, `run --`, bad-input diagnostics and exit codes, no-op rebuild, clean, byte-identical rebuild from clean, edit and rebuild, type-error recovery, paths with spaces |
 | `dimmer` | Converts a sequence of lighting cue digits to 8-bit PWM duty cycles. The app computes the limit at comptime and stores the converted values in a generated vector. The local `levels` static library supplies the scalar conversion. | check, fmt, lint, inline test, package doctest and docs site, build and run from outside the package with a spaced manifest path, empty and boundary input, input diagnostics, no-op build, missing dependency recovery, dependency edit and repair |
 
@@ -68,11 +68,22 @@ the project and compiles it with `cc` on Linux or `clang` targeting x86-64
 MSVC on Windows. The package links that local object and calls its sum function
 with the address and length of the readings.
 
-The fixed stdout oracles come from scalar arithmetic. Two i64 readings
-`-7 9` fill one SSE2 gang and give a baseline of `1`. Five readings
-`-11 0 -7 -1 3` sum to `-16`, giving a baseline of `-3`. The final reading
-exceeds that baseline by `6` and occupies the one-lane tail after two full
-gangs. These batches exercise both outcomes of the per-lane store predicate.
+The app copies the readings into `i32` lanes, so its `foreach` kernel runs
+four-lane SSE2 gangs. It then recomputes every deviation with a plain scalar
+loop. If a lane differs, the app prints both values to stderr and exits `3`.
+The scenario builds the package once at each of `--opt-level 0`, `1` and `2`
+and runs the same three batches against fixed stdout oracles. The scenario
+compiles the C provider once.
+
+The fixed stdout oracles come from scalar arithmetic. Four readings
+`-7 9 2 -4` fill one gang and give a baseline of `0`. Seven readings
+`-11 0 -7 -1 3 -20 15` sum to `-21`, giving a baseline of `-3`. The last
+three readings form a three-lane tail with the fourth lane masked off. In that
+tail, `3` and `15` exceed the baseline and `-20` does not. Both the full gang
+and the tail exercise both outcomes of the per-lane store predicate.
+
+SSE2 is the declared backend mode. The `avx2` mode needs an AVX2 host, and the
+corpus runners do not guarantee one.
 
 ### CI artifacts
 

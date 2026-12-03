@@ -2,15 +2,16 @@
 
 Published diagnostic codes are append-only. Never change the meaning of an
 existing number or reuse a retired number. The executable registry lives in
-`src/compiler_diagnostic.tl`; `src/explain_cli_core.tl` must provide a detailed
-entry for every row. Its registry test in `src/cli_core_tests.tl` rejects
+`src/compiler_diagnostic.tl`. Each row has a detailed entry in
+`src/explain_cli_core.tl` or, for package and source-tool workflows,
+`src/diagnostic_explain_workflows.tl`. Its registry test in `src/cli_core_tests.tl` rejects
 missing prose, while `src/compiler_diagnostic_tests.tl` rejects empty and
 duplicate rows.
 
 | Code | Category | Kind | Owner | Public construction site | Explain |
 | --- | --- | --- | --- | --- | --- |
 | E0100 | parse | parse error | parser | `parse-ast-canonical-diagnostic` for a message without a kind | detailed |
-| E0200 | typecheck | unclassified typecheck error | typechecker | `tc-canonical-diagnostic` for a message without a kind | detailed |
+| E0200 | typecheck | unclassified typecheck error | typechecker | `tc-canonical-diagnostic` for a diagnostic without a code | internal fallback with a worked public example |
 | E0201 | typecheck | unbound name | typechecker | raise-site `CompilerTypecheckKind` | detailed |
 | E0202 | typecheck | arity mismatch | typechecker | raise-site `CompilerTypecheckKind` | detailed |
 | E0203 | typecheck | non-exhaustive match | typechecker | raise-site `CompilerTypecheckKind` | detailed |
@@ -76,6 +77,29 @@ Rows are in registry order, which is append order. `E01..` codes are parse
 codes, `E02..` codes are typecheck codes, and `E03..` codes are loader codes.
 `E04..` codes belong to the package workflow. `E05..` codes belong to macro expansion and compile-time evaluation.
 `E06..` codes belong to the public source tools.
+
+## Executable explanations and fallback codes
+
+The public CLI transcript in `tests/cli/public-explain-examples.cases`
+replays each E01xx–E06xx entry from `typelisp explain`. It checks the code and
+exit status of the failing example and runs the corrected example in the same
+case directory. Single-file examples use `typelisp check`. Multi-file and
+tool examples show their setup and commands for a POSIX shell in an empty
+directory. The transcript compares its coverage with the registry, this table
+and the explain entry definitions.
+
+E0200 is the internal typecheck fallback. It can reach users:
+`tc-unresolved-dotted-name-message` currently returns an untagged message,
+so an out-of-scope qualified call reaches `tc-canonical-diagnostic` without
+a specific code. The public check and cold-generated-import transcripts cover
+ordinary code, macro templates and cold/warm imports. A producer migration
+should update these expectations and the worked example together.
+The safety corpus rejects E0200 on both host and Windows-target checks.
+It permits one E0100 only when the case's manifest expectation names its
+entire diagnostic header. Twenty fixtures currently need that allowance.
+Source excerpts and secondary labels cannot authorize a generic header.
+This ratchet covers observed rejections. An unexercised raise site that
+forwards an untagged message still needs producer-side classification.
 
 ## Macro expansion and compile-time evaluation
 
@@ -281,8 +305,10 @@ When adding a code:
    every site that raises that error tags its message with it
    (`tc-kind-message`); a parse code gets a `CompilerParseKind` variant the
    same way (`parse-kind-message`). The code never depends on the wording.
-3. Add complete `Description`, `Minimal failing example`, `Fix`, and `See also`
-   sections in `src/explain_cli_core.tl`.
+3. Add `Description`, `Minimal failing example`, `Fix`, `Corrected example`
+   and `See also` sections in the corresponding explain module. Add the code to its
+   executable example corpus. For E01xx–E06xx, the public transcript reads
+   both programs or shell sessions directly from the rendered entry.
 4. Add a public CLI or safety-corpus assertion that observes the code without
    changing JSON, LSP, or other machine-output schemas.
 

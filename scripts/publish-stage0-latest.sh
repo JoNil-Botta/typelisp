@@ -397,7 +397,7 @@ create_candidate_release() {
         --jq "$RELEASE_RECORD_JQ"
 }
 
-upload_candidate_asset() {
+upload_candidate_asset() (
     upload_base=$1
     asset_path=$2
     asset_name=$3
@@ -407,10 +407,14 @@ upload_candidate_asset() {
         return 1
     }
     upload_tmp=$(mktemp -d "${TMPDIR:-/tmp}/stage0-upload.XXXXXX") || return 1
+    trap 'rm -rf "$upload_tmp"' 0
     upload_attempt=1
     upload_attempts=3
     upload_delay=2
     while :; do
+        : > "$upload_tmp/headers"
+        : > "$upload_tmp/body"
+        : > "$upload_tmp/err"
         upload_rc=0
         upload_code=$(curl --show-error --silent \
             -D "$upload_tmp/headers" \
@@ -427,12 +431,15 @@ upload_candidate_asset() {
         if [ "$upload_rc" -eq 0 ]; then
             case "$upload_code" in
                 2[0-9][0-9])
-                    rm -rf "$upload_tmp"
                     return 0
                     ;;
             esac
         fi
         echo "[stage0-publish] upload of $asset_name failed (HTTP ${upload_code:-000}, curl exit $upload_rc, attempt $upload_attempt/$upload_attempts)" >&2
+        if [ "$upload_rc" -ne 0 ] && [ -s "$upload_tmp/err" ]; then
+            head -c 512 "$upload_tmp/err" | sed 's/^/[stage0-publish]   /' >&2
+            printf '\n' >&2
+        fi
         if [ -s "$upload_tmp/body" ]; then
             head -c 512 "$upload_tmp/body" | sed 's/^/[stage0-publish]   /' >&2
             printf '\n' >&2
@@ -452,7 +459,6 @@ upload_candidate_asset() {
                 ;;
         esac
         if [ "$upload_retryable" -ne 1 ] || [ "$upload_attempt" -ge "$upload_attempts" ]; then
-            rm -rf "$upload_tmp"
             return 1
         fi
         upload_hint=$(stage0_extract_header_hint "$upload_tmp/headers" "$upload_tmp/body")
@@ -462,11 +468,11 @@ upload_candidate_asset() {
             *) [ "$upload_hint" -le "$upload_wait" ] || upload_wait=$upload_hint ;;
         esac
         echo "[stage0-publish] waiting ${upload_wait}s before retrying upload of $asset_name" >&2
-        sleep "$upload_wait" || { rm -rf "$upload_tmp"; return 1; }
+        sleep "$upload_wait" || return 1
         upload_attempt=$((upload_attempt + 1))
         upload_delay=$((upload_delay * 2))
     done
-}
+)
 
 candidate_asset_records() {
     records=$(stage0_api "repos/$REPO/releases/$CANDIDATE_ID" \
@@ -1002,6 +1008,102 @@ self_test() {
         esac
         printf '%s\n' "$draft_record"
     }
+    # Exercise real upload_candidate_asset retry hygiene before overriding it:
+    # 1) stale Retry-After headers/body from attempt 1 must not bleed into attempt 2;
+    # 2) curl transport stderr is logged when curl exits non-zero;
+    # 3) subshell trap cleans up stage0-upload.* temp dirs on both success and failure.
+    upload_test_tmp="$test_dir/upload-tmp"
+    mkdir -p "$upload_test_tmp"
+    upload_calls="$test_dir/upload-calls"
+    upload_log="$test_dir/upload.log"
+    : > "$upload_calls"
+    : > "$sleep_log"
+    set +e
+    (
+        TMPDIR=$upload_test_tmp
+        GH_TOKEN=fixture-token
+        curl() {
+            hdr=
+            out=
+            while [ "$#" -gt 0 ]; do
+                case "$1" in
+                    -D) hdr=$2; shift ;;
+                    -o) out=$2; shift ;;
+                esac
+                shift
+            done
+            n=$(( $(wc -l < "$upload_calls") + 1 ))
+            printf '%s\n' "$n" >> "$upload_calls"
+            if [ "$n" -eq 1 ]; then
+                printf 'HTTP/1.1 429 Too Many Requests\r\nRetry-After: 9\r\n\r\n' > "$hdr"
+                printf '{"message":"API rate limit exceeded"}' > "$out"
+                printf '429'
+                return 0
+            fi
+            # Attempt 2 writes no headers (simulating curl or body-only 403);
+            # stale Retry-After from attempt 1 must have been cleared.
+            printf '{"message":"Resource not accessible by integration"}' > "$out"
+            printf '403'
+            return 0
+        }
+        upload_candidate_asset "https://uploads.example/releases/1/assets" "$asset_a" "typelisp-stage0-linux"
+    ) >"$upload_log" 2>&1
+    upload_stale_rc=$?
+    set -e
+    [ "$upload_stale_rc" -eq 1 ] ||
+        self_test_fail "upload_candidate_asset stale-header test exited $upload_stale_rc, expected 1" || return 1
+    [ "$(wc -l < "$upload_calls")" -eq 2 ] ||
+        self_test_fail "upload_candidate_asset retried non-retryable 403 due to stale headers (calls=$(wc -l < "$upload_calls"))" || return 1
+    [ "$(cat "$sleep_log")" = "9" ] ||
+        self_test_fail "upload_candidate_asset expected single 9s sleep, got: $(tr '\n' ' ' < "$sleep_log")" || return 1
+    for leftover in "$upload_test_tmp"/stage0-upload.*; do
+        [ ! -e "$leftover" ] ||
+            self_test_fail "upload_candidate_asset left temp dir after failure: $leftover" || return 1
+    done
+
+    : > "$upload_calls"
+    : > "$sleep_log"
+    set +e
+    (
+        TMPDIR=$upload_test_tmp
+        GH_TOKEN=fixture-token
+        curl() {
+            hdr=
+            out=
+            while [ "$#" -gt 0 ]; do
+                case "$1" in
+                    -D) hdr=$2; shift ;;
+                    -o) out=$2; shift ;;
+                esac
+                shift
+            done
+            n=$(( $(wc -l < "$upload_calls") + 1 ))
+            printf '%s\n' "$n" >> "$upload_calls"
+            if [ "$n" -eq 1 ]; then
+                echo 'curl: (56) Recv failure: Connection reset by peer' >&2
+                printf '000'
+                return 56
+            fi
+            printf 'HTTP/1.1 201 Created\r\n\r\n' > "$hdr"
+            printf '{}' > "$out"
+            printf '201'
+            return 0
+        }
+        upload_candidate_asset "https://uploads.example/releases/1/assets" "$asset_a" "typelisp-stage0-linux"
+    ) >"$upload_log" 2>&1
+    upload_transport_rc=$?
+    set -e
+    [ "$upload_transport_rc" -eq 0 ] ||
+        self_test_fail "upload_candidate_asset transport retry exited $upload_transport_rc, expected 0" || return 1
+    grep -F 'Recv failure: Connection reset by peer' "$upload_log" >/dev/null 2>&1 ||
+        self_test_fail "upload_candidate_asset did not log curl transport stderr" || return 1
+    [ "$(cat "$sleep_log")" = "2" ] ||
+        self_test_fail "upload_candidate_asset expected 2s sleep on transport retry, got: $(tr '\n' ' ' < "$sleep_log")" || return 1
+    for leftover in "$upload_test_tmp"/stage0-upload.*; do
+        [ ! -e "$leftover" ] ||
+            self_test_fail "upload_candidate_asset left temp dir after success: $leftover" || return 1
+    done
+
     upload_candidate_asset() {
         printf 'upload:%s\n' "$3" >> "$action_log"
     }

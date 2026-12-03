@@ -193,7 +193,7 @@ case "$(uname -s)" in
     *) if command -v pwsh >/dev/null 2>&1; then fetchers='sh ps1'; fi ;;
 esac
 for fetcher in $fetchers; do
-    scenarios='public missing draft pagination full-page dangling-tag no-release bad-checksum fallback-bad-checksum repeated-bad-checksum repeated-bad-checksum-fallback-bad repeated-bad-checksum-explicit fallback-non-sticky widening-backoff widening-backoff-explicit rate-limit-403-retry rate-limit-429-retry-after rate-limit-403-reset permission-403-fail-fast stage0-latest-403-fallback no-sums explicit-tag explicit-no-sums case-variant alias-retry api-failure compare-failure moved-tag empty-asset'
+    scenarios='public missing draft pagination full-page dangling-tag no-release bad-checksum fallback-bad-checksum repeated-bad-checksum repeated-bad-checksum-fallback-bad repeated-bad-checksum-explicit fallback-non-sticky widening-backoff widening-backoff-explicit rate-limit-403-retry rate-limit-429-retry-after rate-limit-403-reset sysroot-tli-429-retry-after permission-403-fail-fast stage0-latest-403-fallback no-sums explicit-tag explicit-no-sums case-variant alias-retry api-failure compare-failure moved-tag empty-asset'
     case "$(uname -s)" in
         Linux*) scenarios="$scenarios bundle-404-no-leak bundle-404-retry-ok" ;;
     esac
@@ -222,7 +222,7 @@ for fetcher in $fetchers; do
             status=200
             if [ "$tag" = stage0-latest ]; then
                 case "$scenario" in
-                    public|bad-checksum|repeated-bad-checksum|repeated-bad-checksum-fallback-bad|fallback-non-sticky|widening-backoff|widening-backoff-explicit|rate-limit-403-retry|rate-limit-429-retry-after|rate-limit-403-reset|permission-403-fail-fast|stage0-latest-403-fallback|alias-retry|bundle-404-no-leak|bundle-404-retry-ok) ;;
+                    public|bad-checksum|repeated-bad-checksum|repeated-bad-checksum-fallback-bad|fallback-non-sticky|widening-backoff|widening-backoff-explicit|rate-limit-403-retry|rate-limit-429-retry-after|rate-limit-403-reset|sysroot-tli-429-retry-after|permission-403-fail-fast|stage0-latest-403-fallback|alias-retry|bundle-404-no-leak|bundle-404-retry-ok) ;;
                     *) status=404 ;;
                 esac
             fi
@@ -275,6 +275,12 @@ for fetcher in $fetchers; do
                 future_reset=$(( $(date -u +%s) + 120 ))
                 jq --arg reset "$future_reset" 'with_entries(if (.key|contains("/stage0-latest/")) and (.key|endswith("/typelisp-stage0-linux") or endswith("/typelisp-stage0-windows.exe")) then .value.firstStatus=403 | .value.firstHeaders={"X-RateLimit-Remaining":"0","X-RateLimit-Reset":$reset} | .value.firstBody="{\"message\":\"API rate limit exceeded\"}" else . end)' "$work/responses.json" > "$work/next.json"
                 mv "$work/next.json" "$work/responses.json" ;;
+            sysroot-tli-429-retry-after)
+                case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) sysroot_triple=x86_64-pc-windows-msvc ;; *) sysroot_triple=x86_64-unknown-linux-gnu ;; esac
+                jq --arg url "$base/stage0-latest/typelisp-stdlib-$sysroot_triple.tli" \
+                    '.[$url] = {status:404, firstStatus:429, firstHeaders:{"Retry-After":"19"}, firstBody:"{\"message\":\"API rate limit exceeded\"}"}' \
+                    "$work/responses.json" > "$work/next.json"
+                mv "$work/next.json" "$work/responses.json" ;;
             permission-403-fail-fast)
                 jq 'with_entries(if (.key|contains("/stage0-latest/")) and (.key|endswith("/typelisp-stage0-linux") or endswith("/typelisp-stage0-windows.exe")) then .value.status=403 | .value.body="{\"message\":\"Resource not accessible by integration\"}" else . end)' "$work/responses.json" > "$work/next.json"
                 mv "$work/next.json" "$work/responses.json" ;;
@@ -301,7 +307,7 @@ for fetcher in $fetchers; do
             repeated-bad-checksum) attempts=3 ;;
             widening-backoff|widening-backoff-explicit) attempts=5; retry_delay=5 ;;
             rate-limit-403-retry) attempts=2; retry_delay=3 ;;
-            rate-limit-429-retry-after|rate-limit-403-reset|stage0-latest-403-fallback) attempts=2; retry_delay=2 ;;
+            rate-limit-429-retry-after|rate-limit-403-reset|sysroot-tli-429-retry-after|stage0-latest-403-fallback) attempts=2; retry_delay=2 ;;
             permission-403-fail-fast) attempts=3; retry_delay=5 ;;
         esac
         bundle_asset=
@@ -319,14 +325,14 @@ for fetcher in $fetchers; do
                 pwsh -NoProfile -File "$work/fetch.ps1" "$ROOT/scripts/fetch-stage0.ps1" "$tag" "$out" > "$work/result.log" 2>&1 || status=$?
         fi
         case "$scenario" in
-            public|missing|draft|pagination|full-page|dangling-tag|explicit-no-sums|alias-retry|fallback-non-sticky|repeated-bad-checksum|widening-backoff|rate-limit-403-retry|rate-limit-429-retry-after|rate-limit-403-reset|stage0-latest-403-fallback|bundle-404-retry-ok|crlf-candidates|crlf-pagination)
+            public|missing|draft|pagination|full-page|dangling-tag|explicit-no-sums|alias-retry|fallback-non-sticky|repeated-bad-checksum|widening-backoff|rate-limit-403-retry|rate-limit-429-retry-after|rate-limit-403-reset|sysroot-tli-429-retry-after|stage0-latest-403-fallback|bundle-404-retry-ok|crlf-candidates|crlf-pagination)
                 if [ "$status" -ne 0 ] || ! cmp -s "$work/payload" "$out/$output"; then
                     cat "$work/result.log" >&2
                     echo "stage0 fetch $fetcher/$scenario failed" >&2
                     exit 1
                 fi
                 case "$scenario" in
-                    public|explicit-no-sums|alias-retry|fallback-non-sticky|rate-limit-403-retry|rate-limit-429-retry-after|rate-limit-403-reset|bundle-404-retry-ok) : ;;
+                    public|explicit-no-sums|alias-retry|fallback-non-sticky|rate-limit-403-retry|rate-limit-429-retry-after|rate-limit-403-reset|sysroot-tli-429-retry-after|bundle-404-retry-ok) : ;;
                     *) grep -F "falling back to $repo@$good" "$work/result.log" >/dev/null ;;
                 esac
                 ;;
@@ -388,6 +394,17 @@ for fetcher in $fetchers; do
                 printf '60\n' > "$work/expected-sleeps"
                 cmp -s "$work/expected-sleeps" "$work/sleeps" || { cat "$work/sleeps" >&2; echo "stage0 fetch $fetcher/$scenario did not bound X-RateLimit-Reset to 60s" >&2; exit 1; }
                 grep -F 'HTTP 403' "$work/result.log" >/dev/null || { cat "$work/result.log" >&2; echo "stage0 fetch $fetcher/$scenario did not log HTTP 403" >&2; exit 1; } ;;
+            sysroot-tli-429-retry-after)
+                case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) sysroot_triple=x86_64-pc-windows-msvc ;; *) sysroot_triple=x86_64-unknown-linux-gnu ;; esac
+                printf '19\n' > "$work/expected-sleeps"
+                cmp -s "$work/expected-sleeps" "$work/sleeps" || { cat "$work/sleeps" >&2; echo "stage0 fetch $fetcher/$scenario did not preserve Retry-After: 19 from sysroot .tli 429" >&2; exit 1; }
+                grep -F 'HTTP 429' "$work/result.log" >/dev/null || { cat "$work/result.log" >&2; echo "stage0 fetch $fetcher/$scenario did not log HTTP 429" >&2; exit 1; }
+                lib_calls=$(grep -Fxc "$base/stage0-latest/libstdlib-$sysroot_triple.a" "$work/calls" || true)
+                if [ "$lib_calls" -ne 1 ]; then
+                    cat "$work/calls" >&2
+                    echo "stage0 fetch $fetcher/$scenario fell through to sysroot .a after .tli 429 (lib calls=$lib_calls)" >&2
+                    exit 1
+                fi ;;
             permission-403-fail-fast)
                 case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) check_asset=typelisp-stage0-windows.exe ;; *) check_asset=typelisp-stage0-linux ;; esac
                 perm_calls=$(grep -Fxc "$base/stage0-latest/$check_asset" "$work/calls" || true)
@@ -408,7 +425,7 @@ for fetcher in $fetchers; do
                 grep -F 'HTTP 403' "$work/result.log" >/dev/null || { cat "$work/result.log" >&2; echo "stage0 fetch $fetcher/$scenario did not log HTTP 403" >&2; exit 1; } ;;
         esac
         case "$scenario" in
-            public|bad-checksum|repeated-bad-checksum-explicit|widening-backoff-explicit|rate-limit-403-retry|rate-limit-429-retry-after|rate-limit-403-reset|permission-403-fail-fast|bundle-404-no-leak|bundle-404-retry-ok|explicit-tag|explicit-no-sums|case-variant)
+            public|bad-checksum|repeated-bad-checksum-explicit|widening-backoff-explicit|rate-limit-403-retry|rate-limit-429-retry-after|rate-limit-403-reset|sysroot-tli-429-retry-after|permission-403-fail-fast|bundle-404-no-leak|bundle-404-retry-ok|explicit-tag|explicit-no-sums|case-variant)
                 if grep -F api.github.com "$work/calls" >/dev/null; then
                     echo "stage0 fetch $fetcher/$scenario unexpectedly selected another release" >&2
                     exit 1
@@ -590,9 +607,11 @@ for fetcher in $fetchers; do
     done
 done
 
-# --at-commit prefers local `git merge-base --is-ancestor` when commits are
-# present locally so selection uses ~1 API call (releases list) instead of
-# firing one compare API request per historical release.
+# --at-commit prefers local `git merge-base --is-ancestor` to skip non-ancestors
+# locally, and only skips `/compare/` on an ancestor when the local tag
+# `refs/tags/<tag>^{commit}` exists and matches `target_commitish`; when the
+# local tag is absent, it verifies the winning candidate via `/compare/` so
+# deleted (dangling) or retargeted (moved) remote tags are still rejected.
 local_git="$work/local-git"
 git init -q "$local_git"
 git -C "$local_git" config user.email "fixture@example.com"
@@ -619,43 +638,104 @@ lg_releases=$(jq -n \
         assets:[{name:"typelisp-stage0-linux",state:"uploaded",size:10},
                 {name:"typelisp-stage0-windows.exe",state:"uploaded",size:10},
                 {name:"SHA256SUMS",state:"uploaded",size:100}]})')
-jq -n --arg api "$api" --arg base "$base" --arg ancestor "$at_ancestor" --argjson releases "$lg_releases" '{
-    ($api+"/releases?per_page=100&page=1"):{status:200,body:($releases|tojson)},
-    ($base+"/"+$ancestor+"/typelisp-stage0-linux"):{status:200,file:"payload"},
-    ($base+"/"+$ancestor+"/typelisp-stage0-windows.exe"):{status:200,file:"payload"},
-    ($base+"/"+$ancestor+"/SHA256SUMS"):{status:200,file:"SHA256SUMS"}
-}' > "$work/responses.json"
-for fetcher in $fetchers; do
-    out="$work/at-$fetcher-local-merge-base"
-    mkdir "$out"
-    : > "$work/calls"
-    : > "$work/sleeps"
-    status=0
-    (
-        export GIT_DIR="$local_git/.git"
-        export FETCH_FIXTURE="$work" FETCH_EXPECTED_TOKEN=fixture-token
-        export TYPELISP_STAGE0_REPO="$repo" TYPELISP_STAGE0_FETCH_ATTEMPTS=1 TYPELISP_STAGE0_FETCH_RETRY_DELAY=0
-        export TYPELISP_STAGE0_API_TOKEN= GH_TOKEN=fixture-token
-        if [ "$fetcher" = sh ]; then
-            PATH="$work/bin:$PATH" FETCH_REAL_JQ="$real_jq" FETCH_CRLF=0 \
-                sh "$ROOT/scripts/fetch-stage0.sh" --at-commit "$lg_target" "$out"
-        else
-            GH_TOKEN= GITHUB_TOKEN=fixture-token pwsh -NoProfile -File "$work/fetch.ps1" \
-                "$ROOT/scripts/fetch-stage0.ps1" "$lg_target" "$out" -PinCommit
+for local_mode in tag-present tag-absent tag-absent-dangling tag-absent-moved; do
+    git -C "$local_git" tag -d "$at_ancestor" >/dev/null 2>&1 || true
+    git -C "$local_git" tag -d "$at_older" >/dev/null 2>&1 || true
+    if [ "$local_mode" = tag-present ]; then
+        git -C "$local_git" tag "$at_ancestor" "$lg_ancestor"
+    fi
+    jq -n --arg api "$api" --arg base "$base" \
+        --arg ancestor "$at_ancestor" --arg older "$at_older" --arg target "$lg_target" \
+        --arg sha_ancestor "$lg_ancestor" --arg sha_older "$lg_older" \
+        --argjson releases "$lg_releases" --arg mode "$local_mode" '
+        def entry($body): {status:200, body:($body|tojson)};
+        {
+            ($api+"/releases?per_page=100&page=1"): entry($releases),
+            ($base+"/"+$ancestor+"/typelisp-stage0-linux"): {status:200, file:"payload"},
+            ($base+"/"+$ancestor+"/typelisp-stage0-windows.exe"): {status:200, file:"payload"},
+            ($base+"/"+$ancestor+"/SHA256SUMS"): {status:200, file:"SHA256SUMS"},
+            ($base+"/"+$older+"/typelisp-stage0-linux"): {status:200, file:"payload"},
+            ($base+"/"+$older+"/typelisp-stage0-windows.exe"): {status:200, file:"payload"},
+            ($base+"/"+$older+"/SHA256SUMS"): {status:200, file:"SHA256SUMS"}
+        } + (
+            if $mode == "tag-absent" then {
+                ($api+"/compare/"+$ancestor+"..."+$target): entry({base_commit:{sha:$sha_ancestor}, status:"ahead"})
+            } elif $mode == "tag-absent-dangling" then {
+                ($api+"/compare/"+$ancestor+"..."+$target): {status:404},
+                ($api+"/compare/"+$older+"..."+$target): entry({base_commit:{sha:$sha_older}, status:"ahead"})
+            } elif $mode == "tag-absent-moved" then {
+                ($api+"/compare/"+$ancestor+"..."+$target): entry({base_commit:{sha:"0000000000000000000000000000000000000000"}, status:"ahead"}),
+                ($api+"/compare/"+$older+"..."+$target): entry({base_commit:{sha:$sha_older}, status:"ahead"})
+            } else {} end
+        )' > "$work/responses.json"
+    for fetcher in $fetchers; do
+        out="$work/at-$fetcher-local-merge-base-$local_mode"
+        mkdir "$out"
+        : > "$work/calls"
+        : > "$work/sleeps"
+        status=0
+        (
+            export GIT_DIR="$local_git/.git"
+            export FETCH_FIXTURE="$work" FETCH_EXPECTED_TOKEN=fixture-token
+            export TYPELISP_STAGE0_REPO="$repo" TYPELISP_STAGE0_FETCH_ATTEMPTS=1 TYPELISP_STAGE0_FETCH_RETRY_DELAY=0
+            export TYPELISP_STAGE0_API_TOKEN= GH_TOKEN=fixture-token
+            if [ "$fetcher" = sh ]; then
+                PATH="$work/bin:$PATH" FETCH_REAL_JQ="$real_jq" FETCH_CRLF=0 \
+                    sh "$ROOT/scripts/fetch-stage0.sh" --at-commit "$lg_target" "$out"
+            else
+                GH_TOKEN= GITHUB_TOKEN=fixture-token pwsh -NoProfile -File "$work/fetch.ps1" \
+                    "$ROOT/scripts/fetch-stage0.ps1" "$lg_target" "$out" -PinCommit
+            fi
+        ) > "$work/result.log" 2>&1 || status=$?
+        if [ "$status" -ne 0 ] || ! cmp -s "$work/payload" "$out/$at_output"; then
+            cat "$work/result.log" "$work/calls" >&2
+            echo "stage0 fetch $fetcher/at-commit-local-merge-base-$local_mode failed" >&2
+            exit 1
         fi
-    ) > "$work/result.log" 2>&1 || status=$?
-    if [ "$status" -ne 0 ] || ! cmp -s "$work/payload" "$out/$at_output"; then
-        cat "$work/result.log" "$work/calls" >&2
-        echo "stage0 fetch $fetcher/at-commit-local-merge-base failed" >&2
-        exit 1
-    fi
-    api_total=$(grep -Fc 'api.github.com' "$work/calls" || true)
-    if [ "$api_total" -ne 1 ] || grep -F '/compare/' "$work/calls" >/dev/null; then
-        cat "$work/calls" >&2
-        echo "stage0 fetch $fetcher/at-commit-local-merge-base expected 1 API call without /compare/ (got $api_total)" >&2
-        exit 1
-    fi
-    echo "stage0 fetch $fetcher/at-commit-local-merge-base passed"
+        if grep -F "/compare/$at_newer..." "$work/calls" >/dev/null; then
+            cat "$work/calls" >&2
+            echo "stage0 fetch $fetcher/at-commit-local-merge-base-$local_mode did not skip non-ancestor locally" >&2
+            exit 1
+        fi
+        api_total=$(grep -Fc 'api.github.com' "$work/calls" || true)
+        compare_total=$(grep -Fc '/compare/' "$work/calls" || true)
+        case "$local_mode" in
+            tag-present)
+                if [ "$api_total" -ne 1 ] || [ "$compare_total" -ne 0 ]; then
+                    cat "$work/calls" >&2
+                    echo "stage0 fetch $fetcher/at-commit-local-merge-base-$local_mode expected 1 API call and 0 /compare/ (got api=$api_total compare=$compare_total)" >&2
+                    exit 1
+                fi
+                grep -F "/$at_ancestor/typelisp" "$work/calls" >/dev/null || {
+                    cat "$work/calls" >&2
+                    echo "stage0 fetch $fetcher/at-commit-local-merge-base-$local_mode did not download $at_ancestor" >&2
+                    exit 1
+                } ;;
+            tag-absent)
+                if [ "$api_total" -ne 2 ] || [ "$compare_total" -ne 1 ] || ! grep -F "/compare/$at_ancestor...$lg_target" "$work/calls" >/dev/null; then
+                    cat "$work/calls" >&2
+                    echo "stage0 fetch $fetcher/at-commit-local-merge-base-$local_mode expected 1 /compare/ for $at_ancestor (got api=$api_total compare=$compare_total)" >&2
+                    exit 1
+                fi
+                grep -F "/$at_ancestor/typelisp" "$work/calls" >/dev/null || {
+                    cat "$work/calls" >&2
+                    echo "stage0 fetch $fetcher/at-commit-local-merge-base-$local_mode did not download $at_ancestor" >&2
+                    exit 1
+                } ;;
+            tag-absent-dangling|tag-absent-moved)
+                if [ "$api_total" -ne 3 ] || [ "$compare_total" -ne 2 ]; then
+                    cat "$work/calls" >&2
+                    echo "stage0 fetch $fetcher/at-commit-local-merge-base-$local_mode expected 2 /compare/ calls (got api=$api_total compare=$compare_total)" >&2
+                    exit 1
+                fi
+                if grep -F "/$at_ancestor/typelisp" "$work/calls" >/dev/null || ! grep -F "/$at_older/typelisp" "$work/calls" >/dev/null; then
+                    cat "$work/calls" >&2
+                    echo "stage0 fetch $fetcher/at-commit-local-merge-base-$local_mode did not reject $at_ancestor and select $at_older" >&2
+                    exit 1
+                fi ;;
+        esac
+        echo "stage0 fetch $fetcher/at-commit-local-merge-base-$local_mode passed"
+    done
 done
 
 case "$(uname -s)" in

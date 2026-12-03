@@ -295,7 +295,6 @@ jobs:
           backoff_delay_seconds() {
             local attempt_num="$1"
             local base_delay="$2"
-            local err_file="$3"
             local max_delay=60
             local delay="$base_delay"
             local i=1
@@ -304,40 +303,6 @@ jobs:
               i=$((i + 1))
             done
             [ "$delay" -le "$max_delay" ] || delay="$max_delay"
-            local ra
-            ra=$(awk '
-              {
-                line = $0
-                sub(/\r$/, "", line)
-                if (tolower(line) ~ /^[[:space:]]*retry-after[[:space:]]*:/) {
-                  sub(/^[^:]*:[[:space:]]*/, "", line)
-                  sub(/[[:space:]]+$/, "", line)
-                  val = line
-                }
-              }
-              END { if (val != "") print val }
-            ' "$err_file" 2>/dev/null || true)
-            if [ -n "$ra" ]; then
-              local hint=""
-              case "$ra" in
-                *[!0-9]*)
-                  local target now
-                  target=$(date -u -d "$ra" +%s 2>/dev/null || true)
-                  now=$(date -u +%s 2>/dev/null || true)
-                  if [[ "$target" =~ ^[0-9]+$ ]] && [[ "$now" =~ ^[0-9]+$ ]]; then
-                    hint=$((target - now))
-                    [ "$hint" -ge 0 ] || hint=0
-                  fi
-                  ;;
-                *)
-                  hint=$((10#$ra))
-                  ;;
-              esac
-              if [[ "$hint" =~ ^[0-9]+$ ]]; then
-                [ "$hint" -le "$max_delay" ] || hint="$max_delay"
-                [ "$hint" -le "$delay" ] || delay="$hint"
-              fi
-            fi
             printf '%s\n' "$delay"
           }
 
@@ -433,7 +398,7 @@ jobs:
                   fi
                 fi
                 if [ "$lookup_attempt" -lt "$lookup_max" ]; then
-                  lookup_wait=$(backoff_delay_seconds "$lookup_attempt" 2 "$lookup_err")
+                  lookup_wait=$(backoff_delay_seconds "$lookup_attempt" 2)
                   echo "[stage0] draft ID lookup for $tag not ready (attempt $lookup_attempt/$lookup_max); retrying in ${lookup_wait}s" >&2
                   sleep "$lookup_wait"
                 fi
@@ -446,7 +411,7 @@ jobs:
               echo "[stage0] created draft permanent release $tag ($draft_url) but could not resolve unique draft ID from page 1 (attempt $attempt/$max_attempts); cleaning partial draft" >&2
               cleanup_partial_draft "$tag"
               if [ "$attempt" -lt "$max_attempts" ]; then
-                wait_s=$(backoff_delay_seconds "$attempt" 5 "$lookup_err")
+                wait_s=$(backoff_delay_seconds "$attempt" 5)
                 echo "[stage0] waiting ${wait_s}s before retrying draft permanent release creation" >&2
                 sleep "$wait_s"
               fi
@@ -461,7 +426,7 @@ jobs:
                 exit 1
               fi
               if [ "$attempt" -lt "$max_attempts" ]; then
-                wait_s=$(backoff_delay_seconds "$attempt" 5 "$create_err")
+                wait_s=$(backoff_delay_seconds "$attempt" 5)
                 echo "[stage0] waiting ${wait_s}s before retrying draft permanent release creation" >&2
                 sleep "$wait_s"
               fi
@@ -498,7 +463,7 @@ jobs:
               exit 1
             fi
             if [ "$attempt" -lt "$max_attempts" ]; then
-              wait_s=$(backoff_delay_seconds "$attempt" 5 "$publish_err")
+              wait_s=$(backoff_delay_seconds "$attempt" 5)
               echo "[stage0] waiting ${wait_s}s before retrying publish of $tag (id $rid)" >&2
               sleep "$wait_s"
             fi

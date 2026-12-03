@@ -115,7 +115,7 @@ trap 'rm -rf "$TMP_DIR"' EXIT HUP INT TERM
 FETCH_ATTEMPTS=${TYPELISP_STAGE0_FETCH_ATTEMPTS:-6}
 FETCH_RETRY_DELAY=${TYPELISP_STAGE0_FETCH_RETRY_DELAY:-5}
 case "$FETCH_ATTEMPTS" in '' | 0* | *[!0-9]*) FETCH_ATTEMPTS=6 ;; esac
-case "$FETCH_RETRY_DELAY" in '' | *[!0-9]*) FETCH_RETRY_DELAY=5 ;; esac
+case "$FETCH_RETRY_DELAY" in '' | 0?* | *[!0-9]*) FETCH_RETRY_DELAY=5 ;; esac
 MAX_RETRY_AFTER=60
 [ "$FETCH_RETRY_DELAY" -le "$MAX_RETRY_AFTER" ] || MAX_RETRY_AFTER=$FETCH_RETRY_DELAY
 
@@ -603,12 +603,12 @@ fetch_and_verify() {
     # gracefully skip on older releases that predate sysroot publication.
     tli_rc=0
     download_optional_asset "$SYSROOT_TLI_ASSET" || tli_rc=$?
-    if [ "$AUTH_FAILURE" -eq 1 ] || [ "$NON_RETRYABLE_HTTP" -eq 1 ]; then
+    if [ "$tli_rc" -eq 2 ] || [ "$AUTH_FAILURE" -eq 1 ] || [ "$NON_RETRYABLE_HTTP" -eq 1 ]; then
         return 1
     fi
     lib_rc=0
     download_optional_asset "$SYSROOT_LIB_ASSET" || lib_rc=$?
-    if [ "$AUTH_FAILURE" -eq 1 ] || [ "$NON_RETRYABLE_HTTP" -eq 1 ]; then
+    if [ "$lib_rc" -eq 2 ] || [ "$AUTH_FAILURE" -eq 1 ] || [ "$NON_RETRYABLE_HTTP" -eq 1 ]; then
         return 1
     fi
     if [ "$tli_rc" -eq 0 ] && [ "$lib_rc" -eq 0 ]; then
@@ -719,14 +719,12 @@ newest_permanent_release() {
                 _npr_mb_rc=0
                 git merge-base --is-ancestor "$candidate_sha" "$_npr_head" 2>/dev/null || _npr_mb_rc=$?
                 if [ "$_npr_mb_rc" -eq 0 ]; then
-                    _npr_tag_ok=1
                     if _npr_tag_sha=$(git rev-parse --verify -q "refs/tags/$candidate_tag^{commit}" 2>/dev/null); then
                         _npr_tag_sha=${_npr_tag_sha%"$stage0_cr"}
-                        [ "$_npr_tag_sha" = "$candidate_sha" ] || _npr_tag_ok=0
-                    fi
-                    if [ "$_npr_tag_ok" -eq 1 ]; then
-                        printf '%s\n' "$candidate_tag"
-                        return 0
+                        if [ "$_npr_tag_sha" = "$candidate_sha" ]; then
+                            printf '%s\n' "$candidate_tag"
+                            return 0
+                        fi
                     fi
                 elif [ "$_npr_mb_rc" -eq 1 ] && [ "$_npr_is_shallow" = false ]; then
                     continue

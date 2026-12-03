@@ -402,12 +402,8 @@ function Get-ImmutableMainRelease {
                 if ($CandCheck.ExitCode -eq 0) {
                     $MbCheck = Invoke-Stage0Git @('merge-base', '--is-ancestor', $Candidate.target_commitish, $Head)
                     if ($MbCheck.ExitCode -eq 0) {
-                        $TagOk = $true
                         $TagCheck = Invoke-Stage0Git @('rev-parse', '--verify', '-q', "refs/tags/$($Candidate.tag_name)^{commit}")
-                        if ($TagCheck.ExitCode -eq 0 -and $TagCheck.Output -and $TagCheck.Output -cne $Candidate.target_commitish) {
-                            $TagOk = $false
-                        }
-                        if ($TagOk) {
+                        if ($TagCheck.ExitCode -eq 0 -and $TagCheck.Output -ceq $Candidate.target_commitish) {
                             return $Candidate.tag_name
                         }
                     } elseif ($MbCheck.ExitCode -eq 1 -and -not $IsShallow) {

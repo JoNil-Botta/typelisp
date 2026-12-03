@@ -52314,7 +52314,12 @@
                 expr-bases
                 body
                 tc-spmd-scope-outside))))]
-      [(Extern decl-meta _ _ _ ty) (tc-source-type-policy-ok ctx ty)]
+      [(Extern decl-meta _ _ _ ty)
+        ;; A prebuilt module's surface met this policy when its archive was
+        ;; built, as its macro bodies were checked then.
+        (if (tc-tli-hydrated-module? ctx (tc-context-module-id ctx))
+          Ok
+          (tc-source-type-policy-ok ctx ty))]
       [(DefEnum decl-meta name _ variants)
         (let
           [_ (try (tc-source-variant-list-policy-ok ctx variants))]
@@ -83635,9 +83640,9 @@
 ;; Past the table, a scalar cache array holds its fill log: a count cell, then
 ;; up to `tc-agg-scalar-cache-log-capacity` keys filled since the last clear,
 ;; so a clear costs what the program cached rather than the whole table
-;; (#8520). A count above the log capacity means the log overflowed, or the
-;; array is fresh and its contents unknown: the next clear then empties the
-;; whole table. The last cell holds the prepared session's structural key
+;; (#8520). A count above the log capacity means the log overflowed: the next
+;; clear then empties the whole table. A fresh array is zeroed, so its table and
+;; log start empty. The last cell holds the prepared session's structural key
 ;; prefix.
 (define tc-agg-scalar-cache-structural-window : i64
   (ci.intern-capacity))
@@ -83654,9 +83659,7 @@
   (let
     [slots : (__tl_dyn-array i64)
       (__tl_make-array i64 tc-agg-scalar-cache-length)]
-    (set!
-      (array-ref slots tc-agg-scalar-cache-capacity)
-      (+ tc-agg-scalar-cache-log-capacity 1))
+    ;; Fresh storage is zeroed: an empty table with an empty fill log.
     slots))
 
 ;; Log table slot KEY of SLOTS as filled.

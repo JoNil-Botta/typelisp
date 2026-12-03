@@ -17224,19 +17224,22 @@
       (lower-cast-value state value from-ty to-ty)]
     [else (Expr state value to-ty)]))
 
+;; The runtime abort helpers do not return: their call is typed Never, so it
+;; ends the current block and the caller starts the next block without an edge
+;; from the abort into it.
 (define (lower-oob-abort [state : LowerState]) : LowerState
   (match (lower-state-alloc-var state)
     [(Alloc allocated var-id)
       (lower-state-emit
         allocated
-        (Call var-id (lower-tl-oob-abort-symbol) (Nil) (Unit)))]))
+        (Call var-id (lower-tl-oob-abort-symbol) (Nil) (Never)))]))
 
 (define (lower-shift-abort [state : LowerState]) : LowerState
   (match (lower-state-alloc-var state)
     [(Alloc allocated var-id)
       (lower-state-emit
         allocated
-        (Call var-id (lower-tl-shift-abort-symbol) (Nil) (Unit)))]))
+        (Call var-id (lower-tl-shift-abort-symbol) (Nil) (Never)))]))
 
 (define (lower-string-fields [state : LowerState] [value : ir.CompilerIrValue]) : LowerStringFields
   (match (lower-load-at-offset state value 0 (& (U64)))
@@ -31525,9 +31528,7 @@
         branches.fail-label)]
     [copy-start : LowerState
       (lower-state-finish-block
-        (lower-state-emit
-          (lower-oob-abort fail-start)
-          (Jump branches.copy-label))
+        (lower-oob-abort fail-start)
         branches.copy-label)]
     [checked-start : LowerState
       (lower-state-record-latest-bounds-check-named-at-expr
@@ -31791,9 +31792,7 @@
     [ok-start : LowerState
       (lower-state-record-latest-bounds-check-named-at-expr
         ctx
-        (lower-state-finish-block
-          (lower-state-emit (lower-oob-abort fail-start) (Jump ok-label))
-          ok-label)
+        (lower-state-finish-block (lower-oob-abort fail-start) ok-label)
         "slice_split_at_ok"
         origin)]
     (match (lower-emit-binop-borrowed ok-start Sub src-len (& mid) (& (I64)))
@@ -31945,9 +31944,7 @@
         (lower-state-emit state (Branch (Var len-ok-var) copy-label fail-label))
         fail-label)]
     [copy-start : LowerState
-      (lower-state-finish-block
-        (lower-state-emit (lower-oob-abort fail-start) (Jump copy-label))
-        copy-label)]
+      (lower-state-finish-block (lower-oob-abort fail-start) copy-label)]
     (lower-substring-call-runtime copy-start src-ptr start-value len-value)))
 
 (define (lower-substring-check-len
@@ -38469,9 +38466,7 @@
   (let
     [fail-start : LowerState (lower-state-finish-block state fail-label)]
     [alloc-start : LowerState
-      (lower-state-finish-block
-        (lower-state-emit (lower-oob-abort fail-start) (Jump alloc-label))
-        alloc-label)]
+      (lower-state-finish-block (lower-oob-abort fail-start) alloc-label)]
     (lower-make-array-alloc-buffer alloc-start arr-ty len-i64 elem-size)))
 
 (define (lower-make-array-from-len
@@ -41579,9 +41574,7 @@
   (let
     [fail-start : LowerState (lower-state-finish-block state fail-label)]
     [alloc-start : LowerState
-      (lower-state-finish-block
-        (lower-state-emit (lower-oob-abort fail-start) (Jump alloc-label))
-        alloc-label)]
+      (lower-state-finish-block (lower-oob-abort fail-start) alloc-label)]
     (lower-array-push-alloc-buffer
       ctx
       alloc-start
@@ -49747,7 +49740,7 @@
     (set!
       s
       (lower-spmd-branch-to-body s any-invalid abort-label continue-label))
-    (set! s (lower-spmd-jump-to (lower-shift-abort s) continue-label))
+    (set! s (lower-state-finish-block (lower-shift-abort s) continue-label))
     (lower-emit-vector-binop
       s
       op
@@ -64576,10 +64569,7 @@
               (>= trap-label 0)
               (set!
                 current
-                (lower-state-emit
-                  (lower-oob-abort
-                    (lower-state-finish-block current trap-label))
-                  (ir.CompilerIrInstr.Jump trap-label))))
+                (lower-oob-abort (lower-state-finish-block current trap-label))))
             ;; The groups' bind blocks, the largest last.
             (set! index 0)
             (while (and (not single?) (<= index alternatives.len))

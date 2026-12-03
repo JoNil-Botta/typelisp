@@ -41353,6 +41353,34 @@ b_keep:
       (compiler-backend-placement-search-exit-blocks true))
     (__tl_make-array 0 1 3 5 2 4)))
 
+;; GATHERING. A boundary block a register-allocation rewrite spliced onto the
+;; body's edge to the latch and appended to the function:
+;;
+;;   entry / header / body / latch / exit / splice
+;;
+;; leaves the counting loop two runs, so it could not rotate. The splice moves
+;; into the run -- behind the latch, since the body already falls into the
+;; latch -- and the now contiguous loop rotates: the header goes to the bottom.
+(define (compiler-backend-placement-gather-blocks) : ir.CompilerIrBlockList
+  (ir.compiler-ir-blocks
+    (compiler-backend-placement-test-entry-block)
+    (compiler-backend-placement-test-header-block)
+    (irt.block
+      "body:
+         %5 = eq %1, 7 : i64
+         branch %5, splice, latch")
+    (compiler-backend-placement-test-latch-block true)
+    (compiler-backend-placement-test-exit-block)
+    (irt.block "splice:
+         %6 = mov %1 : i64
+         jump latch")))
+
+(define (compiler-backend-placement-gather-rotates-ok?) : bool
+  (compiler-backend-placement-test-order-eq?
+    (compiler-backend-placement-order-for-blocks
+      (compiler-backend-placement-gather-blocks))
+    (__tl_make-array 0 2 3 5 1 4)))
+
 ;; A second way INTO the loop laid out inside its run -- `side` jumps to the
 ;; header from outside -- is not an exit, and moving it would cost its own path
 ;; a jump: the order is untouched.
@@ -41694,6 +41722,7 @@ b_keep:
     (compiler-backend-placement-exit-sinking-ok?)
     (compiler-backend-placement-exit-sinking-keeps-top-test-ok?)
     (compiler-backend-placement-entry-path-stays-ok?)
+    (compiler-backend-placement-gather-rotates-ok?)
     (compiler-backend-placement-tail-loop-keeps-exit-ok?)
     (compiler-backend-placement-tail-loop-skips-run-ok?)
     (compiler-backend-placement-return-arm-sinks-ok?)

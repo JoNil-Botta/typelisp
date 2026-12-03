@@ -1,0 +1,3 @@
+module_local_alias|all|0,1,2|tests/integration/module_local_alias/main.tl|24|-|-|left.tl right.tl payload.tl|-
+module_local_alias_reversed|all|0,1,2|tests/integration/module_local_alias/reversed.tl|24|-|-|left.tl right.tl payload.tl|-
+module_local_initializer_alias|all|0,1,2|tests/integration/module_local_alias/initializer_main.tl|24|-|-|left.tl right.tl initialized.tl|-

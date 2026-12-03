@@ -4633,7 +4633,7 @@
     [else -1]))
 
 (define (lower-module-path-index-add-logical-id!
-  [intern-state : ci.InternCompatState]
+  [owner : CompilerLowerState]
   [index : (&mut index LowerModulePathIndex)]
   [logical-id : i64]) : unit
   (let
@@ -4648,6 +4648,9 @@
         [(LookupFound _) unit]
         [(LookupMissing)
           (let
+            ;; Read the interner only for a module the index has not seen.
+            [intern-state : ci.InternCompatState
+              (compiler-lower-state-interns owner)]
             [current : i64 module-id]
             [node : i64 0]
             (lower_i64_i64_map.insert-ref! (&mut index.modules) module-id 1)
@@ -4830,13 +4833,13 @@
                         cache
                         logical-id
                         -1)]))))]
-          [interns : ci.InternCompatState (lower-name-cache-interns cache)]
+          [owner : CompilerLowerState
+            (compiler-lower-state-from-name-cache cache)]
           (begin
             (cfg
               (any compile-profile test)
               (profile_state.compiler-profile-metrics-add!
-                (compiler-lower-profile-metrics-view
-                  (compiler-lower-state-from-name-cache cache))
+                (compiler-lower-profile-metrics-view owner)
                 compiler-lower-profile-name-cache-entries-metric
                 1))
             (when (< symbol-id 0) (set! symbol-id fallback-symbol-id))
@@ -4850,7 +4853,7 @@
                 logical-id
                 symbol-id))
             (lower-module-path-index-add-logical-id!
-              interns
+              owner
               (&mut cache.module-paths)
               logical-id)
             unit))])))
@@ -11226,6 +11229,9 @@
       (compiler-lower-state-active-global-name-cache lower-state)]
     [module-cache : LowerNameCache
       (compiler-lower-state-active-global-name-cache lower-state)]
+    ;; A module's cache is built at its first body: most prebuilt modules hold
+    ;; only extern declarations and never need one.
+    [module-cache-ready : bool true]
     [cursor : LowerDeclCursor
       (LowerDeclCursor 0 cbi.compiler-builtin-id-fix-empty)]
     [index : LowerFunctionBodyIndex (lower-function-body-index-empty count)]
@@ -11233,10 +11239,17 @@
       (match (ast.ast-decl-unwrapped (& (lower-decl-cursor-row decls cursor)))
         [(Module next-module)
           (set! cursor.module-id next-module)
-          (set!
-            module-cache
-            (lower-reach-name-cache-for-module decls (& base-cache) next-module))]
+          (set! module-cache-ready false)]
         [(DefFn _ name _ _ body-id _)
+          (unless
+            module-cache-ready
+            (set!
+              module-cache
+              (lower-reach-name-cache-for-module
+                decls
+                (& base-cache)
+                cursor.module-id))
+            (set! module-cache-ready true))
           (let
             [path : String (lower-decl-cursor-path paths cursor entry-path)]
             [owner : i64
@@ -71903,13 +71916,13 @@
 (define (lower-rvo-early-return-functions-from-decls
   [lower-state : CompilerLowerState]
   [ctx : tc_core.TcContext]
-  [decls : (& decls ast.AstDeclList)]
-  [names : LowerNameEnv]) : lower_i64_i64_map.Map
+  [decls : (& decls ast.AstDeclList)]) : lower_i64_i64_map.Map
   (let
     [count : i64 (ast.ast-decl-list-len (& decls))]
     [cur-module-id : i64 cbi.compiler-builtin-id-fix-empty]
+    ;; The declaration pass publishes its global name cache first.
     [name-cache : LowerNameCache
-      (lower-name-cache-from-env-ref lower-state (& names))]
+      (compiler-lower-state-active-global-name-cache lower-state)]
     [cur-out : lower_i64_i64_map.Map (lower_i64_i64_map.with-capacity 8192)]
     ;; Feed the wrapper peel the backing slot directly. Binding the row to a
     ;; local first would materialise a copy that `ast-decl-unwrapped` then
@@ -71984,11 +71997,7 @@
       (lower-type-cache-from-env lower-state pass.top-env))
     (compiler-lower-state-set-rvo-early-return-functions!
       lower-state
-      (lower-rvo-early-return-functions-from-decls
-        lower-state
-        pass.ctx
-        decls
-        names))
+      (lower-rvo-early-return-functions-from-decls lower-state pass.ctx decls))
     (lower-decls-in-module
       pass
       pass.top-env
@@ -73799,7 +73808,6 @@
       paths
       keep-plan
       alias-names
-      true
       mode
       (svec.new)
       (tc_core.tc-prefix-default-cache-scope)
@@ -73879,7 +73887,6 @@
   [paths : ast.AstDeclPathList]
   [keep-plan : LowerDeclKeepPlan]
   [escaped-names : LowerNameEnv]
-  [needs-specialization : bool]
   [stdlib-roots : svec.Vec]
   [cache-scope : String]
   [intern-state-input : ci.InternCompatState]) : ResultCompilerLower
@@ -73912,17 +73919,6 @@
             [_install-pools : unit
               (unsafe
                 (ast.ast-node-pool-context-install! driver.pools))]
-            [lower-names : LowerNameEnv
-              (match (& program)
-                [(Program decls)
-                  (if needs-specialization
-                    escaped-names
-                    (lower-name-env-from-decls-with-state
-                      driver.lower-state
-                      decls
-                      paths
-                      (lower-global-shared-view entry-path)
-                      Nil))])]
             (begin
               (cfg
                 compile-profile
@@ -73975,7 +73971,7 @@
                     pruned-program
                     (lower-decl-keep-plan-apply-paths keep-plan paths)
                     (lower-global-shared-view entry-path)
-                    lower-names
+                    escaped-names
                     driver.mode)
                     [(Ok ir spans owner)
                       (begin
@@ -74047,7 +74043,6 @@
   [paths : ast.AstDeclPathList]
   [keep-plan : LowerDeclKeepPlan]
   [escaped-names : LowerNameEnv]
-  [needs-specialization : bool]
   [mode : CompilerLowerMode]
   [stdlib-roots : svec.Vec]
   [cache-scope : String]
@@ -74066,7 +74061,6 @@
     paths
     keep-plan
     escaped-names
-    needs-specialization
     stdlib-roots
     cache-scope
     (ci.intern-compat-state-capture-active)))
@@ -74260,7 +74254,7 @@
                             source-pools)
                           reach-keep-plan)]
                       [escaped-names : LowerNameEnv
-                        (if (and detach-source? needs-specialization)
+                        (if detach-source?
                           (lower-name-env-copy-into-pools
                             driver.lower-state
                             names
@@ -74293,7 +74287,6 @@
                         source-paths
                         source-keep-plan
                         escaped-names
-                        needs-specialization
                         stdlib-roots
                         source-cache-scope
                         intern-state)))])))]

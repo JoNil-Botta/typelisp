@@ -1,0 +1,3 @@
+path	required	advisory	reason
+tests/safety/manifest.d/for-duplicate-bindings.manifest	stage2-safety-corpus	@corpus	The safety manifest pins the duplicate for binding diagnostic and its invocation location.
+tests/integration/manifest.d/for-duplicate-bindings.manifest	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@corpus	The integration manifest exercises distinct zipped bindings and nested for scopes.

@@ -19,6 +19,7 @@
   (BadOutputLength i64)
   (BadSharedLength i64)
   (BadFinishedLength i64)
+  (HandshakeRecordKeysTaken)
   (ScheduleHkdfError hkdf.HkdfSha256Error)
   (ScheduleHmacError hmac.HmacSha256Error)
   (ScheduleSecretError secret.SecretError)
@@ -30,7 +31,9 @@
   (:cleanup close-handshake)
   (client hkdf.HkdfSha256Okm (:owned) (:opaque))
   (server hkdf.HkdfSha256Okm (:owned) (:opaque))
-  (master hkdf.HkdfSha256Prk (:owned) (:opaque)))
+  (master hkdf.HkdfSha256Prk (:owned) (:opaque))
+  (client-keys-taken bool (:opaque))
+  (server-keys-taken bool (:opaque)))
 
 ;: Owns the client handshake traffic secret until client Finished.
 (defstruct TlsClientHandshake
@@ -62,6 +65,25 @@
   (:cleanup close-traffic-keys)
   (key hkdf.HkdfSha256Okm (:owned) (:opaque))
   (iv hkdf.HkdfSha256Okm (:owned) (:opaque)))
+
+;: One-time record-layer handoff. The underlying derived keys may also
+;: be inspected by the schedule's unsafe test and crypto adapter routes.
+(defstruct TlsHandshakeRecordKeys
+  (:cleanup close-handshake-record-keys)
+  (keys TlsTrafficKeys (:owned) (:opaque)))
+
+;: Retire the raw AES key and transfer the static IV after installation.
+(unsafe
+  (define (take-traffic-iv [keys : TlsTrafficKeys]) : hkdf.HkdfSha256Okm
+    (match keys
+      [(TlsTrafficKeys key iv)
+        (hkdf.close-okm key)
+        iv])))
+
+;: The record adapter consumes a one-time handshake handoff to install it.
+(unsafe
+  (define (open-handshake-record-keys [handoff : TlsHandshakeRecordKeys]) : TlsTrafficKeys
+    handoff.keys))
 
 ;: Explicit owned inputs let the transition take over a cleanup obligation.
 ;: The call macros below construct these values at the move site.
@@ -120,6 +142,13 @@
   (:must-use)
   (OkKeys TlsTrafficKeys (:owned))
   (ErrKeys TlsScheduleError))
+
+;: Exactly one record installation is available per handshake direction.
+(defenum TlsHandshakeRecordKeysResult
+  (:cleanup close-handshake-record-keys-result)
+  (:must-use)
+  (HandshakeRecordKeysReady TlsHandshakeRecordKeys (:owned))
+  (HandshakeRecordKeysRejected TlsScheduleError))
 
 ;: A public SHA-256 digest or a boundary or hash error.
 (defenum TlsDigestResult
@@ -413,7 +442,8 @@
                     (hkdf.close-okm client)
                     (ErrHandshake error)]
                   [(OkExtract master)
-                    (OkHandshake (TlsHandshake client server master))])])))))))
+                    (OkHandshake
+                      (TlsHandshake client server master false false))])])))))))
 
 ;: Advance at ThroughServerFinished, after the caller authenticates the
 ;: server's Finished. The separate client owner survives for its Finished.
@@ -450,7 +480,7 @@
                     (ApplicationRejected error input.state)]
                   [(OkExpand exporter)
                     (match input.state
-                      [(TlsHandshake pending retired-server master)
+                      [(TlsHandshake pending retired-server master _ _)
                         (hkdf.close-prk master)
                         (hkdf.close-okm retired-server)
                         (ApplicationReady
@@ -489,21 +519,56 @@
 (define (server-handshake-keys [state : (& state TlsHandshake)]) : TlsKeysResult
   (traffic-keys (& state.server)))
 
+;: Issue the client-direction record handoff once from this schedule.
+(define (take-client-handshake-keys! [state : (&mut TlsHandshake)]) : TlsHandshakeRecordKeysResult
+  (when
+    state.client-keys-taken
+    (return (HandshakeRecordKeysRejected (HandshakeRecordKeysTaken))))
+  (match (client-handshake-keys state)
+    [(ErrKeys error) (HandshakeRecordKeysRejected error)]
+    [(OkKeys keys)
+      (set! state.client-keys-taken true)
+      (HandshakeRecordKeysReady (TlsHandshakeRecordKeys keys))]))
+
+;: Issue the server-direction record handoff once from this schedule.
+(define (take-server-handshake-keys! [state : (&mut TlsHandshake)]) : TlsHandshakeRecordKeysResult
+  (when
+    state.server-keys-taken
+    (return (HandshakeRecordKeysRejected (HandshakeRecordKeysTaken))))
+  (match (server-handshake-keys state)
+    [(ErrKeys error) (HandshakeRecordKeysRejected error)]
+    [(OkKeys keys)
+      (set! state.server-keys-taken true)
+      (HandshakeRecordKeysReady (TlsHandshakeRecordKeys keys))]))
+
 ;: Borrow an application traffic secret to derive its key and IV.
 (define (application-keys [traffic : (& traffic TlsApplicationTraffic)]) : TlsKeysResult
   (traffic-keys (& traffic.secret)))
 
+;: Staged successor for a record adapter, or a schedule error.
+(defenum TlsStagedTrafficResult
+  (:cleanup close-staged-traffic-result)
+  (:must-use)
+  (StagedTraffic TlsApplicationTraffic (:owned))
+  (StageTrafficFailed TlsScheduleError))
+
+;: Stage the next traffic generation while the old one is still needed
+;: for the KeyUpdate record. The adapter owns retirement and sequencing.
+(unsafe
+  (define (stage-traffic-update [traffic : (& traffic TlsApplicationTraffic)]) : TlsStagedTrafficResult
+    (match (expand-empty (& traffic.secret) (buf.str-as-bytes "traffic upd") 32)
+      [(ErrExpand error) (StageTrafficFailed error)]
+      [(OkExpand value) (StagedTraffic (TlsApplicationTraffic value))])))
+
 ;: On success, retire the former application traffic secret before returning
 ;: its successor. Preserve the input owner on error.
 (define (update-traffic-input [input : TlsUpdateInput]) : TlsUpdateResult
-  (match (expand-empty
-    (& input.traffic.secret)
-    (buf.str-as-bytes "traffic upd")
-    32)
-    [(ErrExpand error) (TrafficUpdateRejected error input.traffic)]
-    [(OkExpand value)
+  (match (unsafe
+    (stage-traffic-update (& input.traffic)))
+    [(StageTrafficFailed error) (TrafficUpdateRejected error input.traffic)]
+    [(StagedTraffic next)
       (close-update-input input)
-      (TrafficUpdated (TlsApplicationTraffic value))]))
+      (TrafficUpdated next)]))
 
 ;: Move an application traffic owner to its next secret generation.
 (defmacro (update-traffic [traffic : Expr]) : TlsUpdateResult
@@ -1139,6 +1204,11 @@
               [_ (io.panic "application schedule failed")]))))
       (transcript.close! (&mut state)))))
 
+(cfg
+  test
+  (define (rfc8448-server-certificate) : String
+    "0b0001b9000001b50001b0308201ac30820115a003020102020102300d06092a864886f70d01010b0500300e310c300a06035504031303727361301e170d3136303733303031323335395a170d3236303733303031323335395a300e310c300a0603550403130372736130819f300d06092a864886f70d010101050003818d0030818902818100b4bb498f8279303d980836399b36c6988c0c68de55e1bdb826d3901a2461eafd2de49a91d015abbc9a95137ace6c1af19eaa6af98c7ced43120998e187a80ee0ccb0524b1b018c3e0b63264d449a6d38e22a5fda430846748030530ef0461c8ca9d9efbfae8ea6d1d03e2bd193eff0ab9a8002c47428a6d35a8d88d79f7f1e3f0203010001a31a301830090603551d1304023000300b0603551d0f0404030205a0300d06092a864886f70d01010b05000381810085aad2a0e5b9276b908c65f73a7267170618a54c5f8a7b337d2df7a594365417f2eae8f8a58c8f8172f9319cf36b7fd6c55b80f21a03015156726096fd335e5e67f2dbf102702e608ccae6bec1fc63a42a99be5c3eb7107c3c54e9b9eb2bd5203b1c3b84e0a8b2f759409ba3eac9d91d402dcc0cc8f8961229ac9187b42b4de10000"))
+
 (test
   tls-schedule-rfc8448-simple
   (run-trace
@@ -1148,7 +1218,7 @@
       ""
       "020000560303a6af06a4121860dc5e6e60249cd34c95930c8ac5cb1434dac155772ed3e2692800130100002e00330024001d0020c9828876112095fe66762bdbf7c672e156d6cc253b833df1dd69b1b04e751f0f002b00020304"
       "080000240022000a00140012001d00170018001901000101010201030104001c0002400100000000"
-      "0b0001b9000001b50001b0308201ac30820115a003020102020102300d06092a864886f70d01010b0500300e310c300a06035504031303727361301e170d3136303733303031323335395a170d3236303733303031323335395a300e310c300a0603550403130372736130819f300d06092a864886f70d010101050003818d0030818902818100b4bb498f8279303d980836399b36c6988c0c68de55e1bdb826d3901a2461eafd2de49a91d015abbc9a95137ace6c1af19eaa6af98c7ced43120998e187a80ee0ccb0524b1b018c3e0b63264d449a6d38e22a5fda430846748030530ef0461c8ca9d9efbfae8ea6d1d03e2bd193eff0ab9a8002c47428a6d35a8d88d79f7f1e3f0203010001a31a301830090603551d1304023000300b0603551d0f0404030205a0300d06092a864886f70d01010b05000381810085aad2a0e5b9276b908c65f73a7267170618a54c5f8a7b337d2df7a594365417f2eae8f8a58c8f8172f9319cf36b7fd6c55b80f21a03015156726096fd335e5e67f2dbf102702e608ccae6bec1fc63a42a99be5c3eb7107c3c54e9b9eb2bd5203b1c3b84e0a8b2f759409ba3eac9d91d402dcc0cc8f8961229ac9187b42b4de10000"
+      (rfc8448-server-certificate)
       "0f000084080400805a747c5d88fa9bd2e55ab085a61015b7211f824cd484145ab3ff52f1fda8477b0b7abc90db78e2d33a5c141a078653fa6bef780c5ea248eeaaa785c4f394cab6d30bbe8d4859ee511f602957b15411ac027671459e46445c9ea58c181e818e95b8c3fb0bf3278409d3be152a3da5043e063dda65cdf5aea20d53dfacd42f74f3"
       "140000209b9b141d906337fbd2cbdce71df4deda4ab42c309572cb7fffee5454b78f0718")
     (TraceVectors
@@ -1312,3 +1382,28 @@
                 limits))
             hkdf.close-okm])
         (test.assert-i64-eq (hkdf.okm-length (& empty)) 0 "empty HKDF output")))))
+
+;: A deterministic application-traffic owner for the record layer's internal
+;: counter and lifecycle probes. The external record corpus uses RFC 8448.
+(cfg
+  test
+  (define (record-test-traffic) : TlsApplicationTraffic
+    (with
+      ([prk (require-extract (early-secret)) hkdf.close-prk])
+      (TlsApplicationTraffic
+        (require-expand
+          (expand-label
+            (& prk)
+            (buf.str-as-bytes "record fixture")
+            (buf.str-as-bytes "")
+            32
+            (label-limits 14 0 32)))))))
+
+(cfg
+  test
+  (unsafe
+    (define (record-test-traffic-pointer [traffic : (& TlsApplicationTraffic)]) : (Ptr
+        u8)
+      (read-pointer
+        (unsafe
+          (read-secret (& traffic.secret) 32))))))

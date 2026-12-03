@@ -1,0 +1,2 @@
+for_duplicate_binding_reject|check-fail|tests/safety/for_duplicate_binding_reject.tl|-|duplicate for binding name: item
+for_duplicate_binding_invocation|check-fail|tests/safety/for_duplicate_binding_reject.tl|-|tests/safety/for_duplicate_binding_reject.tl:2:4

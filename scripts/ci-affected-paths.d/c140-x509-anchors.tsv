@@ -1,0 +1,4 @@
+path	required	advisory	reason
+stdlib/x509_trust*.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@stdlib	Trust-anchor loaders run in the native O0/O1/O2 fixture matrix on both hosts.
+stdlib/tests/x509_trust_api.tl	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@stdlib	Explicit, Linux-bundle and Windows-store fixtures for the native O0/O1/O2 matrix.
+tests/integration/manifest.d/c140-x509-anchors.manifest	stage2-native-integration-corpus-opt-levels	@corpus	Registers the trust-anchor fixture for both native hosts.

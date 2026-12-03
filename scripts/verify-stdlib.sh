@@ -279,6 +279,8 @@ text_buf_family.tl
 vector.tl
 x509.tl
 x509_time.tl
+x509_trust.tl
+x509_trust_linux.tl
 EOF
 }
 
@@ -310,6 +312,7 @@ stdlib/tests/format_negative_precision.tl|134|-|literal:format: negative width o
 stdlib/tests/byte_buf_core_api.tl|42|-|-
 stdlib/tests/base64_api.tl|42|-|-|-
 stdlib/tests/x509_api.tl|42|-|-|-
+stdlib/tests/x509_trust_api.tl|42|-|-|-
 stdlib/tests/deflate_api.tl|42|-|-|-
 stdlib/tests/zlib_api.tl|42|-|-|-
 stdlib/tests/crypto_p256_api.tl|42|-|-|-

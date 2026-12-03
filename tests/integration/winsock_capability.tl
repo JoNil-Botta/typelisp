@@ -103,5 +103,8 @@
       (winsock-runtime-smoke)
       (match (winsock.winsock-acquire)
         [(WinsockAcquireErr (WinsockUnsupportedTarget)) 42]
+        [(WinsockAcquired lease)
+          (winsock.cleanup-winsock-lease lease)
+          11]
         [_ 11]))
     10))

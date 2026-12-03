@@ -107,6 +107,9 @@
     (set! probe-phase 9)
     (match (curve.construct (secret.SecretTransferInput zero))
       [(ScalarErr (InvalidScalar)) unit]
+      [(ScalarOk unexpected)
+        (curve.close-scalar unexpected)
+        (test.assert-true false "zero scalar")]
       [_ (test.assert-true false "zero scalar")])
     (unsafe
       (ptr-write! (ptr-offset (secret.storage-data storage) 31) (cast 1 : u8)))

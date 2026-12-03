@@ -19,24 +19,32 @@
   (and
     (match (channel_i64.create 0)
       [(CreateErr _) true]
-      [(CreateOk channel)
-        (channel_i64.close (& channel))
-        false])
+      [(CreateOk channel-owned)
+        (with
+          ([channel channel-owned channel_i64.release])
+          (channel_i64.close (& channel))
+          false)])
     (match (channel_i64.create (+ (channel_i64.max-capacity) 1))
       [(CreateErr _) true]
-      [(CreateOk channel)
-        (channel_i64.close (& channel))
-        false])
+      [(CreateOk channel-owned)
+        (with
+          ([channel channel-owned channel_i64.release])
+          (channel_i64.close (& channel))
+          false)])
     (match (texts.create 0)
       [(CreateErr _) true]
-      [(CreateOk channel)
-        (texts.close (& channel))
-        false])
+      [(CreateOk channel-owned)
+        (with
+          ([channel channel-owned texts.release])
+          (texts.close (& channel))
+          false)])
     (match (texts.create (+ (texts.max-capacity) 1))
       [(CreateErr _) true]
-      [(CreateOk channel)
-        (texts.close (& channel))
-        false])))
+      [(CreateOk channel-owned)
+        (with
+          ([channel channel-owned texts.release])
+          (texts.close (& channel))
+          false)])))
 
 (define (sync-api-duplicate-channel-score
   [_channel : (& channel_i64_again.Channel)]) : i64
@@ -65,27 +73,32 @@
       (match (unsafe
         (channel_i64.load-raw (& packed) 0))
         [(channel_i64.ShareErr) 2]
-        [(channel_i64.Shared loaded)
-          (let
-            [send-a : bool (sync-api-send-ok? (channel_i64.send (& loaded) 11))]
-            [send-b : bool (sync-api-send-ok? (channel_i64.send (& loaded) 31))]
-            [first : i64 (sync-api-recv-or (channel_i64.recv (& loaded)) -1)]
-            [send-c : bool (sync-api-send-ok? (channel_i64.send (& loaded) 43))]
-            [second : i64 (sync-api-recv-or (channel_i64.recv (& loaded)) -1)]
-            [third : i64 (sync-api-recv-or (channel_i64.recv (& loaded)) -1)]
-            [dedup : i64 (sync-api-duplicate-channel-score (& loaded))]
-            [closed : bool (channel_i64.close (& loaded))]
-            (if (and
-              send-a
-              send-b
-              send-c
-              closed
-              (= dedup 42)
-              (= first 11)
-              (= second 31)
-              (= third 43))
-              42
-              2))])
+        [(channel_i64.Shared loaded-owned)
+          (with
+            ([loaded loaded-owned channel_i64.release])
+            (let
+              [send-a : bool
+                (sync-api-send-ok? (channel_i64.send (& loaded) 11))]
+              [send-b : bool
+                (sync-api-send-ok? (channel_i64.send (& loaded) 31))]
+              [first : i64 (sync-api-recv-or (channel_i64.recv (& loaded)) -1)]
+              [send-c : bool
+                (sync-api-send-ok? (channel_i64.send (& loaded) 43))]
+              [second : i64 (sync-api-recv-or (channel_i64.recv (& loaded)) -1)]
+              [third : i64 (sync-api-recv-or (channel_i64.recv (& loaded)) -1)]
+              [dedup : i64 (sync-api-duplicate-channel-score (& loaded))]
+              [closed : bool (channel_i64.close (& loaded))]
+              (if (and
+                send-a
+                send-b
+                send-c
+                closed
+                (= dedup 42)
+                (= first 11)
+                (= second 31)
+                (= third 43))
+                42
+                2)))])
       2)))
 
 (define (sync-api-pair-sum [value : Pair]) : i64
@@ -112,34 +125,36 @@
       (match (unsafe
         (pairs.load-raw (& packed) 0))
         [(pairs.ShareErr) 8]
-        [(pairs.Shared loaded)
-          (let
-            [first-msg : Pair (Pair 5 7)]
-            [second-msg : Pair (Pair 11 13)]
-            [third-msg : Pair (Pair 17 19)]
-            [send-a : bool
-              (sync-api-pair-send-ok? (pairs.send (& loaded) first-msg))]
-            [send-b : bool
-              (sync-api-pair-send-ok? (pairs.send (& loaded) second-msg))]
-            [first : Pair
-              (sync-api-pair-recv-or (pairs.recv (& loaded)) (Pair -1 -1))]
-            [send-c : bool
-              (sync-api-pair-send-ok? (pairs.send (& loaded) third-msg))]
-            [second : Pair
-              (sync-api-pair-recv-or (pairs.recv (& loaded)) (Pair -1 -1))]
-            [third : Pair
-              (sync-api-pair-recv-or (pairs.recv (& loaded)) (Pair -1 -1))]
-            [closed : bool (pairs.close (& loaded))]
-            (if (and
-              send-a
-              send-b
-              send-c
-              closed
-              (= (sync-api-pair-sum first) 12)
-              (= (sync-api-pair-sum second) 24)
-              (= (sync-api-pair-sum third) 36))
-              42
-              8))])
+        [(pairs.Shared loaded-owned)
+          (with
+            ([loaded loaded-owned pairs.release])
+            (let
+              [first-msg : Pair (Pair 5 7)]
+              [second-msg : Pair (Pair 11 13)]
+              [third-msg : Pair (Pair 17 19)]
+              [send-a : bool
+                (sync-api-pair-send-ok? (pairs.send (& loaded) first-msg))]
+              [send-b : bool
+                (sync-api-pair-send-ok? (pairs.send (& loaded) second-msg))]
+              [first : Pair
+                (sync-api-pair-recv-or (pairs.recv (& loaded)) (Pair -1 -1))]
+              [send-c : bool
+                (sync-api-pair-send-ok? (pairs.send (& loaded) third-msg))]
+              [second : Pair
+                (sync-api-pair-recv-or (pairs.recv (& loaded)) (Pair -1 -1))]
+              [third : Pair
+                (sync-api-pair-recv-or (pairs.recv (& loaded)) (Pair -1 -1))]
+              [closed : bool (pairs.close (& loaded))]
+              (if (and
+                send-a
+                send-b
+                send-c
+                closed
+                (= (sync-api-pair-sum first) 12)
+                (= (sync-api-pair-sum second) 24)
+                (= (sync-api-pair-sum third) 36))
+                42
+                8)))])
       8)))
 
 (define (sync-api-string-send-ok? [result : texts.SendResult]) : bool
@@ -166,40 +181,42 @@
       (match (unsafe
         (texts.load-raw (& packed) 0))
         [(texts.ShareErr) 9]
-        [(texts.Shared loaded)
-          (let
-            [send-a : bool
-              (sync-api-string-send-ok?
-                (texts.send
-                  (& loaded)
-                  (in-arena owner (str_cat.str-cat "alpha" ":one"))))]
-            [send-b : bool
-              (sync-api-string-send-ok?
-                (texts.send
-                  (& loaded)
-                  (in-arena owner (str_cat.str-cat "beta" ":two"))))]
-            [first : String
-              (sync-api-string-recv-or (texts.recv (& loaded)) "missing")]
-            [send-c : bool
-              (sync-api-string-send-ok?
-                (texts.send
-                  (& loaded)
-                  (in-arena owner (str_cat.str-cat "gamma" ":three"))))]
-            [second : String
-              (sync-api-string-recv-or (texts.recv (& loaded)) "missing")]
-            [third : String
-              (sync-api-string-recv-or (texts.recv (& loaded)) "missing")]
-            [closed : bool (texts.close (& loaded))]
-            (if (and
-              send-a
-              send-b
-              send-c
-              closed
-              (string.eq first "alpha:one")
-              (string.eq second "beta:two")
-              (string.eq third "gamma:three"))
-              42
-              9))])
+        [(texts.Shared loaded-owned)
+          (with
+            ([loaded loaded-owned texts.release])
+            (let
+              [send-a : bool
+                (sync-api-string-send-ok?
+                  (texts.send
+                    (& loaded)
+                    (in-arena owner (str_cat.str-cat "alpha" ":one"))))]
+              [send-b : bool
+                (sync-api-string-send-ok?
+                  (texts.send
+                    (& loaded)
+                    (in-arena owner (str_cat.str-cat "beta" ":two"))))]
+              [first : String
+                (sync-api-string-recv-or (texts.recv (& loaded)) "missing")]
+              [send-c : bool
+                (sync-api-string-send-ok?
+                  (texts.send
+                    (& loaded)
+                    (in-arena owner (str_cat.str-cat "gamma" ":three"))))]
+              [second : String
+                (sync-api-string-recv-or (texts.recv (& loaded)) "missing")]
+              [third : String
+                (sync-api-string-recv-or (texts.recv (& loaded)) "missing")]
+              [closed : bool (texts.close (& loaded))]
+              (if (and
+                send-a
+                send-b
+                send-c
+                closed
+                (string.eq first "alpha:one")
+                (string.eq second "beta:two")
+                (string.eq third "gamma:three"))
+                42
+                9)))])
       9)))
 
 (define (sync-api-duplicate-mutex-score
@@ -273,37 +290,46 @@
 (define (sync-api-run-mutex-create) : i64
   (match (mutex_i64.create 5)
     [(CreateErr _) 5]
-    [(CreateOk mutex) (sync-api-run-mutex (& mutex))]))
+    [(CreateOk mutex-owned)
+      (with
+        ([mutex mutex-owned mutex_i64.release])
+        (sync-api-run-mutex (& mutex)))]))
 
 (define (sync-api-run-pair-create) : i64
   (match (pairs.create 2)
     [(pairs.CreateErr _) 8]
-    [(pairs.CreateOk channel)
-      (let
-        [code : i64 (sync-api-run-pair-channel (& channel))]
-        (if (= code 42)
-          (sync-api-run-string-create)
-          code))]))
+    [(pairs.CreateOk channel-owned)
+      (with
+        ([channel channel-owned pairs.release])
+        (let
+          [code : i64 (sync-api-run-pair-channel (& channel))]
+          (if (= code 42)
+            (sync-api-run-string-create)
+            code)))]))
 
 (define (sync-api-run-string-create) : i64
   (match (texts.create 2)
     [(texts.CreateErr _) 9]
-    [(texts.CreateOk channel)
-      (let
-        [code : i64 (sync-api-run-string-channel (& channel))]
-        (if (= code 42)
-          (sync-api-run-mutex-create)
-          code))]))
+    [(texts.CreateOk channel-owned)
+      (with
+        ([channel channel-owned texts.release])
+        (let
+          [code : i64 (sync-api-run-string-channel (& channel))]
+          (if (= code 42)
+            (sync-api-run-mutex-create)
+            code)))]))
 
 (define (sync-api-run-channel-create) : i64
   (match (channel_i64.create 2)
     [(channel_i64.CreateErr _) 2]
-    [(channel_i64.CreateOk channel)
-      (let
-        [code : i64 (sync-api-run-channel (& channel))]
-        (if (= code 42)
-          (sync-api-run-pair-create)
-          code))]))
+    [(channel_i64.CreateOk channel-owned)
+      (with
+        ([channel channel-owned channel_i64.release])
+        (let
+          [code : i64 (sync-api-run-channel (& channel))]
+          (if (= code 42)
+            (sync-api-run-pair-create)
+            code)))]))
 
 (define (main) : i64
   (cond

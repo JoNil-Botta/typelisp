@@ -1,0 +1,13 @@
+# Safety corpus cases: a match or try on a temporary that holds owners owns them as a let does, so every arm must take its shell over, move its owners out or discharge it; a wildcard or an early return cannot drop them (#10387, #10499).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+temp_enum_match_named_return_reject|check-fail|tests/safety/temp_enum_match_named_return_reject.tl|tests/safety/temp_enum_match_named_return_reject.tl:22:22|error[E0211]: typecheck: cleanup obligation of `value` is not discharged before this return
+temp_enum_match_no_move_ok|run-exit|tests/safety/temp_enum_match_no_move_ok.tl|41|-
+temp_enum_match_parts_ok|run-exit|tests/safety/temp_enum_match_parts_ok.tl|21|-
+temp_enum_match_payload_free_arm_ok|run-exit|tests/safety/temp_enum_match_payload_free_arm_ok.tl|12|-
+temp_enum_match_wildcard_after_variant_ok|run-exit|tests/safety/temp_enum_match_wildcard_after_variant_ok.tl|1|-
+temp_enum_match_wildcard_live_owner_reject|check-fail|tests/safety/temp_enum_match_wildcard_live_owner_reject.tl|tests/safety/temp_enum_match_wildcard_live_owner_reject.tl:22:8|error[E0211]: typecheck: cleanup obligation of this matched value is discharged on only some paths through this match
+temp_enum_match_wildcard_reject|check-fail|tests/safety/temp_enum_match_wildcard_reject.tl|tests/safety/temp_enum_match_wildcard_reject.tl:18:3|error[E0211]: typecheck: cleanup obligation of this matched value is only partly discharged at the end of its let scope
+temp_enum_match_wildcard_return_reject|check-fail|tests/safety/temp_enum_match_wildcard_return_reject.tl|tests/safety/temp_enum_match_wildcard_return_reject.tl:22:18|error[E0211]: typecheck: cleanup obligation of this matched value is not discharged before this return
+temp_enum_match_with_return_ok|run-exit|tests/safety/temp_enum_match_with_return_ok.tl|1|-
+temp_enum_try_ok|run-exit|tests/safety/temp_enum_try_ok.tl|42|-

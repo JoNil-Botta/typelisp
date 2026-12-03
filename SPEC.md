@@ -5022,7 +5022,13 @@ binding is discharged. A `_` arm owes nothing when every variant it receives
 payload hook must still run, so its variant keeps the binding obligated; so
 does a `_` that receives a variant with a non-empty plan, or an arm that
 leaves an `(:owned)` payload unbound, which leaves the binding only partly
-discharged. A sequence may not discard a value that carries an obligation:
+discharged. A `match` or `try` whose scrutinee is a temporary that carries an
+obligation, such as a call's result, holds it in a hidden binding that owns it
+as a `let` binding does, so each arm must take its shell over, move its parts
+out or discharge it; a named or `_` arm cannot drop an owned payload. Nothing
+can use that binding after the match, so an arm whose variant has an empty
+plan discharges it even when no arm moves a payload out. Each arm of `try`
+binds its variant's one payload. A sequence may not discard a value that carries an obligation:
 a non-final form of `begin` (or of a body) with such a value is rejected,
 because nothing would discharge it.
 

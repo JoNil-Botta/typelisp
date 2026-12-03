@@ -1,1 +1,2 @@
 http_redirect_checked_destination_reject|check-fail|tests/safety/http_redirect_checked_destination_reject.tl|-|cannot construct stdlib.net.http_redirect/HttpRedirectCheckedDestination with an opaque field
+http_redirect_approval_reject|check-fail|tests/safety/http_redirect_approval_reject.tl|-|cannot construct stdlib.net.http_redirect/HttpRedirectApproval with an opaque field

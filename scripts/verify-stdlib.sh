@@ -213,6 +213,7 @@ net_idna_x509.tl
 net_windows_socket.tl
 net_windows_udp.tl
 net_windows_winsock.tl
+ssh_auth_policy.tl
 ssh_channel_bodies.tl
 ssh_codec.tl
 ssh_kex.tl
@@ -343,6 +344,8 @@ stdlib/tests/net_tls_transcript_api.tl|42|-|-|-
 stdlib/tests/net_tls_transcript_parity.tl|42|-|-|-
 stdlib/tests/net_tls_wire_encode_reject.tl|134|-|printf:tl: array index out of bounds\n|-
 stdlib/tests/net_url_api.tl|42|-|-|-
+stdlib/tests/ssh_auth_policy_api.tl|42|-|-|-
+stdlib/tests/ssh_auth_policy_reference.tl|42|-|-|-
 stdlib/tests/ssh_codec_api.tl|42|-|-|-
 stdlib/tests/ssh_known_hosts_parse_api.tl|42|-|-|-
 stdlib/tests/ssh_wire_core_api.tl|42|-|-|-

@@ -1248,8 +1248,7 @@
     (cfg
       windows
       (begin
-        (unsafe
-          (thread-windows-switch-to-thread))
+        (thread-windows-switch-to-thread)
         unit)
       (begin
         (unsafe

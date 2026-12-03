@@ -616,10 +616,7 @@
       (cdiag.compiler-diagnostic-primary-span diag)]
     [path : String (cdiag.compiler-diagnostic-span-path span)]
     [text : String
-      (lsp.lsp-source-for-compiler-span
-        fallback-path
-        (owned_view.compiler-owned-shared-view fallback-text)
-        span)]
+      (lsp.lsp-source-for-compiler-span fallback-path fallback-text span)]
     [labels : cdiag.CompilerDiagnosticLabelList
       (cdiag.compiler-diagnostic-secondary-spans diag)]
     [range : json.Json
@@ -1207,10 +1204,7 @@
       (set!
         utf16-ok
         (lsp-completion-context-is?
-          (lsp.lsp-completion-context-at-position
-            (owned_view.compiler-owned-shared-view unicode)
-            0
-            6)
+          (lsp.lsp-completion-context-at-position unicode 0 6)
           1
           8
           6
@@ -1225,20 +1219,11 @@
         middle-missing
         (and
           (lsp-completion-context-missing?
-            (lsp.lsp-completion-context-at-position
-              (owned_view.compiler-owned-shared-view unicode)
-              0
-              1))
+            (lsp.lsp-completion-context-at-position unicode 0 1))
           (lsp-completion-context-missing?
-            (lsp.lsp-completion-context-at-position
-              (owned_view.compiler-owned-shared-view unicode)
-              0
-              7))
+            (lsp.lsp-completion-context-at-position unicode 0 7))
           (lsp-completion-context-missing?
-            (lsp.lsp-completion-context-at-position
-              (owned_view.compiler-owned-shared-view unicode)
-              1
-              0))))
+            (lsp.lsp-completion-context-at-position unicode 1 0))))
       (set!
         crlf-ok
         (lsp-completion-context-is?
@@ -1597,11 +1582,11 @@
       (lsp.lsp-completion-results-insert!
         (&mut capped)
         (lsp-completion-test-candidate
-          (lsp.lsp-str3 "item-" (string.int->string index) "")
+          (string.concat3-borrowed "item-" (string.int->string index) "")
           1
           4
           0
-          (lsp.lsp-str3 "cap-" (string.int->string index) ""))))
+          (string.concat3-borrowed "cap-" (string.int->string index) ""))))
     (and
       (= ordered.len 3)
       (string.eq
@@ -1701,13 +1686,13 @@
       [missing-changes : json.JsonSeq
         (lsp.lsp-rename-append-module-move
           (lsp.lsp-json-list-cons
-            (lsp.lsp-json-object1 "kind" (JsonString "text"))
+            (lsp.lsp-json-obj "kind" (JsonString "text"))
             (json.list-empty))
           Missing)]
       [found-changes : json.JsonSeq
         (lsp.lsp-rename-append-module-move
           (lsp.lsp-json-list-cons
-            (lsp.lsp-json-object1 "kind" (JsonString "text"))
+            (lsp.lsp-json-obj "kind" (JsonString "text"))
             (json.list-empty))
           (Found "/old.tl" "/new.tl"))]
       [missing-count : i64
@@ -1770,10 +1755,8 @@
                     source.module
                     source.explicit-module
                     source.overlay
-                    (lvf.lsp-decl-vec-get
-                      (& decls)
-                      offset
-                      (lsp.lsp-decl-entry-fallback)))))
+                    (lvf.lsp-decl-entry-clone
+                      (lvf.lsp-decl-vec-ref (& decls) offset)))))
               (set! done true))
             (begin
               (-= offset count)
@@ -1788,9 +1771,6 @@
   [state : (& state lvf.LspServerState)]
   [index : i64]) : lvf.LspWorkspaceDeclLookup
   (lsp-workspace-index-declaration-at (& state.workspace) index))
-
-(define (lsp-document-symbols-for-text [text : String]) : json.Json
-  (lsp.lsp-document-symbols-json (lsp.lsp-scan-decls text)))
 
 (define (lsp-typecheck-tool-session-preserves-program-cache-ok?) : bool
   (compiler_load.compiler-load-session-cache-disable-for-test!)
@@ -1886,21 +1866,10 @@
         (= (lsp.lsp-diagnostic-uris-len one) 1)
         (= (lsp.lsp-diagnostic-uris-len duplicate) 1)
         (= (lsp.lsp-diagnostic-uris-len many) 5)
-        (lsp.lsp-diagnostic-uris-contains?
-          (owned_view.compiler-owned-shared-view many)
-          "one")
-        (lsp.lsp-diagnostic-uris-contains?
-          (owned_view.compiler-owned-shared-view many)
-          "five")
-        (not
-          (lsp.lsp-diagnostic-uris-contains?
-            (owned_view.compiler-owned-shared-view many)
-            "missing"))
-        (string.eq
-          (lsp.lsp-diagnostic-uris-get
-            (owned_view.compiler-owned-shared-view many)
-            0)
-          "one")
+        (lsp.lsp-diagnostic-uris-contains? many "one")
+        (lsp.lsp-diagnostic-uris-contains? many "five")
+        (not (lsp.lsp-diagnostic-uris-contains? many "missing"))
+        (string.eq (lsp.lsp-diagnostic-uris-get many 0) "one")
         (string.eq (lsp.lsp-diagnostic-uris-get many 4) "five")))
     (io.panic "lsp diagnostic URI empty/one/many/duplicate smoke failed")))
 
@@ -2041,17 +2010,11 @@
   (if (< search-offset 0)
     ""
     (let
-      [form-start : i64
-        (lsp.lsp-find-form-at-offset
-          (owned_view.compiler-owned-shared-view text)
-          search-offset)]
+      [form-start : i64 (lsp.lsp-find-form-at-offset text search-offset)]
       (if (= form-start -1)
         ""
         (let
-          [form-end : i64
-            (lsp.lsp-find-form-end-at-offset
-              (owned_view.compiler-owned-shared-view text)
-              form-start)]
+          [form-end : i64 (lsp.lsp-find-form-end-at-offset text form-start)]
           (if (= form-end -1)
             ""
             (let
@@ -2775,6 +2738,7 @@
   (let
     [state : lvf.LspServerState (lsp.lsp-server-state-new)]
     [owner : i64 state.owner-arena]
+    [roots : lsp_svec.Vec (lsp_svec.new)]
     (set! state.semantic-cache.source-checks 17)
     (lsp.lsp-frame-memory-install! "" (arena.tl_arena_current))
     (let
@@ -2787,7 +2751,7 @@
             (match (lsp.lsp-handle-message
               message
               state
-              (lsp_svec.new)
+              roots
               (tc.tc-job-state-new))
               [(Exit next)
                 (lsp.lsp-server-state-destroy! next)

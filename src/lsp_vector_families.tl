@@ -20,28 +20,26 @@
 
 (import (vector.vector LspDeclEntry core) as lsp_decl_vec)
 
-(define (lsp-decl-vec-get
-  [decls : (& decls lsp_decl_vec.Vec)]
-  [index : i64]
-  [fallback : LspDeclEntry])
+(define (lsp-decl-entry-clone [entry : (& LspDeclEntry)])
   (:cold) : LspDeclEntry
-  (if (and (>= index 0) (< index (lsp_decl_vec.len decls)))
-    (let
-      [view : (& decls (Slice LspDeclEntry)) (lsp_decl_vec.view decls)]
-      [entry : (& decls LspDeclEntry) (& (array-ref view index))]
-      (LspDeclEntry
-        (string.copy (& entry.kind))
-        (string.copy (& entry.name))
-        entry.name-line
-        entry.name-col
-        entry.name-len
-        entry.form-start-line
-        entry.form-start-col
-        entry.form-end-line
-        entry.form-end-col
-        entry.symbol-kind
-        entry.restricted-constructor?))
-    fallback))
+  (LspDeclEntry
+    (string.copy (& entry.kind))
+    (string.copy (& entry.name))
+    entry.name-line
+    entry.name-col
+    entry.name-len
+    entry.form-start-line
+    entry.form-start-col
+    entry.form-end-line
+    entry.form-end-col
+    entry.symbol-kind
+    entry.restricted-constructor?))
+
+(define (lsp-decl-vec-ref [decls : (& decls lsp_decl_vec.Vec)] [index : i64])
+  (:cold) : (& decls LspDeclEntry)
+  (let
+    [view : (& decls (Slice LspDeclEntry)) (lsp_decl_vec.view decls)]
+    (& (array-ref view index))))
 
 (defenum LspCheckCache
   (LspCheckCacheInvalid)
@@ -238,10 +236,6 @@
   (:cold) : LspCallFrames
   (LspCallFrames (__tl_make-array LspCallFrame 0) 0))
 
-(define (lsp-call-frames-len [frames : (& frames LspCallFrames)])
-  (:cold) : i64
-  frames.len)
-
 (define (lsp-call-frames-get
   [frames : (& frames LspCallFrames)]
   [index : i64]
@@ -260,14 +254,6 @@
     (set! (array-ref frames.slots index) value)
     unit))
 
-(define (lsp-call-frames-copy-range!
-  [dst : (&mut dst (__tl_dyn-array LspCallFrame))]
-  [src : (& src (__tl_dyn-array LspCallFrame))]
-  [count : i64])
-  (:cold) : unit
-  (for [i (iterator.range 0 count)]
-    (set! (array-ref dst i) (array-ref src i))))
-
 (define (lsp-call-frames-grow! [frames : (&mut frames LspCallFrames)])
   (:cold) : unit
   (let
@@ -278,7 +264,8 @@
         (* old-cap 2))]
     [bigger : (__tl_dyn-array LspCallFrame)
       (__tl_make-array LspCallFrame new-cap)]
-    (lsp-call-frames-copy-range! (&mut bigger) (& frames.slots) frames.len)
+    (for [i (iterator.range 0 frames.len)]
+      (set! (array-ref bigger i) (array-ref frames.slots i)))
     (set! frames.slots bigger)))
 
 (define (lsp-call-frames-push!
@@ -297,17 +284,9 @@
     (-= frames.len 1)
     unit))
 
-(define (lsp-call-frames-clear! [frames : (&mut frames LspCallFrames)])
-  (:cold) : unit
-  (set! frames.len 0))
-
 (define (lsp-fold-ranges-new)
   (:cold) : LspFoldRanges
   (LspFoldRanges (__tl_make-array LspFoldRange 0) 0))
-
-(define (lsp-fold-ranges-len [folds : (& folds LspFoldRanges)])
-  (:cold) : i64
-  folds.len)
 
 (define (lsp-fold-ranges-get
   [folds : (& folds LspFoldRanges)]
@@ -327,17 +306,6 @@
     (set! (array-ref folds.slots index) value)
     unit))
 
-(define (lsp-fold-ranges-copy-range!
-  [dst : (&mut dst (__tl_dyn-array LspFoldRange))]
-  [src : (& src (__tl_dyn-array LspFoldRange))]
-  [index : i64]
-  [count : i64])
-  (:cold) : unit
-  (unless
-    (>= index count)
-    (set! (array-ref dst index) (array-ref src index))
-    (lsp-fold-ranges-copy-range! dst src (+ index 1) count)))
-
 (define (lsp-fold-ranges-grow! [folds : (&mut folds LspFoldRanges)])
   (:cold) : unit
   (let
@@ -348,7 +316,8 @@
         (* old-cap 2))]
     [bigger : (__tl_dyn-array LspFoldRange)
       (__tl_make-array LspFoldRange new-cap)]
-    (lsp-fold-ranges-copy-range! (&mut bigger) (& folds.slots) 0 folds.len)
+    (for [i (iterator.range 0 folds.len)]
+      (set! (array-ref bigger i) (array-ref folds.slots i)))
     (set! folds.slots bigger)))
 
 (define (lsp-fold-ranges-push!

@@ -122,14 +122,16 @@ trap 'trap "" HUP INT TERM; cleanup_bg_pids; exit 1' HUP INT TERM
 
 # Phase 1: build the release opt2 compiler concurrently with the independent
 # optimizer inline tests (and, on Windows/standalone runs without a supplied
-# reference assembly, the converged reference @opt1 compile). Both workers stay
-# within the gate's 7680 MiB budget while keeping isolated outputs/workdirs.
+# reference assembly, the converged reference @opt1 compile). All workers use
+# isolated outputs/workdirs; measured 3-way combined peak is ~4.3 GiB RSS
+# (well inside the 7680 MiB gate budget) because the smoke and @opt1 compile
+# finish before the opt2 build reaches its late backend/link peak.
 echo "[opt2-cli-gate] build release opt2 compiler ($NL_BOOTSTRAP_TARGET) alongside optimizer inline tests at opt2"
 if [ "$REFERENCE_SUPPLIED" -eq 1 ]; then
     echo "[opt2-cli-gate] reference: reuse validated build-invariance stage4 src/main @ opt1 assembly"
     echo "[opt2-cli-gate] reference path: $REF_OPT1"
 else
-    echo "[opt2-cli-gate] reference: converged compiler compiles src/main.tl at opt1 (after optimizer inline tests)"
+    echo "[opt2-cli-gate] reference: converged compiler compiles src/main.tl at opt1 concurrently"
 fi
 
 scripts/run-memory-bounded.sh --limit-mib 8192 \
@@ -145,74 +147,49 @@ scripts/run-memory-bounded.sh --limit-mib 8192 \
 _pid_build=$!
 
 (
-    _aux_child=
-    cleanup_aux_child() {
-        if [ -n "$_aux_child" ]; then
-            kill "$_aux_child" 2>/dev/null || true
-            wait "$_aux_child" 2>/dev/null || true
-            _aux_child=
-        fi
-    }
-    trap 'cleanup_aux_child' EXIT
-    trap 'trap "" HUP INT TERM; cleanup_aux_child; exit 1' HUP INT TERM
+    cd "$WORKDIR/work-smoke" &&
+    exec "$COMPILER" test "$ROOT/src/tests/compiler_optimize_smoke.tl" \
+        --stdlib-root "$ROOT/stdlib" \
+        --stdlib-root "$ROOT/src" \
+        --opt-level 2
+) >"$OPTIMIZER_STDOUT" 2>"$OPTIMIZER_STDERR" &
+_pid_smoke=$!
+ACTIVE_BG_PIDS="$_pid_build $_pid_smoke"
 
-    optimizer_status=0
-    (
-        cd "$WORKDIR/work-smoke" &&
-        exec "$COMPILER" test "$ROOT/src/tests/compiler_optimize_smoke.tl" \
-            --stdlib-root "$ROOT/stdlib" \
-            --stdlib-root "$ROOT/src" \
-            --opt-level 2
-    ) >"$OPTIMIZER_STDOUT" 2>"$OPTIMIZER_STDERR" &
-    _aux_child=$!
-    wait "$_aux_child" || optimizer_status=$?
-    _aux_child=
-    printf '%s\n' "$optimizer_status" > "$WORKDIR/optimizer.status"
-    [ "$optimizer_status" -eq 0 ] || exit "$optimizer_status"
-    if [ "$REFERENCE_SUPPLIED" -eq 0 ]; then
-        ref_status=0
-        "$COMPILER" compile src/main.tl \
-            -o "$REF_OPT1" \
-            --target "$NL_BOOTSTRAP_TARGET" \
-            $(native_target_cfg_args) \
-            --opt-level 1 \
-            --stdlib-root stdlib \
-            --stdlib-root src \
-            --no-prebuilt-stdlib \
-            >"$REF_STDOUT" 2>"$REF_STDERR" &
-        _aux_child=$!
-        wait "$_aux_child" || ref_status=$?
-        _aux_child=
-        printf '%s\n' "$ref_status" > "$WORKDIR/ref.status"
-        [ "$ref_status" -eq 0 ] || exit "$ref_status"
-    fi
-) &
-_pid_aux=$!
-ACTIVE_BG_PIDS="$_pid_build $_pid_aux"
+_pid_ref=
+if [ "$REFERENCE_SUPPLIED" -eq 0 ]; then
+    "$COMPILER" compile src/main.tl \
+        -o "$REF_OPT1" \
+        --target "$NL_BOOTSTRAP_TARGET" \
+        $(native_target_cfg_args) \
+        --opt-level 1 \
+        --stdlib-root stdlib \
+        --stdlib-root src \
+        --no-prebuilt-stdlib \
+        >"$REF_STDOUT" 2>"$REF_STDERR" &
+    _pid_ref=$!
+    ACTIVE_BG_PIDS="$ACTIVE_BG_PIDS $_pid_ref"
+fi
 
 _rc_build=0
-_rc_aux=0
+_rc_smoke=0
+_rc_ref=0
 wait "$_pid_build" || _rc_build=$?
-wait "$_pid_aux" || _rc_aux=$?
+wait "$_pid_smoke" || _rc_smoke=$?
+if [ -n "$_pid_ref" ]; then
+    wait "$_pid_ref" || _rc_ref=$?
+fi
 ACTIVE_BG_PIDS=
 
-optimizer_status=$(cat "$WORKDIR/optimizer.status" 2>/dev/null || printf '1')
-if [ "$optimizer_status" -ne 0 ]; then
+if [ "$_rc_smoke" -ne 0 ]; then
     print_log_pair \
-        "opt2 optimizer inline tests failed (status $optimizer_status)" \
+        "opt2 optimizer inline tests failed (status $_rc_smoke)" \
         "$OPTIMIZER_STDOUT" \
         "$OPTIMIZER_STDERR"
     exit 1
 fi
-if [ "$REFERENCE_SUPPLIED" -eq 0 ]; then
-    ref_status=$(cat "$WORKDIR/ref.status" 2>/dev/null || printf '1')
-    if [ "$ref_status" -ne 0 ]; then
-        print_log_pair "opt2-cli-gate reference compile failed" "$REF_STDOUT" "$REF_STDERR"
-        exit 1
-    fi
-fi
-if [ "$_rc_aux" -ne 0 ]; then
-    echo "[opt2-cli-gate] auxiliary worker failed (status $_rc_aux)" >&2
+if [ "$REFERENCE_SUPPLIED" -eq 0 ] && [ "$_rc_ref" -ne 0 ]; then
+    print_log_pair "opt2-cli-gate reference compile failed (status $_rc_ref)" "$REF_STDOUT" "$REF_STDERR"
     exit 1
 fi
 if [ "$_rc_build" -ne 0 ]; then

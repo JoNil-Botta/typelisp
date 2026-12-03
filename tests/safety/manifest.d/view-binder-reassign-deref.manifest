@@ -1,0 +1,15 @@
+# Safety corpus cases: a reassigned view binder of a payload matched through `&mut` is one place whether it is borrowed whole (`(& p)`) or dereferenced (`(&mut p)`, a write through a call): by the path, its own place where a reassignment reaches and its view where its binding does (`normalize-view-own!`, #10506), whether or not its struct has field places here. The accepted twins have the conflicting loan dead or every path reassigned.
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+view_reassign_deref_call_write_reject|check-fail|tests/safety/view_reassign_deref_call_write_reject.tl|tests/safety/view_reassign_deref_call_write_reject.tl:49:28|error[E0207]: typecheck: cannot mutably borrow borrowed place `p`
+view_reassign_deref_cond_call_write_reject|check-fail|tests/safety/view_reassign_deref_cond_call_write_reject.tl|tests/safety/view_reassign_deref_cond_call_write_reject.tl:51:28|error[E0207]: typecheck: cannot mutably borrow borrowed place `p`
+view_reassign_deref_cond_mut_om_read_reject|check-fail|tests/safety/view_reassign_deref_cond_mut_om_read_reject.tl|tests/safety/view_reassign_deref_cond_mut_om_read_reject.tl:51:13|error[E0207]: typecheck: cannot mutably borrow borrowed place `om`
+view_reassign_deref_cond_mut_then_call_shared_reject|check-fail|tests/safety/view_reassign_deref_cond_mut_then_call_shared_reject.tl|tests/safety/view_reassign_deref_cond_mut_then_call_shared_reject.tl:50:24|error[E0207]: typecheck: cannot immutably borrow mutably borrowed place `p`
+view_reassign_deref_let_mut_call_write_reject|check-fail|tests/safety/view_reassign_deref_let_mut_call_write_reject.tl|tests/safety/view_reassign_deref_let_mut_call_write_reject.tl:48:14|error[E0207]: typecheck: cannot mutably borrow borrowed place `p`
+view_reassign_deref_let_mut_no_write_reject|check-fail|tests/safety/view_reassign_deref_let_mut_no_write_reject.tl|tests/safety/view_reassign_deref_let_mut_no_write_reject.tl:48:14|error[E0207]: typecheck: cannot mutably borrow borrowed place `p`
+view_reassign_deref_loop_call_write_reject|check-fail|tests/safety/view_reassign_deref_loop_call_write_reject.tl|tests/safety/view_reassign_deref_loop_call_write_reject.tl:50:28|error[E0207]: typecheck: cannot mutably borrow borrowed place `p`
+view_reassign_deref_mut_dead_ok|check-ok|tests/safety/view_reassign_deref_mut_dead_ok.tl|-|-
+view_reassign_deref_mut_om_read_ok|check-ok|tests/safety/view_reassign_deref_mut_om_read_ok.tl|-|-
+view_reassign_deref_mut_then_call_shared_reject|check-fail|tests/safety/view_reassign_deref_mut_then_call_shared_reject.tl|tests/safety/view_reassign_deref_mut_then_call_shared_reject.tl:48:24|error[E0207]: typecheck: cannot immutably borrow mutably borrowed place `p`
+view_reassign_deref_mut_then_shared_reject|check-fail|tests/safety/view_reassign_deref_mut_then_shared_reject.tl|tests/safety/view_reassign_deref_mut_then_shared_reject.tl:48:14|error[E0207]: typecheck: cannot immutably borrow mutably borrowed place `p`
+view_reassign_deref_shared_dead_call_write_ok|check-ok|tests/safety/view_reassign_deref_shared_dead_call_write_ok.tl|-|-

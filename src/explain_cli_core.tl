@@ -1655,6 +1655,23 @@ See also:
       (DiagnosticExplainDetailed (diagnostic-explain-e0609))]
     [(diagnostic-explain-ascii-case-eq code "E0610")
       (DiagnosticExplainDetailed (diagnostic-explain-e0610))]
+    [(diagnostic-explain-ascii-case-eq code "E0900")
+      (DiagnosticExplainDetailed
+        "E0900: error limit reached
+
+Description:
+    Parsing stopped after reporting 50 errors in this compilation root.
+
+Minimal failing example:
+    A file containing 51 separate top-level forms of the shape `(define)`
+    reaches the limit before the parser reads the last form.
+
+Fix:
+    Correct the reported errors and check the file again.
+
+See also:
+    E0103 (malformed form).
+")]
     [else DiagnosticExplainUnknown]))
 
 (define (diagnostic-explain-print-registry-row [index : i64])

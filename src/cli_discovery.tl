@@ -189,6 +189,21 @@
 
 (define (excluded-options [command : (& str)] [arg : (& str)]) : String
   (cond
+    [(string.eq command "lint")
+      (cond
+        [(string.eq arg "--check")
+          "--baseline --generate-baseline --baseline-ratchet --baseline-root --baseline-package --baseline-generated"]
+        [(string.eq arg "--generate-baseline")
+          "--check --baseline --generate-baseline --baseline-ratchet"]
+        [(string.eq arg "--baseline") "--check --baseline --generate-baseline"]
+        [(string.eq arg "--baseline-ratchet") "--check --generate-baseline"]
+        [(or
+            (string.eq arg "--baseline-root")
+            (string.eq arg "--baseline-generated")
+            (string.eq arg "--baseline-package"))
+          "--check"]
+        [(not (cli.cli-flag? arg)) "--manifest-path --profile --release"]
+        [else ""])]
     [(and (string.eq command "test") (string.eq arg "--list"))
       "--list --check --combined --prefix-cache-stats"]
     [(and (string.eq command "test") (string.eq arg "--check"))
@@ -211,7 +226,6 @@
     [(not (cli.cli-flag? arg))
       (cond
         [(string.eq command "fmt") "--manifest-path"]
-        [(string.eq command "lint") "--manifest-path --profile --release"]
         [(string.eq command "clean") "--manifest-path --experiments"]
         [(string.eq command "config")
           "--manifest-path --profile --release --deps-only --locked --update-lock"]

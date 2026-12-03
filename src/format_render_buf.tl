@@ -19,11 +19,12 @@
 ;; `string-from-bytes`, with no per-fragment allocation.
 (defstruct FmtRenderBuf
   (data (__tl_dyn-array u8))
-  (len i64))
+  (len i64)
+  (line-comment bool))
 
 (define (fmt-render-buf-new)
   (:cold) : FmtRenderBuf
-  (FmtRenderBuf (__tl_make-array u8 1024) 0))
+  (FmtRenderBuf (__tl_make-array u8 1024) 0 false))
 
 (define (fmt-render-buf-reserve [buf : (&mut buf FmtRenderBuf)] [needed : i64])
   (:cold) : unit
@@ -66,6 +67,46 @@
             slen))
         (set! buf.len (+ base slen))))))
 
+;; A form-specific separator may already have emitted indentation or a blank
+;; line. Only separators can occur between a trailing comment and its token.
+(define (render-comment-into!
+  [buf : (&mut FmtRenderBuf)]
+  [text : String]
+  [trailing : bool]
+  [indent : i64]
+  [col : i64])
+  (:cold) : i64
+  (let
+    [width : i64 (string.string-length text)]
+    [end : i64 buf.len]
+    [out : i64 col]
+    [new-line : bool false]
+    (while (> end 0)
+      (let
+        [byte : u8 (array-ref buf.data (- end 1))]
+        (if (= byte (cast '\n' : u8))
+          (set! new-line true)
+          (unless (= byte (cast ' ' : u8)) (break)))
+        (-= end 1)))
+    (if trailing
+      (let
+        [start : i64 end]
+        (while (and
+          (> start 0)
+          (!= (array-ref buf.data (- start 1)) (cast '\n' : u8)))
+          (-= start 1))
+        (set! buf.len end)
+        (fmt-render-buf-append buf " ")
+        (set! out (+ (- end start) 1)))
+      (when
+        (and (> end 0) (not new-line))
+        (set! buf.len end)
+        (render-newline-into! buf indent)
+        (set! out indent)))
+    (fmt-render-buf-append buf text)
+    (set! buf.line-comment true)
+    (+ out width)))
+
 (define (fmt-render-buf-string [buf : FmtRenderBuf])
   (:cold) : String
   (let
@@ -78,5 +119,6 @@
 ;; Append a newline plus `indent` spaces to the buffer in place.
 (define (render-newline-into! [buf : (&mut buf FmtRenderBuf)] [indent : i64])
   (:cold) : unit
+  (set! buf.line-comment false)
   (fmt-render-buf-append buf "\n")
   (fmt-render-buf-append buf (spaces indent)))

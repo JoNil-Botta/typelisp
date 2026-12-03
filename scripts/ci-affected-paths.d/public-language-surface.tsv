@@ -1,0 +1,16 @@
+path	required	advisory	reason
+tools/public-language-surface/*	stage2-public-language-surface	@corpus	Checked public-language policy, inspector and admission evidence.
+scripts/check-public-language-surface.sh	stage2-public-language-surface	-	Builds the inspector and verifies policy drift and admission.
+docs/public-language-surface.md	stage2-public-language-surface	@docs	Documents the inventory consumed by the verifier.
+src/compiler_builtin_ids*.tl	stage2-public-language-surface	@compiler	Builtin slots, ordinary unsafe fallback and private intrinsic classifier.
+src/compiler_parse*.tl	stage2-public-language-surface	@compiler	Parser-owned recognition tables and prelude declaration shapes.
+src/compiler_typecheck*.tl	stage2-public-language-surface	@compiler	Unsafe context handlers and late builtin dispatch.
+src/lsp_frame*.tl	stage2-public-language-surface	@compiler	Language completion labels.
+stdlib/core_macro*.tl	stage2-public-language-surface	@stdlib	Implicit macro prelude parsed by the inspector.
+stdlib/runtime*.tl	stage2-public-language-surface	@stdlib	Runtime prelude parsed for both targets.
+SPEC.m*	stage2-public-language-surface	@docs	Validates numbered normative sections and contributor decision evidence.
+src/compiler_target_cfg*.tl	stage2-public-language-surface	@compiler	The compiler selects the prelude declarations available on each target.
+src/compiler_load*.tl	stage2-public-language-surface	@compiler	Names of the runtime and macro prelude roots.
+src/compiler_symbols*.tl	stage2-public-language-surface	@compiler	Declaration identity projection used for both prelude targets.
+src/tests/compiler_typecheck*tests.tl	stage2-public-language-surface	@compiler	Positive controls for typechecker and diagnostic decision evidence.
+src/format_tests.tl	stage2-public-language-surface	@compiler	Positive control for formatter decision evidence.

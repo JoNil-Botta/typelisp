@@ -9,6 +9,8 @@ run reference man
 stdout contains .TH TYPELISP 1
 stdout contains .SH compile
 stdout contains --backend-mode
+stdout contains --baseline-ratchet
+stdout contains --suite-timeout-ms
 
 case discovery-shells
 each bash zsh fish powershell
@@ -47,6 +49,45 @@ stdout not-contains json-telemetry
 case discovery-manifests
 sh mkdir -p "{{dir}}/pkgs/leaf" "{{dir}}/pkgs/.hidden" "{{dir}}/pkgs/absent" && touch "{{dir}}/pkgs/leaf/typelisp.pkg" "{{dir}}/pkgs/.hidden/typelisp.pkg" "{{dir}}/pkgs/typelisp.pkg"
 sh cd "{{dir}}/pkgs" && "{{compiler}}" __complete --prefix= build --manifest-path > manifests && printf 'typelisp.pkg\nleaf/typelisp.pkg\n' > expected && cmp expected manifests
+
+case discovery-lint-baseline
+run lint --help
+stderr contains --generate-baseline <file>
+stderr contains --baseline <file>
+stderr contains --baseline-ratchet <report|stale>
+stderr contains --baseline-root <dir>
+stderr contains --baseline-package <name>
+stderr contains --baseline-generated <path>
+run __complete --prefix= lint sample.tl --baseline debt.jsonl --baseline-ratchet
+stdout contains report
+stdout contains stale
+run __complete --prefix=-- lint --baseline debt.jsonl
+stdout contains --baseline-ratchet
+stdout not-contains --generate-baseline
+stdout not-contains --check
+run lint --baseline debt.jsonl --generate-baselin
+exit nonzero
+stderr not-contains Did you mean
+run __complete --prefix=-- lint --generate-baseline debt.jsonl --baseline-generated first.tl
+stdout contains --baseline-generated
+stdout not-contains --baseline-ratchet
+stdout not-contains --check
+run __complete --prefix=--baseline lint --check
+stdout empty
+run __complete --prefix=--baseline config show
+stdout empty
+
+case discovery-test-execution
+run test --help
+stderr contains --isolation <process|in-process>
+stderr contains --timeout-ms <N>
+stderr contains --suite-timeout-ms <N>
+stderr contains --show-output <failures|all|none>
+stderr contains --fail-fast
+run __complete --prefix=in test --isolation
+stdout contains in-process
+run __complete --prefix=fail test --show-output
+stdout contains failures
 
 case discovery-boundaries
 run __complete --prefix=-- run file.tl

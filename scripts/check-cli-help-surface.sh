@@ -42,6 +42,7 @@ expand expand
 explain explain
 format fmt
 inspect inspect
+lint lint
 repl repl
 run run
 scaffold new
@@ -52,7 +53,10 @@ test test'
 # literals, and the entries of its cli_option spec tables (strings such as
 # "--debug|-g|--backtrace --target <target>"). Comment lines are skipped.
 parsed_flags() {
-    grep -v '^[[:space:]]*;' "$1" 2>/dev/null | grep -o '[" |]--[a-z][a-z0-9-]*' | cut -c2- | sort -u
+    case "$1" in
+        */lint_driver_core.tl) sed -n '/^(define (lint-cli-options)/,/^(define (selfhost-lint-config-from/p' "$1" ;;
+        *) cat "$1" ;;
+    esac | grep -v '^[[:space:]]*;' | grep -o '[" |]--[a-z][a-z0-9-]*' | cut -c2- | sort -u
 }
 
 # Read the help body up to the next top-level define. With an omitted flag,
@@ -88,6 +92,7 @@ check_surface() {
     echo "$COMMANDS" | while IFS=' ' read -r core help_name; do
         [ -n "$core" ] || continue
         _source="src/${core}_cli_core.tl"
+        [ "$core" != lint ] || _source=src/lint_driver_core.tl
         [ -f "$_source" ] || continue
         _block=$(help_source "$_main" "$help_name")
         if [ -z "$_block" ]; then

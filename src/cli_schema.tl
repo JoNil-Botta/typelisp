@@ -381,13 +381,19 @@ Summary:
     "Lint source files or a package"
     ""
     "Usage:
-    typelisp lint [<file.tl>...] [--check] [--format <rich|flat>] [--deprecated-string-concat] [--redundant-function-name] [--redundant-begin] [--prefer-dotted-field] [--name-case] [--manifest-path <typelisp.pkg>] [--profile dev|release] [--release] [--target <target>] [--cfg <name>...] [--stdlib-root <dir>...] [--extra-tli <file>...]
+    typelisp lint [<file.tl>...] [--check | --baseline <file> | --generate-baseline <file>] [--format <rich|flat>] [--deprecated-string-concat] [--redundant-function-name] [--redundant-begin] [--prefer-dotted-field] [--name-case] [--manifest-path <typelisp.pkg>] [--profile dev|release] [--release] [--target <target>] [--cfg <name>...] [--stdlib-root <dir>...] [--extra-tli <file>...] [--baseline-ratchet <report|stale>] [--baseline-root <dir>] [--baseline-package <name>] [--baseline-generated <path>...]
 
 Summary:
     Lint source files or every source in a package.
 "
     "    --message-format <human|json>\t  Write versioned NDJSON events to stdout in json mode
-    --check\t                        Exit non-zero when lint findings are present
+    --generate-baseline <file>\t      Write a baseline artifact for this source set
+    --baseline <file>\t               Check findings against a baseline artifact
+    --baseline-ratchet <report|stale>\t  With --baseline, report stale entries (default) or fail on them
+    --baseline-root <dir>\t           Use this directory as the source path root
+    --baseline-package <name>\t       Set the portable package identity
+    --baseline-generated <path>\t     Mark a package-relative source as generated (repeatable)
+    --check\t                        Exit non-zero for findings (incompatible with an active baseline)
     --format <rich|flat>\t           Rich source diagnostics (default) or stable line output
     --deprecated-string-concat\t     Enable staged string concat deprecation lint
     --redundant-function-name\t      Enable staged redundant module-prefix lint
@@ -521,7 +527,12 @@ Summary:
     --seed <u64>\t                   Replay `--shuffle` with an unsigned 64-bit decimal seed
     --list\t                         List selected test names, locations, and states without running them
     --batch <file>\t                 Read newline-separated inline-test input paths; runs them unless --check
-    --combined\t                     Compile a --batch run into one dispatched harness and run each file in its own subprocess
+    --combined\t                     Compile a --batch run into one dispatched harness
+    --isolation <process|in-process>\t  Run one child per case (default) or one suite per source
+    --timeout-ms <N>\t               Per-case deadline in process mode (default 60000)
+    --suite-timeout-ms <N>\t         Deadline for the whole inline test invocation
+    --show-output <failures|all|none>\t  Show captured test streams (default failures)
+    --fail-fast\t                    Stop launching cases after the first unexpected failure
     --prefix-cache-stats\t           Print typecheck prefix-cache stats for a batch
     --manifest-path <file>\t         Defaults to nearest typelisp.pkg upward when no file is provided
     --profile dev|release\t          Package profile (default dev)

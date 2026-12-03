@@ -11,12 +11,14 @@
 (define (main) : i64
   (match (pairs.create 1)
     [(pairs.CreateErr _) 1]
-    [(pairs.CreateOk channel)
-      (let
-        [msg : Pair (Pair 20 22)]
-        [sent : pairs.SendResult (pairs.send (& channel) msg)]
-        [after : i64 msg.left]
-        (match sent
-          [(pairs.SendOk) after]
-          [(pairs.SendCommittedPoisoned) after]
-          [(pairs.SendErr _ _) 2]))]))
+    [(pairs.CreateOk channel-owned)
+      (with
+        ([channel channel-owned pairs.release])
+        (let
+          [msg : Pair (Pair 20 22)]
+          [sent : pairs.SendResult (pairs.send (& channel) msg)]
+          [after : i64 msg.left]
+          (match sent
+            [(pairs.SendOk) after]
+            [(pairs.SendCommittedPoisoned) after]
+            [(pairs.SendErr _ _) 2])))]))

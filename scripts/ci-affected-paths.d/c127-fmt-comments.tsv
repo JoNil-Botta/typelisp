@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/format_golden/body_arms.expected	stage2-public-tool-affected-map,stage2-public-tool-cli-transcripts-1,stage2-public-tool-cli-transcripts-2,stage2-public-tool-cli-transcripts-3,stage2-public-tool-corpora	@corpus	The public formatter golden transcript compares rewritten match arms with this file.

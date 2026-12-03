@@ -1,0 +1,5 @@
+# The frame grant has no readable owner, its native emission adapter requires
+# unsafe, and an owned provider credential cannot be formatted as Debug.
+http_auth_offer_opaque_reject|check-fail|tests/safety/http_auth_offer_opaque_reject.tl|-|cannot access a private field of stdlib.net.http_auth_wire/SensitiveOffer
+http_auth_emit_safe_reject|check-fail|tests/safety/http_auth_emit_safe_reject.tl|-|emit-offer requires unsafe context
+http_auth_credential_debug_reject|check-fail|tests/safety/http_auth_credential_debug_reject.tl|-|format: Debug is not implemented for nominal type

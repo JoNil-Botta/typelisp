@@ -50,6 +50,18 @@
   `(unsafe
     (ptr-read (ptr-addr-of ,place))))
 
+(defmacro (lsp-str3 [args : String ...]) : String
+  `(cat.str-cat ,@args))
+
+(defmacro (lsp-str4 [args : String ...]) : String
+  `(cat.str-cat ,@args))
+
+(defmacro (lsp-str5 [args : String ...]) : String
+  `(cat.str-cat ,@args))
+
+(defmacro (lsp-str7 [args : String ...]) : String
+  `(cat.str-cat ,@args))
+
 (define (lsp-read-file-text-or [path : (& source str)] [fallback : String])
   (:cold) : String
   (byte_buf.to-string (io.read-file-or path (byte_buf.from-string fallback))))
@@ -722,10 +734,6 @@
   (:cold) : json.Json
   (JsonArray (box items)))
 
-(define (lsp-json-rpc-member [rest : json.JsonMemberSeq])
-  (:cold) : json.JsonMemberSeq
-  (lsp-json-member "jsonrpc" (JsonString "2.0") rest))
-
 ;; Build a JSON object from alternating key/value operands, in order.
 (defmacro (lsp-json-obj [args : Expr ...]) : Expr
   (let
@@ -740,6 +748,12 @@
           ,members))
       (-= index 2))
     `(json.JsonObject (box ,members))))
+
+(defmacro (lsp-json-object1 [args : Expr ...]) : Expr
+  `(lsp-json-obj ,@args))
+
+(defmacro (lsp-json-object2 [args : Expr ...]) : Expr
+  `(lsp-json-obj ,@args))
 
 (define (lsp-json-field-ref [value : (& value json.Json)] [key : (& key str)])
   (:cold) : (LspJsonFieldRef value)
@@ -3025,6 +3039,22 @@
   false)
 
 (define (lsp-code-action-find-diagnostic-from
+  [items : json.JsonSeq]
+  [request-range : json.Json]
+  [version : i64]
+  [kind : String]
+  [wanted-index : i64]
+  [index : i64])
+  (:cold) : LspJsonValue
+  (lsp-code-action-find-diagnostic-from-ref
+    (& items)
+    (& request-range)
+    version
+    kind
+    wanted-index
+    index))
+
+(define (lsp-code-action-find-diagnostic-from-ref
   [items : (& json.JsonSeq)]
   [request-range : (& json.Json)]
   [version : i64]
@@ -3047,7 +3077,7 @@
                 wanted-index)
               (lsp-code-action-ranges-intersect? request-range diagnostic-range))
               (Found diagnostic)
-              (lsp-code-action-find-diagnostic-from
+              (lsp-code-action-find-diagnostic-from-ref
                 items
                 request-range
                 version
@@ -3055,7 +3085,7 @@
                 wanted-index
                 (+ index 1)))]
           [(JsonMissing)
-            (lsp-code-action-find-diagnostic-from
+            (lsp-code-action-find-diagnostic-from-ref
               items
               request-range
               version
@@ -3352,7 +3382,7 @@
           (cdiag.compiler-diagnostic-fixes (& diagnostic))]
         (unless
           (not (string.eq diagnostic-uri uri))
-          (match (lsp-code-action-find-diagnostic-from
+          (match (lsp-code-action-find-diagnostic-from-ref
             context-diagnostics
             request-range
             version
@@ -3509,7 +3539,7 @@
             (owned_view.compiler-owned-shared-view finding)
             index))
           acc
-          (match (lsp-code-action-find-diagnostic-from
+          (match (lsp-code-action-find-diagnostic-from-ref
             (& context-diagnostics)
             (& request-range)
             version
@@ -4514,6 +4544,14 @@
 (define (lsp-resolve-import-target-at
   [text : (& text str)]
   [path : (& str)]
+  [stdlib-roots : lsp_svec.Vec]
+  [operand-start : i64])
+  (:cold) : LspImportTarget
+  (lsp-resolve-import-target-at-ref text path (& stdlib-roots) operand-start))
+
+(define (lsp-resolve-import-target-at-ref
+  [text : (& text str)]
+  [path : (& str)]
   [stdlib-roots : (& lsp_svec.Vec)]
   [operand-start : i64])
   (:cold) : LspImportTarget
@@ -4601,7 +4639,7 @@
                 (let
                   [operand-start : i64
                     (source_text.source-text-skip-space text kw-end n)]
-                  (match (lsp-resolve-import-target-at
+                  (match (lsp-resolve-import-target-at-ref
                     text
                     (& path)
                     stdlib-roots
@@ -7388,7 +7426,7 @@
                 (let
                   [operand-start : i64
                     (source_text.source-text-skip-space text kw-end n)]
-                  (match (lsp-resolve-import-target-at
+                  (match (lsp-resolve-import-target-at-ref
                     text
                     (& path)
                     stdlib-roots
@@ -8514,6 +8552,12 @@
 ;; stale unopened entry once; a warm call performs fingerprint validation but
 ;; reports zero source checks and retains the same bounded owners.
 (define (lsp-server-state-refresh-semantic-cache
+  [state : (& state lvf.LspServerState)]
+  [stdlib-roots : lsp_svec.Vec])
+  (:cold) : lvf.LspServerState
+  (lsp-server-state-refresh-semantic-cache-ref state (& stdlib-roots)))
+
+(define (lsp-server-state-refresh-semantic-cache-ref
   [state : (& state lvf.LspServerState)]
   [stdlib-roots : (& lsp_svec.Vec)])
   (:cold) : lvf.LspServerState
@@ -10078,7 +10122,11 @@
     (lsp-server-state-finish-swap state draft owner previous)))
 
 ;; Helper: extract document from params
-(define (lsp-get-document
+(define (lsp-get-document [params : json.Json] [docs : lsp_document_vec.Vec])
+  (:cold) : LspDocumentLookup
+  (lsp-get-document-ref (& params) docs))
+
+(define (lsp-get-document-ref
   [params : (& json.Json)]
   [docs : lsp_document_vec.Vec])
   (:cold) : LspDocumentLookup
@@ -12058,7 +12106,9 @@
   [docs : lsp_document_vec.Vec]
   [base-message : String])
   (:cold) : LspDocumentHandleResult
-  (match (lsp-get-document params (owned_view.compiler-owned-shared-view docs))
+  (match (lsp-get-document-ref
+    params
+    (owned_view.compiler-owned-shared-view docs))
     [(Found _ text _)
       (match (json.object-get-value-owned-ref params "position")
         [(JsonFound position)
@@ -12290,7 +12340,9 @@
   [stdlib-roots : lsp_svec.Vec]
   [cfgs : sym_i64_env.SymI64Env])
   (:cold) : LspDocumentHandleResult
-  (match (lsp-get-document params (owned_view.compiler-owned-shared-view docs))
+  (match (lsp-get-document-ref
+    params
+    (owned_view.compiler-owned-shared-view docs))
     [(Found path text _)
       (match (json.object-get params "position")
         [(JsonFound position)
@@ -12578,7 +12630,9 @@
   [cfgs : sym_i64_env.SymI64Env]
   [project : (& compiler_check_core.CompilerCheckSourceProject)])
   (:cold) : LspDocumentHandleResult
-  (match (lsp-get-document params (owned_view.compiler-owned-shared-view docs))
+  (match (lsp-get-document-ref
+    params
+    (owned_view.compiler-owned-shared-view docs))
     [(Found path text _)
       (match (json.object-get params "position")
         [(JsonFound position)
@@ -13309,7 +13363,7 @@
   [params : json.Json]
   [docs : lsp_document_vec.Vec])
   (:cold) : unit
-  (match (lsp-get-document params docs)
+  (match (lsp-get-document-ref params docs)
     [(Found _ text _)
       (lsp-write-response id (lsp-json-array (lsp-folding-ranges-in-text text)))]
     [(Missing) (lsp-write-response id (lsp-json-array (json.list-empty)))]))
@@ -13771,7 +13825,7 @@
     (if (= query.completeness 1)
       (let
         [refreshed : lvf.LspServerState
-          (lsp-server-state-refresh-semantic-cache state stdlib-roots)]
+          (lsp-server-state-refresh-semantic-cache-ref state stdlib-roots)]
         [refreshed-query : LspWorkspaceSemanticQuery
           (lsp-workspace-semantic-query
             (& refreshed)
@@ -13985,7 +14039,7 @@
                       (if (= query.completeness 1)
                         (let
                           [refreshed : lvf.LspServerState
-                            (lsp-server-state-refresh-semantic-cache
+                            (lsp-server-state-refresh-semantic-cache-ref
                               state
                               stdlib-roots)]
                           [refreshed-query : LspWorkspaceSemanticQuery
@@ -14725,6 +14779,13 @@
 ;; parser, document, check, and transport state lives in a destroyable arena.
 (define (lsp-frame-run-transcript
   [input : (& input str)]
+  [stdlib-roots : lsp_svec.Vec]
+  [prefix-cache-stats : bool])
+  (:cold) : LspTranscriptResult
+  (lsp-frame-run-transcript-ref input (& stdlib-roots) prefix-cache-stats))
+
+(define (lsp-frame-run-transcript-ref
+  [input : (& input str)]
   [stdlib-roots : (& lsp_svec.Vec)]
   [prefix-cache-stats : bool])
   (:cold) : LspTranscriptResult
@@ -14940,7 +15001,7 @@
               [input : String
                 (byte_buf.to-string (io.read-file entry.input-path))]
               [result : LspTranscriptResult
-                (lsp-frame-run-transcript
+                (lsp-frame-run-transcript-ref
                   (& input)
                   stdlib-roots
                   prefix-cache-stats)]
@@ -15316,7 +15377,9 @@
   [params : json.Json]
   [docs : lsp_document_vec.Vec])
   (:cold) : LspDocumentHandleResult
-  (match (lsp-get-document params (owned_view.compiler-owned-shared-view docs))
+  (match (lsp-get-document-ref
+    params
+    (owned_view.compiler-owned-shared-view docs))
     [(Found path text _)
       (match (lsp-json-string-field params "oldText")
         [(Ok old-text)

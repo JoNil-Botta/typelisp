@@ -1772,6 +1772,30 @@
   [index : i64]) : lvf.LspWorkspaceDeclLookup
   (lsp-workspace-index-declaration-at (& state.workspace) index))
 
+(define (lsp-document-symbols-for-text [text : String]) : json.Json
+  (let
+    [decls : lsp_decl_vec.Vec (lsp.lsp-scan-decls (& text))]
+    [count : i64 (lsp_decl_vec.len (& decls))]
+    [items : json.JsonSeq (json.list-empty)]
+    (for [i (iterator.range 0 count)]
+      (let
+        [entry : (& decls lvf.LspDeclEntry)
+          (lvf.lsp-decl-vec-ref (& decls) (- count (+ i 1)))]
+        (set!
+          items
+          (json.list-cons
+            (lsp.lsp-json-obj
+              "name"
+              (JsonString (string.copy (& entry.name)))
+              "kind"
+              (lsp.lsp-json-number entry.symbol-kind)
+              "range"
+              (lsp.lsp-decl-entry-form-range-json entry)
+              "selectionRange"
+              (lsp.lsp-decl-selection-range-json entry))
+            items))))
+    (lsp.lsp-json-array items)))
+
 (define (lsp-typecheck-tool-session-preserves-program-cache-ok?) : bool
   (compiler_load.compiler-load-session-cache-disable-for-test!)
   (compiler_load.compiler-load-session-cache-enable!)

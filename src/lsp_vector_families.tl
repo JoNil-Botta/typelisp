@@ -41,6 +41,15 @@
     [view : (& decls (Slice LspDeclEntry)) (lsp_decl_vec.view decls)]
     (& (array-ref view index))))
 
+(define (lsp-decl-vec-get
+  [decls : (& decls lsp_decl_vec.Vec)]
+  [index : i64]
+  [fallback : LspDeclEntry])
+  (:cold) : LspDeclEntry
+  (if (and (>= index 0) (< index (lsp_decl_vec.len decls)))
+    (lsp-decl-entry-clone (lsp-decl-vec-ref decls index))
+    fallback))
+
 (defenum LspCheckCache
   (LspCheckCacheInvalid)
   (LspCheckCacheOk)

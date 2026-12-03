@@ -1,4 +1,4 @@
-;; A generated struct field of a cleanup-owning type needs :owned.
+;; A generated struct field of a cleanup-owning type needs a cleanup struct.
 (defmacro (cleanup-field [T : type (:kind i64 struct)]) : Module
   (let
     [module-name : Expr

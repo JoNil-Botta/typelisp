@@ -13,6 +13,7 @@
 (import compiler_parallel_move as pmove)
 (import compiler_ast_types as ast)
 (import compiler_intern as ci)
+(import compiler_builtin_ids as cbi)
 (import stdlib.io)
 (import stdlib.comptime)
 (import stdlib.string)
@@ -12266,6 +12267,124 @@
   (test.assert-true
     (compiler-reg-tail-call-clobber-ok?)
     "coalesced call-argument blockers revoke ABI pins on both targets without disabling parallel shuffles"))
+
+;; ---------------------------------------------------------------------------
+;; Runtime aborts are not clobber points.
+;; ---------------------------------------------------------------------------
+;; The lowered bounds-guard shape: the failure block calls the runtime abort
+;; and then jumps back to the success block, so both params are live across
+;; the abort in the CFG, but nothing after it is reachable.
+(define (compiler-reg-noreturn-abort-guard-function) : ir.CompilerIrFunction
+  ;; Built directly: lowering names the runtime abort by its fixed builtin id,
+  ;; which the IR text reader does not mint for a spelling.
+  (cbi.compiler-builtin-initialize-for-parse!)
+  (Function
+    (ir.compiler-ir-test-symbol "abort_guard")
+    (irt.params "k=%0:i64, v=%1:i64")
+    (I64)
+    5
+    (ir.compiler-ir-blocks
+      (ir.compiler-ir-block
+        (ir.compiler-ir-label "entry")
+        (ir.compiler-ir-instr-seq2
+          (irt.instr "%2 = lt %0, %1 : i64")
+          (irt.instr "branch %2, ok, fail")))
+      (ir.compiler-ir-block
+        (ir.compiler-ir-label "fail")
+        (ir.compiler-ir-instr-seq2
+          (Call 3 cbi.compiler-builtin-id-tl-oob-abort (Nil) (Unit))
+          (Jump (ir.compiler-ir-label "ok"))))
+      (ir.compiler-ir-block
+        (ir.compiler-ir-label "ok")
+        (ir.compiler-ir-instr-seq2
+          (irt.instr "%4 = add %0, %1 : i64")
+          (irt.instr "return %4"))))
+    Ordinary
+    false))
+
+;; The same guard calling an ORDINARY function: still a real clobber.
+(define (compiler-reg-noreturn-returning-guard-function) : ir.CompilerIrFunction
+  (irt.func
+    "function @call_guard(k=%0:i64, v=%1:i64) -> i64 vars 5 {
+     entry:
+       %2 = lt %0, %1 : i64
+       branch %2, ok, fail
+     fail:
+       %3 = call side_effect() : unit
+       jump ok
+     ok:
+       %4 = add %0, %1 : i64
+       return %4
+     }"))
+
+(define (compiler-reg-noreturn-call-points-ok?
+  [func : ir.CompilerIrFunction]
+  [expected : i64]) : bool
+  (let
+    [bases : i64 (ast.ast-node-pool-reader-type-segment-bases)]
+    [scan : reg.CompilerRegPlanScan
+      (reg.compiler-reg-plan-scan-function bases (& func) false)]
+    (and
+      ;; Kind 0 stays conservative: every call is counted.
+      (=
+        (let
+          [points (reg.compiler-reg-clobber-kind-points bases func 0)]
+          (live.compiler-live-set-count points))
+        1)
+      (=
+        (let
+          [points (reg.compiler-reg-clobber-kind-points bases func 6)]
+          (live.compiler-live-set-count points))
+        expected)
+      (=
+        (let
+          [points (reg.compiler-reg-call-points (& func))]
+          (live.compiler-live-set-count points))
+        expected)
+      (= (live.compiler-live-set-count (& scan.clobber-points)) expected)
+      (= (live.compiler-live-set-count (& scan.xmm-call-points)) expected))))
+
+;; Both params keep their incoming caller-saved ABI registers across the
+;; abort; across an ordinary call neither may.
+(define (compiler-reg-noreturn-pins-ok?
+  [func : ir.CompilerIrFunction]
+  [kept? : bool]) : bool
+  (match (reg.compiler-reg-plan-function-scalar (& func))
+    [(Plan assignments _ _ _ _)
+      (and
+        (=
+          (reg.compiler-reg-location-register?
+            (& (reg.compiler-reg-assignment-lookup assignments 0))
+            cabi.compiler-reg-id-rdi)
+          kept?)
+        (=
+          (reg.compiler-reg-location-register?
+            (& (reg.compiler-reg-assignment-lookup assignments 1))
+            cabi.compiler-reg-id-rsi)
+          kept?))]))
+
+(test
+  regalloc-noreturn-call-not-clobber
+  (test.assert-true
+    (compiler-reg-noreturn-call-points-ok?
+      (compiler-reg-noreturn-abort-guard-function)
+      0)
+    "a runtime abort is no clobber point")
+  (test.assert-true
+    (compiler-reg-noreturn-call-points-ok?
+      (compiler-reg-noreturn-returning-guard-function)
+      1)
+    "an ordinary call stays a clobber point")
+  (test.assert-true
+    (compiler-reg-noreturn-pins-ok?
+      (compiler-reg-noreturn-abort-guard-function)
+      true)
+    "params live across a runtime abort keep their caller-saved ABI pins")
+  (test.assert-true
+    (compiler-reg-noreturn-pins-ok?
+      (compiler-reg-noreturn-returning-guard-function)
+      false)
+    "params live across an ordinary call lose their caller-saved ABI pins"))
 
 (define (compiler-reg-vector-mask-homes-ok?) : bool
   (match (compiler-reg-plan-function (compiler-reg-vector-home-function))

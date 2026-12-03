@@ -24,21 +24,24 @@ else
     FAULT_CFG=process-linux-test-hooks
 fi
 
-for mode in native faults; do
-    set --
-    if [ "$mode" = faults ]; then
-        set -- --cfg "$FAULT_CFG"
-    fi
-    BIN="$WORKDIR/$mode$BIN_EXT"
-    "$COMPILER" compile "$ROOT/tests/fixtures/process_containment.tl" \
-        --target "$BOOTSTRAP_TARGET" --stdlib-root "$ROOT/stdlib" --stdlib-root "$ROOT" \
-        "$@" --verify-ir -o "$WORKDIR/$mode.s"
-    assemble_and_link "$COMPILER" "$mode" "$WORKDIR/$mode.s" \
-        "$WORKDIR/$mode.$OBJ_EXT" "$BIN"
+for fixture in process_containment process_bounded_capture; do
+    for mode in native faults; do
+        set --
+        if [ "$mode" = faults ]; then
+            set -- --cfg "$FAULT_CFG"
+        fi
+        case_name="$fixture-$mode"
+        BIN="$WORKDIR/$case_name$BIN_EXT"
+        "$COMPILER" compile "$ROOT/tests/fixtures/$fixture.tl" \
+            --target "$BOOTSTRAP_TARGET" --stdlib-root "$ROOT/stdlib" --stdlib-root "$ROOT" \
+            "$@" --verify-ir -o "$WORKDIR/$case_name.s"
+        assemble_and_link "$COMPILER" "$case_name" "$WORKDIR/$case_name.s" \
+            "$WORKDIR/$case_name.$OBJ_EXT" "$BIN"
 
-    TMP="$CAPTURES_NATIVE" TEMP="$CAPTURES_NATIVE" \
-        scripts/run-memory-bounded.sh --limit-mib 128 --timeout-seconds 60 \
-        --report "$WORKDIR/$mode.memory" --working-directory "$WORKDIR" -- "$BIN"
-    [ -z "$(ls -A "$CAPTURES")" ] || fail "containment fixture left a capture artifact"
+        TMP="$CAPTURES_NATIVE" TEMP="$CAPTURES_NATIVE" \
+            scripts/run-memory-bounded.sh --limit-mib 128 --timeout-seconds 60 \
+            --report "$WORKDIR/$case_name.memory" --working-directory "$WORKDIR" -- "$BIN"
+        [ -z "$(ls -A "$CAPTURES")" ] || fail "$case_name left a capture artifact"
+    done
 done
-echo "Process containment verification passed ($HOST_OS)"
+echo "Process containment and bounded capture verification passed ($HOST_OS)"

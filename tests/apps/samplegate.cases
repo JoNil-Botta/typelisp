@@ -18,19 +18,51 @@ step coff-provider
 exec clang --target=x86_64-pc-windows-msvc -std=c99 -Wall -Wextra -c provider.c -o provider.obj
 stderr empty
 end-if
-step build
-run build --opt-level 2 --backend-mode sse2
+step build-o0
+run build --opt-level 0 --backend-mode sse2
 stderr empty
 stdout match ^Built .*samplegate
-step empty
+step empty-o0
 exec "{{dir}}/samplegate/target/dev/samplegate{{exe}}"
 stderr empty
 same "{{stdout}}" "{{dir}}/samplegate/expected/empty.stdout"
-step full-width
-exec "{{dir}}/samplegate/target/dev/samplegate{{exe}}" -7 9
+step full-width-o0
+exec "{{dir}}/samplegate/target/dev/samplegate{{exe}}" -7 9 2 -4
 stderr empty
 same "{{stdout}}" "{{dir}}/samplegate/expected/full.stdout"
-step partial-tail
-run run --opt-level 2 --backend-mode sse2 -- -11 0 -7 -1 3
+step partial-tail-o0
+run run --opt-level 0 --backend-mode sse2 -- -11 0 -7 -1 3 -20 15
+stderr empty
+same "{{stdout}}" "{{dir}}/samplegate/expected/tail.stdout"
+step build-o1
+run build --opt-level 1 --backend-mode sse2
+stderr empty
+stdout match ^Built .*samplegate
+step empty-o1
+exec "{{dir}}/samplegate/target/dev/samplegate{{exe}}"
+stderr empty
+same "{{stdout}}" "{{dir}}/samplegate/expected/empty.stdout"
+step full-width-o1
+exec "{{dir}}/samplegate/target/dev/samplegate{{exe}}" -7 9 2 -4
+stderr empty
+same "{{stdout}}" "{{dir}}/samplegate/expected/full.stdout"
+step partial-tail-o1
+run run --opt-level 1 --backend-mode sse2 -- -11 0 -7 -1 3 -20 15
+stderr empty
+same "{{stdout}}" "{{dir}}/samplegate/expected/tail.stdout"
+step build-o2
+run build --opt-level 2 --backend-mode sse2
+stderr empty
+stdout match ^Built .*samplegate
+step empty-o2
+exec "{{dir}}/samplegate/target/dev/samplegate{{exe}}"
+stderr empty
+same "{{stdout}}" "{{dir}}/samplegate/expected/empty.stdout"
+step full-width-o2
+exec "{{dir}}/samplegate/target/dev/samplegate{{exe}}" -7 9 2 -4
+stderr empty
+same "{{stdout}}" "{{dir}}/samplegate/expected/full.stdout"
+step partial-tail-o2
+run run --opt-level 2 --backend-mode sse2 -- -11 0 -7 -1 3 -20 15
 stderr empty
 same "{{stdout}}" "{{dir}}/samplegate/expected/tail.stdout"

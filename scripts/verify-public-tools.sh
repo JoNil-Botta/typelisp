@@ -96,11 +96,13 @@ cli_transcripts_files() {
                 tests/cli/public-lint-config.cases \
                 tests/cli/public-config-show.cases \
                 tests/cli/public-prebuilt-stdlib.cases \
+                tests/cli/public-cross-sysroot.cases \
                 tests/cli/public-run-events.cases \
                 tests/cli/public-extra-tli-generated.cases \
                 tests/cli/public-loader-import-identity.cases \
                 tests/cli/public-lint.cases \
                 tests/cli/public-tool-diagnostic-codes.cases \
+                tests/cli/public-explain-examples.cases \
                 tests/cli/public-expand.cases \
                 tests/cli/public-include-permission.cases \
                 tests/cli/public-cli-events.cases \

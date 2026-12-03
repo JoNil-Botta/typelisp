@@ -191,14 +191,49 @@
       (fe.encode! (ptr-cast out : (MutPtr (Array u8 32))) a work)))
   (set! callback-count (+ callback-count 1)))
 
-(define (check-owner [capacity : i64]) : unit
+(define (quad-product
+  [work : fe.FieldWorkspace]
+  [extra : (& (Array fe.Tight 4))]
+  [left : (MutPtr u8)]
+  [right : (MutPtr u8)]
+  [out : (MutPtr u8)]) : unit
+  (unsafe
+    (let
+      [i : i64 0]
+      (while (< i 4)
+        (let
+          [slot (array-ref extra i)]
+          (expect (= (fe.zero-mask slot work) (bit-not (cast 0 : u64))))
+          (ptr-write! out (cast (+ i 1) : u8))
+          (fe.decode-rfc7748! slot (ptr-cast out : (Ptr (Array u8 32))))
+          unit)
+        (set! i (+ i 1)))
+      (set! i 0)
+      (while (< i 4)
+        (fe.encode!
+          (ptr-cast out : (MutPtr (Array u8 32)))
+          (array-ref extra i)
+          work)
+        (expect (= (ptr-read out) (cast (+ i 1) : u8)))
+        (set! i (+ i 1)))))
+  (secret-product work left right out))
+
+(unsafe
+  (define (exercise-owner! [owner : (&mut secret.SecretBytes)] [quad : bool]) : secret.SecretStatus
+    (unsafe
+      (if quad
+        (fe.with-secret-field-quad! owner quad-product)
+        (fe.with-secret-field! owner secret-product)))))
+
+(define (check-owner [capacity : i64] [required : i64]) : unit
+  (set! callback-count 0)
   (match (secret.bytes-new capacity)
     [(secret.SecretBytesErr _) (expect false)]
     [(secret.SecretBytesOk owner-owned)
       (with
         ([owner owner-owned secret.close-bytes])
         (unsafe
-          (match (fe.with-secret-field! (&mut owner) secret-product)
+          (match (exercise-owner! (&mut owner) (= required 1456))
             [(secret.SecretOk) (expect false)]
             [(secret.SecretErr _) (expect (= callback-count 0))])
           (match (secret.bytes-write-pointer (&mut owner) 0 capacity)
@@ -214,11 +249,11 @@
           (match (secret.bytes-set-length! (&mut owner) 64)
             [(secret.SecretOk) unit]
             [(secret.SecretErr _) (expect false)])
-          (match (fe.with-secret-field! (&mut owner) secret-product)
+          (match (exercise-owner! (&mut owner) (= required 1456))
             [(secret.SecretErr _)
-              (expect (and (= capacity 1135) (= callback-count 0)))]
+              (expect (and (= capacity (- required 1)) (= callback-count 0)))]
             [(secret.SecretOk)
-              (expect (and (= capacity 1136) (= callback-count 1)))
+              (expect (and (= capacity required) (= callback-count 1)))
               (match (secret.bytes-set-length! (&mut owner) capacity)
                 [(secret.SecretOk) unit]
                 [(secret.SecretErr _) (expect false)])
@@ -235,8 +270,10 @@
 (define (main) : i64
   (let
     [_start : i64 (cfg compile-profile (profile.alloc-total) 0)]
-    (check-owner 1135)
-    (check-owner 1136)
+    (check-owner 1135 1136)
+    (check-owner 1136 1136)
+    (check-owner 1455 1456)
+    (check-owner 1456 1456)
     (cfg compile-profile (expect (> (profile.alloc-total) _start)) unit)
     (let
       [_before : i64 (cfg compile-profile (profile.alloc-total) 0)]

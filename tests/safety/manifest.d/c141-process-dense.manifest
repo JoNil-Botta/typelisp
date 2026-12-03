@@ -1,0 +1,12 @@
+# Safety corpus cases: #7769 dense borrowed process argv/env storage.
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+c141_process_dense_ok|run-exit|tests/safety/c141_process_dense_ok.tl|42|-
+c141_process_dense_index_trap|run-trap|tests/safety/c141_process_dense_index_trap.tl|134|panic: process: borrowed argument index out of bounds
+c141_process_dense_escape_reject|check-fail|tests/safety/c141_process_dense_escape_reject.tl|-|reference value would escape lexical scope
+c141_process_dense_env_escape_reject|check-fail|tests/safety/c141_process_dense_env_escape_reject.tl|-|reference value would escape lexical scope
+c141_process_dense_command_escape_reject|check-fail|tests/safety/c141_process_dense_command_escape_reject.tl|-|reference value would escape lexical scope
+c141_process_dense_constructor_reject|check-fail|tests/safety/c141_process_dense_constructor_reject.tl|-|cannot construct stdlib.process_borrowed/ProcessBorrowedStringList with an opaque field outside its module family
+c141_process_dense_field_reject|check-fail|tests/safety/c141_process_dense_field_reject.tl|-|cannot access a private field of stdlib.process_borrowed/ProcessBorrowedEnvList with an opaque field outside its module family
+c141_process_dense_retained_reject|check-fail|tests/safety/c141_process_dense_retained_reject.tl|-|use of moved value `prefix`
+c141_process_dense_command_retained_reject|check-fail|tests/safety/c141_process_dense_command_retained_reject.tl|-|use of moved value `base`

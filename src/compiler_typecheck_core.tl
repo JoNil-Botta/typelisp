@@ -52317,7 +52317,12 @@
                 expr-bases
                 body
                 tc-spmd-scope-outside))))]
-      [(Extern decl-meta _ _ _ ty) (tc-source-type-policy-ok ctx ty)]
+      [(Extern decl-meta _ _ _ ty)
+        ;; A prebuilt module's surface met this policy when its archive was
+        ;; built, as its macro bodies were checked then.
+        (if (tc-tli-hydrated-module? ctx (tc-context-module-id ctx))
+          Ok
+          (tc-source-type-policy-ok ctx ty))]
       [(DefEnum decl-meta name _ variants)
         (let
           [_ (try (tc-source-variant-list-policy-ok ctx variants))]

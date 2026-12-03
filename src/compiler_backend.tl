@@ -26083,6 +26083,10 @@
                                         target
                                         (& symbol))
                                       "")
+                                    (if (be_state.compiler-backend-state-loop-align-enabled?
+                                      program-index.backend-state)
+                                      (runtime_prune.function-entry-align)
+                                      "")
                                     ".globl "
                                     symbol
                                     "\n"

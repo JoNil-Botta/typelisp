@@ -5638,7 +5638,22 @@
 
 (cfg
   test
-  (define (compiler-reg-foldable-rebate-function [fold? : bool]) : ir.CompilerIrFunction
+  (define (compiler-reg-foldable-rebate-checks-repeat
+    [mentions : i64]
+    [fold? : bool]
+    [tail : ir.CompilerIrInstrSeq]) : ir.CompilerIrInstrSeq
+    (if (< mentions 1)
+      tail
+      (compiler-reg-foldable-rebate-checks-repeat
+        (- mentions 1)
+        fold?
+        (compiler-reg-foldable-rebate-checks 5 fold? tail)))))
+
+(cfg
+  test
+  (define (compiler-reg-foldable-rebate-function-mentions
+    [fold? : bool]
+    [mentions : i64]) : ir.CompilerIrFunction
     (Function
       (ir.compiler-ir-test-symbol "foldable_rebate_pressure")
       (ir.compiler-ir-param-seq-empty)
@@ -5671,12 +5686,17 @@
                  branch false, l3, l1latch")
         (ir.CompilerIrBlock.Block
           (ir.compiler-ir-label "l3")
-          (compiler-reg-foldable-rebate-checks
-            5
+          (compiler-reg-foldable-rebate-checks-repeat
+            mentions
             fold?
             (irt.instrs "branch false, l3latch, l2latch"))))
       Ordinary
       false)))
+
+(cfg
+  test
+  (define (compiler-reg-foldable-rebate-function [fold? : bool]) : ir.CompilerIrFunction
+    (compiler-reg-foldable-rebate-function-mentions fold? 1)))
 
 (cfg
   test
@@ -5717,8 +5737,8 @@
 
 ;; (c) Classification against the backend's fold table: only the LENGTH operand
 ;; of a bounds check is credited, and it is credited exactly the difference
-;; between the block's ladder weight (depth 3 -> 8) and the flat foldable rate
-;; (1). Constant operands are never credited (they were never scored), and the
+;; between the block's ladder weight (depth 3 -> 8) and the foldable rate
+;; (0). Constant operands are never credited (they were never scored), and the
 ;; counter, whose mentions are a BinOp def and use, is never credited.
 (cfg
   test
@@ -5745,10 +5765,10 @@
         (= (array-ref raw 0) 5)
         (= (array-ref raw 1) 10)
         (= (array-ref raw 5) 10)
-        ;; Only the length position is credited, and only by weight - 1.
+        ;; Only the length position is credited, by its whole weight.
         (= (array-ref fold-rebates 0) 0)
-        (= (array-ref fold-rebates 1) 7)
-        (= (array-ref fold-rebates 5) 7)
+        (= (array-ref fold-rebates 1) 8)
+        (= (array-ref fold-rebates 5) 8)
         (= (array-ref fold-rebates 6) 0)
         ;; The index position is a genuine reload: nothing is credited.
         (= (array-ref index-rebates 0) 0)
@@ -5770,6 +5790,23 @@
     (let
       [func : ir.CompilerIrFunction
         (compiler-reg-foldable-rebate-function true)]
+      (match (reg.compiler-reg-plan-function-scalar (& func))
+        [(Plan assignments _ _ _ _)
+          (and
+            (compiler-reg-location-any-register?
+              (reg.compiler-reg-assignment-lookup assignments 0))
+            (compiler-reg-foldable-rebate-any-spilled? assignments 5))]))))
+
+;; (a2) The rebate is per MENTION, so it must not come back through the sum:
+;; with every candidate checked four times per trip, a flat 1 per foldable
+;; mention would weigh each candidate 2 + 4 = 6 against the counter's 5 and
+;; spill the counter again. Priced at 0, the candidates stay at their defs.
+(cfg
+  test
+  (define (compiler-reg-foldable-rebate-sum-keeps-counter-ok?) : bool
+    (let
+      [func : ir.CompilerIrFunction
+        (compiler-reg-foldable-rebate-function-mentions true 4)]
       (match (reg.compiler-reg-plan-function-scalar (& func))
         [(Plan assignments _ _ _ _)
           (and
@@ -15777,6 +15814,7 @@
     (cfg test (compiler-reg-loop-spill-weight-eviction-ok?) true)
     (cfg test (compiler-reg-foldable-rebate-classification-ok?) true)
     (cfg test (compiler-reg-foldable-rebate-keeps-counter-ok?) true)
+    (cfg test (compiler-reg-foldable-rebate-sum-keeps-counter-ok?) true)
     (cfg test (compiler-reg-foldable-rebate-index-not-discounted-ok?) true)
     (cfg test (compiler-reg-foldable-rebate-idempotent-ok?) true)
     (cfg test (compiler-reg-call-span-counts-ok?) true)

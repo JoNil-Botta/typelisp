@@ -13326,18 +13326,21 @@
 ;; the counter to pay a reload, an add, a store and a reload-for-index per trip
 ;; while the lengths' "reloads" are compare operands that are never emitted.
 ;;
-;; The rebate returns a foldable mention to a flat 1 rather than 0: a value the
-;; IR mentions must still outrank one it does not, the density tie-break in
-;; compiler-reg-greedy-combine-spill-weights keeps meaning something among
-;; fold-only values, and a register home is still marginally the better
-;; encoding. Rebates are clamped by compiler-reg-foldable-rebate-floor, so an
-;; over-count can never drive a mentioned var to zero.
+;; The rebate prices a foldable mention at 0, the reload it does not cost. A
+;; flat 1 per mention brought the inversion back through the sum: a map's
+;; slot-array length checked by three inlined probes is 19 bounds-check
+;; lengths, so 19 "free" mentions outranked the outer loop counter's 14 and
+;; held a callee-saved register that saved nothing, while the counter paid a
+;; reload on every trip. What a mentioned value must keep is its rank above
+;; one the IR does not mention, and compiler-reg-foldable-rebate-floor keeps
+;; that once per VAR: the rebated total never drops below 1, so a fold-only
+;; value weighs 1 however many times it is checked against.
 (define (compiler-reg-foldable-mention-weight) : i64
-  1)
+  0)
 
 (define (compiler-reg-foldable-rebate-floor [weight : i64]) : i64
-  (if (< weight (compiler-reg-foldable-mention-weight))
-    (compiler-reg-foldable-mention-weight)
+  (if (< weight 1)
+    1
     weight))
 
 ;; Credit one foldable mention of `value` at `weight`: the ladder already added

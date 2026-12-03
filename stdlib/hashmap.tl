@@ -5,8 +5,12 @@
 ;# iteration declarations; there are no checked-in concrete backing families.
 ;#
 ;# String keys use borrowed lookup/contains/remove entry points and the stable
-;# `hash.string-key`/`hash.key-string-eq?` rules. i64 keys use a multiplicative
-;# bucket hash and scalar equality. Other cloneable keys use the `(hash.hash K)`
+;# `hash.string-key`/`hash.key-string-eq?` rules. i64 keys hash to themselves
+;# and use scalar equality; `slot-index` multiplies the bits under the capacity
+;# mask and folds a multiply of the bits above it into the home slot, so dense
+;# ids stay collision-free and keys that differ only above the mask still
+;# spread. Every insert, lookup, removal and rehash path finds its home slot
+;# through that one helper. Other cloneable keys use the `(hash.hash K)`
 ;# and `(eq.eq K)` adapters through shared borrows; a nominal key (or one that
 ;# holds a nominal) needs its owner's `(eq.gen K)`/`(hash.gen K)` hooks or
 ;# hand-written `eq-<kebab-name>`/`hash-<kebab-name>` hooks, and its fields are
@@ -213,8 +217,23 @@
     [hash-key-body : comptime.Expr
       (match key-kind
         ["string" `(hash_mod.string-key key)]
-        ["i64" `(* key 6364136223846793005)]
+        ["i64" `key]
         [_ `(key_hash.hash key)])]
+    ;; Home slot of a hash in a table of `mask + 1` slots. For i64 keys the
+    ;; bits under the mask take the multiplicative hash, so dense ids below the
+    ;; capacity keep a collision-free permutation, and the bits above the mask
+    ;; are multiplied and folded down: a bare odd multiply never carries high
+    ;; key bits into low bucket bits, so keys that differ only there
+    ;; (`source * places + target`, #9555) would share one probe chain. String
+    ;; and adapter hashes are already reduced modulo a prime.
+    [slot-index-body : comptime.Expr
+      (if (string.eq key-kind "i64")
+        `(bit-and
+          (bit-xor
+            (* hash 6364136223846793005)
+            (shr (* (bit-and hash (bit-not mask)) 6364136223846793005) 32))
+          mask)
+        `(bit-and hash mask))]
     [key-eq-body : comptime.Expr
       (match key-kind
         ["string" `(hash_mod.key-string-eq? left right)]
@@ -255,7 +274,7 @@
                   [key : ,K
                     (unsafe
                       (__tl-project-field-name (deref old-ptr) "key"))]
-                  [index : i64 (bit-and (* key 6364136223846793005) mask)]
+                  [index : i64 (slot-index (hash-key key) mask)]
                   (while (match (unsafe
                     (__tl-project-field-name
                       (deref (ptr-offset fresh-data index))
@@ -285,7 +304,7 @@
                 [GeneratedHashmapSlotState.Occupied
                   (let
                     [hash : i64 (__tl-project-field-name slot "hash")]
-                    [index : i64 (bit-and hash mask)]
+                    [index : i64 (slot-index hash mask)]
                     (while (match (__tl-project-field-name
                       (array-ref fresh index)
                       "state")
@@ -317,7 +336,7 @@
             fallback
             (let
               [mask : i64 (- cap 1)]
-              [cursor : i64 (bit-and (* key 6364136223846793005) mask)]
+              [cursor : i64 (slot-index (hash-key key) mask)]
               [start : i64 cursor]
               (while true
                 ;; Occupied leads the arm order: it is the tag every
@@ -378,9 +397,9 @@
             ;; with-capacity and grow! preserve a positive power-of-two
             ;; capacity, making the masked initial cursor in bounds.
             [cap : i64 (__tl_array-length map.slots)]
-            [hash : i64 (* key 6364136223846793005)]
+            [hash : i64 (hash-key key)]
             [mask : i64 (- cap 1)]
-            [cursor : i64 (bit-and hash mask)]
+            [cursor : i64 (slot-index hash mask)]
             [start : i64 cursor]
             [first : i64 -1]
             ;; The preserved growth predicate guarantees an Empty slot,
@@ -495,7 +514,7 @@
           (if (<= capacity 0)
             (GeneratedHashmapProbe.Full)
             (let
-              [cursor : i64 (bit-and hash (- capacity 1))]
+              [cursor : i64 (slot-index hash (- capacity 1))]
               [walked : i64 0]
               [first : i64 -1]
               [mask : i64 (- capacity 1)]
@@ -533,7 +552,7 @@
           (if (<= capacity 0)
             (GeneratedHashmapProbe.Full)
             (let
-              [cursor : i64 (bit-and hash (- capacity 1))]
+              [cursor : i64 (slot-index hash (- capacity 1))]
               [walked : i64 0]
               [first : i64 -1]
               [mask : i64 (- capacity 1)]
@@ -588,7 +607,7 @@
               -1
               (let
                 [mask : i64 (- cap 1)]
-                [cursor : i64 (bit-and (* key 6364136223846793005) mask)]
+                [cursor : i64 (slot-index (hash-key key) mask)]
                 [start : i64 cursor]
                 (while true
                   (let
@@ -639,7 +658,7 @@
           (LookupMissing)
           (let
             [mask : i64 (- cap 1)]
-            [cursor : i64 (bit-and (* key 6364136223846793005) mask)]
+            [cursor : i64 (slot-index (hash-key key) mask)]
             [start : i64 cursor]
             (while true
               (let
@@ -892,6 +911,8 @@
           (EntrySome ,K ,V))
         (define (hash-key [key : ,hash-key-param-type]) : i64
           ,hash-key-body)
+        (define (slot-index [hash : i64] [mask : i64]) : i64
+          ,slot-index-body)
         (define (key-eq?
           [left : ,key-eq-left-type]
           [right : ,key-eq-right-type]) : bool
@@ -1510,3 +1531,52 @@
           -1)
         12
         "general tombstone value survives growth"))))
+
+;: Insert the #9555 `source * places + target` key family (sources 1..n,
+;: places = 4n, target = 3) and return the linear-probe displacement summed
+;: over every key, replayed through the map's own `slot-index` at its final
+;: capacity. Every key must round-trip through the real map.
+(cfg
+  test
+  (define (hashmap-test-structured-key-probes [n : i64]) : i64
+    (let
+      [places : i64 (* n 4)]
+      [m : hashmap_i64_i64.Map (hashmap_i64_i64.new)]
+      [occupied : (Array i64 8192) (make-array i64 8192)]
+      [source : i64 1]
+      [probes : i64 0]
+      (while (<= source n)
+        (hashmap_i64_i64.insert! m (+ (* source places) 3) source)
+        (set! source (+ source 1)))
+      (set! source 1)
+      (while (<= source n)
+        (test.assert-i64-eq
+          (hashmap_i64_i64.get-value-or (& m) (+ (* source places) 3) -1)
+          source
+          "structured key round-trips")
+        (set! source (+ source 1)))
+      (let
+        [mask : i64 (- (hashmap_i64_i64.capacity (& m)) 1)]
+        (set! source 1)
+        (while (<= source n)
+          (let
+            [cursor : i64
+              (hashmap_i64_i64.slot-index
+                (hashmap_i64_i64.hash-key (+ (* source places) 3))
+                mask)]
+            (while (= (array-ref occupied cursor) 1)
+              (set! cursor (bit-and (+ cursor 1) mask))
+              (set! probes (+ probes 1)))
+            (set! (array-ref occupied cursor) 1))
+          (set! source (+ source 1))))
+      probes)))
+
+(cfg
+  test
+  (test
+    hashmap-i64-structured-keys-spread-across-buckets
+    (let
+      [small : i64 (hashmap-test-structured-key-probes 1024)]
+      [large : i64 (hashmap-test-structured-key-probes 4096)]
+      (test.assert-true (<= small 1024) "N=1024 structured keys probe linearly")
+      (test.assert-true (<= large 4096) "N=4096 structured keys probe linearly"))))

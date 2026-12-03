@@ -1,5 +1,5 @@
 case-id	feature-id	kind	owner-issue	source-fixture	expected-fixture	destination	route	platform	allocation-class	status	non-equivalence
-# cases: 95
+# cases: 96
 format-conformance-align-center	align-center	runtime-success	#6646	tests/format_conformance/runtime/align-center.tl	tests/format_conformance/runtime/align-center.expected	String	source+embedded	portable	string-materialization	green	-
 format-conformance-align-default	align-default	runtime-success	#6646	tests/format_conformance/runtime/align-default.tl	tests/format_conformance/runtime/align-default.expected	String	source+embedded	portable	string-materialization	green	-
 format-conformance-align-fill	align-fill	runtime-success	#6646	tests/format_conformance/runtime/align-fill.tl	tests/format_conformance/runtime/align-fill.expected	String	source+embedded	portable	string-materialization	green	-
@@ -29,6 +29,7 @@ format-conformance-escape-close	escape-close	runtime-success	#6643	tests/format_
 format-conformance-escape-open	escape-open	runtime-success	#6643	tests/format_conformance/runtime/escape-open.tl	tests/format_conformance/runtime/escape-open.expected	String	source+embedded	portable	string-materialization	green	-
 format-conformance-option-duplicated	option-duplicated	compile-fail	#6646	tests/diagnostics/format/option-duplicated.tl	tests/diagnostics/format/option-duplicated.expected	none	source+embedded	portable	none	green	-
 format-conformance-option-order	option-order	compile-fail	#6646	tests/diagnostics/format/option-order.tl	tests/diagnostics/format/option-order.expected	none	source+embedded	portable	none	green	-
+format-conformance-package-owner	package-owner	runtime-success	#6651	tests/format_conformance/runtime/package-owner.tl	tests/format_conformance/runtime/package-owner.expected	String+Arguments+writer+stdout+stderr	source-check+installed-release	portable	plan-and-string-and-writer	green	-
 format-conformance-precision-bytes	precision-bytes	runtime-success	#6797	tests/format_conformance/runtime/precision-bytes.tl	tests/format_conformance/runtime/precision-bytes.expected	String	source+embedded	portable	string-materialization	approved-difference	TypeLisp counts bytes. Rust counts Unicode scalar values.
 format-conformance-precision-duplicate-dollar	precision-duplicate-dollar	compile-fail	#6647	tests/diagnostics/format/precision-duplicate-dollar.tl	tests/diagnostics/format/precision-duplicate-dollar.expected	none	source+embedded	portable	none	green	-
 format-conformance-precision-duplicate-star	precision-duplicate-star	compile-fail	#6647	tests/diagnostics/format/precision-duplicate-star.tl	tests/diagnostics/format/precision-duplicate-star.expected	none	source+embedded	portable	none	green	-

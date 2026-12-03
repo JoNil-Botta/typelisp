@@ -1,0 +1,1 @@
+self_compile/compile_cli_opt1	-5326.870	Decl lowering reuses the per-module import-alias overlay name caches prune already built (355 modules on self-compile) instead of rebuilding them. Same-host Cachegrind measured 117201127458 Ir on bceef13a5 versus 117828786102 Ir on 3b295795e (-627658644 Ir); asm byte-identical at opt1/opt2.

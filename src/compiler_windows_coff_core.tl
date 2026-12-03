@@ -1,7 +1,6 @@
 ;; compiler_windows_coff_core.tl - Windows COFF batch emission.
 (import compiler_backend_state as be_state)
 (import compiler_owned_view as owned_view)
-(import stdlib.str_cat_runtime as str_cat)
 (import stdlib.iterator)
 (import stdlib.text_buf)
 (import stdlib.vector)
@@ -23,11 +22,6 @@
   (Err
     (Box compiler_diagnostic.CompilerDiagnostic)
     compiler_diagnostic.CompilerAdvisoryList))
-
-(define (compiler-windows-batch-diagnostic
-  [input-path : String]
-  [message : String]) : (Box compiler_diagnostic.CompilerDiagnostic)
-  (box (compiler_diagnostic.compiler-diagnostic-at-start input-path message)))
 
 (define (compiler-windows-batch-backend-diagnostic
   [input-path : String]
@@ -117,9 +111,11 @@
               [(Ok object) (CoffObject object advisories)]
               [(Err message)
                 (Err
-                  (compiler-windows-batch-diagnostic
-                    input-path
-                    (str_cat.str-cat "COFF assembly failed: " message))
+                  (box
+                    (compiler_diagnostic.compiler-diagnostic-object-assembly
+                      input-path
+                      "COFF"
+                      message))
                   advisories)])))])))
 
 (define (compiler-windows-batch-emit-lowered

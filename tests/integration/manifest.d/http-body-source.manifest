@@ -1,0 +1,2 @@
+# Bounded source progression, exact cleanup and fresh replay across targets.
+http_body_source|all|0,1,2|tests/integration/http_body_source.tl|42|-|-|-|stage-stdlib

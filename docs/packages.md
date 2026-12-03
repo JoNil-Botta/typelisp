@@ -138,6 +138,35 @@ the environment, credential-bearing URLs and raw linker arguments with
 `<redacted>`. Unrelated environment variables are outside the configuration
 input set.
 
+### Explain lint configuration
+
+Run `typelisp config show --lint` to see effective rule levels in registry order,
+the baseline binding, and legacy `--check` enforcement. Use `--format json` for
+the versioned lint settings document. A manifest-origin row includes the
+declaring path relative to the owning package and a 1-based, end-exclusive span.
+
+```lisp
+(package
+  (name "sample")
+  (version "1")
+  (lint (group style warn) (rule redundant-begin forbid)
+        (baseline check "lint-debt.jsonl"))
+  (profile release (lint (rule nested-let deny)))
+  (target-settings windows-x86_64 (lint (rule nested-let warn))))
+```
+
+Project assignments apply first, then the selected profile, then the selected
+target. Within each layer, a rule overrides its groups. Levels are `allow`,
+`warn`, `deny`, and `forbid`. Lowering a forbidden rule is an error. The legacy
+staged lint flags set a warning floor in the CLI layer. Package declarations
+belong to the package that owns the source.
+
+Use `(baseline disabled)` or `(baseline MODE "path")`, with mode `check`,
+`ratchet`, or `generate`. Check reports stale entries and ratchet fails on
+them. Both require an existing baseline. Generate selects canonical baseline
+output. Relative paths bind to the directory of the declaring manifest.
+`config show` leaves the baseline file untouched.
+
 ### Machine-local preferences
 
 On Linux, use `$XDG_CONFIG_HOME/typelisp/config.json`. When
@@ -365,9 +394,41 @@ in-process assembler route, and a digest of the published archive bytes. The
 digest covers logical member identities, object bytes, and export indexes.
 The producer identity, manifest and source inputs govern when those bytes
 are regenerated. A failed render or staged write preserves the previous
-generation. The archive producer uses the in-process assemblers on both
-hosts. `TYPELISP_WINDOWS_LIB` remains a native-tool configuration reporting
-setting. Changing it leaves owned archive production and freshness unchanged.
+generation. Builds for the same package profile share a persistent lock
+beside the output directory, such as `target/dev.typelisp-artifact.lock`.
+Linux, COFF, and interface-only builds hold it from freshness checking
+through publication and stage cleanup. `typelisp clean` takes the same lock
+while removing the profile outputs. Contenders wait with normal cancellation
+delivery. The host releases the advisory lock when its owner exits, and the
+lock file stays in place for subsequent operations.
+
+The archive publisher keeps backups of the previous archive, assembly,
+interface, macro sidecar and fingerprint until the final cancellation check.
+During the transaction, Linux defers SIGINT and SIGTERM with default
+dispositions when the CLI thread did not already block them. Windows defers
+Ctrl+C and Ctrl+Break on attached consoles. Cancellation stays deferred
+through stage cleanup. Handled Windows console cancellation exits
+with status 130. A cancellation observed at the final check triggers
+rollback and stage cleanup. If restoration fails, the diagnostic identifies
+the retained backups. An interruption before the transaction can leave staged
+files while preserving the previous generation. A cancellation that arrives
+after the check can end the command with the new generation already installed.
+If stage cleanup fails after commit, the build reports the failed path and
+leaves the new generation installed.
+Dependency workers use the same publication path. Stopping only the scheduler
+does not signal its workers.
+
+Forced termination (such as SIGKILL or Windows `TerminateProcess`) and power
+loss bypass graceful cancellation. They can leave a partial output set and a
+private `.tN` stage containing `.previous` backups. A subsequent build checks
+the public files for freshness. Abandoned stages remain available for manual
+recovery. The dependency lockfile and sysroot publication contracts are
+described separately below.
+
+Owned archives require no external archiver. The archive producer uses the
+in-process assemblers on both hosts. `TYPELISP_WINDOWS_LIB` remains a
+native-tool configuration reporting setting. Changing it leaves owned
+archive production and freshness unchanged.
 
 Explicit native archives, including C-wrapper libraries, pass through to the
 final linker in manifest order. A Windows executable with a declared native
@@ -377,8 +438,13 @@ reason and the `native-tool` event records the linker and its status.
 
 The package path in [#7395](https://github.com/JoNil-Botta/typelisp/issues/7395)
 was proposed for the interim IR-to-object backend, retired in
-[#10193](https://github.com/JoNil-Botta/typelisp/pull/10193). Current package
-production feeds resolved assembler exports to the canonical archive writer.
+[#10193](https://github.com/JoNil-Botta/typelisp/pull/10193).
+
+The owned archive route consumes resolved assembler inventories directly.
+The checked `CompilerObjectImage` adapter is tracked in
+[#7480](https://github.com/JoNil-Botta/typelisp/issues/7480). Ordered member
+names in the freshness record and archive events are tracked in
+[#7395](https://github.com/JoNil-Botta/typelisp/issues/7395).
 
 The stdlib sysroot builder checks the staged interface and archive before
 publishing the target directory. Publishers serialize per output target.

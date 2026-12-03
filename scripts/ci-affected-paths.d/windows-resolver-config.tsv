@@ -1,0 +1,3 @@
+path	required	advisory	reason
+scripts/verify-windows-resolver-sdk.sh	no-libc-dependency-guard	@stdlib	Windows SDK x64 layout checks run in the native PE dependency guard.
+tests/integration/windows_resolver_config.tl	no-libc-dependency-guard,stage2-windows-coff-batch-plan	@corpus	The real Windows resolver fixture is linked and inspected through both Windows code generation routes.

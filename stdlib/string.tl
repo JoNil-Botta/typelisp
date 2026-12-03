@@ -598,9 +598,84 @@
   (eq left right))
 
 ;: Parse a decimal integer from borrowed text using the legacy compatibility rules.
+;:
+;: `""` and `"-"` parse as 0 and non-digit bytes are not rejected; use
+;: `parse-i64` for checked parsing.
 ;; lint-allow: function-name-case -- compatibility API spelling
 (define (>int [text : (& text str)]) : i64
   (__tl_string_to_int text))
+
+;: Why `parse-i64` rejected its input.
+(defenum ParseI64Error
+  ;; Empty text, or a sign with no digits.
+  (ParseI64Empty)
+  ;; Zero-based byte offset of the first byte that is not a decimal digit.
+  (ParseI64InvalidDigit i64)
+  ;; A well-formed number outside the i64 range.
+  (ParseI64Overflow))
+
+;: Result of `parse-i64`.
+(defenum ResultParseI64
+  (OkParseI64 i64)
+  (ErrParseI64 ParseI64Error))
+
+;: Parse borrowed text as a checked decimal i64.
+;:
+;: The text is an optional `+` or `-` followed by one or more decimal digits,
+;: and covers exactly `-9223372036854775808` to `9223372036854775807`; `"-0"`
+;: is 0. Whitespace and every other byte are invalid digits. An invalid digit
+;: is reported before overflow, at the offset of the first such byte. Does not
+;: allocate.
+;:
+;: ```typelisp
+;: (import stdlib.string)
+;: (define parsed : i64
+;:   (match (string.parse-i64 "-42")
+;:     [(string.ResultParseI64.OkParseI64 value) value]
+;:     [(string.ResultParseI64.ErrParseI64 _) 0]))
+;: ```
+(define (parse-i64 [text : (& text str)]) : ResultParseI64
+  (let
+    [len : i64 (__tl_string_length text)]
+    [first : char
+      (if (> len 0)
+        (__tl_string_ref text 0)
+        '0')]
+    [negative : bool (= first '-')]
+    [start : i64
+      (if (or negative (= first '+'))
+        1
+        0)]
+    ;; Accumulate as a non-positive value so the i64 minimum fits.
+    [limit : i64
+      (if negative
+        (- -9223372036854775807 1)
+        -9223372036854775807)]
+    [cutoff : i64 (/ limit 10)]
+    [cutlim : i64 (neg (% limit 10))]
+    [acc : i64 0]
+    [overflow : bool false]
+    [invalid : i64 -1]
+    [index : i64 start]
+    (while (and (< index len) (< invalid 0))
+      (let
+        [c : char (__tl_string_ref text index)]
+        (if (and (>= c '0') (<= c '9'))
+          (let
+            [digit : i64 (- (cast c : i64) 48)]
+            (cond
+              [overflow unit]
+              [(or (< acc cutoff) (and (= acc cutoff) (> digit cutlim)))
+                (set! overflow true)]
+              [else (set! acc (- (* acc 10) digit))]))
+          (set! invalid index)))
+      (set! index (+ index 1)))
+    (cond
+      [(>= start len) (ErrParseI64 (ParseI64Empty))]
+      [(>= invalid 0) (ErrParseI64 (ParseI64InvalidDigit invalid))]
+      [overflow (ErrParseI64 (ParseI64Overflow))]
+      [negative (OkParseI64 acc)]
+      [else (OkParseI64 (neg acc))])))
 
 ;: Return a borrowed view of text with leading whitespace removed.
 (define (trim-left-view [s : (& s str)]) : (& s str)
@@ -1320,3 +1395,73 @@
       (test.assert-false
         (is-string-prefix-at (& text) (& text) 1)
         "whole text past start"))))
+
+(cfg
+  test
+  (define (string-test-parse-i64-ok? [text : String] [want : i64]) : bool
+    (match (parse-i64 (& text))
+      [(OkParseI64 value) (= value want)]
+      [(ErrParseI64 _) false])))
+
+;; The rejection as an i64: the invalid byte offset, -1 for empty, -2 for
+;; overflow and -3 for an accepted value.
+(cfg
+  test
+  (define (string-test-parse-i64-error [text : String]) : i64
+    (match (parse-i64 (& text))
+      [(OkParseI64 _) -3]
+      [(ErrParseI64 error)
+        (match error
+          [(ParseI64Empty) -1]
+          [(ParseI64InvalidDigit offset) offset]
+          [(ParseI64Overflow) -2])])))
+
+(cfg
+  test
+  (test
+    string-parse-i64
+    (test.assert-true (string-test-parse-i64-ok? "0" 0) "zero")
+    (test.assert-true
+      (string-test-parse-i64-ok? "-0" 0)
+      "negative zero is zero")
+    (test.assert-true (string-test-parse-i64-ok? "+17" 17) "leading plus")
+    (test.assert-true (string-test-parse-i64-ok? "-42" -42) "negative")
+    (test.assert-true (string-test-parse-i64-ok? "007" 7) "leading zeros")
+    (test.assert-true
+      (string-test-parse-i64-ok? "9223372036854775807" 9223372036854775807)
+      "i64 maximum")
+    (test.assert-true
+      (string-test-parse-i64-ok?
+        "-9223372036854775808"
+        (- -9223372036854775807 1))
+      "i64 minimum")
+    (test.assert-true
+      (string-test-parse-i64-ok?
+        "-00009223372036854775808"
+        (- -9223372036854775807 1))
+      "i64 minimum with leading zeros")
+    (test.assert-i64-eq (string-test-parse-i64-error "") -1 "empty text")
+    (test.assert-i64-eq (string-test-parse-i64-error "-") -1 "minus only")
+    (test.assert-i64-eq (string-test-parse-i64-error "+") -1 "plus only")
+    (test.assert-i64-eq
+      (string-test-parse-i64-error "9223372036854775808")
+      -2
+      "one past the maximum overflows")
+    (test.assert-i64-eq
+      (string-test-parse-i64-error "-9223372036854775809")
+      -2
+      "one past the minimum overflows")
+    (test.assert-i64-eq
+      (string-test-parse-i64-error "100000000000000000000")
+      -2
+      "long number overflows")
+    (test.assert-i64-eq (string-test-parse-i64-error "12a") 2 "letter")
+    (test.assert-i64-eq (string-test-parse-i64-error " 1") 0 "leading space")
+    (test.assert-i64-eq (string-test-parse-i64-error "1 ") 1 "trailing space")
+    (test.assert-i64-eq (string-test-parse-i64-error "-+1") 1 "second sign")
+    (test.assert-i64-eq (string-test-parse-i64-error "--") 1 "double minus")
+    (test.assert-i64-eq
+      (string-test-parse-i64-error "99999999999999999999x")
+      20
+      "invalid digit wins over overflow")
+    (test.assert-i64-eq (>int "") 0 ">int keeps the legacy empty result")))

@@ -19,18 +19,27 @@ entry's production import closure, with the same target/user cfgs as package
 tests or no selector matches; production errors prevent harness execution.
 Disconnected production modules without inline tests remain unchecked, matching
 package `check`/`build`. `--list` does not run this production preflight.
-The runner announces every selected runnable test, continues after assertion
-failures, prints `ok` or `FAILED` for each executed test, and finishes with
-passed, failed, ignored, slow-skipped, and total counts. Tests may begin with
-`(:ignore "reason")` and/or `(:slow)` metadata and are skipped unless their
-corresponding `--include-ignored` / `--include-slow` option is present.
-`--filter <substring>` selects inline-test names (and package integration
-paths); `--exact <name>` selects a complete name or normalized integration path
-instead. `--list` prints names, locations, skip states, and ignore reasons.
-Repeatable `--cfg <name>` values compose with automatic `test` and target
-cfgs. `--shuffle` prints its seed before listing/execution, and
-`--shuffle --seed <u64>` replays the same portable order. Ordinary assertion
-failures exit `1`; a panic, trap, or other unexpected harness abort exits `2`.
+The test command compiles each source once and runs selected cases in separate
+child process trees. The runner reports failures and timeouts by case and
+continues unless `--fail-fast` is set. An unexpected failure yields exit 1.
+`--isolation in-process` runs the source's cases in one child, where a crash
+ends the source run. `--show-output failures|all|none` controls captured
+stdout and stderr. In-process output is grouped by source.
+
+Tests may start with `(:ignore "reason")`, `(:slow)`, `(:timeout-ms N)`, and
+`(:should-fail "reason")` metadata. `--include-ignored` and `--include-slow`
+enable skipped cases. Only a completed assertion failure satisfies
+`:should-fail`. Process mode uses a 60000 ms default per case. Use
+`--timeout-ms N` to change the default or declaration metadata to override it.
+`--suite-timeout-ms N` starts the suite budget before preparation and limits
+case execution in either mode.
+
+`--filter <substring>` selects inline-test names and package integration
+paths. `--exact <name>` selects a complete name or normalized integration
+path. `--list` prints names, locations, skip states, and rationales.
+`--shuffle` prints its seed, and `--shuffle --seed <u64>` replays the same
+portable order. Repeatable `--cfg <name>` flags compose with the automatic
+test and target predicates.
 Tests commonly import `stdlib/test.tl` for assertions. CI auto-discovers
 inline-test-bearing files, so adding tests requires no manifest edits.
 

@@ -1153,6 +1153,7 @@
   (debug-info bool)
   (archive-runtime bool)
   (library-object bool)
+  (test-harness-entry bool)
   (startup-init-symbols (__tl_dyn-array String))
   (debug-path-remap compiler_ir_types.CompilerDebugPathRemap)
   (debug-formals compiler_ir_types.CompilerDebugFormals)
@@ -1240,6 +1241,7 @@
         false
         false
         false
+        false
         (__tl_make-array String 0)
         (compiler_ir_types.compiler-debug-path-remap-parse debug-path-remap)
         compiler_ir_types.CompilerDebugFormals.None
@@ -1306,6 +1308,16 @@
   [enabled : bool]) : unit
   (unsafe
     (set! (deref (compiler-backend-state-ptr state)).library-object enabled)))
+
+(define (compiler-backend-state-test-harness-entry?
+  [state : CompilerBackendState]) : bool
+  (unsafe
+    (deref (compiler-backend-state-view state)).test-harness-entry))
+
+(define (compiler-backend-state-enable-test-harness-entry!
+  [state : CompilerBackendState]) : unit
+  (unsafe
+    (set! (deref (compiler-backend-state-ptr state)).test-harness-entry true)))
 
 (define (compiler-backend-state-startup-init-symbols
   [state : CompilerBackendState]) : (__tl_dyn-array String)

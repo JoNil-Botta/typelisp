@@ -5284,6 +5284,7 @@
         (ir.CompilerIrInstr.Return (Some (Var 3)))))))
 
 (define (compiler-optimize-aggregate-split-self-test) : i64
+  (cbi.compiler-builtin-initialize-for-parse!)
   (let
     [join-split : ir.CompilerIrFunction
       (opt-agsplit-split (opt-agsplit-join-blocks) 12)]

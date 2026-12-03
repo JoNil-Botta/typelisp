@@ -1142,11 +1142,102 @@
 (define runtime-test-failed-count : i64
   0)
 
+;; Generated harnesses provide a bounded writable byte prefix. These words
+;; are process-local, and ordinary assertions have no result buffer.
+;: Base address of the bounded assertion-output buffer for a generated test harness.
+(define runtime-test-output-address : i64
+  0)
+
+;: Byte capacity of the bounded assertion-output buffer for a generated test harness.
+(define runtime-test-output-capacity : i64
+  0)
+
+;: Number of assertion-output bytes written to the generated test harness buffer.
+(define runtime-test-output-length : i64
+  0)
+
+;: Whether assertion output exceeded the bounded test harness output buffer.
+(define runtime-test-output-overflow : bool
+  false)
+
+;: Process-local spinlock word serializing assertion-output writes in a test harness.
+(define runtime-test-output-lock : i64
+  0)
+
+;: Acquire the process-local spinlock guarding generated test harness output state.
+(define (runtime-test-output-lock!) : unit
+  (unsafe
+    (while (!= (atomic-cas! (ptr-addr-of runtime-test-output-lock) 0 1) 0)
+      unit)))
+
+;: Release the process-local spinlock guarding generated test harness output state.
+(define (runtime-test-output-unlock!) : unit
+  (unsafe
+    (atomic-store! (ptr-addr-of runtime-test-output-lock) 0)))
+
 ;: Reset process-local reporting state before a generated test suite runs.
 (define (runtime-test-suite-begin!) : unit
   (set! runtime-test-suite-active true)
   (set! runtime-test-case-failed false)
   (set! runtime-test-failed-count 0))
+
+;: Begin a generated test suite with a caller-mapped bounded assertion-output buffer.
+;: Only generated test code supplies this address and holds its mapping until
+;: case completion. A zero address retains the ordinary diagnostic route.
+(unsafe
+  (define (runtime-test-suite-begin-with-output!
+    [address : i64]
+    [capacity : i64]) : unit
+    (runtime-test-output-lock!)
+    (runtime-test-suite-begin!)
+    (set! runtime-test-output-address address)
+    (set! runtime-test-output-capacity capacity)
+    (set! runtime-test-output-length 0)
+    (set! runtime-test-output-overflow false)
+    (runtime-test-output-unlock!)))
+
+;: Append one assertion diagnostic line to the bounded harness buffer or stderr.
+(define (runtime-test-write-output! [message : (& str)]) : unit
+  (runtime-test-output-lock!)
+  (if (> runtime-test-output-address 0)
+    (let
+      [start : i64 runtime-test-output-length]
+      [length : i64 (string-length message)]
+      (if (>= length (- runtime-test-output-capacity start))
+        (set! runtime-test-output-overflow true)
+        (unsafe
+          (let
+            [source : (Ptr u8) (string-data message)]
+            [target : (MutPtr u8)
+              (int->ptr (+ runtime-test-output-address start) : (MutPtr u8))]
+            [i : i64 0]
+            (while (< i length)
+              (ptr-write!
+                (ptr-offset target i)
+                (ptr-read (ptr-offset source i)))
+              (set! i (+ i 1)))
+            (ptr-write! (ptr-offset target length) (cast 10 : u8))
+            (set! runtime-test-output-length (+ (+ start length) 1))))))
+    (begin
+      (abort-write "  ")
+      (abort-write message)
+      (abort-write-word 0xa 1)))
+  (runtime-test-output-unlock!))
+
+;: Detach the bounded harness output buffer and mark the test suite inactive.
+(define (runtime-test-seal-output!) : unit
+  (runtime-test-output-lock!)
+  (set! runtime-test-output-address 0)
+  (set! runtime-test-suite-active false)
+  (runtime-test-output-unlock!))
+
+;: Return the number of bytes written to the generated test harness output buffer.
+(define (runtime-test-output-byte-count) : i64
+  runtime-test-output-length)
+
+;: Return whether generated test harness assertion output overflowed its buffer.
+(define (runtime-test-output-exceeded?) : bool
+  runtime-test-output-overflow)
 
 ;: Reset the failure marker before a generated test case runs.
 (define (runtime-test-case-begin!) : unit
@@ -1157,10 +1248,7 @@
   (if runtime-test-suite-active
     (begin
       (set! runtime-test-case-failed true)
-      (abort-write "  ")
-      (abort-write message)
-      ;; "\n"
-      (abort-write-word 0xa 1))
+      (runtime-test-write-output! (& message)))
     (begin
       (abort-write message)
       (os-exit 134))))

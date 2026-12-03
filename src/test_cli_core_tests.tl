@@ -98,25 +98,25 @@
       [_ false])
     (tltest-shuffle-golden-permutation-ok?)
     (match (tltest.tltest-test-selection-with
-      (ast.ast-test-metadata-new (Some "reason") false)
+      (& (ast.ast-test-metadata-new (Some "reason") false 0 ""))
       false
       false)
       [(Ignored reason) (string.eq reason "reason")]
       [_ false])
     (match (tltest.tltest-test-selection-with
-      (ast.ast-test-metadata-new No true)
+      (& (ast.ast-test-metadata-new No true 0 ""))
       false
       false)
       [(SlowSkipped) true]
       [_ false])
     (match (tltest.tltest-test-selection-with
-      (ast.ast-test-metadata-new (Some "reason") true)
+      (& (ast.ast-test-metadata-new (Some "reason") true 0 ""))
       true
       false)
       [(SlowSkipped) true]
       [_ false])
     (match (tltest.tltest-test-selection-with
-      (ast.ast-test-metadata-new (Some "reason") true)
+      (& (ast.ast-test-metadata-new (Some "reason") true 0 ""))
       true
       true)
       [(Run) true]
@@ -236,7 +236,7 @@
       decls
       paths
       (& (tltest.tltest-invocation)))
-      [(Harness program _ count)
+      [(Harness program _ count _)
         (match program
           [(Program harness-decls-box)
             (and
@@ -248,6 +248,7 @@
 (test
   test-cli-vector-builders-preserve-order
   (if (let
+    [_builtin-init : unit (cbi.compiler-builtin-initialize-for-parse!)]
     [helper-name : String "__tl_fixture_helper"]
     [helper-id : i64 (ci.intern-generated-name (& helper-name))]
     [first-id : i64 (ci.intern-generated-name "first")]
@@ -289,7 +290,7 @@
       decls
       paths
       (& (tltest.tltest-invocation)))
-      [(Harness program harness-paths count)
+      [(Harness program harness-paths count _)
         (match program
           [(Program harness-decls-box)
             (let
@@ -361,7 +362,7 @@
       decls
       paths
       (& (tltest.tltest-invocation)))
-      [(Harness program _ count)
+      [(Harness program _ count _)
         (match program
           [(Program harness-decls-box)
             (let
@@ -468,6 +469,7 @@
 (test
   test-cli-inline-harness-keeps-lowered-runtime-helpers
   (if (let
+    [_builtin-init : unit (cbi.compiler-builtin-initialize-for-parse!)]
     [unit-expr : i64 (ast.ast-node-push (Literal (Unit)))]
     [substring-id : i64 cbi.compiler-builtin-id-runtime-substring]
     [str-view-id : i64 cbi.compiler-builtin-id-runtime-str-view]
@@ -535,7 +537,7 @@
       decls
       paths
       (& (tltest.tltest-invocation)))
-      [(Harness program _ count)
+      [(Harness program _ count _)
         (match program
           [(Program harness-decls-box)
             (let
@@ -554,6 +556,7 @@
 (test
   test-cli-inline-harness-keeps-lambda-runtime-helper
   (if (let
+    [_builtin-init : unit (cbi.compiler-builtin-initialize-for-parse!)]
     [unit-expr : i64 (ast.ast-node-push (Literal (Unit)))]
     [substring-id : i64 cbi.compiler-builtin-id-runtime-substring]
     [helper-id : i64 (ci.intern-generated-name "__tl_generated_lambda_helper")]
@@ -604,7 +607,7 @@
       decls
       paths
       (& (tltest.tltest-invocation)))
-      [(Harness program _ count)
+      [(Harness program _ count _)
         (match program
           [(Program harness-decls-box)
             (let
@@ -622,6 +625,7 @@
 (test
   test-cli-inline-harness-keeps-substring-runtime-helper
   (if (let
+    [_builtin-init : unit (cbi.compiler-builtin-initialize-for-parse!)]
     [unit-expr : i64 (ast.ast-node-push (Literal (Unit)))]
     [substring-id : i64 cbi.compiler-builtin-id-runtime-substring]
     [helper-id : i64
@@ -672,7 +676,7 @@
       decls
       paths
       (& (tltest.tltest-invocation)))
-      [(Harness program _ count)
+      [(Harness program _ count _)
         (match program
           [(Program harness-decls-box)
             (let
@@ -690,6 +694,7 @@
 (test
   test-cli-inline-harness-skips-imported-tests
   (if (let
+    [_builtin-init : unit (cbi.compiler-builtin-initialize-for-parse!)]
     [helper-name : String "__tl_imported_skip_helper"]
     [helper-id : i64 (ci.intern-generated-name (& helper-name))]
     [owned-id : i64 (ci.intern-generated-name "owned")]
@@ -733,7 +738,7 @@
       decls
       paths
       (& (tltest.tltest-invocation)))
-      [(Harness program harness-paths count)
+      [(Harness program harness-paths count _)
         (match program
           [(Program harness-decls-box)
             (let
@@ -769,6 +774,7 @@
 (test
   test-cli-inline-harness-preserves-import-aliases
   (if (let
+    [_builtin-init : unit (cbi.compiler-builtin-initialize-for-parse!)]
     [module-id : i64 (ci.intern-generated-name "stdlib.core_macros")]
     [alias-id : i64 (ci.intern-generated-name "core")]
     [test-id : i64 (ci.intern-generated-name "uses-qualified-macro-alias")]
@@ -802,7 +808,7 @@
       decls
       paths
       (& (tltest.tltest-invocation)))
-      [(Harness program _ count)
+      [(Harness program _ count _)
         (match program
           [(Program harness-decls-box)
             (match (ast.ast-decl-list-step (deref harness-decls-box))
@@ -815,6 +821,7 @@
 (test
   test-cli-inline-harness-keeps-runtime-string-helper-roots
   (if (let
+    [_builtin-init : unit (cbi.compiler-builtin-initialize-for-parse!)]
     [dep-name : String "__tl_runtime_helper_dep"]
     [helper-name : String "substring"]
     [eq-dep-name : String "__tl_runtime_eq_dep"]
@@ -887,7 +894,7 @@
       decls
       paths
       (& (tltest.tltest-invocation)))
-      [(Harness program _ count)
+      [(Harness program _ count _)
         (match program
           [(Program harness-decls-box)
             (let
@@ -962,7 +969,7 @@
       decls
       paths
       (& (tltest.tltest-invocation)))
-      [(Harness program _ count)
+      [(Harness program _ count _)
         (match program
           [(Program harness-decls-box)
             (let
@@ -984,6 +991,7 @@
 (test
   test-cli-inline-harness-prunes-generated-wrappers
   (if (let
+    [_builtin-init : unit (cbi.compiler-builtin-initialize-for-parse!)]
     [dep-name : String "__tl_generated_reachable_dep"]
     [live-name : String "__tl_generated_reachable_live"]
     [dead-name : String "__tl_generated_reachable_dead"]
@@ -1048,7 +1056,7 @@
       decls
       paths
       (& (tltest.tltest-invocation)))
-      [(Harness program _ count)
+      [(Harness program _ count _)
         (match program
           [(Program harness-decls-box)
             (let
@@ -1065,6 +1073,7 @@
 (test
   test-cli-inline-harness-keeps-imported-generated-wrappers
   (if (let
+    [_builtin-init : unit (cbi.compiler-builtin-initialize-for-parse!)]
     [dead-name : String "__tl_imported_generated_dead"]
     [ordinary-name : String "__tl_imported_ordinary_dead"]
     [dead-id : i64 (ci.intern-generated-name (& dead-name))]
@@ -1110,7 +1119,7 @@
       decls
       paths
       (& (tltest.tltest-invocation)))
-      [(Harness program _ count)
+      [(Harness program _ count _)
         (match program
           [(Program harness-decls-box)
             (let
@@ -1126,6 +1135,7 @@
 (test
   test-cli-inline-harness-keeps-macro-quasiquote-deps
   (if (let
+    [_builtin-init : unit (cbi.compiler-builtin-initialize-for-parse!)]
     [helper-name : String "__tl_macro_generated_helper"]
     [macro-name : String "__tl_macro_generated_call"]
     [helper-id : i64 (ci.intern-generated-name (& helper-name))]
@@ -1171,7 +1181,7 @@
       decls
       paths
       (& (tltest.tltest-invocation)))
-      [(Harness program _ count)
+      [(Harness program _ count _)
         (match program
           [(Program harness-decls-box)
             (let
@@ -1269,7 +1279,7 @@
     decls
     paths
     (& (tltest.tltest-invocation)))
-    [(Harness program harness-paths count)
+    [(Harness program harness-paths count _)
       (unless (= count 3) (return false))
       (unless
         (tltest-nested-module-macro-vector-typecheck-ok?
@@ -1388,7 +1398,7 @@
     decls
     paths
     (& (tltest.tltest-invocation)))
-    [(Harness program harness-paths count)
+    [(Harness program harness-paths count _)
       (unless (= count 1) (return false))
       (tltest-nested-module-macro-vector-typecheck-ok?
         program
@@ -1505,7 +1515,7 @@
                     decls
                     paths
                     (& (tltest.tltest-invocation)))
-                    [(Harness _ _ count) (= count 1)]))])))])
+                    [(Harness _ _ count _) (= count 1)]))])))])
     (io.panic "test CLI package loader did not enable test cfg")))
 
 (test
@@ -1884,6 +1894,7 @@
 (test
   test-cli-inline-provenance-lanes-survive-collect-prune-and-harness
   (if (let
+    [_builtin-init : unit (cbi.compiler-builtin-initialize-for-parse!)]
     [display : String "pkg/provenance_display.tl"]
     [imported-display : String "pkg/provenance_imported.tl"]
     [display-id : i64 (ci.intern (string.copy (& display)))]
@@ -2132,30 +2143,61 @@
 (define (tltest-combined-host-target) : be_state.CompilerBackendTarget
   (cfg windows (Windows) (Linux)))
 
+(define (tltest-combined-compile-fixture
+  [paths : (& cli_svec.Vec)]
+  [roots : (& cli_svec.Vec)]
+  [files : (& build_run_core.SourceToolTempFiles)]
+  [counts : (&mut (__tl_dyn-array i64))]
+  [target : be_state.CompilerBackendTarget]) : i64
+  (let
+    [length : i64 (cli_svec.len paths)]
+    [cases : (__tl_dyn-array (__tl_dyn-array tltest.InlineTest))
+      (__tl_make-array (__tl_dyn-array tltest.InlineTest) length)]
+    [status : i64
+      (tltest.tltest-combined-compile-in-entry
+        paths
+        roots
+        files
+        (&mut cases)
+        0
+        (Scalar)
+        target
+        (& (tltest.tltest-invocation)))]
+    (when
+      (= status 0)
+      (let
+        [index : i64 0]
+        (while (< index length)
+          (set! (array-ref counts index) (array-length (array-ref cases index)))
+          (+= index 1))))
+    status))
+
 (define (tltest-combined-run-index
   [target : be_state.CompilerBackendTarget]
   [bin-path : (& str)]
   [index : i64]
   [want-status : i64]
-  [want-stderr-sub : (& str)]) : bool
+  [want-message : (& str)]) : bool
   (let
     [command : process.ProcessCommand
       (build_run_core.source-tool-command-for-target
         target
-        (process.command
-          (string.copy bin-path)
-          (process.args-single (string.int->string index))))]
-    (match (process.output command)
-      [(ErrProcessOutput _) false]
-      [(OkProcessOutput output)
-        (let
-          [status : i64 (process.output-status output)]
-          [stderr-text : String (process.output-stderr output)]
-          (and
-            (= status want-status)
-            (or
-              (= (string.string-length want-stderr-sub) 0)
-              (string.contains (& stderr-text) want-stderr-sub))))])))
+        (process.command (string.copy bin-path) (process.args-empty)))]
+    (match (tltest.tltest-run-harness-child command index 0 0 false 60000)
+      [(Exited output completion)
+        (and
+          (= output.status want-status)
+          (match completion
+            [(Complete message exceeded?)
+              (and
+                (< want-status 2)
+                (not exceeded?)
+                (if (= want-status 0)
+                  (string.eq (& message) "")
+                  (string.contains (& message) want-message)))]
+            [(Missing) (= want-status 2)]
+            [_ false]))]
+      [_ false])))
 
 (test
   test-cli-combined-dispatch-and-process-isolation
@@ -2192,15 +2234,12 @@
             [entry-result : i64
               (in-arena
                 entry.owner
-                (tltest.tltest-combined-compile-in-entry
+                (tltest-combined-compile-fixture
                   (& paths)
                   (& roots)
                   (& files)
                   (&mut file-counts)
-                  0
-                  (Scalar)
-                  target
-                  (& (tltest.tltest-invocation))))]
+                  target))]
             [compile-status : i64
               (tltest.tltest-entry-finish entry entry-result)]
             [ok : bool
@@ -2208,18 +2247,8 @@
                 (= compile-status 0)
                 (= (array-ref file-counts 0) 1)
                 (= (array-ref file-counts 1) 1)
-                (tltest-combined-run-index
-                  target
-                  (& files.bin)
-                  0
-                  0
-                  "1 passed; 0 failed")
-                (tltest-combined-run-index
-                  target
-                  (& files.bin)
-                  1
-                  0
-                  "1 passed; 0 failed")
+                (tltest-combined-run-index target (& files.bin) 0 0 "")
+                (tltest-combined-run-index target (& files.bin) 1 0 "")
                 (tltest-combined-run-index target (& files.bin) 99 2 ""))]
             (build_run_core.source-tool-clean-temp-files files true)
             (driver.compiler-driver-reset-file-state!)
@@ -2272,32 +2301,19 @@
             [entry-result : i64
               (in-arena
                 entry.owner
-                (tltest.tltest-combined-compile-in-entry
+                (tltest-combined-compile-fixture
                   (& paths)
                   (& roots)
                   (& files)
                   (&mut file-counts)
-                  0
-                  (Scalar)
-                  target
-                  (& (tltest.tltest-invocation))))]
+                  target))]
             [compile-status : i64
               (tltest.tltest-entry-finish entry entry-result)]
             [run-ok : bool
               (and
                 (= compile-status 0)
-                (tltest-combined-run-index
-                  target
-                  (& files.bin)
-                  0
-                  0
-                  "1 passed; 0 failed")
-                (tltest-combined-run-index
-                  target
-                  (& files.bin)
-                  1
-                  1
-                  "0 passed; 1 failed"))]
+                (tltest-combined-run-index target (& files.bin) 0 0 "")
+                (tltest-combined-run-index target (& files.bin) 1 1 "boom"))]
             (build_run_core.source-tool-clean-temp-files files true)
             (driver.compiler-driver-reset-file-state!)
             (let
@@ -2305,15 +2321,12 @@
               [bad-result : i64
                 (in-arena
                   bad-entry.owner
-                  (tltest.tltest-combined-compile-in-entry
+                  (tltest-combined-compile-fixture
                     (& bad-paths)
                     (& roots)
                     (& bad-files)
                     (&mut bad-counts)
-                    0
-                    (Scalar)
-                    target
-                    (& (tltest.tltest-invocation))))]
+                    target))]
               [bad-status : i64
                 (tltest.tltest-entry-finish bad-entry bad-result)]
               (build_run_core.source-tool-clean-temp-files bad-files true)
@@ -2364,15 +2377,12 @@
             [entry-result : i64
               (in-arena
                 entry.owner
-                (tltest.tltest-combined-compile-in-entry
+                (tltest-combined-compile-fixture
                   (& paths)
                   (& roots)
                   (& files)
                   (&mut file-counts)
-                  0
-                  (Scalar)
-                  target
-                  (& (tltest.tltest-invocation))))]
+                  target))]
             [compile-status : i64
               (tltest.tltest-entry-finish entry entry-result)]
             (driver.compiler-driver-reset-file-state!)
@@ -2381,15 +2391,12 @@
               [single-result : i64
                 (in-arena
                   single-entry.owner
-                  (tltest.tltest-combined-compile-in-entry
+                  (tltest-combined-compile-fixture
                     (& single-a)
                     (& roots)
                     (& single-files)
                     (&mut single-counts)
-                    0
-                    (Scalar)
-                    target
-                    (& (tltest.tltest-invocation))))]
+                    target))]
               [single-status : i64
                 (tltest.tltest-entry-finish single-entry single-result)]
               [single-fails? : bool
@@ -2401,7 +2408,8 @@
                     (& single-files.bin)
                     0
                     1
-                    "0 passed; 1 failed"))]
+                    "must fail"))]
+              (build_run_core.source-tool-clean-temp-files single-files true)
               (build_run_core.source-tool-clean-temp-files files true)
               (driver.compiler-driver-reset-file-state!)
               (and (= compile-status 1) single-fails?))))])
@@ -2453,15 +2461,12 @@
             [entry-result : i64
               (in-arena
                 entry.owner
-                (tltest.tltest-combined-compile-in-entry
+                (tltest-combined-compile-fixture
                   (& paths)
                   (& roots)
                   (& files)
                   (&mut file-counts)
-                  0
-                  (Scalar)
-                  target
-                  (& (tltest.tltest-invocation))))]
+                  target))]
             [compile-status : i64
               (tltest.tltest-entry-finish entry entry-result)]
             [ok : bool
@@ -2469,18 +2474,8 @@
                 (= compile-status 0)
                 (= (array-ref file-counts 0) 1)
                 (= (array-ref file-counts 1) 1)
-                (tltest-combined-run-index
-                  target
-                  (& files.bin)
-                  0
-                  0
-                  "1 passed; 0 failed")
-                (tltest-combined-run-index
-                  target
-                  (& files.bin)
-                  1
-                  0
-                  "1 passed; 0 failed"))]
+                (tltest-combined-run-index target (& files.bin) 0 0 "")
+                (tltest-combined-run-index target (& files.bin) 1 0 ""))]
             (build_run_core.source-tool-clean-temp-files files true)
             (driver.compiler-driver-reset-file-state!)
             ok))])
@@ -2530,29 +2525,23 @@
             [entry-result : i64
               (in-arena
                 entry.owner
-                (tltest.tltest-combined-compile-in-entry
+                (tltest-combined-compile-fixture
                   (& paths)
                   (& roots)
                   (& files)
                   (&mut file-counts)
-                  0
-                  (Scalar)
-                  target
-                  (& (tltest.tltest-invocation))))]
+                  target))]
             [alias-status : i64 (tltest.tltest-entry-finish entry entry-result)]
             [exact-entry : tltest.TlTestEntry (tltest.tltest-entry-new)]
             [exact-result : i64
               (in-arena
                 exact-entry.owner
-                (tltest.tltest-combined-compile-in-entry
+                (tltest-combined-compile-fixture
                   (& exact-dup)
                   (& roots)
                   (& files)
                   (&mut file-counts)
-                  0
-                  (Scalar)
-                  target
-                  (& (tltest.tltest-invocation))))]
+                  target))]
             [exact-status : i64
               (tltest.tltest-entry-finish exact-entry exact-result)]
             [ok : bool

@@ -14243,8 +14243,20 @@
                                       (+ ccomma 2)
                                       ce
                                       dst-reg))
-                                  (not (asm-eq? cdata (+ ccomma 2) ce "%rsp"))
-                                  (not (asm-eq? cdata (+ ccomma 2) ce "%rbp")))
+                                  (or
+                                    (>=
+                                      (compiler-backend-peephole-reg-index-range
+                                        cdata
+                                        (+ ccomma 2)
+                                        ce)
+                                      0)
+                                    (<
+                                      (be_operand.compiler-backend-peephole-scan-byte-range
+                                        cdata
+                                        (+ ccomma 2)
+                                        ce
+                                        40)
+                                      ce)))
                                 (set! direct-ci ci))
                               (set! done true)))))))
                   (when
@@ -14915,126 +14927,182 @@
         (let
           [rec : (& v be_state.CompilerBackendPeepholeLineRecord)
             (& (array-ref v.lines pos))]
-          (if (not (instruction-record? rec))
-            (+= pos 1)
-            (let
-              [span : AsmSpan (record-span rec)]
-              [ms : i64 (compiler-backend-peephole-record-mnemonic-start rec)]
-              [me : i64
-                (compiler-backend-peephole-rmw-mnemonic-end
-                  span.data
-                  ms
-                  span.end)]
-              [b0 : i64
-                (if (< ms span.end)
-                  (asm-byte span.data ms)
-                  0)]
-              [suffix : i64
-                (if (> me ms)
-                  (asm-byte span.data (- me 1))
-                  0)]
-              [stem-end : i64 (- me 1)]
-              [qlbw? : bool
-                (compiler-backend-peephole-size-suffix-byte? suffix)]
-              (cond
-                [(= b0 46) (return false)]
-                ;; Full arithmetic flags writers (also write CF):
-                [(or
-                    (and (= b0 99) qlbw? (asm-eq? span.data ms stem-end "cmp"))
-                    (and
-                      (= b0 116)
-                      qlbw?
-                      (asm-eq? span.data ms stem-end "test"))
-                    (and
-                      (= b0 97)
-                      qlbw?
-                      (asm-any? asm-eq? span.data ms stem-end "add" "and"))
-                    (and (= b0 115) qlbw? (asm-eq? span.data ms stem-end "sub"))
-                    (and (= b0 111) qlbw? (asm-eq? span.data ms stem-end "or"))
-                    (and (= b0 120) qlbw? (asm-eq? span.data ms stem-end "xor"))
-                    (and (= b0 110) qlbw? (asm-eq? span.data ms stem-end "neg"))
-                    (asm-eq? span.data ms me "call")
-                    (asm-eq? span.data ms me "ret"))
-                  (return true)]
-                ;; CF-only writers (imul always writes CF/OF; constant non-zero shift writes CF):
-                [(and
-                    cf-only?
-                    (or
+          (cond
+            [(label-record? rec) (+= pos 1)]
+            [(not (instruction-record? rec))
+              (let
+                [span : AsmSpan (record-span rec)]
+                [ms : i64 (compiler-backend-peephole-record-mnemonic-start rec)]
+                (if (or
+                  (>= ms span.end)
+                  (and
+                    (asm-byte-is? span.data ms 35)
+                    (not (asm-prefix? span.data ms span.end "#APP"))))
+                  (+= pos 1)
+                  (return false)))]
+            [else
+              (let
+                [span : AsmSpan (record-span rec)]
+                [ms : i64 (compiler-backend-peephole-record-mnemonic-start rec)]
+                [me : i64
+                  (compiler-backend-peephole-rmw-mnemonic-end
+                    span.data
+                    ms
+                    span.end)]
+                [b0 : i64
+                  (if (< ms span.end)
+                    (asm-byte span.data ms)
+                    0)]
+                [suffix : i64
+                  (if (> me ms)
+                    (asm-byte span.data (- me 1))
+                    0)]
+                [stem-end : i64 (- me 1)]
+                [qlbw? : bool
+                  (compiler-backend-peephole-size-suffix-byte? suffix)]
+                (cond
+                  ;; Full arithmetic flags writers (also write CF):
+                  [(or
                       (and
-                        (= b0 105)
-                        (or (= suffix 113) (= suffix 108) (= suffix 119))
-                        (asm-eq? span.data ms stem-end "imul"))
+                        (= b0 99)
+                        qlbw?
+                        (asm-eq? span.data ms stem-end "cmp"))
+                      (and
+                        (= b0 116)
+                        qlbw?
+                        (asm-eq? span.data ms stem-end "test"))
+                      (and
+                        (= b0 97)
+                        qlbw?
+                        (asm-any? asm-eq? span.data ms stem-end "add" "and"))
                       (and
                         (= b0 115)
                         qlbw?
-                        (asm-any?
-                          asm-eq?
-                          span.data
-                          ms
-                          stem-end
-                          "shl"
-                          "shr"
-                          "sar")
-                        (< (+ me 2) span.end)
-                        (asm-byte-is? span.data (+ me 1) 36)
-                        (not (asm-prefix? span.data (+ me 1) span.end "$0,")))))
-                  (return true)]
-                ;; Follow at most one unconditional local jump:
-                [(and (not followed-jmp?) (asm-eq? span.data ms me "jmp"))
-                  (let
-                    [ops : i64 (+ me 1)]
-                    [te : i64
-                      (if (and (< ops span.end) (asm-byte-is? span.data ops 46))
-                        (compiler-backend-peephole-rmw-branch-target-end
-                          span.data
-                          ops
-                          span.end)
-                        ops)]
-                    [target : i64
-                      (if (> te ops)
-                        (compiler-backend-peephole-rmw-find-label
-                          (& v.lines)
-                          (& v.live)
-                          lo
-                          hi
-                          pos
-                          span.data
-                          ops
-                          te)
-                        -1)]
-                    (if (and (>= target lo) (< target hi))
-                      (begin
-                        (set! followed-jmp? true)
-                        (set! pos target))
-                      (return false)))]
-                ;; Flag-preserving instructions (never read or write flags):
-                [(or
-                    (and (= b0 109) (asm-prefix? span.data ms me "mov"))
-                    (and
-                      (= b0 108)
-                      (asm-any? asm-eq? span.data ms me "leaq" "leal"))
-                    (and
-                      (= b0 112)
-                      (asm-any? asm-eq? span.data ms me "pushq" "popq"))
-                    (and (= b0 110) qlbw? (asm-eq? span.data ms stem-end "not"))
-                    (and
-                      (= b0 110)
-                      (asm-any? asm-eq? span.data ms me "nop" "nopl" "nopw"))
-                    (and
+                        (asm-eq? span.data ms stem-end "sub"))
+                      (and
+                        (= b0 111)
+                        qlbw?
+                        (asm-eq? span.data ms stem-end "or"))
+                      (and
+                        (= b0 120)
+                        qlbw?
+                        (asm-eq? span.data ms stem-end "xor"))
+                      (and
+                        (= b0 110)
+                        qlbw?
+                        (asm-eq? span.data ms stem-end "neg"))
+                      (asm-eq? span.data ms me "call")
+                      (asm-eq? span.data ms me "ret"))
+                    (return true)]
+                  ;; CF-only writers (imul always writes CF/OF; constant shift
+                  ;; with non-zero masked count writes CF):
+                  [(and
                       cf-only?
                       (or
                         (and
                           (= b0 105)
-                          (asm-any? asm-eq? span.data ms me "incq" "incl"))
+                          (or (= suffix 113) (= suffix 108) (= suffix 119))
+                          (asm-eq? span.data ms stem-end "imul"))
                         (and
-                          (= b0 100)
-                          (asm-any? asm-eq? span.data ms me "decq" "decl")))))
-                  (+= pos 1)]
-                [else (return false)]))))))
+                          (= b0 115)
+                          qlbw?
+                          (asm-any?
+                            asm-eq?
+                            span.data
+                            ms
+                            stem-end
+                            "shl"
+                            "shr"
+                            "sar")
+                          (< (+ me 2) span.end)
+                          (asm-byte-is? span.data (+ me 1) 36)
+                          (let
+                            [imm-s : i64 (+ me 2)]
+                            [imm-e : i64
+                              (be_operand.compiler-backend-peephole-scan-byte-range
+                                span.data
+                                imm-s
+                                span.end
+                                44)]
+                            (and
+                              (< imm-e span.end)
+                              (compiler-backend-compact-signed-int?
+                                span.data
+                                imm-s
+                                imm-e)
+                              (!=
+                                (bit-and
+                                  (compiler-backend-rsp-rebase-parse-int
+                                    span.data
+                                    imm-s
+                                    imm-e)
+                                  (if (= suffix 113)
+                                    63
+                                    31))
+                                0))))))
+                    (return true)]
+                  ;; Follow at most one unconditional local jump:
+                  [(and (not followed-jmp?) (asm-eq? span.data ms me "jmp"))
+                    (let
+                      [ops : i64 (+ me 1)]
+                      [te : i64
+                        (if (and
+                          (< ops span.end)
+                          (asm-byte-is? span.data ops 46))
+                          (compiler-backend-peephole-rmw-branch-target-end
+                            span.data
+                            ops
+                            span.end)
+                          ops)]
+                      [target : i64
+                        (if (> te ops)
+                          (compiler-backend-peephole-rmw-find-label
+                            (& v.lines)
+                            (& v.live)
+                            lo
+                            hi
+                            pos
+                            span.data
+                            ops
+                            te)
+                          -1)]
+                      (if (and (>= target lo) (< target hi))
+                        (begin
+                          (set! followed-jmp? true)
+                          (set! pos target))
+                        (return false)))]
+                  ;; Flag-preserving instructions (never read or write flags):
+                  [(or
+                      (and (= b0 109) (asm-prefix? span.data ms me "mov"))
+                      (and
+                        (= b0 108)
+                        (asm-any? asm-eq? span.data ms me "leaq" "leal"))
+                      (and
+                        (= b0 112)
+                        (asm-any? asm-eq? span.data ms me "pushq" "popq"))
+                      (and
+                        (= b0 110)
+                        qlbw?
+                        (asm-eq? span.data ms stem-end "not"))
+                      (and
+                        (= b0 110)
+                        (asm-any? asm-eq? span.data ms me "nop" "nopl" "nopw"))
+                      (and
+                        cf-only?
+                        (or
+                          (and
+                            (= b0 105)
+                            (asm-any? asm-eq? span.data ms me "incq" "incl"))
+                          (and
+                            (= b0 100)
+                            (asm-any? asm-eq? span.data ms me "decq" "decl")))))
+                    (+= pos 1)]
+                  [else (return false)]))]))))
     false))
 
 ;; Lower CF-dead `addq $1, %r64` / `subq $1, %r64` -> `incq %r64` / `decq %r64`
-;; (-1 B each, 0 extra Ir). Skips in-loop `subq $1` at -O2 and crypto functions.
+;; (-1 B each, 0 extra Ir). Skips in-loop `subq $1` at -O2. Caller skips crypto
+;; functions.
 (define (compiler-backend-compact-inc-dec-function!
   [v : (&mut v be_state.CompilerBackendPeepholeLineVec)]
   [lo : i64]
@@ -15044,12 +15112,9 @@
   (let
     [body-lo : i64 (compiler-backend-compact-body-start v lo hi)]
     (when (or (< body-lo 0) (>= (+ body-lo 1) hi)) (return unit))
-    (when (compiler-backend-compact-crypto-fn? v lo hi) (return unit))
     (let
-      [loop-mask : (__tl_dyn-array i64)
-        (if size?
-          (__tl_make-array i64 0)
-          (compiler-backend-compact-build-loop-mask v lo hi))]
+      [loop-mask : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+      [loop-mask-built? : bool false]
       (for [i (iterator.range body-lo hi)]
         (when
           (= (array-ref v.live i) 1)
@@ -15081,15 +15146,13 @@
                             span.end))
                         (when (>= reg 0) (set! kind 1))]
                       [(asm-prefix? span.data span.start span.end "    subq ")
-                        (when
-                          (or size? (= (array-ref loop-mask (- i lo)) 0))
-                          (set!
-                            reg
-                            (compiler-backend-peephole-reg-index-range
-                              span.data
-                              (+ span.start 13)
-                              span.end))
-                          (when (>= reg 0) (set! kind 2)))]
+                        (set!
+                          reg
+                          (compiler-backend-peephole-reg-index-range
+                            span.data
+                            (+ span.start 13)
+                            span.end))
+                        (when (>= reg 0) (set! kind 2))]
                       [else unit])))))
             (when
               (and (> kind 0) (>= reg 0))
@@ -15104,16 +15167,31 @@
                       hi
                       next
                       true))
-                  (compiler-backend-compact-replace-insn!
-                    v
-                    i
-                    (str_cat.str-cat
-                      (if (= kind 1)
-                        "    incq "
-                        "    decq ")
-                      (compiler-backend-compact-gp64-name reg))
-                    home
-                    false))))))))))
+                  (let
+                    [allow? : bool true]
+                    (when
+                      (and (= kind 2) (not size?))
+                      (when
+                        (not loop-mask-built?)
+                        (set!
+                          loop-mask
+                          (compiler-backend-compact-build-loop-mask v lo hi))
+                        (set! loop-mask-built? true))
+                      (when
+                        (!= (array-ref loop-mask (- i lo)) 0)
+                        (set! allow? false)))
+                    (when
+                      allow?
+                      (compiler-backend-compact-replace-insn!
+                        v
+                        i
+                        (str_cat.str-cat
+                          (if (= kind 1)
+                            "    incq "
+                            "    decq ")
+                          (compiler-backend-compact-gp64-name reg))
+                        home
+                        false))))))))))))
 
 (define (compiler-backend-zero-cold-label?
   [data : (Ptr u8)]
@@ -15579,12 +15657,12 @@
   [linux? : bool]
   [size? : bool]
   [cold-fn? : bool]
+  [crypto? : bool]
   [home : arena.Arena]) : unit
   (let
     [body-lo : i64 (compiler-backend-compact-body-start v lo hi)]
     (when (or (< body-lo 0) (>= (+ body-lo 1) hi)) (return unit))
     (let
-      [crypto? : bool (compiler-backend-compact-crypto-fn? v lo hi)]
       [used-xmm : i64 0]
       [has-tail-jmp? : bool false]
       [has-unsafe? : bool false]
@@ -17459,22 +17537,32 @@
             (in-arena
               scratch
               (unsafe
-                (when size? (compiler-backend-compact-bool-branches! v lo hi))
-                (compiler-backend-leaq-fold-function! v lo hi home)
-                (compiler-backend-zero-coalesce-function!
-                  v
-                  lo
-                  hi
-                  linux?
-                  size?
-                  cold-fn?
-                  home)
-                (compiler-backend-compact-inc-dec-function! v lo hi size? home)
-                (compiler-backend-compact-aborts-and-trampolines-function!
-                  v
-                  lo
-                  hi
-                  home)))
+                (let
+                  [crypto? : bool (compiler-backend-compact-crypto-fn? v lo hi)]
+                  (when size? (compiler-backend-compact-bool-branches! v lo hi))
+                  (compiler-backend-leaq-fold-function! v lo hi home)
+                  (compiler-backend-zero-coalesce-function!
+                    v
+                    lo
+                    hi
+                    linux?
+                    size?
+                    cold-fn?
+                    crypto?
+                    home)
+                  (when
+                    (not crypto?)
+                    (compiler-backend-compact-inc-dec-function!
+                      v
+                      lo
+                      hi
+                      size?
+                      home))
+                  (compiler-backend-compact-aborts-and-trampolines-function!
+                    v
+                    lo
+                    hi
+                    home))))
             (arena.rewind-safe! phase)))
         (set! lo (+ hi 1))))
     (arena.destroy-safe! scratch)

@@ -51885,6 +51885,11 @@ entry:
         "_tl_g:\n.Lf1_entry:\n    movq %rdi, %r9\n    addq %r9, %rax\n    movzbl %r9b, %edx\n    ret\n"
         (be_state.CompilerBackendTarget.Linux)
         true)]
+    [xmm-dst : String
+      (backend.compiler-backend-peephole-asm-drop-fallthrough-target
+        "_tl_xmm:\n.Lf2_entry:\n    movq $42, %r9\n    movq %r9, %xmm4\n    ret\n"
+        (be_state.CompilerBackendTarget.Linux)
+        true)]
     (test.assert-true
       (asm-has? fused "    movq %r8, (%rdx)\n" "    call _tl_helper\n")
       "dead %rax before _tl_ call fuses movq %r8,%rax; movq %rax,(%rdx)")
@@ -51902,7 +51907,12 @@ entry:
       "dead temp imm32 before ALU fuses to addq $imm32,%r2")
     (test.assert-true
       (asm-has? live-subreg "    movq %rdi, %r9\n" "    addq %r9, %rax\n")
-      "live sub-register read %r9b prevents dead-temp fusion")))
+      "live sub-register read %r9b prevents dead-temp fusion")
+    (test.assert-true
+      (and
+        (asm-has? xmm-dst "    movq $42, %r9\n" "    movq %r9, %xmm4\n")
+        (not (asm-has? xmm-dst "    movq $42, %xmm4\n")))
+      "dead-temp imm32 never folds into XMM destination")))
 
 (test
   peephole-cf-dead-inc-dec
@@ -51917,6 +51927,11 @@ entry:
         "_tl_cf:\n.Lf1_entry:\n    addq $1, %rax\n    adcq $0, %rdx\n    subq $1, %rcx\n    sbbq $0, %rdx\n    addq $1, %r8\n    jb .Lf1_out\n    addq $1, %r9\n    setb %al\n    addq $1, %r10\n    cmovbq %rsi, %rax\n    subq $1, %r11\n    jns .Lf1_out\n.Lf1_out:\n    ret\n"
         (be_state.CompilerBackendTarget.Linux)
         true)]
+    [dir-and-shift : String
+      (backend.compiler-backend-peephole-asm-drop-fallthrough-target
+        "_tl_cf2:\n.Lf2_entry:\n    addq $1, %rax\n    .byte 0x11, 0xc2\n    ret\n.Lf2_app:\n    addq $1, %rcx\n#APP\n    cmpq %rax, %rax\n#NO_APP\n    ret\n.Lf2_shift:\n    addq $1, %r8\n    shll $32, %esi\n    adcq $0, %rdx\n    addq $1, %r9\n    shlq $64, %rdi\n    adcq $0, %rdx\n    addq $1, %r10\n    shlq $32, %rdi\n    adcq $0, %rdx\n    ret\n"
+        (be_state.CompilerBackendTarget.Linux)
+        true)]
     (test.assert-true
       (asm-has? lowered "    incq %rax\n" "    decq %rcx\n")
       "CF-dead addq/subq $1,%r64 lower to incq/decq %r64")
@@ -51929,7 +51944,16 @@ entry:
         "    addq $1, %r9\n"
         "    addq $1, %r10\n"
         "    subq $1, %r11\n")
-      "CF-live addq/subq $1,%r64 stay unchanged")))
+      "CF-live addq/subq $1,%r64 stay unchanged")
+    (test.assert-true
+      (asm-has?
+        dir-and-shift
+        "    addq $1, %rax\n"
+        "    addq $1, %rcx\n"
+        "    addq $1, %r8\n"
+        "    addq $1, %r9\n"
+        "    incq %r10\n")
+      ".byte, #APP, and zero-masked shifts preserve addq $1 while shlq $32 kills CF")))
 
 (test
   peephole-compact2-zero-store-scratch-hoist

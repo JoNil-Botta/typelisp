@@ -1447,13 +1447,13 @@ step check-reachable
 run check "{{dir}}/callable.tl" --target {{host-target}} --cfg reachable
 exit 1
 stdout empty
-stderr contains error: lower: reference-typed programs require borrow/reference lowering support
+stderr contains error[E0710]: lower: reference-typed programs require borrow/reference lowering support
 stderr contains callable.tl:1:1
 step build-reachable
 run build "{{dir}}/callable.tl" --target {{host-target}} --cfg reachable -o "{{dir}}/callable{{exe}}"
 exit 1
 stdout empty
-stderr contains error: lower: reference-typed programs require borrow/reference lowering support
+stderr contains error[E0710]: lower: reference-typed programs require borrow/reference lowering support
 stderr contains callable.tl:1:1
 step check-unreachable
 run check "{{dir}}/callable.tl" --target {{host-target}}

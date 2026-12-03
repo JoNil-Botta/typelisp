@@ -538,6 +538,28 @@
       (write-guarded 2 "typelisp: failed to write machine event stream\n")
       1)))
 
+(define (artifact-record
+  [package : (& str)]
+  [target : (& str)]
+  [profile : (& str)]
+  [artifact-kind : (& str)]
+  [path : (& str)]
+  [rebuilt : bool]) : EventRecord
+  (let
+    [out : EventRecord (begin-record "artifact")]
+    (nullable-string-field (&mut out) "package" package)
+    (nullable-string-field (&mut out) "target" target)
+    (nullable-string-field (&mut out) "profile" profile)
+    (string-field (&mut out) "artifact_kind" artifact-kind)
+    (cache-path-field (&mut out) "path" path)
+    (string-field
+      (&mut out)
+      "state"
+      (if rebuilt
+        "rebuilt"
+        "fresh"))
+    out))
+
 (define (artifact!
   [package : (& str)]
   [target : (& str)]
@@ -548,17 +570,25 @@
   (when
     (enabled?)
     (with-scratch
+      (finish-record!
+        (artifact-record package target profile artifact-kind path rebuilt)))))
+
+(define (archive-artifact!
+  [package : (& str)]
+  [target : (& str)]
+  [profile : (& str)]
+  [path : (& str)]
+  [rebuilt : bool]
+  [route : (& str)]
+  [archive-profile : (& str)]
+  [digest : (& str)]) : unit
+  (when
+    (enabled?)
+    (with-scratch
       (let
-        [out : EventRecord (begin-record "artifact")]
-        (nullable-string-field (&mut out) "package" package)
-        (nullable-string-field (&mut out) "target" target)
-        (nullable-string-field (&mut out) "profile" profile)
-        (string-field (&mut out) "artifact_kind" artifact-kind)
-        (cache-path-field (&mut out) "path" path)
-        (string-field
-          (&mut out)
-          "state"
-          (if rebuilt
-            "rebuilt"
-            "fresh"))
+        [out : EventRecord
+          (artifact-record package target profile "static-library" path rebuilt)]
+        (string-field (&mut out) "archive_route" route)
+        (string-field (&mut out) "archive_profile" archive-profile)
+        (string-field (&mut out) "archive_digest" digest)
         (finish-record! out)))))

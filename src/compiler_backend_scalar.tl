@@ -3101,6 +3101,7 @@
       remap
       (if (or
         (fs.path-absolute? (& path))
+        (string.is-string-prefix-at (& path) "embedded:" 0)
         (compiler_ir_types.compiler-debug-path-remap-matches? remap (& path)))
         path
         (fs.path-join cwd (& path))))
@@ -5405,13 +5406,7 @@
                             ty
                             backend-state)))))))]
             [(Err message)
-              (let
-                [message-view : compiler_diagnostic.CompilerDiagnostic
-                  (deref message)]
-                (be_state.compiler-backend-instr-error
-                  instr-diag
-                  (compiler_diagnostic.compiler-diagnostic-message
-                    (& message-view))))])))]
+              (be_state.compiler-backend-instr-error-from instr-diag message)])))]
     [_
       (be_state.compiler-backend-instr-error
         instr-diag

@@ -1299,7 +1299,7 @@
 ;; Omitted ranges retain their newlines. Within each line, advance over the
 ;; removed bytes that precede the projected position. At a collapsed boundary
 ;; a start belongs to the text on its right and an exclusive end to its left.
-(define (canonical-column
+(define (compiler-semantic-canonical-column
   [ranges : (& ces.CompilerEmbeddedStdlibTestRanges)]
   [starts : (& starts (__tl_dyn-array i64))]
   [source : (& source str)]
@@ -1350,7 +1350,7 @@
         [end-line : i64 (ast.ast-source-span-end-line origin)]
         (ast.ast-source-span
           start-line
-          (canonical-column
+          (compiler-semantic-canonical-column
             ranges
             (& state.line-starts)
             (& state.source)
@@ -1358,7 +1358,7 @@
             (ast.ast-source-span-start-col origin)
             true)
           end-line
-          (canonical-column
+          (compiler-semantic-canonical-column
             ranges
             (& state.line-starts)
             (& state.source)

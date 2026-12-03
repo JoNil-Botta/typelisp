@@ -198,17 +198,21 @@
 ;: checked fields, including Host, rather than trusting cached serialized bytes.
 (define (approved-head
   [plan : (& plan redirect.HttpRedirectExchange)]
+  [sent-framing : exchange.HttpExchangeRequestFraming]
   [limits : exchange.HttpExchangeLimits]
   [trailers : policy.HttpTrailerPolicy]) : ApprovedResult
-  (unless
-    (match plan.request.body-plan
-      [(HttpRequestPlanNone) true]
-      [(HttpRequestPlanFixed n) (= n 0)]
-      [_ false])
-    (return (ReplayRequired)))
-  (unless
-    (redirect.redirect-approval-matches? plan)
-    (return (UnapprovedTarget)))
+  (let
+    [retry-framing (exchange.request-framing (& plan.request.body-plan))]
+    (when
+      (or
+        (= sent-framing (exchange.ExchangeFramingRequiresReplay))
+        (= retry-framing (exchange.ExchangeFramingRequiresReplay)))
+      (return (ReplayRequired)))
+    (unless
+      (and
+        (= sent-framing retry-framing)
+        (redirect.redirect-approval-matches? plan))
+      (return (UnapprovedTarget))))
   (let
     [origin (url.http-url-origin (& plan.request.url))]
     [target-text (url.http-url-request-target (& plan.request.url))]
@@ -235,6 +239,9 @@
         [(HttpRequestPlanFixed 0) (exchange.ExchangeEmptyFixed)]
         [_ (exchange.ExchangeBodyless)]))
       [(HttpPrepared prepared)
+        (unless
+          (exchange.prepared-framing-matches? (& prepared) sent-framing)
+          (return (UnapprovedTarget)))
         (Approved
           (ApprovedHead
             prepared
@@ -416,15 +423,14 @@
 ;: opener's destination attestation.
 (define (begin-public
   [opened : OpenResult]
-  [destination : (& url.HttpUrl)]
   [prepared : exchange.HttpPreparedExchange]) : PublicStart
   (match opened
     [(OpenFailed) (PublicFailed (TransportFailure))]
     [(Opened transport)
       (unless
-        (string.eq
-          transport.destination
-          (url.http-url-identity-key destination))
+        (exchange.prepared-destination-matches?
+          (& prepared)
+          (& transport.destination))
         (close-transport transport)
         (return (PublicFailed (TargetMismatch))))
       (PublicPending (exchange.begin-prepared transport.connection prepared))]))

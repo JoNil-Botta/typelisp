@@ -264,6 +264,7 @@
     (let
       [index state.recorded]
       [trailers (exchange.response-trailer-policy (& body))]
+      [sent-framing (exchange.response-request-framing (& body))]
       [parsed
         (with
           ([response body exchange.exchange-abandon-body])
@@ -283,7 +284,7 @@
       (when
         (<= state.fuel 0)
         (return (AuthStopped state.attempt (wire.BudgetExhausted))))
-      (match (wire.approved-head plan limits.exchange trailers)
+      (match (wire.approved-head plan sent-framing limits.exchange trailers)
         [(HeaderLimit) (AuthStopped state.attempt (wire.ValueTooLarge))]
         [(UnapprovedTarget) (AuthStopped state.attempt (wire.TargetMismatch))]
         [(ReplayRequired) (AuthStopped state.attempt (wire.BodyReplayRequired))]

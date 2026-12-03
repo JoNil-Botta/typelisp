@@ -18,6 +18,7 @@
 
 (defenum Case
   (Upload)
+  (UploadFuel)
   (FixedZero)
   (Replay)
   (ChunkedReplay)
@@ -30,6 +31,7 @@
   (ExpiredBeforeOpen)
   (ExpiredAfterWait)
   (ExpiredAfterProvider)
+  (ExpiredOnFinalRead)
   (Cancelled)
   (WrongBinding))
 
@@ -58,6 +60,16 @@
   0)
 (define finished-upload : bool
   false)
+(define offering-input : bool
+  false)
+(define producer-waits : i64
+  0)
+(define duplex-waits : i64
+  0)
+(define finish-input-ready : bool
+  false)
+(define upload-write-blocked : bool
+  false)
 
 (define (checked-url [text : String]) : url.HttpUrl
   (match (url.parse-http-url (& text) (url.default-url-limits))
@@ -66,12 +78,12 @@
 
 (define (initial-method) : String
   (match scenario
-    [(or (Upload) (Replay) (ChunkedReplay) (UnsafeMethod)) "POST"]
+    [(or (Upload) (UploadFuel) (Replay) (ChunkedReplay) (UnsafeMethod)) "POST"]
     [_ "GET"]))
 
 (define (initial-framing) : String
   (match scenario
-    [(or (Upload) (Replay)) "Content-Length: 3\r\n"]
+    [(or (Upload) (UploadFuel) (Replay)) "Content-Length: 3\r\n"]
     [(FixedZero) "Content-Length: 0\r\n"]
     [(ChunkedReplay) "Transfer-Encoding: chunked\r\n"]
     [_ ""]))
@@ -121,7 +133,8 @@
           (or
             (= scenario (FixedZero))
             (= scenario (FuelInsideAuth))
-            (= scenario (AuthLimit)))
+            (= scenario (AuthLimit))
+            (= scenario (ExpiredOnFinalRead)))
           (= hop 2)))
         "Authorization: Basic Zml4dHVyZQ==\r\n"
         "")]
@@ -189,8 +202,14 @@
         (< sent (string-length wire))
         (and
           (= hop 0)
-          (or (= scenario (Upload)) (= scenario (Replay)))
+          (or
+            (= scenario (Upload))
+            (= scenario (UploadFuel))
+            (= scenario (Replay)))
           (not finished-upload)))
+      (when
+        (and (= scenario (Upload)) (= hop 0) (= sent (string-length wire)))
+        (set! finish-input-ready true))
       (return (exchange.HttpExchangeWouldBlock)))
     (test.assert-i64-eq reads 0 "one read per completed head")
     (+= reads 1)
@@ -203,6 +222,9 @@
         "fixture fits receive buffer")
       (for [i (iterator.range 0 size)]
         (byte_buf.bytes-set! output i (byte_buf.bytes-ref data i)))
+      (when
+        (and (= scenario (ExpiredOnFinalRead)) (= hop 2))
+        (set! clock-ms 10))
       (exchange.HttpExchangeProgress size))))
 
 (define (write-wire [hop : i64] [data : (& bytes)]) : exchange.HttpExchangeIo
@@ -210,6 +232,14 @@
     [text (expected-wire hop)]
     [expected (byte_buf.str-as-bytes (& text))]
     [size (byte_buf.bytes-length data)]
+    (when
+      (and
+        (= scenario (Upload))
+        (= hop 0)
+        (= size 3)
+        (not upload-write-blocked))
+      (set! upload-write-blocked true)
+      (return (exchange.HttpExchangeWouldBlock)))
     (test.assert-true
       (<= (+ sent size) (byte_buf.bytes-length expected))
       "request length")
@@ -290,7 +320,15 @@
 (define (read-clock) : i64
   clock-ms)
 
-(define (control [_interest : exchange.HttpExchangeInterest]) : exchange.HttpExchangeControl
+(define (control [interest : exchange.HttpExchangeInterest]) : exchange.HttpExchangeControl
+  (match interest
+    [(HttpExchangeUploadInput)
+      (test.assert-true
+        (not offering-input)
+        "available input needs no producer wait")
+      (+= producer-waits 1)]
+    [(HttpExchangeDuplex) (+= duplex-waits 1)]
+    [_ unit])
   (when (and (= closed 1) (= scenario (ExpiredAfterWait))) (set! clock-ms 10))
   (if (and (= closed 1) (= scenario (Cancelled)))
     (exchange.HttpExchangeCancel)
@@ -340,7 +378,7 @@
   (let
     [plan
       (match scenario
-        [(or (Upload) (Replay)) (http.HttpRequestPlanFixed 3)]
+        [(or (Upload) (UploadFuel) (Replay)) (http.HttpRequestPlanFixed 3)]
         [(FixedZero) (http.HttpRequestPlanFixed 0)]
         [(ChunkedReplay)
           (http.HttpRequestPlanChunked
@@ -394,6 +432,12 @@
         [(HttpRedirectRequestOk value) value]
         [_ (io.panic "fixture provenance")]))))
 
+(define (produce
+  [upload : chain.ChainUpload]
+  [input : (exchange.HttpExchangeUploadInput input)]) : chain.ChainStep
+  (set! offering-input (exchange.upload-has-input? input))
+  (chain.upload-step upload input))
+
 (define (drive [step : chain.ChainStep]) : chain.ChainStep
   (while (match (& step)
     [(ChainUploading _) true]
@@ -401,26 +445,28 @@
     (match step
       [(ChainUploading upload)
         (let
-          [payload : String "abc"]
           [empty (http.headers-empty)]
+          [payload : String "abc"]
           [counts (chain.upload-counts (& upload))]
-          (set! finished-upload (chain.upload-finish-accepted? (& upload)))
+          [finished? (chain.upload-finish-accepted? (& upload))]
+          (set! finished-upload finished?)
           (set!
             step
             (cond
-              [(= scenario (ChunkedReplay))
-                (chain.upload-step upload (exchange.HttpExchangeUploadPoll))]
+              [(or (= scenario (ChunkedReplay)) (= scenario (UploadFuel)))
+                (produce upload (exchange.HttpExchangeUploadPoll))]
               [(= counts.request-payload-consumed 0)
-                (chain.upload-step
-                  upload
-                  (exchange.HttpExchangeUploadPush
-                    (byte_buf.str-as-bytes (& payload))))]
-              [(not (chain.upload-finish-accepted? (& upload)))
-                (chain.upload-step
-                  upload
-                  (exchange.HttpExchangeUploadFinish (& empty)))]
-              [else
-                (chain.upload-step upload (exchange.HttpExchangeUploadPoll))])))]
+                (if (and (= scenario (Upload)) (= producer-waits 0))
+                  (produce upload (exchange.HttpExchangeUploadPoll))
+                  (produce
+                    upload
+                    (exchange.HttpExchangeUploadPush
+                      (byte_buf.str-as-bytes (& payload)))))]
+              [(and
+                  (not finished?)
+                  (or (!= scenario (Upload)) finish-input-ready))
+                (produce upload (exchange.HttpExchangeUploadFinish (& empty)))]
+              [else (produce upload (exchange.HttpExchangeUploadPoll))])))]
       [_ (io.panic "expected initial upload")]))
   step)
 
@@ -463,6 +509,11 @@
   (set! providers 0)
   (set! clock-ms 0)
   (set! finished-upload false)
+  (set! offering-input false)
+  (set! producer-waits 0)
+  (set! duplex-waits 0)
+  (set! finish-input-ready false)
+  (set! upload-write-blocked false)
   (let
     [limits (auth.default-driver-limits)]
     [policy (redirect.default-redirect-policy)]
@@ -472,7 +523,7 @@
       [(ChunkedReplay)
         (set! policy.unsafe-mode (redirect.HttpRedirectAllowUnsafeMethods))]
       [(HopLimit) (set! policy.max-redirects 1)]
-      [(FuelBeforeOpen) (set! limits.operations 2)]
+      [(or (FuelBeforeOpen) (UploadFuel)) (set! limits.operations 2)]
       [(FuelInsideAuth) (set! limits.operations 5)]
       [(AuthLimit) (set! limits.attempts 1)]
       [_ unit])
@@ -544,11 +595,22 @@
   (test.assert-i64-eq opened connections "no extra connection opened")
   (test.assert-i64-eq closed connections "all owners released")
   (when
+    (= mode (Upload))
+    (test.assert-i64-eq producer-waits 1 "poll waits once for producer input")
+    (test.assert-i64-eq
+      duplex-waits
+      1
+      "adapter write block preserves duplex wait"))
+  (when
+    (= mode (UploadFuel))
+    (test.assert-i64-eq producer-waits 0 "exhausted upload cannot wait"))
+  (when
     (= mode (WrongBinding))
     (test.assert-i64-eq writes 0 "no write on mismatched binding")))
 
 (define (main) : i64
   (exercise (Upload) 5 3 1 (ExpectResponse 200))
+  (exercise (UploadFuel) 1 0 0 (ExpectDriver (wire.BudgetExhausted)))
   (exercise (FixedZero) 3 1 1 (ExpectResponse 200))
   (exercise (Replay) 1 0 0 (ExpectReplay))
   (exercise (ChunkedReplay) 1 0 0 (ExpectReplay))
@@ -561,6 +623,7 @@
   (exercise (ExpiredBeforeOpen) 1 0 0 (ExpectDriver (wire.Expired)))
   (exercise (ExpiredAfterWait) 1 0 0 (ExpectDriver (wire.Expired)))
   (exercise (ExpiredAfterProvider) 2 1 1 (ExpectDriver (wire.Expired)))
+  (exercise (ExpiredOnFinalRead) 3 1 1 (ExpectDriver (wire.Expired)))
   (exercise (Cancelled) 1 0 0 (ExpectDriver (wire.Cancelled)))
   (exercise (WrongBinding) 1 0 0 (ExpectDriver (wire.TargetMismatch)))
   42)

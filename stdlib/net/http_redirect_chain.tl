@@ -22,6 +22,10 @@
   (expires-ms i64)
   (now-ms (-> i64)))
 
+;: Treat an unavailable clock like an elapsed deadline.
+(define (deadline-expired? [deadline-ms : i64] [now-ms : i64]) : bool
+  (or (< now-ms 0) (>= now-ms deadline-ms)))
+
 ;: Apply the same deadline before and after each readiness or cancellation poll.
 (define (deadline-control
   [deadline-ms : i64]
@@ -30,16 +34,13 @@
     exchange.HttpExchangeInterest
     exchange.HttpExchangeControl)
   (lambda ([interest : exchange.HttpExchangeInterest]) : exchange.HttpExchangeControl
-    (let
-      [before (now-ms)]
-      (if (or (< before 0) (>= before deadline-ms))
-        (exchange.HttpExchangeTimeout)
-        (let
-          [result (poll interest)]
-          [after (now-ms)]
-          (if (or (< after 0) (>= after deadline-ms))
-            (exchange.HttpExchangeTimeout)
-            result))))))
+    (if (deadline-expired? deadline-ms (now-ms))
+      (exchange.HttpExchangeTimeout)
+      (let
+        [result (poll interest)]
+        (if (deadline-expired? deadline-ms (now-ms))
+          (exchange.HttpExchangeTimeout)
+          result)))))
 
 ;: Counts and redirect history of the logical request. Authentication attempts
 ;: never add entries to redirect history.
@@ -59,6 +60,7 @@
   (policy redirect.HttpRedirectPolicy (:opaque))
   (trailers policy.HttpTrailerPolicy (:opaque))
   (session auth.AuthSession (:opaque))
+  (deadline ChainDeadline (:opaque))
   (callbacks auth.AuthCallbacks (:opaque)))
 
 ;: Exclusive initial upload owner. Closing it abandons the current transport.
@@ -118,17 +120,17 @@
   (Proceed)
   (Stop wire.AuthFailure))
 
-;: Poll readiness and check that another exchange step can be charged.
+;: Check fuel before polling readiness for the next operation.
 (define (gate
   [state : (& state ChainState)]
   [interest : exchange.HttpExchangeInterest]) : ChainGate
+  (when
+    (<= (auth.operations-left (& state.session)) 0)
+    (return (Stop (wire.BudgetExhausted))))
   (match (state.callbacks.control interest)
     [(HttpExchangeCancel) (Stop (wire.Cancelled))]
     [(HttpExchangeTimeout) (Stop (wire.Expired))]
-    [_
-      (if (> (auth.operations-left (& state.session)) 0)
-        (Proceed)
-        (Stop (wire.BudgetExhausted)))]))
+    [_ (Proceed)]))
 
 ;: Recheck control and available fuel immediately before a fresh open.
 (define (open-public
@@ -148,7 +150,6 @@
         (& (tuple-ref address 0))
         (byte_buf.str-as-bytes (& (tuple-ref address 1)))
         (& state.callbacks))
-      destination
       prepared)))
 
 ;: Report redirect history with the current authentication attempt count.
@@ -165,6 +166,13 @@
   [request : (& redirect.HttpRedirectRequest)]
   [history : redirect.HttpRedirectHistory]
   [response : exchange.HttpExchangeBody]) : ChainStep
+  (when
+    (deadline-expired? state.deadline.expires-ms (state.deadline.now-ms))
+    (exchange.exchange-abandon-body response)
+    (return
+      (ChainStopped
+        (progress state history)
+        (ChainDriverStopped (wire.Expired)))))
   (when
     (= (exchange.exchange-response-head (& response)).status.code 407)
     (exchange.exchange-abandon-body response)
@@ -250,7 +258,7 @@
             (ChainStopped
               (ChainProgress (redirect.redirect-history-empty) 0)
               (ChainDriverStopped (wire.InvalidLimits))))])]
-    [state (ChainState redirect-policy trailers session callbacks)]
+    [state (ChainState redirect-policy trailers session deadline callbacks)]
     [progress (ChainProgress (redirect.redirect-history-empty) 0)]
     [mode (initial-mode (& request) upload-limits)]
     [upload?
@@ -286,7 +294,13 @@
     [state upload.state]
     [pending upload.pending]
     [request upload.request]
-    (match (gate (& state) upload.interest)
+    [interest
+      (if (and
+        (= upload.interest (exchange.HttpExchangeUploadInput))
+        (exchange.upload-has-input? input))
+        (exchange.HttpExchangeAdvance)
+        upload.interest)]
+    (match (gate (& state) interest)
       [(Stop reason)
         (exchange.exchange-abandon-head pending)
         (return

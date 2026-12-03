@@ -1,0 +1,10 @@
+# A slice read only through its words after a loop keeps its incoming
+# registers: no frame copy and no callee-saved pair.
+case param-word-homes
+source tests/integration/param_word_homes.tl
+target linux-x86_64
+in fn _tl_param_word_homes_tail_sum
+not-match ^[[:space:]]+pushq %
+not-match ^[[:space:]]+movq %r(di|si), -?[0-9]*\(%r(sp|bp)\)$
+in fn main
+contains call _tl_param_word_homes_tail_sum

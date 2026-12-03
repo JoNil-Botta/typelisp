@@ -23320,41 +23320,35 @@
   [program-index : be_state.CompilerBackendProgramIndex]
   [func : compiler_ir_types.CompilerIrFunction]) : compiler_ir_types.CompilerIrFunction
   (match (& func)
-    [(Function _ params _ vars (Array seq) _ _)
+    [(Function _ params _ vars (Array _) _ _)
       (let
-        [prefix (compiler_regalloc.compiler-reg-entry-projection-count seq)]
-        (when (= prefix 0) (return func))
-        (let
-          [banks : (Array i64 4) (make-array i64 4)]
-          [words : (__tl_dyn-array i64) (__tl_make-array i64 0)]
-          (for [i (iterator.range 0 params.len)]
-            (match (compiler_ir_types.compiler-ir-param-seq-borrow params i)
-              [(Param _ ty var)
-                (let
-                  [gp (array-ref banks 0)]
-                  [stack (array-ref banks 3)]
-                  [_slot
-                    (be_calls.compiler-backend-abi-bank-step!
-                      type-segment-bases
-                      target
-                      (Internal)
-                      program-index
-                      ty
-                      (&mut banks))]
+        [banks : (Array i64 4) (make-array i64 4)]
+        [words : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+        (for [i (iterator.range 0 params.len)]
+          (match (compiler_ir_types.compiler-ir-param-seq-borrow params i)
+            [(Param _ ty var)
+              (let
+                [gp (array-ref banks 0)]
+                [stack (array-ref banks 3)]
+                [_slot
+                  (be_calls.compiler-backend-abi-bank-step!
+                    type-segment-bases
+                    target
+                    (Internal)
+                    program-index
+                    ty
+                    (&mut banks))]
+                (when
+                  (and
+                    (= (array-ref banks 0) (+ gp 2))
+                    (= stack (array-ref banks 3)))
                   (when
-                    (and
-                      (= (array-ref banks 0) (+ gp 2))
-                      (= stack (array-ref banks 3)))
-                    (when
-                      (= (array-length words) 0)
-                      (set! words (__tl_make-array i64 vars)))
-                    (set! (array-ref words var) 1)))]))
-          (if (= (array-length words) 0)
-            func
-            (compiler_regalloc.compiler-reg-project-entry-words
-              func
-              prefix
-              words))))]
+                    (= (array-length words) 0)
+                    (set! words (__tl_make-array i64 vars)))
+                  (set! (array-ref words var) 1)))]))
+        (if (= (array-length words) 0)
+          func
+          (compiler_regalloc.compiler-reg-project-entry-words func words)))]
     [_ func]))
 
 ;; Exclude formals whose incoming slots can be overwritten or exposed by

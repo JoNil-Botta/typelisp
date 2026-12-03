@@ -6476,26 +6476,12 @@
           [_ false]))]
     [_ false]))
 
-(define (compiler-reg-entry-projection-count
-  [seq : (& seq ir.CompilerIrBlockSeq)]) : i64
-  (when
-    (> seq.len 0)
-    (match (& (array-ref seq.slots 0))
-      [(Block _ instrs)
-        (for [i (iterator.range 0 instrs.len)]
-          (unless
-            (compiler-reg-entry-projection?
-              (ir.compiler-ir-instr-seq-borrow instrs i))
-            (return i)))
-        (return instrs.len)]))
-  0)
-
-;; Count the IR uses and definitions, including AddrOf's storage use. Subtract
-;; just the reads performed by the entry prefix. A candidate whose count falls
-;; to zero has neither an observable group home nor a later word use.
+;; Count the IR uses and definitions, including AddrOf's storage use, then
+;; subtract every scalar word projection of a candidate wherever it occurs. A
+;; candidate whose count falls to zero is never redefined, never addressed and
+;; never used whole: it has no observable group home, only word reads.
 (define (compiler-reg-entry-word-uses!
   [seq : (& seq ir.CompilerIrBlockSeq)]
-  [prefix : i64]
   [words : (&mut words (__tl_dyn-array i64))]) : unit
   (let
     [refs : (__tl_dyn-array i64) (__tl_make-array i64 (array-length words))]
@@ -6503,27 +6489,47 @@
       (match (& (array-ref seq.slots b))
         [(Block _ instrs)
           (compiler-reg-ref-counts-seq-weighted! (&mut refs) instrs 1)]))
-    (match (& (array-ref seq.slots 0))
-      [(Block _ instrs)
-        (for [i (iterator.range 0 prefix)]
-          (match (ir.compiler-ir-instr-seq-borrow instrs i)
-            [(Word _ (Var src) _ _)
-              (-= (array-ref refs src) 1)
+    (for [b (iterator.range 0 seq.len)]
+      (match (& (array-ref seq.slots b))
+        [(Block _ instrs)
+          (for [i (iterator.range 0 instrs.len)]
+            (let
+              [instr (ir.compiler-ir-instr-seq-borrow instrs i)]
               (when
-                (and (= (array-ref refs src) 0) (= (array-ref words src) 1))
-                (set! (array-ref words src) 2))]
-            [_ unit]))])))
+                (compiler-reg-entry-projection? instr)
+                (match instr
+                  [(Word _ (Var src) _ _)
+                    (when
+                      (> (array-ref words src) 0)
+                      (-= (array-ref refs src) 1)
+                      (when
+                        (and
+                          (= (array-ref refs src) 0)
+                          (= (array-ref words src) 1))
+                        (set! (array-ref words src) 2)))]
+                  [_ unit]))))]))))
 
+;; `words` maps each projected parameter to its second scalar parameter (0 for
+;; the rest); a block without a projection of one is returned unchanged.
 (define (compiler-reg-entry-word-block
   [words : (& (__tl_dyn-array i64))]
-  [prefix : i64]
   [block : ir.CompilerIrBlock]) : ir.CompilerIrBlock
+  (let
+    [hit? : bool false]
+    (match (& block)
+      [(Block _ instrs)
+        (for [i (iterator.range 0 instrs.len)]
+          (match (ir.compiler-ir-instr-seq-borrow instrs i)
+            [(Word _ (Var src) _ _)
+              (when (> (array-ref words src) 0) (set! hit? true))]
+            [_ unit]))])
+    (unless hit? (return block)))
   (match block
     [(Block label instrs)
       (let
         [out : ir.CompilerIrInstrBuilder
           (ir.compiler-ir-instr-builder-with-capacity instrs.len)]
-        (for [i (iterator.range 0 prefix)]
+        (for [i (iterator.range 0 instrs.len)]
           (let
             [instr (ir.compiler-ir-instr-seq-ref (& instrs) i)]
             (ir.compiler-ir-instr-builder-push!
@@ -6540,20 +6546,17 @@
                       (ast.clone-ast-type ty))
                     instr)]
                 [_ instr]))))
-        (ir.compiler-ir-instr-builder-append-seq-range!
-          (&mut out)
-          (& instrs)
-          prefix
-          instrs.len)
         (Block label (ir.compiler-ir-instr-builder-to-seq out)))]))
 
+;; Split each register-passed GP-pair parameter marked 1 in `words` whose only
+;; references are scalar word projections into two U64 parameters, so each word
+;; is pinned, register-homed or spilled by the scalar allocator.
 (define (compiler-reg-project-entry-words
   [func : ir.CompilerIrFunction]
-  [prefix : i64]
   [words : (__tl_dyn-array i64)]) : ir.CompilerIrFunction
   (match (& func)
     [(Function _ params _ vars (Array seq) _ _)
-      (compiler-reg-entry-word-uses! seq prefix (&mut words))
+      (compiler-reg-entry-word-uses! seq (&mut words))
       (let
         [next-var : i64 vars]
         [new-params : ir.CompilerIrParamBuilder
@@ -6583,11 +6586,8 @@
           (for [b (iterator.range 0 seq.len)]
             (ir.compiler-ir-block-builder-push!
               (&mut out)
-              (if (= b 0)
-                (compiler-reg-entry-word-block
-                  (& words)
-                  prefix
-                  (ir.compiler-ir-block-seq-ref seq b))
+              (compiler-reg-entry-word-block
+                (& words)
                 (ir.compiler-ir-block-seq-ref seq b))))
           (match func
             [(Function name _ ret _ _ abi cold?)

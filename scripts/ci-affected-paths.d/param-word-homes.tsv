@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/integration/param_word_homes.tl	stage2-regalloc-backend-asm-shape-gates	@corpus	The param-word-homes assembly case checks word-only slice parameters keep their incoming registers.

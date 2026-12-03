@@ -1856,12 +1856,12 @@ tl_mem_copy8_fwd:
   "    .globl tl_tlci_call_image_entry
     .seh_proc tl_tlci_call_image_entry
 tl_tlci_call_image_entry:
-    movq %rcx, %rax
-    movq %rdx, %rcx
-    movq %r8, %rdx
     subq $40, %rsp
     .seh_stackalloc 40
     .seh_endprologue
+    movq %rcx, %rax
+    movq %rdx, %rcx
+    movq %r8, %rdx
     call *%rax
     addq $40, %rsp
     ret

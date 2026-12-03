@@ -810,7 +810,7 @@
   [size : i64]
   [size-count : i64]) : bool
   (cond
-    [(and (= size 48) (>= size-count 120))
+    [(and (or (= size 32) (= size 48)) (>= size-count 120))
       (or
         (and
           (string.eq src-base "%rax")
@@ -821,12 +821,24 @@
             (string.eq dst-base "%rdi")
             (string.eq dst-base "%r14")
             (string.eq dst-base "%rdx")
-            (string.eq dst-base "%r8")))
+            (string.eq dst-base "%r8")
+            (and
+              (= size 32)
+              (or
+                (string.eq dst-base "%r10")
+                (string.eq dst-base "%r15")
+                (string.eq dst-base "%rbx")))))
         (and (string.eq src-base "%rsi") (string.eq dst-base "%rax"))
         (and (string.eq src-base "%r13") (string.eq dst-base "%r12"))
         (and (string.eq src-base "%r12") (string.eq dst-base "%r13"))
         (and (string.eq src-base "%rsi") (string.eq dst-base "%r13"))
-        (and (string.eq src-base "%rdi") (string.eq dst-base "%rax")))]
+        (and (string.eq src-base "%rdi") (string.eq dst-base "%rax"))
+        (and
+          (= size 32)
+          (or
+            (and (string.eq src-base "%rsi") (string.eq dst-base "%rdi"))
+            (and (string.eq src-base "%r9") (string.eq dst-base "%rax"))
+            (and (string.eq src-base "%r14") (string.eq dst-base "%r12")))))]
     [(and (>= size 56) (<= size 112) (>= size-count 300))
       (or
         (and
@@ -855,11 +867,18 @@
   [size-count : i64]) : bool
   (or
     (and
-      (>= size 48)
+      (>= size 32)
       (<= size 112)
       (>= size-count 300)
-      (string.eq src-base "%rax")
-      (string.eq dst-base "%r12"))
+      (or
+        (and (string.eq src-base "%rax") (string.eq dst-base "%r12"))
+        (and
+          (= size 32)
+          (or
+            (and (string.eq src-base "%rsi") (string.eq dst-base "%rax"))
+            (and (string.eq src-base "%rax") (string.eq dst-base "%rcx"))
+            (and (string.eq src-base "%rax") (string.eq dst-base "%rsi"))
+            (and (string.eq src-base "%r13") (string.eq dst-base "%r12"))))))
     (and
       (>= size 56)
       (<= size 104)
@@ -939,6 +958,7 @@
   (if (>= size 48)
     true
     (let
+      [chunks16 : i64 (/ size 16)]
       [tail : i64 (% size 16)]
       [extra-inline : i64
         (if (or
@@ -952,7 +972,7 @@
           0)]
       [tail-bytes : i64
         (cond [(= tail 4) 6] [(= tail 8) 8] [(= tail 12) 14] [else 0])]
-      [inline-est : i64 (+ 14 (+ extra-inline tail-bytes))]
+      [inline-est : i64 (+ (* chunks16 7) (+ extra-inline tail-bytes))]
       [setup-bytes : i64
         (+
           (compiler-backend-copy-thunk-setup-one-bytes src-base src-disp c-src)
@@ -1037,8 +1057,8 @@
             (be_scalar.compiler-backend-copy-thunk-size-count
               backend-state
               size)]
-          [opt-size? : bool
-            (be_state.compiler-backend-state-optimize-for-size? backend-state)]
+          [size-opt? : bool
+            (be_scalar.compiler-backend-size-opt-active? backend-state)]
           [in-loop? : bool
             (let
               [fn-state : be_state.CompilerBackendFunctionState
@@ -1175,7 +1195,7 @@
                 ;;   inline to avoid per-iteration setup+call+ret overhead.
                 [o2-cost-ok? : bool
                   (or
-                    opt-size?
+                    size-opt?
                     (if in-loop?
                       (not (and (= setup-cost 2) (<= size 104)))
                       (or (>= size 56) (= setup-cost 0))))]
@@ -1190,7 +1210,9 @@
                     (or
                       primary?
                       (and
-                        (>= size 48)
+                        (>=
+                          size
+                          be_scalar.compiler-backend-copy-thunk-size-opt-min-bytes)
                         (let
                           [probe-key : String
                             (compiler-backend-copy-thunk-key

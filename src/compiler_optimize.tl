@@ -44319,8 +44319,13 @@
 ;; compare directly ahead of it, so every copy has its select as its only
 ;; reader and lowers off its own flags: one `cmp; cmov` per phi, the pair clang
 ;; emits. No CSE round runs below this pass (cmp_dup's placement note), so the
-;; copies stay apart. A bit-test compare is refused: the backend materialises
-;; its bool for a select, so each copy would pay `test; setne; movzbl; test`.
+;; copies stay apart. A compare whose flags a phi's select cannot read is
+;; refused, since the backend would materialise its bool for that select and
+;; each copy would pay `setcc; movzbl; test` ahead of the `cmov`: a bit test,
+;; and a pairing other than an integer phi under an integer compare or a float
+;; phi under a float compare of the same width
+;; (`opt-join-select-phi-fuses?`) -- a float running maximum that also
+;; carries its integer index stays a branch.
 (define (opt-join-select-max-phis) : i64
   3)
 
@@ -44346,9 +44351,29 @@
         [_ true])]
     [_ false]))
 
+;; A select of type `ty` lowers off the flags of a compare over `cmp-ty`: an
+;; integer select under an integer compare (`cmov`), a float select under a
+;; float compare of the same width (`mins`/`maxs` or the mask blend). Any
+;; other pairing materialises the compare's bool for every copy.
+(define (opt-join-select-phi-fuses?
+  [ty : (& ty ast.AstType)]
+  [cmp-ty : (& cmp-ty ast.AstType)]) : bool
+  (match cmp-ty
+    [(F64)
+      (match ty
+        [(F64) true]
+        [_ false])]
+    [(F32)
+      (match ty
+        [(F32) true]
+        [_ false])]
+    [_ (opt-integer-type? ty)]))
+
 ;; Every one of the join's `count` opening phis is an integer or float phi
-;; over the two edges with a var on each.
+;; over the two edges with a var on each that fuses with the compare ahead of
+;; the branch, the last-but-one instruction of `instrs`.
 (define (opt-join-select-phis-ok?
+  [instrs : (& instrs ir.CompilerIrInstrSeq)]
   [join-instrs : (& join-instrs ir.CompilerIrInstrSeq)]
   [count : i64]
   [true-label : i64]
@@ -44358,7 +44383,9 @@
       [(Phi _ inputs ty)
         (unless
           (and
-            (or (opt-integer-type? ty) (opt-float-type? ty))
+            (match (ir.compiler-ir-instr-seq-borrow instrs (- instrs.len 2))
+              [(BinOp _ _ _ _ cmp-ty) (opt-join-select-phi-fuses? ty cmp-ty)]
+              [_ false])
             (match (opt-phi-edge-values (& inputs) true-label false-label)
               [(Some (Var _) (Var _)) true]
               [_ false]))
@@ -44490,6 +44517,7 @@
                         (opt-join-select-var-shape? uses (& instrs) cond-var)
                         (opt-join-select-copyable-compare? (& instrs))
                         (opt-join-select-phis-ok?
+                          (& instrs)
                           (& join-instrs)
                           phis
                           true-label

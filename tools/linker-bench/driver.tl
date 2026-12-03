@@ -10,6 +10,7 @@
 (import linker_elf_static_tables as tables)
 (import linker_elf_static_verify as verify)
 (import linker_static_graph as graph)
+(import native_link_manifest_types as native)
 (import stdlib.byte_buf)
 (import stdlib.byte_buf_core as buf)
 (import stdlib.fs)
@@ -305,28 +306,43 @@
     (= (cast (byte_buf.bytes-ref raw 2) : i64) 76)
     (= (cast (byte_buf.bytes-ref raw 3) : i64) 70)))
 
+(define (benchmark-input-origins) : linker.LinkInputOrigins
+  (linker.LinkInputOrigins
+    (native.ArtifactOrigin "linker-bench" "object-input" (cast 0 : u64))
+    (native.ArtifactOrigin "linker-bench" "archive-input" (cast 1 : u64))))
+
 (define (link-normal [cfg : (& c LinkConfig)]) : graph.Status
+  ;; Fast path for the canonical single-object (+ optional archive) row.
+  (when
+    (and
+      (= cfg.inputs.len 1)
+      (has-suffix? (& (array-ref cfg.inputs.slots 0)) ".o"))
+    (return
+      (match (linker.link
+        (& (array-ref cfg.inputs.slots 0))
+        ""
+        (& cfg.out-path)
+        (benchmark-input-origins)
+        cfg.strip-debug)
+        [(Linked) (Ok)]
+        [(or (Capacity reason) (Failed reason)) (Err reason)])))
+  (when
+    (and
+      (= cfg.inputs.len 2)
+      (has-suffix? (& (array-ref cfg.inputs.slots 0)) ".o")
+      (has-suffix? (& (array-ref cfg.inputs.slots 1)) ".a"))
+    (return
+      (match (linker.link
+        (& (array-ref cfg.inputs.slots 0))
+        (& (array-ref cfg.inputs.slots 1))
+        (& cfg.out-path)
+        (benchmark-input-origins)
+        cfg.strip-debug)
+        [(Linked) (Ok)]
+        [(or (Capacity reason) (Failed reason)) (Err reason)])))
   (let
     [g : graph.Graph (graph.new)]
     [groups : names.Map (names.with-capacity 64)]
-    (when
-      (and
-        (or
-          (= cfg.inputs.len 1)
-          (and
-            (= cfg.inputs.len 2)
-            (has-suffix? (& (array-ref cfg.inputs.slots 1)) ".a")))
-        (has-suffix? (& (array-ref cfg.inputs.slots 0)) ".o"))
-      (return
-        (linker.link-graph
-          (&mut g)
-          (& (array-ref cfg.inputs.slots 0))
-          (&
-            (if (= cfg.inputs.len 2)
-              (string.copy (& (array-ref cfg.inputs.slots 1)))
-              ""))
-          (& cfg.out-path)
-          cfg.strip-debug)))
     (for [i (iterator.range 0 cfg.inputs.len)]
       (let
         [path : (& c str) (& (array-ref cfg.inputs.slots i))]
@@ -364,7 +380,7 @@
                       (string.copy path))))])])))
     (let
       [out : byte_buf.ByteBuf
-        (byte_buf.from-array (try (image.render! (&mut g))))]
+        (byte_buf.from-array (try (image.render! (&mut g) "_tl_start")))]
       (linker.publish (& cfg.out-path) (byte_buf.as-bytes (& out))))))
 
 (define (ticks->ms-text [ticks : i64] [tps : i64]) : String

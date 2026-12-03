@@ -1,0 +1,4 @@
+path	required	advisory	reason
+stdlib/tls_record.tl	bootstrap-fixpoint,stage2-inline-typelisp-tests,stage2-crypto-stack-residue,stage2-deterministic-assembly,stage2-regalloc-backend-asm-shape-gates	@stdlib	Record safety, native crypto residue and emitted cleanup shape.
+tests/codegen/asm-shape.d/c105-tls-record.cases	stage2-regalloc-backend-asm-shape-gates	@corpus	Audits record authentication and cleanup order on both target ABIs.
+tests/safety/c105_tls_record_*.tl	stage2-safety-corpus	@corpus	Record owner provenance, one-time handoff and move boundaries.

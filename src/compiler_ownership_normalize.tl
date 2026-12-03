@@ -5131,6 +5131,33 @@
       [else
         (NormalizeValueResult.Ok (NormalizeValue last-type last-place active))])))
 
+;; Whether the view-alias binder at `place` (`view-alias-places`) views a
+;; value, which a reassignment replaces with one of its own frame (#9288),
+;; so a borrow or a dereference of it reaches that value on a path the
+;; reassignment reaches (`normalize-view-paths!`). A view of a reference
+;; holds a reference again once reassigned: a dereference of it still goes
+;; through that reference, not to the binder (#10506).
+(define (normalize-reassigned-view!
+  [state : (& state NormalizeState)]
+  [store : (&mut store typed.TypedStore)]
+  [lease : (& lease (typed.TypedBodyLease intern))]
+  [place : i64]) : NormalizeBool
+  (if (normalize-i64-member? (& state.view-alias-places) place)
+    (match (typed.typed-type-value-at!
+      store
+      lease
+      (array-ref state.place-typed place))
+      [(typed.TypedTypeValueResult.Ok value)
+        (NormalizeBool.Ok
+          (match value
+            [(ast.AstType.Region _ inner)
+              (match (ast.ty-node-get inner)
+                [(or (ast.AstType.Ref _ _) (ast.AstType.MutRef _ _)) false]
+                [_ true])]
+            [_ false]))]
+      [(typed.TypedTypeValueResult.Err error) (normalize-bool-typed error)])
+    (NormalizeBool.Ok false)))
+
 ;; Record, at instruction 0 of loop condition block `block`, each view-alias
 ;; binder (`view-alias-places`, bound before the loop) whose whole value an
 ;; `Assign` in the occurrence tree at `id` replaces: the loop's back edge,
@@ -5173,7 +5200,7 @@
     (when
       (and
         (>= assigned 0)
-        (normalize-i64-member? (& state.view-alias-places) assigned))
+        (try (normalize-reassigned-view! (& state) store lease assigned)))
       (normalize-push! state.view-reassign-places assigned)
       (normalize-push! state.view-reassign-blocks block)
       (normalize-push! state.view-reassign-indices 0)
@@ -5692,7 +5719,7 @@
             (when
               (and
                 view-binder?
-                (normalize-i64-member? (& state.view-alias-places) dest))
+                (try (normalize-reassigned-view! (& state) store lease dest)))
               (normalize-push! state.view-reassign-places dest)
               (normalize-push! state.view-reassign-blocks value.block)
               (normalize-push!
@@ -8610,8 +8637,8 @@
 ;; Whether `route` is a view binder's own place (`normalize-view-binder!`),
 ;; not reached through a loan or an element, which stands for the place it
 ;; views. A region-tagged binder holding a value of its own frame (a call's
-;; result, a reassigned view) views nothing (#9288); a reassigned view binder
-;; of a struct may, by the path (`normalize-view-own!`).
+;; result, a reassigned view) views nothing (#9288); a reassigned view-alias
+;; binder may, by the path (`normalize-view-own!`).
 (define (normalize-view-binder-route?
   [state : (& state NormalizeState)]
   [store : (&mut store typed.TypedStore)]
@@ -8665,23 +8692,13 @@
         (NormalizeUnit.Ok unit))
       (NormalizeUnit.Ok unit))))
 
-;; Whether normalized type `type` is a product (a struct or tuple).
-(define (normalize-product-type?
-  [state : (& state NormalizeState)]
-  [type : i64]) : bool
-  (and
-    (>= type 0)
-    (< type (array-length state.body.types))
-    (match (& (array-ref state.body.types type).kind)
-      [(own.OwnershipTypeKind.Product _) true]
-      [_ false])))
-
-;; The binder at `route`, a reassigned view-alias binder whose own type is the
-;; struct `type`, as its own place where a place is formed through it now, or
-;; -1 for its view route (-2 for any other binder). Where a reassignment may
-;; reach (`normalize-view-paths!`), the binder may hold its own frame's value
-;; (#9288): a borrow of it and its fields are its own places, on every path
-;; alike (#10400). Where its binding reaches too, it may still view its
+;; The binder at `route`, a reassigned view-alias binder whose own type is
+;; `type`, as its own place where a place is formed through it now, or -1 for
+;; its view route (-2 for any other binder). Where a reassignment may reach
+;; (`normalize-view-paths!`), the binder may hold its own frame's value
+;; (#9288): a borrow of it, a dereference of it (a `(&mut p)` of a binder
+;; typed as its value, whether or not that value has field places, #10506)
+;; and its fields are its own places, on every path alike (#10400). Where its binding reaches too, it may still view its
 ;; referent, so that referent is also accessed here through the view: a live
 ;; loan of it, taken where the binder only viewed it, conflicts, and so does a
 ;; loan of what the view borrows.
@@ -8695,7 +8712,6 @@
     route.indexed
     (< route.place 0)
     (!= (array-ref state.body.places route.place).type.index type)
-    (not (normalize-product-type? (& state) type))
     (not (normalize-i64-member? (& state.view-reassign-places) route.place)))
     (NormalizeInt.Ok -2)
     (let
@@ -8790,8 +8806,8 @@
         [_form : unit (set! state.form-block formed.block)]
         [own : NormalizeInt (normalize-view-own! state (& route) referent)]
         ;; A region-tagged binder holding a value of its own frame (a call's
-        ;; result, a reassigned view) views nothing (#9288); a reassigned view
-        ;; binder of a struct may, by the path (`normalize-view-own!`).
+        ;; result, a reassigned view) views nothing (#9288); a reassigned
+        ;; view-alias binder may, by the path (`normalize-view-own!`).
         [found : NormalizeRouteResult
           (match own
             [(NormalizeInt.Ok at)

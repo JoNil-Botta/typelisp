@@ -1,0 +1,2 @@
+# Exact sensitive writes, cleanup and bounded fresh origin-auth exchanges.
+http_auth_wire|all|0,1,2|tests/integration/http_auth_wire.tl|42|-|-|-|stage-stdlib

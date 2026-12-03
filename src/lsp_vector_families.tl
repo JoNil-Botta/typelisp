@@ -73,6 +73,7 @@
   (diagnostic-uris LspDiagnosticUris)
   (decls lsp_decl_vec.Vec)
   (decls-valid bool)
+  (outline String)
   (check-cache LspCheckCache)
   (semantic LspSemanticSnapshot))
 

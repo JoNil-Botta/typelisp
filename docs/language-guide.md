@@ -327,6 +327,8 @@ nested below `typelisp`. The same keys are accepted in the `settings` object of
 editor values. An empty array clears the editor cfg list and keeps the
 package cfgs. The server rechecks open documents after a settings change.
 
+For checked-in lint debt, see the [baseline format, CLI flags and exit status](lint-baselines.md).
+
 ### Expression forms
 
 `if`, `when`, `unless`, `let`, scalar `for`, `any?`, `all?`, `while` (with

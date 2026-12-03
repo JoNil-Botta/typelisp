@@ -59,8 +59,9 @@
   (:cold) : String
   (str_cat.str-cat
     "--stdlib-root <dir> --cfg <name> --target <target> --opt-level <0|1|2|s> -Os
-     --debug|-g|--backtrace --backend-mode <mode> --link-lib <name>
-     --link-search <dir> --link-arg <arg> "
+     --debug|-g|--backtrace --backend-mode <mode> "
+    (build_cli_core.build-link-cli-options)
+    " "
     (tli_cli.tli-sysroot-cli-options)))
 
 (define (run-cli-package-options-end
@@ -156,24 +157,7 @@
               (&mut args))
             unit]
           [(cli_option.cli-compile-option! (&mut options) (&mut args)) unit]
-          [(string.eq args.name "--link-lib")
-            (set!
-              link-inputs
-              (build_run_core.source-tool-link-inputs-add-lib
-                link-inputs
-                (cli_option.cli-args-value (& args))))]
-          [(string.eq args.name "--link-search")
-            (set!
-              link-inputs
-              (build_run_core.source-tool-link-inputs-add-search-dir
-                link-inputs
-                (cli_option.cli-args-value (& args))))]
-          [(string.eq args.name "--link-arg")
-            (set!
-              link-inputs
-              (build_run_core.source-tool-link-inputs-add-raw-arg
-                link-inputs
-                (cli_option.cli-args-value (& args))))]
+          [(build_cli_core.build-link-option! (&mut link-inputs) (& args)) unit]
           ;; `--`, or the first argument that is no run option, starts the
           ;; program's own arguments.
           [else

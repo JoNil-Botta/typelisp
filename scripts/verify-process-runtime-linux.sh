@@ -51,7 +51,9 @@ for MODE in faults concurrency; do
     assemble_and_link "$COMPILER" "$MODE" "$ASM" "$OBJ" "$BIN"
 
     set +e
-    "$BIN" > "$WORKDIR/$MODE.stdout" 2> "$WORKDIR/$MODE.stderr"
+    # Run inside WORKDIR: the concurrency fixture's children wait for a
+    # relative go file there.
+    (cd "$WORKDIR" && "$BIN") > "$WORKDIR/$MODE.stdout" 2> "$WORKDIR/$MODE.stderr"
     STATUS=$?
     set -e
     [ "$STATUS" -eq 42 ] || {
@@ -67,7 +69,7 @@ for MODE in faults concurrency; do
     METRICS=$(sed -n '1p' "$WORKDIR/$MODE.stdout")
     case "$MODE:$METRICS" in
         "faults:process-linux-metrics ticks="*" alloc-bytes="*" fds="*" zombies=0 syscalls=15") ;;
-        "concurrency:process-linux-concurrency workers=4 starts=128 failed-execs=128 zombies=0") ;;
+        "concurrency:process-linux-concurrency workers=4 starts=128 failed-execs=128 sigpipe-writers=2 zombies=0") ;;
         *) fail "unexpected $MODE metrics: $METRICS" ;;
     esac
     echo "[process-runtime-linux] $METRICS"

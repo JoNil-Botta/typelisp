@@ -43,9 +43,7 @@
 (cfg
   (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
   (import compiler_build_identity as build_identity))
-(cfg
-  (any compiler-surface-producer compiler-build-identity embedded-stdlib-tlci)
-  (import compiler_diagnostic as cdiag))
+(import compiler_diagnostic as cdiag)
 (import compiler_load as load)
 (import compiler_intern as ci)
 (import compiler_lower as lower)
@@ -868,13 +866,16 @@
                 (byte_buf.str-as-bytes (& object)))
                 [(OkIoUnit) 0]
                 [(ErrIoUnit error)
-                  (events.report-error
-                    (str_cat.str-cat
-                      "compile: cannot write "
-                      (owned_view.compiler-owned-shared-view object-path)
-                      ": "
-                      (io.error-message error)
-                      "\n"))
+                  (cdiag.compiler-diagnostic-report-tool-error
+                    (ToolWrite)
+                    (& object-path)
+                    (&
+                      (str_cat.str-cat
+                        "compile: cannot write "
+                        (string.copy (& object-path))
+                        ": "
+                        (io.error-message error)
+                        "\n")))
                   1]))]
           (begin
             (cfg
@@ -1808,13 +1809,16 @@
           (& plan-path))
         0]
       [(ErrIoUnit error)
-        (events.report-error
-          (str_cat.str-cat
-            "compile: cannot write Windows COFF result plan "
-            plan-path
-            ": "
-            (io.error-message error)
-            "\n"))
+        (cdiag.compiler-diagnostic-report-tool-error
+          (ToolWrite)
+          (& plan-path)
+          (&
+            (str_cat.str-cat
+              "compile: cannot write Windows COFF result plan "
+              (string.copy (& plan-path))
+              ": "
+              (io.error-message error)
+              "\n")))
         1])))
 
 (define (compile-cli-run-windows-batch-entries

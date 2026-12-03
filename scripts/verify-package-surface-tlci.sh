@@ -1005,9 +1005,10 @@ EOF
     unset TYPELISP_DEPENDENCY_TLCI_FORCE_SOURCE || true
 )
 
-verify_cleanup() (
-    echo "[package-surface-tlci] #9082 package cleanup ownership"
-    TYPELISP_BIN="$COMPILER" scripts/verify-codegen-cases.sh tests/cli/package-cleanup.cases
+verify_package_cases() (
+    echo "[package-surface-tlci] package cleanup ownership and imported macro layout"
+    TYPELISP_BIN="$COMPILER" scripts/verify-codegen-cases.sh \
+        tests/cli/package-cleanup.cases tests/cli/package-imported-layout.cases
 )
 
 # The direct family shares consumer/dependency caches across its transitions.
@@ -1024,7 +1025,7 @@ cat > "$QUEUE" <<'EOF'
 verify_direct_surfaces|1
 verify_lifetime_surfaces|1
 verify_v7_v11|1
-verify_cleanup|1
+verify_package_cases|1
 EOF
 POOL="$WORKDIR/families-pool"
 bounded_pool_init "$POOL" 3 "$QUEUE"

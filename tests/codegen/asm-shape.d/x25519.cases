@@ -1,0 +1,55 @@
+case x25519-fixed-work
+source stdlib/crypto_x25519.tl
+args --no-entry --stdlib-root {{root}}/stdlib --no-prebuilt-stdlib
+target linux-x86_64 windows-x86_64
+opt 1 2
+repeatable
+in fn _tl___tl_lambda_crypto_x25519_derive_bang_0
+contains $254,
+match ^[[:space:]]+call .*crypto_curve25519_field_invert_or_zero_bang$
+in fn _tl_stdlib_crypto_curve25519_field_stdlib_crypto_curve25519_field_with_secret_field_quad_bang
+order $80, || call * || $170, || crypto_stack_scrub_tree_bang
+after ^[[:space:]]+movl [$]80, %e(si|dx)$
+next-line ^[[:space:]]+call .*crypto_secret_wipe_words_bang$
+after ^[[:space:]]+movl [$]170, %e(si|dx)$
+next-line ^[[:space:]]+call .*crypto_secret_wipe_words_bang$
+in fn _tl___tl_lambda_crypto_x25519_generate_from_0
+match ^[[:space:]]+call .*crypto_random_fill_random(_with)?_bang$
+count = 1 call .*crypto_x25519_clamp_bang
+after ^[[:space:]]+movl [$]4, %e(si|dx)$
+next-line ^[[:space:]]+call .*crypto_secret_wipe_words_bang$
+in fn _tl_crypto_x25519_generate_from
+contains crypto_stack_scrub_tree_bang
+in fn _tl___tl_lambda_crypto_x25519_agree_0
+narrow ranges:^[[:space:]]+call _tl_crypto_x25519_derive_bang$~^[[:space:]]+call .*crypto_secret_difference_bits$
+after ^[[:space:]]+movl [$]32, %(edx|r8d)$
+next-line ^[[:space:]]+call .*crypto_secret_difference_bits$
+in fn _tl_crypto_x25519_agree
+contains crypto_stack_scrub_tree_bang
+in fn _tl_crypto_x25519_write_secret_bang
+contains crypto_stack_scrub_tree_bang
+exec sh "{{root}}/tests/public-tools/x25519-flow.sh" "{{dir}}/out.s" "{{target}}" "{{dir}}" "{{opt}}"
+exit 0
+
+case x25519-vectors
+hosts linux
+do none
+target -
+opt -
+run build tests/fixtures/x25519/vectors.tl --cfg test --stdlib-root "{{root}}/stdlib" --opt-level 2 -o "{{dir}}/vectors"
+exec "{{root}}/scripts/run-memory-bounded.sh" --limit-mib 256 --timeout-seconds 120 --report "{{dir}}/vectors.mem" -- "{{dir}}/vectors"
+run build tests/fixtures/x25519/iterate.tl --cfg test --stdlib-root "{{root}}/stdlib" --opt-level 2 -o "{{dir}}/iterate"
+exec "{{root}}/scripts/run-memory-bounded.sh" --limit-mib 256 --timeout-seconds 120 --report "{{dir}}/iterate.mem" -- "{{dir}}/iterate"
+
+# By-value owners now carry cleanup: the fixture closes both after comparing.
+# Up to the comparison result nothing is read through either owner pointer.
+case x25519-owner-identity
+source tests/fixtures/x25519/identity.tl
+args --no-entry --stdlib-root {{root}}/stdlib --no-prebuilt-stdlib
+target linux-x86_64 windows-x86_64
+opt 1 2
+in fn _tl_identity_same_owner_question
+narrow ranges:^_tl_identity_same_owner_question:$~^[[:space:]]+sete
+match ^[[:space:]]+cmpq
+match ^[[:space:]]+sete
+count = 0 [(]%r(ax|bx|cx|dx|di|si|[89]|1[0-5])|[[:space:]](call|jmp)[[:space:]]

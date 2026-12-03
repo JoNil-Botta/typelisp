@@ -10,6 +10,49 @@ prints `Hello, TypeLisp!`; `typelisp test --manifest-path
 hello-app/typelisp.pkg` runs its included `answer-is-42` inline test. The
 generated `.gitignore` keeps package build output out of version control.
 
+Use `new [options] <destination>` to create a project in a new or empty
+directory. Its parent must exist. The last path component supplies the package
+name. Pass `--name <name>` to choose a different name, for example when the
+destination contains spaces. Names accept ASCII letters, digits, hyphens and
+underscores. The first character cannot be a hyphen, and Windows device names
+such as `NUL` and `COM1` are reserved on both hosts.
+
+```sh
+typelisp new "projects/math tools" --name math-tools --lib --layout flat --readme --license 0BSD --ci github --dry-run
+```
+
+Destination paths use the host's separators and must round-trip through UTF-8
+path events. On Linux, a backslash is part of the filename. Use `--name` when
+the destination's final component is unsuitable as a package name.
+
+Remove `--dry-run` to create the files. Use `init [options] <name>` or
+`init [options] --name <name>` to add a project in the current directory.
+Existing unrelated files and a regular `.gitignore` are preserved.
+
+| Option | Generated project |
+| --- | --- |
+| `--lib` | Static library with a `lib.tl` entry. The default executable uses `main.tl`. |
+| `--layout src\|flat` | Put the entry in `src/` (default) or beside `typelisp.pkg`. |
+| `--no-tests` | Omit the sample inline test. |
+| `--readme` | Write a README with the entry path and local project commands. |
+| `--license 0BSD` | Add the Zero-Clause BSD license. Omit the option to leave licensing to the author. |
+| `--ci github` | Add a GitHub Actions workflow for Linux and Windows. Each job installs the published compiler and runs check, test, fmt --check, lint --check and build. |
+| `--dry-run` | Check for conflicts and list each file that would be written, in publication order. |
+| `--message-format json` | Emit one NDJSON record per planned or published file and a final command status. |
+
+Project creation works offline. Generated manifests inherit the usual build
+settings, and the sample source uses the standard formatter and lint defaults.
+
+Both commands check all planned paths before writing and create files
+exclusively through retained directory handles. Before publishing the manifest,
+the command verifies that each directory still names the one it opened. If creation
+stops partway, change into the destination and run `typelisp init <name> --resume` with the original
+template options. Add `--dry-run` first to inspect the missing files. Resume
+reuses byte-identical template files and an existing regular `.gitignore`.
+Check a preserved `.gitignore` if creation stopped while writing it.
+If another file differs, inspect it and move it aside before retrying. This also
+covers an interruption while a single file is being written.
+
 ## Package manifests
 
 Local packages are described by a std-only S-expression manifest named
@@ -137,6 +180,35 @@ Both formats replace executable selections, configuration values taken from
 the environment, credential-bearing URLs and raw linker arguments with
 `<redacted>`. Unrelated environment variables are outside the configuration
 input set.
+
+### Explain lint configuration
+
+Run `typelisp config show --lint` to see effective rule levels in registry order,
+the baseline binding, and legacy `--check` enforcement. Use `--format json` for
+the versioned lint settings document. A manifest-origin row includes the
+declaring path relative to the owning package and a 1-based, end-exclusive span.
+
+```lisp
+(package
+  (name "sample")
+  (version "1")
+  (lint (group style warn) (rule redundant-begin forbid)
+        (baseline check "lint-debt.jsonl"))
+  (profile release (lint (rule nested-let deny)))
+  (target-settings windows-x86_64 (lint (rule nested-let warn))))
+```
+
+Project assignments apply first, then the selected profile, then the selected
+target. Within each layer, a rule overrides its groups. Levels are `allow`,
+`warn`, `deny`, and `forbid`. Lowering a forbidden rule is an error. The legacy
+staged lint flags set a warning floor in the CLI layer. Package declarations
+belong to the package that owns the source.
+
+Use `(baseline disabled)` or `(baseline MODE "path")`, with mode `check`,
+`ratchet`, or `generate`. Check reports stale entries and ratchet fails on
+them. Both require an existing baseline. Generate selects canonical baseline
+output. Relative paths bind to the directory of the declaring manifest.
+`config show` leaves the baseline file untouched.
 
 ### Machine-local preferences
 

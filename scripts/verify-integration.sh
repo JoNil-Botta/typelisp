@@ -3578,6 +3578,13 @@ WINDOWS_HOST_FIXTURES_JOINED=0
 
 windows_cleanup_host_fixtures() {
     if [ -n "${WINDOWS_HOST_FIXTURES_PID:-}" ]; then
+        if [ -r "/proc/$WINDOWS_HOST_FIXTURES_PID/winpid" ] && command -v taskkill.exe >/dev/null 2>&1; then
+            _win_fixtures_winpid=$( { tr -cd '0-9' < "/proc/$WINDOWS_HOST_FIXTURES_PID/winpid"; } 2>/dev/null ) || _win_fixtures_winpid=
+            if [ -n "$_win_fixtures_winpid" ]; then
+                MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' \
+                    taskkill.exe /T /F /PID "$_win_fixtures_winpid" >/dev/null 2>&1 || true
+            fi
+        fi
         kill "$WINDOWS_HOST_FIXTURES_PID" 2>/dev/null || true
         wait "$WINDOWS_HOST_FIXTURES_PID" 2>/dev/null || true
         WINDOWS_HOST_FIXTURES_PID=

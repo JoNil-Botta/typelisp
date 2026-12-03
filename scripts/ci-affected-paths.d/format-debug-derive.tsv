@@ -1,0 +1,3 @@
+path	required	advisory	reason
+stdlib/debug.tl	embedded-stdlib-build-payload,embedded-stdlib-tlci-image,stage2-compile-profile-verifier,stage2-format-conformance,stage2-stdlib-modules-and-fixtures	@stdlib	Canonical embedded structural Debug source and native macro identity input.
+src/tests/format_debug_parser.tl	stage2-native-integration-corpus	@compiler,@corpus	Stock-limit embedded structural Debug witness for the compiler parser graph.

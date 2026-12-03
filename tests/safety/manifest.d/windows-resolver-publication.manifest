@@ -1,0 +1,1 @@
+windows_resolver_publication_copy_reject|check-fail|tests/safety/windows_resolver_publication_copy_reject.tl|-|error[E0221]

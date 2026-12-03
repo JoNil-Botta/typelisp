@@ -5,6 +5,7 @@
 (import stdlib.string)
 (import stdlib.str_cat_runtime as str_cat)
 (import compiler_diagnostic as cdiag)
+(import diagnostic_explain_workflows as workflows)
 
 (defenum DiagnosticExplainLookup
   (DiagnosticExplainUnknown)
@@ -40,8 +41,9 @@ Minimal failing example:
 
 Fix:
     Follow the message. Here `box-get` was removed; read the box with
-    `deref`:
+    `deref`.
 
+Corrected example:
     (define (main) : i64
       (deref (box 42)))
 
@@ -63,8 +65,9 @@ Minimal failing example:
       (+ 1 2)
 
 Fix:
-    Close every form with the delimiter that opened it:
+    Close every form with the delimiter that opened it.
 
+Corrected example:
     (define (main) : i64
       (+ 1 2))
 
@@ -88,8 +91,9 @@ Minimal failing example:
 
 Fix:
     Write the token in its lexical form. Here `\\q` is not an escape; use
-    `\\t` for a tab, or `\\\\` for a backslash:
+    `\\t` for a tab, or `\\\\` for a backslash.
 
+Corrected example:
     (define (main) : i64
       (cast '\\t' : i64))
 
@@ -113,8 +117,9 @@ Minimal failing example:
 
 Fix:
     Write the form with every part it requires. `if` needs both branches;
-    use `when` or `unless` for a one-sided conditional:
+    use `when` or `unless` for a one-sided conditional.
 
+Corrected example:
     (define (main) : i64
       (if true 1 0))
 
@@ -139,8 +144,9 @@ Minimal failing example:
         [_ 0]))
 
 Fix:
-    Separate the rest marker from its binding:
+    Separate the rest marker from its binding.
 
+Corrected example:
     (define (first-or-zero [items : (& (Slice i64))]) : i64
       (match items
         [(slice first & rest) first]
@@ -155,16 +161,24 @@ See also:
   "E0200: unclassified typecheck error
 
 Description:
-    Type checking rejected the program, but the diagnostic has not yet been
-    assigned a more specific stable code. The message remains authoritative.
+    E0200 is the internal fallback that tc-canonical-diagnostic assigns when
+    a typecheck diagnostic arrives without a code. One public path still
+    reaches it today. A qualified call can refer to a module outside the
+    caller's imports.
 
 Minimal failing example:
-    There is intentionally no stable source example: once a reproducible error
-    kind is known, it must receive a specific code instead of E0200.
+    (define (main) : i64
+      (string.string-length \"hello\"))
 
 Fix:
-    Follow the diagnostic message. If no specific E0201-E0212 code describes
-    it, report the source and full diagnostic so the taxonomy can be extended.
+    Import the module that defines the qualified name. In macro-generated
+    code, check imports at the template definition. For other E0200 errors,
+    report the source and diagnostic so the producer can be classified.
+
+Corrected example:
+    (import stdlib.string)
+    (define (main) : i64
+      (string.string-length \"hello\"))
 
 See also:
     CONTRIBUTING.md; docs/compiler-architecture.md, \"Diagnostics\".
@@ -184,8 +198,9 @@ Minimal failing example:
 
 Fix:
     Define the name before using it, correct its spelling, or import the module
-    that provides it. For example:
+    that provides it.
 
+Corrected example:
     (define missing-value : i64 42)
     (define (main) : i64
       missing-value)
@@ -212,6 +227,12 @@ Fix:
     Supply exactly the parameters required by the declaration. Here, call
     `(add 1 2)`.
 
+Corrected example:
+    (define (add [left : i64] [right : i64]) : i64
+      (+ left right))
+    (define (main) : i64
+      (add 1 2))
+
 See also:
     SPEC.md, \"Functions\" and \"Pattern matching\".
 ")
@@ -233,6 +254,13 @@ Fix:
     Add an arm for every missing variant, or use a wildcard arm when one
     fallback behavior is correct. Here, add `[(No) 0]`.
 
+Corrected example:
+    (defenum Choice (Yes) (No))
+    (define (score [choice : Choice]) : i64
+      (match choice
+        [(Yes) 1]
+        [(No) 0]))
+
 See also:
     SPEC.md, \"Pattern matching\"; tests/safety/generated_match_pattern_non_exhaustive_reject.tl.
 ")
@@ -252,6 +280,11 @@ Minimal failing example:
 Fix:
     Use one of the fields listed by the diagnostic, or add the intended field
     to the struct definition. Here, use `point.x` or `point.y`.
+
+Corrected example:
+    (defstruct Point (x i64) (y i64))
+    (define (main) : i64
+      (let [point : Point (Point 1 2)] point.x))
 
 See also:
     SPEC.md, \"Structs\"; src/tests/compiler_check_smoke.tl.
@@ -274,6 +307,11 @@ Fix:
     Consume the value before leaving its scope, or use `with-escape` for a
     supported owned clone. Returning a length computed inside is also safe.
 
+Corrected example:
+    (import stdlib.string)
+    (define (main) : i64
+      (with-arena phase (string.string-length (string.int->string 41))))
+
 See also:
     SPEC.md, \"Arena regions\"; tests/safety/region_escape_reject.tl.
 ")
@@ -293,6 +331,10 @@ Fix:
     Produce the required type, or change the declaration when that is the
     intended contract. Here, return an `i64` such as `0`.
 
+Corrected example:
+    (define (main) : i64
+      0)
+
 See also:
     SPEC.md, \"Types\" and \"Type checking\".
 ")
@@ -302,17 +344,26 @@ See also:
   "E0207: borrow violation
 
 Description:
-    A borrow targets a temporary or conflicts with a live borrow. A borrowed
-    place also cannot be assigned or moved until that borrow ends.
+    A borrow conflicts with another live borrow, or a place is mutated or
+    moved while it is still borrowed.
 
 Minimal failing example:
-    (define (take [value : (& n i64)]) : i64 0)
-    (define (main [n : i64]) : i64
-      (take (& (+ n 1))))
+    (define (main) : i64
+      (let [n : i64 1]
+        [r : (& n i64) (& n)]
+        (set! n 2)
+        (deref r)))
 
 Fix:
-    Bind temporary values before borrowing, shorten the conflicting borrow's
-    live range, or avoid mutating or moving the borrowed place.
+    Finish the write before borrowing n. The shared borrow then covers
+    only the read.
+
+Corrected example:
+    (define (main) : i64
+      (let [n : i64 1]
+        (set! n 2)
+        (let [r : (& n i64) (& n)]
+          (deref r))))
 
 See also:
     SPEC.md, \"Borrowing\"; tests/safety/mutable_reference_reject.tl.
@@ -330,16 +381,21 @@ Description:
     by value would move it out of the reference.
 
 Minimal failing example:
-    (import stdlib.string)
-    (define (main [cell : (Box String)]) : i64
-      (let [value : String (deref cell)]
-        (+ (string-length value)
-           (string-length (__tl-box-place cell)))))
+    (defstruct Item (name String) (id i64))
+    (define (item-id [item : Item]) : i64 item.id)
+    (define (read-id [item : (& Item)]) : i64
+      (item-id (deref item)))
 
 Fix:
     Use the value only before it is consumed, transfer it once, or explicitly
     clone data whose type supports an independent owned copy. For a value
     read through a reference, borrow it with `(& ...)` instead.
+
+Corrected example:
+    (defstruct Item (name String) (id i64))
+    (define (item-id [item : (& Item)]) : i64 item.id)
+    (define (read-id [item : (& Item)]) : i64
+      (item-id item))
 
 See also:
     SPEC.md, \"Move semantics\"; tests/safety/box_take_use_after_move_reject.tl;
@@ -359,8 +415,11 @@ Minimal failing example:
       (ptr-read pointer))
 
 Fix:
-    Prefer a safe wrapper. When necessary, put the smallest expression in
-    `unsafe` and document the invariant that makes the operation safe.
+    Accept a checked reference when the caller can borrow a live integer.
+
+Corrected example:
+    (define (read [value : (& i64)]) : i64
+      (deref value))
 
 See also:
     SPEC.md, \"Unsafe operations\"; tests/safety/safe_raw_pointer_read_reject.tl.
@@ -382,6 +441,10 @@ Minimal failing example:
 Fix:
     Tie returned references to input lifetimes, preserve the source lifetime
     in annotations, or keep the reference inside the shorter scope.
+
+Corrected example:
+    (define (identity [value : (& source i64)]) : (& source i64)
+      value)
 
 See also:
     SPEC.md, \"Reference lifetimes\"; tests/safety/signature_lifetime_alias_local_return_reject.tl.
@@ -406,6 +469,13 @@ Fix:
     Acquire cleanup-required resources with `with`, retain their owner through
     cleanup, and move or clean up an initialized owner before overwrite.
 
+Corrected example:
+    (import stdlib.sync)
+    (import (sync.mutex i64) as mutex_i64)
+    (define (bad [mutex : (& mutex mutex_i64.Mutex)]) : i64
+      (with ([guard (mutex_i64.lock mutex) mutex_i64.unlock])
+        (mutex_i64.get guard)))
+
 See also:
     SPEC.md, \"Cleanup ownership\"; tests/safety/sync_mutex_guard_let_reject.tl.
 ")
@@ -420,12 +490,24 @@ Description:
 
 Minimal failing example:
     (import stdlib.arena)
-    (define (phase-of [owner : arena.Arena]) : arena.ArenaPhase
-      (arena.phase owner))
+    (define (main) : i64
+      (let [owner : arena.Arena (arena.current)]
+        [phase : arena.ArenaPhase (arena.phase owner)]
+        (arena.rewind-safe! phase)
+        0))
 
 Fix:
     Perform phase, rewind, and destroy operations where the direct owner is in
     scope. Do not pass or capture ordinary handles across owner boundaries.
+
+Corrected example:
+    (import stdlib.arena)
+    (define (main) : i64
+      (let [owner : arena.Arena (arena.make)]
+        [phase : arena.ArenaPhase (arena.phase owner)]
+        (arena.rewind-safe! phase)
+        (arena.destroy-safe! owner)
+        0))
 
 See also:
     SPEC.md, \"Arena ownership\"; tests/safety/arena_phase_non_direct_owner_reject.tl.
@@ -450,6 +532,12 @@ Fix:
     Use the pattern forms allowed for the scrutinee and context. Move value
     tests into nested matches, and remove arms hidden by an earlier wildcard.
 
+Corrected example:
+    (defstruct Point (x i64) (y i64))
+    (define (main [point : Point]) : i64
+      (match point
+        [(Point x y) (+ x y)]))
+
 See also:
     SPEC.md, \"Pattern matching\"; tests/safety/struct_match_pattern_unreachable_reject.tl.
 ")
@@ -463,16 +551,19 @@ Description:
     `foreach`, reduce, scan, broadcast, shuffle, or masked execution context.
 
 Minimal failing example:
-    (define (main [items : (__tl_dyn-array i64)] [count : i64]) : i64
-      (let [sum : i64 0]
-        (begin
-          (foreach ([index : i64 0 count])
-            (set! sum (+ sum (array-ref items index))))
-          sum)))
+    (define (main) : i64
+      (let [items : (Array i64 3) (array 1 2 3)] [sum : i64 0]
+        (foreach ([i : i64 0 3])
+          (set! sum (+ sum (array-ref items i))))
+        sum))
 
 Fix:
-    Keep writes lane-local and contiguous, use supported scalar lane types, and
-    move uniform control flow or side effects outside the SPMD region.
+    Use a sum reduction to combine the lane values.
+
+Corrected example:
+    (define (main) : i64
+      (let [items : (Array i64 3) (array 1 2 3)]
+        (spmd-reduce sum ([i : i64 0 3]) 0 (array-ref items i))))
 
 See also:
     SPEC.md, section 5.15; tests/safety/spmd_outer_mutation_reject.tl.
@@ -489,11 +580,17 @@ Description:
 Minimal failing example:
     (defstruct Pair (x i64) (y i64))
     (define (main) : unit
-      (__tl-project-set-field (Pair 1 2) x 3))
+      (set! (Pair 1 2).x 3))
 
 Fix:
     Bind the value to a mutable local or use a valid field/element projection
     rooted in owned storage before applying the place operation.
+
+Corrected example:
+    (defstruct Pair (x i64) (y i64))
+    (define (main) : unit
+      (let [pair (Pair 1 2)]
+        (set! pair.x 3)))
 
 See also:
     SPEC.md, \"Places and assignment\"; tests/safety/struct_field_set_temporary_reject.tl.
@@ -515,6 +612,10 @@ Fix:
     Put the operation directly inside the intended `while`, or return from a
     helper/lambda and let the enclosing loop decide whether to stop.
 
+Corrected example:
+    (define (main) : unit
+      (while true (break)))
+
 See also:
     SPEC.md, \"Loops\"; tests/safety/while_break_outside_reject.tl.
 ")
@@ -530,25 +631,36 @@ Description:
 Minimal failing example:
     (import stdlib.thread)
     (import (thread.handle i64) as thread_i64)
+    (import stdlib.string)
     (define (main) : i64
-      (unsafe
-        (let [pointer : (Ptr i64)
-              (int->ptr (cast 0 : u64) : (Ptr i64))]
-          (match (thread_i64.spawn
-            (lambda () : i64 (cast (ptr->int pointer) : i64)))
-            [(thread_i64.I64SpawnErr _) 0]
-            [(thread_i64.I64SpawnOk worker)
-              (match (thread_i64.join worker)
-                [(thread_i64.I64JoinErr _) 0]
-                [(thread_i64.I64JoinOk value) value])]))))
+      (let [text : String \"hello\"]
+        (match (thread_i64.spawn (lambda () : i64 (string.string-length text)))
+          [(thread_i64.I64SpawnErr _) 1]
+          [(thread_i64.I64SpawnOk worker)
+            (match (thread_i64.join worker)
+              [(thread_i64.I64JoinErr _) 2]
+              [(thread_i64.I64JoinOk value) value])])))
 
 Fix:
-    Transfer an owned thread-safe value, use an atomic arena where supported,
-    and join before destroying shared ownership. Raw pointers need a reviewed
-    unsafe synchronization design rather than safe capture.
+    Compute the length on the owning thread. The worker captures a copy
+    of the integer.
+
+Corrected example:
+    (import stdlib.thread)
+    (import (thread.handle i64) as thread_i64)
+    (import stdlib.string)
+    (define (main) : i64
+      (let [text : String \"hello\"]
+        [size : i64 (string.string-length text)]
+        (match (thread_i64.spawn (lambda () : i64 size))
+          [(thread_i64.I64SpawnErr _) 1]
+          [(thread_i64.I64SpawnOk worker)
+            (match (thread_i64.join worker)
+              [(thread_i64.I64JoinErr _) 2]
+              [(thread_i64.I64JoinOk value) value])])))
 
 See also:
-    docs/concurrency-and-simd.md; tests/safety/thread_spawn_i64_raw_pointer_capture_reject.tl.
+    docs/concurrency-and-simd.md; tests/safety/thread_spawn_i64_string_capture_reject.tl.
 ")
 
 (define (diagnostic-explain-e0218)
@@ -566,6 +678,10 @@ Minimal failing example:
 Fix:
     Supply the requested constant/type through a compile-time form, or use the
     dynamic runtime operation when the value is intentionally computed at runtime.
+
+Corrected example:
+    (define (make-items) : (Array i64 3)
+      (make-array i64 3))
 
 See also:
     SPEC.md, \"Compile-time evaluation\"; tests/safety/fixed_make_array_runtime_count_reject.tl.
@@ -592,6 +708,10 @@ Fix:
     expression. To expose a safe callable, write a wrapper whose own body
     performs that explicit unsafe call and documents the required invariant.
 
+Corrected example:
+    (unsafe (define (danger [value : i64]) : i64 value))
+    (define (main) : i64 (unsafe (danger 42)))
+
 See also:
     SPEC.md, \"(unsafe declaration)\"; tests/safety/unsafe_callable_value_launder_reject.tl.
 ")
@@ -608,20 +728,23 @@ Description:
     under every import spelling, even inside unsafe. Code that a
     macro expands into a module is checked as that module's code.
 
+Setup in an empty directory (shell):
+    printf '%s\\n' '(define count : i64 0)' > counter.tl
+
 Minimal failing example:
-    ;; counter.tl
-    (define count : i64 0)
-    ;; main.tl
-    (import counter.count)
-    (define (main) : i64
-      (begin
-        (set! count 5)
-        count))
+    printf '%s\\n' '(import counter.count)
+    (define (main) : i64 (set! count 5) count)' > main.tl
+    typelisp check main.tl
 
 Fix:
-    Call a function that the owning module defines to perform the write, such
-    as (define (set-count! [value : i64]) : unit (set! count value)) in
-    counter.tl. Reads and shared borrows of the global remain allowed.
+    Give the counter module a setter and call it from main.
+
+Corrected example:
+    printf '%s\\n' '(define count : i64 0)
+    (define (set-count! [n : i64]) : unit (set! count n))' > counter.tl
+    printf '%s\\n' '(import counter)
+    (define (main) : i64 (counter.set-count! 5) counter.count)' > main.tl
+    typelisp check main.tl
 
 See also:
     SPEC.md, \"Default visibility\"; tests/safety/foreign_global_selected_set_reject.tl.
@@ -644,23 +767,25 @@ Description:
     (module ...) declaration does not join a family from another package, and
     code a macro expands into a module is checked as that module's code.
 
+Setup in an empty directory (shell):
+    printf '%s\\n' '(module db)
+    (defstruct Connection (:opaque) (fd i64))' > db.tl
+
 Minimal failing example:
-    ;; db.tl
-    (module db)
-    (defstruct Connection
-      (:opaque)
-      (fd i64))
-    ;; main.tl
-    (import db.Connection)
-    (define (main) : i64
-      (let
-        [c : Connection (Connection 3)]
-        c.fd))
+    printf '%s\\n' '(import db.Connection)
+    (define (main) : i64 (let [c (Connection 3)] c.fd))' > main.tl
+    typelisp check main.tl
 
 Fix:
-    Call functions that the defining module provides, and hold the value
-    behind a pointer or reference, for example
-    (define (open) : (MutPtr Connection) ...) in db.tl.
+    Move construction and field access into the defining module.
+
+Corrected example:
+    printf '%s\\n' '(module db)
+    (defstruct Connection (:opaque) (fd i64))
+    (define (descriptor) : i64 (let [c (Connection 3)] c.fd))' > db.tl
+    printf '%s\\n' '(import db.descriptor)
+    (define (main) : i64 (descriptor))' > main.tl
+    typelisp check main.tl
 
 See also:
     SPEC.md, \"Opaque aggregates\"; tests/safety/opaque_foreign_construct_reject.tl.
@@ -695,6 +820,15 @@ Fix:
     value, pass a by-value copy instead. Alternatively, make the mutation
     explicit through an &mut parameter so ordinary exclusivity checks apply.
 
+Corrected example:
+    (defstruct Cell (value i64))
+    (define g : Cell (Cell 1))
+    (define (reset!) : unit (set! g (Cell 9)))
+    (define (observe [snapshot : i64]) : i64
+      (reset!)
+      snapshot)
+    (define (main) : i64 (observe g.value))
+
 See also:
     SPEC.md, \"Global places\"; E0207 (borrow violation).
 ")
@@ -707,15 +841,21 @@ Description:
     Loading an entry or imported module could not find its source file or an
     embedded standard-library source. The primary path is the resolved file.
 
+Setup in an empty directory (shell):
+    printf '%s\\n' '(import helper)
+    (define (main) : i64 (helper.answer))' > main.tl
+
 Minimal failing example:
-    ; main.tl, with no missing_module.tl beside it or in the source roots:
-    (import missing_module)
-    (define (main) : i64 0)
+    typelisp check main.tl
 
 Fix:
     Create the module, correct its dotted name, or supply its source root with
     `--stdlib-root`. Check the resolved path, including its case. An error inside
     an existing imported file instead keeps that file's parse/typecheck code.
+
+Corrected example:
+    printf '%s\\n' '(define (answer) : i64 42)' > helper.tl
+    typelisp check main.tl
 
 See also:
     SPEC.md, section 4.4 (modules and imports); E0303 (import resolution).
@@ -730,14 +870,20 @@ Description:
     could not find the file whose bytes it must embed. The diagnostic names
     both the importing file and the resolved include path.
 
+Setup in an empty directory (shell):
+    printf '%s\\n' '(include-str contents \"message.txt\")
+    (define (main) : i64 0)' > main.tl
+
 Minimal failing example:
-    ; main.tl, with no missing.txt beside it:
-    (include-str contents \"missing.txt\")
-    (define (main) : i64 0)
+    typelisp check main.tl
 
 Fix:
     Supply the file or correct the path relative to the including source.
     A file with zero bytes is valid; an absent file is not an empty include.
+
+Corrected example:
+    printf '%s\\n' 'hello' > message.txt
+    typelisp check main.tl
 
 See also:
     SPEC.md, sections 4.4.6 and 4.4.7 (include forms); E0301 (source modules).
@@ -754,21 +900,26 @@ Description:
     include-str-lzss or include-bin path. The primary span is the import or
     include form; the message states the resolution constraint.
 
-Minimal failing example:
-    ; helper.tl defines answer, but answer.extra is not a supported selection:
-    (import helper.answer.extra)
-    (define (main) : i64 0)
+Setup in an empty directory (shell):
+    printf '%s\\n' '(define (answer) : i64 42)' > helper.tl
 
-    ; In a package with no dependency alias named missing:
-    (include-str contents \"pkg:missing/data.txt\")
-    (define (main) : i64 0)
+Minimal failing example:
+    printf '%s\\n' '(import helper.answer.extra)
+    (define (main) : i64 0)' > main.tl
+    typelisp check main.tl
 
 Fix:
     Import a module or one item from a loadable module, using its dotted name.
     Declare package aliases and prepare dependency sources before using them.
-    For a package-qualified include, use a declared dependency alias and a
-    path within that dependency; relative includes use the including file.
+    For a package-qualified include such as `pkg:missing/data.txt`, declare
+    the alias `missing` in the manifest or use the correct existing alias.
+    Relative includes resolve from the including file.
     Ordinary import cycles are valid and terminate through load-once handling.
+
+Corrected example:
+    printf '%s\\n' '(import helper.answer)
+    (define (main) : i64 (answer))' > main.tl
+    typelisp check main.tl
 
 See also:
     SPEC.md, section 4.4 (modules, imports and includes); E0304 (selected item).
@@ -782,14 +933,22 @@ Description:
     A module loaded successfully but does not declare the selected item. A
     pending module generator is completed before absence is diagnosed.
 
+Setup in an empty directory (shell):
+    printf '%s\\n' '(define (answer) : i64 42)' > helper.tl
+
 Minimal failing example:
-    ; helper.tl defines answer, but not absent:
-    (import helper.absent)
-    (define (main) : i64 0)
+    printf '%s\\n' '(import helper.absent)
+    (define (main) : i64 0)' > main.tl
+    typelisp check main.tl
 
 Fix:
     Correct the selected item's name or define it in the imported module.
     The primary span is the selecting import, rather than the loaded file.
+
+Corrected example:
+    printf '%s\\n' '(import helper.answer)
+    (define (main) : i64 (answer))' > main.tl
+    typelisp check main.tl
 
 See also:
     SPEC.md, section 4.4 (selected imports); E0303 (import resolution).
@@ -814,6 +973,11 @@ Fix:
     import the module and use qualified access. This rule applies even when
     the conflicting name is unused and regardless of declaration order.
 
+Corrected example:
+    (import stdlib.byte_le.byte-le-byte as read-byte)
+    (define (byte-le-byte) : i64 0)
+    (define (main) : i64 0)
+
 See also:
     SPEC.md, section 4.4 (import namespaces); E0304 (selected imports).
 ")
@@ -836,6 +1000,10 @@ Fix:
     Keep one file-level module header. Give separate nested module bodies
     distinct identities, or combine their declarations in one body.
 
+Corrected example:
+    (module first)
+    (define (main) : i64 0)
+
 See also:
     SPEC.md, section 4.4 (modules and load-once imports); E0303 (resolution).
 ")
@@ -845,207 +1013,6 @@ See also:
   (if (and (>= c 'A') (<= c 'Z'))
     (cast (+ (cast c : i64) 32) : char)
     c))
-
-(define (diagnostic-explain-e0601)
-  (:cold) : String
-  "E0601: invalid tool options
-
-Description:
-    The arguments, options, target or execution mode cannot be used with this
-    command.
-
-Minimal failing example:
-    Run `typelisp fmt` with the option `--unknown`.
-
-Fix:
-    Run the command with `--help` and correct the offending option or
-    combination.
-
-See also:
-    typelisp fmt `--help`; typelisp lint `--help`; typelisp doc `--help`; typelisp
-    test `--help`.
-")
-
-(define (diagnostic-explain-e0602)
-  (:cold) : String
-  "E0602: tool source discovery failed
-
-Description:
-    The command could not find or read the package manifest, enumerate source
-    files, or prepare the package dependencies it needs.
-
-Minimal failing example:
-    Run `typelisp fmt` with `--manifest-path missing.pkg`.
-
-Fix:
-    Point `--manifest-path` at a readable typelisp.pkg, or run from its package.
-    Check any dependency or source path named in the message.
-
-See also:
-    docs/diagnostic-codes.md; typelisp build `--help`.
-")
-
-(define (diagnostic-explain-e0603)
-  (:cold) : String
-  "E0603: tool input read failed
-
-Description:
-    The command could not read a source, manifest fragment or batch list it
-    uses as input. Compiler loader diagnostics such as E0301 can also appear
-    when the tool loads a source graph.
-
-Minimal failing example:
-    typelisp fmt missing.tl
-
-Fix:
-    Check that the path exists, is a readable file and resolves from the
-    current directory.
-
-See also:
-    E0301; typelisp doc `--help`; typelisp test `--help`.
-")
-
-(define (diagnostic-explain-e0604)
-  (:cold) : String
-  "E0604: tool output write failed
-
-Description:
-    A tool could not write its report to stdout, rewrite a source file, or
-    create its documentation output.
-
-Minimal failing example:
-    typelisp doc source.tl missing-dir/output.md
-
-Fix:
-    Check that stdout is writable and its reader is open. For file output,
-    check the parent directory, write permissions and available space.
-
-See also:
-    typelisp fmt `--help`; typelisp doc `--help`.
-")
-
-(define (diagnostic-explain-e0605)
-  (:cold) : String
-  "E0605: formatter could not read source syntax
-
-Description:
-    The formatter could not tokenize the input or build its concrete syntax
-    tree. The location points at the token or delimiter that stopped
-    formatting.
-
-Minimal failing example:
-    Put a single ( in bad.tl and run typelisp fmt bad.tl.
-
-Fix:
-    Correct the source syntax before formatting the file.
-
-See also:
-    E0101; E0102; typelisp fmt `--help`.
-")
-
-(define (diagnostic-explain-e0606)
-  (:cold) : String
-  "E0606: source requires formatting
-
-Description:
-    The source differs from the formatter output. Check mode reports the
-    difference and exits unsuccessfully.
-
-Minimal failing example:
-    Put (define x : i64  1) in unformatted.tl and run `typelisp fmt` with
-    `--check unformatted.tl`.
-
-Fix:
-    Run typelisp fmt on that file and review the resulting diff.
-
-See also:
-    typelisp fmt `--help`.
-")
-
-(define (diagnostic-explain-e0607)
-  (:cold) : String
-  "E0607: lint analysis failed
-
-Description:
-    Lint could not resolve an import during package analysis, or a required
-    semantic analysis failed. A nested source diagnostic identifies compiler
-    errors when available.
-
-Minimal failing example:
-    Save the following as main.tl and run typelisp lint main.tl:
-
-    (import no.such.module)
-    (define (main) : i64 (unsafe (module.missing)))
-
-Fix:
-    Fix the import or the source problem identified in the accompanying
-    message and rerun lint.
-
-See also:
-    E0303; typelisp lint `--help`.
-")
-
-(define (diagnostic-explain-e0608)
-  (:cold) : String
-  "E0608: documentation example failed
-
-Description:
-    A documentation fence is invalid, an example did not match its declared
-    result, or a runnable example could not be built or run. Nested source
-    diagnostics keep their compiler codes.
-
-Minimal failing example:
-    Put (define (bad) : i64 true) in an ordinary typelisp doc fence and run
-    `typelisp doc` with `--test` on the file.
-
-Fix:
-    Correct the fence or example. For intentionally rejected or runnable
-    examples, use the fence options that describe the expected result.
-
-See also:
-    typelisp doc `--help`; docs/testing-and-bootstrap.md.
-")
-
-(define (diagnostic-explain-e0609)
-  (:cold) : String
-  "E0609: test harness failed
-
-Description:
-    The driver could not prepare, compile, link or run the test harness, or a
-    package integration test source has no main function.
-
-Minimal failing example:
-    Put (define value : i64 1) in tests/no_main.tl in a package and run
-    typelisp test.
-
-Fix:
-    Correct the source or harness setup described by the message. For a child
-    process failure, inspect its output and exit status.
-
-See also:
-    typelisp test `--help`; docs/testing-and-bootstrap.md.
-")
-
-(define (diagnostic-explain-e0610)
-  (:cold) : String
-  "E0610: inline test failed
-
-Description:
-    A generated inline test executable finished with one or more failed tests.
-
-Minimal failing example:
-    Save the following as fail.tl and run typelisp test fail.tl:
-
-    `(import stdlib.test)`
-    `(test fails (test.assert-i64-eq 1 2 \"different numbers\"))`
-
-Fix:
-    Use the test name and its reported assertion to correct the tested
-    behavior or expected result.
-
-See also:
-    E0609; typelisp test `--help`.
-")
 
 (define (diagnostic-explain-ascii-case-eq
   [left : (& left str)]
@@ -1093,219 +1060,6 @@ See also:
       (+= start 1))
     found))
 
-(define (diagnostic-explain-e0401)
-  (:cold) : String
-  "E0401: cannot read package manifest
-
-  Description:
-    TypeLisp could not open or read the package manifest.
-
-  Minimal failing example:
-    Run `typelisp build` with `--manifest-path missing.pkg`.
-
-  Fix:
-    Point `--manifest-path` at a readable `(package ...)` file. Without that
-    option, run the command below a directory containing typelisp.pkg.
-
-  See also:
-    A missing dependency manifest identifies the dependency source or the
-    dependency's typelisp.pkg. The application manifest declares its root.
-")
-
-(define (diagnostic-explain-e0402)
-  (:cold) : String
-  "E0402: malformed package manifest
-
-  Description:
-    The lexer or reader could not read the manifest, or its outer form was
-    not a package declaration.
-
-  Minimal failing example:
-    (package (name \"app\") (version \"1\")
-
-  Fix:
-    Close the package form with `)`. Use one `(package ...)` form with
-    fields such as `(name \"app\")` and `(version \"1\")`.
-
-  See also:
-    The primary location is in the manifest itself. A source import may
-    be shown as a secondary location when it caused the manifest to load.
-")
-
-(define (diagnostic-explain-e0403)
-  (:cold) : String
-  "E0403: invalid package manifest
-
-  Description:
-    The package form was readable but contained a bad or duplicate field, or
-    the loader could not infer an omitted setting.
-
-  Minimal failing example:
-    (package (name \"app\") (version \"1\") (name \"again\"))
-
-  Fix:
-    Keep one `name` field. Use the field-specific help to correct unknown
-    fields, invalid values, or an ambiguous default entry.
-
-  See also:
-    The marked field belongs to the package being read, which may be a
-    dependency with its own typelisp.pkg.
-")
-
-(define (diagnostic-explain-e0404)
-  (:cold) : String
-  "E0404: package dependency violates policy
-
-  Description:
-    A dependency declaration broke a package policy. Static libraries
-    cannot declare normal dependencies. A Git `rev` must be a full,
-    lowercase hexadecimal object ID of 40 or 64 digits.
-
-  Minimal failing example:
-    (package (name \"layer\") (version \"1\") (kind \"staticlib\")
-      (dependencies (core \"../core\")))
-
-  Fix:
-    Declare `core` directly in the consuming application or merge the two
-    libraries. For Git, use a full object ID or a `tag` or `branch` pin.
-
-  See also:
-    For a library, the source span points to its kind. The consuming
-    application's dependency declaration is in a different manifest.
-")
-
-(define (diagnostic-explain-e0405)
-  (:cold) : String
-  "E0405: invalid package dependency graph
-
-  Description:
-    A resolved dependency could not enter the package graph, for example
-    because an application uses a binary package as a normal dependency.
-
-  Minimal failing example:
-    (dependencies (helper \"../helper\"))
-    ;; ../helper/typelisp.pkg declares (kind \"bin\").
-
-  Fix:
-    Point `helper` at a dependency-free `staticlib` package.
-
-  See also:
-    The diagnostic identifies the rejected dependency's manifest. Follow
-    the alias back to the `dependencies` field in the application.
-")
-
-(define (diagnostic-explain-e0406)
-  (:cold) : String
-  "E0406: invalid package lockfile
-
-  Description:
-    The lockfile could not be parsed or it contained invalid fields or pins.
-
-  Minimal failing example:
-    (typelisp-lock (version \"v1\") (dependencies
-      (dependency (alias \"remote\") (url \"https://github.com/acme/lib.git\")
-        (pin (tag \"v1\")) (commit \"abc\"))))
-
-  Fix:
-    Restore a valid lockfile from version control or move the malformed
-    file aside and run `typelisp build` with `--update-lock`.
-
-  See also:
-    The lockfile is separate from typelisp.pkg. `--update-lock` resolves
-    valid inputs and still reports a malformed existing lockfile.
-")
-
-(define (diagnostic-explain-e0407)
-  (:cold) : String
-  "E0407: package lock does not match manifest
-
-  Description:
-    The existing lockfile did not describe the requested graph under
-    `--locked`, or a required lock entry was missing.
-
-  Minimal failing example:
-    ;; typelisp.pkg changes (tag \"v1\") to (tag \"v2\").
-    Run `typelisp build` with `--locked`.
-
-  Fix:
-    Run `typelisp build` with `--update-lock` and the desired manifest. Review
-    and commit the resulting typelisp.lock.
-
-  See also:
-    Compare the alias, URL and pin in typelisp.pkg and typelisp.lock.
-    `--locked` does not rewrite typelisp.lock.
-")
-
-(define (diagnostic-explain-e0408)
-  (:cold) : String
-  "E0408: package lock transaction failed
-
-  Description:
-    Reading or publishing typelisp.lock failed. Publication can fail if
-    the destination is unwritable or another writer changes the lock.
-
-  Minimal failing example:
-    Run `typelisp build` with `--update-lock`.
-    ;; typelisp.lock is in a directory that cannot be written.
-
-  Fix:
-    Check the destination path and permissions. When another build is
-    updating the lock, let it finish and retry against the new file.
-
-  See also:
-    The transaction identifies its lockfile path. Check the live lockfile
-    alongside the manifest after any failed update.
-")
-
-(define (diagnostic-explain-e0409)
-  (:cold) : String
-  "E0409: cannot admit package cache entry
-
-  Description:
-    A required package cache entry or artifact could not be read, built, or
-    installed. Prebuilt dependency archives and interfaces are required
-    on routes that consume those artifacts.
-
-  Minimal failing example:
-    (dependencies (helper \"../helper\"))
-    Run `typelisp test` with `--list` and `--manifest-path typelisp.pkg`.
-    ;; The package is already configured for tests.
-    ;; ../helper/target/dev/helper.tli does not exist.
-
-  Fix:
-    Build the dependency for the same target and package profile. For a
-    fetched cache entry, check its directory and write permissions.
-
-  See also:
-    The path may refer to an archive, interface, or cache directory outside
-    the consuming package.
-")
-
-(define (diagnostic-explain-e0410)
-  (:cold) : String
-  "E0410: package cache integrity failure
-
-  Description:
-    A checkout or prebuilt package artifact failed an integrity check. An
-    interface or companion may be malformed, belong to another compiler
-    or target, or fail to match current sources. A fetched checkout can
-    also contain an out-of-root path.
-
-  Minimal failing example:
-    (dependencies (helper \"../helper\"))
-    Run `typelisp test` with `--list` and `--manifest-path typelisp.pkg`.
-    ;; ../helper/target/dev/helper.tli contains truncated data.
-
-  Fix:
-    Rebuild dependency artifacts from the current sources and compiler.
-    For a fetched package, use a valid locked checkout whose files remain
-    inside the checkout root.
-
-  See also:
-    The failing artifact or checkout belongs to the dependency. Check its
-    manifest, source root and applicable lock entry together.
-")
-
 (define (diagnostic-explain-e0501)
   (:cold) : String
   "E0501: macro namespace error
@@ -1325,6 +1079,10 @@ Fix:
     macro, check the provider and alias at the invocation. Break macro-table
     cycles by moving shared macros into a separate provider. Ordinary import
     cycles remain valid under load-once semantics.
+
+Corrected example:
+    (defmacro (answer) : Expr (expr-int 1))
+    (define (main) : i64 (answer))
 
 See also:
     SPEC.md, \"Modules\" and \"Macros\"; E0304 (selected import item).
@@ -1349,6 +1107,10 @@ Fix:
     For imported macros, inspect the signature in the provider named by the
     expansion frame; the operands belong to the caller.
 
+Corrected example:
+    (defmacro (take [arm : ExprClause]) : i64 (expr-int 0))
+    (define (main) : i64 (take [1 2]))
+
 See also:
     SPEC.md, \"Macros\"; E0202 (arity mismatch); E0218 (compile-time constraint).
 ")
@@ -1369,11 +1131,14 @@ Minimal failing example:
     (define (main) : i64 0)
 
 Fix:
-    Return the module declaration before its contents:
-    (defmacro (gen) : Module
-      `(begin (module generated.answer) (define (answer) : i64 42)))
+    Return the module declaration before its contents.
     Follow invocation labels and generated-identity notes to the provider
     that creates the output, including generators reached by imports.
+
+Corrected example:
+    (defmacro (gen) : Module `(begin (module generated.answer) (define (answer) : i64 42)))
+    (import (gen))
+    (define (main) : i64 0)
 
 See also:
     SPEC.md, \"Macros\"; E0103 (malformed form); E0502 (invalid macro use).
@@ -1398,6 +1163,10 @@ Fix:
     toward a base case. Follow nested invocation labels across imported
     providers to find indirect recursion.
 
+Corrected example:
+    (defmacro (again) : Expr (expr-int 42))
+    (define (main) : i64 (again))
+
 See also:
     SPEC.md, \"Macros\"; E0507 (compile-time evaluation limit exceeded).
 ")
@@ -1420,6 +1189,10 @@ Fix:
     Here returning `(expr-int 42)` makes the transformer succeed. Read an
     imported macro's message with its invocation labels and defining-provider
     attribution to locate the rejected call.
+
+Corrected example:
+    (defmacro (reject) : Expr (expr-int 42))
+    (define (main) : i64 (reject))
 
 See also:
     SPEC.md, \"Compile-time evaluation\"; E0506 (compile-time evaluation failed).
@@ -1444,6 +1217,10 @@ Fix:
     evaluation. Follow expression spans and expansion labels to the failing
     helper, which may be defined in another source file.
 
+Corrected example:
+    (defmacro (bad) : Expr (expr-int (/ 1 1)))
+    (define (main) : i64 (bad))
+
 See also:
     SPEC.md, \"Compile-time evaluation\"; E0218 (compile-time constraint).
 ")
@@ -1461,15 +1238,43 @@ Minimal failing example:
     (define (main) : i64 (spin))
 
 Fix:
-    Bound the work and advance toward termination, for example:
+    Bound the work and advance toward termination.
+    For imported macros, inspect the helper named in the expansion frames.
+
+Corrected example:
     (defmacro (spin) : Expr
       (let [i : i64 0]
         (while (< i 4) (set! i (+ i 1)))
         (expr-int i)))
-    For imported macros, inspect the helper named in the expansion frames.
+    (define (main) : i64 (spin))
 
 See also:
     SPEC.md, \"Compile-time evaluation\"; E0504 (macro expansion depth exceeded).
+")
+
+(define (diagnostic-explain-e0900)
+  (:cold) : String
+  "E0900: error limit reached
+
+Description:
+    Parsing stopped after reporting 50 errors in this compilation root.
+
+Setup in an empty directory (shell):
+    awk 'BEGIN { for (i = 1; i <= 51; i++) print \"(define)\" }' > main.tl
+
+Minimal failing example:
+    typelisp check main.tl
+
+Fix:
+    Give each definition a name, type and value, then check the file again.
+
+Corrected example:
+    awk 'BEGIN { for (i = 1; i <= 50; i++) print \"(define x\" i \" : i64 0)\" }' > main.tl
+    echo '(define (main) : i64 0)' >> main.tl
+    typelisp check main.tl
+
+See also:
+    E0103 (malformed form).
 ")
 
 (define (diagnostic-explain-lookup [code : String])
@@ -1612,25 +1417,25 @@ See also:
         (cdiag.compiler-diagnostic-code-load-duplicate-module))
       (DiagnosticExplainDetailed (diagnostic-explain-e0307))]
     [(diagnostic-explain-ascii-case-eq code "E0401")
-      (DiagnosticExplainDetailed (diagnostic-explain-e0401))]
+      (DiagnosticExplainDetailed (workflows.diagnostic-explain-e0401))]
     [(diagnostic-explain-ascii-case-eq code "E0402")
-      (DiagnosticExplainDetailed (diagnostic-explain-e0402))]
+      (DiagnosticExplainDetailed (workflows.diagnostic-explain-e0402))]
     [(diagnostic-explain-ascii-case-eq code "E0403")
-      (DiagnosticExplainDetailed (diagnostic-explain-e0403))]
+      (DiagnosticExplainDetailed (workflows.diagnostic-explain-e0403))]
     [(diagnostic-explain-ascii-case-eq code "E0404")
-      (DiagnosticExplainDetailed (diagnostic-explain-e0404))]
+      (DiagnosticExplainDetailed (workflows.diagnostic-explain-e0404))]
     [(diagnostic-explain-ascii-case-eq code "E0405")
-      (DiagnosticExplainDetailed (diagnostic-explain-e0405))]
+      (DiagnosticExplainDetailed (workflows.diagnostic-explain-e0405))]
     [(diagnostic-explain-ascii-case-eq code "E0406")
-      (DiagnosticExplainDetailed (diagnostic-explain-e0406))]
+      (DiagnosticExplainDetailed (workflows.diagnostic-explain-e0406))]
     [(diagnostic-explain-ascii-case-eq code "E0407")
-      (DiagnosticExplainDetailed (diagnostic-explain-e0407))]
+      (DiagnosticExplainDetailed (workflows.diagnostic-explain-e0407))]
     [(diagnostic-explain-ascii-case-eq code "E0408")
-      (DiagnosticExplainDetailed (diagnostic-explain-e0408))]
+      (DiagnosticExplainDetailed (workflows.diagnostic-explain-e0408))]
     [(diagnostic-explain-ascii-case-eq code "E0409")
-      (DiagnosticExplainDetailed (diagnostic-explain-e0409))]
+      (DiagnosticExplainDetailed (workflows.diagnostic-explain-e0409))]
     [(diagnostic-explain-ascii-case-eq code "E0410")
-      (DiagnosticExplainDetailed (diagnostic-explain-e0410))]
+      (DiagnosticExplainDetailed (workflows.diagnostic-explain-e0410))]
     [(diagnostic-explain-ascii-case-eq code "E0501")
       (DiagnosticExplainDetailed (diagnostic-explain-e0501))]
     [(diagnostic-explain-ascii-case-eq code "E0502")
@@ -1646,42 +1451,55 @@ See also:
     [(diagnostic-explain-ascii-case-eq code "E0507")
       (DiagnosticExplainDetailed (diagnostic-explain-e0507))]
     [(diagnostic-explain-ascii-case-eq code "E0601")
-      (DiagnosticExplainDetailed (diagnostic-explain-e0601))]
+      (DiagnosticExplainDetailed (workflows.diagnostic-explain-e0601))]
     [(diagnostic-explain-ascii-case-eq code "E0602")
-      (DiagnosticExplainDetailed (diagnostic-explain-e0602))]
+      (DiagnosticExplainDetailed (workflows.diagnostic-explain-e0602))]
     [(diagnostic-explain-ascii-case-eq code "E0603")
-      (DiagnosticExplainDetailed (diagnostic-explain-e0603))]
+      (DiagnosticExplainDetailed (workflows.diagnostic-explain-e0603))]
     [(diagnostic-explain-ascii-case-eq code "E0604")
-      (DiagnosticExplainDetailed (diagnostic-explain-e0604))]
+      (DiagnosticExplainDetailed (workflows.diagnostic-explain-e0604))]
     [(diagnostic-explain-ascii-case-eq code "E0605")
-      (DiagnosticExplainDetailed (diagnostic-explain-e0605))]
+      (DiagnosticExplainDetailed (workflows.diagnostic-explain-e0605))]
     [(diagnostic-explain-ascii-case-eq code "E0606")
-      (DiagnosticExplainDetailed (diagnostic-explain-e0606))]
+      (DiagnosticExplainDetailed (workflows.diagnostic-explain-e0606))]
     [(diagnostic-explain-ascii-case-eq code "E0607")
-      (DiagnosticExplainDetailed (diagnostic-explain-e0607))]
+      (DiagnosticExplainDetailed (workflows.diagnostic-explain-e0607))]
     [(diagnostic-explain-ascii-case-eq code "E0608")
-      (DiagnosticExplainDetailed (diagnostic-explain-e0608))]
+      (DiagnosticExplainDetailed (workflows.diagnostic-explain-e0608))]
     [(diagnostic-explain-ascii-case-eq code "E0609")
-      (DiagnosticExplainDetailed (diagnostic-explain-e0609))]
+      (DiagnosticExplainDetailed (workflows.diagnostic-explain-e0609))]
     [(diagnostic-explain-ascii-case-eq code "E0610")
-      (DiagnosticExplainDetailed (diagnostic-explain-e0610))]
+      (DiagnosticExplainDetailed (workflows.diagnostic-explain-e0610))]
+    [(diagnostic-explain-ascii-case-eq code "E0701")
+      (DiagnosticExplainDetailed (workflows.diagnostic-explain-e0701))]
+    [(diagnostic-explain-ascii-case-eq code "E0702")
+      (DiagnosticExplainDetailed (workflows.diagnostic-explain-e0702))]
+    [(diagnostic-explain-ascii-case-eq code "E0703")
+      (DiagnosticExplainDetailed (workflows.diagnostic-explain-e0703))]
+    [(diagnostic-explain-ascii-case-eq code "E0710")
+      (DiagnosticExplainDetailed (workflows.diagnostic-explain-e0710))]
+    [(diagnostic-explain-ascii-case-eq code "E0711")
+      (DiagnosticExplainDetailed (workflows.diagnostic-explain-e0711))]
+    [(diagnostic-explain-ascii-case-eq code "E0712")
+      (DiagnosticExplainDetailed (workflows.diagnostic-explain-e0712))]
+    [(diagnostic-explain-ascii-case-eq code "E0713")
+      (DiagnosticExplainDetailed (workflows.diagnostic-explain-e0713))]
+    [(diagnostic-explain-ascii-case-eq code "E0720")
+      (DiagnosticExplainDetailed (workflows.diagnostic-explain-e0720))]
+    [(diagnostic-explain-ascii-case-eq code "E0721")
+      (DiagnosticExplainDetailed (workflows.diagnostic-explain-e0721))]
+    [(diagnostic-explain-ascii-case-eq code "E0722")
+      (DiagnosticExplainDetailed (workflows.diagnostic-explain-e0722))]
+    [(diagnostic-explain-ascii-case-eq code "E0723")
+      (DiagnosticExplainDetailed (workflows.diagnostic-explain-e0723))]
+    [(diagnostic-explain-ascii-case-eq code "E0724")
+      (DiagnosticExplainDetailed (workflows.diagnostic-explain-e0724))]
+    [(diagnostic-explain-ascii-case-eq code "E0725")
+      (DiagnosticExplainDetailed (workflows.diagnostic-explain-e0725))]
+    [(diagnostic-explain-ascii-case-eq code "E0730")
+      (DiagnosticExplainDetailed (workflows.diagnostic-explain-e0730))]
     [(diagnostic-explain-ascii-case-eq code "E0900")
-      (DiagnosticExplainDetailed
-        "E0900: error limit reached
-
-Description:
-    Parsing stopped after reporting 50 errors in this compilation root.
-
-Minimal failing example:
-    A file containing 51 separate top-level forms of the shape `(define)`
-    reaches the limit before the parser reads the last form.
-
-Fix:
-    Correct the reported errors and check the file again.
-
-See also:
-    E0103 (malformed form).
-")]
+      (DiagnosticExplainDetailed (diagnostic-explain-e0900))]
     [else DiagnosticExplainUnknown]))
 
 (define (diagnostic-explain-print-registry-row [index : i64])

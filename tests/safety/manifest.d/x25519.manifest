@@ -1,0 +1,35 @@
+# Safety corpus cases: X25519 one-use keys and shared secrets are opaque, move-only and cleaned exactly once; a caller that drops either owner on any path is rejected (#7374).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+x25519_second_agree_reject|check-fail|tests/safety/x25519_second_agree_reject.tl|-|use of moved value `key`
+x25519_public_after_agree_reject|check-fail|tests/safety/x25519_public_after_agree_reject.tl|-|use of moved value `key`
+x25519_shared_reuse_reject|check-fail|tests/safety/x25519_shared_reuse_reject.tl|-|use of moved value `shared`
+x25519_key_clone_reject|check-fail|tests/safety/x25519_key_clone_reject.tl|-|gen-clone: unsupported cleanup-owning type struct_22_stdlibZ2ecrypto_x255199_Ephemeral at clone.deep
+x25519_shared_clone_reject|check-fail|tests/safety/x25519_shared_clone_reject.tl|-|gen-clone: unsupported cleanup-owning type struct_22_stdlibZ2ecrypto_x2551912_SharedSecret at clone.deep
+x25519_shared_field_reject|check-fail|tests/safety/x25519_shared_field_reject.tl|-|cannot access a private field of stdlib.crypto_x25519/SharedSecret with an opaque field outside its module family
+x25519_key_field_reject|check-fail|tests/safety/x25519_key_field_reject.tl|-|cannot access a private field of stdlib.crypto_x25519/Ephemeral with an opaque field outside its module family
+x25519_forge_key_reject|check-fail|tests/safety/x25519_forge_key_reject.tl|-|cannot construct stdlib.crypto_x25519/Ephemeral with an opaque field outside its module family
+x25519_forge_shared_reject|check-fail|tests/safety/x25519_forge_shared_reject.tl|-|cannot construct stdlib.crypto_x25519/SharedSecret with an opaque field outside its module family
+x25519_key_debug_reject|check-fail|tests/safety/x25519_key_debug_reject.tl|-|format: Debug is not implemented for nominal type stdlib.crypto_x25519.Ephemeral; missing structural Debug registration
+x25519_shared_debug_reject|check-fail|tests/safety/x25519_shared_debug_reject.tl|-|format: Debug is not implemented for nominal type stdlib.crypto_x25519.SharedSecret; missing structural Debug registration
+x25519_key_debug_derive_reject|check-fail|tests/safety/x25519_key_debug_derive_reject.tl|-|cannot reflect an opaque field outside its module family
+x25519_test_key_reject|check-fail|tests/safety/x25519_test_key_reject.tl|-|unbound name x.test-key
+x25519_injected_source_reject|check-fail|tests/safety/x25519_injected_source_reject.tl|-|unbound name x.Seed
+x25519_derive_private_reject|check-fail|tests/safety/x25519_derive_private_reject.tl|-|which holds by value the opaque type stdlib.crypto_x25519/Derivation outside its module family
+x25519_shared_eq_hook_reject|check-fail|tests/safety/x25519_shared_eq_hook_reject.tl|-|eq.gen: SharedSecret must be generated in its canonical owner module stdlib.crypto_x25519 (current module <root>)
+x25519_shared_hash_hook_reject|check-fail|tests/safety/x25519_shared_hash_hook_reject.tl|-|hash.gen: SharedSecret must be generated in its canonical owner module stdlib.crypto_x25519 (current module <root>)
+x25519_test_derive_reject|check-fail|tests/safety/x25519_test_derive_reject.tl|-|unbound name x.test-derive!
+x25519_key_cancel_reject|check-fail|tests/safety/x25519_key_cancel_reject.tl|tests/safety/x25519_key_cancel_reject.tl:6:3|error[E0211]: typecheck: cleanup obligation of `key` is not discharged at the end of its let scope
+x25519_key_return_reject|check-fail|tests/safety/x25519_key_return_reject.tl|tests/safety/x25519_key_return_reject.tl:11:9|error[E0211]: typecheck: cleanup obligation of `owned` is not discharged before this return
+x25519_key_parameter_reject|check-fail|tests/safety/x25519_key_parameter_reject.tl|tests/safety/x25519_key_parameter_reject.tl:6:3|error[E0211]: typecheck: cleanup obligation of `owner` is not discharged before this return
+x25519_key_rewrap_reject|check-fail|tests/safety/x25519_key_rewrap_reject.tl|tests/safety/x25519_key_rewrap_reject.tl:16:28|error[E0211]: typecheck: cleanup obligation of `other` is not discharged before this return
+x25519_key_loop_reject|check-fail|tests/safety/x25519_key_loop_reject.tl|tests/safety/x25519_key_loop_reject.tl:10:9|error[E0211]: typecheck: cleanup obligation of `owned` is not discharged before this return
+x25519_key_wildcard_reject|check-fail|tests/safety/x25519_key_wildcard_reject.tl|tests/safety/x25519_key_wildcard_reject.tl:7:16|error[E0211]: typecheck: cleanup obligation of this matched value is not discharged before this return
+x25519_key_with_return_ok|run-exit|tests/safety/x25519_key_with_return_ok.tl|42|-
+x25519_shared_cancel_reject|check-fail|tests/safety/x25519_shared_cancel_reject.tl|tests/safety/x25519_shared_cancel_reject.tl:11:9|error[E0211]: typecheck: cleanup obligation of `shared` is not discharged at the end of its let scope
+x25519_shared_return_reject|check-fail|tests/safety/x25519_shared_return_reject.tl|tests/safety/x25519_shared_return_reject.tl:16:15|error[E0211]: typecheck: cleanup obligation of `owned` is not discharged before this return
+x25519_shared_parameter_reject|check-fail|tests/safety/x25519_shared_parameter_reject.tl|tests/safety/x25519_shared_parameter_reject.tl:6:3|error[E0211]: typecheck: cleanup obligation of `owner` is not discharged before this return
+x25519_shared_rewrap_reject|check-fail|tests/safety/x25519_shared_rewrap_reject.tl|tests/safety/x25519_shared_rewrap_reject.tl:21:34|error[E0211]: typecheck: cleanup obligation of `other` is not discharged before this return
+x25519_shared_loop_reject|check-fail|tests/safety/x25519_shared_loop_reject.tl|tests/safety/x25519_shared_loop_reject.tl:15:15|error[E0211]: typecheck: cleanup obligation of `owned` is not discharged before this return
+x25519_shared_wildcard_reject|check-fail|tests/safety/x25519_shared_wildcard_reject.tl|tests/safety/x25519_shared_wildcard_reject.tl:12:23|error[E0211]: typecheck: cleanup obligation of this matched value is not discharged before this return
+x25519_shared_with_return_ok|run-exit|tests/safety/x25519_shared_with_return_ok.tl|42|-

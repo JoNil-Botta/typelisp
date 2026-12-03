@@ -1,0 +1,8 @@
+# The leaf division and the caller operand intentionally share line 9, column 22.
+macro_location_leaf|all|0,2|tests/integration/macro_instruction_locations/main.tl|135|-|0 2 2 2|leaf.tl outer.tl|expected-stderr:tl: $CASEDIR/leaf.tl:9:22: integer division or remainder error: dividend=83 divisor=0\n
+macro_location_operand|all|0,2|tests/integration/macro_instruction_locations/main.tl|135|-|2 0 2 2|leaf.tl outer.tl|expected-stderr:tl: $SRC:9:22: integer division or remainder error: dividend=84 divisor=0\n
+macro_location_outer|all|0,2|tests/integration/macro_instruction_locations/main.tl|135|-|2 2 0 2|leaf.tl outer.tl|expected-stderr:tl: $CASEDIR/outer.tl:4:40: integer division or remainder error: dividend=85 divisor=0\n
+macro_location_local|all|0,2|tests/integration/macro_instruction_locations/main.tl|135|-|2 2 2 0|leaf.tl outer.tl|expected-stderr:tl: $SRC:6:9: integer division or remainder error: dividend=87 divisor=0\n
+macro_location_borrow_place|all|0,2|tests/integration/macro_instruction_locations/borrow_place.tl|135|-|-|leaf.tl outer.tl|expected-stderr:tl: $SRC:7:39: integer division or remainder error: dividend=42 divisor=0\n
+macro_location_constructed|all|0,2|tests/integration/macro_instruction_locations/constructed.tl|135|-|-|leaf.tl outer.tl|expected-stderr:tl: $CASEDIR/leaf.tl:9:22: integer division or remainder error: dividend=83 divisor=0\n
+macro_location_range_projection|all|0,2|tests/integration/macro_instruction_locations/range_projection.tl|135|-|-|-|expected-stderr:tl: $SRC:5:37: integer division or remainder error: dividend=42 divisor=0\n

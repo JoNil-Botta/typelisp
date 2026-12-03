@@ -29395,15 +29395,19 @@
     ;; S3 split pieces stay singleton classes: each one is copy-related to the
     ;; value it was split from and no longer interferes with it, so the move
     ;; coalescer would otherwise merge the two halves back into one interval.
+    ;; A memory-rule value stays singleton too: its class could only live in
+    ;; memory, so merging its copy source would send that source to the stack.
     [non-coalesce-vars : live.CompilerLiveI64Set
       (if moves-empty?
         (live.compiler-live-set-empty)
         (compiler-reg-split-range-insert
-          (if vector-mask-empty?
-            (live.clone-compiler-live-i64-set (& group-vars))
-            (live.compiler-live-set-union
+          (live.compiler-live-set-union
+            (live.clone-compiler-live-i64-set (& ineligible))
+            (if vector-mask-empty?
               (live.clone-compiler-live-i64-set (& group-vars))
-              (live.clone-compiler-live-i64-set (& vector-and-mask-vars))))
+              (live.compiler-live-set-union
+                (live.clone-compiler-live-i64-set (& group-vars))
+                (live.clone-compiler-live-i64-set (& vector-and-mask-vars)))))
           split-from
           (match func
             [(Function _ _ _ fn-vars _ _ _) fn-vars])))]

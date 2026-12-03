@@ -963,6 +963,7 @@ EOF
     [ -s "$DEBUG_ASM" ] || fail "MSVC -g package build did not write $DEBUG_ASM"
     [ -s "$DEBUG_OBJ" ] || fail "MSVC -g package build did not write $DEBUG_OBJ"
     [ -x "$DEBUG_APP" ] || fail "MSVC -g package build did not write $DEBUG_APP"
+    sh scripts/verify-package-debug-pdb.sh "$COMPILER" "$DEBUG_WORKDIR" link "$DEBUG_APP"
     if grep -qE '^[[:space:]]*\.seh_proc([[:space:]]|$)' "$DEBUG_ASM"; then
         grep -nE '^[[:space:]]*\.seh_proc([[:space:]]|$)' "$DEBUG_ASM" >&2 || true
         fail "MSVC -g package assembly still contains unlowered .seh_proc directives"

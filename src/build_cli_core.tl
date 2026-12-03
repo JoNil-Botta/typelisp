@@ -6363,6 +6363,7 @@
   [obj-path : String]
   [artifact-path : String]
   [pdb-path : String]
+  [retired-pdb : String]
   [fingerprint-path : String]
   [tlci-path : String]
   [tlci-text : String]
@@ -6418,6 +6419,15 @@
                     plan
                     (string.copy (& pdb-path))
                     staged-pdb)))
+              (when
+                (not (string.eq (& retired-pdb) ""))
+                (set!
+                  plan
+                  (build-package-commit-plan-add-file
+                    plan
+                    retired-pdb
+                    ""
+                    (build-package-pdb-path (& stage.artifact)))))
               (set!
                 plan
                 (build-package-commit-plan-add
@@ -6506,6 +6516,14 @@
         [_ false])
         (build-package-pdb-path (& artifact-path))
         "")]
+    [retired-pdb : String
+      (if (and (not debug) (be_facts.compiler-backend-target-windows? target))
+        (let
+          [sibling : String (build-package-pdb-path (& artifact-path))]
+          (if (build-package-file-regular? (string.copy (& sibling)))
+            sibling
+            ""))
+        "")]
     [fingerprint-path : String
       (build-package-runtime-fingerprint-path
         (owned_view.compiler-owned-shared-view artifact-path))]
@@ -6538,16 +6556,18 @@
       [(Ok input-transcript)
         (let
           [runtime-dirty : bool
-            (not
-              (build-package-runtime-assembly-fresh?
-                tools
-                (owned_view.compiler-owned-shared-view input-transcript)
-                (owned_view.compiler-owned-shared-view asm-path)
-                (owned_view.compiler-owned-shared-view obj-path)
-                (owned_view.compiler-owned-shared-view artifact-path)
-                (owned_view.compiler-owned-shared-view fingerprint-path)
-                (& pdb-path)
-                (owned_view.compiler-owned-shared-view augmented-asm)))]
+            (or
+              (not (string.eq (& retired-pdb) ""))
+              (not
+                (build-package-runtime-assembly-fresh?
+                  tools
+                  (owned_view.compiler-owned-shared-view input-transcript)
+                  (owned_view.compiler-owned-shared-view asm-path)
+                  (owned_view.compiler-owned-shared-view obj-path)
+                  (owned_view.compiler-owned-shared-view artifact-path)
+                  (owned_view.compiler-owned-shared-view fingerprint-path)
+                  (& pdb-path)
+                  (owned_view.compiler-owned-shared-view augmented-asm))))]
           (events.compiler-cache-lookup!
             "package-runtime-assembly"
             (& artifact-path)
@@ -6641,6 +6661,7 @@
                         obj-path
                         artifact-path
                         pdb-path
+                        retired-pdb
                         fingerprint-path
                         tlci-path
                         tlci-text

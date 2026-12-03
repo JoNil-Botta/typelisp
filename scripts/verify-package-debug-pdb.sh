@@ -11,17 +11,6 @@ trap 'rm -rf "$work"' EXIT
 
 fail() { echo "[package-debug-pdb:$linker] $*" >&2; exit 1; }
 
-mkdir -p "$work/main/src" "$work/other/src"
-cat > "$work/main/typelisp.pkg" <<'EOF'
-(package (name "debug_app") (version "0.1.0") (kind bin))
-EOF
-cat > "$work/main/src/main.tl" <<'EOF'
-;; Source line checked through the PE's own debug locator.
-(define (main) : i64 42)
-EOF
-cp "$work/main/typelisp.pkg" "$work/other/typelisp.pkg"
-printf '\n\n(define (main) : i64 43)\n' > "$work/other/src/main.tl"
-
 build() {
     package=$1
     shift
@@ -62,6 +51,23 @@ check_symbols() {
     test -z "$(find "$(dirname "$exe")" -name '.t[0-9]*' -print)"
 }
 
+if [ "$#" -eq 4 ]; then
+    exe=$4
+    check_symbols
+    exit 0
+fi
+
+mkdir -p "$work/main/src" "$work/other/src"
+cat > "$work/main/typelisp.pkg" <<'EOF'
+(package (name "debug_app") (version "0.1.0") (kind bin))
+EOF
+cat > "$work/main/src/main.tl" <<'EOF'
+;; Source line checked through the PE's own debug locator.
+(define (main) : i64 42)
+EOF
+cp "$work/main/typelisp.pkg" "$work/other/typelisp.pkg"
+printf '\n\n(define (main) : i64 43)\n' > "$work/other/src/main.tl"
+
 exe="$work/main/target/dev/debug_app.exe"
 pdb="$work/main/target/dev/debug_app.pdb"
 build main -g > "$work/first.json" || {
@@ -93,6 +99,16 @@ other_guid=$(pdb_guid "$other")
 cp "$other" "$pdb"
 build main -g > "$work/mismatch.json"
 grep '"artifact_kind":"debug-symbols".*"state":"rebuilt"' "$work/mismatch.json"
+check_symbols
+
+# Replacing the debug executable in the same profile also retires its symbols.
+printf '\n(define (main) : i64 44)\n' > "$work/main/src/main.tl"
+build main > "$work/transition.json"
+grep '"artifact_kind":"executable".*"state":"rebuilt"' "$work/transition.json"
+[ ! -e "$pdb" ]
+build main > "$work/release-fresh.json"
+grep '"artifact_kind":"executable".*"state":"fresh"' "$work/release-fresh.json"
+build main -g > "$work/back-to-debug.json"
 check_symbols
 
 "$compiler" clean --manifest-path "$work/main/typelisp.pkg"

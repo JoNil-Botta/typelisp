@@ -3427,15 +3427,23 @@
   [ty : compiler_ast_types.AstType]
   [rhs : String]
   [lhs : String]) : String
-  (str_cat.str-cat
-    (str_cat.str-cat
-      "    cmp"
-      (compiler-backend-int-instruction-suffix type-segment-bases ty)
-      " "
-      rhs
-      ", ")
-    lhs
-    "\n"))
+  (let
+    [suffix : String
+      (compiler-backend-int-instruction-suffix type-segment-bases ty)]
+    (if (and
+      (string.eq (& rhs) "$0")
+      (compiler-backend-string-prefix-at? (& lhs) "%" 0)
+      (not (compiler-backend-string-contains? (& lhs) "("))
+      (not (compiler-backend-string-contains? (& lhs) ":")))
+      (str_cat.str-cat
+        "    test"
+        suffix
+        " "
+        (string.copy (& lhs))
+        ", "
+        lhs
+        "\n")
+      (str_cat.str-cat (str_cat.str-cat "    cmp" suffix " " rhs ", ") lhs "\n"))))
 
 (define (compiler-backend-const-hoist-uses-reg-id-from?
   [function-state : be_state.CompilerBackendFunctionState]

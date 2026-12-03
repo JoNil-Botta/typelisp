@@ -1,0 +1,176 @@
+# Compact scalar backend codegen under -Os and (:cold) at -O2:
+# - non-power-of-two constant 64-bit div/mod skips magic-multiplier expansion
+#   at -Os and inside (:cold) functions at -O2, emitting compact cqto+idivq /
+#   xorl %edx,%edx+divq while keeping warm -O2 magic mul, power-of-two shifts,
+#   signed INT64_MIN/-1 overflow guards, and div-by-zero checks intact;
+# - 32 B copies thunk at multiplicity >= 2 under -Os and (:cold) at -O2;
+# - zero-comparisons against registers emit testq instead of cmpq $0.
+
+args --stdlib-root {{root}}/stdlib
+
+file c136_backend_compact.tl
+(defstruct Quad
+  (a i64)
+  (b i64)
+  (c i64)
+  (d i64))
+
+(define (warm-divmod [x : i64] [u : u64]) : i64
+  (let
+    [i : i64 0]
+    [acc : i64 0]
+    (while (< i 2)
+      (set!
+        acc
+        (+
+          acc
+          (+
+            (+ (/ (+ x i) 10) (% (+ x i) 7))
+            (cast
+              (+
+                (/ (+ u (cast i : u64)) (cast 13 : u64))
+                (% (+ u (cast i : u64)) (cast 11 : u64)))
+              : i64))))
+      (set! i (+ i 1)))
+    acc))
+
+(define (cold-divmod [x : i64] [u : u64])
+  (:cold) : i64
+  (+
+    (+ (/ x 10) (% x (- 0 7)))
+    (cast (+ (/ u (cast 13 : u64)) (% u (cast 11 : u64))) : i64)))
+
+(define (pow2-divmod [x : i64] [u : u64]) : i64
+  (let
+    [i : i64 0]
+    [acc : i64 0]
+    (while (< i 2)
+      (set!
+        acc
+        (+
+          acc
+          (+
+            (+ (/ (+ x i) 8) (% (+ x i) 8))
+            (cast
+              (+
+                (/ (+ u (cast i : u64)) (cast 8 : u64))
+                (% (+ u (cast i : u64)) (cast 8 : u64)))
+              : i64))))
+      (set! i (+ i 1)))
+    acc))
+
+(define (neg-one-div [x : i64]) : i64
+  (let
+    [i : i64 0]
+    [acc : i64 0]
+    (while (< i 2)
+      (set! acc (+ acc (/ (+ x i) (- 0 1))))
+      (set! i (+ i 1)))
+    acc))
+
+(define (zero-guarded-div [x : i64] [d : i64]) : i64
+  (let
+    [i : i64 0]
+    [acc : i64 0]
+    (while (< i 2)
+      (set! acc (+ acc (/ (+ x i) d)))
+      (set! i (+ i 1)))
+    acc))
+
+(define (sink-quad [q : (& Quad)]) : i64
+  (+ (+ q.a q.b) (+ q.c q.d)))
+
+(define (cold-copy-pair [src : (& Quad)])
+  (:cold) : i64
+  (let
+    [q1 : Quad (deref src)]
+    [s1 : i64 (sink-quad (& q1))]
+    [q2 : Quad (deref src)]
+    (+ s1 (sink-quad (& q2)))))
+
+(define (zero-select [x : i64] [a : i64] [b : i64]) : i64
+  (if (< x 0)
+    a
+    b))
+
+(define (main) : i64
+  (let
+    [q : Quad (Quad 1 2 3 4)]
+    [r1 : i64 (+ (warm-divmod 123 (cast 100 : u64)) (warm-divmod 50 (cast 40 : u64)))]
+    [r2 : i64 (cold-divmod (- 0 123) (cast 100 : u64))]
+    [r3 : i64 (+ (pow2-divmod (- 0 35) (cast 35 : u64)) (pow2-divmod 19 (cast 19 : u64)))]
+    [r4 : i64 (+ (neg-one-div (- 0 17)) (neg-one-div 5))]
+    [r5 : i64 (+ (zero-guarded-div 42 6) (zero-guarded-div 18 3))]
+    [r6 : i64 (cold-copy-pair (& q))]
+    [r7 : i64 (zero-select (- 0 5) 11 22)]
+    [r8 : i64 (zero-select 5 11 22)]
+    (if (and
+      (= r1 (+ (+ 24 26) (+ 16 18)))
+      (= r2 (+ (+ (- 0 12) (- 0 4)) (+ 7 1)))
+      (= r3 (+ (+ 0 2) (+ 10 12)))
+      (= r4 (+ 33 (- 0 11)))
+      (= r5 (+ 14 12))
+      (= r6 20)
+      (= r7 11)
+      (= r8 22))
+      42
+      1)))
+end-file
+
+# Warm -O2 keeps magic-multiplier lowering (no idivq/divq), while (:cold) at -O2
+# uses compact idivq/divq without movabsq magic materialization and thunks 32 B
+# copies starting at multiplicity >= 2.
+case c136-cold-divmod-and-copy-at-o2
+source {{work}}/c136_backend_compact.tl
+target linux-x86_64 windows-x86_64
+opt 2
+assemble
+in fn _tl_c136_backend_compact_warm_divmod
+count = 0 ^[[:space:]]+idivq 
+count = 0 ^[[:space:]]+divq 
+in fn _tl_c136_backend_compact_cold_divmod
+count >= 2 ^[[:space:]]+idivq 
+count >= 2 ^[[:space:]]+divq 
+count >= 2 ^[[:space:]]+xorl %edx, %edx$
+count = 0 ^[[:space:]]+movabsq 
+in fn _tl_c136_backend_compact_cold_copy_pair
+count >= 2 ^[[:space:]]+call tl_copy_chunks_
+
+# At -Os, both warm and cold non-power-of-two div/mod use compact idivq/divq,
+# while power-of-two keeps shifts and -1 / variable divisors keep abort guards.
+case c136-os-divmod-compact-and-guards
+source {{work}}/c136_backend_compact.tl
+target linux-x86_64 windows-x86_64
+opt s
+assemble
+in fn _tl_c136_backend_compact_warm_divmod
+count >= 2 ^[[:space:]]+idivq 
+count >= 2 ^[[:space:]]+divq 
+count >= 2 ^[[:space:]]+xorl %edx, %edx$
+count = 0 ^[[:space:]]+movabsq 
+in fn _tl_c136_backend_compact_pow2_divmod
+count = 0 ^[[:space:]]+idivq 
+count = 0 ^[[:space:]]+divq 
+in fn _tl_c136_backend_compact_neg_one_div
+contains tl_div_abort
+in fn _tl_c136_backend_compact_zero_guarded_div
+contains tl_div_abort
+in fn _tl_c136_backend_compact_cold_copy_pair
+count >= 2 ^[[:space:]]+call tl_copy_chunks_
+
+# Zero-comparison select uses testq instead of cmpq $0.
+case c136-zero-select-testq
+source {{work}}/c136_backend_compact.tl
+target linux-x86_64 windows-x86_64
+opt 2 s
+in fn _tl_c136_backend_compact_zero_select
+count = 0 ^[[:space:]]+cmpq [$]0, %
+count >= 1 ^[[:space:]]+testq %
+
+# End-to-end runtime verification across opt levels.
+case c136-backend-compact-run
+source {{work}}/c136_backend_compact.tl
+target linux-x86_64
+opt 0 1 2 s
+do build-run
+exit 42

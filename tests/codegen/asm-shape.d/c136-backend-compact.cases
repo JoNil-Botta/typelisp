@@ -88,6 +88,40 @@ file c136_backend_compact.tl
     [q2 : Quad (deref src)]
     (+ s1 (sink-quad (& q2)))))
 
+(defstruct Sextet
+  (a i64)
+  (b i64)
+  (c i64)
+  (d i64)
+  (e i64)
+  (f i64))
+
+(define (sink-sextet [src : (& Sextet)]) : i64
+  (+ (+ (+ src.a src.b) (+ src.c src.d)) (+ src.e src.f)))
+
+(defmacro (copy-and-sink [src : Expr] [sink : Expr]) : i64
+  `(let [value (deref ,src)] (,sink (& value))))
+
+(define (warm-copy-quads [src : (& Quad)]) : i64
+  (+ (+ (+ (copy-and-sink src sink-quad) (copy-and-sink src sink-quad))
+        (+ (copy-and-sink src sink-quad) (copy-and-sink src sink-quad)))
+     (+ (+ (+ (copy-and-sink src sink-quad) (copy-and-sink src sink-quad))
+           (+ (copy-and-sink src sink-quad) (copy-and-sink src sink-quad)))
+        (+ (+ (+ (copy-and-sink src sink-quad) (copy-and-sink src sink-quad))
+              (+ (copy-and-sink src sink-quad) (copy-and-sink src sink-quad)))
+           (+ (+ (copy-and-sink src sink-quad) (copy-and-sink src sink-quad))
+              (+ (copy-and-sink src sink-quad) (copy-and-sink src sink-quad)))))))
+
+(define (warm-copy-sextets [src : (& Sextet)]) : i64
+  (+ (+ (+ (copy-and-sink src sink-sextet) (copy-and-sink src sink-sextet))
+        (+ (copy-and-sink src sink-sextet) (copy-and-sink src sink-sextet)))
+     (+ (+ (copy-and-sink src sink-sextet) (copy-and-sink src sink-sextet))
+        (+ (copy-and-sink src sink-sextet) (copy-and-sink src sink-sextet)))))
+
+(define (leaf-copy-sextet [dst : (&mut Sextet)] [src : (& Sextet)])
+  (:export-symbol "_tl_c136_backend_compact_leaf_copy_sextet") : unit
+  (set! (deref dst) (deref src)))
+
 (define (zero-select [x : i64] [a : i64] [b : i64]) : i64
   (if (< x 0)
     a
@@ -127,6 +161,9 @@ file c136_backend_compact.tl
 (define (main) : i64
   (let
     [q : Quad (Quad 1 2 3 4)]
+    [six : Sextet (Sextet 1 2 3 4 5 6)]
+    [dst : Sextet (Sextet 0 0 0 0 0 0)]
+    [_copied : unit (leaf-copy-sextet (&mut dst) (& six))]
     [pow63 : u64 (shl (cast 1 : u64) 63)]
     [u-m5 : u64 (cast (- 0 5) : u64)]
     [u-m3 : u64 (cast (- 0 3) : u64)]
@@ -168,6 +205,9 @@ file c136_backend_compact.tl
       (= r6 20)
       (= r7 11)
       (= r8 22)
+      (= (warm-copy-quads (& q)) 160)
+      (= (warm-copy-sextets (& six)) 168)
+      (= (sink-sextet (& dst)) 21)
       hb-warm-ok
       hb-cold-ok)
       42
@@ -192,6 +232,12 @@ count >= 2 ^[[:space:]]+xorl %edx, %edx$
 count = 0 ^[[:space:]]+movabsq 
 in fn _tl_c136_backend_compact_cold_copy_pair
 count >= 2 ^[[:space:]]+call tl_copy_chunks_
+in fn _tl_c136_backend_compact_warm_copy_quads
+count = 16 ^[[:space:]]+call tl_copy_chunks_
+in fn _tl_c136_backend_compact_warm_copy_sextets
+count = 8 ^[[:space:]]+call tl_copy_chunks_
+in fn _tl_c136_backend_compact_leaf_copy_sextet
+count = 0 ^[[:space:]]+call
 in fn _tl_c136_backend_compact_warm_high_bit_u64_divmod
 count = 0 ^[[:space:]]+divq 
 in fn _tl_c136_backend_compact_cold_high_bit_u64_divmod
@@ -220,6 +266,12 @@ in fn _tl_c136_backend_compact_zero_guarded_div
 contains tl_div_abort
 in fn _tl_c136_backend_compact_cold_copy_pair
 count >= 2 ^[[:space:]]+call tl_copy_chunks_
+in fn _tl_c136_backend_compact_warm_copy_quads
+count = 16 ^[[:space:]]+call tl_copy_chunks_
+in fn _tl_c136_backend_compact_warm_copy_sextets
+count = 8 ^[[:space:]]+call tl_copy_chunks_
+in fn _tl_c136_backend_compact_leaf_copy_sextet
+count = 0 ^[[:space:]]+call
 in fn _tl_c136_backend_compact_warm_high_bit_u64_divmod
 count = 4 ^[[:space:]]+divq 
 count >= 1 ^[[:space:]]+shrq [$]63, %rax$

@@ -1,0 +1,4 @@
+windows_resolver_config|windows|-|tests/integration/windows_resolver_config.tl|42|-|-|-|stage-stdlib
+windows_resolver_hosts_injected|all|-|tests/integration/windows_resolver_hosts_injected.tl|42|-|-|-|stage-stdlib
+windows_resolver_adapters_injected|all|-|tests/integration/windows_resolver_adapters_injected.tl|42|-|-|-|stage-stdlib
+windows_resolver_loader_injected|windows|-|tests/integration/windows_resolver_loader_injected.tl|42|-|-|-|stage-stdlib

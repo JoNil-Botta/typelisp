@@ -124,7 +124,13 @@
     [(ConfigInvalidPort) 12]
     [(ConfigInvalidScope) 13]
     [(ConfigInvalidTimeout) 14]
-    [(ConfigUnavailable) 15]))
+    [(ConfigUnavailable) 15]
+    [(ConfigAdapterNoData) 16]
+    [(ConfigAdapterUnassociated) 17]
+    [(ConfigAdapterInvalidParameter) 18]
+    [(ConfigAdapterOutOfMemory) 19]
+    [(ConfigAdapterLimit) 20]
+    [(ConfigMalformedAdapter) 21]))
 
 (define (expect-host-error [source : String] [kind : i64] [line : i64]) : unit
   (match (config.parse-hosts (byte_buf.str-as-bytes (& source)))
@@ -288,10 +294,23 @@
     (match (config.parse-hosts (byte_buf.str-as-bytes (& source)))
       [(HostsSnapshotErr _) (io.panic "16384 input bindings rejected")]
       [(HostsSnapshotOk hosts)
-        (test.assert-i64-eq
-          (config.binding-count (& hosts))
-          4
-          "binding limit inclusive")]))
+        (let
+          [copy (config.clone-hosts-snapshot (& hosts))]
+          [snapshot (config.from-hosts copy)]
+          [retained (config.hosts (& snapshot))]
+          (test.assert-i64-eq
+            (config.binding-count retained)
+            4
+            "binding limit inclusive")
+          (match (names.parse "D.")
+            [(DnsNameErr _) (io.panic "invalid fixture name")]
+            [(DnsNameOk key)
+              (let
+                [addresses (config.hosts-lookup retained (& key))]
+                (test.assert-i64-eq
+                  (config.address-count (& addresses))
+                  1
+                  "lookup after clone and move"))]))]))
   (let
     [source : String
       "nameserver ::1\nnameserver ::2\nnameserver ::3\nnameserver ::4\nnameserver ::5\nnameserver ::6\nnameserver ::7\nnameserver ::8\nsearch a b c d e f"]
@@ -416,7 +435,9 @@
         (byte_buf.append-string
           (byte_buf.new)
           "nameserver ::1\nsearch injected.example"))]
-    [(ConfigExplicit) (ConfigBytesErr (linux.unavailable source 22))]))
+    [(ConfigExplicit) (ConfigBytesErr (linux.unavailable source 22))]
+    [(ConfigWindowsHosts) (ConfigBytesErr (linux.unavailable source 22))]
+    [(ConfigAdapters) (ConfigBytesErr (linux.unavailable source 22))]))
 
 (define (failed-source [source : config.ConfigSource]) : linux.ConfigBytesResult
   (match source

@@ -267,6 +267,7 @@ write_differential_rows nt_create_file "$NT_CREATE_FILE_SOURCE"
 write_differential_rows rooted_create tests/fixtures/fs_rooted_windows_create.tl
 write_differential_rows rooted_publication tests/fixtures/fs_rooted_windows.tl
 write_differential_rows rooted_portable tests/fixtures/fs_rooted.tl
+write_differential_rows resolver_config tests/integration/windows_resolver_config.tl
 write_differential_rows nt_open_file "$NT_OPEN_FILE_SOURCE"
 write_differential_rows float_position "$FLOAT_POSITION_SOURCE"
 write_differential_rows runtime_trap tests/safety/division_by_zero_trap.tl
@@ -312,6 +313,7 @@ write_differential_expected nt_create_file "$NT_CREATE_FILE_SOURCE"
 write_differential_expected rooted_create tests/fixtures/fs_rooted_windows_create.tl
 write_differential_expected rooted_publication tests/fixtures/fs_rooted_windows.tl
 write_differential_expected rooted_portable tests/fixtures/fs_rooted.tl
+write_differential_expected resolver_config tests/integration/windows_resolver_config.tl
 write_differential_expected nt_open_file "$NT_OPEN_FILE_SOURCE"
 write_differential_expected float_position "$FLOAT_POSITION_SOURCE"
 write_differential_expected runtime_trap tests/safety/division_by_zero_trap.tl
@@ -326,7 +328,7 @@ write_differential_expected u64_float_casts tests/integration/u64_float_casts.tl
 cmp "$DIFFERENTIAL_EXPECTED" "$DIFFERENTIAL_PLAN" ||
     fail "Windows COFF differential plan changed classification"
 
-for differential_case in ordinary string_data string_record_extent \
+for differential_case in resolver_config ordinary string_data string_record_extent \
     allowed_external nt_create_file rooted_create rooted_publication rooted_portable nt_open_file float_position runtime_trap \
     wide_immediate branch_phi_switch tail_call register_group pointer_copy \
     bounds_check string_match u64_float_casts; do
@@ -541,7 +543,7 @@ if [ "$HOST_OS" = windows ]; then
     done
 
     echo "[compile-batch-windows-coff] direct-object/forced-assembly differential"
-    for differential_case in ordinary string_data string_record_extent \
+    for differential_case in resolver_config ordinary string_data string_record_extent \
         allowed_external nt_create_file nt_open_file runtime_trap \
         wide_immediate branch_phi_switch tail_call register_group pointer_copy \
         bounds_check string_match u64_float_casts; do
@@ -577,7 +579,7 @@ if [ "$HOST_OS" = windows ]; then
             fail "Windows COFF differential stderr mismatch: $differential_case"
 
         case "$differential_case" in
-            ordinary | string_record_extent | allowed_external | \
+            resolver_config | ordinary | string_record_extent | allowed_external | \
                 nt_create_file | nt_open_file | \
                 wide_immediate | branch_phi_switch | \
                 tail_call | register_group | bounds_check | string_match)

@@ -75,6 +75,27 @@ build_probe() {
     }
 }
 
+inspect_resolver_config() {
+    _clang=$(find_clang) || return 1
+    scripts/verify-windows-resolver-sdk.sh "$_clang" || return 1
+    _resolver="$WORKDIR/resolver.exe"
+    "$COMPILER" build tests/integration/windows_resolver_config.tl -o "$_resolver" \
+        --target windows-x86_64 --stdlib-root "$ROOT/stdlib" --no-prebuilt-stdlib || return 1
+    inspect_windows "$_resolver" "resolver PE" || return 1
+    llvm-readobj --coff-imports "$_resolver" > "$WORKDIR/resolver-imports.txt" || return 1
+    for _symbol in LoadLibraryExW GetModuleFileNameW CompareStringOrdinal GetProcAddress \
+        FreeLibrary GetLastError GetSystemDirectoryW CreateFileW GetFileType GetFileSizeEx ReadFile CloseHandle; do
+        grep -F "Symbol: $_symbol " "$WORKDIR/resolver-imports.txt" >/dev/null || {
+            echo "FAIL [resolver PE]: missing $_symbol" >&2
+            return 1
+        }
+    done
+    if grep -E 'Symbol: (GetAdaptersAddresses|GetNetworkParams|DnsQuery_A|GetAddrInfoW|LoadLibraryA|GetSystemDirectoryA|CreateFileA|GetFileSize) ' "$WORKDIR/resolver-imports.txt"; then
+        echo "FAIL [resolver PE]: unexpected resolver or file import" >&2
+        return 1
+    fi
+}
+
 # Make the fixture's typed C entries discoverable through GetProcAddress on
 # its own image. It replaces a private table in this one process, then restores
 # it before releasing the lease. Production PEs export none of these entries.
@@ -315,6 +336,7 @@ else
     PROBE="$WORKDIR/probe.exe"
     build_probe windows-x86_64 "$PROBE" || rc=1
     [ "$rc" -eq 0 ] && { inspect_windows "$PROBE" "probe" || rc=1; }
+    [ "$rc" -eq 0 ] && { inspect_resolver_config || rc=1; }
     [ "$rc" -eq 0 ] && { inspect_winsock_capability tests/integration/winsock_capability.tl || rc=1; }
     [ "$rc" -eq 0 ] && { inspect_winsock_capability tests/integration/windows_tcp_loopback.tl || rc=1; }
     [ "$rc" -eq 0 ] && { inspect_winsock_capability tests/integration/windows_udp_loopback.tl || rc=1; }

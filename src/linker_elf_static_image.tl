@@ -348,9 +348,9 @@
     (tables.install! (&mut out) metadata p)
     (Ok out)))
 
-(define (render! [g : (&mut g graph.Graph)]) : ResultImage
+(define (render! [g : (&mut g graph.Graph)] [entry-name : (& str)]) : ResultImage
   (let
-    [entry : i64 (graph.global g "_tl_start")]
+    [entry : i64 (graph.global g entry-name)]
     (when (< entry 0) (return (Err "missing ELF entry _tl_start")))
     (let
       [section : i64 (array-ref g.symbols.slots entry).section]

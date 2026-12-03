@@ -827,19 +827,23 @@
     (close-source-driver driver)
     (HttpExchangeSourceReport counts close)))
 
+;: Close an attempt before admission and preserve its counters and close result.
+(define (retire-unadmitted-source [attempt : (source.HttpBodySource input)]) : HttpExchangeSourceReport
+  (let
+    [close (source.poison-body-source! (&mut attempt))]
+    [counts (source.source-counts (& attempt))]
+    (source.cleanup-body-source attempt)
+    (HttpExchangeSourceReport counts close)))
+
 ;: Retire the source on preflight failure and give the caller its idle connection.
 (define (reject-source
   [connection : HttpExchangeConnection]
   [attempt : (source.HttpBodySource input)]
   [reason : HttpExchangeRejection]) : (HttpExchangeSourceStart input)
-  (let
-    [close (source.poison-body-source! (&mut attempt))]
-    [counts (source.source-counts (& attempt))]
-    (source.cleanup-body-source attempt)
-    (HttpExchangeSourceRejected
-      reason
-      (HttpExchangeSourceReport counts close)
-      connection)))
+  (HttpExchangeSourceRejected
+    reason
+    (retire-unadmitted-source attempt)
+    connection))
 
 ;: Match the initial encoder built from the serialized wire plan. A chunked
 ;: encoder can only come from a plan with explicit HTTP/1.1 authorization.

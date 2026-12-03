@@ -428,25 +428,27 @@
         (source.body-matches-plan? (& descriptor) (& request.body-plan))
         (capability-matches-source? capability (& descriptor)))
       (drop-chain-head head)
-      (let
-        [_closed (source.body-close attempt)]
+      (set!
+        state.last-source
+        (SourceReport (exchange.retire-unadmitted-source attempt)))
+      (return
+        (stop-chain
+          state
+          (attempt-history history false)
+          retained
+          (ChainDriverStopped (wire.TargetMismatch)))))
+    (match (gate state (exchange.HttpExchangeAdvance))
+      [(Stop reason)
+        (drop-chain-head head)
+        (set!
+          state.last-source
+          (SourceReport (exchange.retire-unadmitted-source attempt)))
         (return
           (stop-chain
             state
             (attempt-history history false)
             retained
-            (ChainDriverStopped (wire.TargetMismatch))))))
-    (match (gate state (exchange.HttpExchangeAdvance))
-      [(Stop reason)
-        (drop-chain-head head)
-        (let
-          [_closed (source.body-close attempt)]
-          (return
-            (stop-chain
-              state
-              (attempt-history history false)
-              retained
-              (ChainDriverStopped reason))))]
+            (ChainDriverStopped reason)))]
       [(Proceed) unit])
     (let
       [opened (open-target state (& request.url))]
@@ -467,7 +469,8 @@
               attempt
               (& state.callbacks))])]
       (match round
-        [(SourceOpenFailed reason)
+        [(SourceOpenFailed reason report)
+          (set! state.last-source (SourceReport report))
           (stop-chain
             state
             (attempt-history history false)

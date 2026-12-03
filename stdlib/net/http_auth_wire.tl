@@ -660,7 +660,7 @@
   (:lifetimes input)
   (:cleanup drop-source-start)
   (SourcePending (exchange.HttpExchangeSourcePending input) (:owned))
-  (SourceStartFailed AuthFailure)
+  (SourceStartFailed AuthFailure exchange.HttpExchangeSourceReport)
   (SourceStartRejected
     exchange.HttpExchangeRejection
     exchange.HttpExchangeSourceReport))
@@ -675,9 +675,10 @@
       (& prepared)
       (& transport.destination))
     (close-transport transport)
-    (let
-      [_closed (source.body-close attempt)]
-      (return (SourceStartFailed (TargetMismatch)))))
+    (return
+      (SourceStartFailed
+        (TargetMismatch)
+        (exchange.retire-unadmitted-source attempt))))
   (match (exchange.begin-prepared-source transport.connection prepared attempt)
     [(HttpExchangeSourceStarted pending) (SourcePending pending)]
     [(HttpExchangeSourceRejected reason report connection)
@@ -697,7 +698,7 @@
   (SourceUploadFailed
     exchange.HttpExchangeError
     exchange.HttpExchangeSourceReport)
-  (SourceOpenFailed AuthFailure)
+  (SourceOpenFailed AuthFailure exchange.HttpExchangeSourceReport)
   (SourceInterrupted AuthFailure exchange.HttpExchangeSourceReport)
   (SourceFailed AuthFailure))
 
@@ -788,12 +789,12 @@
   [fuel : (&mut i64)]) : SourceRound
   (match opened
     [(OpenFailed)
-      (let
-        [_closed (source.body-close attempt)]
-        (SourceOpenFailed (TransportFailure)))]
+      (SourceOpenFailed
+        (TransportFailure)
+        (exchange.retire-unadmitted-source attempt))]
     [(Opened transport)
       (match (begin-source transport prepared attempt)
-        [(SourceStartFailed reason) (SourceOpenFailed reason)]
+        [(SourceStartFailed reason report) (SourceOpenFailed reason report)]
         [(SourceStartRejected reason report) (SourceRejected reason report)]
         [(SourcePending pending)
           (receive-source
@@ -815,18 +816,18 @@
   (match opened
     [(OpenFailed)
       (wipe-frame input)
-      (let
-        [_closed (source.body-close attempt)]
-        (SourceOpenFailed (TransportFailure)))]
+      (SourceOpenFailed
+        (TransportFailure)
+        (exchange.retire-unadmitted-source attempt))]
     [(Opened transport)
       (let
         [writer transport.writer]
         [frame input.bytes]
         [io-bytes input.io-bytes]
         (match (begin-source transport input.prepared attempt)
-          [(SourceStartFailed reason)
+          [(SourceStartFailed reason report)
             (secret.close-bytes frame)
-            (SourceOpenFailed reason)]
+            (SourceOpenFailed reason report)]
           [(SourceStartRejected reason report)
             (secret.close-bytes frame)
             (SourceRejected reason report)]

@@ -30,6 +30,7 @@
   (WrongDescriptor)
   (CancelSensitive)
   (WrongTarget)
+  (FailedRedirectOpen)
   (CreateLimit)
   (ExpiredCreate)
   (Fuel)
@@ -224,6 +225,9 @@
         factory-closes
         1
         "rewrite retires the recipe before the next open"))
+    (when
+      (and (= scenario (FailedRedirectOpen)) (= hop 1))
+      (return (wire.OpenFailed)))
     (+= opened 1)
     (set! read-at 0)
     (set! written 0)
@@ -315,7 +319,11 @@
 (define (close-source [context : i64]) : u16
   (+= source-closes 1)
   (test.assert-i64-eq context source-closes "attempt closes exactly once")
-  (if (and (= scenario (CancelSensitive)) (= context 3))
+  (if (or
+    (and
+      (or (= scenario (CancelSensitive)) (= scenario (WrongTarget)))
+      (= context 3))
+    (and (= scenario (FailedRedirectOpen)) (= context 2)))
     (cast 9 : u16)
     (cast 0 : u16)))
 
@@ -560,6 +568,7 @@
   (Descriptor)
   (CancelledDuringSend)
   (Destination)
+  (OpenRefused)
   (FactoryBudget)
   (Deadline)
   (OperationBudget))
@@ -586,6 +595,7 @@
             (= why (Descriptor))]
           [(ChainDriverStopped (Cancelled)) (= why (CancelledDuringSend))]
           [(ChainDriverStopped (TargetMismatch)) (= why (Destination))]
+          [(ChainDriverStopped (TransportFailure)) (= why (OpenRefused))]
           [(ChainFactoryFailed (HttpBodyFactoryCreateLimit))
             (= why (FactoryBudget))]
           [(ChainDriverStopped (Expired)) (= why (Deadline))]
@@ -596,7 +606,9 @@
         (or
           (= mode (EarlyOneShot))
           (= mode (EarlyOneShotAuth))
-          (= mode (CancelSensitive)))
+          (= mode (CancelSensitive))
+          (= mode (WrongTarget))
+          (= mode (FailedRedirectOpen)))
         (match (& progress.last-source)
           [(SourceReport report)
             (test.assert-i64-eq
@@ -612,12 +624,19 @@
               1
               "attempt closes the source")
             (when
-              (= mode (CancelSensitive))
+              (or
+                (= mode (CancelSensitive))
+                (= mode (WrongTarget))
+                (= mode (FailedRedirectOpen)))
+              (test.assert-i64-eq
+                report.counts.fills
+                0
+                "fresh source was never polled")
               (test.assert-true
                 (match (& report.close)
                   [(HttpBodyCloseError code) (= code (cast 9 : u16))]
                   [_ false])
-                "canceled send preserves the source close result"))]
+                "refused send preserves the source close result"))]
           [_ (io.panic "expected source report")]))]
     [_ (io.panic "expected owned replay refusal")])
   (test.assert-i64-eq
@@ -658,6 +677,7 @@
   (rejects (WrongDescriptor) (Descriptor) 0 0 0 1 1)
   (rejects (CancelSensitive) (CancelledDuringSend) 3 1 1 3 3)
   (rejects (WrongTarget) (Destination) 3 1 1 3 3)
+  (rejects (FailedRedirectOpen) (OpenRefused) 1 0 0 2 2)
   (rejects (CreateLimit) (FactoryBudget) 1 0 0 1 1)
   (rejects (ExpiredCreate) (Deadline) 1 0 0 2 2)
   (rejects (Fuel) (OperationBudget) 0 0 0 1 1)

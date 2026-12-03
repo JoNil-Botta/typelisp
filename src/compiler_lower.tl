@@ -21505,7 +21505,7 @@
       [(Ok fields)
         (let
           [field-types : ast.AstTypeList
-            (tc_core.tc-field-type-list scope.ctx fields)]
+            (tc_core.tc-field-type-list scope.ctx (& fields))]
           (match (lower-reserve-heap-storage
             state
             (lower-type-list-storage-size scope.ctx field-types)
@@ -26644,7 +26644,7 @@
   [struct-ty : (& ast.AstType)]
   [fields : ast.AstFieldDefList]) : ast.AstTypeList
   (let
-    [field-types : ast.AstTypeList (tc_core.tc-field-type-list ctx fields)]
+    [field-types : ast.AstTypeList (tc_core.tc-field-type-list ctx (& fields))]
     (match (ast.clone-ast-type struct-ty)
       [(or (StructArgs struct-id lifetimes) (VarArgs struct-id lifetimes))
         (match (tc_core.tc-lifetime-subst-from-nominal-args-id

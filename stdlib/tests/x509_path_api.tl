@@ -274,6 +274,13 @@
     (expect "nc_suffix" "nc_int" "r_root" limits now "name-not-permitted" 0)
     (expect "nc_excl" "nc_int" "r_root" limits now "name-excluded" 0)
     (expect "nc_wild" "nc_int" "r_root" limits now "name-excluded" 0)
+    ;; One final root dot on a name or base is dropped, as
+    ;; x509.service-identity drops it.
+    (expect "nc_dot" "nc_int" "r_root" limits now "ok" 1)
+    (expect "ncx_ok" "ncx_int" "e_root" limits now "ok" 1)
+    (expect "ncx_dot" "ncx_int" "e_root" limits now "name-excluded" 0)
+    (expect "ncx_wild" "ncx_int" "e_root" limits now "name-excluded" 0)
+    (expect "ncxd_leaf" "ncxd_int" "e_root" limits now "name-excluded" 0)
     (expect "nc_ip" "nc_int" "r_root" limits now "name-not-permitted" 0)
     (expect
       "ncdir_leaf"
@@ -289,15 +296,18 @@
       "d_leaf"
       "d1 d2 d3 d4 d5 d6"
       "r_root"
-      (path.Limits 4 64)
+      (path.Limits 4 64 32)
       now
       "depth-exceeded"
       5)
+    ;; Wrong-key Fan CA edges fail their signature as they are taken, so the
+    ;; default budget reaches the true cycle; a budget of four does not.
+    (expect "fan_leaf" "fan1 fan2 fan3 fan4 fan5" "r_root" limits now "cycle" 2)
     (expect
       "fan_leaf"
       "fan1 fan2 fan3 fan4 fan5"
       "r_root"
-      limits
+      (path.Limits 8 4 32)
       now
       "budget-exhausted"
       -1)
@@ -305,11 +315,98 @@
       "r_leaf"
       "r_int"
       "r_root"
-      (path.Limits 33 64)
+      (path.Limits 33 64 32)
       now
       "invalid-limit"
       -1)
-    (expect "r_leaf" "r_int" "r_root" (path.Limits 8 0) now "invalid-limit" -1)
+    (expect
+      "r_leaf"
+      "r_int"
+      "r_root"
+      (path.Limits 8 0 32)
+      now
+      "invalid-limit"
+      -1)
+    (expect
+      "r_leaf"
+      "r_int"
+      "r_root"
+      (path.Limits 8 64 257)
+      now
+      "invalid-limit"
+      -1)
+    (expect
+      "r_leaf"
+      "r_int"
+      "r_root"
+      (path.Limits 8 64 -1)
+      now
+      "invalid-limit"
+      -1)
+    (expect
+      "r_leaf"
+      "r_int"
+      "r_root"
+      (path.Limits 8 64 0)
+      now
+      "too-many-peers"
+      -1)
+    unit))
+
+;; `count` distinct peers that issue nothing here (d1 with its last two
+;; signature bytes varied), then r_int.
+(define (many-peers [count : i64]) : certificates.Vec
+  (let
+    [base : byte_buf.ByteBuf (fixture-der "d1")]
+    [last : i64 (- (byte_buf.len (& base)) 1)]
+    [out : certificates.Vec (certificates.with-capacity 0)]
+    (for [index (iterator.range 0 count)]
+      (let
+        [copy : byte_buf.ByteBuf
+          (byte_buf.from-bytes (byte_buf.as-bytes (& base)))]
+        (set! copy (byte_buf.set! copy last (cast (bit-and index 255) : u8)))
+        (set! copy (byte_buf.set! copy (- last 1) (cast (shr index 8) : u8)))
+        (certificates.push-ref! (&mut out) (parse (& copy)))))
+    (certificates.push-ref! (&mut out) (fixture "r_int"))
+    out))
+
+;; The peer cap fails closed before any search; at the hard ceiling the
+;; search still finds the path behind 255 non-chaining peers.
+(define (many-peers-tests) : unit
+  (let
+    [leaf : x509.Certificate (fixture "r_leaf")]
+    [set : trust.Anchors (anchors-of "r_root")]
+    [items : certificates.Vec (many-peers 255)]
+    [over : certificates.Vec (many-peers 4000)]
+    (let
+      [result : path.Result
+        (run (& leaf) (& items) (& set) (path.default-limits) now)]
+      (test.assert-string-eq
+        (& (outcome (& result)))
+        "too-many-peers"
+        "256 peers over the default cap")
+      (test.assert-i64-eq (position (& result)) -1 "peer cap position"))
+    (let
+      [result : path.Result
+        (run (& leaf) (& items) (& set) (path.Limits 8 64 256) now)]
+      (test.assert-string-eq
+        (& (outcome (& result)))
+        "ok"
+        "256 peers at the hard cap")
+      (match result
+        [(path.PathOk verified)
+          (test.assert-i64-eq
+            (indices.get (& verified.intermediates) 0 -1)
+            255
+            "r_int found after 255 peers")]
+        [(path.PathErr _) unit]))
+    (let
+      [result : path.Result
+        (run (& leaf) (& over) (& set) (path.Limits 8 64 256) now)]
+      (test.assert-string-eq
+        (& (outcome (& result)))
+        "too-many-peers"
+        "4001 peers over the hard cap"))
     unit))
 
 ;; A one-byte change to the leaf signature must fail verification, never parse
@@ -605,13 +702,15 @@
   [leaf : (& c x509.Certificate)]
   [peers : (& c certificates.Vec)]
   [anchors : (& c trust.Anchors)]) : i64
+  ;; Default depth and budget; the peer cap is at its ceiling so the
+  ;; 100-certificate pathological case still exercises the search.
   (let
     [result : path.Result
       (path.validate
         leaf
         (certificates.view peers)
         anchors
-        (path.default-limits)
+        (path.Limits 8 64 256)
         at)]
     (test.assert-string-eq
       (& (outcome (& result)))
@@ -678,6 +777,7 @@
 
 (define (main) : i64
   (chain-tests)
+  (many-peers-tests)
   (signature-tests)
   (restriction-tests)
   (result-tests)

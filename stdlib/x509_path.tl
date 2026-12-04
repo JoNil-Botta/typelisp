@@ -12,9 +12,12 @@
 ;# certificates in peer order. A candidate issuer's subject Name DER must equal
 ;# the child's issuer Name DER, and when both sides carry key identifiers the
 ;# subjectKeyIdentifier must equal the authorityKeyIdentifier keyIdentifier.
+;# Each candidate's signature over the child is verified when the edge is
+;# taken, so a search makes at most one verification per candidate tried.
 ;# Byte-identical peer duplicates count once; a certificate already on the
-;# path is a cycle. `Limits.max-depth` caps the intermediates in one path and
-;# `Limits.max-candidates` caps the issuer candidates tried over the search;
+;# path is a cycle. `Limits.max-peers` caps the peer certificates accepted,
+;# `Limits.max-depth` the intermediates in one path and
+;# `Limits.max-candidates` the issuer candidates tried over the search;
 ;# exhausting that budget fails the whole search. The first failure met
 ;# decides the error when no path validates.
 ;#
@@ -57,26 +60,36 @@
 (import (vector.vector der.Range core) as ranges)
 (import (vector.vector trust.Restriction core) as restrictions)
 
-;: Search bounds: intermediates per path and issuer candidates per search.
+;: Search bounds: intermediates per path, issuer candidates per search and
+;: peer certificates accepted.
 (defstruct Limits
   (max-depth i64)
-  (max-candidates i64))
+  (max-candidates i64)
+  (max-peers i64))
 
 ;: Hard ceiling on `Limits.max-depth`; paths are held in fixed storage.
 (define max-depth-ceiling : i64
   32)
 
-;: Eight intermediates and 64 issuer candidates.
-(define (default-limits) : Limits
-  (Limits 8 64))
+;: Hard ceiling on `Limits.max-peers`; duplicate flags are held in fixed
+;: storage.
+(define max-peers-ceiling : i64
+  256)
 
-;: True when depth is 0..32 and the candidate budget is 1..4096.
+;: Eight intermediates, 64 issuer candidates and 32 peer certificates.
+(define (default-limits) : Limits
+  (Limits 8 64 32))
+
+;: True when depth is 0..32, the candidate budget 1..4096 and the peer cap
+;: 0..256.
 (define (limits-valid? [limits : Limits]) : bool
   (and
     (>= limits.max-depth 0)
     (<= limits.max-depth max-depth-ceiling)
     (>= limits.max-candidates 1)
-    (<= limits.max-candidates 4096)))
+    (<= limits.max-candidates 4096)
+    (>= limits.max-peers 0)
+    (<= limits.max-peers max-peers-ceiling)))
 
 ;: Why a path failed. Grouped by `category`; payloads never hold certificate
 ;: bytes. `UnsupportedNameConstraint` names the GeneralName kind (0..8).
@@ -84,6 +97,7 @@
 ;: also carries the store property id.
 (defenum Reason
   (InvalidLimit)
+  (TooManyPeers)
   (NoTrustedIssuer)
   (DepthExceeded)
   (BudgetExhausted)
@@ -148,9 +162,11 @@
   (Pass)
   (Fail Reason))
 
-;: Internal depth-first search state; `path` holds peer indices leaf-upward.
+;: Internal depth-first search state; `path` holds peer indices leaf-upward
+;: and `duplicate` marks peers that repeat the leaf or an earlier peer.
 (defstruct Search
   (path (Array i64 32))
+  (duplicate (Array bool 256))
   (depth i64)
   (budget i64)
   (exhausted bool)
@@ -161,8 +177,8 @@
 ;: The family of a failure reason.
 (define (category [reason : (& Reason)]) : Category
   (match reason
-    [(or (InvalidLimit) (NoTrustedIssuer) (DepthExceeded) (BudgetExhausted)
-         (Cycle))
+    [(or (InvalidLimit) (TooManyPeers) (NoTrustedIssuer) (DepthExceeded)
+         (BudgetExhausted) (Cycle))
       (Construction)]
     [(or (UnsupportedAlgorithm) (AlgorithmKeyMismatch) (InvalidIssuerKey)
          (BadSignature))
@@ -184,6 +200,7 @@
     [(AnchorRestrictionUnrecognised id source)
       (AnchorRestrictionUnrecognised id (trust.copy-source source))]
     [(InvalidLimit) (InvalidLimit)]
+    [(TooManyPeers) (TooManyPeers)]
     [(NoTrustedIssuer) (NoTrustedIssuer)]
     [(DepthExceeded) (DepthExceeded)]
     [(BudgetExhausted) (BudgetExhausted)]
@@ -209,6 +226,7 @@
 (define (reason-name [reason : (& Reason)]) : String
   (match reason
     [(InvalidLimit) "invalid-limit"]
+    [(TooManyPeers) "too-many-peers"]
     [(NoTrustedIssuer) "no-trusted-issuer"]
     [(DepthExceeded) "depth-exceeded"]
     [(BudgetExhausted) "budget-exhausted"]
@@ -556,11 +574,26 @@
         (return false)))
     true))
 
-;: `name` lies in the DNS subtree `base`: an empty base matches every name, a
-;: leading-dot base only strict subdomains, any other base itself and its
-;: subdomains.
-(define (dns-in-subtree? [name : (& bytes)] [base : (& bytes)]) : bool
+;: `name` without one final root dot, which `x509.service-identity` also
+;: drops before matching.
+(define (without-root-dot [name : (& n bytes)]) : (& n bytes)
   (let
+    [length : i64 (byte_buf.bytes-length name)]
+    (if (and
+      (> length 0)
+      (= (byte_buf.bytes-ref name (- length 1)) (cast 46 : u8)))
+      (byte_buf.bytes-slice-view name 0 (- length 1))
+      name)))
+
+;: `name` lies in the DNS subtree `base`, both without one final root dot: an
+;: empty base matches every name, a leading-dot base only strict subdomains,
+;: any other base itself and its subdomains.
+(define (dns-in-subtree?
+  [dotted-name : (& n bytes)]
+  [dotted-base : (& b bytes)]) : bool
+  (let
+    [name : (& n bytes) (without-root-dot dotted-name)]
+    [base : (& b bytes) (without-root-dot dotted-base)]
     [name-length : i64 (byte_buf.bytes-length name)]
     [base-length : i64 (byte_buf.bytes-length base)]
     (cond
@@ -803,7 +836,8 @@
 (define (fail-at [reason : Reason] [position : i64]) : Result
   (PathErr (Error reason position)))
 
-;: Validate the current search path ending at `anchor`, top-down.
+;: Validate the current search path ending at `anchor`, top-down. Signatures
+;: were already verified as `extend!` took each edge.
 (define (validate-path
   [leaf : (& c x509.Certificate)]
   [peers : (& c (Slice x509.Certificate))]
@@ -832,9 +866,6 @@
                   issuer.subject.encoded.start
                   issuer.subject.encoded.length))))
           (return (fail-at (NoTrustedIssuer) position)))
-        (match (verify-signature certificate issuer)
-          [(Fail reason) (return (fail-at reason position))]
-          [(Pass) unit])
         (when
           (< now-ms certificate.not-before.epoch-ms)
           (return (fail-at (NotYetValid) position)))
@@ -919,6 +950,7 @@
     true))
 
 ;: True when peer `index` repeats the leaf or an earlier peer byte-for-byte.
+;: `validate` computes this once per peer, before the search.
 (define (duplicate-peer?
   [leaf : (& c x509.Certificate)]
   [peers : (& c (Slice x509.Certificate))]
@@ -963,38 +995,45 @@
           (match (anchor-check anchor leaf)
             [(Fail reason) (record! search reason (+ position 1))]
             [(Pass)
-              (set! search.anchor next)
-              (match (validate-path
-                leaf
-                peers
-                (& anchor.certificate)
-                search
-                now-ms)
-                [(PathOk verified) (return (PathOk verified))]
-                [(PathErr error) (record-error! search (& error))])]))
+              (match (verify-signature current (& anchor.certificate))
+                [(Fail reason) (record! search reason position)]
+                [(Pass)
+                  (set! search.anchor next)
+                  (match (validate-path
+                    leaf
+                    peers
+                    (& anchor.certificate)
+                    search
+                    now-ms)
+                    [(PathOk verified) (return (PathOk verified))]
+                    [(PathErr error) (record-error! search (& error))])])]))
         (set! next (trust.find-subject anchors issuer-name (+ next 1)))))
     (for [index (iterator.range 0 (length peers))]
       (when
         (and
-          (not (duplicate-peer? leaf peers index))
-          (issued-by? current (& (array-ref peers index))))
+          (issued-by? current (& (array-ref peers index)))
+          (not (array-ref search.duplicate index)))
         (cond
           [(on-path? search index) (record! search (Cycle) (+ position 1))]
           [(>= search.depth limits.max-depth)
             (record! search (DepthExceeded) (+ position 1))]
           [else
             (when (not (spend! search)) (return (fail-at (BudgetExhausted) -1)))
-            (set! (array-ref search.path search.depth) index)
-            (set! search.depth (+ search.depth 1))
-            (match (extend! leaf peers anchors limits now-ms search)
-              [(PathOk verified) (return (PathOk verified))]
-              [(PathErr _) unit])
-            (when search.exhausted (return (fail-at (BudgetExhausted) -1)))
-            (set! search.depth (- search.depth 1))])))
+            (match (verify-signature current (& (array-ref peers index)))
+              [(Fail reason) (record! search reason position)]
+              [(Pass)
+                (set! (array-ref search.path search.depth) index)
+                (set! search.depth (+ search.depth 1))
+                (match (extend! leaf peers anchors limits now-ms search)
+                  [(PathOk verified) (return (PathOk verified))]
+                  [(PathErr _) unit])
+                (when search.exhausted (return (fail-at (BudgetExhausted) -1)))
+                (set! search.depth (- search.depth 1))])])))
     (fail-at (NoTrustedIssuer) -1)))
 
 ;: Build and validate a TLS server path for `leaf` at `now-ms` (UTC epoch
-;: milliseconds). `peers` are the other certificates the peer sent, in order.
+;: milliseconds). `peers` are the other certificates the peer sent, in order;
+;: more than `Limits.max-peers` of them is `TooManyPeers`.
 (define (validate
   [leaf : (& c x509.Certificate)]
   [peers : (& c (Slice x509.Certificate))]
@@ -1002,16 +1041,24 @@
   [limits : Limits]
   [now-ms : i64]) : Result
   (when (not (limits-valid? limits)) (return (fail-at (InvalidLimit) -1)))
+  (when
+    (> (length peers) limits.max-peers)
+    (return (fail-at (TooManyPeers) -1)))
   (let
     [search : Search
       (Search
         (make-array i64 32)
+        (make-array bool 256)
         0
         limits.max-candidates
         false
         false
         (Error (NoTrustedIssuer) -1)
         -1)]
+    (for [index (iterator.range 0 (length peers))]
+      (set!
+        (array-ref search.duplicate index)
+        (duplicate-peer? leaf peers index)))
     (match (extend! leaf peers anchors limits now-ms (&mut search))
       [(PathOk verified)
         (let

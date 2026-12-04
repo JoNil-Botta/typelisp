@@ -6,7 +6,7 @@ engine. Neither file contains private keys.
 
 | File | SHA-256 |
 |---|---|
-| chains.in | 6ef0eb1b9dd5be078fae1d4392aea7073b5776d76d027a04541b03c47694a752 |
+| chains.in | 45277368db1067808f9dafb218846b6e1d5f36b0cb1a352735255ec97613d1a4 |
 | limbo.in | e2636511d190cb21c45a784bc30734fc22caaf04f80d44cd198c692f96838b88 |
 
 ## Generated chains (`chains.in`)
@@ -19,13 +19,17 @@ stdlib/tests/fixtures/x509_path/generate.sh target/exp/x509-path-fixtures
 ```
 
 The script makes fresh keys, so a rerun produces different bytes. Update the
-hash above when you regenerate. CA certificates are valid 2026-01-01 to
+hash above when you regenerate. The seven trailing-dot certificates (`ncx_*`,
+`ncxd_*`, `nc_dot`) were added on 2026-12-04 with the same OpenSSL by running
+only their lines of the script against the original work directory, so every
+earlier line is unchanged. CA certificates are valid 2026-01-01 to
 2036-01-01 and leaves 2026-06-01 to 2028-06-01 (all 00:00:00Z). The test
 validates at 2027-01-01T00:00:00Z and probes the leaf boundaries. The script
 describes each family: RSA PKCS#1, P-256 and RSA-PSS baselines; CA=false,
 pathLen, EKU, keyUsage, unknown critical extension, critical
 certificatePolicies and requireExplicitPolicy cases; SHA-384 and Ed25519
-signatures; DNS/IP/dirName name constraints; a two-certificate cycle; a
+signatures; DNS/IP/dirName name constraints, including names and bases with
+a trailing root dot; a two-certificate cycle; a
 six-deep chain; and five mutually issued "Fan CA" certificates for the
 candidate budget.
 
@@ -42,6 +46,14 @@ expected result except these documented policy differences:
 - `nc_wild` (`*.example.test` under excluded `bad.example.test`): OpenSSL
   accepts it; this module treats a wildcard that could cover an excluded name
   as excluded.
+- `ncx_dot`, `ncx_wild`, `ncxd_leaf` (excluded `bad.example.test` against
+  `x.bad.example.test.` and `*.example.test.`, and excluded
+  `bad.example.test.` against `x.bad.example.test`): OpenSSL accepts them;
+  this module drops one final root dot from names and bases, as
+  `x509.service-identity` does, so they are excluded.
+- `nc_dot` (`www.example.test.` under permitted `example.test`): OpenSSL
+  rejects it as a permitted-subtree violation; this module accepts it for the
+  same reason.
 
 ## x509-limbo subset (`limbo.in`)
 

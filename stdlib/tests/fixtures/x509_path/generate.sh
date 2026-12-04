@@ -49,6 +49,18 @@ keyUsage = critical,keyCertSign,cRLSign
 subjectKeyIdentifier = hash
 authorityKeyIdentifier = keyid:always
 nameConstraints = critical,permitted;DNS:example.test,permitted;IP:10.0.0.0/255.0.0.0,excluded;DNS:bad.example.test
+[ca_ncx]
+basicConstraints = critical,CA:true
+keyUsage = critical,keyCertSign,cRLSign
+subjectKeyIdentifier = hash
+authorityKeyIdentifier = keyid:always
+nameConstraints = critical,excluded;DNS:bad.example.test
+[ca_ncxd]
+basicConstraints = critical,CA:true
+keyUsage = critical,keyCertSign,cRLSign
+subjectKeyIdentifier = hash
+authorityKeyIdentifier = keyid:always
+nameConstraints = critical,excluded;DNS:bad.example.test.
 [ca_ncdir]
 basicConstraints = critical,CA:true
 keyUsage = critical,keyCertSign,cRLSign
@@ -150,6 +162,36 @@ keyUsage = critical,digitalSignature
 extendedKeyUsage = serverAuth
 authorityKeyIdentifier = keyid:always
 subjectAltName = DNS:www.example.test,IP:192.168.1.1
+[leaf_nc_dot]
+basicConstraints = critical,CA:false
+keyUsage = critical,digitalSignature
+extendedKeyUsage = serverAuth
+authorityKeyIdentifier = keyid:always
+subjectAltName = DNS:www.example.test.
+[leaf_ncx_dot]
+basicConstraints = critical,CA:false
+keyUsage = critical,digitalSignature
+extendedKeyUsage = serverAuth
+authorityKeyIdentifier = keyid:always
+subjectAltName = DNS:x.bad.example.test.
+[leaf_ncx_wild]
+basicConstraints = critical,CA:false
+keyUsage = critical,digitalSignature
+extendedKeyUsage = serverAuth
+authorityKeyIdentifier = keyid:always
+subjectAltName = DNS:*.example.test.
+[leaf_ncx_ok]
+basicConstraints = critical,CA:false
+keyUsage = critical,digitalSignature
+extendedKeyUsage = serverAuth
+authorityKeyIdentifier = keyid:always
+subjectAltName = DNS:www.example.test.
+[leaf_ncxd]
+basicConstraints = critical,CA:false
+keyUsage = critical,digitalSignature
+extendedKeyUsage = serverAuth
+authorityKeyIdentifier = keyid:always
+subjectAltName = DNS:x.bad.example.test
 EOF
 
 key() { # name type
@@ -194,6 +236,8 @@ key e_root ec
 key e_int ec
 key e_leaf ec
 key ed_int ed
+key ncx ec
+key ncxd ec
 
 # RSA PKCS#1 v1.5 SHA-256 baseline: root, intermediate (pathlen 0), leaf.
 cert r_root r_root "Path Root RSA" root $ca_from $ca_to self -sha256
@@ -254,11 +298,22 @@ for i in 1 2 3 4 5; do
   cert "fan$i" "fan$i" "Fan CA" fan $ca_from $ca_to "fan$((i % 5 + 1))_0" -sha256
 done
 cert fan_leaf leaf "www.example.test" leaf_fan $leaf_from $leaf_to fan1_0 -sha256
+# Trailing root dots, compared as x509.service-identity compares them: P-256
+# leaves under an excluded-only CA, a dotted excluded base, and a dotted name
+# under nc_int's permitted subtree.
+cert ncx_int ncx "Path Int Excluded P-256" ca_ncx $ca_from $ca_to e_root -sha256
+for v in dot wild ok; do
+  cert "ncx_$v" e_leaf "www.example.test" "leaf_ncx_$v" $leaf_from $leaf_to ncx_int -sha256
+done
+cert ncxd_int ncxd "Path Int Dotted Base" ca_ncxd $ca_from $ca_to e_root -sha256
+cert ncxd_leaf e_leaf "www.example.test" leaf_ncxd $leaf_from $leaf_to ncxd_int -sha256
+cert nc_dot leaf "www.example.test" leaf_nc_dot $leaf_from $leaf_to nc_int -sha256
 
 emit r_root r_root2 r_int r_leaf r_other e_root e_int e_leaf p_int p_leaf \
   noca_int noca_leaf sub_int sub_leaf client_leaf client_int client_int_leaf \
   ku_leaf crit_leaf cp_leaf pc_int pc_leaf sha384_leaf ed_int ed_leaf nc_int \
   nc_ok nc_dns nc_suffix nc_excl nc_wild nc_ip ncdir_int ncdir_leaf cyc_a cyc_b \
-  cyc_leaf d1 d2 d3 d4 d5 d6 d_leaf fan1 fan2 fan3 fan4 fan5 fan_leaf
+  cyc_leaf d1 d2 d3 d4 d5 d6 d_leaf fan1 fan2 fan3 fan4 fan5 fan_leaf \
+  ncx_int ncx_dot ncx_wild ncx_ok ncxd_int ncxd_leaf nc_dot
 mv chains.tmp "$out"
 sha256sum "$out"

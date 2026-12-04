@@ -3715,7 +3715,7 @@
   (:cold) : EmbeddedNativeDataValue
   (let
     [cond-value : EmbeddedNativeDataValue
-      (native-data-value context params cond-node)]
+      (native-condition-data-value context params cond-node)]
     [then-value : EmbeddedNativeDataValue
       (native-data-value context params then-node)]
     [else-value : EmbeddedNativeDataValue
@@ -5063,7 +5063,7 @@
     [(If cond-node then-node else-node)
       (let
         [condition : EmbeddedNativeDataValue
-          (native-data-value context params cond-node)]
+          (native-condition-data-value context params cond-node)]
         [then-code : String
           (native-computed-statement-code context params then-node)]
         [else-code : String
@@ -5303,32 +5303,6 @@
                                     then-code
                                     else-code
                                     ")))\n"))))]
-                          ;; `(comptime.expr-string? p)`: the literal-template
-                          ;; guard, probed as data on the operand the same way
-                          ;; `array-dynamic?` is. Refs #5701.
-                          [(and
-                              (or
-                                (string.eq cond-name "comptime.expr-string?")
-                                (string.eq cond-name "expr-string?"))
-                              (= (ast.ast-expr-list-len (& cond-args)) 1))
-                            (let
-                              [str-param : i64
-                                (native-var-param-index
-                                  context
-                                  params
-                                  (ast.ast-expr-list-get (& cond-args) 0 0))]
-                              (if (< str-param 0)
-                                ""
-                                (str_cat.str-cat
-                                  "  (let [t0 : i64 (comptime-host-operand-expr-string? host session "
-                                  (string.int->string str-param)
-                                  " 0 0)] (if (< t0 0)\n  "
-                                  (string.int->string
-                                    tlci_core.tlci-host-callback-status-bad-request)
-                                  "\n  (if (= t0 1)\n"
-                                  then-code
-                                  else-code
-                                  ")))\n")))]
                           [else
                             (native-computed-data-if-code
                               context
@@ -6221,31 +6195,31 @@
       (match maybe-ty
         [(Some (Bool)) true]
         [_ false])]
-    [slot : i64
-      (native-local-push-kind! (native-intern-str context name) boolean?)]
-    (if (< slot 0)
+    ;; Resolve the initializer in the enclosing scope. A nested initializer
+    ;; can reuse this slot until its result is ready to store here.
+    [slot : i64 (array-ref embedded-native-local-len 0)]
+    [init-code : String
+      (native-computed-expr-code
+        context
+        params
+        init
+        (native-local-set-final slot))]
+    (if (or
+      (string.eq init-code "")
+      (< (native-local-push-kind! (native-intern-str context name) boolean?) 0))
       "$tlci-unsupported"
-      (let
-        [init-code : String
-          (native-computed-expr-code
-            context
-            params
-            init
-            (native-local-set-final slot))]
-        (if (string.eq init-code "")
-          "$tlci-unsupported"
-          (begin
-            (set! (array-ref opens 0) (+ (array-ref opens 0) 2))
-            (str_cat.str-cat
-              "  (let [s"
-              (string.int->string slot)
-              " : i64\n"
-              init-code
-              "] (if (not (= s"
-              (string.int->string slot)
-              " 0)) s"
-              (string.int->string slot)
-              "\n")))))))
+      (begin
+        (set! (array-ref opens 0) (+ (array-ref opens 0) 2))
+        (str_cat.str-cat
+          "  (let [s"
+          (string.int->string slot)
+          " : i64\n"
+          init-code
+          "] (if (not (= s"
+          (string.int->string slot)
+          " 0)) s"
+          (string.int->string slot)
+          "\n")))))
 
 (define (native-closing-parens [count : i64])
   (:cold) : String

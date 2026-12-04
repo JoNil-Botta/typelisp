@@ -1055,15 +1055,27 @@
   (let
     [start : i64 (+ (cast table.file-offset : i64) index)]
     [end : i64 (+ (cast table.file-offset : i64) (cast table.size : i64))]
-    [at : i64 start]
     (when (= table.size (cast 0 : u64)) (return (ElfSpan start 0)))
-    (while (and check.ok (< at end))
-      (charge! check 1 at)
-      (unless check.ok (return (ElfSpan 0 0)))
-      (when (= (le.byte-le-at data at) 0) (return (ElfSpan start (- at start))))
-      (set! at (+ at 1)))
-    (require! check false (BadString) field)
-    (ElfSpan 0 0)))
+    ;; Each scanned byte, the NUL included, costs one unit of work. Scan only
+    ;; what the budget covers, then charge once: a scan that runs out fails at
+    ;; the first unaffordable byte, as a per-byte charge would.
+    (let
+      [limit : i64
+        (if (< check.left (- end start))
+          (+ start check.left)
+          end)]
+      [at : i64 start]
+      (while (and (< at limit) (!= (le.byte-le-at data at) 0))
+        (+= at 1))
+      (when
+        (< at limit)
+        (charge! check (+ (- at start) 1) at)
+        (return (ElfSpan start (- at start))))
+      (charge! check (- limit start) start)
+      (if (< limit end)
+        (charge! check 1 limit)
+        (require! check false (BadString) field))
+      (ElfSpan 0 0))))
 
 (define (name-prefix?
   [data : (& b (__tl_dyn-array u8))]

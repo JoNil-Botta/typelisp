@@ -1,0 +1,4 @@
+# Format: name|hosts|opt|source|exit|stdout|args|deps|extra[|suite-members]
+# Imported types are bare only through an unaliased import, in that importer's module (#10634).
+bare_type_import_scope|all|-|tests/integration/bare_type_import_scope.tl|42|-|-|stdlib/comptime.tl stdlib/vector.tl|-
+bare_type_import_scope_pkg|all|-|tests/integration/bare_type_import_scope_pkg/main.tl|42|-|-|ma.tl mf.tl stdlib/comptime.tl stdlib/vector.tl|-

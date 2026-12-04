@@ -18430,7 +18430,8 @@
           (facts.compiler-semantic-fact-recorder-new
             (string.copy (& path))
             false
-            false)]
+            false
+            (& (__tl_make-array i64 0)))]
         (tc_core.tc-job-state-set-parser-control!
           job
           (parser.compiler-parse-state-control-addr (& parse-state)))

@@ -13,7 +13,6 @@
 (import stdlib.fs_rooted_windows as rooted)
 (import stdlib.byte_buf)
 (import stdlib.io)
-(import stdlib.string)
 
 (define (never) : bool
   false)

@@ -11,8 +11,19 @@
 ;# integers remain responsible for synchronization in unsafe code.
 ;# Raw addresses, native handles, and the raw spawn/wait/join/semaphore
 ;# adapters carry declaration-level unsafe effects. The typed task APIs keep
-;# that effect local: they create private result cells, publish them through the
-;# thread start/join protocol, and consume only their own handles.
+;# that effect local: they create private result cells and register each task's
+;# native handle and cells in the shared concurrency registry.
+;#
+;# A typed task handle carries only a plain registry token. Safe code can copy
+;# or invent one, so every wait and join validates it by table lookup before
+;# touching native state, and only the registry row supplies that state: a
+;# forged, stale, other-kind or already-joined token fails with
+;# "thread: invalid task handle", and exactly one join of a task succeeds.
+;# At most 1024 registry rows (shared with sync resources) are live at once;
+;# past that, spawn fails with "thread: task registry full" before the worker
+;# starts. Dropping a typed handle without joining
+;# detaches its task: the worker runs to completion, and its stack, control
+;# page, result cells and registry row stay reserved for the process lifetime.
 ;#
 ;# `(handle T)` emits the safe scalar task-threading surface. Generated
 ;# modules accept direct nullary closures whose captures are checked by the
@@ -31,6 +42,7 @@
 ;# ```
 (import stdlib.arena)
 (import stdlib.comptime)
+(import stdlib.concurrency_registry as registry)
 (import stdlib.string)
 (import stdlib.time)
 (import stdlib.vector)
@@ -66,8 +78,9 @@
 ;: Supported result types are `i64`, `bool`, and `unit`. Import each
 ;: instantiation with an alias and use module-relative names:
 ;: `(import (thread.handle i64) as thread_i64)`.
-;: The generated unsafe calls are limited to a private raw spawn result and
-;: the same handle stored in `Handle`; wait does not consume it, join does.
+;: `Handle` carries only the task's registry token; see `task-join` for what a
+;: forged, copied or stale token does. Wait leases the registered task without
+;: consuming the handle; join consumes it and closes the registration.
 (defmacro (handle [T : type]) : Module
   (let
     [module-name : comptime.Expr
@@ -79,7 +92,8 @@
           (module ,module-name)
           (import stdlib.thread)
           (defstruct Handle
-            (raw thread.Thread))
+            (token i64)
+            (ownership-marker String))
           (defenum SpawnResult
             (I64SpawnOk Handle)
             (I64SpawnErr String))
@@ -87,21 +101,21 @@
             (I64JoinOk i64)
             (I64JoinErr String))
           (define (spawn [task : (-> i64)]) : SpawnResult
-            (let
-              [raw-result : thread.ThreadSpawnResult
-                (unsafe
-                  (thread.handle-spawn-i64 task))]
-              (match raw-result
-                [(thread.ThreadSpawnOk raw) (I64SpawnOk (Handle raw))]
-                [(thread.ThreadSpawnErr message) (I64SpawnErr message)])))
+            (match (unsafe
+              (thread.handle-spawn-i64 task))
+              [(thread.ThreadTaskSpawnOk token) (I64SpawnOk (Handle token ""))]
+              [(thread.ThreadTaskSpawnErr message) (I64SpawnErr message)]))
           (define (wait-for [worker : (& worker Handle)] [timeout-ms : i64]) : thread.ThreadWaitResult
             (unsafe
-              (thread.wait-for (& worker.raw) timeout-ms)))
+              (thread.task-wait-for
+                worker.token
+                thread.task-kind-i64
+                timeout-ms)))
           (define (join [worker : Handle]) : JoinResult
             (match (unsafe
-              (thread.join worker.raw))
-              [(thread.ThreadJoinOk value) (I64JoinOk value)]
-              [(thread.ThreadJoinErr message) (I64JoinErr message)]))
+              (thread.task-join worker.token thread.task-kind-i64))
+              [(thread.ThreadTaskJoinOk value _ _) (I64JoinOk value)]
+              [(thread.ThreadTaskJoinErr message) (I64JoinErr message)]))
           (define (join-value-or [result : JoinResult] [fallback : i64]) : i64
             (match result
               [(I64JoinOk value) value]
@@ -111,7 +125,8 @@
           (module ,module-name)
           (import stdlib.thread)
           (defstruct Handle
-            (raw thread.Thread))
+            (token i64)
+            (ownership-marker String))
           (defenum SpawnResult
             (BoolSpawnOk Handle)
             (BoolSpawnErr String))
@@ -119,27 +134,29 @@
             (BoolJoinOk bool)
             (BoolJoinErr String))
           (define (spawn [task : (-> bool)]) : SpawnResult
-            (let
-              [raw-result : thread.ThreadSpawnResult
-                (unsafe
-                  (thread.handle-spawn-bool task))]
-              (match raw-result
-                [(thread.ThreadSpawnOk raw) (BoolSpawnOk (Handle raw))]
-                [(thread.ThreadSpawnErr message) (BoolSpawnErr message)])))
+            (match (unsafe
+              (thread.handle-spawn-bool task))
+              [(thread.ThreadTaskSpawnOk token) (BoolSpawnOk (Handle token ""))]
+              [(thread.ThreadTaskSpawnErr message) (BoolSpawnErr message)]))
           (define (wait-for [worker : (& worker Handle)] [timeout-ms : i64]) : thread.ThreadWaitResult
             (unsafe
-              (thread.wait-for (& worker.raw) timeout-ms)))
+              (thread.task-wait-for
+                worker.token
+                thread.task-kind-bool
+                timeout-ms)))
           (define (join [worker : Handle]) : JoinResult
             (match (unsafe
-              (thread.join worker.raw))
-              [(thread.ThreadJoinOk value) (BoolJoinOk (not (= value 0)))]
-              [(thread.ThreadJoinErr message) (BoolJoinErr message)])))]
+              (thread.task-join worker.token thread.task-kind-bool))
+              [(thread.ThreadTaskJoinOk value _ _)
+                (BoolJoinOk (not (= value 0)))]
+              [(thread.ThreadTaskJoinErr message) (BoolJoinErr message)])))]
       ["unit"
         `(begin
           (module ,module-name)
           (import stdlib.thread)
           (defstruct Handle
-            (raw thread.Thread))
+            (token i64)
+            (ownership-marker String))
           (defenum SpawnResult
             (UnitSpawnOk Handle)
             (UnitSpawnErr String))
@@ -147,40 +164,86 @@
             (UnitJoinOk)
             (UnitJoinErr String))
           (define (spawn [task : (-> unit)]) : SpawnResult
-            (let
-              [raw-result : thread.ThreadSpawnResult
-                (unsafe
-                  (thread.handle-spawn-unit task))]
-              (match raw-result
-                [(thread.ThreadSpawnOk raw) (UnitSpawnOk (Handle raw))]
-                [(thread.ThreadSpawnErr message) (UnitSpawnErr message)])))
+            (match (unsafe
+              (thread.handle-spawn-unit task))
+              [(thread.ThreadTaskSpawnOk token) (UnitSpawnOk (Handle token ""))]
+              [(thread.ThreadTaskSpawnErr message) (UnitSpawnErr message)]))
           (define (wait-for [worker : (& worker Handle)] [timeout-ms : i64]) : thread.ThreadWaitResult
             (unsafe
-              (thread.wait-for (& worker.raw) timeout-ms)))
+              (thread.task-wait-for
+                worker.token
+                thread.task-kind-unit
+                timeout-ms)))
           (define (join [worker : Handle]) : JoinResult
             (match (unsafe
-              (thread.join worker.raw))
-              [(thread.ThreadJoinOk _) (UnitJoinOk)]
-              [(thread.ThreadJoinErr message) (UnitJoinErr message)])))]
+              (thread.task-join worker.token thread.task-kind-unit))
+              [(thread.ThreadTaskJoinOk _ _ _) (UnitJoinOk)]
+              [(thread.ThreadTaskJoinErr message) (UnitJoinErr message)])))]
       [_
         `(begin
           (module ,module-name))])))
 
-;: Typed handle returned by `spawn-string`.
+;: Result of registering a spawned typed task: its registry token.
+(defenum ThreadTaskSpawnResult
+  (ThreadTaskSpawnOk i64)
+  (ThreadTaskSpawnErr String))
+
+;: Result of joining a typed task: the raw entry result, the registered typed
+;: result cell (0 for scalar kinds) and the registered result arena handle.
+(defenum ThreadTaskJoinResult
+  (ThreadTaskJoinOk i64 i64 i64)
+  (ThreadTaskJoinErr String))
+
+;: Registry fields of one typed task: native handle, clear-TID cell, raw result
+;: cell, task kind, typed result cell (0 for scalar kinds), and the raw handle
+;: of the spanning atomic arena that owns the typed result (0 if none).
+(define task-field-count : i64
+  6)
+
+;: Registry field holding a task's kind.
+(define task-kind-field : i64
+  3)
+
+;: Task kind of a generated `(handle i64)` task.
+(define task-kind-i64 : i64
+  1)
+
+;: Task kind of a generated `(handle bool)` task.
+(define task-kind-bool : i64
+  2)
+
+;: Task kind of a generated `(handle (type unit))` task.
+(define task-kind-unit : i64
+  3)
+
+;: Task kind of a `spawn-string` task.
+(define task-kind-string : i64
+  4)
+
+;: Task kind of a `spawn-i64-vec` task.
+(define task-kind-i64-vec : i64
+  5)
+
+;: Task kind of a `spawn-box-i64` task.
+(define task-kind-box-i64 : i64
+  6)
+
+;: Typed handle returned by `spawn-string`. Like every typed task handle it
+;: carries only the task's registry token; see `task-join`.
 (defstruct ThreadString
-  (raw Thread)
-  (result-addr i64))
+  (token i64)
+  ;; A static empty String makes the handle structurally move-only.
+  (ownership-marker String))
 
-;: Typed handle returned by `spawn-i64-vec`.
+;: Typed handle returned by `spawn-i64-vec`; see `ThreadString`.
 (defstruct ThreadI64Vec
-  (raw Thread)
-  (result-addr i64))
+  (token i64)
+  (ownership-marker String))
 
-;: Typed handle returned by `spawn-box-i64`.
+;: Typed handle returned by `spawn-box-i64`; see `ThreadString`.
 (defstruct ThreadBoxI64
-  (raw Thread)
-  (result-addr i64)
-  (owner arena.Arena))
+  (token i64)
+  (ownership-marker String))
 
 ;: Result returned by `spawn-string`.
 (defenum ThreadStringSpawnResult
@@ -758,37 +821,87 @@
       (unsafe
         (linux-spawn entry arg)))))
 
+;: Spawn `entry` and register it as a typed task of `kind` whose typed result,
+;: if any, the worker publishes to `cell` in arena `owner`. The registry row is
+;: reserved before the native thread starts, so a full registry fails with
+;: "thread: task registry full" before any task code runs. No token validates
+;: the reserved row until the native thread, its control state and `cell` are
+;: complete and published; a failed native spawn frees the row.
+(unsafe
+  (define (task-spawn
+    [entry : (-> i64 i64)]
+    [kind : i64]
+    [cell : i64]
+    [owner : i64]) : ThreadTaskSpawnResult
+    (let
+      [token : i64
+        (unsafe
+          (registry.concurrency-reserve-resource
+            registry.concurrency-family-thread
+            task-field-count))]
+      (if (<= token 0)
+        (ThreadTaskSpawnErr "thread: task registry full")
+        (match (unsafe
+          (spawn entry 0))
+          [(ThreadSpawnErr message)
+            (unsafe
+              (registry.concurrency-unreserve-resource
+                token
+                registry.concurrency-family-thread
+                task-field-count))
+            (ThreadTaskSpawnErr message)]
+          [(ThreadSpawnOk raw)
+            (unsafe
+              (registry.concurrency-publish-resource
+                token
+                registry.concurrency-family-thread
+                task-field-count
+                raw.handle
+                raw.clear-tid-addr
+                raw.result-addr
+                kind
+                cell
+                owner
+                0))
+            (ThreadTaskSpawnOk token)])))))
+
 ;: Private bridge used by generated `(handle i64)` modules.
 ;: The nullary task is compiler-checked and the integer context is fixed at 0.
 (unsafe
-  (define (handle-spawn-i64 [task : (-> i64)]) : ThreadSpawnResult
+  (define (handle-spawn-i64 [task : (-> i64)]) : ThreadTaskSpawnResult
     (unsafe
-      (spawn
+      (task-spawn
         (lambda ([_ignored : i64]) : i64
           (task))
+        task-kind-i64
+        0
         0))))
 
 ;: Private bridge used by generated `(handle bool)` modules.
 ;: The nullary task is compiler-checked and the integer context is fixed at 0.
 (unsafe
-  (define (handle-spawn-bool [task : (-> bool)]) : ThreadSpawnResult
+  (define (handle-spawn-bool [task : (-> bool)]) : ThreadTaskSpawnResult
     (unsafe
-      (spawn
+      (task-spawn
         (lambda ([_ignored : i64]) : i64
           (if (task)
             1
             0))
+        task-kind-bool
+        0
         0))))
 
 ;: Private bridge used by generated `(handle (type unit))` modules.
 ;: The nullary task is compiler-checked and the integer context is fixed at 0.
 (unsafe
-  (define (handle-spawn-unit [task : (-> unit)]) : ThreadSpawnResult
+  (define (handle-spawn-unit [task : (-> unit)]) : ThreadTaskSpawnResult
     (unsafe
-      (spawn
+      (task-spawn
         (lambda ([_ignored : i64]) : i64
           (task)
           0)
+        task-kind-unit
+        0
         0))))
 
 ;: Spawn a compiler-checked direct nullary closure returning `String`.
@@ -805,7 +918,7 @@
       (unsafe
         (array-string-addr result))]
     (match (unsafe
-      (spawn
+      (task-spawn
         (lambda ([_ignored : i64]) : i64
           (let
             [value : String (in-arena owner (task))]
@@ -813,9 +926,11 @@
             (unsafe
               (write-string! result-addr copied))
             0))
-        0))
-      [(ThreadSpawnOk raw) (ThreadStringSpawnOk (ThreadString raw result-addr))]
-      [(ThreadSpawnErr message) (ThreadStringSpawnErr message)])))
+        task-kind-string
+        result-addr
+        (arena.raw-handle owner)))
+      [(ThreadTaskSpawnOk token) (ThreadStringSpawnOk (ThreadString token ""))]
+      [(ThreadTaskSpawnErr message) (ThreadStringSpawnErr message)])))
 
 ;: Spawn a compiler-checked direct nullary closure returning an owned i64 Vec.
 ;:
@@ -832,7 +947,7 @@
       (unsafe
         (array-i64-vec-addr result))]
     (match (unsafe
-      (spawn
+      (task-spawn
         (lambda ([_ignored : i64]) : i64
           (let
             [value : thread-i64-vec.Vec (in-arena owner (task))]
@@ -840,9 +955,11 @@
             (unsafe
               (write-i64-vec! result-addr copied))
             0))
-        0))
-      [(ThreadSpawnOk raw) (ThreadI64VecSpawnOk (ThreadI64Vec raw result-addr))]
-      [(ThreadSpawnErr message) (ThreadI64VecSpawnErr message)])))
+        task-kind-i64-vec
+        result-addr
+        (arena.raw-handle owner)))
+      [(ThreadTaskSpawnOk token) (ThreadI64VecSpawnOk (ThreadI64Vec token ""))]
+      [(ThreadTaskSpawnErr message) (ThreadI64VecSpawnErr message)])))
 
 ;: Spawn a compiler-checked direct nullary closure returning `(Box i64)`.
 ;:
@@ -857,17 +974,18 @@
       (unsafe
         (array-i64-addr result))]
     (match (unsafe
-      (spawn
+      (task-spawn
         (lambda ([_ignored : i64]) : i64
           (let
             [value : (Box i64) (in-arena owner (task))]
             (unsafe
               (write-i64! result-addr (__tl-box-place value)))
             0))
-        0))
-      [(ThreadSpawnOk raw)
-        (ThreadBoxI64SpawnOk (ThreadBoxI64 raw result-addr owner))]
-      [(ThreadSpawnErr message) (ThreadBoxI64SpawnErr message)])))
+        task-kind-box-i64
+        result-addr
+        (arena.raw-handle owner)))
+      [(ThreadTaskSpawnOk token) (ThreadBoxI64SpawnOk (ThreadBoxI64 token ""))]
+      [(ThreadTaskSpawnErr message) (ThreadBoxI64SpawnErr message)])))
 
 ;: True when a Linux futex result should be followed by another state/deadline check.
 (define (linux-wait-retry? [status : i64]) : bool
@@ -1061,38 +1179,231 @@
       (unsafe
         (linux-join thread)))))
 
+;: The live registry row of typed task `token` with `kind`, or -1, checked by
+;: table lookup while the caller holds the registry lock.
+(unsafe
+  (define (task-locked-row [token : i64] [kind : i64]) : i64
+    (let
+      [slot : i64
+        (unsafe
+          (registry.concurrency-locked-resource-token
+            token
+            registry.concurrency-family-thread
+            task-field-count))]
+      (if (and
+        (>= slot 0)
+        (=
+          (unsafe
+            (registry.concurrency-locked-field slot task-kind-field))
+          kind))
+        slot
+        -1))))
+
+;: Lease the registry row of typed task `token` with `kind`. The lease is not
+;: ok, and no native state was touched, when the token is forged, stale,
+;: already joined or of another kind.
+(unsafe
+  (define (task-acquire [token : i64] [kind : i64]) : registry.ConcurrencyLease
+    (unsafe
+      (registry.concurrency-lock!)
+      (let
+        [slot : i64 (task-locked-row token kind)]
+        [lease : registry.ConcurrencyLease
+          (if (< slot 0)
+            (registry.ConcurrencyLease false -1 0 0 0 0 0 0 0 0 0 0 "")
+            (registry.concurrency-locked-lease
+              slot
+              registry.concurrency-family-thread
+              task-field-count))]
+        (registry.concurrency-unlock!)
+        lease))))
+
+;: Observe typed task completion like `wait-for`, without consuming the task.
+;: The task's registry row stays leased while its native state is observed, so
+;: a concurrent join cannot release that state, and an invalid token fails
+;: with "thread: invalid task handle" before any native handle or address is
+;: used.
+(unsafe
+  (define (task-wait-for [token : i64] [kind : i64] [timeout-ms : i64]) : ThreadWaitResult
+    (if (< timeout-ms 0)
+      (ThreadWaitErr "thread: wait timeout must be nonnegative")
+      (let
+        [lease : registry.ConcurrencyLease
+          (unsafe
+            (task-acquire token kind))]
+        (if (not lease.ok)
+          (ThreadWaitErr "thread: invalid task handle")
+          (let
+            [raw : Thread (Thread lease.field0 lease.field1 lease.field2 "")]
+            [result : ThreadWaitResult
+              (unsafe
+                (wait-for (& raw) timeout-ms))]
+            (unsafe
+              (registry.concurrency-release lease))
+            result))))))
+
+;: Give up the processor while a task close waits for leases to drain.
+(unsafe
+  (define (task-yield) : unit
+    (cfg
+      windows
+      (begin
+        (thread-windows-switch-to-thread)
+        unit)
+      (begin
+        (unsafe
+          (syscall 24))
+        unit))))
+
+;: Close the registry row of typed task `token` with `kind` exactly once. The
+;: first closer marks the row closing under the lock, so every later wait or
+;: join on any copy of the token fails before taking a lease; the closer then
+;: only waits for the leases taken before the mark to drain. A wait holding
+;: such a lease has a completed task to observe, so it releases promptly. The
+;: claim is not ok when another join closed the row first or the token is
+;: invalid.
+(unsafe
+  (define (task-close [token : i64] [kind : i64]) : registry.ConcurrencyClaim
+    (unsafe
+      (registry.concurrency-lock!))
+    (let
+      [slot : i64
+        (unsafe
+          (task-locked-row token kind))]
+      (when
+        (>= slot 0)
+        (unsafe
+          (registry.concurrency-locked-begin-close slot)))
+      (unsafe
+        (registry.concurrency-unlock!))
+      (if (< slot 0)
+        (registry.ConcurrencyClaim false 0 0 0 0 0 0 0 0 0 "")
+        (let
+          [drained : bool false]
+          (while (not drained)
+            (unsafe
+              (registry.concurrency-lock!))
+            (set!
+              drained
+              (=
+                (unsafe
+                  (registry.concurrency-locked-leases slot))
+                0))
+            (unsafe
+              (registry.concurrency-unlock!))
+            (unless
+              drained
+              (unsafe
+                (task-yield))))
+          (unsafe
+            (registry.concurrency-lock!))
+          (let
+            [claim : registry.ConcurrencyClaim
+              (unsafe
+                (registry.concurrency-locked-detach
+                  slot
+                  registry.concurrency-family-thread
+                  task-field-count))]
+            (unsafe
+              (registry.concurrency-unlock!))
+            claim))))))
+
+;: Join typed task `token` of `kind`, consuming its registration.
+;:
+;: A typed handle carries only this plain token, so safe code can copy or
+;: invent one; the registry decides what it names. The token is checked by
+;: table lookup (slot, generation, family, kind) under the registry lock
+;: before any native handle, futex cell or result cell is used, and those
+;: come only from the registry row. Join leases the row while it waits for
+;: the task, then marks it closing under the lock and detaches it once the
+;: leases taken before the mark have drained: exactly one join of a task
+;: succeeds, and every other copy, and every stale, forged or other-kind
+;: token, fails with "thread: invalid task handle". A copy waited on in a loop
+;: cannot starve the join, because no lease starts after the mark.
+(unsafe
+  (define (task-join [token : i64] [kind : i64]) : ThreadTaskJoinResult
+    (let
+      [lease : registry.ConcurrencyLease
+        (unsafe
+          (task-acquire token kind))]
+      (if (not lease.ok)
+        (ThreadTaskJoinErr "thread: invalid task handle")
+        (let
+          [raw : Thread (Thread lease.field0 lease.field1 lease.field2 "")]
+          [waited : ThreadWaitResult (ThreadWaitTimedOut)]
+          (while (match waited
+            [(ThreadWaitTimedOut) true]
+            [_ false])
+            (set!
+              waited
+              (unsafe
+                (wait-for (& raw) 60000))))
+          (unsafe
+            (registry.concurrency-release lease))
+          (match waited
+            [(ThreadWaitErr message) (ThreadTaskJoinErr message)]
+            [_
+              (let
+                [claim : registry.ConcurrencyClaim
+                  (unsafe
+                    (task-close token kind))]
+                (if (not claim.ok)
+                  (ThreadTaskJoinErr "thread: invalid task handle")
+                  (match (unsafe
+                    (join (Thread claim.field0 claim.field1 claim.field2 "")))
+                    [(ThreadJoinOk result)
+                      (ThreadTaskJoinOk result claim.field4 claim.field5)]
+                    [(ThreadJoinErr message) (ThreadTaskJoinErr message)])))]))))))
+
+;: Observe `spawn-string` task completion without consuming the handle.
+(define (wait-for-string [thread : (& thread ThreadString)] [timeout-ms : i64]) : ThreadWaitResult
+  (unsafe
+    (task-wait-for thread.token task-kind-string timeout-ms)))
+
+;: Observe `spawn-i64-vec` task completion without consuming the handle.
+(define (wait-for-i64-vec [thread : (& thread ThreadI64Vec)] [timeout-ms : i64]) : ThreadWaitResult
+  (unsafe
+    (task-wait-for thread.token task-kind-i64-vec timeout-ms)))
+
+;: Observe `spawn-box-i64` task completion without consuming the handle.
+(define (wait-for-box-i64 [thread : (& thread ThreadBoxI64)] [timeout-ms : i64]) : ThreadWaitResult
+  (unsafe
+    (task-wait-for thread.token task-kind-box-i64 timeout-ms)))
+
 ;: Join a typed `String` thread and return its closure result.
 (define (join-string [thread : ThreadString]) : ThreadStringJoinResult
   (match (unsafe
-    (join thread.raw))
-    [(ThreadJoinOk _)
+    (task-join thread.token task-kind-string))
+    [(ThreadTaskJoinOk _ cell _)
       (ThreadStringJoinOk
         (unsafe
-          (read-string thread.result-addr)))]
-    [(ThreadJoinErr message) (ThreadStringJoinErr message)]))
+          (read-string cell)))]
+    [(ThreadTaskJoinErr message) (ThreadStringJoinErr message)]))
 
 ;: Join a typed i64 Vec thread and return its owned closure result.
 (define (join-i64-vec [thread : ThreadI64Vec]) : ThreadI64VecJoinResult
   (match (unsafe
-    (join thread.raw))
-    [(ThreadJoinOk _)
+    (task-join thread.token task-kind-i64-vec))
+    [(ThreadTaskJoinOk _ cell _)
       (ThreadI64VecJoinOk
         (unsafe
-          (read-i64-vec thread.result-addr)))]
-    [(ThreadJoinErr message) (ThreadI64VecJoinErr message)]))
+          (read-i64-vec cell)))]
+    [(ThreadTaskJoinErr message) (ThreadI64VecJoinErr message)]))
 
-;: Join a typed `(Box i64)` thread and return its closure result.
+;: Join a typed `(Box i64)` thread and return its closure result, boxed in the
+;: task's spanning atomic arena.
 (define (join-box-i64 [thread : ThreadBoxI64]) : ThreadBoxI64JoinResult
   (match (unsafe
-    (join thread.raw))
-    [(ThreadJoinOk _)
+    (task-join thread.token task-kind-box-i64))
+    [(ThreadTaskJoinOk _ cell owner)
       (ThreadBoxI64JoinOk
         (in-arena
-          thread.owner
+          (unsafe
+            (arena.from-raw-handle owner))
           (box
             (unsafe
-              (read-i64 thread.result-addr)))))]
-    [(ThreadJoinErr message) (ThreadBoxI64JoinErr message)]))
+              (read-i64 cell)))))]
+    [(ThreadTaskJoinErr message) (ThreadBoxI64JoinErr message)]))
 
 ;: Count set bits in a positive byte value.
 (define (count-byte-bits [byte : i64]) : i64

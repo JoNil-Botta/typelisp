@@ -1,0 +1,7 @@
+bcrypt_pbkdf_key_forge_reject|check-fail|tests/safety/bcrypt_pbkdf_key_forge_reject.tl|-|cannot construct stdlib.crypto_bcrypt_pbkdf/BcryptPbkdfKey with an opaque field
+bcrypt_pbkdf_key_clone_reject|check-fail|tests/safety/bcrypt_pbkdf_key_clone_reject.tl|-|unsupported cleanup-owning type struct_28_stdlibZ2ecrypto_bcrypt_pbkdf14_BcryptPbkdfKey
+bcrypt_pbkdf_key_extract_reject|check-fail|tests/safety/bcrypt_pbkdf_key_extract_reject.tl|-|cannot access a private field
+bcrypt_pbkdf_key_reuse_reject|check-fail|tests/safety/bcrypt_pbkdf_key_reuse_reject.tl|-|use of moved value `key`
+bcrypt_pbkdf_key_format_reject|check-fail|tests/safety/bcrypt_pbkdf_key_format_reject.tl|-|format: unsupported nominal type struct_28_stdlibZ2ecrypto_bcrypt_pbkdf14_BcryptPbkdfKey
+bcrypt_pbkdf_read_pointer_reject|check-fail|tests/safety/bcrypt_pbkdf_read_pointer_reject.tl|-|kdf/key-read-pointer requires unsafe context
+bcrypt_pbkdf_core_reject|check-fail|tests/safety/bcrypt_pbkdf_core_reject.tl|-|kdf/bcrypt-hash! requires unsafe context

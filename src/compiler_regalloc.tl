@@ -33179,10 +33179,13 @@
       (and (array-ref slot-eligible i) (>= (array-ref hull-starts i) 0)))))
 
 ;; Largest web the all-pairs admission test will build. Bounds every member walk
-;; below and keeps a link attempt's worst case at a few hundred array reads; real
-;; webs are far smaller.
+;; below and keeps a link attempt's worst case at about a thousand pair tests.
+;; Segment-precise admission lets one web span an outer loop's carry chain AND
+;; an inner loop's values that its hull used to cover: lex_source's tokenizer
+;; fills 16 members and then refuses a hot latch phi that interferes with none
+;; of them, so the cap sits above that.
 (define compiler-reg-color-scalar-web-cap : i64
-  16)
+  32)
 
 ;; EP hulls are convex intervals, so non-overlap is exactly one endpoint compare.
 (define (compiler-reg-color-scalar-hulls-disjoint?

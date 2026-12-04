@@ -148,7 +148,7 @@ so this section only maps the modules by area. Import a module with
   `net/dns_name`, `net/resolver_config`, `net/resolver_config_linux`,
   `net/resolver_config_windows`, `net/resolver_hosts_windows`,
   `net/resolver_config/adapters_windows`, `net/resolver_iphelper_windows`,
-  `net/resolver`, `net/resolver_policy`, `net/resolver_query`, `net/resolver_cache`,
+  `net/resolver`, `net/resolver_linux`, `net/resolver_policy`, `net/resolver_query`, `net/resolver_cache`,
   `net/tls_transcript`, `tls_schedule`, `tls_record`,
   `net/url`, `net_windows` (Windows x64 TCP/UDP adapter), `net_windows_tcp`
   (stream operations), `net_windows_udp` (UDP entry point),
@@ -427,6 +427,36 @@ generation and cache.
 The [public resolver fixture](../tests/integration/net_resolver.tl) supplies
 a connected adapter and exercises multiple calls and snapshot replacement
 with scripted DNS responses.
+
+On Linux x86-64, `net/resolver_linux.open-system` reads one complete
+system snapshot and pairs it with the native socket adapter. For a hermetic
+lookup, pass the result of `config.from-explicit` to `resolver_linux.open`.
+Explicit nameserver endpoints retain their ports. Both factories create a
+resolver in the active arena. Each network exchange draws a transaction ID
+from Linux `getrandom` with `GRND_NONBLOCK`. An unseeded kernel yields
+`EntropyUnavailable` before the resolver opens a client socket. System reloads
+read and parse both files in scratch storage and copy out the completed snapshot.
+UDP receives use the advertised 1232-byte EDNS bound or
+512 bytes after downgrade. A matched TC response uses TCP on the same
+endpoint under the original attempt deadline.
+
+```lisp
+(import stdlib.net)
+(import stdlib.net.resolver)
+(import stdlib.net.resolver_linux)
+(import stdlib.net_linux)
+
+(define (lookup [state : (&mut resolver_linux.Resolver)] [name : (& str)]) : resolver.ResolveResult
+  (let [now (net_linux.now-ms 0)]
+    (when (< now 0) (return (resolver.ResolveFailed (ClockUnavailable))))
+    (resolver_linux.resolve! state name
+      (resolver.Request (V6ThenV4) (+ now 2000) 8)
+      net.never-canceled)))
+```
+
+Pass a cancellation predicate for calls that can be interrupted. Reload with
+`resolver_linux.reload-system!` or pass a prepared snapshot result to
+`resolver_linux.reload!`. Preparation failure preserves the current cache.
 
 `net/resolver_query.resolve` resolves one rooted policy name for A (1) or
 AAAA (28) over an injected `net.NetAdapter`. Pass an absolute monotonic

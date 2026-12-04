@@ -132,6 +132,10 @@
   (ResolverConfigOk ResolverConfig)
   (ResolverConfigErr ConfigError))
 
+;: Copy a validated name without repeating validation.
+(define (copy-name [name : (& dns_name.DnsName)]) : dns_name.DnsName
+  (dns_name.DnsName (string.copy (dns_name.text name)) name.rooted name.labels))
+
 ;: Validation-only result, also used by the Linux adapter.
 (defenum ConfigStatus
   (ConfigValid)
@@ -976,6 +980,27 @@
       (set! i (+ i 1)))
     (HostsSnapshot bindings order n)))
 
-(clone.gen-clone ResolverConfig)
+;: Copy only the live hosts bindings and initialized suffixes into the caller's arena.
+(define (clone-resolver-config [snapshot : (& ResolverConfig)]) : ResolverConfig
+  (let
+    [suffixes (make-array dns_name.DnsName 6)]
+    [index : i64 0]
+    (while (< index snapshot.suffix-len)
+      (set!
+        (array-ref suffixes index)
+        (copy-name (& (array-ref snapshot.suffixes index))))
+      (set! index (+ index 1)))
+    (match snapshot
+      [(fields servers diagnostics)
+        (ResolverConfig
+          (clone-hosts-snapshot (& snapshot.host-data))
+          servers
+          snapshot.server-len
+          suffixes
+          snapshot.suffix-len
+          snapshot.timeout-ms
+          diagnostics
+          snapshot.diagnostic-len
+          snapshot.ignored-directives)])))
 
 (clone.gen-clone ResolverConfigResult)

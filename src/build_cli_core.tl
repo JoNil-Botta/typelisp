@@ -2190,7 +2190,11 @@
                 CacheAdmission
                 CacheIntegrity)
               (string.copy stage)
-              (build-git-dep-error alias failure.reason))))]
+              (build-git-dep-error
+                alias
+                (cache_inventory.verification-message
+                  (& failure)
+                  (& failure.path))))))]
       [(Ok _) unit])
     (cfg
       windows
@@ -2320,9 +2324,12 @@
   [key : (& package_cache_core.PackageCacheKey)]) : cache_tx.Admission
   (match (package_cache_core.package-cache-verify-entry entry key)
     [(Err failure)
-      (if failure.unavailable
-        (Unavailable failure.reason)
-        (Invalid failure.reason))]
+      (let
+        [message
+          (cache_inventory.verification-message (& failure) (& failure.path))]
+        (if failure.unavailable
+          (Unavailable message)
+          (Invalid message)))]
     [(Ok proof) (Admitted proof)]))
 
 (define (build-package-cache-admission-error

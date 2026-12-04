@@ -8,8 +8,8 @@ _typelisp_cache_complete() {
         choices=cache
     elif [[ ${COMP_WORDS[1]} == cache ]]; then
         case $COMP_CWORD:${COMP_WORDS[2]} in
-            2:*) choices='location status --help -h' ;;
-            *:location|*:status)
+            2:*) choices='location status verify --help -h' ;;
+            *:location|*:status|*:verify)
                 case $previous in
                     --message-format) choices='human json' ;;
                     --manifest-path)

@@ -1349,6 +1349,72 @@
       ,b
       ,c)))
 
+;; The resource callback builds one binding and one body expression. CTFE
+;; preserves the full binding list and splices the body, so only use the
+;; callback when it can reproduce the quoted node directly.
+(define (native-template-resource-ops
+  [context : (& context TlciNativeSourceContext)]
+  [params : (& params ast.AstMacroParamList)]
+  [bindings : (& bindings ast.AstResourceBindingList)]
+  [body : (& body ast.AstExprList)]
+  [ops : (&mut ops (__tl_dyn-array String))]
+  [ops-count : (&mut ops-count (__tl_dyn-array i64))])
+  (:cold) : i64
+  (let
+    [slot : i64 (array-ref embedded-native-local-len 0)]
+    [body-node : i64 (ast.ast-expr-list-get body 0 0)]
+    (if (or
+      (not (= (ast.ast-resource-binding-list-len bindings) 1))
+      (not (= (ast.ast-expr-list-len body) 1))
+      (>= slot native-locals-cap)
+      (match (embedded-stdlib-tlci-unwrap-expr context body-node)
+        [(UnquoteSplicing _) true]
+        [_ false]))
+      (native-fallback-opened "template-node:with")
+      (match (ast.ast-resource-binding-list-get
+        bindings
+        0
+        (ast.ast-resource-binding-fallback))
+        [(Binding name init cleanup move-aware?)
+          (let
+            [spec : EmbeddedNativeTemplateOpSpec
+              (native-name-op-spec
+                context
+                (tlci_core.tlci-host-callback-name expr-var)
+                name)]
+            [slot-text : String (string.int->string slot)]
+            (if (string.eq spec.op "")
+              (native-fallback-opened "template-node:with")
+              (begin
+                ;; Borrow the first free session slot only while extracting
+                ;; the template-marked Name, before emitting any child ops.
+                (native-template-push!
+                  ops
+                  ops-count
+                  spec.op
+                  spec.arg-a
+                  spec.arg-b
+                  spec.arg-c)
+                (native-push-op!
+                  ops
+                  ops-count
+                  local-set
+                  (string.copy (& slot-text)))
+                (native-push-op! ops ops-count local-expr-var-name slot-text)
+                (native-op-sequence
+                  (native-template-ops context params init ops ops-count)
+                  (native-template-ops context params cleanup ops ops-count)
+                  (native-template-ops context params body-node ops ops-count)
+                  (begin
+                    (native-push-op!
+                      ops
+                      ops-count
+                      expr-resource-scope
+                      (if move-aware?
+                        "1"
+                        "0"))
+                    4)))))]))))
+
 (define (native-template-ops-inner
   [context : (& context TlciNativeSourceContext)]
   [params : (& params ast.AstMacroParamList)]
@@ -1441,6 +1507,16 @@
               (begin
                 (native-push-op! ops ops-count expr-let)
                 2))])]
+      [(WithResource resource-node)
+        (match resource-node
+          [(WithResource bindings body)
+            (native-template-resource-ops
+              context
+              params
+              bindings
+              body
+              ops
+              ops-count)])]
       [(Lambda lambda-node)
         (match lambda-node
           [(Lambda lambda-params maybe-ret body)

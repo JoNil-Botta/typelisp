@@ -46008,6 +46008,9 @@
               [(NoLabel) default-label])))))
     (ir.CompilerIrSwitchCaseSeq slots count)))
 
+;; The trap keeps the Unit-typed `Call tl_oob_abort; Jump self` shape (not a
+;; never-typed call ending the block): compiler-backend-total-switch-trap-instrs?
+;; matches exactly this pair to recognise and drop the dead trap.
 (define (opt-switch-total-enum-trap-block [label : i64] [dst : i64]) : ir.CompilerIrBlock
   (Block
     label
@@ -92757,7 +92760,31 @@
               [_ unit]))
           (and (>= geps 1) (= (array-ref uses dst) (+ geps 1)))))]))
 
+(define (opt-bg-abort-block? [block : (& block ir.CompilerIrBlock)]) : bool
+  (match block
+    [(Block _ instrs)
+      (let
+        [count : i64 (ir.compiler-ir-instr-seq-count instrs)]
+        (and
+          (> count 0)
+          (match (ir.compiler-ir-instr-seq-borrow instrs (- count 1))
+            [(Call _ name _ ty)
+              (and
+                (ir.compiler-ir-runtime-control-flow-id? name)
+                (match (& ty)
+                  [(ast.AstType.Never) true]
+                  [_ false]))]
+            [_ false])))]))
+
+;; Edges into a block that ends in a never-typed runtime abort call
+;; (tl_oob_abort, tl_shift_abort, ...) are not counted. Lowering ends such a
+;; block at the abort; before it did, the block jumped back into the loop and
+;; was no exit, so skipping it keeps the count the loop had then. The one
+;; exception is an or-pattern's trap, which was `abort; jump self` and so
+;; counted as an exit; it is unreachable, so not counting it changes nothing.
+;; Other noreturn callees such as `panic` were exits before and still count.
 (define (opt-bg-loop-exit-count
+  [blocks : (& blocks ir.CompilerIrBlockList)]
   [index : (& index OptCfgIndex)]
   [body : (& body OptLoopBody)]) : i64
   (let
@@ -92768,12 +92795,15 @@
         [succs : OptLabelSet
           (opt-cfg-index-successors index (opt-label-ref labels cursor))]
         (for [scursor (iterator.range 0 (opt-label-count succs))]
-          (unless
-            (opt-loop-body-label-member?
-              body
-              index
-              (opt-label-ref succs scursor))
-            (+= exits 1)))))
+          (let
+            [succ : i64 (opt-label-ref succs scursor)]
+            (unless
+              (or
+                (opt-loop-body-label-member? body index succ)
+                (match (opt-cfg-index-find-block-in blocks index succ)
+                  [(Some block) (opt-bg-abort-block? block)]
+                  [(No) false]))
+              (+= exits 1))))))
     exits))
 
 (define (opt-bg-best-start
@@ -93158,7 +93188,7 @@
                     (OptBgPlanCfg
                       pre
                       false
-                      (= (opt-bg-loop-exit-count index (& body)) 1))
+                      (= (opt-bg-loop-exit-count blocks index (& body)) 1))
                     (& body)
                     analysis
                     cur))))])))
@@ -93463,7 +93493,9 @@
                   (opt-bg-body-would-plan?
                     (ir.compiler-ir-block-list-view walked-blocks)
                     (& body)
-                    (= (opt-bg-loop-exit-count (& context.index) (& body)) 1)
+                    (=
+                      (opt-bg-loop-exit-count blocks (& context.index) (& body))
+                      1)
                     analysis)))
               (match (opt-loop-preheaders-synthesize-loop
                 (owned_view.compiler-owned-reference-shared-view blocks)

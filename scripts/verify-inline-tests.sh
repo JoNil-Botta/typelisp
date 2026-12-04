@@ -123,9 +123,8 @@ show_streams() {
 # `tests/integration/`, `tools/`, and `examples/` sources are grouped into
 # combined chunks (`<dir>/chunk-NNN.combined`) so each chunk compiles its
 # shared module closure once and executes every source in its own fresh
-# subprocess. Remaining standalone sources (explicit `(module ...)`, generated
-# module imports, and non-stdlib/local imports) use the single-file LPT batch
-# planner.
+# subprocess. Remaining standalone sources (explicit `(module ...)` and
+# non-stdlib/local imports) use the single-file LPT batch planner.
 inline_test_plan_chunks() {
     _plan_sources=$1
     _plan_dir=$2
@@ -168,7 +167,7 @@ inline_test_plan_chunks() {
             }
             return resolved_modules[mod] = ""
         }
-        function scan_file(path,    line, n, mod, dep, name, i, in_str, ch, esc, k, len) {
+        function scan_file(path,    line, n, mod, dep, name, i, in_str, ch, esc, k, len, gen) {
             if (path in scanned) return
             scanned[path] = 1
             n = 0
@@ -176,7 +175,6 @@ inline_test_plan_chunks() {
             sdef_cnt[path] = 0
             edef_cnt[path] = 0
             has_explicit_mod[path] = 0
-            has_gen_import[path] = 0
             has_local_import[path] = 0
             in_str = 0
             while ((getline line < path) > 0) {
@@ -203,9 +201,10 @@ inline_test_plan_chunks() {
                         }
                     }
                     if (line ~ /^[[:space:]]*(\(cfg[[:space:]]+[^()]+[[:space:]]+)?\(import[[:space:]]+/) {
-                        if (line ~ /^[[:space:]]*(\(cfg[[:space:]]+[^()]+[[:space:]]+)?\(import[[:space:]]+\(/) {
-                            has_gen_import[path] = 1
-                        }
+                        # A generated import `(import (alias.template ...))`
+                        # names a template through an import alias, not a
+                        # local module; the import of that module is scanned.
+                        gen = (line ~ /^[[:space:]]*(\(cfg[[:space:]]+[^()]+[[:space:]]+)?\(import[[:space:]]+\(/)
                         mod = line
                         sub(/^[[:space:]]*(\(cfg[[:space:]]+[^()]+[[:space:]]+)?\(import[[:space:]]+\(?/, "", mod)
                         sub(/[[:space:]\)\r].*/, "", mod)
@@ -215,7 +214,7 @@ inline_test_plan_chunks() {
                                 deg[path]++
                                 edge[path, deg[path]] = dep
                             }
-                            if (mod !~ /^stdlib(\.|$)/) {
+                            if (!gen && mod !~ /^stdlib(\.|$)/) {
                                 has_local_import[path] = 1
                             }
                         }
@@ -504,7 +503,17 @@ inline_test_plan_chunks() {
                     } else {
                         light_files[++nlight] = f
                     }
-                } else if (f ~ /^(tests\/inline|tests\/integration|tools|examples)\// && !has_explicit_mod[f] && !has_gen_import[f] && !has_local_import[f] && !imports_src[f]) {
+                } else if (f ~ /^(tests\/inline|tests\/integration|tools|examples)\// && !has_explicit_mod[f] && !has_local_import[f] && !imports_src[f] && f != "tests/inline/vector_macro_i64.tl" && f != "tests/inline/vector_macro_mixed_generated_imports.tl") {
+                    # Held out until their bugs are fixed, since either one
+                    # makes its whole chunk fall back to single-file mode:
+                    # - vector_macro_i64.tl (#10633): combined with
+                    #   examples/arena_lifetimes.tl or
+                    #   tests/inline/process_borrowed_imported_layout.tl its
+                    #   prebuilt push! fails with a stale-image E0502.
+                    # - vector_macro_mixed_generated_imports.tl: after
+                    #   vector_core_capabilities.tl (also on main, order
+                    #   dependent) its bare Vec resolves to another i64
+                    #   vector instance (E0206).
                     plain_combined_files[++nplain_combined] = f
                 } else {
                     plain_files[++nplain] = f
@@ -881,6 +890,8 @@ inline_test_self_test_chunks() {
     printf '(import (vector.vector i64) as iv)\n(test g1 unit)\n' > "$_comb_dir/tests/inline/gen.tl"
     printf '(import local_sibling)\n(test l1 unit)\n' > "$_comb_dir/tests/integration/loc.tl"
     printf '(import a)\n(test ts1 unit)\n' > "$_comb_dir/tools/src_imp.tl"
+    printf '(import stdlib.test)\n(test vm1 unit)\n' > "$_comb_dir/tests/inline/vector_macro_i64.tl"
+    printf '(import stdlib.test)\n(test vm2 unit)\n' > "$_comb_dir/tests/inline/vector_macro_mixed_generated_imports.tl"
     (
         cd "$_comb_dir" || exit 1
         printf '%s\n' \
@@ -888,6 +899,7 @@ inline_test_self_test_chunks() {
             stdlib/s1.tl stdlib/s2.tl \
             tests/inline/p1.tl tests/integration/p2.tl tools/p3.tl examples/p4.tl \
             tests/inline/mod.tl tests/inline/gen.tl tests/integration/loc.tl tools/src_imp.tl \
+            tests/inline/vector_macro_i64.tl tests/inline/vector_macro_mixed_generated_imports.tl \
             > discovered.txt
         INLINE_TEST_COMBINED_LIGHT_CHUNKS=1
         inline_test_plan_chunks discovered.txt "$_comb_dir" "$_comb_dir/queue"
@@ -900,9 +912,9 @@ inline_test_self_test_chunks() {
         [ ! -f "$_comb_dir/chunk-003.no-prebuilt-stdlib" ] ||
         [ -f "$_comb_dir/chunk-004.combined" ] ||
         [ -f "$_comb_dir/chunk-005.list" ] ||
-        [ "$(LC_ALL=C sort "$_comb_dir/chunk-002.list")" != "$(printf '%s\n' examples/p4.tl tests/inline/p1.tl tests/integration/p2.tl tools/p3.tl)" ] ||
-        [ "$(LC_ALL=C sort "$_comb_dir/chunk-004.list")" != "$(printf '%s\n' tests/inline/gen.tl tests/inline/mod.tl tests/integration/loc.tl tools/src_imp.tl)" ] ||
-        [ "$(cat "$_comb_dir"/chunk-*.list | LC_ALL=C sort)" != "$(printf '%s\n' examples/p4.tl src/a.tl src/b.tl src/c.tl stdlib/s1.tl stdlib/s2.tl tests/inline/gen.tl tests/inline/mod.tl tests/inline/p1.tl tests/integration/loc.tl tests/integration/p2.tl tools/p3.tl tools/src_imp.tl)" ]; then
+        [ "$(LC_ALL=C sort "$_comb_dir/chunk-002.list")" != "$(printf '%s\n' examples/p4.tl tests/inline/gen.tl tests/inline/p1.tl tests/integration/p2.tl tools/p3.tl)" ] ||
+        [ "$(LC_ALL=C sort "$_comb_dir/chunk-004.list")" != "$(printf '%s\n' tests/inline/mod.tl tests/inline/vector_macro_i64.tl tests/inline/vector_macro_mixed_generated_imports.tl tests/integration/loc.tl tools/src_imp.tl)" ] ||
+        [ "$(cat "$_comb_dir"/chunk-*.list | LC_ALL=C sort)" != "$(printf '%s\n' examples/p4.tl src/a.tl src/b.tl src/c.tl stdlib/s1.tl stdlib/s2.tl tests/inline/gen.tl tests/inline/mod.tl tests/inline/p1.tl tests/inline/vector_macro_i64.tl tests/inline/vector_macro_mixed_generated_imports.tl tests/integration/loc.tl tests/integration/p2.tl tools/p3.tl tools/src_imp.tl)" ]; then
         echo "inline test chunk self-test: combined chunk planner did not group and partition sources" >&2
         exit 1
     fi

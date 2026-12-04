@@ -100,6 +100,24 @@ file sha512.tl
                 1))])])))
 end-file
 
+file kh_hmac.tl
+(import stdlib.crypto_known_hosts_hmac_sha1 as hashed)
+(import stdlib.crypto_secret as secret)
+(import stdlib.ssh_known_hosts_parse as known)
+
+(define (main) : i64
+  (let
+    [limits : known.KnownHostsLimits (known.default-limits)]
+    [identity : known.KnownHostsIdentity
+      (known.KnownHostsIdentity "example.com" (known.KnownHostsHostName) 22)]
+    (with
+      ([salt (secret.fixed-zero (secret.Secret20)) secret.close-fixed]
+        [expected (secret.fixed-zero (secret.Secret20)) secret.close-fixed])
+      (match (hashed.matches (& identity) (& limits) (& salt) (& expected))
+        [(hashed.KnownHostsHashMatch false) 42]
+        [_ 1]))))
+end-file
+
 # ------------------------------------------------------------------ SHA-1
 
 case sha1-core-deps
@@ -275,3 +293,57 @@ case sha512-opt2-repeatable
 source {{work}}/sha512.tl
 repeatable
 assemble
+
+# ------------------------------------------- known_hosts HMAC-SHA1 (leaf)
+# crypto_known_hosts_hmac_sha1.tl on both targets. evaluate-pointer keeps its
+# three scratch owners (pad, inner, computed) and closes, so wipes, each of
+# them. At opt2 the 20-byte OR-of-XOR compare is inlined and its result meets
+# exactly one test against zero; at opt1 the shared compare helper stays
+# branch-free apart from its public index exit. Gate: --only 'kh-hmac-*'.
+
+case kh-hmac-sha1-core-deps
+do none
+in file stdlib/crypto_known_hosts_hmac_sha1.tl
+narrow tl-code
+contains (secret.difference-bits
+not-match \(extern|\(import[[:space:]]+stdlib\.(ffi|runtime)
+
+case kh-hmac-sha1-opt1-shape
+source {{work}}/kh_hmac.tl
+target linux-x86_64 windows-x86_64
+opt 1
+assemble
+in fn _tl_stdlib_crypto_known_hosts_hmac_sha1_stdlib_crypto_known_hosts_hmac_sha1_evaluate_pointer
+contains $20
+count = 3 ^[[:space:]]+call _tl_stdlib_crypto_secret_stdlib_crypto_secret_fixed_zero$
+count = 2 ^[[:space:]]+call _tl_stdlib_crypto_known_hosts_hmac_sha1_stdlib_crypto_known_hosts_hmac_sha1_digest_pass_bang$
+count = 1 ^[[:space:]]+call _tl_stdlib_crypto_secret_stdlib_crypto_secret_difference_bits$
+count = 3 ^[[:space:]]+call _tl_stdlib_crypto_secret_stdlib_crypto_secret_close_fixed$
+count = 1 ^[[:space:]]+test[bwlq][[:space:]]
+order call _tl_stdlib_crypto_secret_stdlib_crypto_secret_difference_bits || call _tl_stdlib_crypto_secret_stdlib_crypto_secret_close_fixed
+not-match ^[[:space:]]+cmov[a-z]+
+in fn _tl_stdlib_crypto_secret_stdlib_crypto_secret_difference_bits
+count = 1 ^[[:space:]]+j(a|ae|b|be|c|e|g|ge|l|le|nc|ne|ns|nz|o|no|p|np|s|z)[[:space:]]
+match ^[[:space:]]+xorb [^,]+, %[a-z0-9]+$
+match ^[[:space:]]+orq [^,]+, [^,]+$
+metric backward-branches >= 1
+not-match ^[[:space:]]+(set[a-z]+|cmov[a-z]+|call|loop[a-z]*)
+
+case kh-hmac-sha1-opt2-shape
+source {{work}}/kh_hmac.tl
+target linux-x86_64 windows-x86_64
+opt 2
+assemble
+repeatable
+in fn _tl_stdlib_crypto_known_hosts_hmac_sha1_stdlib_crypto_known_hosts_hmac_sha1_evaluate_pointer
+not-match ^[[:space:]]+(call|jmp) _tl_stdlib_crypto_secret_stdlib_crypto_secret_difference_bits$
+count = 3 ^[[:space:]]+call _tl_stdlib_crypto_secret_stdlib_crypto_secret_fixed_zero$
+count = 3 ^[[:space:]]+call _tl_stdlib_crypto_secret_stdlib_crypto_secret_(close_fixed|storage_close)$
+contains $20
+count >= 4 ^[[:space:]]+xorb %[a-z0-9]+, %[a-z0-9]+$
+count >= 4 ^[[:space:]]+orq %[a-z0-9]+, %[a-z0-9]+$
+count = 1 ^[[:space:]]+test[bwlq][[:space:]]
+after ^[[:space:]]+testq %[a-z0-9]+, %[a-z0-9]+$
+next-line ^[[:space:]]+j(e|ne)[[:space:]]
+count = 9 ^[[:space:]]+j(a|ae|b|be|c|e|g|ge|l|le|nc|ne|ns|nz|o|no|p|np|s|z)[[:space:]]
+not-match ^[[:space:]]+(set[a-z]+|cmov[a-z]+)

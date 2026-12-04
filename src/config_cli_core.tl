@@ -1,7 +1,10 @@
 ;; Explain a build using the same manifest, profile and compile option resolver.
 (import lint_core)
+(import cli_event_core as events)
+(import compiler_ast_types as ast)
 (import lint_config_core as lint_config)
 (import lint_config_schema as lint_schema)
+(import lint_baseline_cli as baseline)
 (import lint_policy_core as lint_policy)
 (import build_cli_core as build)
 (import build_run_core as build_run)
@@ -778,6 +781,28 @@
   (let
     [code : diag.CompilerCommandDiagnosticCode
       (diag.compiler-diagnostic-package-code ManifestValidation)]
+    (when
+      (events.machine?)
+      (if (> origin.start-line 0)
+        (diag.compiler-diagnostic-emit!
+          (&
+            (diag.compiler-diagnostic-package
+              ManifestValidation
+              (diag.compiler-diagnostic-from-ast-span
+                (config-redact (& origin.path) false)
+                (ast.ast-source-span
+                  origin.start-line
+                  origin.start-column
+                  origin.end-line
+                  origin.end-column)
+                (config-redact message false))))
+          "config")
+        (events.report-error
+          (str_cat.str-cat
+            (config-lint-origin-text origin)
+            ": "
+            (config-redact message false))))
+      (return unit))
     (io.print-error
       (str_cat.str-cat
         "error["
@@ -786,6 +811,30 @@
         (config-lint-origin-text origin)
         ": "
         (config-redact message false)))))
+
+(define (config-report-lint-errors
+  [structured : bool]
+  [resolved : (& lint_config.ResolvedLintConfig)]) : bool
+  (when
+    (and
+      structured
+      (> (+ resolved.errors.len resolved.policy.diagnostics.len) 0))
+    (events.enable! false))
+  (for [i (iterator.range 0 resolved.errors.len)]
+    (config-lint-error
+      (& (array-ref resolved.errors.slots i).origin)
+      (match (array-ref resolved.errors.slots i).kind
+        [(MissingBaseline)
+          (str_cat.str-cat
+            (string.copy (& (array-ref resolved.errors.slots i).message))
+            ": "
+            (config-redact (& resolved.baseline.logical) false))]
+        [_ (string.copy (& (array-ref resolved.errors.slots i).message))])))
+  (for [i (iterator.range 0 resolved.policy.diagnostics.len)]
+    (config-lint-error
+      (& (array-ref resolved.policy.diagnostics.slots i).origin)
+      (& (array-ref resolved.policy.diagnostics.slots i).message)))
+  (> (+ resolved.errors.len resolved.policy.diagnostics.len) 0))
 
 (define (config-lint-level [level : (& lint_core.LintLevel)]) : json.Json
   (json.JsonString
@@ -803,17 +852,7 @@
   (let
     [output : ConfigOutput (ConfigOutput structured (jvec.new) (jvec.new))]
     [directory : String (load.compiler-load-dirname (& resolved.manifest))]
-    (for [i (iterator.range 0 resolved.errors.len)]
-      (let
-        [problem (& (array-ref resolved.errors.slots i))]
-        (config-lint-error (& problem.origin) (& problem.message))))
-    (for [i (iterator.range 0 resolved.policy.diagnostics.len)]
-      (let
-        [problem (& (array-ref resolved.policy.diagnostics.slots i))]
-        (config-lint-error (& problem.origin) (& problem.message))))
-    (when
-      (> (+ resolved.errors.len resolved.policy.diagnostics.len) 0)
-      (return 1))
+    (when (config-report-lint-errors structured (& resolved)) (return 1))
     (unless
       structured
       (io.print-format "lint ({})\n" (string.copy (& context))))
@@ -1065,10 +1104,46 @@
     (config-emit-document "build" output context verbose)
     0))
 
+(define (config-show-command-error [structured : bool] [message : (& str)]) : i64
+  (when structured (events.enable! false))
+  (events.report-error message)
+  1)
+
+(define (config-lint-json-requested? [args : (& cli.CliArgs)] [start : i64]) : bool
+  ;; Parsing can fail before the output flags. Skip operands using the same
+  ;; option schema so a path named --lint or --format cannot change the mode.
+  (let
+    [index start]
+    [lint false]
+    [format : String ""]
+    (while (< index args.count)
+      (let
+        [arg (cli.cli-args-at args index)]
+        (when (string.eq (& arg) "--") (break))
+        (match (cli.cli-option-lookup (& args.specs) (& arg))
+          [(Found name arity)
+            (when (string.eq (& name) "--lint") (set! lint true))
+            (when
+              (and
+                (string.eq (& name) "--format")
+                (string.eq (& format) "")
+                (< (+ index 1) args.count))
+              (set! format (cli.cli-args-at args (+ index 1))))
+            ;; The parser never takes a flag as a --profile value, so the
+            ;; scan must not consume one either.
+            (if (and
+              (cli.cli-option-rejects-flag-value? (& name))
+              (< (+ index 1) args.count)
+              (cli.cli-flag? (& (cli.cli-args-at args (+ index 1)))))
+              (+= index 1)
+              (+= index (+ arity 1)))]
+          [(None) (+= index 1)])))
+    (and lint (string.eq (& format) "json"))))
+
 (define (config-run-from [start : i64] [count : i64]) : i64
   (unless
     (and (< start count) (string.eq (io.arg start) "show"))
-    (io.print-error "config: expected 'show'")
+    (events.report-error "config: expected 'show'")
     (return 1))
   (let
     [args : cli.CliArgs
@@ -1078,7 +1153,7 @@
           (build.build-package-cli-options)
           " "
           (build.build-link-cli-options)
-          " --format <human|json> --verbose --deps-only --lint --deprecated-string-concat --redundant-function-name --redundant-begin --name-case --noncanonical-boolean-expression --identical-if-branches --check")
+          " --format <human|json> --verbose --deps-only --lint --deprecated-string-concat --redundant-function-name --redundant-begin --name-case --noncanonical-boolean-expression --identical-if-branches --check --baseline <file> --generate-baseline <file> --baseline-ratchet <report|stale>")
         (+ start 1)
         count)]
     [options : cli.CliCompileOptions (cli.cli-compile-options)]
@@ -1089,16 +1164,8 @@
     [deps-only : bool false]
     [format : String ""]
     [lint : bool false]
-    [flags : lint_config.LintCompatibility
-      (lint_config.LintCompatibility
-        false
-        false
-        false
-        false
-        false
-        false
-        false
-        (lint_config.CliBaseline Inherit Unspecified))]
+    [baseline-options (baseline.options)]
+    [flags : lint_config.LintCompatibility (lint_config.lint-compatibility)]
     [verbose : bool false]
     [link : build_run.SourceToolLinkInputs
       (build_run.source-tool-link-inputs-empty)]
@@ -1118,18 +1185,8 @@
             (or (string.eq (& format) "human") (string.eq (& format) "json"))
             (cli.cli-args-fail! (&mut args) "--format must be human or json"))]
         [(string.eq (& args.name) "--lint") (set! lint true)]
-        [(string.eq (& args.name) "--deprecated-string-concat")
-          (set! flags.deprecated-string-concat true)]
-        [(string.eq (& args.name) "--redundant-function-name")
-          (set! flags.redundant-function-name true)]
-        [(string.eq (& args.name) "--redundant-begin")
-          (set! flags.redundant-begin true)]
-        [(string.eq (& args.name) "--name-case") (set! flags.name-case true)]
-        [(string.eq (& args.name) "--noncanonical-boolean-expression")
-          (set! flags.noncanonical-boolean-expression true)]
-        [(string.eq (& args.name) "--identical-if-branches")
-          (set! flags.identical-if-branches true)]
-        [(string.eq (& args.name) "--check") (set! flags.check true)]
+        [(baseline.option! (&mut baseline-options) (&mut args)) unit]
+        [(lint_config.compatibility-option! (&mut flags) (& args.name)) unit]
         [(string.eq (& args.name) "--verbose") (set! verbose true)]
         [(string.eq (& args.name) "--deps-only") (set! deps-only true)]
         [(string.eq (& args.name) "--manifest-path")
@@ -1159,6 +1216,12 @@
           (cli.cli-args-fail! (&mut args) "unknown option")]
         [(string.eq (& source) "") (set! source (string.copy (& args.arg)))]
         [else (cli.cli-args-fail! (&mut args) "accepts only one source file")]))
+    (when
+      args.failed
+      (return
+        (config-show-command-error
+          (config-lint-json-requested? (& args) (+ start 1))
+          (& args.error))))
     (unless
       (string.eq (& source) "")
       (cli.cli-option-validate-target-cfg! (&mut args) (& options) true))
@@ -1172,9 +1235,18 @@
           flags.name-case
           flags.noncanonical-boolean-expression
           flags.identical-if-branches
-          flags.check))
+          flags.check
+          (not (string.eq (& baseline-options.path) ""))
+          (not (string.eq (& baseline-options.ratchet) ""))))
       (cli.cli-args-fail! (&mut args) "lint options require --lint"))
-    (when args.failed (io.print-error args.error) (return 1))
+    (baseline.validate-override! (& baseline-options) (&mut args))
+    (set! flags.baseline (baseline.override (& baseline-options)))
+    (when
+      args.failed
+      (return
+        (config-show-command-error
+          (and lint (string.eq (& format) "json"))
+          (& args.error))))
     (let
       [structured : bool (string.eq (& format) "json")]
       [explicit-manifest : bool (not (string.eq (& manifest-path) ""))]
@@ -1184,10 +1256,9 @@
           deps-only
           options.has-profile
           (not (string.eq (& lock) "default")))
-          (begin
-            (io.print-error
-              "config show: cannot combine a source file with package options")
-            1)
+          (config-show-command-error
+            (and structured lint)
+            "config show: cannot combine a source file with package options")
           (config-show
             (load.compiler-resolve-source-config (& options))
             (& options)
@@ -1207,23 +1278,34 @@
         (if (or
           (not (string.eq (& out-path) ""))
           (> (array-length link.origins.kinds.slots) 0))
-          (begin
-            (io.print-error
-              "config show: output and native link options require a source file")
-            1)
+          (config-show-command-error
+            (and structured lint)
+            "config show: output and native link options require a source file")
           (match (load.compiler-load-select-manifest-path
             manifest-path
             explicit-manifest)
             [(CompilerLoadNoPath)
-              (io.print-error
+              (config-show-command-error
+                (and structured lint)
                 (load.compiler-load-render-package-diagnostic
                   (load.compiler-load-missing-package-manifest-diagnostic
-                    "could not find typelisp.pkg from '.' or any parent directory")))
-              1]
+                    "could not find typelisp.pkg from '.' or any parent directory")))]
             [(CompilerLoadSomePath path)
               (match (load.compiler-load-read-manifest (& path))
                 [(Err diagnostic)
-                  (io.print-error
+                  (when (and structured lint) (events.enable! false))
+                  (when
+                    (events.machine?)
+                    (let
+                      [safe
+                        (diag.clone-compiler-diagnostic (& (deref diagnostic)))]
+                      (set! safe.primary.path (config-redact (& path) false))
+                      (set!
+                        safe.message
+                        (config-manifest-error-detail (& safe.message) (& path)))
+                      (diag.compiler-diagnostic-emit! (& safe) "config"))
+                    (return 1))
+                  (events.report-error
                     (str_cat.str-cat
                       "error["
                       (diag.compiler-diagnostic-code-or-empty
@@ -1260,11 +1342,29 @@
                         (build_run.source-tool-backend-target
                           (target_cfg.clone-compiler-target-cfg
                             (& resolved.values.target))))]
-                    (unless
-                      (build_run.source-tool-validate-package-target-cfg
-                        (& path)
-                        (& resolved.values))
-                      (return 1))
+                    (match (load.compiler-resolved-target-cfg-conflict
+                      (& resolved.values))
+                      [(None) unit]
+                      [(OpposingAlias alias target required-target)
+                        (when (and structured lint) (events.enable! false))
+                        (let
+                          [diagnostic
+                            (load.compiler-package-target-cfg-diagnostic
+                              (& path)
+                              alias
+                              target
+                              required-target)]
+                          (if (events.machine?)
+                            (begin
+                              (set!
+                                diagnostic.primary.path
+                                (config-redact (& path) false))
+                              (diag.compiler-diagnostic-emit!
+                                (& diagnostic)
+                                "config"))
+                            (build_run.source-tool-report-package-diagnostic
+                              diagnostic)))
+                        (return 1)])
                     (config-show
                       resolved
                       (& options)

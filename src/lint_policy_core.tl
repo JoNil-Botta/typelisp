@@ -1209,6 +1209,13 @@
 (define (lint-policy-level-enabled? [level : lint_core.LintLevel]) : bool
   (> (lint_core.lint-level-rank level) 0))
 
+(define (lint-policy-rule-level
+  [decisions : (& LintPolicyDecisions)]
+  [rule-id : (& str)]) : lint_core.LintLevel
+  (match (lint-policy-decision-find-from decisions rule-id)
+    [(Found decision) decision.level]
+    [(NotFound) Allow]))
+
 (define (lint-policy-rule-enabled?
   [resolution : (& resolution LintPolicyResolution)]
   [rule-id : (& rule-id str)]) : bool

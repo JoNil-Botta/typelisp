@@ -1193,13 +1193,6 @@
         "target/lint_unsafe_surface/safe.tl"
         (lint_svec.new)
         true
-        false
-        false
-        false
-        false
-        false
-        false
-        false
         (& (lint_driver.selfhost-lint-default-invocation true)))]
     [safe-parses : i64
       (driver_tests.selfhost-lint-unsafe-surface-cache-parse-count)]
@@ -1212,13 +1205,6 @@
         "target/lint_unsafe_surface/shadow.tl"
         (lint_svec.new)
         false
-        false
-        false
-        false
-        false
-        false
-        false
-        false
         (& (lint_driver.selfhost-lint-default-invocation true)))]
     [shadow-fallbacks : i64
       (driver_tests.selfhost-lint-unused-unsafe-fallback-count)]
@@ -1229,13 +1215,6 @@
         "target/lint_unsafe_surface/macro.tl"
         (lint_svec.new)
         true
-        false
-        false
-        false
-        false
-        false
-        false
-        false
         (& (lint_driver.selfhost-lint-default-invocation true)))]
     [macro-fallbacks : i64
       (driver_tests.selfhost-lint-unused-unsafe-fallback-count)]
@@ -1246,13 +1225,6 @@
         "target/lint_unsafe_surface/local_value.tl"
         (lint_svec.new)
         true
-        false
-        false
-        false
-        false
-        false
-        false
-        false
         (& (lint_driver.selfhost-lint-default-invocation true)))]
     [local-value-fallbacks : i64
       (driver_tests.selfhost-lint-unused-unsafe-fallback-count)]
@@ -1262,13 +1234,6 @@
       (lint_driver.selfhost-lint-run-file-in-scratch
         "target/lint_unsafe_surface/callable_value.tl"
         (lint_svec.new)
-        false
-        false
-        false
-        false
-        false
-        false
-        false
         false
         (& (lint_driver.selfhost-lint-default-invocation true)))]
     [callable-value-fallbacks : i64
@@ -1280,13 +1245,6 @@
         "target/lint_unsafe_surface/legacy.tl"
         (lint_svec.new)
         false
-        false
-        false
-        false
-        false
-        false
-        false
-        false
         (& (lint_driver.selfhost-lint-default-invocation true)))]
     [dotted-fallbacks : i64
       (driver_tests.selfhost-lint-unused-unsafe-fallback-count)]
@@ -1297,13 +1255,6 @@
         "target/lint_unsafe_surface/raw_field.tl"
         (lint_svec.new)
         true
-        false
-        false
-        false
-        false
-        false
-        false
-        false
         (& (lint_driver.selfhost-lint-default-invocation true)))]
     [raw-field-fallbacks : i64
       (driver_tests.selfhost-lint-unused-unsafe-fallback-count)]
@@ -1337,13 +1288,6 @@
         "target/lint_unsafe_surface/type_error.tl"
         (lint_svec.new)
         false
-        false
-        false
-        false
-        false
-        false
-        false
-        false
         (& (lint_driver.selfhost-lint-default-invocation true)))]
     [batch-macro-status : i64
       (let
@@ -1352,13 +1296,6 @@
           smoke-paths
           (lint_svec.new)
           true
-          false
-          false
-          false
-          false
-          false
-          false
-          false
           false
           0
           (& (lint_driver.selfhost-lint-default-invocation true))))]
@@ -1370,13 +1307,6 @@
           (lint_svec.new)
           (& (lint_driver.SelfhostLintCheckContext.FileContext))
           true
-          false
-          false
-          false
-          false
-          false
-          false
-          false
           (lint_driver.selfhost-lint-dead-decls-with-capacity 0)
           false
           0
@@ -1389,13 +1319,6 @@
           (lint_svec.new)
           false
           false
-          false
-          false
-          false
-          false
-          false
-          false
-          false
           0
           (& (lint_driver.selfhost-lint-default-invocation true))))]
     [package-error-status : i64
@@ -1405,13 +1328,6 @@
           smoke-paths
           (lint_svec.new)
           (& (lint_driver.SelfhostLintCheckContext.FileContext))
-          false
-          false
-          false
-          false
-          false
-          false
-          false
           false
           (lint_driver.selfhost-lint-dead-decls-with-capacity 0)
           false
@@ -1423,13 +1339,6 @@
         (lint_driver.selfhost-lint-files
           smoke-paths
           (lint_svec.new)
-          false
-          false
-          false
-          false
-          false
-          false
-          false
           false
           false
           0
@@ -1530,26 +1439,12 @@
         "target/lint_unsafe_surface/arena_effect.tl"
         (lint_svec.new)
         true
-        false
-        false
-        false
-        false
-        false
-        false
-        false
         (& (lint_driver.selfhost-lint-default-invocation true)))]
     [required-again : i64
       (lint_driver.selfhost-lint-run-file-in-scratch
         "target/lint_unsafe_surface/arena_effect_again.tl"
         (lint_svec.new)
         true
-        false
-        false
-        false
-        false
-        false
-        false
-        false
         (& (lint_driver.selfhost-lint-default-invocation true)))]
     [required-fallbacks : i64
       (driver_tests.selfhost-lint-unused-unsafe-fallback-count)]
@@ -1562,26 +1457,12 @@
         "target/lint_unsafe_surface/arena_lookalike.tl"
         (lint_svec.new)
         true
-        false
-        false
-        false
-        false
-        false
-        false
-        false
         (& (lint_driver.selfhost-lint-default-invocation true)))]
     [local : i64
       (lint_driver.selfhost-lint-run-file-in-scratch
         "target/lint_unsafe_surface/arena_local.tl"
         (lint_svec.new)
         true
-        false
-        false
-        false
-        false
-        false
-        false
-        false
         (& (lint_driver.selfhost-lint-default-invocation true)))]
     [known-fallbacks : i64
       (driver_tests.selfhost-lint-unused-unsafe-fallback-count)]
@@ -1590,13 +1471,6 @@
         "target/lint_unsafe_surface/arena_moduleless.tl"
         (lint_svec.new)
         true
-        false
-        false
-        false
-        false
-        false
-        false
-        false
         (& (lint_driver.selfhost-lint-default-invocation true)))]
     [moduleless-fallbacks : i64
       (driver_tests.selfhost-lint-unused-unsafe-fallback-count)]

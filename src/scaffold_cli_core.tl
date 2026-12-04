@@ -45,7 +45,11 @@
 
 ;; The `typelisp.pkg` manifest text, matching the `(package ...)` form parsed by
 ;; compiler_load.tl: name, version, kind ("bin"|"staticlib"), and entry path.
-(define (scaffold-manifest [name : (& str)] [kind : (& str)] [entry : (& str)])
+(define (scaffold-manifest
+  [name : (& str)]
+  [kind : (& str)]
+  [entry : (& str)]
+  [lint-policy : bool])
   (:cold) : String
   (str_cat.str-cat
     "(package (name \""
@@ -54,11 +58,15 @@
     (string.copy kind)
     "\") (entry \""
     (string.copy entry)
-    "\"))\n"))
+    "\")"
+    (if lint-policy
+      "\n  (lint (rule redundant-begin deny))"
+      "")
+    ")\n"))
 
 (define (scaffold-bin-source)
   (:cold) : String
-  "(import stdlib.io)\n(cfg test (import stdlib.test))\n\n(define (answer) : i64\n  42)\n\n(test answer-is-42 (test.assert-i64-eq (answer) 42 \"answer should be 42\"))\n\n(define (main) : i64\n  (begin\n    (io.print-format \"{}\" \"Hello, TypeLisp!\\n\")\n    0))")
+  "(import stdlib.io)\n(cfg test (import stdlib.test))\n\n(define (answer) : i64\n  42)\n\n(test answer-is-42 (test.assert-i64-eq (answer) 42 \"answer should be 42\"))\n\n(define (main) : i64\n  (io.print-format \"{}\" \"Hello, TypeLisp!\\n\")\n  0)")
 
 (define (scaffold-lib-source)
   (:cold) : String
@@ -71,6 +79,7 @@
   (readme bool)
   (license bool)
   (ci bool)
+  (lint-policy bool)
   (tests bool)
   (dry-run bool)
   (resume bool))
@@ -95,8 +104,9 @@ jobs:
       - shell: bash
         run: |
           set -eu
-          target/toolchain/scripts/fetch-stage0.sh
-          export PATH=\"$PWD/target/toolchain/target/stage0:$PATH\"
+          (cd target/toolchain && scripts/fetch-stage0.sh && target/stage0/typelisp build --release --stdlib-root stdlib)
+          export PATH=\"$PWD/target/toolchain/target/release:$PATH\"
+          export TYPELISP_STDLIB_ROOT=\"$PWD/target/toolchain/stdlib\"
           typelisp check
           typelisp test
           typelisp fmt --check
@@ -126,7 +136,7 @@ PERFORMANCE OF THIS SOFTWARE.
       (scaffold-bin-source))
     (if options.library
       "(define (answer) : i64\n  42)"
-      "(import stdlib.io)\n\n(define (main) : i64\n  (begin\n    (io.print-format \"{}\" \"Hello, TypeLisp!\\n\")\n    0))")))
+      "(import stdlib.io)\n\n(define (main) : i64\n  (io.print-format \"{}\" \"Hello, TypeLisp!\\n\")\n  0)")))
 
 ;; An empty relative path leaves the optional item out. Directory entries
 ;; precede their children. The manifest is the last file published.
@@ -199,7 +209,7 @@ PERFORMANCE OF THIS SOFTWARE.
       (ScaffoldItem
         "typelisp.pkg"
         "package-manifest"
-        (scaffold-manifest (& options.name) kind (& entry))))))
+        (scaffold-manifest (& options.name) kind (& entry) options.lint-policy)))))
 
 (define (scaffold-failure [message : String]) : unit
   (events.report-error (str_cat.str-cat "scaffold: " message "\n")))
@@ -771,7 +781,7 @@ PERFORMANCE OF THIS SOFTWARE.
       result)))
 
 (define (scaffold-cli-options) : String
-  "--lib --name <name> --layout <src|flat> --readme --license <0BSD> --ci <github> --no-tests --dry-run --resume")
+  "--lib --name <name> --layout <src|flat> --readme --license <0BSD> --ci <github> --lint-policy --no-tests --dry-run --resume")
 
 (define (scaffold-dispatch-from [is-init : bool] [idx : i64] [count : i64]) : i64
   (let
@@ -784,11 +794,12 @@ PERFORMANCE OF THIS SOFTWARE.
         idx
         count)]
     [options
-      (ScaffoldOptions "" false false false false false true false false)]
+      (ScaffoldOptions "" false false false false false false true false false)]
     [operand : String ""]
     [explicit-name false]
     (while (cli_option.cli-args-next! (&mut args))
       (cond
+        [(string.eq args.name "--lint-policy") (set! options.lint-policy true)]
         [(string.eq args.name "--lib") (set! options.library true)]
         [(string.eq args.name "--dry-run") (set! options.dry-run true)]
         [(string.eq args.name "--resume") (set! options.resume true)]
@@ -840,7 +851,9 @@ PERFORMANCE OF THIS SOFTWARE.
         (= explicit-name (not (string.eq operand "")))
         (string.eq operand ""))
       (scaffold-failure
-        "usage: new [options] <destination> or init [options] <name>")
+        (if is-init
+          "usage: init [options] (<name> | --name <name>)"
+          "usage: new [options] <destination>"))
       (return 2))
     (let
       [root

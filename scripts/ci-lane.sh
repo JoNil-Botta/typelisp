@@ -5,6 +5,7 @@ set -eu
 #
 #   scripts/ci-lane.sh check
 #   scripts/ci-lane.sh setup LANE
+#   scripts/ci-lane.sh fetch-api ENDPOINT OUT [JQ]
 #   scripts/ci-lane.sh aggregate HOST LANES_RESULT DOWNLOADS JOBS ARTIFACTS DIGESTS OUT
 #
 # check validates the affected-path fragments and checks the assignment
@@ -12,6 +13,10 @@ set -eu
 # exactly one owning lane, every closure duplicate
 # is declared, there are at most two lanes per host, and the self_compile
 # ledger names the job that runs linux-self-compile-measurement.
+#
+# fetch-api writes one complete paginated response to OUT, transformed by JQ.
+# It retries transient HTTP (429, 408, 5xx) and network failures, honoring a
+# Retry-After header, and atomically publishes only a successful JSON document.
 #
 # setup prints a lane job's configuration as KEY=VALUE lines: the gates it
 # owns (for scripts/ci-verify.sh --gates), whether it needs the Linux
@@ -290,6 +295,122 @@ lane_setup() {
         "$1" "$_ls_owned" "$_ls_tools" "$_ls_debug_tools" "$_ls_sde_tools" "$_ls_self_compile" "$_ls_workers"
 }
 
+# fetch-api retries; CI_LANE_API_ATTEMPTS, CI_LANE_API_RETRY_DELAYS and
+# CI_LANE_API_MAX_RETRY_AFTER are overridable so tests never sleep.
+LANE_API_ATTEMPTS=${CI_LANE_API_ATTEMPTS:-5}
+LANE_API_RETRY_DELAYS=${CI_LANE_API_RETRY_DELAYS:-2 4 8 16}
+LANE_API_MAX_RETRY_AFTER=${CI_LANE_API_MAX_RETRY_AFTER:-60}
+
+lane_api_retryable() {
+    _lar_err=$1 _lar_out=$2
+    if grep -Eq '^gh: (.* \(HTTP 429\)|HTTP 429)$' "$_lar_err"; then
+        return 0
+    fi
+    if grep -Eq '^gh: (.* \(HTTP 403\)|HTTP 403)$' "$_lar_err"; then
+        if grep -Eiq \
+            'secondary rate limit|rate limit exceeded|api rate limit|abuse detection|retry-after:|x-ratelimit-remaining:[[:space:]]*0|too many requests|try again later|please wait a few minutes|temporarily unavailable' \
+            "$_lar_err" "$_lar_out" 2>/dev/null; then
+            return 0
+        fi
+        return 1
+    fi
+    if grep -Eq '^gh: (.* \(HTTP 408\)|HTTP 408)$' "$_lar_err"; then
+        return 0
+    fi
+    if grep -Eq '^gh: (.* \(HTTP 4[0-9]{2}\)|HTTP 4[0-9]{2})$' "$_lar_err"; then
+        return 1
+    fi
+    _lar_transport='connection reset by peer|connection refused|i/o timeout|TLS handshake timeout|timeout awaiting response headers|context deadline exceeded|temporary failure in name resolution'
+    grep -Eq \
+        -e '^gh: (.* \(HTTP 5[0-9]{2}\)|HTTP 5[0-9]{2})$' \
+        -e '^(gh: )?(Get|Post|Patch|Delete) "https?://[^"]+": (EOF$|unexpected EOF$|.*('"$_lar_transport"'))' \
+        "$_lar_err"
+}
+
+# lane_api_retry_after ERR OUT: the bounded Retry-After seconds, or nothing.
+lane_api_retry_after() {
+    _lara_raw=$(awk '
+        {
+            line = $0
+            sub(/\r$/, "", line)
+            lower = tolower(line)
+            if (lower ~ /^[[:space:]]*retry-after[[:space:]]*:/) {
+                sub(/^[^:]*:[[:space:]]*/, "", line)
+                sub(/[[:space:]]+$/, "", line)
+                value = line
+            }
+        }
+        END { if (value != "") print value }
+    ' "$1" "$2" 2>/dev/null || true)
+    [ -n "$_lara_raw" ] || return 0
+    case "$_lara_raw" in
+        *[!0-9]*)
+            _lara_target=$(date -u -d "$_lara_raw" +%s 2>/dev/null || true)
+            _lara_now=$(date -u +%s 2>/dev/null || true)
+            case "$_lara_target:$_lara_now" in '' | :* | *:) return 0 ;; esac
+            case "$_lara_target$_lara_now" in *[!0-9]*) return 0 ;; esac
+            _lara_raw=$((_lara_target - _lara_now))
+            ;;
+    esac
+    case "$_lara_raw" in '' | *[!0-9]*) return 0 ;; esac
+    [ "$_lara_raw" -gt 0 ] || return 0
+    if [ "$_lara_raw" -gt "$LANE_API_MAX_RETRY_AFTER" ]; then
+        printf '%s\n' "$LANE_API_MAX_RETRY_AFTER"
+    else
+        printf '%s\n' "$_lara_raw"
+    fi
+}
+
+lane_api_delay() {
+    _lad_index=0 _lad_delay=0
+    for _lad_value in $LANE_API_RETRY_DELAYS; do
+        _lad_index=$((_lad_index + 1))
+        _lad_delay=$_lad_value
+        [ "$_lad_index" -lt "$1" ] || break
+    done
+    case "$_lad_delay" in '' | *[!0-9]*) lane_fail "invalid CI_LANE_API_RETRY_DELAYS: $LANE_API_RETRY_DELAYS" ;; esac
+    printf '%s\n' "$_lad_delay"
+}
+
+lane_fetch_api() {
+    [ "$#" -eq 2 ] || [ "$#" -eq 3 ] || usage
+    _lfa_endpoint=$1 _lfa_out=$2 _lfa_filter=${3:-.}
+    case "$LANE_API_ATTEMPTS" in '' | *[!0-9]* | 0*) lane_fail "invalid CI_LANE_API_ATTEMPTS: $LANE_API_ATTEMPTS" ;; esac
+    _lfa_dir=$(dirname "$_lfa_out")
+    [ -d "$_lfa_dir" ] || lane_fail "fetch-api output directory does not exist: $_lfa_dir"
+    _lfa_tmp=$_lfa_out.tmp.$$
+    _lfa_attempt=1
+    while :; do
+        _lfa_body=$LANE_WORK/fetch-api.body
+        _lfa_err=$LANE_WORK/fetch-api.err
+        if gh api --paginate --slurp -H 'Accept: application/vnd.github+json' "$_lfa_endpoint" \
+            > "$_lfa_body" 2> "$_lfa_err"; then
+            if jq -e "$_lfa_filter" "$_lfa_body" > "$_lfa_tmp"; then
+                mv "$_lfa_tmp" "$_lfa_out"
+                return 0
+            fi
+            echo "[ci-lane] gh api $_lfa_endpoint returned no JSON document for the filter" >&2
+            rm -f "$_lfa_tmp"
+            return 1
+        fi
+        echo "[ci-lane] gh api $_lfa_endpoint failed (attempt $_lfa_attempt/$LANE_API_ATTEMPTS)" >&2
+        if [ -s "$_lfa_err" ]; then
+            tail -n 20 "$_lfa_err" | sed 's/^/[ci-lane]   /' >&2
+        fi
+        if ! lane_api_retryable "$_lfa_err" "$_lfa_body"; then
+            rm -f "$_lfa_tmp"
+            return 1
+        fi
+        [ "$_lfa_attempt" -lt "$LANE_API_ATTEMPTS" ] || { rm -f "$_lfa_tmp"; return 1; }
+        _lfa_wait=$(lane_api_delay "$_lfa_attempt")
+        _lfa_hint=$(lane_api_retry_after "$_lfa_err" "$_lfa_body")
+        case "$_lfa_hint" in '' | *[!0-9]*) ;; *) [ "$_lfa_hint" -le "$_lfa_wait" ] || _lfa_wait=$_lfa_hint ;; esac
+        echo "[ci-lane] waiting ${_lfa_wait}s before retrying gh api $_lfa_endpoint" >&2
+        sleep "$_lfa_wait"
+        _lfa_attempt=$((_lfa_attempt + 1))
+    done
+}
+
 # The latest executed instance of a job: a "Re-run failed jobs" copy keeps
 # the original start, completion and runner (scripts/lib-self-compile.sh).
 LANE_JQ_EXECUTED='def executed(j):
@@ -479,6 +600,10 @@ case "${1:-}" in
     setup)
         [ "$#" -eq 2 ] || usage
         lane_setup "$2"
+        ;;
+    fetch-api)
+        shift
+        lane_fetch_api "$@"
         ;;
     aggregate)
         shift

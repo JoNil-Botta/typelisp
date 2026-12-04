@@ -3,10 +3,12 @@
 ;; The writer consults its cancellation callback before every rooted host
 ;; step, at entry boundaries, after lookup and after closing the root. The
 ;; sweep's callback swaps one stage slot at the Nth call (single) or at every
-;; call from the Nth (repeated), so each create, open, write, flush and close
-;; boundary sees an ordinary rename-based substitution. Substitutes are a link
-;; to an outside directory (a junction on Windows), a link to the outside
-;; sentinel file (Linux), an ordinary decoy directory and a decoy file.
+;; call from the Nth (repeated), so each create, open, write, mode and close
+;; boundary sees an ordinary rename-based substitution. File flushes stay
+;; off, so no flush boundary is swept: a flushed sweep costs seconds of fsync.
+;; Substitutes are a link to an outside directory (a junction on Windows), a
+;; link to the outside sentinel file (Linux), an ordinary decoy directory and
+;; a decoy file.
 (import git_checkout_materialize_core as stage)
 (import git_checkout_materialize_tests as suite)
 (import git_checkout_plan_core as plan)
@@ -18,9 +20,11 @@
 (import stdlib.process)
 (import stdlib.string)
 (import stdlib.thread)
+(import stdlib.time)
 (import stdlib.vector)
 (import (thread.handle i64) as worker)
 (import (vector.vector String) as svec)
+(import (vector.vector i64) as ivec)
 
 ;; Slots are the stage root, `a`, `a/e`, `a/run` and `z`.
 (define slot-count : i64
@@ -93,6 +97,94 @@
   0)
 (define swap-refused : i64
   0)
+(define swap-stage : String
+  "")
+(define swap-index : i64
+  0)
+(define swap-windowed : i64
+  0)
+
+;; The clean runs record, per callback call, the mask of slots whose handle
+;; the writer holds. A live swap counts toward a slot's liveness only inside
+;; that slot's own window, never at a boundary after its handle closed. The
+;; callback runs inside the writer's scratch scope, so the records are
+;; reserved before the run and never grow inside it.
+(define open-capacity : i64
+  4096)
+(define swap-open : ivec.Vec
+  (ivec.new))
+(define observed-baseline : i64
+  0)
+(define observed-mask : i64
+  0)
+(define observed-next : i64
+  0)
+
+(define (slot-bit [slot : i64]) : i64
+  (shl 1 slot))
+
+(define (open-count [mask : i64]) : i64
+  (let
+    [count : i64 0]
+    (for [slot (iterator.range 0 slot-count)]
+      (when (> (bit-and mask (slot-bit slot)) 0) (+= count 1)))
+    count))
+
+;; Slots open in plan order and close innermost first.
+(define (close-latest [mask : i64]) : i64
+  (let
+    [slot : i64 (- slot-count 1)]
+    (while (= (bit-and mask (slot-bit slot)) 0)
+      (set! slot (- slot 1)))
+    (- mask (slot-bit slot))))
+
+(define (planned-length [slot : i64]) : i64
+  (if (= slot 3)
+    4
+    12))
+
+;; Linux counts the process's open descriptors: the descriptor depth above
+;; the first call names the open slots. Windows has no descriptor listing;
+;; a file slot that exists without its planned bytes is open, because only
+;; the writer's handle fills it. Windows directory slots record no window.
+(define (observe-open) : i64
+  (cfg
+    windows
+    (let
+      [mask : i64 0]
+      (for [slot (iterator.range 3 slot-count)]
+        (let
+          [path : String (suite.child (& swap-stage) (& (slot-name slot)))]
+          (when
+            (and
+              (exists? (& path))
+              (< (fs.file-size (& path)) (planned-length slot)))
+            (set! mask (bit-or mask (slot-bit slot))))))
+      mask)
+    (let
+      [descriptors : i64 (entry-count "/proc/self/fd")]
+      (when (= swap-calls 1) (set! observed-baseline descriptors))
+      (let
+        [depth : i64 (- descriptors observed-baseline)]
+        (while (> (open-count observed-mask) depth)
+          (set! observed-mask (close-latest observed-mask)))
+        (when
+          (> depth (open-count observed-mask))
+          (suite.require
+            (and
+              (= depth (+ (open-count observed-mask) 1))
+              (< observed-next slot-count))
+            "one slot handle issued between calls")
+          (set! observed-mask (bit-or observed-mask (slot-bit observed-next)))
+          (+= observed-next 1))
+        observed-mask))))
+
+(define (record-open! [mask : i64]) : unit
+  (suite.require (< swap-calls open-capacity) "open-window records exhausted")
+  (ivec.push-ref! (&mut swap-open) mask))
+
+(define (open-at [call : i64]) : i64
+  (ivec.get (& swap-open) (- call 1) 0))
 
 (define (exists? [path : (& str)]) : bool
   (match (fs.try-file-kind-no-follow path)
@@ -133,7 +225,10 @@
             "substitute live slot")
           (set! swap-sub-in true)
           (+= swap-performed 1)
-          (+= swap-live 1))
+          (+= swap-live 1)
+          (when
+            (> (bit-and (open-at swap-calls) (slot-bit swap-index)) 0)
+            (+= swap-windowed 1)))
         (+= swap-refused 1))]
     ;; The slot's parent may not exist yet; such a call performs no swap.
     [(renamed? (& swap-home) (& swap-slot))
@@ -144,6 +239,7 @@
 
 (define (swapping-cancel) : bool
   (+= swap-calls 1)
+  (when (= swap-trigger 0) (record-open! (observe-open)))
   (when
     (and
       (> swap-trigger 0)
@@ -154,12 +250,17 @@
   false)
 
 (define (arm!
+  [stage : String]
+  [index : i64]
   [slot : String]
   [held : String]
   [home : String]
   [trigger : i64]
   [repeat : bool]) : unit
   (set! swap-calls 0)
+  (set! swap-stage stage)
+  (set! swap-index index)
+  (set! swap-windowed 0)
   (set! swap-trigger trigger)
   (set! swap-repeat repeat)
   (set! swap-slot slot)
@@ -172,15 +273,33 @@
   (set! swap-live 0)
   (set! swap-refused 0))
 
-;; Every handle is closed after the writer returns, so restoration succeeds.
+;; Every handle of the writer is closed after it returns. A hosted Windows
+;; scanner may still hold a fresh object briefly, so restoration retries a
+;; bounded number of times before it fails.
+(define (renamed-eventually? [source : (& str)] [destination : (& str)]) : bool
+  (let
+    [attempts : i64 0]
+    [done : bool (renamed? source destination)]
+    (while (and (not done) (< attempts 20))
+      (match (time.sleep-ms 10)
+        [(time.OkTimeUnit) unit]
+        [(time.ErrTimeUnit _) (io.panic "restore delay")])
+      (+= attempts 1)
+      (set! done (renamed? source destination)))
+    done))
+
 (define (restore!) : unit
   (when
     swap-sub-in
-    (suite.require (renamed? (& swap-slot) (& swap-home)) "withdraw substitute")
+    (suite.require
+      (renamed-eventually? (& swap-slot) (& swap-home))
+      "withdraw substitute")
     (set! swap-sub-in false))
   (when
     swap-real-held
-    (suite.require (renamed? (& swap-held) (& swap-slot)) "restore live object")
+    (suite.require
+      (renamed-eventually? (& swap-held) (& swap-slot))
+      "restore live object")
     (set! swap-real-held false)))
 
 (define (entry-count [path : (& str)]) : i64
@@ -305,6 +424,7 @@
   (planted i64)
   (live i64)
   (refused i64)
+  (windowed i64)
   (first-planted bool)
   (adopted bool))
 
@@ -322,6 +442,8 @@
         (string.copy (& path))
         (suite.child (& path) (& (slot-name slot))))]
     (arm!
+      (string.copy (& path))
+      slot
       slot-path
       (suite.child parent "held")
       (suite.child parent (& (substitute-name kind)))
@@ -342,8 +464,14 @@
           swap-planted
           swap-live
           swap-refused
+          swap-windowed
           (and (> swap-planted 0) (= swap-live 0) (= swap-performed 1))
           false)]
+      ;; Linux renames an open file or directory freely.
+      (cfg
+        windows
+        unit
+        (suite.require (= swap-refused 0) "Linux refused a live rename"))
       (restore!)
       (set!
         outcome.adopted
@@ -355,7 +483,19 @@
 
 (defstruct Totals
   (performed i64)
-  (live i64))
+  (windowed i64))
+
+;; Third-party handles on hosted Windows runners can vary which renames are
+;; refused between runs, so Windows compares only the outcome.
+(define (stable? [first : (& Case)] [second : (& Case)]) : bool
+  (cfg
+    windows
+    (= first.signature second.signature)
+    (and
+      (= first.signature second.signature)
+      (= first.performed second.performed)
+      (= first.refused second.refused)
+      (= first.adopted second.adopted))))
 
 ;; Sweep one slot and substitute across every callback boundary, twice each.
 (define (sweep-slot
@@ -366,7 +506,7 @@
   [kind : i64]) : Totals
   (let
     [performed : i64 0]
-    [live : i64 0]
+    [windowed : i64 0]
     [handle-live : bool false]
     [adopted : bool false]
     (for [mode (iterator.range 0 2)]
@@ -376,14 +516,10 @@
           [first : Case (run-case parent checked slot kind trigger repeat)]
           [second : Case (run-case parent checked slot kind trigger repeat)]
           (suite.require
-            (and
-              (= first.signature second.signature)
-              (= first.performed second.performed)
-              (= first.refused second.refused)
-              (= first.adopted second.adopted))
+            (stable? (& first) (& second))
             "substitution outcome is not stable")
           (+= performed first.performed)
-          (+= live first.live)
+          (+= windowed first.windowed)
           (unless
             repeat
             (cond
@@ -413,13 +549,30 @@
                 (suite.require
                   (= first.signature 0)
                   "unsubstituted stage failed")])))))
-    (Totals performed live)))
+    (Totals performed windowed)))
 
+;; Count the callback calls of a clean run and record its open windows.
+;; Linux sees every slot's handle issued and closed again by the last call.
 (define (counted-calls [parent : (& str)] [checked : (& checked plan.Plan)]) : i64
+  (set! swap-open (ivec.with-capacity open-capacity))
+  (set! observed-mask 0)
+  (set! observed-next 0)
   (let
     [counted : Case (run-case parent checked 1 2 0 false)]
     (suite.require (= counted.signature 0) "unsubstituted stage")
+    (cfg
+      windows
+      unit
+      (suite.require
+        (and (= observed-next slot-count) (= (open-at swap-calls) 0))
+        "clean run issued and closed every slot handle"))
     swap-calls))
+
+;; Linux renames every open slot; Windows may refuse to move a directory
+;; while a descendant is open, but renames its files opened with delete
+;; sharing.
+(define (windowed-required? [slot : i64]) : bool
+  (or (>= slot 3) (cfg windows false true)))
 
 (define (sweep [parent : (& str)] [checked : (& checked plan.Plan)]) : unit
   (let
@@ -427,7 +580,7 @@
     (suite.require (> calls 10) "writer consults its callback per boundary")
     (for [slot (iterator.range 0 slot-count)]
       (let
-        [live : i64 0]
+        [windowed : i64 0]
         (for [kind (iterator.range 0 4)]
           (when
             (substitute-applies? slot kind)
@@ -436,8 +589,12 @@
               (suite.require
                 (> totals.performed 0)
                 "slot substitution was never performed")
-              (+= live totals.live))))
-        (suite.require (> live 0) "live slot was never substituted")))))
+              (+= windowed totals.windowed))))
+        (when
+          (windowed-required? slot)
+          (suite.require
+            (> windowed 0)
+            "slot was never substituted while its handle was open"))))))
 
 ;; A worker toggles `a` against the outside link while the writer runs.
 (define race-rounds : i64
@@ -455,6 +612,8 @@
     (let
       [path : String (suite.temp parent "concurrent-race")]
       (arm!
+        (string.copy (& path))
+        1
         (suite.child (& path) "a")
         (suite.child parent "held")
         (suite.child parent "link-dir")

@@ -12,7 +12,7 @@ mkdir -p "$WORK"
 RUN=$(mktemp -d "$WORK/run.XXXXXXXX")
 trap 'rm -rf "$RUN"' EXIT
 mkdir "$RUN/deny"
-for tool in ld as ar cc gcc clang; do
+for tool in ld ld.bfd ld.gold ld.lld lld as ar cc gcc clang configured-cc; do
     cat > "$RUN/deny/$tool" <<'DENY'
 #!/bin/sh
 echo "$0" >> "$ELF_DENIED"
@@ -21,7 +21,7 @@ DENY
     chmod +x "$RUN/deny/$tool"
 done
 export ELF_DENIED="$RUN/unexpected"
-denied() { PATH="$RUN/deny:$PATH" "$@"; }
+denied() { TYPELISP_LINUX_CC="$RUN/deny/configured-cc" PATH="$RUN/deny:$PATH" "$@"; }
 capture() {
     prefix=$1
     shift
@@ -43,8 +43,30 @@ zero_descriptor() {
     tail -c "+$(($2 + 33))" "$1"
 }
 
+u64le() (
+    value=$1
+    for byte in 1 2 3 4 5 6 7 8; do
+        printf '%b' "\\0$(printf '%03o' "$((value % 256))")"
+        value=$((value / 256))
+    done
+)
+
+frame_file() {
+    u64le "$(wc -c < "$1")"
+    cat "$1"
+}
+
+semantic_transcript() {
+    u64le 21
+    printf '%s' typelisp-elf-build-id
+    u64le 1
+    frame_file "$2"
+    frame_file "$3"
+    u64le "$(wc -c < "$1")"
+    zero_descriptor "$1" "$descriptor"
+}
+
 verify_note() {
-    descriptor=$(note_descriptor "$1")
     section=$(readelf -WS "$1" | awk '
         /[.]note[.]gnu[.]build-id/ {
             sub(/^.*[.]note[.]gnu[.]build-id +/, "")
@@ -54,16 +76,41 @@ verify_note() {
         }
         END { if (count != 1) exit 1 }
     ')
-    set -- "$1" $section
-    test "$#" = 3
-    test "$((0x$2))" = "$((descriptor - 16))"
-    test "$((0x$3))" = 48
-    expected=$(zero_descriptor "$1" "$descriptor" | sha256sum | cut -d' ' -f1)
+    test "$(printf '%s\n' "$section" | wc -l)" = 1
+    if test "${4:-}" = rel; then
+        readelf -Wl "$1" | grep -Fq 'There are no program headers'
+        descriptor=$((0x${section% *} + 16))
+    else
+        descriptor=$(note_descriptor "$1")
+    fi
+    test "$((0x${section% *}))" = "$((descriptor - 16))"
+    test "$((0x${section#* }))" = 48
+    expected=$(semantic_transcript "$@" | sha256sum | cut -d' ' -f1)
     test "$expected" = "$(readelf -n "$1" | awk '/Build ID:/ {print $NF}')"
     if command -v llvm-readelf >/dev/null 2>&1; then
         test "$expected" = "$(llvm-readelf --notes "$1" | awk '/Build ID:/ {print $NF}')"
     fi
 }
+
+"$TL" build tools/elf-static-oracle/main.tl --stdlib-root tools/linker-bench --stdlib-root src --stdlib-root stdlib -o "$RUN/driver"
+if ! command -v llvm-readelf >/dev/null 2>&1; then
+    echo 'LLVM note reader unavailable; GNU and independent SHA-256 oracles still run.'
+fi
+"$TL" test src/linker_elf_static_build_id.tl --stdlib-root src --stdlib-root stdlib
+mkdir "$RUN/id-fixtures"
+"$RUN/driver" --build-id-fixtures "$RUN/id-fixtures"
+printf 'ABC' > "$RUN/fixture.manifest"
+printf 'DE' > "$RUN/fixture.profile"
+for row in '1 REL rel' '2 EXEC exec' '3 DYN dyn'; do
+    set -- $row
+    stem="$RUN/id-fixtures/$1"
+    readelf -h "$stem.sealed" | grep -Eq "Type: +$2 "
+    verify_note "$stem.sealed" "$RUN/fixture.manifest" "$RUN/fixture.profile" "$3"
+    zero_descriptor "$stem.sealed" "$descriptor" > "$stem.normalized"
+    cmp "$stem.zero" "$stem.normalized"
+done
+"$RUN/driver" --compiler-frames '' "$RUN/direct.manifest" "$RUN/direct.profile"
+"$RUN/driver" --mutate-semantic-frames "$RUN/direct.manifest" "$RUN/direct.profile"
 
 cat > "$RUN/argv.tl" <<'TL'
 (import stdlib.io)
@@ -97,14 +144,39 @@ for source in "$RUN/argv.tl" tests/integration/runtime_panic_site_trap.tl tests/
     entry=$(readelf -h "$binary" | awk '/Entry point/ {print $NF}')
     start=$(nm "$binary" | awk '$3 == "_tl_start" {print "0x"$1}')
     test "$((entry))" = "$((start))"
-    verify_note "$binary"
+    verify_note "$binary" "$RUN/direct.manifest" "$RUN/direct.profile"
+    "$RUN/driver" --verify-semantic "$binary" "$RUN/direct.manifest" "$RUN/direct.profile"
 done
+# Missing debug information is a typed admission failure before publication.
+cp "$RUN/argv.bin" "$RUN/previous"
+capture "$RUN/missing-cu" "$RUN/driver" --compiler-debug-link "$RUN/main.o" '' "$RUN/previous"
+test "$(cat "$RUN/missing-cu.status")" = 1
+grep -Fq 'DwarfDebug requires a compiler DWARF compilation unit' "$RUN/missing-cu.err"
+cmp "$RUN/previous" "$RUN/argv.bin"
+readelf -n "$RUN/main.o" > "$RUN/direct-object.notes"
+if grep -Fq 'Build ID:' "$RUN/direct-object.notes"; then exit 1; fi
 TYPELISP_SYSROOT=none capture "$RUN/run" denied "$TL" run "$RUN/argv.tl" --stdlib-root stdlib -- hello
 test "$(cat "$RUN/run.status")" = 37
 test "$(cat "$RUN/run.out")" = 'argument hello'
 # Exercise the ordinary, hydrated single-stdlib archive row as shipped.
 scripts/build-stdlib-sysroot.sh "$TL" "$RUN/sysroot" --target linux-x86_64 --jobs 1
+# Inspect the generated ELF objects with readelf, including members whose
+# names use the GNU archive's long-name table.
+mkdir "$RUN/archive-objects"
+(cd "$RUN/archive-objects" && ar x "$RUN/sysroot/lib/x86_64-unknown-linux-gnu/libstdlib.a")
+readelf -n "$RUN"/archive-objects/*.o > "$RUN/archive.notes"
+if grep -Fq 'Build ID:' "$RUN/archive.notes"; then exit 1; fi
 TYPELISP_SYSROOT="$RUN/sysroot" denied "$TL" build "$RUN/argv.tl" -o "$RUN/hydrated"
+"$RUN/driver" --compiler-frames \
+    "$RUN/sysroot/lib/x86_64-unknown-linux-gnu/libstdlib.a" \
+    "$RUN/hydrated.manifest" "$RUN/hydrated.profile"
+verify_note "$RUN/hydrated" "$RUN/hydrated.manifest" "$RUN/hydrated.profile"
+"$RUN/driver" --verify-semantic "$RUN/hydrated" "$RUN/hydrated.manifest" "$RUN/hydrated.profile"
+cmp "$RUN/direct.profile" "$RUN/hydrated.profile"
+capture "$RUN/rejected" "$RUN/driver" --verify-semantic \
+    "$RUN/hydrated" "$RUN/direct.manifest" "$RUN/direct.profile"
+test "$(cat "$RUN/rejected.status")" = 1
+grep -Fq 'GNU build ID digest mismatch' "$RUN/rejected.err"
 capture "$RUN/h" "$RUN/hydrated" hello
 test "$(cat "$RUN/h.status")" = 37
 test "$(cat "$RUN/h.out")" = 'argument hello'
@@ -130,6 +202,44 @@ done
 grep -Fxq "runtime artifact tool 22:typelisp-static-elf-v1" "$RUN/pkg/target/dev/closed.runtime-inputs"
 capture "$RUN/pkg-run" "$RUN/pkg/target/dev/closed"
 test "$(cat "$RUN/pkg-run.status")" = 42
+verify_note "$RUN/pkg/target/dev/closed" "$RUN/direct.manifest" "$RUN/direct.profile"
+
+# The public debug policy is in both canonical frames and the package cache.
+"$RUN/driver" --compiler-debug-frames '' "$RUN/debug.manifest" "$RUN/debug.profile"
+for frame in manifest profile; do
+    if cmp -s "$RUN/direct.$frame" "$RUN/debug.$frame"; then exit 1; fi
+done
+mkdir "$RUN/source-a" "$RUN/source-b"
+for root in source-a source-b; do
+    cp "$RUN/argv.tl" "$RUN/$root/argv.tl"
+    TYPELISP_REMAP_PATH_PREFIX="$RUN/$root=/src" denied "$TL" build "$RUN/$root/argv.tl" \
+        --debug --opt-level 0 --no-prebuilt-stdlib --stdlib-root stdlib -o "$RUN/$root/argv"
+done
+cmp "$RUN/source-a/argv" "$RUN/source-b/argv"
+verify_note "$RUN/source-a/argv" "$RUN/debug.manifest" "$RUN/debug.profile"
+"$RUN/driver" --verify-replay "$RUN/source-b/argv" "$RUN/debug.manifest" "$RUN/debug.profile"
+capture "$RUN/wrong-policy" "$RUN/driver" --verify-semantic "$RUN/source-a/argv" "$RUN/direct.manifest" "$RUN/direct.profile"
+test "$(cat "$RUN/wrong-policy.status")" = 1
+grep -Fq 'GNU build ID digest mismatch' "$RUN/wrong-policy.err"
+TYPELISP_SYSROOT=none capture "$RUN/debug-run" denied "$TL" run "$RUN/argv.tl" -g --opt-level 1 --stdlib-root stdlib -- hello
+test "$(cat "$RUN/debug-run.status")" = 37
+test "$(cat "$RUN/debug-run.out")" = 'argument hello'
+for state in Built Fresh; do
+    TYPELISP_SYSROOT=none TYPELISP_LINUX_CC="$RUN/deny/configured-cc" PATH="$RUN/no-ld" \
+        "$TL" build -g --manifest-path "$RUN/pkg/typelisp.pkg" > "$RUN/pkg.log"
+    grep -F "$state $RUN/pkg/target/dev/closed" "$RUN/pkg.log"
+done
+grep -Fq 'typelisp-freestanding-linux-x86_64-dwarf-v1' "$RUN/pkg/target/dev/closed.runtime-inputs"
+verify_note "$RUN/pkg/target/dev/closed" "$RUN/debug.manifest" "$RUN/debug.profile"
+llvm-dwarfdump --verify "$RUN/pkg/target/dev/closed"
+test ! -e "$ELF_DENIED"
+
+# A native linker input still selects the configured CRT driver.
+ELF_DENIED="$RUN/crt-invocations" capture "$RUN/crt" denied "$TL" build --debug \
+    "$RUN/argv.tl" --link-lib c -o "$RUN/source-a/argv"
+test "$(cat "$RUN/crt.status")" != 0
+grep -Fxq "$RUN/deny/configured-cc" "$RUN/crt-invocations"
+cmp "$RUN/source-a/argv" "$RUN/source-b/argv"
 
 # Cross the standalone reader's 64 MiB default using a real compiler object.
 truncate -s 65M "$RUN/blob"
@@ -154,13 +264,34 @@ grep -q 'undefined reference to missing_static_link_definition' "$RUN/missing.er
 cmp "$RUN/argv.bin" "$RUN/repeat"
 test ! -e "$ELF_DENIED"
 
-"$TL" build tools/elf-static-oracle/main.tl --stdlib-root src --stdlib-root stdlib -o "$RUN/driver"
-if ! command -v llvm-readelf >/dev/null 2>&1; then
-    echo 'LLVM note reader unavailable; GNU and independent SHA-256 oracles still run.'
-fi
-for binary in "$RUN/argv.bin" "$RUN/hydrated"; do
-    verify_note "$binary"
-    "$RUN/driver" --verify-id "$binary"
+# Re-seal the exact public fixture, then isolate each frame with binary
+# mutations on one fixed ELF image and compare all bytes outside the note.
+zero_descriptor "$RUN/argv.bin" "$(note_descriptor "$RUN/argv.bin")" > "$RUN/unsealed"
+"$RUN/driver" --seal-semantic "$RUN/unsealed" "$RUN/direct.manifest" "$RUN/direct.profile" "$RUN/resealed"
+cmp "$RUN/argv.bin" "$RUN/resealed"
+capture "$RUN/rejected" "$RUN/driver" --seal-semantic \
+    "$RUN/argv.bin" "$RUN/direct.manifest" "$RUN/direct.profile" "$RUN/rejected-image"
+test "$(cat "$RUN/rejected.status")" = 1
+grep -Fq 'GNU build ID descriptor is not zero' "$RUN/rejected.err"
+test ! -e "$RUN/rejected-image"
+printf '\000AB' > "$RUN/manifest"
+printf '\377DE' > "$RUN/profile"
+printf '\000XB' > "$RUN/manifest-mutated"
+printf '\377XE' > "$RUN/profile-mutated"
+for row in 'manifest profile' 'manifest-mutated profile' 'manifest profile-mutated'; do
+    set -- $row
+    sealed="$RUN/$1-$2"
+    "$RUN/driver" --seal-semantic "$RUN/unsealed" "$RUN/$1" "$RUN/$2" "$sealed"
+    verify_note "$sealed" "$RUN/$1" "$RUN/$2"
+    zero_descriptor "$sealed" "$(note_descriptor "$sealed")" > "$RUN/normalized"
+    cmp "$RUN/unsealed" "$RUN/normalized"
+done
+for row in 'manifest-mutated profile' 'manifest profile-mutated'; do
+    set -- $row
+    capture "$RUN/rejected" "$RUN/driver" --verify-semantic "$RUN/manifest-profile" "$RUN/$1" "$RUN/$2"
+    test "$(cat "$RUN/rejected.status")" = 1
+    grep -Fq 'GNU build ID digest mismatch' "$RUN/rejected.err"
+    if cmp -s "$RUN/manifest-profile" "$RUN/$1-$2"; then exit 1; fi
 done
 
 # Full compiler ET_REL input. Only the explicit -S route drops DWARF.
@@ -195,9 +326,15 @@ cmp "$RUN/gnu.frames" "$RUN/full.frames"
 grep -Fq 'fatal_backtrace.tl::backtrace-leaf at tests/integration/fatal_backtrace.tl:7:3' "$RUN/internal.frames"
 grep -Fq '[repeated 3 frames]' "$RUN/internal.frames"
 grep -Fq 'main at tests/integration/fatal_backtrace.tl:28:3' "$RUN/internal.frames"
+mkdir "$RUN/strip"
+"$RUN/driver" --benchmark-frames "$RUN/strip/manifest" "$RUN/strip/profile" "$RUN/bt.o"
+cmp "$RUN/direct.profile" "$RUN/strip/profile"
 for binary in "$RUN/bt.internal" "$RUN/bt.full" "$RUN/dwarf/0.elf" "$RUN/dwarf/2.elf"; do
-    verify_note "$binary"
-    "$RUN/driver" --verify-id "$binary"
+    frame_dir="$RUN/dwarf"
+    if test "$binary" = "$RUN/bt.internal"; then frame_dir="$RUN/strip"; fi
+    verify_note "$binary" "$frame_dir/manifest" "$frame_dir/profile"
+    "$RUN/driver" --verify-semantic "$binary" "$frame_dir/manifest" "$frame_dir/profile"
+    "$RUN/driver" --verify-replay "$binary" "$frame_dir/manifest" "$frame_dir/profile"
 done
 # The runtime bounds each displayed name. Other frames remain available.
 awk 'BEGIN { for (i=0;i<4100;i++) name=name "a" } { gsub(/backtrace-middle/,name); print }' "$bt_source" > "$RUN/long.tl"
@@ -212,7 +349,7 @@ done
 # Independently check the changed image against the stored whole-file digest.
 changed="$RUN/dwarf/changed.elf"
 descriptor=$(note_descriptor "$changed")
-test "$(zero_descriptor "$changed" "$descriptor" | sha256sum | cut -d' ' -f1)" != \
+test "$(semantic_transcript "$changed" "$RUN/dwarf/manifest" "$RUN/dwarf/profile" | sha256sum | cut -d' ' -f1)" != \
     "$(readelf -n "$changed" | awk '/Build ID:/ {print $NF}')"
 cp "$RUN/bt.internal" "$RUN/bt.previous"
 reject_backtrace() {
@@ -282,16 +419,16 @@ done
 
 owners=tools/elf-static-oracle/backtrace-owners.s.in
 as -mx86-used-note=no "$owners" -o "$RUN/owners.o"
-denied "$RUN/driver" "$RUN/owners.o" '' "$RUN/owners"
-readelf -p tl_backtrace_string_data "$RUN/owners" | grep -Eq '^  \[ *0\] +live-namelive.tl$'
-readelf -WS "$RUN/owners" | grep -Eq 'tl_backtrace_string_data +PROGBITS +[[:xdigit:]]+ +[[:xdigit:]]+ +000010 '
-readelf -WS "$RUN/owners" | grep -Eq 'tl_backtrace_map_data +PROGBITS +[[:xdigit:]]+ +[[:xdigit:]]+ +000040 '
-readelf -Ws "$RUN/owners" | awk '/__(start|stop)_tl_backtrace_(map|string)_data$/ {if ($6 != "HIDDEN") exit 1; n++} END {if (n != 4) exit 1}'
 # The dead row is the sole reference to an otherwise extractable archive
 # member. Extracting it would introduce a duplicate entry point.
 printf '.globl _tl_start,metadata_only\n.text\n_tl_start: ret\nmetadata_only: ret\n' > "$RUN/bt-member.s"
 as -mx86-used-note=no "$RUN/bt-member.s" -o "$RUN/bt-member.o"
 ar crs "$RUN/bt.a" "$RUN/bt-member.o"
+denied "$RUN/driver" "$RUN/owners.o" "$RUN/bt.a" "$RUN/owners"
+readelf -p tl_backtrace_string_data "$RUN/owners" | grep -Eq '^  \[ *0\] +live-namelive.tl$'
+readelf -WS "$RUN/owners" | grep -Eq 'tl_backtrace_string_data +PROGBITS +[[:xdigit:]]+ +[[:xdigit:]]+ +000010 '
+readelf -WS "$RUN/owners" | grep -Eq 'tl_backtrace_map_data +PROGBITS +[[:xdigit:]]+ +[[:xdigit:]]+ +000040 '
+readelf -Ws "$RUN/owners" | awk '/__(start|stop)_tl_backtrace_(map|string)_data$/ {if ($6 != "HIDDEN") exit 1; n++} END {if (n != 4) exit 1}'
 sed -e 's/\.quad .Ldead, .Ldead_end/.quad metadata_only, .Ldead_end/' \
     -e 's/discarded-name/discarded-name-now-longer/' "$owners" > "$RUN/bt-dead.s"
 as -mx86-used-note=no "$RUN/bt-dead.s" -o "$RUN/bt-dead.o"
@@ -376,7 +513,8 @@ overwrite() {
 }
 
 reject_id() {
-    capture "$RUN/rejected" "$RUN/driver" --verify-id "$RUN/corrupt"
+    capture "$RUN/rejected" "$RUN/driver" --verify-semantic \
+        "$RUN/corrupt" "$RUN/direct.manifest" "$RUN/direct.profile"
     test "$(cat "$RUN/rejected.status")" = 1
     grep -Fq "$1" "$RUN/rejected.err"
 }

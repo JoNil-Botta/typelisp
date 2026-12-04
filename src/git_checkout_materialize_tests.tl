@@ -163,10 +163,7 @@
       digest)
       [(Err reason) (io.panic reason)]
       [(Ok commit)
-        (match (plan.build-plan
-          (& commit)
-          (plan.v1-limits)
-          (& (plan.Source lookup digest)))
+        (match (plan.build-plan (& commit) (plan.v1-limits) lookup digest)
           [(Err _) (io.panic "fixture preflight")]
           [(Ok checked) checked])])))
 
@@ -210,7 +207,7 @@
   (require-io (fs.try-remove-dir path)))
 
 (define (options [flush : bool]) : stage.Options
-  (stage.Options flush rooted.never-cancelled))
+  (stage.Options flush))
 
 (define (require-success
   [result : (stage.Result checked)]
@@ -231,10 +228,20 @@
     [path : String (temp parent "valid")]
     [repeat : String (temp parent "repeat")]
     (require-success
-      (stage.materialize (& checked) (& path) lookup (options true))
+      (stage.materialize
+        (& checked)
+        (& path)
+        lookup
+        rooted.never-cancelled
+        (options true))
       (& checked))
     (require-success
-      (stage.materialize (& checked) (& repeat) lookup (options false))
+      (stage.materialize
+        (& checked)
+        (& repeat)
+        lookup
+        rooted.never-cancelled
+        (options false))
       (& checked))
     (match (fs.try-file-kind-no-follow (& (child (& path) "a/e")))
       [(OkFsFileKind kind)
@@ -245,7 +252,12 @@
       [binary (decode-hex "68656c6c6f00776f726c640a")]
       [expected (bytes.bytes-to-string (bytes.as-bytes (& binary)))]
       (check-file (& (child (& path) "z")) (& expected) false))
-    (match (stage.materialize (& checked) (& path) lookup (options false))
+    (match (stage.materialize
+      (& checked)
+      (& path)
+      lookup
+      rooted.never-cancelled
+      (options false))
       [(Err (Filesystem 0 (CreateDirectory) status))
         (require
           (match status.operation
@@ -264,7 +276,12 @@
     [path (temp parent "existing")]
     [existing (child (& path) "z")]
     (put (& existing) "caller bytes")
-    (match (stage.materialize checked (& path) lookup (options false))
+    (match (stage.materialize
+      checked
+      (& path)
+      lookup
+      rooted.never-cancelled
+      (options false))
       [(Err (Filesystem 3 (CreateFile) status))
         (require
           (match status.operation
@@ -299,7 +316,8 @@
       checked
       (& path)
       lookup
-      (stage.Options true cancelled))
+      cancelled
+      (stage.Options true))
       [(Err (Cancelled -1)) unit]
       [_ (io.panic "initial cancellation")])
     (set! cancel-requested false)
@@ -308,7 +326,8 @@
       (& path)
       (lambda ([hex : String] [size : i64]) : plan.SourceResult
         (cancel-lookup lookup hex size))
-      (stage.Options true cancelled))
+      cancelled
+      (stage.Options true))
       [(Err (Cancelled 2)) unit]
       [_ (io.panic "cancellation after lookup")])
     (check-absent (& (child (& path) "a/run")))
@@ -355,6 +374,7 @@
         checked
         (& path)
         (broken-lookup lookup fault)
+        rooted.never-cancelled
         (options false))
         [(Err (Blob 2 class))
           (require
@@ -390,6 +410,7 @@
         (& checked)
         (& concurrent-path)
         lookup
+        rooted.never-cancelled
         (options false))
         [(Ok _) 1]
         [(Err (Filesystem 0 (CreateDirectory) status))
@@ -430,7 +451,12 @@
       [path (temp parent "io-fault")]
       (linux.linux-rooted-test-reset!)
       (linux.linux-rooted-test-fail-on! syscall-kind call 5)
-      (match (stage.materialize checked (& path) lookup (options true))
+      (match (stage.materialize
+        checked
+        (& path)
+        lookup
+        rooted.never-cancelled
+        (options true))
         [(Err (Filesystem index phase status))
           (require
             (match phase
@@ -548,7 +574,8 @@
         checked
         (& path)
         lookup
-        (stage.Options true cancel-after-write))
+        cancel-after-write
+        (stage.Options true))
         [(Err (Filesystem 2 (FinishFile) status))
           (require
             (and
@@ -587,7 +614,12 @@
       [path (temp parent "root-fault")]
       [before : i64 windows.test-close-count]
       (windows.inject! windows.Query)
-      (match (stage.materialize checked (& path) lookup (options true))
+      (match (stage.materialize
+        checked
+        (& path)
+        lookup
+        rooted.never-cancelled
+        (options true))
         [(Err (Filesystem -1 (OpenRoot) status))
           (require
             (and
@@ -604,7 +636,12 @@
       [path (temp parent "directory-close-fault")]
       [before : i64 windows.test-close-count]
       (windows.inject! windows.FlushAndClose)
-      (match (stage.materialize checked (& path) lookup (options true))
+      (match (stage.materialize
+        checked
+        (& path)
+        lookup
+        rooted.never-cancelled
+        (options true))
         [(Err (Filesystem 1 (CloseDirectory) status))
           (require
             (match status.close
@@ -628,6 +665,7 @@
               checked
               (& path)
               (windows-lookup-fault lookup (array-ref faults i))
+              rooted.never-cancelled
               (options true))]
           (windows.inject! windows.Normal)
           (match result

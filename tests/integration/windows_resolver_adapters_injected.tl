@@ -217,6 +217,11 @@
       (put! words 2064 (+ base 640))
       (put! words 2072 16)
       (put! words 2088 4)]
+    [(= fault 57)
+      (put! words 520 0)
+      (put! words 528 (+ base 640))
+      (put! words 536 16)
+      (put! words 640 2)]
     [(= fault 56)
       ;; A pointee in the final rounded word is outside the logical image.
       (put! words 56 (+ base capacity))]
@@ -330,6 +335,18 @@
       0]))
 
 (define (main) : i64
+  (set! fault 57)
+  (set! calls 0)
+  (match (snapshot)
+    [(ResolverConfigErr error)
+      (test.assert-true
+        (and
+          (match error.kind
+            [(ConfigUnspecifiedServer) true]
+            [_ false])
+          (= error.offset 640))
+        "unspecified DNS server retains its sockaddr offset")]
+    [_ (test.assert-true false "unspecified DNS server accepted")])
   (let
     [i : i64 0]
     (while (<= i 36)

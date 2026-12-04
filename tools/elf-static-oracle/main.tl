@@ -1,6 +1,8 @@
 ;; Test access to the object route and structural readback for deliberately
 ;; malformed inputs. Public executables use the compiler's ordinary driver.
 (import linker_elf_static as linker)
+(import driver as bench)
+(import build_id_fixtures as fixtures)
 (import linker_elf_static_build_id as build_id)
 (import linker_elf_static_layout as layout)
 (import linker_elf_static_image as image)
@@ -8,12 +10,75 @@
 (import linker_elf_static_input as input)
 (import linker_static_graph as graph)
 (import native_link_manifest_types as native)
+(import native_link_manifest_builder as builder)
+(import native_link_manifest_core as manifest)
 (import stdlib.hashmap)
 (import (hashmap.hashmap String i64) as names)
 (import stdlib.io)
+(import stdlib.fs)
+(import stdlib.iterator)
 (import stdlib.byte_buf)
 (import stdlib.byte_le as le)
 (import stdlib.string)
+
+(defstruct SemanticFrames
+  (manifest byte_buf.ByteBuf)
+  (profile byte_buf.ByteBuf))
+
+(defenum FramesResult
+  (Ok SemanticFrames)
+  (Err String))
+
+(define (canonical-frames
+  [archive : (& str)]
+  [debug? : bool]
+  [origins : linker.LinkInputOrigins]) : FramesResult
+  (let
+    [limits (manifest.default-limits)]
+    [closed
+      (try
+        (linker.admit-closed-input
+          (not (string.eq archive ""))
+          debug?
+          origins
+          (& limits)))]
+    (Ok (SemanticFrames closed.id.manifest closed.id.profile))))
+
+(define (cli-origins) : linker.LinkInputOrigins
+  (linker.LinkInputOrigins
+    (native.CommandLineOrigin (cast 1 : u64))
+    (native.CommandLineOrigin (cast 2 : u64))))
+
+(define (compiler-frames
+  [archive : (& str)]
+  [debug? : bool]
+  [manifest-path : (& str)]
+  [profile-path : (& str)]) : graph.Status
+  (let
+    [frames
+      (try (canonical-frames archive debug? (linker.compiler-link-origins)))]
+    (try (linker.publish manifest-path (byte_buf.as-bytes (& frames.manifest))))
+    (linker.publish profile-path (byte_buf.as-bytes (& frames.profile)))))
+
+(define (benchmark-frames
+  [dwarf? : bool]
+  [manifest-path : (& str)]
+  [profile-path : (& str)]) : graph.Status
+  (let
+    [count : i64 (- (io.arg-count) 4)]
+    [events (builder.event-builder (+ count 16))]
+    (for [i (iterator.range 0 count)]
+      (bench.record-input!
+        (&mut events)
+        i
+        (bench.has-suffix? (io.arg (+ i 4)) ".a")))
+    (let
+      [settings (try (bench.prepare-image-input events dwarf?))]
+      (try
+        (linker.publish
+          manifest-path
+          (byte_buf.as-bytes (& settings.id.manifest))))
+      (linker.publish profile-path (byte_buf.as-bytes (& settings.id.profile))))))
 
 (define (rejects-field?
   [bytes : (&mut (__tl_dyn-array u8))]
@@ -33,12 +98,20 @@
 
 (define (mutations [object : String]) : graph.Status
   (let
+    [frames (try (canonical-frames "" false (cli-origins)))]
     [g : graph.Graph (graph.new)]
     [groups : names.Map (names.with-capacity 8)]
     [raw : (__tl_dyn-array u8) (byte_buf.to-array (io.read-file object))]
     (try (input.add-object! (&mut g) (&mut groups) (& raw) false))
     (let
-      [bytes : (__tl_dyn-array u8) (try (image.render! (&mut g) "_tl_start"))]
+      [bytes : (__tl_dyn-array u8)
+        (try
+          (image.render!
+            (&mut g)
+            "_tl_start"
+            (build_id.Required 2)
+            (byte_buf.as-bytes (& frames.manifest))
+            (byte_buf.as-bytes (& frames.profile))))]
       [p : layout.Plan
         (try (layout.plan! (&mut g) (graph.global (& g) "_tl_start")))]
       [rw-file : i64 (+ 96 (* 3 56))]
@@ -57,25 +130,75 @@
         (return (Err "RWX accepted")))
       (Ok))))
 
-(define (verify-id [path : (& str)]) : graph.Status
+(define (semantic-id
+  [path : (& str)]
+  [manifest-path : (& str)]
+  [profile-path : (& str)]
+  [output : (& str)]) : graph.Status
   (let
     [bytes : (__tl_dyn-array u8)
       (byte_buf.to-array (io.read-file (string.copy path)))]
-    (build_id.verify-content (& bytes))))
+    [manifest : byte_buf.ByteBuf (io.read-file (string.copy manifest-path))]
+    [profile : byte_buf.ByteBuf (io.read-file (string.copy profile-path))]
+    [m (byte_buf.as-bytes (& manifest))]
+    [p (byte_buf.as-bytes (& profile))]
+    (if (string.eq output "")
+      (build_id.verify-semantic (& bytes) (build_id.Required 2) m p)
+      (begin
+        (try (build_id.seal-semantic! (&mut bytes) (build_id.Required 2) m p))
+        (try (build_id.verify-semantic (& bytes) (build_id.Required 2) m p))
+        (let
+          [sealed : byte_buf.ByteBuf (byte_buf.from-array bytes)]
+          (linker.publish output (byte_buf.as-bytes (& sealed))))))))
+
+(define (replay-semantic-id
+  [path : (& str)]
+  [manifest-path : (& str)]
+  [profile-path : (& str)]) : graph.Status
+  (let
+    [manifest : byte_buf.ByteBuf (io.read-file (string.copy manifest-path))]
+    [profile : byte_buf.ByteBuf (io.read-file (string.copy profile-path))]
+    (fixtures.check-stream
+      path
+      (fs.file-size path)
+      (build_id.Required 2)
+      (byte_buf.as-bytes (& manifest))
+      (byte_buf.as-bytes (& profile))
+      false)))
 
 (define (main) : i64
   (match (cond
+    [(string.eq (io.arg 1) "--build-id-fixtures") (fixtures.run (io.arg 2))]
+    [(string.eq (io.arg 1) "--mutate-semantic-frames")
+      (fixtures.check-semantic-bytes
+        (io.read-file (string.copy (io.arg 2)))
+        (io.read-file (string.copy (io.arg 3))))]
     [(string.eq (io.arg 1) "--mutations") (mutations (string.copy (io.arg 2)))]
-    [(string.eq (io.arg 1) "--verify-id") (verify-id (io.arg 2))]
-    [else
-      (match (linker.link
-        (io.arg 1)
+    [(string.eq (io.arg 1) "--compiler-frames")
+      (compiler-frames (io.arg 2) false (io.arg 3) (io.arg 4))]
+    [(string.eq (io.arg 1) "--compiler-debug-frames")
+      (compiler-frames (io.arg 2) true (io.arg 3) (io.arg 4))]
+    [(string.eq (io.arg 1) "--compiler-debug-link")
+      (match (linker.link-with-debug-sections
         (io.arg 2)
         (io.arg 3)
-        (linker.LinkInputOrigins
-          (native.CommandLineOrigin (cast 1 : u64))
-          (native.CommandLineOrigin (cast 2 : u64)))
-        false)
+        (io.arg 4)
+        (linker.compiler-link-origins)
+        (linker.RequireDwarf))
+        [(Linked) (graph.Status.Ok)]
+        [(or (Capacity reason) (Failed reason)) (graph.Status.Err reason)])]
+    [(string.eq (io.arg 1) "--benchmark-frames")
+      (benchmark-frames false (io.arg 2) (io.arg 3))]
+    [(string.eq (io.arg 1) "--benchmark-dwarf-frames")
+      (benchmark-frames true (io.arg 2) (io.arg 3))]
+    [(string.eq (io.arg 1) "--verify-semantic")
+      (semantic-id (io.arg 2) (io.arg 3) (io.arg 4) "")]
+    [(string.eq (io.arg 1) "--verify-replay")
+      (replay-semantic-id (io.arg 2) (io.arg 3) (io.arg 4))]
+    [(string.eq (io.arg 1) "--seal-semantic")
+      (semantic-id (io.arg 2) (io.arg 3) (io.arg 4) (io.arg 5))]
+    [else
+      (match (linker.link (io.arg 1) (io.arg 2) (io.arg 3) (cli-origins) false)
         [(Linked) (graph.Status.Ok)]
         [(or (Capacity reason) (Failed reason)) (graph.Status.Err reason)])])
     [(Ok) 0]

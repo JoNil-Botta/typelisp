@@ -4,6 +4,7 @@
 (import doc_html)
 (import doc_render)
 (import doc_extract)
+(import doc_site_doc_bridge as bridge)
 (import (vector.vector doc_render.DocModule core) as doc_module_vec)
 (import stdlib.str_cat_runtime as str_cat)
 (import stdlib.string)
@@ -78,6 +79,152 @@
       (not (string.contains search "PrivateVariant"))
       (not (string.contains search "private-tag"))
       (not (string.contains search "private detail")))))
+
+(define (doc-html-exact-search-hit?
+  [page : (& str)]
+  [search : (& str)]
+  [anchor : (& str)]
+  [line : i64]) : bool
+  (and
+    (string.contains page (string.concat3-borrowed "id=\"" anchor "\""))
+    (string.contains
+      search
+      (str_cat.str-cat
+        "\"href\":\"types.html#"
+        (string.copy anchor)
+        "\",\"signature\":\"\",\"docs\":\"\",\"sourceLine\":"
+        (string.int->string line)
+        "}"))))
+
+(define (doc-html-member-and-alias-smoke?) : bool
+  (let
+    [source : String
+      ";: First type.
+(defstruct A (:repr c)
+  (value i64)
+  (secret (Ptr i64) (:opaque))
+  (ready? (Tuple i64 i64))
+  (ready-63 bool))
+;: Second type.
+(defstruct B (value i64))
+;: First result.
+(defenum C
+  (Ok (Tuple i64 i64)))
+;: Second result.
+(defenum D (Ok))
+;: Hidden result.
+(defenum Hidden (:opaque) (Invisible))
+(import stdlib.string as strings)
+;: Written alias.
+(import stdlib.string as strings)
+;: Distinct alias.
+(import stdlib.io as files)
+;: Duplicate alias note.
+(import stdlib.string as strings)
+(import stdlib.io as internal)
+;: Macro import is separate.
+(import (vector.vector i64) as generated)
+;: Value with the alias's name.
+(define strings : i64 42)
+;: Qualified fields.
+(defstruct T (pkg:alpha i64) (pkg:beta i64 (:opaque)))"]
+    [page : String
+      (bridge.bridge-doc-html-module-section-source-url
+        "types.tl"
+        (string.copy (& source))
+        "https://example.test/types.tl")]
+    [search : String
+      (bridge.bridge-doc-html-search-records-for-module
+        "types.html"
+        "types.tl"
+        (string.copy (& source)))]
+    [second-page : String
+      (bridge.bridge-doc-html-module-section-source-url
+        "other.tl"
+        (string.copy (& source))
+        "")]
+    [second : String
+      (bridge.bridge-doc-html-search-records-for-module
+        "types.html"
+        "other.tl"
+        (string.copy (& source)))]
+    [markdown : String
+      (doc_render.doc-render-markdown (doc_extract.doc-extract-source source))]
+    (and
+      (doc-html-exact-search-hit?
+        page
+        search
+        "tl-types_2etl.struct-field.A.value"
+        3)
+      (doc-html-exact-search-hit?
+        page
+        search
+        "tl-types_2etl.struct-field.B.value"
+        8)
+      (doc-html-exact-search-hit?
+        page
+        search
+        "tl-types_2etl.struct-field.A.ready_3f"
+        5)
+      (doc-html-exact-search-hit?
+        page
+        search
+        "tl-types_2etl.struct-field.A.ready-63"
+        6)
+      (doc-html-exact-search-hit?
+        page
+        search
+        "tl-types_2etl.enum-variant.C.Ok"
+        11)
+      (doc-html-exact-search-hit?
+        page
+        search
+        "tl-types_2etl.enum-variant.D.Ok"
+        13)
+      (doc-html-exact-search-hit?
+        page
+        search
+        "tl-types_2etl.struct-field.T.pkg_3aalpha"
+        29)
+      (string.contains search "\"label\":\"T.pkg:alpha\"")
+      (string.contains markdown "(defstruct T (pkg:alpha i64))")
+      (not (string.contains markdown "pkg:beta"))
+      (not (string.contains search "T.pkg:beta"))
+      (not (string.contains search "struct-field.T.pkg_3abeta"))
+      (not (string.contains search "struct-field.T.pkg\""))
+      (not
+        (string.contains page "id=\"tl-types_2etl.struct-field.T.pkg_3abeta\""))
+      (not (string.contains page "id=\"tl-types_2etl.struct-field.T.pkg\""))
+      (string.contains page "id=\"tl-types_2etl.defstruct.A\"")
+      (string.contains page "href=\"https://example.test/types.tl#L3\"")
+      (string.contains page "id=\"tl-types_2etl.import-alias.strings\"")
+      (string.contains markdown "id=\"tl-.import-alias.strings\"")
+      (string.contains markdown "id=\"tl-strings\"")
+      (string.contains
+        search
+        "\"href\":\"types.html#tl-types_2etl.import-alias.strings\"")
+      (string.contains
+        search
+        "\"signature\":\"(import stdlib.string as strings)\",\"docs\":\"Written alias.\",\"sourceLine\":18")
+      (string.contains page "id=\"tl-types_2etl.import-alias.files\"")
+      (string.contains
+        search
+        "\"signature\":\"(import stdlib.io as files)\",\"docs\":\"Distinct alias.\",\"sourceLine\":20")
+      (doc-html-exact-search-hit?
+        second-page
+        second
+        "tl-other_2etl.struct-field.A.value"
+        3)
+      (not (string.contains search "struct-field.A.secret"))
+      (not (string.contains search "enum-variant.Hidden.Invisible"))
+      (not (string.contains page "id=\"tl-types_2etl.struct-field.A.secret\""))
+      (not
+        (string.contains
+          page
+          "id=\"tl-types_2etl.enum-variant.Hidden.Invisible\""))
+      (not (string.contains search "import-alias.internal"))
+      (not (string.contains search "import-alias.generated"))
+      (not (string.contains search "Duplicate alias note.")))))
 
 (define (doc-html-smoke) : i64
   (let
@@ -314,6 +461,9 @@
         "doc-html: non-TypeLisp code fence behavior changed"))))
 
 (define (main) : i64
-  (if (and (= (doc-html-smoke) 42) (doc-html-syntax-smoke))
+  (if (and
+    (= (doc-html-smoke) 42)
+    (doc-html-syntax-smoke)
+    (doc-html-member-and-alias-smoke?))
     42
     0))

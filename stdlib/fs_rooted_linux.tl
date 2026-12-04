@@ -35,6 +35,8 @@
 ;# guard's cleanup, or process death releases it. No writer ever unlinks or
 ;# replaces the sidecar.
 (import stdlib.byte_buf)
+(cfg linux (import stdlib.fs))
+(cfg linux (import stdlib.iterator))
 (import stdlib.io)
 (import stdlib.string)
 
@@ -2188,9 +2190,10 @@
 ;: the complete openat2 policy, verify directory kind, apply 0755, and retain
 ;: the descriptor. A failure after mkdir leaves the possibly substituted name
 ;: for the caller's unique-stage cleanup; this leaf never deletes it.
-(define (linux-rooted-create-directory
+(define (linux-rooted-claim-directory
   [parent : (& parent FsLinuxRootedDirectory)]
   [component : (& component str)]
+  [claimed : (&mut bool)]
   [cancel-check : (-> bool)]) : FsLinuxRootedDirectory
   (unsafe
     (let
@@ -2218,6 +2221,7 @@
               (linux-rooted-failed-directory
                 (linux-rooted-result-from-raw mkdir-raw))
               (begin
+                (set! (deref claimed) true)
                 (linux-rooted-after-mkdir parent-state.fd component-ptr)
                 (if (cancel-check)
                   (linux-rooted-failed-directory LinuxRootedCancelled)
@@ -2226,6 +2230,15 @@
                     component-ptr
                     false
                     cancel-check)))))]))))
+
+;: Create a directory without assuming exclusive control of its parent namespace.
+(define (linux-rooted-create-directory
+  [parent : (& parent FsLinuxRootedDirectory)]
+  [component : (& component str)]
+  [cancel-check : (-> bool)]) : FsLinuxRootedDirectory
+  (let
+    [claimed : bool false]
+    (linux-rooted-claim-directory parent component (&mut claimed) cancel-check)))
 
 ;: Reopen one existing child directory without mutating it. Acquisition is one
 ;: openat2 call relative to the retained parent and uses the exact same flags,
@@ -3157,6 +3170,292 @@
                 state.fd
                 (io.array-const-ptr component-bytes))]
             (linux-rooted-cleanup-result-from-raw raw))]))))
+
+;: Only this effective user can mutate entries in a controlled Linux parent.
+(cfg
+  linux
+  (define (linux-rooted-directory-control [dir : (& FsLinuxRootedDirectory)]) : FsLinuxRootedResult
+    (with-scratch
+      (unsafe
+        (let
+          [state : FsLinuxRootedHandleState (linux-rooted-state-read dir.state)]
+          [buffer : (__tl_dyn-array u8)
+            (__tl_make-array u8 fs-linux-rooted-stat-buffer-size)]
+          [statbuf : (MutPtr u8) (io.array-ptr buffer)]
+          (when (< state.fd 0) (return LinuxRootedClosed))
+          (let
+            [raw : i64 (linux-rooted-raw-fstat state.fd statbuf)]
+            (cond
+              [(< raw 0) (linux-rooted-result-from-raw raw)]
+              [(or
+                  (!=
+                    (linux-rooted-stat-u32
+                      statbuf
+                      fs-linux-rooted-stat-owner-offset)
+                    (linux-rooted-effective-user))
+                  (!=
+                    (bit-and
+                      (cast
+                        (linux-rooted-stat-u32
+                          statbuf
+                          fs-linux-rooted-stat-mode-offset)
+                        : i64)
+                      fs-linux-rooted-shared-write-mask)
+                    0))
+                LinuxRootedPermissionDenied]
+              [else LinuxRootedOk])))))))
+
+(cfg
+  linux
+  (unsafe
+    (define (linux-rooted-same-directory
+      [dir : (& FsLinuxRootedDirectory)]
+      [other : (& FsLinuxRootedDirectory)]) : FsLinuxRootedResult
+      (unsafe
+        (let
+          [source : FsLinuxRootedHandleState
+            (linux-rooted-state-read dir.state)]
+          [target : FsLinuxRootedHandleState
+            (linux-rooted-state-read other.state)]
+          [left : (__tl_dyn-array u8)
+            (__tl_make-array u8 fs-linux-rooted-stat-buffer-size)]
+          [right : (__tl_dyn-array u8)
+            (__tl_make-array u8 fs-linux-rooted-stat-buffer-size)]
+          [a : (MutPtr u8) (io.array-ptr left)]
+          [b : (MutPtr u8) (io.array-ptr right)]
+          (when (or (< source.fd 0) (< target.fd 0)) (return LinuxRootedClosed))
+          (let
+            [first : i64 (linux-rooted-raw-fstat source.fd a)]
+            [second : i64 (linux-rooted-raw-fstat target.fd b)]
+            (cond
+              [(< first 0) (linux-rooted-result-from-raw first)]
+              [(< second 0) (linux-rooted-result-from-raw second)]
+              [(and
+                  (=
+                    (linux-rooted-stat-u64 a fs-linux-rooted-stat-device-offset)
+                    (linux-rooted-stat-u64 b fs-linux-rooted-stat-device-offset))
+                  (=
+                    (linux-rooted-stat-u64 a fs-linux-rooted-stat-inode-offset)
+                    (linux-rooted-stat-u64 b fs-linux-rooted-stat-inode-offset)))
+                LinuxRootedOk]
+              [else LinuxRootedUnsafeResolution])))))))
+
+;: Revalidate a stage name before a name-based mutation. The caller must
+;: exclude other mutators of the name until that mutation completes.
+(cfg
+  linux
+  (define (linux-rooted-directory-at
+    [parent : (& FsLinuxRootedDirectory)]
+    [name : (& str)]
+    [dir : (& FsLinuxRootedDirectory)]) : FsLinuxRootedFinishResult
+    (with
+      ([observed
+          (linux-rooted-reopen-directory
+            parent
+            name
+            linux-rooted-never-cancelled)
+          cleanup-linux-rooted-directory])
+      (let
+        [result : FsLinuxRootedResult
+          (linux-rooted-directory-result (& observed))]
+        (if (linux-rooted-result-ok? result)
+          (let
+            [same : FsLinuxRootedResult
+              (unsafe
+                (linux-rooted-same-directory dir (& observed)))]
+            (FsLinuxRootedFinishResult
+              same
+              (linux-rooted-directory-close! (&mut observed))))
+          (FsLinuxRootedFinishResult
+            result
+            (linux-rooted-directory-close-result (& observed))))))))
+
+(cfg
+  linux
+  (define (linux-rooted-clear-owned-entry
+    [parent : (& FsLinuxRootedDirectory)]
+    [name : (& str)]
+    [depth : i64]
+    [budget : (&mut i64)]) : FsLinuxRootedFinishResult
+    (let
+      [result : FsLinuxRootedResult
+        (linux-rooted-unlink-entry parent name linux-rooted-never-cancelled)]
+      (match result
+        [(LinuxRootedWrongKind)
+          (with
+            ([child
+                (linux-rooted-reopen-directory
+                  parent
+                  name
+                  linux-rooted-never-cancelled)
+                cleanup-linux-rooted-directory])
+            (let
+              [opened : FsLinuxRootedResult
+                (linux-rooted-directory-result (& child))]
+              (unless
+                (linux-rooted-result-ok? opened)
+                (return
+                  (FsLinuxRootedFinishResult
+                    opened
+                    (linux-rooted-directory-close-result (& child)))))
+              (linux-rooted-remove-tree parent name (&mut child) depth budget)))]
+        [_ (FsLinuxRootedFinishResult result LinuxRootedClosed)]))))
+
+(cfg
+  linux
+  (define (linux-rooted-clear-owned-directory
+    [dir : (& FsLinuxRootedDirectory)]
+    [depth : i64]
+    [budget : (&mut i64)]) : FsLinuxRootedFinishResult
+    (let
+      [controlled : FsLinuxRootedResult (linux-rooted-directory-control dir)]
+      (unless
+        (linux-rooted-result-ok? controlled)
+        (return (FsLinuxRootedFinishResult controlled LinuxRootedClosed)))
+      (match (unsafe
+        (fs.linux-read-dir-fd
+          (linux-rooted-state-read dir.state).fd
+          (cast 0 : u8)
+          4194304))
+        [(DirectoryError status)
+          (FsLinuxRootedFinishResult
+            (linux-rooted-result-from-errno status)
+            LinuxRootedClosed)]
+        [(DirectoryPayload listing)
+          (let
+            [entries : fs.FsStringVector
+              (fs.read-dir-split listing (cast 0 : char))]
+            (for [i (iterator.range 0 (fs.string-vector-len (& entries)))]
+              (when
+                (<= (deref budget) 0)
+                (return
+                  (FsLinuxRootedFinishResult
+                    LinuxRootedLengthMismatch
+                    LinuxRootedClosed)))
+              (set! (deref budget) (- (deref budget) 1))
+              (let
+                [name : String (fs.string-vector-get (& entries) i "")]
+                [removed : FsLinuxRootedFinishResult
+                  (with-scratch
+                    (linux-rooted-clear-owned-entry
+                      dir
+                      (& name)
+                      (- depth 1)
+                      budget))]
+                (unless
+                  (and
+                    (linux-rooted-result-ok? removed.operation)
+                    (match removed.close
+                      [(LinuxRootedClosed) true]
+                      [_ (linux-rooted-result-ok? removed.close)]))
+                  (return removed))))
+            (FsLinuxRootedFinishResult LinuxRootedOk LinuxRootedClosed))]))))
+
+(cfg
+  linux
+  (define (linux-rooted-cleanup-status-ok? [status : FsLinuxRootedFinishResult]) : bool
+    (and
+      (linux-rooted-result-ok? status.operation)
+      (match status.close
+        [(LinuxRootedClosed) true]
+        [_ (linux-rooted-result-ok? status.close)]))))
+
+;; A filesystem can bound readdir by the directory state at open time.
+;; Acquire a fresh reader after population and match it to the owned inode.
+(cfg
+  linux
+  (define (linux-rooted-clear-current-tree
+    [parent : (& FsLinuxRootedDirectory)]
+    [name : (& str)]
+    [dir : (& FsLinuxRootedDirectory)]
+    [depth : i64]
+    [budget : (&mut i64)]) : FsLinuxRootedFinishResult
+    (with
+      ([reader
+          (linux-rooted-reopen-directory
+            parent
+            name
+            linux-rooted-never-cancelled)
+          cleanup-linux-rooted-directory])
+      (let
+        [opened : FsLinuxRootedResult
+          (linux-rooted-directory-result (& reader))]
+        (unless
+          (linux-rooted-result-ok? opened)
+          (return
+            (FsLinuxRootedFinishResult
+              opened
+              (linux-rooted-directory-close-result (& reader)))))
+        (let
+          [same : FsLinuxRootedResult
+            (unsafe
+              (linux-rooted-same-directory dir (& reader)))]
+          [cleared : FsLinuxRootedFinishResult
+            (if (linux-rooted-result-ok? same)
+              (linux-rooted-clear-owned-directory (& reader) depth budget)
+              (FsLinuxRootedFinishResult same LinuxRootedClosed))]
+          [closed : FsLinuxRootedResult
+            (linux-rooted-directory-close! (&mut reader))]
+          (if (linux-rooted-result-ok? closed)
+            cleared
+            (FsLinuxRootedFinishResult cleared.operation closed)))))))
+
+(cfg
+  linux
+  (define (linux-rooted-remove-tree
+    [parent : (& FsLinuxRootedDirectory)]
+    [name : (& str)]
+    [dir : (&mut FsLinuxRootedDirectory)]
+    [depth : i64]
+    [budget : (&mut i64)]) : FsLinuxRootedFinishResult
+    (when
+      (<= depth 0)
+      (return
+        (FsLinuxRootedFinishResult LinuxRootedLengthMismatch LinuxRootedClosed)))
+    (let
+      [cleared : FsLinuxRootedFinishResult
+        (linux-rooted-clear-current-tree parent name dir depth budget)]
+      (unless
+        (linux-rooted-cleanup-status-ok? cleared)
+        (let
+          [closed : FsLinuxRootedResult (linux-rooted-directory-close! dir)]
+          (return
+            (if (linux-rooted-result-ok? closed)
+              cleared
+              (FsLinuxRootedFinishResult cleared.operation closed)))))
+      (let
+        [current : FsLinuxRootedFinishResult
+          (linux-rooted-directory-at parent name dir)]
+        (unless
+          (linux-rooted-finish-ok? current)
+          (let
+            [closed : FsLinuxRootedResult (linux-rooted-directory-close! dir)]
+            (return
+              (if (linux-rooted-result-ok? closed)
+                current
+                (FsLinuxRootedFinishResult current.operation closed)))))
+        (let
+          [removed : FsLinuxRootedResult
+            (linux-rooted-remove-empty-directory
+              parent
+              name
+              linux-rooted-never-cancelled)]
+          (FsLinuxRootedFinishResult
+            removed
+            (linux-rooted-directory-close! dir)))))))
+
+;: Clear a bounded tree via retained descriptors. The root name must remain
+;: under exclusive caller control. Descendant opens reject mounts and links.
+(cfg
+  linux
+  (define (linux-rooted-remove-owned-tree
+    [parent : (& FsLinuxRootedDirectory)]
+    [name : (& str)]
+    [dir : (&mut FsLinuxRootedDirectory)]
+    [depth : i64]) : FsLinuxRootedFinishResult
+    (let
+      [budget : i64 262144]
+      (linux-rooted-remove-tree parent name dir depth (&mut budget)))))
 
 ;: Flush the retained parent directory as an explicit namespace-durability
 ;: boundary. This is separate from file-data fsync and from rename visibility.

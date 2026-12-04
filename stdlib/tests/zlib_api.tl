@@ -228,6 +228,135 @@
 ;; Offer [0, split) first, then `chunk` more bytes after each NeedInput. EOF is
 ;; set once the offered end reaches the input end. With `probe`, every third
 ;; call offers no output space. Output must be a prefix of `expected`.
+(define (drive-into
+  [result : (&mut result Outcome)]
+  [state : (&mut state zlib.Decoder)]
+  [input : (& input bytes)]
+  [dictionary : (& dictionary bytes)]
+  [supplied : bool]
+  [expected : (& expected bytes)]
+  [split : i64]
+  [chunk : i64]
+  [capacity : i64]
+  [probe : bool]) : unit
+  (let
+    [out : byte_buf.ByteBuf (repeat-byte capacity (cast 204 : u8))]
+    [length : i64 (byte_buf.bytes-length input)]
+    [position : i64 0]
+    [end : i64 split]
+    [written : i64 0]
+    [calls : i64 0]
+    [allocation : i64 (profile.alloc-total)]
+    (while true
+      (when
+        (>= calls 100000)
+        (test.assert-true false "bounded stream calls")
+        (return (record! result -3 -1 0 0 0)))
+      (let
+        [offered : i64
+          (if (and probe (= (% calls 3) 0))
+            0
+            capacity)]
+        [step : zlib.ZlibStep
+          (zlib.step!
+            state
+            (byte_buf.bytes-slice-view input position (- end position))
+            (byte_buf.bytes-mut-slice-view
+              (byte_buf.as-mut-bytes (&mut out))
+              0
+              offered)
+            (= end length))]
+        (test.assert-true
+          (and (>= step.consumed 0) (<= step.consumed (- end position)))
+          "consumption within offered input")
+        (test.assert-true
+          (and (>= step.produced 0) (<= step.produced offered))
+          "production within offered output")
+        (for [index (iterator.range 0 step.produced)]
+          (test.assert-true
+            (< (+ written index) (byte_buf.bytes-length expected))
+            "output length bound")
+          (test.assert-i64-eq
+            (cast (byte_buf.ref out index) : i64)
+            (cast
+              (byte_buf.bytes-get expected (+ written index) (cast 0 : u8))
+              : i64)
+            "stream output byte"))
+        (set! position (+ position step.consumed))
+        (set! written (+ written step.produced))
+        (set! calls (+ calls 1))
+        (match step.status
+          [(zlib.NeedInput)
+            (test.assert-true (< end length) "EOF must not need input")
+            (test.assert-i64-eq position end "offered input exhausted")
+            (set!
+              end
+              (if (> chunk (- length end))
+                length
+                (+ end chunk)))]
+          [(zlib.NeedOutput)
+            (when
+              probe
+              (assert-repeat
+                state
+                (byte_buf.bytes-slice-view input 0 0)
+                (byte_buf.bytes-mut-slice-view
+                  (byte_buf.as-mut-bytes (&mut out))
+                  0
+                  0)
+                -5))]
+          [(zlib.NeedDictionary id)
+            (assert-repeat
+              state
+              (byte_buf.bytes-slice-view input position (- end position))
+              (byte_buf.as-mut-bytes (&mut out))
+              -2)
+            (unless
+              supplied
+              (return
+                (record! result -2 id position written (zlib.work-total state))))
+            (zlib.set-dictionary! state dictionary)
+            unit]
+          [(zlib.Error error)
+            (assert-repeat
+              state
+              input
+              (byte_buf.as-mut-bytes (&mut out))
+              (kind-code (& error.kind)))
+            (test.assert-i64-eq
+              (profile.alloc-total)
+              allocation
+              "failed stream allocates nothing")
+            (return
+              (record!
+                result
+                (kind-code (& error.kind))
+                -1
+                error.input
+                error.output
+                (zlib.work-total state)))]
+          [(zlib.Done)
+            (test.assert-i64-eq
+              written
+              (byte_buf.bytes-length expected)
+              "complete stream output")
+            (test.assert-i64-eq
+              (zlib.input-total state)
+              position
+              "member input total")
+            (test.assert-i64-eq
+              (zlib.output-total state)
+              written
+              "member output total")
+            (assert-repeat state input (byte_buf.as-mut-bytes (&mut out)) -1)
+            (test.assert-i64-eq
+              (profile.alloc-total)
+              allocation
+              "streaming engine allocates nothing")
+            (return
+              (record! result -1 -1 position written (zlib.work-total state)))])))
+    (record! result -3 -1 0 0 0)))
+
 (define (run-case-into
   [result : (&mut result Outcome)]
   [input : (& input bytes)]
@@ -251,142 +380,17 @@
           error.output
           0)]
       [(zlib.ZlibNewOk state)
-        (let
-          [out : byte_buf.ByteBuf (repeat-byte capacity (cast 204 : u8))]
-          [length : i64 (byte_buf.bytes-length input)]
-          [position : i64 0]
-          [end : i64 split]
-          [written : i64 0]
-          [calls : i64 0]
-          [allocation : i64 (profile.alloc-total)]
-          (while true
-            (when
-              (>= calls 100000)
-              (test.assert-true false "bounded stream calls")
-              (return (record! result -3 -1 0 0 0)))
-            (let
-              [offered : i64
-                (if (and probe (= (% calls 3) 0))
-                  0
-                  capacity)]
-              [step : zlib.ZlibStep
-                (zlib.step!
-                  (&mut state)
-                  (byte_buf.bytes-slice-view input position (- end position))
-                  (byte_buf.bytes-mut-slice-view
-                    (byte_buf.as-mut-bytes (&mut out))
-                    0
-                    offered)
-                  (= end length))]
-              (test.assert-true
-                (and (>= step.consumed 0) (<= step.consumed (- end position)))
-                "consumption within offered input")
-              (test.assert-true
-                (and (>= step.produced 0) (<= step.produced offered))
-                "production within offered output")
-              (for [index (iterator.range 0 step.produced)]
-                (test.assert-true
-                  (< (+ written index) (byte_buf.bytes-length expected))
-                  "output length bound")
-                (test.assert-i64-eq
-                  (cast (byte_buf.ref out index) : i64)
-                  (cast
-                    (byte_buf.bytes-get
-                      expected
-                      (+ written index)
-                      (cast 0 : u8))
-                    : i64)
-                  "stream output byte"))
-              (set! position (+ position step.consumed))
-              (set! written (+ written step.produced))
-              (set! calls (+ calls 1))
-              (match step.status
-                [(zlib.NeedInput)
-                  (test.assert-true (< end length) "EOF must not need input")
-                  (test.assert-i64-eq position end "offered input exhausted")
-                  (set!
-                    end
-                    (if (> chunk (- length end))
-                      length
-                      (+ end chunk)))]
-                [(zlib.NeedOutput)
-                  (when
-                    probe
-                    (assert-repeat
-                      (&mut state)
-                      (byte_buf.bytes-slice-view input 0 0)
-                      (byte_buf.bytes-mut-slice-view
-                        (byte_buf.as-mut-bytes (&mut out))
-                        0
-                        0)
-                      -5))]
-                [(zlib.NeedDictionary id)
-                  (assert-repeat
-                    (&mut state)
-                    (byte_buf.bytes-slice-view input position (- end position))
-                    (byte_buf.as-mut-bytes (&mut out))
-                    -2)
-                  (unless
-                    supplied
-                    (return
-                      (record!
-                        result
-                        -2
-                        id
-                        position
-                        written
-                        (zlib.work-total (& state)))))
-                  (zlib.set-dictionary! (&mut state) dictionary)
-                  unit]
-                [(zlib.Error error)
-                  (assert-repeat
-                    (&mut state)
-                    input
-                    (byte_buf.as-mut-bytes (&mut out))
-                    (kind-code (& error.kind)))
-                  (test.assert-i64-eq
-                    (profile.alloc-total)
-                    allocation
-                    "failed stream allocates nothing")
-                  (return
-                    (record!
-                      result
-                      (kind-code (& error.kind))
-                      -1
-                      error.input
-                      error.output
-                      (zlib.work-total (& state))))]
-                [(zlib.Done)
-                  (test.assert-i64-eq
-                    written
-                    (byte_buf.bytes-length expected)
-                    "complete stream output")
-                  (test.assert-i64-eq
-                    (zlib.input-total (& state))
-                    position
-                    "member input total")
-                  (test.assert-i64-eq
-                    (zlib.output-total (& state))
-                    written
-                    "member output total")
-                  (assert-repeat
-                    (&mut state)
-                    input
-                    (byte_buf.as-mut-bytes (&mut out))
-                    -1)
-                  (test.assert-i64-eq
-                    (profile.alloc-total)
-                    allocation
-                    "streaming engine allocates nothing")
-                  (return
-                    (record!
-                      result
-                      -1
-                      -1
-                      position
-                      written
-                      (zlib.work-total (& state))))])))
-          (record! result -3 -1 0 0 0))])))
+        (drive-into
+          result
+          (&mut state)
+          input
+          dictionary
+          supplied
+          expected
+          split
+          chunk
+          capacity
+          probe)])))
 
 (define (run-case
   [input : (& input bytes)]
@@ -1293,6 +1297,540 @@
       917518
       "out-of-range checksum halves are reduced")))
 
+;; Reset `state` for a member and drive it, recording a rejected reset as
+;; `run-case` records a rejected construction.
+(define (reset-case
+  [state : (&mut state zlib.Decoder)]
+  [input : (& input bytes)]
+  [limits : (& limits deflate.DeflateLimits)]
+  [dictionary : (& dictionary bytes)]
+  [supplied : bool]
+  [expected : (& expected bytes)]
+  [split : i64]
+  [chunk : i64]
+  [capacity : i64]
+  [probe : bool]) : Outcome
+  (let
+    [result : Outcome (Outcome -3 -1 0 0 0)]
+    (match (zlib.decoder-reset! state limits (& (zlib.AllowDictionary)))
+      [(zlib.ZlibResetErr error)
+        (record!
+          (&mut result)
+          (kind-code (& error.kind))
+          -1
+          error.input
+          error.output
+          0)]
+      [(zlib.ZlibResetOk)
+        (drive-into
+          (&mut result)
+          state
+          input
+          dictionary
+          supplied
+          expected
+          split
+          chunk
+          capacity
+          probe)])
+    result))
+
+;; A decoder that completed fixture 1 under default limits.
+(define (completed-decoder) : zlib.Decoder
+  (let
+    [limits : deflate.DeflateLimits (deflate.default-limits)]
+    [input : byte_buf.ByteBuf (fixture-input 1)]
+    [expected : byte_buf.ByteBuf (fixture-output 1)]
+    [none : byte_buf.ByteBuf (byte_buf.new)]
+    [result : Outcome (Outcome -3 -1 0 0 0)]
+    (match (zlib.decoder-new (& limits) (& (zlib.AllowDictionary)))
+      [(zlib.ZlibNewErr _)
+        (test.assert-true false "completed decoder")
+        (array-ref (make-array zlib.Decoder 1) 0)]
+      [(zlib.ZlibNewOk state)
+        (drive-into
+          (&mut result)
+          (&mut state)
+          (byte_buf.as-bytes (& input))
+          (byte_buf.as-bytes (& none))
+          false
+          (byte_buf.as-bytes (& expected))
+          input.len
+          input.len
+          64
+          false)
+        (test.assert-i64-eq result.code -1 "completed decoder")
+        state])))
+
+;; A failed reset keeps the decoder's totals and its repeated terminal status.
+(define (assert-unchanged
+  [state : (&mut state zlib.Decoder)]
+  [input : i64]
+  [output : i64]
+  [work : i64]
+  [code : i64]
+  [label : String]) : unit
+  (let
+    [none : byte_buf.ByteBuf (byte_buf.new)]
+    [out : byte_buf.ByteBuf (byte_buf.new)]
+    (test.assert-i64-eq (zlib.input-total state) input (string.copy (& label)))
+    (test.assert-i64-eq
+      (zlib.output-total state)
+      output
+      (string.copy (& label)))
+    (test.assert-i64-eq (zlib.work-total state) work (string.copy (& label)))
+    (assert-repeat
+      state
+      (byte_buf.as-bytes (& none))
+      (byte_buf.as-mut-bytes (&mut out))
+      code)))
+
+;; One decoder reset across every fixture twice, the second time under each
+;; member's exact input and output limits, matches fresh construction and
+;; consumes exactly each member.
+(define (assert-reset-sequence) : unit
+  (let
+    [shared : zlib.Decoder (completed-decoder)]
+    (for [round (iterator.range 0 2)]
+      (for [index (iterator.range 0 17)]
+        (let
+          [input : byte_buf.ByteBuf (fixture-input index)]
+          [expected : byte_buf.ByteBuf (fixture-output index)]
+          [dictionary : byte_buf.ByteBuf (dictionary-bytes index)]
+          [supplied : bool (> dictionary.len 0)]
+          [limits : deflate.DeflateLimits (deflate.default-limits)]
+          [member : i64 (- input.len 2)]
+          [split : i64 (% (* (+ index round) 7) (+ input.len 1))]
+          [chunk : i64 (+ 1 (% index 5))]
+          [capacity : i64 (+ 1 (% (+ index round) 8))]
+          (when
+            (= round 1)
+            (set! limits.max-input member)
+            (set! limits.max-output expected.len))
+          (let
+            [fresh : Outcome
+              (run-case
+                (byte_buf.as-bytes (& input))
+                (& limits)
+                (byte_buf.as-bytes (& dictionary))
+                supplied
+                (byte_buf.as-bytes (& expected))
+                split
+                chunk
+                capacity
+                true)]
+            [reset : Outcome
+              (reset-case
+                (&mut shared)
+                (byte_buf.as-bytes (& input))
+                (& limits)
+                (byte_buf.as-bytes (& dictionary))
+                supplied
+                (byte_buf.as-bytes (& expected))
+                split
+                chunk
+                capacity
+                true)]
+            (assert-same (& reset) (& fresh) "reset member matches fresh")
+            (assert-outcome
+              (& reset)
+              -1
+              member
+              expected.len
+              "reset member exact")))))))
+
+;; Two decoders alternate mid-member; each still matches fresh construction.
+(define (assert-reset-interleaved) : unit
+  (let
+    [left : zlib.Decoder (completed-decoder)]
+    [right : zlib.Decoder (completed-decoder)]
+    [order : (Array i64 6) (array 2 6 13 1 3 12)]
+    [limits : deflate.DeflateLimits (deflate.default-limits)]
+    [none : byte_buf.ByteBuf (byte_buf.new)]
+    (for [step (iterator.range 0 6)]
+      (let
+        [index : i64 (array-ref order step)]
+        [other : i64 (array-ref order (% (+ step 1) 6))]
+        [input : byte_buf.ByteBuf (fixture-input index)]
+        [expected : byte_buf.ByteBuf (fixture-output index)]
+        [other-input : byte_buf.ByteBuf (fixture-input other)]
+        [other-expected : byte_buf.ByteBuf (fixture-output other)]
+        [member : i64 (- input.len 2)]
+        [half : i64 (/ member 2)]
+        [out : byte_buf.ByteBuf (repeat-byte (+ expected.len 1) (cast 0 : u8))]
+        [fresh : Outcome
+          (run-case
+            (byte_buf.as-bytes (& input))
+            (& limits)
+            (byte_buf.as-bytes (& none))
+            false
+            (byte_buf.as-bytes (& expected))
+            input.len
+            input.len
+            4096
+            false)]
+        [other-fresh : Outcome
+          (run-case
+            (byte_buf.as-bytes (& other-input))
+            (& limits)
+            (byte_buf.as-bytes (& none))
+            false
+            (byte_buf.as-bytes (& other-expected))
+            other-input.len
+            other-input.len
+            4096
+            false)]
+        (match (zlib.decoder-reset!
+          (&mut left)
+          (& limits)
+          (& (zlib.ForbidDictionary)))
+          [(zlib.ZlibResetErr _) (test.assert-true false "left reset")]
+          [(zlib.ZlibResetOk) unit])
+        (let
+          [first : zlib.ZlibStep
+            (zlib.step!
+              (&mut left)
+              (byte_buf.bytes-slice-view (byte_buf.as-bytes (& input)) 0 half)
+              (byte_buf.as-mut-bytes (&mut out))
+              false)]
+          (test.assert-i64-eq first.consumed half "left first half")
+          (test.assert-i64-eq (status-code (& first.status)) -4 "left suspends")
+          (assert-same
+            (&
+              (reset-case
+                (&mut right)
+                (byte_buf.as-bytes (& other-input))
+                (& limits)
+                (byte_buf.as-bytes (& none))
+                false
+                (byte_buf.as-bytes (& other-expected))
+                1
+                3
+                5
+                true))
+            (& other-fresh)
+            "right member between left halves")
+          (let
+            [second : zlib.ZlibStep
+              (zlib.step!
+                (&mut left)
+                (byte_buf.bytes-slice-view
+                  (byte_buf.as-bytes (& input))
+                  half
+                  (- input.len half))
+                (byte_buf.bytes-mut-slice-view
+                  (byte_buf.as-mut-bytes (&mut out))
+                  first.produced
+                  (- (+ expected.len 1) first.produced))
+                true)]
+            (test.assert-i64-eq
+              (status-code (& second.status))
+              -1
+              "left completes")
+            (test.assert-i64-eq
+              (+ half second.consumed)
+              member
+              "left consumes its member")
+            (test.assert-i64-eq
+              (+ first.produced second.produced)
+              expected.len
+              "left output length")
+            (for [offset (iterator.range 0 expected.len)]
+              (test.assert-i64-eq
+                (cast (byte_buf.ref out offset) : i64)
+                (cast (byte_buf.ref expected offset) : i64)
+                "left output byte"))
+            (test.assert-i64-eq
+              (zlib.work-total (& left))
+              fresh.work
+              "left work matches fresh")))))))
+
+;; Limits around construction, framing and completion reach the same outcome
+;; after a reset as after construction. A rejected reset changes nothing.
+(define (assert-reset-limits) : unit
+  (let
+    [base : Outcome (fixture-outcome 3 (& (deflate.default-limits)))]
+    [input : byte_buf.ByteBuf (fixture-input 3)]
+    [expected : byte_buf.ByteBuf (fixture-output 3)]
+    [none : byte_buf.ByteBuf (byte_buf.new)]
+    [member : i64 (- input.len 2)]
+    (for [case (iterator.range 0 17)]
+      (with-arena
+        limit
+        (let
+          [limits : deflate.DeflateLimits (deflate.default-limits)]
+          [value : i64
+            (cond
+              [(= case 0) 0]
+              [(= case 1) 33488]
+              [(= case 2) 33489]
+              [(= case 3) 33490]
+              [(= case 4) (- base.work 1)]
+              [(= case 5) base.work]
+              [(= case 6) -1]
+              [(= case 7) 0]
+              [(= case 8) 1]
+              [(= case 9) (- member 1)]
+              [(= case 10) member]
+              [(= case 11) 0]
+              [(= case 12) (- expected.len 1)]
+              [(= case 13) expected.len]
+              [(= case 14) 0]
+              [(= case 15) 1]
+              [else -1])]
+          (cond
+            [(< case 6) (set! limits.max-work value)]
+            [(< case 11) (set! limits.max-input value)]
+            [(< case 14) (set! limits.max-output value)]
+            [(< case 16) (set! limits.ratio value)]
+            [else (set! limits.startup-bytes value)])
+          (when (or (= case 14) (= case 15)) (set! limits.startup-bytes 0))
+          (let
+            [fresh : Outcome
+              (run-case
+                (byte_buf.as-bytes (& input))
+                (& limits)
+                (byte_buf.as-bytes (& none))
+                false
+                (byte_buf.as-bytes (& expected))
+                case
+                (+ 7 case)
+                64
+                false)]
+            [state : zlib.Decoder (completed-decoder)]
+            [before-input : i64 (zlib.input-total (& state))]
+            [before-work : i64 (zlib.work-total (& state))]
+            [reset : Outcome
+              (reset-case
+                (&mut state)
+                (byte_buf.as-bytes (& input))
+                (& limits)
+                (byte_buf.as-bytes (& none))
+                false
+                (byte_buf.as-bytes (& expected))
+                case
+                (+ 7 case)
+                64
+                false)]
+            (assert-same (& reset) (& fresh) "reset limit outcome")
+            (when
+              (and (!= reset.code -1) (= reset.work 0))
+              (assert-unchanged
+                (&mut state)
+                before-input
+                5
+                before-work
+                -1
+                "rejected limit reset"))))))))
+
+;; Failed resets leave a decoder usable and unchanged: unfinished, failed,
+;; forged, invalid limits, another window and too little initial work.
+(define (assert-reset-failures) : unit
+  (let
+    [limits : deflate.DeflateLimits (deflate.default-limits)]
+    [input : byte_buf.ByteBuf (fixture-input 1)]
+    [expected : byte_buf.ByteBuf (fixture-output 1)]
+    [none : byte_buf.ByteBuf (byte_buf.new)]
+    [out : byte_buf.ByteBuf (repeat-byte 64 (cast 0 : u8))]
+    ;; Unfinished: rejected, then the member completes as if never reset.
+    (match (zlib.decoder-new (& limits) (& (zlib.AllowDictionary)))
+      [(zlib.ZlibNewErr _) (test.assert-true false "unfinished setup")]
+      [(zlib.ZlibNewOk state)
+        (let
+          [first : zlib.ZlibStep
+            (zlib.step!
+              (&mut state)
+              (byte_buf.bytes-slice-view (byte_buf.as-bytes (& input)) 0 5)
+              (byte_buf.as-mut-bytes (&mut out))
+              false)]
+          [work : i64 (zlib.work-total (& state))]
+          (match (zlib.decoder-reset!
+            (&mut state)
+            (& limits)
+            (& (zlib.AllowDictionary)))
+            [(zlib.ZlibResetOk) (test.assert-true false "unfinished reset")]
+            [(zlib.ZlibResetErr error)
+              (test.assert-i64-eq (kind-code (& error.kind)) 1 "unfinished")
+              (test.assert-i64-eq error.input 5 "unfinished input")
+              (test.assert-i64-eq
+                error.output
+                first.produced
+                "unfinished output")])
+          (test.assert-i64-eq
+            (zlib.work-total (& state))
+            work
+            "unfinished work")
+          (let
+            [rest : zlib.ZlibStep
+              (zlib.step!
+                (&mut state)
+                (byte_buf.bytes-slice-view
+                  (byte_buf.as-bytes (& input))
+                  5
+                  (- input.len 5))
+                (byte_buf.bytes-mut-slice-view
+                  (byte_buf.as-mut-bytes (&mut out))
+                  first.produced
+                  (- 64 first.produced))
+                true)]
+            (test.assert-i64-eq (status-code (& rest.status)) -1 "resumes")
+            (test.assert-i64-eq (+ 5 rest.consumed) 16 "resumed member")
+            (for [offset (iterator.range 0 expected.len)]
+              (test.assert-i64-eq
+                (cast (byte_buf.ref out offset) : i64)
+                (cast (byte_buf.ref expected offset) : i64)
+                "resumed byte"))))])
+    ;; Failed: the sticky error survives a rejected reset.
+    (let
+      [tight : deflate.DeflateLimits (deflate.default-limits)]
+      (set! tight.max-input 1)
+      (match (zlib.decoder-new (& tight) (& (zlib.AllowDictionary)))
+        [(zlib.ZlibNewErr _) (test.assert-true false "failed setup")]
+        [(zlib.ZlibNewOk state)
+          (let
+            [failed : zlib.ZlibStep
+              (zlib.step!
+                (&mut state)
+                (byte_buf.as-bytes (& input))
+                (byte_buf.as-mut-bytes (&mut out))
+                true)]
+            (test.assert-i64-eq
+              (status-code (& failed.status))
+              16
+              "failed status"))
+          (let
+            [work : i64 (zlib.work-total (& state))]
+            (match (zlib.decoder-reset!
+              (&mut state)
+              (& limits)
+              (& (zlib.AllowDictionary)))
+              [(zlib.ZlibResetOk) (test.assert-true false "failed reset")]
+              [(zlib.ZlibResetErr error)
+                (test.assert-i64-eq (kind-code (& error.kind)) 1 "failed")])
+            (assert-unchanged (&mut state) 1 0 work 16 "failed decoder"))]))
+    ;; Done decoders: each rejection keeps the completed member observable.
+    (for [case (iterator.range 0 6)]
+      (let
+        [state : zlib.Decoder (completed-decoder)]
+        [work : i64 (zlib.work-total (& state))]
+        [next : deflate.DeflateLimits (deflate.default-limits)]
+        [code : i64
+          (cond
+            [(= case 0)
+              (set! next.max-input -1)
+              0]
+            [(= case 1)
+              (set! next.window-bytes 16384)
+              0]
+            [(= case 2)
+              (set! next.window-bytes 32769)
+              0]
+            [(= case 3)
+              (set! next.max-work 33488)
+              19]
+            [(= case 4)
+              (set! state.phase 4)
+              1]
+            [else
+              (set! state.raw.phase 3)
+              1])]
+        (match (zlib.decoder-reset!
+          (&mut state)
+          (& next)
+          (& (zlib.AllowDictionary)))
+          [(zlib.ZlibResetOk) (test.assert-true false "rejected reset")]
+          [(zlib.ZlibResetErr error)
+            (test.assert-i64-eq (kind-code (& error.kind)) code "reset kind")
+            (when
+              (< case 4)
+              (test.assert-i64-eq error.input 0 "limit rejection input")
+              (test.assert-i64-eq error.output 0 "limit rejection output"))])
+        (if (< case 4)
+          (begin
+            (assert-unchanged (&mut state) 16 5 work -1 "rejected reset")
+            (let
+              [next-input : byte_buf.ByteBuf (fixture-input 2)]
+              [next-expected : byte_buf.ByteBuf (fixture-output 2)]
+              (assert-same
+                (&
+                  (reset-case
+                    (&mut state)
+                    (byte_buf.as-bytes (& next-input))
+                    (& limits)
+                    (byte_buf.as-bytes (& none))
+                    false
+                    (byte_buf.as-bytes (& next-expected))
+                    3
+                    2
+                    7
+                    true))
+                (& (fixture-outcome 2 (& limits)))
+                "usable after rejected reset")))
+          (begin
+            (test.assert-i64-eq (zlib.input-total (& state)) 16 "forged input")
+            (test.assert-i64-eq (zlib.work-total (& state)) work "forged work")))))
+    ;; Policy: a reset forbidding dictionaries rejects a dictionary member.
+    (let
+      [state : zlib.Decoder (completed-decoder)]
+      [member : byte_buf.ByteBuf (fixture-input 14)]
+      (match (zlib.decoder-reset!
+        (&mut state)
+        (& limits)
+        (& (zlib.ForbidDictionary)))
+        [(zlib.ZlibResetErr _) (test.assert-true false "forbid reset")]
+        [(zlib.ZlibResetOk)
+          (let
+            [step : zlib.ZlibStep
+              (zlib.step!
+                (&mut state)
+                (byte_buf.as-bytes (& member))
+                (byte_buf.as-mut-bytes (&mut out))
+                true)]
+            (test.assert-i64-eq
+              (status-code (& step.status))
+              5
+              "reset policy forbids dictionary")
+            (test.assert-i64-eq step.consumed 2 "forbidden after header"))]))))
+
+;; Over 1024 members a reset decoder allocates nothing.
+(define (assert-reset-allocation) : unit
+  (let
+    [shared : zlib.Decoder (completed-decoder)]
+    [limits : deflate.DeflateLimits (deflate.default-limits)]
+    [input : byte_buf.ByteBuf (fixture-input 3)]
+    [expected : byte_buf.ByteBuf (fixture-output 3)]
+    [out : byte_buf.ByteBuf (repeat-byte (+ expected.len 1) (cast 0 : u8))]
+    [total : i64 (profile.alloc-total)]
+    [live : i64 (profile.alloc-live)]
+    (for [index (iterator.range 0 1024)]
+      (match (zlib.decoder-reset!
+        (&mut shared)
+        (& limits)
+        (& (zlib.ForbidDictionary)))
+        [(zlib.ZlibResetErr _) (test.assert-true false "allocation reset")]
+        [(zlib.ZlibResetOk)
+          (let
+            [step : zlib.ZlibStep
+              (zlib.step!
+                (&mut shared)
+                (byte_buf.as-bytes (& input))
+                (byte_buf.as-mut-bytes (&mut out))
+                true)]
+            (test.assert-i64-eq
+              (status-code (& step.status))
+              -1
+              "allocation member")
+            (test.assert-i64-eq
+              step.consumed
+              (- input.len 2)
+              "allocation member length")
+            (test.assert-i64-eq
+              step.produced
+              expected.len
+              "allocation member output"))]))
+    (test.assert-i64-eq (profile.alloc-total) total "resets allocate nothing")
+    (test.assert-i64-eq (profile.alloc-live) live "resets retain nothing")))
+
 (test zlib-valid-members-every-split (assert-fixtures))
 
 (test zlib-malformed-header-and-window (assert-malformed-headers))
@@ -1313,6 +1851,16 @@
 
 (test adler32-vectors-and-splits (assert-adler32))
 
+(test zlib-reset-sequential-members (assert-reset-sequence))
+
+(test zlib-reset-interleaved-decoders (assert-reset-interleaved))
+
+(test zlib-reset-limit-outcomes (assert-reset-limits))
+
+(test zlib-reset-failures-unchanged (assert-reset-failures))
+
+(test zlib-reset-bounded-allocation (assert-reset-allocation))
+
 (define (main) : i64
   (assert-adler32)
   (assert-fixtures)
@@ -1324,4 +1872,9 @@
   (assert-limits)
   (assert-forged-state)
   (assert-arenas)
+  (assert-reset-sequence)
+  (assert-reset-interleaved)
+  (assert-reset-limits)
+  (assert-reset-failures)
+  (assert-reset-allocation)
   42)

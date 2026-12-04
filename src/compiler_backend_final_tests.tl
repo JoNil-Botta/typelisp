@@ -289,7 +289,9 @@
         "tl_tlci_call_macro_entry")]
     (unless (and (>= code 0) (>= pdata 0) (>= xdata 0)) (return false))
     ;; Mark the byte after each fixture's terminal instruction independently of
-    ;; the emitted unwind directives. Labels consume no bytes.
+    ;; the emitted unwind directives. Labels consume no bytes. A body that ends
+    ;; in a noreturn call is closed by a `ud2`, so the call's return address
+    ;; stays inside the range.
     (let
       [marked (string.copy text)]
       (for [i (iterator.range 0 5)]
@@ -298,7 +300,7 @@
             (str_cat.str-cat "\n" (string.copy (& (array-ref names i))) ":\n")]
           [terminal : String
             (if (< i 2)
-              "    call ExitProcess\n"
+              "    call ExitProcess\n    ud2\n"
               "    ret\n")]
           [start
             (backend.compiler-backend-string-find-from (& marked) (& label) 0)]

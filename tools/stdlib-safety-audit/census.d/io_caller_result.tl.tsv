@@ -1,0 +1,2 @@
+predicate	stdlib/io_caller_result.tl	test	evidence
+source	stdlib/io_caller_result.tl

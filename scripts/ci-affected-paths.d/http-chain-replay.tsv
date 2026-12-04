@@ -1,0 +1,2 @@
+path	required	advisory	reason
+tests/integration/manifest.d/http-chain-replay.manifest	stage2-native-integration-corpus,stage2-native-integration-corpus-opt-levels	@stdlib	Owned HTTP redirect and authentication replay on both supported targets.

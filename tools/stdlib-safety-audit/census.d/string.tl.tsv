@@ -1,0 +1,4 @@
+predicate	stdlib/string.tl	compiler-build-identity	production
+predicate	stdlib/string.tl	embedded-stdlib-tlci	production
+predicate	stdlib/string.tl	test	evidence
+source	stdlib/string.tl

@@ -1,0 +1,2 @@
+# Smart-HTTP Git adapter (#7079) over scripted HTTP/1.1 exchanges.
+git_http_transport_smoke|all|0,1,2|tests/integration/git_http_transport_smoke.tl|42|-|-|git_http_transport_core.tl git_http_transport_tests.tl git_protocol_core.tl git_pkt_line_core.tl git_object_core.tl|stage-stdlib

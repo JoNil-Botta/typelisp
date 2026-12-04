@@ -1,0 +1,1 @@
+git_pack_smoke|all|0,1,2|tests/integration/git_pack_smoke.tl|42|-|-|git_pack_fixtures.tl git_pack_core.tl git_delta_core.tl git_object_core.tl|stage-stdlib

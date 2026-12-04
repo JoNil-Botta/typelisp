@@ -1166,17 +1166,13 @@
 (define (compiler-symbols-add-macro-alias-key-id
   [symbols : (& CompilerSymbols)]
   [key-id : i64]
-  [handle : i64]
-  [replace-existing? : bool]) : CompilerSymbols
+  [handle : i64]) : CompilerSymbols
   (match (compiler-symbols-shared-view symbols)
     [(CompilerSymbols values types macros decls owner-names decl-count)
-      (if replace-existing?
-        (compiler-symbol-map-bind-id! (&mut macros) key-id handle)
-        (let
-          [_ : bool
-            (compiler-symbol-map-put-if-absent! (&mut macros) key-id handle)]
-          unit))
-      (CompilerSymbols values types macros decls owner-names decl-count)]))
+      (let
+        [_ : bool
+          (compiler-symbol-map-put-if-absent! (&mut macros) key-id handle)]
+        (CompilerSymbols values types macros decls owner-names decl-count))]))
 
 (define (compiler-symbols-remove-macro-alias-if-handle
   [symbols : (& CompilerSymbols)]
@@ -1583,8 +1579,7 @@
       (compiler-symbols-add-macro-alias-key-id
         (& next)
         (compiler-symbol-name-id-key name-id)
-        handle
-        false))))
+        handle))))
 
 (define (compiler-symbols-lookup-value-in-module-id
   [symbols : (& symbols CompilerSymbols)]
@@ -1930,8 +1925,7 @@
       (compiler-symbols-add-macro-alias-key-id
         (& symbols)
         (compiler-symbol-module-key-id-by-id alias-id name)
-        (compiler-symbol-make-handle (compiler-symbol-kind-defmacro) index)
-        false)]
+        (compiler-symbol-make-handle (compiler-symbol-kind-defmacro) index))]
     [(Extern decl-meta name _ _ _)
       (compiler-symbols-add-value-alias-key-id
         (& symbols)
@@ -2470,8 +2464,7 @@
                     (compiler-symbol-module-key-id-by-id
                       importer-module-id
                       name)
-                    handle
-                    false))))]
+                    handle))))]
           [_ unit])))
     cur-symbols))
 
@@ -2499,29 +2492,24 @@
         symbols
         target-module-id
         item-id)]
-    [with-value : CompilerSymbols
-      (match value-handle
-        [(Some handle)
-          (compiler-symbols-add-value-alias-key-id symbols alias-key handle)]
-        [(None) (owned_view.compiler-owned-reference-shared-view symbols)])]
-    [with-type : CompilerSymbols
-      (match type-handle
-        [(Some handle)
-          (compiler-symbols-add-type-alias-key-id
-            (& with-value)
-            alias-key
-            handle)]
-        [(None) with-value])]
-    (match macro-handle
-      [(Some handle)
-        ;; A selected binding takes precedence over tentative bare aliases
-        ;; from other modules. The loader diagnoses actual name collisions.
-        (compiler-symbols-add-macro-alias-key-id
-          (& with-type)
-          alias-key
-          handle
-          true)]
-      [(None) with-type])))
+    ;; A selected binding takes precedence over tentative bare aliases from
+    ;; other modules, including the target module's own name for the alias.
+    ;; The loader diagnoses actual name collisions.
+    (match (compiler-symbols-shared-view symbols)
+      [(CompilerSymbols values types macros decls owner-names decl-count)
+        (match value-handle
+          [(Some handle)
+            (compiler-symbol-map-bind-id! (&mut values) alias-key handle)]
+          [(None) unit])
+        (match type-handle
+          [(Some handle)
+            (compiler-symbol-map-bind-id! (&mut types) alias-key handle)]
+          [(None) unit])
+        (match macro-handle
+          [(Some handle)
+            (compiler-symbol-map-bind-id! (&mut macros) alias-key handle)]
+          [(None) unit])
+        (CompilerSymbols values types macros decls owner-names decl-count)])))
 
 (define (build-compiler-symbol-aliases-list-with-index-offset
   [all-decls : (& ast.AstDeclList)]

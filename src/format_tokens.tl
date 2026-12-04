@@ -160,12 +160,24 @@
       text]
     [(End) ""]))
 
+(define (format-token-fixed-text [tok : (& FormatToken)])
+  (:cold) : String
+  (match tok
+    [(LParen) "("]
+    [(RParen) ")"]
+    [(LBracket) "["]
+    [(RBracket) "]"]
+    [(Colon) ":"]
+    [(Quote) "'"]
+    [(Backtick) "`"]
+    [(Dot) "."]
+    [(Comma) ","]
+    [(CommaAt) ",@"]
+    [_ ""]))
+
 (define (format-token-at [stream : (& stream FormatTokenStream)] [idx : i64])
   (:cold) : FormatToken
-  (let
-    [stream : FormatTokenStream
-      (owned_view.compiler-owned-reference-shared-view stream)]
-    (owned_view.compiler-owned-element-view stream.tokens idx)))
+  (owned_view.compiler-owned-element-view stream.tokens idx))
 
 (define (format-token-start [stream : (& stream FormatTokenStream)] [idx : i64])
   (:cold) : i64
@@ -201,9 +213,13 @@
   (:cold) : String
   err.message)
 
-(define (format-source-error-span [err : FormatSourceError])
+(define (format-source-error-span [err : (& FormatSourceError)])
   (:cold) : FormatSourceSpan
-  err.span)
+  (FormatSourceSpan
+    err.span.start-line
+    err.span.start-col
+    err.span.end-line
+    err.span.end-col))
 
 (define (format-source-span-start-line [span : FormatSourceSpan])
   (:cold) : i64
@@ -648,16 +664,6 @@
             (No))]))
     (No)))
 
-(define (fmt-store-token
-  [tokens : (__tl_dyn-array FormatToken)]
-  [starts : (__tl_dyn-array i64)]
-  [count : i64]
-  [start : i64]
-  [tok : FormatToken])
-  (:cold) : unit
-  (set! (array-ref tokens count) tok)
-  (set! (array-ref starts count) start))
-
 ;; Copy `count` token slots into a freshly sized array. The lexer sizes its
 ;; token buffers to an estimate of the token count and grows them by doubling
 ;; rather than pre-allocating one slot per source byte (most bytes are inside
@@ -745,227 +751,91 @@
           (set! cap newcap))
         unit)
       (let
+        [start : i64 i]
         [c : char (fmt-source-byte-bounds-proven data i)]
-        (cond
-          [(fmt-char-class? c 1) (+= i 1)]
-          [(= c ';')
-            (let
-              [end : i64 (fmt-scan-comment-end data i n)]
-              (fmt-store-token
-                (owned_view.compiler-owned-shared-view tokens)
-                (owned_view.compiler-owned-shared-view starts)
-                count
-                i
-                (Comment (string.substring src i (- end i))))
-              (+= count 1)
-              (set! i end))]
-          [(= c '(')
-            (fmt-store-token
-              (owned_view.compiler-owned-shared-view tokens)
-              (owned_view.compiler-owned-shared-view starts)
-              count
-              i
-              (LParen))
-            (+= count 1)
-            (+= i 1)]
-          [(= c ')')
-            (fmt-store-token
-              (owned_view.compiler-owned-shared-view tokens)
-              (owned_view.compiler-owned-shared-view starts)
-              count
-              i
-              (RParen))
-            (+= count 1)
-            (+= i 1)]
-          [(= c '[')
-            (fmt-store-token
-              (owned_view.compiler-owned-shared-view tokens)
-              (owned_view.compiler-owned-shared-view starts)
-              count
-              i
-              (LBracket))
-            (+= count 1)
-            (+= i 1)]
-          [(= c ']')
-            (fmt-store-token
-              (owned_view.compiler-owned-shared-view tokens)
-              (owned_view.compiler-owned-shared-view starts)
-              count
-              i
-              (RBracket))
-            (+= count 1)
-            (+= i 1)]
-          [(= c ':')
-            (fmt-store-token
-              (owned_view.compiler-owned-shared-view tokens)
-              (owned_view.compiler-owned-shared-view starts)
-              count
-              i
-              (Colon))
-            (+= count 1)
-            (+= i 1)]
-          [(= c '\'')
-            (match (fmt-scan-apostrophe-char-end-result src data i n)
-              [(Ok end)
-                (fmt-store-token
-                  (owned_view.compiler-owned-shared-view tokens)
-                  (owned_view.compiler-owned-shared-view starts)
-                  count
-                  i
-                  (Char (string.substring src i (- end i))))
-                (+= count 1)
-                (set! i end)]
-              [(Err err)
-                (if recover
-                  (begin
-                    (fmt-store-token
-                      (owned_view.compiler-owned-shared-view tokens)
-                      (owned_view.compiler-owned-shared-view starts)
-                      count
-                      i
-                      (Quote))
-                    (+= count 1)
-                    (+= i 1))
-                  (return (Err err)))]
-              [(No)
-                (fmt-store-token
-                  (owned_view.compiler-owned-shared-view tokens)
-                  (owned_view.compiler-owned-shared-view starts)
-                  count
-                  i
-                  (Quote))
-                (+= count 1)
-                (+= i 1)])]
-          [(= c '`')
-            (fmt-store-token
-              (owned_view.compiler-owned-shared-view tokens)
-              (owned_view.compiler-owned-shared-view starts)
-              count
-              i
-              (Backtick))
-            (+= count 1)
-            (+= i 1)]
-          [(fmt-starts-ellipsis data i n)
-            (fmt-store-token
-              (owned_view.compiler-owned-shared-view tokens)
-              (owned_view.compiler-owned-shared-view starts)
-              count
-              i
-              (Symbol "..."))
-            (+= count 1)
-            (+= i 3)]
-          [(= c '.')
-            (fmt-store-token
-              (owned_view.compiler-owned-shared-view tokens)
-              (owned_view.compiler-owned-shared-view starts)
-              count
-              i
-              (Dot))
-            (+= count 1)
-            (+= i 1)]
-          [(= c ',')
-            (if (< (+ i 1) n)
-              (if (= (fmt-source-byte-bounds-proven data (+ i 1)) '@')
+        [token : FormatToken
+          (cond
+            [(fmt-char-class? c 1) (End)]
+            [(= c ';')
+              (set! i (fmt-scan-comment-end data start n))
+              (Comment (string.substring src start (- i start)))]
+            [(= c '(') (LParen)]
+            [(= c ')') (RParen)]
+            [(= c '[') (LBracket)]
+            [(= c ']') (RBracket)]
+            [(= c ':') (Colon)]
+            [(= c '\'')
+              (match (fmt-scan-apostrophe-char-end-result src data start n)
+                [(No) (Quote)]
+                [(Ok end)
+                  (set! i end)
+                  (Char (string.substring src start (- end start)))]
+                [(Err err)
+                  (unless recover (return (Err err)))
+                  (Quote)])]
+            [(= c '`') (Backtick)]
+            [(fmt-starts-ellipsis data start n)
+              (+= i 3)
+              (Symbol "...")]
+            [(= c '.') (Dot)]
+            [(= c ',')
+              (if (and
+                (< (+ start 1) n)
+                (= (fmt-source-byte-bounds-proven data (+ start 1)) '@'))
                 (begin
-                  (fmt-store-token
-                    (owned_view.compiler-owned-shared-view tokens)
-                    (owned_view.compiler-owned-shared-view starts)
-                    count
-                    i
-                    (CommaAt))
-                  (+= count 1)
-                  (+= i 2))
-                (begin
-                  (fmt-store-token
-                    (owned_view.compiler-owned-shared-view tokens)
-                    (owned_view.compiler-owned-shared-view starts)
-                    count
-                    i
-                    (Comma))
-                  (+= count 1)
-                  (+= i 1)))
-              (begin
-                (fmt-store-token
-                  (owned_view.compiler-owned-shared-view tokens)
-                  (owned_view.compiler-owned-shared-view starts)
-                  count
-                  i
-                  (Comma))
-                (+= count 1)
-                (+= i 1)))]
-          [(= c '"')
-            (match (fmt-scan-string-end-result src data (+ i 1) n)
-              [(Ok end)
-                (match (lexer.string-literal-result src (+ i 1) (- end 1))
-                  [(Ok _) unit]
-                  [(Err message position)
-                    (unless
-                      recover
-                      (return (Err (fmt-source-error-at src position message))))])
-                (fmt-store-token
-                  (owned_view.compiler-owned-shared-view tokens)
-                  (owned_view.compiler-owned-shared-view starts)
-                  count
-                  i
-                  (String (string.substring src i (- end i))))
-                (+= count 1)
-                (set! i end)]
-              [(Err err)
-                (if recover
-                  (begin
-                    (fmt-store-token
-                      (owned_view.compiler-owned-shared-view tokens)
-                      (owned_view.compiler-owned-shared-view starts)
-                      count
-                      i
-                      (String (string.substring src i (- n i))))
-                    (+= count 1)
-                    (set! i n))
-                  (return (Err err)))])]
-          [(fmt-starts-number data i n)
-            (match (fmt-scan-number-end-result src data i n)
-              [(Ok end)
-                (fmt-store-token
-                  (owned_view.compiler-owned-shared-view tokens)
-                  (owned_view.compiler-owned-shared-view starts)
-                  count
-                  i
-                  (Int (string.substring src i (- end i))))
-                (+= count 1)
-                (set! i end)]
-              [(Err err)
-                (if recover
-                  (let
-                    [end : i64 (fmt-scan-recovery-token-end data i n)]
-                    (fmt-store-token
-                      (owned_view.compiler-owned-shared-view tokens)
-                      (owned_view.compiler-owned-shared-view starts)
-                      count
-                      i
-                      (Int (string.substring src i (- end i))))
-                    (+= count 1)
-                    (set! i end))
-                  (return (Err err)))])]
-          [(fmt-char-class? c 4)
-            (let
-              [end : i64 (fmt-scan-symbol-end data i n)]
-              (fmt-store-token
-                (owned_view.compiler-owned-shared-view tokens)
-                (owned_view.compiler-owned-shared-view starts)
-                count
+                  (+= i 2)
+                  (CommaAt))
+                (Comma))]
+            [(= c '"')
+              (set!
                 i
-                (Symbol (string.substring src i (- end i))))
-              (+= count 1)
-              (set! i end))]
-          [else
-            (if recover
-              (+= i 1)
-              (return
-                (Err
-                  (fmt-source-error-at
-                    src
-                    i
-                    "format lexer: unexpected character"))))])))
+                (match (fmt-scan-string-end-result src data (+ start 1) n)
+                  [(Ok end)
+                    (match (lexer.string-literal-result
+                      src
+                      (+ start 1)
+                      (- end 1))
+                      [(Ok _) unit]
+                      [(Err message position)
+                        (unless
+                          recover
+                          (return
+                            (Err (fmt-source-error-at src position message))))])
+                    end]
+                  [(Err err)
+                    (unless recover (return (Err err)))
+                    n]))
+              (String (string.substring src start (- i start)))]
+            [(fmt-starts-number data start n)
+              (set!
+                i
+                (match (fmt-scan-number-end-result src data start n)
+                  [(Ok end) end]
+                  [(Err err)
+                    (unless recover (return (Err err)))
+                    (fmt-scan-recovery-token-end data start n)]))
+              (Int (string.substring src start (- i start)))]
+            [(fmt-char-class? c 4)
+              (set! i (fmt-scan-symbol-end data start n))
+              (Symbol (string.substring src start (- i start)))]
+            [else
+              (unless
+                recover
+                (return
+                  (Err
+                    (fmt-source-error-at
+                      src
+                      start
+                      "format lexer: unexpected character"))))
+              (End)])]
+        (when (= i start) (+= i 1))
+        (unless
+          (match (& token)
+            [(End) true]
+            [_ false])
+          (set! (array-ref tokens count) token)
+          (set! (array-ref starts count) start)
+          (+= count 1))))
     (if (>= count cap)
       (let
         [newcap : i64 (* cap 2)]
@@ -973,12 +843,8 @@
         (set! starts (fmt-grow-i64-array starts count newcap))
         (set! cap newcap))
       unit)
-    (fmt-store-token
-      (owned_view.compiler-owned-shared-view tokens)
-      (owned_view.compiler-owned-shared-view starts)
-      count
-      n
-      (End))
+    (set! (array-ref tokens count) (End))
+    (set! (array-ref starts count) n)
     (Ok (FormatTokenStream src tokens starts (+ count 1)))))
 
 (define (format-lex-result [src : String])
@@ -987,9 +853,7 @@
 
 (define (format-lex-recover [src : String])
   (:cold) : FormatTokenStream
-  (match (format-lex-mode-result
-    (owned_view.compiler-owned-shared-view src)
-    true)
+  (match (format-lex-mode-result (string.copy (& src)) true)
     [(Ok stream) stream]
     ;; Recovering mode consumes every error path above. Keep this arm total so
     ;; callers do not need a second fallback grammar if that invariant changes.

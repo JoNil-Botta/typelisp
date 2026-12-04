@@ -1,0 +1,6 @@
+path	required	advisory	reason
+src/git_checkout_materialize_pack_tests.tl	stage2-native-integration-corpus-opt-levels	@compiler	Verifies checkout staging from real Git packs on both native hosts.
+tests/integration/git_checkout_materialize_pack_fault_payload.tl	stage2-native-integration-corpus-opt-levels	@corpus	Verifies checkout staging from real Git packs on both native hosts.
+tests/integration/git_checkout_materialize_pack_faults.tl	stage2-native-integration-corpus-opt-levels	@corpus	Verifies checkout staging from real Git packs on both native hosts.
+tests/integration/git_checkout_materialize_pack_smoke.tl	stage2-native-integration-corpus-opt-levels	@corpus	Verifies checkout staging from real Git packs on both native hosts.
+tests/integration/manifest.d/git-checkout-materialize-pack.manifest	stage2-native-integration-corpus-opt-levels	@corpus	Verifies checkout staging from real Git packs on both native hosts.

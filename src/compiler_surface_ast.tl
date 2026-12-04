@@ -1061,8 +1061,8 @@
             (codec.surface-ast-read-name! reader)))))
     (ast.AstDispatchVariantList slots count)))
 
-;; The surface keeps public aggregate and function markers. The parser's
-;; qualified-type-literal and opaque-field bits are local to their declarations.
+;; The surface keeps public aggregate and function markers. Opaque-field bits
+;; are local to their declarations.
 (define surface-ast-decl-marker-mask : i64
   (bit-or 3 ast.ast-decl-cold-bit))
 

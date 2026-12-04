@@ -16367,6 +16367,33 @@ f:
     (backend.compiler-backend-state-release-final-arenas! state)))
 
 (test
+  win64-unwind-lowering-trailing-call-gets-ud2
+  (let
+    [state
+      (be_state.compiler-backend-state-new
+        (ci.intern-compat-state-capture-active))]
+    [stream (be_state.compiler-backend-state-stream-state state)]
+    ;; The last instruction is the call; a label and a comment line between it
+    ;; and `.seh_endproc` do not hide it, and a body ending in `ret` gets no
+    ;; `ud2`.
+    [text : String
+      ".seh_proc f\nf:\n    subq $40, %rsp\n    .seh_stackalloc 40\n    .seh_endprologue\n    call ExitProcess\n.L_after:\n    # noreturn\n    .seh_endproc\n\n.seh_proc g\ng:\n    subq $40, %rsp\n    .seh_stackalloc 40\n    .seh_endprologue\n    call h\n    addq $40, %rsp\n    ret\n    .seh_endproc\n"]
+    [lowered : String
+      (be_peephole.compiler-backend-win64-lower-unwind
+        stream
+        text
+        (arena.current))]
+    (test.assert-true
+      (string.contains
+        (& lowered)
+        "    call ExitProcess\n.L_after:\n    # noreturn\n    ud2\n.L_tl_seh_end_0:\n")
+      "a body ending in a call is closed by ud2 inside its .pdata range")
+    (test.assert-true
+      (string.contains (& lowered) "    ret\n.L_tl_seh_end_1:\n")
+      "a body ending in ret gets no ud2")
+    (backend.compiler-backend-state-release-final-arenas! state)))
+
+(test
   win64-unwind-lowering-associates-comdat-pdata
   (let
     [state
@@ -52451,3 +52478,134 @@ entry:
         "    leaq 16(%rsp), %r12\n"
         "    call tl_abort_thunk.o.movq.r12C.rsi\n")
       "the abort thunk's %r12 operand stays materialized")))
+
+(test
+  peephole-dead-temp-gp-move-fusion
+  (let
+    [fused : String
+      (backend.compiler-backend-peephole-asm-drop-fallthrough-target
+        "_tl_f:\n.Lf0_entry:\n    movq %r8, %rax\n    movq %rax, (%rdx)\n    call _tl_helper\n    movq %rdi, %r9\n    testq %r9, %r9\n    je .Lf0_done\n    movq (%rsi), %r9\n    addq %r9, %rax\n    movq $42, %r9\n    addq %r9, %rax\n.Lf0_done:\n    xorl %r9d, %r9d\n    ret\n"
+        (be_state.CompilerBackendTarget.Linux)
+        true)]
+    [live-subreg : String
+      (backend.compiler-backend-peephole-asm-drop-fallthrough-target
+        "_tl_g:\n.Lf1_entry:\n    movq %rdi, %r9\n    addq %r9, %rax\n    movzbl %r9b, %edx\n    ret\n"
+        (be_state.CompilerBackendTarget.Linux)
+        true)]
+    [xmm-dst : String
+      (backend.compiler-backend-peephole-asm-drop-fallthrough-target
+        "_tl_xmm:\n.Lf2_entry:\n    movq $42, %r9\n    movq %r9, %xmm4\n    ret\n"
+        (be_state.CompilerBackendTarget.Linux)
+        true)]
+    (test.assert-true
+      (asm-has? fused "    movq %r8, (%rdx)\n" "    call _tl_helper\n")
+      "dead %rax before _tl_ call fuses movq %r8,%rax; movq %rax,(%rdx)")
+    (test.assert-true
+      (not (asm-has? fused "    movq %r8, %rax\n"))
+      "dead movq %r8,%rax is dropped")
+    (test.assert-true
+      (asm-has? fused "    testq %rdi, %rdi\n")
+      "dead temp before testq %t,%t fuses to testq %r1,%r1")
+    (test.assert-true
+      (asm-has? fused "    addq (%rsi), %rax\n")
+      "dead temp load before ALU fuses to addq mem,%r2")
+    (test.assert-true
+      (asm-has? fused "    addq $42, %rax\n")
+      "dead temp imm32 before ALU fuses to addq $imm32,%r2")
+    (test.assert-true
+      (asm-has? live-subreg "    movq %rdi, %r9\n" "    addq %r9, %rax\n")
+      "live sub-register read %r9b prevents dead-temp fusion")
+    (test.assert-true
+      (and
+        (asm-has? xmm-dst "    movq $42, %r9\n" "    movq %r9, %xmm4\n")
+        (not (asm-has? xmm-dst "    movq $42, %xmm4\n")))
+      "dead-temp imm32 never folds into XMM destination")))
+
+(test
+  peephole-cf-dead-inc-dec
+  (let
+    [lowered : String
+      (backend.compiler-backend-peephole-asm-drop-fallthrough-target
+        "_tl_inc:\n.Lf0_entry:\n    addq $1, %rax\n    cmpq %rsi, %rax\n    jl .Lf0_done\n    subq $1, %rcx\n    testq %rdx, %rdx\n    jne .Lf0_done\n.Lf0_done:\n    ret\n"
+        (be_state.CompilerBackendTarget.Linux)
+        true)]
+    [cf-live : String
+      (backend.compiler-backend-peephole-asm-drop-fallthrough-target
+        "_tl_cf:\n.Lf1_entry:\n    addq $1, %rax\n    adcq $0, %rdx\n    subq $1, %rcx\n    sbbq $0, %rdx\n    addq $1, %r8\n    jb .Lf1_out\n    addq $1, %r9\n    setb %al\n    addq $1, %r10\n    cmovbq %rsi, %rax\n    subq $1, %r11\n    jns .Lf1_out\n.Lf1_out:\n    ret\n"
+        (be_state.CompilerBackendTarget.Linux)
+        true)]
+    [dir-and-shift : String
+      (backend.compiler-backend-peephole-asm-drop-fallthrough-target
+        "_tl_cf2:\n.Lf2_entry:\n    addq $1, %rax\n    .byte 0x11, 0xc2\n    ret\n.Lf2_app:\n    addq $1, %rcx\n#APP\n    cmpq %rax, %rax\n#NO_APP\n    ret\n.Lf2_shift:\n    addq $1, %r8\n    shll $32, %esi\n    adcq $0, %rdx\n    addq $1, %r9\n    shlq $64, %rdi\n    adcq $0, %rdx\n    addq $1, %r10\n    shlq $32, %rdi\n    adcq $0, %rdx\n    ret\n"
+        (be_state.CompilerBackendTarget.Linux)
+        true)]
+    (test.assert-true
+      (asm-has? lowered "    incq %rax\n" "    decq %rcx\n")
+      "CF-dead addq/subq $1,%r64 lower to incq/decq %r64")
+    (test.assert-true
+      (asm-has?
+        cf-live
+        "    addq $1, %rax\n"
+        "    subq $1, %rcx\n"
+        "    addq $1, %r8\n"
+        "    addq $1, %r9\n"
+        "    addq $1, %r10\n"
+        "    subq $1, %r11\n")
+      "CF-live addq/subq $1,%r64 stay unchanged")
+    (test.assert-true
+      (asm-has?
+        dir-and-shift
+        "    addq $1, %rax\n"
+        "    addq $1, %rcx\n"
+        "    addq $1, %r8\n"
+        "    addq $1, %r9\n"
+        "    incq %r10\n")
+      ".byte, #APP, and zero-masked shifts preserve addq $1 while shlq $32 kills CF")))
+
+(test
+  peephole-compact2-zero-store-scratch-hoist
+  (let
+    [hoisted : String
+      (backend.compiler-backend-peephole-asm-drop-fallthrough-target
+        "_tl_z:\n.Lf0_entry.cold:\n    movq $0, 8(%rsp)\n    movq $0, 24(%rsp)\n    xorl %eax, %eax\n    ret\n"
+        (be_state.CompilerBackendTarget.Linux)
+        true)]
+    [warm-untouched : String
+      (backend.compiler-backend-peephole-asm-drop-fallthrough-target
+        "_tl_zwarm:\n.Lf0_entry:\n    movq $0, 8(%rsp)\n    movq $0, 24(%rsp)\n    xorl %eax, %eax\n    ret\n"
+        (be_state.CompilerBackendTarget.Linux)
+        true)]
+    [flags-live : String
+      (backend.compiler-backend-peephole-asm-drop-fallthrough-target
+        "_tl_zf:\n.Lf1_entry.cold:\n    cmpq %rdi, %rsi\n    movq $0, 8(%rsp)\n    movq $0, 24(%rsp)\n    je .Lf1_done\n    movl $1, %eax\n.Lf1_done:\n    ret\n"
+        (be_state.CompilerBackendTarget.Linux)
+        true)]
+    [win64-safe : String
+      (backend.compiler-backend-peephole-asm-drop-fallthrough-target
+        "_tl_zw:\n.Lf2_entry.cold:\n    movq $0, 8(%rsp)\n    movq $0, 24(%rsp)\n    movq %rax, 32(%rsp)\n    movq %rcx, 40(%rsp)\n    movq %rdx, 48(%rsp)\n    movq %r8, 56(%rsp)\n    movq %r9, 64(%rsp)\n    movq %r10, 72(%rsp)\n    movq %r11, 80(%rsp)\n    xorl %eax, %eax\n    ret\n"
+        (be_state.CompilerBackendTarget.Windows)
+        true)]
+    (test.assert-true
+      (and
+        (not (asm-has? hoisted "    movq $0, 8(%rsp)\n"))
+        (not (asm-has? hoisted "    movq $0, 24(%rsp)\n"))
+        (asm-has?
+          hoisted
+          "    xorl %eax, %eax\n"
+          "    movq %rax, 8(%rsp)\n"
+          "    movq %rax, 24(%rsp)\n"))
+      "non-contiguous zero stores in cold block hoist xorl into a dead scratch GP reg")
+    (test.assert-true
+      (asm-has?
+        warm-untouched
+        "    movq $0, 8(%rsp)\n"
+        "    movq $0, 24(%rsp)\n")
+      "warm -O2 block does not add extra xorl instruction")
+    (test.assert-true
+      (asm-has? flags-live "    movq $0, 8(%rsp)\n" "    movq $0, 24(%rsp)\n")
+      "live flags block scratch xorl hoisting")
+    (test.assert-true
+      (and
+        (not (asm-has? win64-safe "    xorl %esi, %esi\n"))
+        (not (asm-has? win64-safe "    xorl %edi, %edi\n")))
+      "Win64 scratch hoist never clobbers callee-saved %rsi or %rdi")))

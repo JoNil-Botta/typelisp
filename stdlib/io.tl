@@ -192,7 +192,7 @@
   windows
   (unsafe
     (define (io-windows-close [fd : i32]) : i32
-      (if (and (>= fd (cast 0 : i32)) (<= fd (cast 2 : i32)))
+      (if (<= (cast fd : u32) (cast 2 : u32))
         (cast 0 : i32)
         (if (=
           (unsafe

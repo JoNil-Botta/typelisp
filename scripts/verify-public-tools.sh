@@ -102,6 +102,7 @@ cli_transcripts_files() {
                 tests/cli/public-loader-import-identity.cases \
                 tests/cli/public-lint.cases \
                 tests/cli/public-tool-diagnostic-codes.cases \
+                tests/cli/public-explain-examples.cases \
                 tests/cli/public-expand.cases \
                 tests/cli/public-include-permission.cases \
                 tests/cli/public-cli-events.cases \
@@ -119,6 +120,7 @@ cli_transcripts_files() {
                 tests/cli/public-test-name.cases \
                 tests/cli/public-parse-budget.cases \
                 tests/cli/public-package-operation-events.cases \
+                tests/cli/public-discovery.cases \
                 tests/cli/public-help.cases \
                 tests/cli/public-lsp.cases
             ;;

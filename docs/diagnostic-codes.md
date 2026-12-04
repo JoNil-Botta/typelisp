@@ -2,15 +2,16 @@
 
 Published diagnostic codes are append-only. Never change the meaning of an
 existing number or reuse a retired number. The executable registry lives in
-`src/compiler_diagnostic.tl`; `src/explain_cli_core.tl` must provide a detailed
-entry for every row. Its registry test in `src/cli_core_tests.tl` rejects
+`src/compiler_diagnostic.tl`. Each row has a detailed entry in
+`src/explain_cli_core.tl` or, for package and source-tool workflows,
+`src/diagnostic_explain_workflows.tl`. Its registry test in `src/cli_core_tests.tl` rejects
 missing prose, while `src/compiler_diagnostic_tests.tl` rejects empty and
 duplicate rows.
 
 | Code | Category | Kind | Owner | Public construction site | Explain |
 | --- | --- | --- | --- | --- | --- |
 | E0100 | parse | parse error | parser | `parse-ast-canonical-diagnostic` for a message without a kind | detailed |
-| E0200 | typecheck | unclassified typecheck error | typechecker | `tc-canonical-diagnostic` for a message without a kind | detailed |
+| E0200 | typecheck | unclassified typecheck error | typechecker | `tc-canonical-diagnostic` for a diagnostic without a code | internal fallback with a worked public example |
 | E0201 | typecheck | unbound name | typechecker | raise-site `CompilerTypecheckKind` | detailed |
 | E0202 | typecheck | arity mismatch | typechecker | raise-site `CompilerTypecheckKind` | detailed |
 | E0203 | typecheck | non-exhaustive match | typechecker | raise-site `CompilerTypecheckKind` | detailed |
@@ -72,8 +73,8 @@ duplicate rows.
 | E0410 | package | package cache integrity failure | package cache | Commit identity, checkout confinement, corrupt cache recovery and package interface/companion validation | detailed |
 | E0900 | driver | error limit reached | compiler driver | `compiler-diagnostic-parse-budget-summary` | detailed |
 | E0701 | specialization | invalid specialization argument | specializer | spec-rewrite-specialized-args-at | detailed |
-| E0702 | specialization | runtime use of a compile-time value | specializer | spec-ctfe-value-to-expr-with-owner and substitution of variables, writes and addresses | detailed |
-| E0703 | specialization | invalid generated identity or payload | generated declaration normalization | gen-incompatible-diag, generated key evaluation, registration and metadata validation | detailed |
+| E0702 | specialization | compile-time value used as runtime storage | specializer | spec-ctfe-value-to-expr-with-owner and substitution of variables, writes and addresses | detailed |
+| E0703 | specialization | invalid generated declaration identity | generated declaration normalization | gen-incompatible-diag, generated key evaluation, registration and metadata validation | detailed |
 | E0710 | lowering | unsupported reference representation | reference lowering | reference parameter admission, place borrows, callable and capture storage | detailed |
 | E0711 | lowering | unsupported SIMD lowering | SPMD lowering | foreach plan rejection, numeric admission, masked operations, helper inlining and imported specialization selection | detailed |
 | E0712 | lowering | invalid package SIMD specialization | package callable lowering | package-only and backend-mode admission, parameter/body validation in lower-spmd-package-specialization-function-active | detailed |
@@ -89,7 +90,32 @@ duplicate rows.
 Rows are in registry order, which is append order. `E01..` codes are parse
 codes, `E02..` codes are typecheck codes, and `E03..` codes are loader codes.
 `E04..` codes belong to the package workflow. `E05..` codes belong to macro expansion and compile-time evaluation.
-`E06..` codes belong to the public source tools.
+`E06..` codes belong to the public source tools, `E07..` to specialization
+and native code emission, and `E0900` to the driver’s parse error limit.
+
+## Executable explanations and fallback codes
+
+The public CLI transcript in `tests/cli/public-explain-examples.cases`
+replays every registered entry from `typelisp explain`. It checks the code and
+exit status of the failing example and runs the corrected example in the same
+case directory. Entries that show only TypeLisp source use `typelisp check`.
+Entries that need files, flags or another command show the setup and commands
+for a POSIX shell in an empty directory. The transcript compares the exercised
+codes and entry definitions with the full registry. It also checks that this
+table lists the same codes and titles in registry order.
+
+E0200 is the internal typecheck fallback. It can reach users:
+`tc-unresolved-dotted-name-message` currently returns an untagged message,
+so an out-of-scope qualified call reaches `tc-canonical-diagnostic` without
+a specific code. The public check and cold-generated-import transcripts cover
+ordinary code, macro templates and cold/warm imports. A producer migration
+should update these expectations and the worked example together.
+The safety corpus rejects E0200 on both host and Windows-target checks.
+It permits one E0100 only when the case's manifest expectation names its
+entire diagnostic header. Twenty fixtures currently need that allowance.
+Source excerpts and secondary labels cannot authorize a generic header.
+This ratchet covers observed rejections. An unexercised raise site that
+forwards an untagged message still needs producer-side classification.
 
 ## Macro expansion and compile-time evaluation
 
@@ -322,8 +348,10 @@ When adding a code:
    every site that raises that error tags its message with it
    (`tc-kind-message`); a parse code gets a `CompilerParseKind` variant the
    same way (`parse-kind-message`). The code never depends on the wording.
-3. Add complete `Description`, `Minimal failing example`, `Fix`, and `See also`
-   sections in `src/explain_cli_core.tl`.
+3. Add `Description`, `Minimal failing example`, `Fix`, `Corrected example`
+   and `See also` sections in the corresponding explain module. Add the code to its
+   executable example corpus. The public transcript reads
+   both programs or shell sessions directly from the rendered entry.
 4. Add a public CLI or safety-corpus assertion that observes the code without
    changing JSON, LSP, or other machine-output schemas.
 

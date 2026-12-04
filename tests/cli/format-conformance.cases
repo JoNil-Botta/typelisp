@@ -211,6 +211,13 @@ exec sh "{{root}}/scripts/verify-format-conformance.sh" --case "{{compiler}}" "{
 exit 0
 stderr empty
 
+case format-conformance-package-owner
+source tests/format_conformance/runtime/package-owner.tl
+each source-check installed-release
+exec sh "{{root}}/scripts/verify-format-conformance.sh" --package-case "{{compiler}}" "{{dir}}" "{{root}}/tests/format_conformance/runtime/package-owner.tl" "{{root}}/tests/format_conformance/runtime/package-owner.expected" "{{each}}"
+exit 0
+stderr empty
+
 case format-conformance-precision-bytes
 source tests/format_conformance/runtime/precision-bytes.tl
 each source embedded

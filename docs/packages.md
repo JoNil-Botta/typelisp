@@ -513,11 +513,12 @@ The package path in [#7395](https://github.com/JoNil-Botta/typelisp/issues/7395)
 was proposed for the interim IR-to-object backend, retired in
 [#10193](https://github.com/JoNil-Botta/typelisp/pull/10193).
 
-The owned archive route consumes resolved assembler inventories directly.
-The checked `CompilerObjectImage` adapter is tracked in
-[#7480](https://github.com/JoNil-Botta/typelisp/issues/7480). Ordered member
-names in the freshness record and archive events are tracked in
-[#7395](https://github.com/JoNil-Botta/typelisp/issues/7395).
+The in-process assemblers provide ordered export summaries to the archive
+writer. This handoff superseded the direct `CompilerObjectImage` adapter
+proposed in [#7480](https://github.com/JoNil-Botta/typelisp/issues/7480).
+On a fresh build the compiler checks the recorded member names and their
+order against the published archive. A missing or mismatched inventory
+triggers a rebuild.
 
 The stdlib sysroot builder checks the staged interface and archive before
 publishing the target directory. Publishers serialize per output target.

@@ -1,0 +1,4 @@
+# Selected-item import aliases from macro templates (#9707) and selected stdlib.comptime clause aliases in imported macro signatures (#9694).
+macro_selected_alias|all|0,1,2|tests/integration/macro_selected_alias/main.tl|12|-|-|dep.tl|-
+macro_selected_alias_shadow|all|0,1,2|tests/integration/macro_selected_alias_shadow/main.tl|42|-|-|dep.tl|-
+macro_binding_alias|all|0,1,2|tests/integration/macro_binding_alias/main.tl|42|-|-|lib/binders.tl stdlib/comptime.tl|-

@@ -310,10 +310,7 @@
   (let
     [out : (__tl_dyn-array u8)
       (__tl_make-array u8 tlci.tlci-section-symbol-record-size)]
-    (tlci-loader-test-put-string!
-      (&mut out)
-      0
-      (tlci.tlci-image-entry-symbol-shared-view))
+    (tlci.tlci-put-string! (&mut out) 0 (& tlci.tlci-image-entry-symbol))
     out))
 
 (define (tlci-loader-test-set-byte!
@@ -405,7 +402,7 @@
     (tlci-loader-test-u64-record fixup-offset)
     (tlci-loader-test-entry-record
       0
-      (tlci.tlci-string-length (tlci.tlci-image-entry-symbol-shared-view))
+      (tlci.tlci-string-length (& tlci.tlci-image-entry-symbol))
       0)
     (tlci-loader-test-symbol-bytes)
     imports))

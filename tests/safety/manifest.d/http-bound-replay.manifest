@@ -1,0 +1,2 @@
+http_auth_bound_challenges_reject|check-fail|tests/safety/http_auth_bound_challenges_reject.tl|-|return type mismatch: expected (-> stdlib.net.http_auth_wire/OriginCredential (& c stdlib.net.http_auth/HttpAuthChallenges)
+http_chain_state_reject|check-fail|tests/safety/http_chain_state_reject.tl|-|cannot access a private field of stdlib.net.http_redirect_chain/ChainUpload with an opaque field

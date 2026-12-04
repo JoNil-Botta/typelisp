@@ -1,0 +1,2 @@
+# Wycheproof and ed25519-speccheck records; see docs/ed25519.md for the converter.
+ed25519_corpus|all|0,1,2|tests/integration/ed25519_corpus.tl|42|-|-|ed25519_vectors.bin|stage-stdlib

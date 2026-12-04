@@ -1,0 +1,12 @@
+benchmark/typelisp/crypto_chacha_sha256	+8400	Never-typed abort calls end their block; cc_bench register allocation changes and the hash accumulator is spilled: +8274 Ir vs origin/main f0cc8520d
+benchmark/typelisp/spmd_image_conv	+400	Never-typed abort calls end their block; one extra register copy per call in zero_row/copy_row: +354 Ir vs origin/main f0cc8520d
+benchmark/typelisp/hashmap_grow	+150	Never-typed abort calls end their block; grow! keeps values across tl_alloc in stack slots instead of callee-saved registers: +104 Ir vs origin/main f0cc8520d
+benchmark/typelisp/hashmap_churn	+150	Never-typed abort calls end their block; grow! keeps values across tl_alloc in stack slots instead of callee-saved registers: +96 Ir vs origin/main f0cc8520d
+benchmark/typelisp/search_bitboard_ab	+100	Never-typed abort calls end their block; register allocation/layout in the one-time ab_self_check_bitops: +64 Ir vs origin/main f0cc8520d
+benchmark/typelisp/btree_arena	+100	Abort block moves out of line and three register copies appear before spill stores in bt_bench: +42 Ir vs origin/main f0cc8520d
+benchmark/typelisp/read_sexpr	+80	Abort-block layout/copy noise in node pool grow plus the one-time stdlib.io read-file path: try_read_file/c_string/byte_buf from-array-prefix are no longer inlined into read_file now that their abort blocks end at a never-typed call: +39 Ir vs origin/main f0cc8520d
+benchmark/typelisp/lex_source	+80	The one-time stdlib.io read-file path: try_read_file/c_string/byte_buf from-array-prefix are no longer inlined into read_file now that their abort blocks end at a never-typed call: +35 Ir vs origin/main f0cc8520d
+benchmark/typelisp/intern_table	+80	The one-time stdlib.io read-file path: try_read_file/c_string/byte_buf from-array-prefix are no longer inlined into read_file now that their abort blocks end at a never-typed call: +28 Ir vs origin/main f0cc8520d
+benchmark/typelisp/sccp_lattice	+80	The one-time stdlib.io read-file path: try_read_file/c_string/byte_buf from-array-prefix are no longer inlined into read_file now that their abort blocks end at a never-typed call: +23 Ir vs origin/main f0cc8520d
+benchmark/typelisp/liveness_scan	+80	The one-time stdlib.io read-file path: try_read_file/c_string/byte_buf from-array-prefix are no longer inlined into read_file now that their abort blocks end at a never-typed call: +15 Ir vs origin/main f0cc8520d
+benchmark/typelisp/regex_pikevm	+50	Register allocation/layout noise in rx_bench from never-terminated abort blocks: +8 Ir vs origin/main f0cc8520d

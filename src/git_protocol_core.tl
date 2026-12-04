@@ -13,6 +13,11 @@
 ;; when the server supports shallow. `ofs-delta` and `no-progress` are opt-in,
 ;; and in v0/v1 only when advertised. A response section the request did not
 ;; ask for, or one out of order, fails.
+;;
+;; A session made by `git-session-new-ls-refs` first lists refs: over v2 it
+;; sends an ls-refs request and reports the response, over v0/v1 it reports
+;; the advertised refs; either way as one `Refs` event, after which it waits
+;; (`NeedWants`) for `git-session-want!` before planning the fetch.
 (import stdlib.iterator)
 (import git_object_core as git_object)
 (import git_pkt_line_core as pkt)
@@ -1154,7 +1159,11 @@
   (Complete GitFetchFacts)
   ;; The remote reported a fatal error (sanitized, size-limited text).
   (RemoteFailed String)
-  (Failed pkt.GitProtocolError))
+  (Failed pkt.GitProtocolError)
+  ;; The listed refs, once, before the fetch of an ls-refs session.
+  (Refs (__tl_dyn-array GitLsRef))
+  ;; Call `git-session-want!`; repeated until it is called.
+  (NeedWants))
 
 ;: Session phases.
 (define git-session-phase-start : i64
@@ -1171,6 +1180,20 @@
   5)
 (define git-session-phase-remote-failed : i64
   6)
+(define git-session-phase-ls-refs : i64
+  7)
+(define git-session-phase-wants : i64
+  8)
+(define git-session-phase-plan : i64
+  9)
+
+;: The ls-refs round of a session: ref prefixes (all refs when empty), whether
+;: to ask for unborn refs, and a bound on the response's payload bytes; its
+;: ref count is bounded by the session's `max-refs`.
+(defstruct GitLsRefsOptions
+  (prefixes (__tl_dyn-array String))
+  (unborn bool)
+  (max-bytes i64))
 
 (defstruct GitSession
   (reader pkt.GitPktReader)
@@ -1182,7 +1205,12 @@
   (response GitFetchResponse)
   (eof bool)
   (failure pkt.GitProtocolError)
-  (remote-text String))
+  (remote-text String)
+  (ls-refs bool)
+  (ls-options GitLsRefsOptions)
+  (ls-unborn bool)
+  (ls-bytes i64)
+  (advert GitAdvertisement))
 
 ;: A session fetching `wants`, hex object IDs in whatever object format the
 ;: server negotiates.
@@ -1202,7 +1230,42 @@
       limits)
     false
     (TruncatedResponse)
-    ""))
+    ""
+    false
+    (GitLsRefsOptions (__tl_make-array String 0) false 0)
+    false
+    0
+    (GitAdvertisement
+      (V2)
+      (Sha1)
+      false
+      (__tl_make-array GitCapability 0)
+      (__tl_make-array git_object.GitAdvertisedRef 0))))
+
+;: A session that lists refs before fetching: the caller picks the wants
+;: from the `Refs` event and passes them to `git-session-want!`.
+(define (git-session-new-ls-refs
+  [ls-refs : GitLsRefsOptions]
+  [options : GitFetchOptions]
+  [limits : GitProtocolLimits]) : GitSession
+  (let
+    [session : GitSession
+      (git-session-new (__tl_make-array String 0) options limits)]
+    (set! session.ls-refs true)
+    (set! session.ls-options ls-refs)
+    session))
+
+;: The fetch's wants, after `NeedWants`. At any other time the session fails.
+(define (git-session-want!
+  [session : (&mut session GitSession)]
+  [wants : (__tl_dyn-array String)]) : unit
+  (if (= session.phase git-session-phase-wants)
+    (begin
+      (set! session.wants wants)
+      (set! session.phase git-session-phase-plan))
+    (let
+      [_ : GitSessionEvent (git-session-fail! session (InvalidWant))]
+      unit)))
 
 (define (git-session-fail!
   [session : (&mut session GitSession)]
@@ -1253,29 +1316,130 @@
       facts.no-progress
       facts.want-count)))
 
-;: The advertisement is complete: validate it, plan the fetch, and send it.
+;: Plan the fetch from the stored advertisement and send it.
+(define (git-session-plan! [session : (&mut session GitSession)]) : GitSessionEvent
+  (match (git-fetch-request
+    (& session.advert)
+    (& session.wants)
+    (& session.options))
+    [(Err error) (git-session-fail! session error)]
+    [(Ok plan)
+      (set!
+        session.response
+        (git-fetch-response-new
+          plan.facts
+          (GitProtocolLimits
+            session.limits.max-refs
+            session.limits.max-capabilities
+            session.limits.max-text-bytes
+            session.limits.max-progress-bytes)))
+      (set! session.phase git-session-phase-response)
+      (Send plan.request)]))
+
+;: Whether `name` starts with one of the session's ref prefixes (any name
+;: when there are none).
+(define (git-session-ref-selected?
+  [prefixes : (& prefixes (__tl_dyn-array String))]
+  [name : (& name str)]) : bool
+  (when (= (array-length prefixes) 0) (return true))
+  (for [index (iterator.range 0 (array-length prefixes))]
+    (when
+      (git-protocol-starts-with? name (& (array-ref prefixes index)))
+      (return true)))
+  false)
+
+;: v0/v1: the advertised refs under the requested prefixes.
+(define (git-session-advertised-refs [session : (& session GitSession)]) : (__tl_dyn-array
+    GitLsRef)
+  (let
+    [refs : (__tl_dyn-array GitLsRef) (__tl_make-array GitLsRef 0)]
+    [format : git_object.GitObjectFormat
+      (git-protocol-format-copy (& session.advert.format))]
+    (for [index (iterator.range 0 (array-length session.advert.refs))]
+      (let
+        [ref : (& session git_object.GitAdvertisedRef)
+          (& (array-ref session.advert.refs index))]
+        (when
+          (git-session-ref-selected?
+            (& session.ls-options.prefixes)
+            (& ref.name))
+          (__tl_array-push!
+            refs
+            (Ref
+              (git_object.GitAdvertisedRef
+                (git-protocol-copy (& ref.name))
+                (git_object.git-object-id-copy
+                  (git-protocol-format-copy (& format))
+                  (& ref.id))
+                ref.has-symref
+                (git-protocol-copy (& ref.symref-target))
+                (match (& ref.peeled)
+                  [(Present peeled)
+                    (git_object.Present
+                      (git_object.git-object-id-copy
+                        (git-protocol-format-copy (& format))
+                        peeled))]
+                  [(Absent) (git_object.Absent)])))))))
+    refs))
+
+;: Start the ls-refs round: a v2 request, or the advertised refs.
+(define (git-session-list! [session : (&mut session GitSession)]) : GitSessionEvent
+  (match (& session.advert.version)
+    [(V2)
+      (match (git-ls-refs-request
+        (& session.advert)
+        (& session.ls-options.prefixes)
+        session.ls-options.unborn)
+        [(Err error) (git-session-fail! session error)]
+        [(Ok plan)
+          (set! session.ls-unborn plan.unborn)
+          (set! session.phase git-session-phase-ls-refs)
+          (Send plan.request)])]
+    [_
+      (set! session.phase git-session-phase-wants)
+      (Refs (git-session-advertised-refs (& session)))]))
+
+;: The advertisement is complete: validate it, then list refs or plan the
+;: fetch.
 (define (git-session-request! [session : (&mut session GitSession)]) : GitSessionEvent
   (match (git-advertisement-parse (& session.lines) (& session.limits))
     [(Err error) (git-session-fail! session error)]
     [(Ok advert)
-      (match (git-fetch-request
-        (& advert)
-        (& session.wants)
-        (& session.options))
+      (set! session.advert advert)
+      (set! session.lines (__tl_make-array String 0))
+      (if session.ls-refs
+        (git-session-list! session)
+        (git-session-plan! session))]))
+
+;: Collect one ls-refs response packet; the flush completes the list.
+(define (git-session-ls-refs-packet!
+  [session : (&mut session GitSession)]
+  [packet : pkt.GitPkt]) : GitSessionEvent
+  (match packet
+    [(Data payload)
+      (set!
+        session.ls-bytes
+        (+ session.ls-bytes (string.string-length (& payload))))
+      (cond
+        [(>= (array-length session.lines) session.limits.max-refs)
+          (git-session-fail! session (RefLimit))]
+        [(> session.ls-bytes session.ls-options.max-bytes)
+          (git-session-fail! session (RefLimit))]
+        [else
+          (__tl_array-push! session.lines payload)
+          (NeedInput)])]
+    [(Flush)
+      (match (git-ls-refs-parse
+        (git-protocol-format-copy (& session.advert.format))
+        (& session.lines)
+        session.ls-unborn
+        (& session.limits))
         [(Err error) (git-session-fail! session error)]
-        [(Ok plan)
-          (set!
-            session.response
-            (git-fetch-response-new
-              plan.facts
-              (GitProtocolLimits
-                session.limits.max-refs
-                session.limits.max-capabilities
-                session.limits.max-text-bytes
-                session.limits.max-progress-bytes)))
+        [(Ok refs)
           (set! session.lines (__tl_make-array String 0))
-          (set! session.phase git-session-phase-response)
-          (Send plan.request)])]))
+          (set! session.phase git-session-phase-wants)
+          (Refs refs)])]
+    [_ (git-session-fail! session (UnexpectedPacket))]))
 
 ;: Collect one advertisement packet.
 (define (git-session-advertisement!
@@ -1355,6 +1519,7 @@
 (define (git-session-waiting? [event : (& event GitSessionEvent)]) : bool
   (match event
     [(NeedInput) true]
+    [(NeedWants) true]
     [_ false]))
 
 ;: Advance the session by one observable event. `NeedInput` asks for more
@@ -1371,6 +1536,8 @@
           (return (RemoteFailed (git-protocol-copy (& session.remote-text))))]
         [(= phase git-session-phase-complete)
           (return (Complete (git-session-facts (& session))))]
+        [(= phase git-session-phase-wants) (return (NeedWants))]
+        [(= phase git-session-phase-plan) (return (git-session-plan! session))]
         [else
           (match (pkt.git-pkt-reader-next! (&mut session.reader))
             [(Err error) (return (git-session-fail! session error))]
@@ -1393,6 +1560,8 @@
                         [_ (git-session-fail! session (MalformedAdvertisement))])]
                     [(= phase git-session-phase-advertisement)
                       (git-session-advertisement! session packet)]
+                    [(= phase git-session-phase-ls-refs)
+                      (git-session-ls-refs-packet! session packet)]
                     [else (git-session-response! session packet)])]
                 [waiting : bool (git-session-waiting? (& event))]
                 (unless waiting (return event)))])])))

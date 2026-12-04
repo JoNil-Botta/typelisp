@@ -67,34 +67,27 @@ bounded() {
 # carry one; disable prebuilt stdlib on both so the assembly diff compares
 # identical compilation paths.
 #
-# build-instrumented alone peaks near 2.37 GiB, so selfhost-ordinary (~1.05 GiB)
-# cannot overlap with the opt2 compile inside the 2816 MiB gate reservation.
-# Instead, overlap assemble_and_link with selfhost-ordinary inside the cgroup:
-#   - Branch A: assemble_and_link -> selfhost-instrumented -> inline-test-batch
-#   - Branch B: selfhost-ordinary -> wait for $SANITIZED -> check-compiler
-READY_FILE="$WORKDIR/sanitized.ready"
-
-publish_sanitized_ready() {
-    printf '%s\n' "$1" > "$READY_FILE.tmp"
-    mv "$READY_FILE.tmp" "$READY_FILE"
-}
-
-run_instrumented_workloads() {
-    _sanitized_ok=0
-    trap '[ "$_sanitized_ok" -eq 1 ] || publish_sanitized_ready fail' EXIT
+# Keep the opt2 build outside the overlap, then run two stages under the
+# 2816 MiB aggregate cap. The measured phase peaks give these budgets:
+#   1. Link and instrumented self-host alongside ordinary self-host:
+#      1155 MB + 1103 MB = 2153 MiB, leaving 663 MiB.
+#   2. Compiler check alongside the inline-test batch:
+#      1944 MB + 153 MB = 2000 MiB, leaving 816 MiB.
+# The barrier keeps the compiler check and instrumented self-host apart.
+# On contended runners their peaks can coincide and sum to 2956 MiB.
+run_instrumented_selfhost() {
     assemble_and_link "$COMPILER" arena-sanitizer-compiler "$WORKDIR/sanitized.s" \
         "$WORKDIR/sanitized.$NL_OBJ_EXT" "$WORKDIR/sanitized$NL_BIN_EXT" \
         > "$WORKDIR/link.stdout"
-    _sanitized_ok=1
-    publish_sanitized_ready ok
-    trap - EXIT
 
     # shellcheck disable=SC2046
     bounded selfhost-instrumented "$SANITIZED" compile src/main.tl \
         -o "$WORKDIR/selfhost-instrumented.s" --target "$NL_BOOTSTRAP_TARGET" \
         $(native_target_cfg_args) --stdlib-root stdlib --stdlib-root src \
         --opt-level 1 --no-prebuilt-stdlib
+}
 
+run_inline_tests() {
     find stdlib -name '*.tl' ! -path 'stdlib/tests/*' | LC_ALL=C sort | while read -r source; do
         if grep -Eq '\((test|cfg test)[[:space:])]' "$source"; then
             printf '%s\n' "$source"
@@ -108,36 +101,47 @@ run_instrumented_workloads() {
         fail "instrumented inline-test batch did not pass"
 }
 
-run_check_and_reference() {
+run_ordinary_selfhost() {
     # shellcheck disable=SC2046
     bounded selfhost-ordinary "$COMPILER" compile src/main.tl \
         -o "$WORKDIR/selfhost-ordinary.s" --target "$NL_BOOTSTRAP_TARGET" \
         $(native_target_cfg_args) --stdlib-root stdlib --stdlib-root src \
         --opt-level 1 --no-prebuilt-stdlib
+}
 
-    while [ ! -f "$READY_FILE" ]; do
-        sleep 0.1
-    done
-    read -r _ready_state < "$READY_FILE" || _ready_state=fail
-    [ "$_ready_state" = ok ] || fail "instrumented compiler link failed before check-compiler"
-
+run_compiler_check() {
     bounded check-compiler "$SANITIZED" check src/main.tl \
         --stdlib-root stdlib --stdlib-root src
     grep -Fx 'Type checking passed!' "$WORKDIR/check-compiler.stdout" >/dev/null ||
         fail "instrumented check of the compiler did not pass"
 }
 
+# POSIX wait takes one PID at a time. Notify the stage on either failure so
+# it can exit promptly and the enclosing cgroup can stop the other branch.
+run_parallel_branch() {
+    "$1" &
+    wait "$!" || {
+        _branch_status=$?
+        echo "[arena-sanitizer] $1 failed with status $_branch_status" >&2
+        kill -s USR1 "$$"
+        return "$_branch_status"
+    }
+}
+
+run_parallel_stage() {
+    trap 'fail "parallel sanitizer workloads failed; artifacts: $WORKDIR"' USR1
+    run_parallel_branch "$1" &
+    _first_branch_pid=$!
+    run_parallel_branch "$2" &
+    _second_branch_pid=$!
+    wait "$_first_branch_pid"
+    wait "$_second_branch_pid"
+    trap - USR1
+}
+
 if [ "${1:-}" = --internal-overlap ]; then
-    rm -f "$READY_FILE" "$READY_FILE.tmp"
-    run_instrumented_workloads &
-    instrumented_pid=$!
-    run_check_and_reference &
-    reference_pid=$!
-    instrumented_status=0
-    reference_status=0
-    wait "$instrumented_pid" || instrumented_status=$?
-    wait "$reference_pid" || reference_status=$?
-    [ "$instrumented_status:$reference_status" = 0:0 ] || fail "parallel sanitizer workloads failed"
+    run_parallel_stage run_instrumented_selfhost run_ordinary_selfhost
+    run_parallel_stage run_compiler_check run_inline_tests
     exit 0
 fi
 

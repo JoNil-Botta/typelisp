@@ -149,13 +149,12 @@
         [out : text_buf.TextBuf (text_buf.append (text_buf.empty) "return")]
         [i : i64 0]
         (while (< i (array-length operands.items))
-          (begin
-            (text_buf.append!
-              out
-              (str_cat.str-cat
-                " "
-                (ownership-dump-place (& (array-ref operands.items i)))))
-            (set! i (+ i 1))))
+          (text_buf.append!
+            out
+            (str_cat.str-cat
+              " "
+              (ownership-dump-place (& (array-ref operands.items i)))))
+          (set! i (+ i 1)))
         (text_buf.render out))]
     [(own.OwnershipTerminator.ReturnOwned operands)
       (let
@@ -163,13 +162,12 @@
           (text_buf.append (text_buf.empty) "return-owned")]
         [i : i64 0]
         (while (< i (array-length operands.items))
-          (begin
-            (text_buf.append!
-              out
-              (str_cat.str-cat
-                " "
-                (ownership-dump-place (& (array-ref operands.items i)))))
-            (set! i (+ i 1))))
+          (text_buf.append!
+            out
+            (str_cat.str-cat
+              " "
+              (ownership-dump-place (& (array-ref operands.items i)))))
+          (set! i (+ i 1)))
         (text_buf.render out))]
     [(own.OwnershipTerminator.Abort) "abort"]
     [(own.OwnershipTerminator.Unsupported _) "unsupported"]))
@@ -198,79 +196,75 @@
           out
           (str_cat.str-cat " entry=" (ownership-dump-block (& body.entry)) "\n"))
         (while (< i (array-length body.types))
-          (begin
-            (text_buf.append!
-              out
-              (str_cat.str-cat "%t" (string.int->string i) " = "))
-            (match (& (array-ref body.types i).kind)
-              [(own.OwnershipTypeKind.Scalar) (text_buf.append! out "scalar")]
-              [(own.OwnershipTypeKind.Boolean) (text_buf.append! out "bool")]
-              [(own.OwnershipTypeKind.Product fields)
-                (let
-                  [j : i64 0]
-                  (text_buf.append! out "product")
-                  (while (< j (array-length fields.items))
-                    (begin
-                      (text_buf.append!
-                        out
-                        (str_cat.str-cat
-                          " %t"
-                          (string.int->string (array-ref fields.items j).index)))
-                      (set! j (+ j 1)))))])
-            (text_buf.append!
-              out
-              (if (array-ref body.types i).copy?
-                " copy\n"
-                " move\n"))
-            (set! i (+ i 1))))
+          (text_buf.append!
+            out
+            (str_cat.str-cat "%t" (string.int->string i) " = "))
+          (match (& (array-ref body.types i).kind)
+            [(own.OwnershipTypeKind.Scalar) (text_buf.append! out "scalar")]
+            [(own.OwnershipTypeKind.Boolean) (text_buf.append! out "bool")]
+            [(own.OwnershipTypeKind.Product fields)
+              (let
+                [j : i64 0]
+                (text_buf.append! out "product")
+                (while (< j (array-length fields.items))
+                  (text_buf.append!
+                    out
+                    (str_cat.str-cat
+                      " %t"
+                      (string.int->string (array-ref fields.items j).index)))
+                  (set! j (+ j 1))))])
+          (text_buf.append!
+            out
+            (if (array-ref body.types i).copy?
+              " copy\n"
+              " move\n"))
+          (set! i (+ i 1)))
         (set! i 0)
         (while (< i (array-length body.locals))
-          (begin
-            (text_buf.append!
-              out
-              (str_cat.str-cat
-                "%l"
-                (string.int->string i)
-                " : %t"
-                (string.int->string (array-ref body.locals i).type.index)
-                (if (array-ref body.locals i).parameter?
-                  " parameter"
-                  " local")
-                (ownership-dump-source
-                  (& (array-ref body.locals i).source)
-                  body-path)
-                "\n"))
-            (set! i (+ i 1))))
+          (text_buf.append!
+            out
+            (str_cat.str-cat
+              "%l"
+              (string.int->string i)
+              " : %t"
+              (string.int->string (array-ref body.locals i).type.index)
+              (if (array-ref body.locals i).parameter?
+                " parameter"
+                " local")
+              (ownership-dump-source
+                (& (array-ref body.locals i).source)
+                body-path)
+              "\n"))
+          (set! i (+ i 1)))
         (set! i 0)
         (while (< i (array-length body.places))
-          (begin
-            (text_buf.append!
-              out
-              (str_cat.str-cat
-                "%p"
-                (string.int->string i)
-                " : %t"
-                (string.int->string (array-ref body.places i).type.index)
-                " = %l"
-                (string.int->string (array-ref body.places i).local.index)))
-            (match (& (array-ref body.places i).projection)
-              [(own.OwnershipProjection.Root) (text_buf.append! out " root")]
-              [(own.OwnershipProjection.Field parent ordinal)
-                (text_buf.append!
-                  out
-                  (str_cat.str-cat
-                    " field "
-                    (ownership-dump-place (& parent))
-                    " "
-                    (string.int->string ordinal)))])
-            (text_buf.append!
-              out
-              (str_cat.str-cat
-                (ownership-dump-source
-                  (& (array-ref body.places i).source)
-                  body-path)
-                "\n"))
-            (set! i (+ i 1))))
+          (text_buf.append!
+            out
+            (str_cat.str-cat
+              "%p"
+              (string.int->string i)
+              " : %t"
+              (string.int->string (array-ref body.places i).type.index)
+              " = %l"
+              (string.int->string (array-ref body.places i).local.index)))
+          (match (& (array-ref body.places i).projection)
+            [(own.OwnershipProjection.Root) (text_buf.append! out " root")]
+            [(own.OwnershipProjection.Field parent ordinal)
+              (text_buf.append!
+                out
+                (str_cat.str-cat
+                  " field "
+                  (ownership-dump-place (& parent))
+                  " "
+                  (string.int->string ordinal)))])
+          (text_buf.append!
+            out
+            (str_cat.str-cat
+              (ownership-dump-source
+                (& (array-ref body.places i).source)
+                body-path)
+              "\n"))
+          (set! i (+ i 1)))
         (set! i 0)
         (while (< i (array-length body.loans))
           (let
@@ -317,17 +311,15 @@
                   [j : i64 0]
                   (text_buf.append! out " product")
                   (while (< j (array-length fields.items))
-                    (begin
-                      (text_buf.append!
-                        out
-                        (str_cat.str-cat
-                          " field"
-                          (string.int->string
-                            (array-ref fields.items j).ordinal)
-                          ":%cleanup"
-                          (string.int->string
-                            (array-ref fields.items j).cleanup.index)))
-                      (set! j (+ j 1)))))])
+                    (text_buf.append!
+                      out
+                      (str_cat.str-cat
+                        " field"
+                        (string.int->string (array-ref fields.items j).ordinal)
+                        ":%cleanup"
+                        (string.int->string
+                          (array-ref fields.items j).cleanup.index)))
+                    (set! j (+ j 1))))])
             (text_buf.append!
               out
               (str_cat.str-cat
@@ -361,21 +353,20 @@
             (let
               [j : i64 0]
               (while (< j (array-length owner.retained))
-                (begin
-                  (text_buf.append!
-                    out
-                    (match (& (array-ref owner.retained j))
-                      [(own.OwnershipCleanupUse.Read place)
-                        (str_cat.str-cat
-                          " retain-read "
-                          (ownership-dump-place (& place)))]
-                      [(own.OwnershipCleanupUse.Through loan place)
-                        (str_cat.str-cat
-                          " retain-through "
-                          (ownership-dump-loan (& loan))
-                          " "
-                          (ownership-dump-place (& place)))]))
-                  (set! j (+ j 1)))))
+                (text_buf.append!
+                  out
+                  (match (& (array-ref owner.retained j))
+                    [(own.OwnershipCleanupUse.Read place)
+                      (str_cat.str-cat
+                        " retain-read "
+                        (ownership-dump-place (& place)))]
+                    [(own.OwnershipCleanupUse.Through loan place)
+                      (str_cat.str-cat
+                        " retain-through "
+                        (ownership-dump-loan (& loan))
+                        " "
+                        (ownership-dump-place (& place)))]))
+                (set! j (+ j 1))))
             (text_buf.append!
               out
               (str_cat.str-cat
@@ -391,18 +382,17 @@
               out
               (str_cat.str-cat "bb" (string.int->string i) ":\n"))
             (while (< j (array-length block.instructions))
-              (begin
-                (text_buf.append!
-                  out
-                  (str_cat.str-cat
-                    "  "
-                    (ownership-dump-operation
-                      (& (array-ref block.instructions j).operation))
-                    (ownership-dump-source
-                      (& (array-ref block.instructions j).source)
-                      body-path)
-                    "\n"))
-                (set! j (+ j 1))))
+              (text_buf.append!
+                out
+                (str_cat.str-cat
+                  "  "
+                  (ownership-dump-operation
+                    (& (array-ref block.instructions j).operation))
+                  (ownership-dump-source
+                    (& (array-ref block.instructions j).source)
+                    body-path)
+                  "\n"))
+              (set! j (+ j 1)))
             (text_buf.append!
               out
               (str_cat.str-cat

@@ -41,7 +41,7 @@ program_local_reserved_binding_store_return_reject|check-fail|tests/safety/progr
 program_lifetime_return_param_borrow_reject|check-fail|tests/safety/program_lifetime_return_param_borrow_reject.tl|-|source lifetime `n` does not outlive required lifetime `program`
 program_lifetime_return_local_reject|check-fail|tests/safety/program_lifetime_return_local_reject.tl|-|reference value would escape lexical scope
 program_lifetime_field_param_borrow_reject|check-fail|tests/safety/program_lifetime_field_param_borrow_reject.tl|-|source lifetime `n` does not outlive required lifetime `program`
-program_lifetime_arena_name_reject|check-fail|tests/safety/program_lifetime_arena_name_reject.tl|-|with-arena region cannot be the reserved lifetime 'program'
+program_lifetime_arena_name_reject|check-fail|tests/safety/program_lifetime_arena_name_reject.tl|-|error[E0100]: parse: with-arena region cannot be the reserved lifetime 'program'
 entry_import_scope_wildcard_reject|check-fail|tests/safety/entry_import_scope_wildcard_reject.tl|tests/safety/entry_import_scope_user.tl:5:4|typecheck: unbound name helper
 entry_import_scope_item_reject|check-fail|tests/safety/entry_import_scope_item_reject.tl|tests/safety/entry_import_scope_user.tl:5:4|typecheck: unbound name helper
 entry_import_scope_item_alias_reject|check-fail|tests/safety/entry_import_scope_item_alias_reject.tl|tests/safety/entry_import_scope_alias_user.tl:4:4|typecheck: unbound name h

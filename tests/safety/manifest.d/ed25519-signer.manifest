@@ -1,0 +1,12 @@
+# Safety corpus cases: the Ed25519 signer is opaque, move-only and cleaned exactly once; a caller that drops it on any path is rejected (#7385).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+ed25519_signer_clone_reject|check-fail|tests/safety/ed25519_signer_clone_reject.tl|-|gen-clone: unsupported cleanup-owning type struct_23_stdlibZ2ecrypto_ed2551913_Ed25519Signer at clone.deep
+ed25519_signer_debug_reject|check-fail|tests/safety/ed25519_signer_debug_reject.tl|-|format: Debug is not implemented for nominal type stdlib.crypto_ed25519.Ed25519Signer
+ed25519_signer_debug_derive_reject|check-fail|tests/safety/ed25519_signer_debug_derive_reject.tl|-|cannot reflect an opaque field outside its module family
+ed25519_signer_field_reject|check-fail|tests/safety/ed25519_signer_field_reject.tl|-|cannot access a private field of stdlib.crypto_ed25519/Ed25519Signer with an opaque field outside its module family
+ed25519_signer_forge_reject|check-fail|tests/safety/ed25519_signer_forge_reject.tl|-|cannot construct stdlib.crypto_ed25519/Ed25519Signer with an opaque field outside its module family
+ed25519_signer_reuse_reject|check-fail|tests/safety/ed25519_signer_reuse_reject.tl|-|use of moved value `signer`
+ed25519_signer_cancel_reject|check-fail|tests/safety/ed25519_signer_cancel_reject.tl|tests/safety/ed25519_signer_cancel_reject.tl:7:3|error[E0211]: typecheck: cleanup obligation of `signer` is not discharged at the end of its let scope
+ed25519_signer_wildcard_reject|check-fail|tests/safety/ed25519_signer_wildcard_reject.tl|-|error[E0211]: typecheck: cleanup obligation of this matched value is not discharged before this return
+ed25519_signer_with_return_ok|run-exit|tests/safety/ed25519_signer_with_return_ok.tl|42|-

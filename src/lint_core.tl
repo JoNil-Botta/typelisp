@@ -225,6 +225,11 @@
   "remove the trailing dead expression and the stale unreachable-code lint allow")
 
 (deflint-rule
+  unreachable-match-arm
+  "unreachable match arm: earlier arms already match every value this arm matches"
+  "remove the unreachable arm or reorder the arms so it can run")
+
+(deflint-rule
   deprecated-string-concat
   "deprecated string concatenation primitive: use str-cat for fixed arity or text_buf for incremental building"
   "import stdlib/str_cat.tl and use str-cat, or use stdlib/text_buf.tl in accumulation loops")
@@ -511,8 +516,14 @@
         (lint-rule-unused-must-use-value-message)
         (lint-rule-unused-must-use-value-suggestion)
         Warn
+        lint-group-correctness-mask)
+      (LintRule
+        (lint-rule-unreachable-match-arm-id)
+        (lint-rule-unreachable-match-arm-message)
+        (lint-rule-unreachable-match-arm-suggestion)
+        Warn
         lint-group-correctness-mask))
-    29))
+    30))
 
 (define (lint-rule-find-at [rules : LintRuleList] [rule-id : String]) : LintMaybeRule
   (for [index (iterator.range 0 rules.len)]
@@ -9888,6 +9899,258 @@
         [rest : ast.AstDeclList rest]
         (lint-walk-decl-list rest threshold (lint-walk-decl decl threshold acc)))]))
 
+;; Unreachable match arms (#9530) -------------------------------------------
+;;
+;; An arm is unreachable when one arm before it already matches every value it
+;; matches. Lint sees one module's syntax, so subsumption is proved from
+;; pattern shape only: `_` or a binder in a payload slot matches anything, a
+;; variant needs the same name and arity with covering payloads, a literal
+;; covers only itself, and an or-pattern is the union of its alternatives.
+;; Coverage by several arms together needs the scrutinee's type and is not
+;; checked here.
+(define (lint-unreachable-arm-catch-all? [pattern : (& pattern ast.AstPattern)]) : bool
+  (match pattern
+    [(or (Wildcard) (Binding _) (Var _ _)) true]
+    [_ false]))
+
+(define (lint-unreachable-arm-literal-eq?
+  [a : (& a ast.AstLiteral)]
+  [b : (& b ast.AstLiteral)]) : bool
+  (match a
+    [(Int x _)
+      (match b
+        [(Int y _) (= x y)]
+        [_ false])]
+    [(Float x)
+      (match b
+        [(Float y) (string.eq x y)]
+        [_ false])]
+    [(Bool x)
+      (match b
+        [(Bool y) (= x y)]
+        [_ false])]
+    [(Char x)
+      (match b
+        [(Char y) (= x y)]
+        [_ false])]
+    [(String x)
+      (match b
+        [(String y) (= x y)]
+        [_ false])]
+    [(Unit)
+      (match b
+        [(Unit) true]
+        [_ false])]))
+
+(define (lint-unreachable-arm-same-variant? [a : i64] [b : i64]) : bool
+  (= (ci.intern-qualified-base-id a) (ci.intern-qualified-base-id b)))
+
+;: Whether every value `q` matches is matched by `p` alone.
+(define (lint-unreachable-arm-subsumes?
+  [p : (& p ast.AstPattern)]
+  [q : (& q ast.AstPattern)]) : bool
+  (cond
+    [(lint-unreachable-arm-catch-all? p) true]
+    [(lint-unreachable-arm-or? q)
+      (match q
+        [(Or alternatives)
+          (for [index (iterator.range 0 alternatives.len)]
+            (unless
+              (lint-unreachable-arm-subsumes?
+                p
+                (& (array-ref alternatives.slots index)))
+              (return false)))
+          true]
+        [_ false])]
+    [else
+      (match p
+        [(Or alternatives)
+          (for [index (iterator.range 0 alternatives.len)]
+            (when
+              (lint-unreachable-arm-subsumes?
+                (& (array-ref alternatives.slots index))
+                q)
+              (return true)))
+          false]
+        [(Variant p-name p-items)
+          (match q
+            [(Variant q-name q-items)
+              (and
+                (lint-unreachable-arm-same-variant? p-name q-name)
+                (lint-unreachable-arm-list-subsumes? p-items q-items))]
+            [_ false])]
+        [(Tuple p-items)
+          (match q
+            [(Tuple q-items)
+              (lint-unreachable-arm-list-subsumes? p-items q-items)]
+            [_ false])]
+        [(Array p-items)
+          (match q
+            [(Array q-items)
+              (lint-unreachable-arm-list-subsumes? p-items q-items)]
+            [_ false])]
+        [(Literal p-lit)
+          (match q
+            [(Literal q-lit) (lint-unreachable-arm-literal-eq? p-lit q-lit)]
+            [_ false])]
+        [_ false])]))
+
+(define (lint-unreachable-arm-or? [pattern : (& pattern ast.AstPattern)]) : bool
+  (match pattern
+    [(Or _) true]
+    [_ false]))
+
+(define (lint-unreachable-arm-list-subsumes?
+  [ps : (& ps ast.AstPatternList)]
+  [qs : (& qs ast.AstPatternList)]) : bool
+  (unless (= ps.len qs.len) (return false))
+  (for [index (iterator.range 0 ps.len)]
+    (unless
+      (lint-unreachable-arm-subsumes?
+        (& (array-ref ps.slots index))
+        (& (array-ref qs.slots index)))
+      (return false)))
+  true)
+
+;: An arm's pattern as checked here: at the top of an arm a bare name names a
+;: nullary variant, so it covers only itself.
+(define (lint-unreachable-arm-top-pattern
+  [pattern : (& pattern ast.AstPattern)]) : ast.AstPattern
+  (match pattern
+    [(Binding name)
+      (ast.ast-pat-variant-id name (ast.ast-pattern-list-with-capacity 0))]
+    [(Or alternatives)
+      (let
+        [out : ast.AstPatternList
+          (ast.ast-pattern-list-with-capacity alternatives.len)]
+        (for [index (iterator.range 0 alternatives.len)]
+          (ast.ast-pattern-list-push
+            (&mut out)
+            (lint-unreachable-arm-top-pattern
+              (& (array-ref alternatives.slots index)))))
+        (ast.ast-pat-or out))]
+    [_ (ast.clone-ast-pattern pattern)]))
+
+;: The earlier arm that covers arm `later`, or -1 when it stays reachable.
+(define (lint-unreachable-arm-cover
+  [tops : (& tops ast.AstPatternList)]
+  [later : i64]) : i64
+  (let
+    [q (& (array-ref tops.slots later))]
+    (for [index (iterator.range 0 later)]
+      (when
+        (lint-unreachable-arm-subsumes? (& (array-ref tops.slots index)) q)
+        (return index)))
+    (- 0 1)))
+
+(define (lint-unreachable-match-arm-finding
+  [span : ast.AstSourceSpan]
+  [cover : i64]
+  [cover-line : i64]) : LintFinding
+  (LintFinding
+    ""
+    (str_cat.str-cat
+      "unreachable match arm: arm "
+      (string.int->string (+ cover 1))
+      " (line "
+      (string.int->string cover-line)
+      ") already matches every value this arm matches")
+    (lint-rule-unreachable-match-arm-id)
+    0
+    span
+    (lint-fix-unproven)))
+
+(define (lint-unreachable-arm-body [arm : (& arm ast.AstMatchArm)]) : i64
+  (match arm
+    [(Arm _ body) body]))
+
+(define (lint-unreachable-match-arms-in-match
+  [arms : (& arms ast.AstMatchArmList)]
+  [acc : LintFindings]) : LintFindings
+  (let
+    [tops : ast.AstPatternList (ast.ast-pattern-list-with-capacity arms.len)]
+    [out : LintFindings acc]
+    (for [index (iterator.range 0 arms.len)]
+      (match (& (array-ref arms.slots index))
+        [(Arm pattern _)
+          (ast.ast-pattern-list-push
+            (&mut tops)
+            (lint-unreachable-arm-top-pattern pattern))]))
+    (for [later (iterator.range 1 arms.len)]
+      (let
+        [span : ast.AstSourceSpan
+          (lint-no-effect-span-id
+            (lint-unreachable-arm-body (& (array-ref arms.slots later))))]
+        (when
+          (> (ast.ast-source-span-start-line span) 0)
+          (let
+            [cover : i64 (lint-unreachable-arm-cover (& tops) later)]
+            (when
+              (>= cover 0)
+              (set!
+                out
+                (lint-findings-add
+                  (lint-unreachable-match-arm-finding
+                    span
+                    cover
+                    (ast.ast-source-span-start-line
+                      (lint-no-effect-span-id
+                        (lint-unreachable-arm-body
+                          (& (array-ref arms.slots cover))))))
+                  out)))))))
+    out))
+
+(define (lint-unreachable-match-arms-expr [node-id : i64] [acc : LintFindings]) : LintFindings
+  (match (ast.ast-node-get node-id)
+    [(or (Quote _) (Quasiquote _)) acc]
+    [(Match match-box)
+      (match (__tl-box-place match-box)
+        [(Match _ arms)
+          (lint-unreachable-match-arms-children
+            node-id
+            (lint-unreachable-match-arms-in-match (& arms) acc))])]
+    [_ (lint-unreachable-match-arms-children node-id acc)]))
+
+(define (lint-unreachable-match-arms-children
+  [node-id : i64]
+  [acc : LintFindings]) : LintFindings
+  (let
+    [children : ast.AstExprList
+      (ast.ast-expr-child-ids (ast.ast-node-get node-id))]
+    [out : LintFindings acc]
+    (for [index (iterator.range 0 children.len)]
+      (set!
+        out
+        (lint-unreachable-match-arms-expr
+          (ast.ast-expr-list-get (& children) index 0)
+          out)))
+    out))
+
+(define (lint-unreachable-match-arms-in-decl
+  [decl : (& decl ast.AstDecl)]
+  [acc : LintFindings]) : LintFindings
+  (match decl
+    [(or (Def _ _ _ body) (DefFn _ _ _ _ body _) (DefMacro _ _ _ _ body)
+         (Test _ body _ _))
+      (lint-unreachable-match-arms-expr body acc)]
+    [(Unsafe inner) (lint-unreachable-match-arms-in-decl inner acc)]
+    [(ModuleBody _ body) (lint-unreachable-match-arms-in-decl-list body acc)]
+    [_ acc]))
+
+;: Report each match arm the arms before it already make unreachable.
+(define (lint-unreachable-match-arms-in-decl-list
+  [decls : (& decls ast.AstDeclList)]
+  [acc : LintFindings]) : LintFindings
+  (let
+    [out : LintFindings acc]
+    (for [index (iterator.range 0 (ast.ast-decl-list-len decls))]
+      (set!
+        out
+        (lint-unreachable-match-arms-in-decl
+          (ast.ast-decl-list-ref-borrowed decls index)
+          out)))
+    out))
+
 (define (lint-program-with-source-options
   [source : String]
   [program : ast.AstProgram]
@@ -9921,12 +10184,16 @@
           (lint-single-element-array-cells-in-decl-list
             (owned_view.compiler-owned-shared-view decls)
             copy-on-update)]
+        [unreachable-arms : LintFindings
+          (lint-unreachable-match-arms-in-decl-list
+            (& decls)
+            single-element-array-cells)]
         [unused-imports : LintFindings
           (lint-unused-imports-in-decl-list
             source
             (owned_view.compiler-owned-shared-view decls)
             (owned_view.compiler-owned-shared-view decls)
-            single-element-array-cells)]
+            unreachable-arms)]
         [with-locals : LintFindings
           (lint-unused-variables-in-decl-list
             (owned_view.compiler-owned-shared-view source)

@@ -116,6 +116,7 @@ cli_transcripts_files() {
                 tests/cli/public-lint-extra-tli.cases \
                 tests/cli/public-root-read.cases \
                 tests/cli/public-cold-generated-import.cases \
+                tests/cli/public-generated-importer-local-shadow.cases \
                 tests/cli/public-extra-tli-replay-owner.cases \
                 tests/cli/public-fmt-doc.cases \
                 tests/cli/public-lint-extra-tli-errors.cases \

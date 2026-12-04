@@ -20,7 +20,7 @@
 (define (io-binary-path) : String
   "target/stdlib_io_binary_round_trip.bin")
 
-(define (read-result-score [result : ResultIoBytes]) : i64
+(define (read-result-score [result : io.ResultIoBytes]) : i64
   (match result
     [(OkIoBytes value)
       (if (string.eq (byte_buf.to-string value) "alpha")
@@ -31,7 +31,7 @@
         2
         200)]))
 
-(define (write-result-score [result : ResultIoUnit]) : i64
+(define (write-result-score [result : io.ResultIoUnit]) : i64
   (match result
     [(OkIoUnit) 3]
     [(ErrIoUnit error)
@@ -39,7 +39,7 @@
         4
         5)]))
 
-(define (bool-result-score [result : ResultIoBool]) : i64
+(define (bool-result-score [result : io.ResultIoBool]) : i64
   (match result
     [(OkIoBool exists)
       (if exists
@@ -47,13 +47,13 @@
         7)]
     [(ErrIoBool _) 400]))
 
-(define (test-try-read-file [path : String]) : ResultIoBytes
+(define (test-try-read-file [path : String]) : io.ResultIoBytes
   (io.try-read-file (& path)))
 
-(define (test-try-write-file [path : String] [contents : String]) : ResultIoUnit
+(define (test-try-write-file [path : String] [contents : String]) : io.ResultIoUnit
   (io.try-write-file (& path) (byte_buf.str-as-bytes (& contents))))
 
-(define (test-try-file-exists? [path : String]) : ResultIoBool
+(define (test-try-file-exists? [path : String]) : io.ResultIoBool
   (io.try-file-exists? (& path)))
 
 (define (test-read-file-or [path : String] [fallback : String]) : String

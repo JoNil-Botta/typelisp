@@ -1,12 +1,14 @@
 ;; Translate checked ET_REL records and the selected ordinary GNU ar members
 ;; to the link graph. Only compiler-owned objects enter this profile.
+(import compiler_object_layout as object_layout)
 (import linker_elf_object_reader as elf)
 (import linker_ar_dialect_reader as ar)
 (import linker_archive_core as archive)
 (import linker_elf_static_dwarf_profile as dwarf)
 (import linker_static_graph as graph)
-(import stdlib.byte_buf_core as buf)
+(import stdlib.arena)
 (import stdlib.byte_buf)
+(import stdlib.io)
 (import stdlib.iterator)
 (import stdlib.byte_le as le)
 (import stdlib.hashmap)
@@ -50,11 +52,22 @@
 (define past-rows : i64
   -5)
 
+;; `string-from-bytes` aliases the input, so the graph keeps a copy: input
+;; bytes end with the scratch arena that read them.
 (define (span-name [bytes : (& b (__tl_dyn-array u8))] [span : (& elf.ElfSpan)]) : String
-  (unsafe
-    (string-from-bytes
-      (ptr-offset (__tl_array-data (deref bytes)) span.offset)
-      span.size)))
+  (string.copy
+    (&
+      (unsafe
+        (string-from-bytes
+          (ptr-offset (__tl_array-data (deref bytes)) span.offset)
+          span.size)))))
+
+(define (has-dwarf-cu? [g : (& graph.Graph)]) : bool
+  (for [i (iterator.range 0 g.sections.len)]
+    (when
+      (= (array-ref g.sections.slots i).class (+ dwarf.first dwarf.info))
+      (return true)))
+  false)
 
 (define (debug-name? [name : (& str)]) : bool
   (or
@@ -248,7 +261,7 @@
               s.payload.size
               0)]
           [contents : (__tl_dyn-array u8) (__tl_make-array u8 n)]
-          (buf.byte-buf-builder-copy-array-range-into
+          (object_layout.compiler-object-layout-copy-bytes!
             (&mut contents)
             0
             obj.bytes
@@ -577,14 +590,74 @@
         (graph.capacity! g message)
         message))))
 
+;; Make a whole-file read's slots exactly its bytes, so a caller borrows them
+;; without a copy. Only a short read, which keeps its prefix, copies.
+(define (whole-file! [contents : (&mut byte_buf.ByteBuf)]) : unit
+  (let
+    [n : i64 contents.len]
+    (unless
+      (= n (array-length contents.slots))
+      (let
+        [out : (__tl_dyn-array u8) (__tl_make-array u8 n)]
+        (object_layout.compiler-object-layout-copy-bytes!
+          (&mut out)
+          0
+          (& contents.slots)
+          0
+          n)
+        (set! contents.slots out)))))
+
+;; Name a failed scratch-arena read in the caller's arena. The scratch
+;; error stays there, so the read repeats here for its message.
+(define (read-failure [path : (& str)]) : String
+  (match (io.try-read-file path)
+    [(ErrIoBytes e) (io.error-message e)]
+    [(OkIoBytes _)
+      (cat.str-cat "io: input changed while reading: " (string.copy path))]))
+
+;; Copy one archive member once into the array the object reader borrows.
+(define (member-bytes [text : (& str)] [start : i64] [count : i64]) : (__tl_dyn-array
+    u8)
+  (byte_buf.check-range (string.string-length text) start count)
+  (let
+    [out : (__tl_dyn-array u8) (__tl_make-array u8 count)]
+    (unsafe
+      (string.str-copy-bytes-into
+        (ptr-offset (string-data text) start)
+        (ptr-cast (__tl_array-data out) : (MutPtr u8))
+        0
+        count))
+    out))
+
+;; View a whole-file read as text without copying it. The String aliases
+;; `contents.slots`, so the caller must keep `contents` alive and unchanged
+;; for as long as the String is used.
+(unsafe
+  (define (file-text [contents : (& byte_buf.ByteBuf)]) : String
+    (if (= contents.len 0)
+      ""
+      (unsafe
+        (string-from-bytes
+          (ptr-cast (__tl_array-data contents.slots) : (Ptr u8))
+          contents.len)))))
+
+;; The parsed object lives in a scratch arena that ends here: the graph keeps
+;; only what `consume!` copies out of it.
 (define (add-object!
   [g : (&mut graph.Graph)]
   [signatures : (&mut names.Map)]
   [bytes : (& b (__tl_dyn-array u8))]
   [strip-debug : bool]) : graph.Status
-  (match (elf.read-object bytes (& (compiler-request g.sections.len)))
-    [(ReadObject obj) (consume! g signatures (& obj) strip-debug)]
-    [(ReadFailed error) (read-error g (& error) "" -1 0)]))
+  (with
+    ([scratch (arena.make) arena.destroy-safe!])
+    (let
+      [parsed
+        (in-arena
+          scratch
+          (elf.read-object bytes (& (compiler-request g.sections.len))))]
+      (match parsed
+        [(ReadObject obj) (consume! g signatures (& obj) strip-debug)]
+        [(ReadFailed error) (read-error g (& error) "" -1 0)]))))
 
 ;; Heap keys are (archive pass * hint count + index). Demands introduced
 ;; behind the cursor belong to the following pass, as in a sequential scan.
@@ -777,81 +850,88 @@
               (names.lookup-value-or (names.get-borrowed (& q.heads) name) -1))
             (names.insert-ref! (&mut q.heads) (string.copy name) i)))
         (schedule! (&mut q) g 0 -1)
-        (while (> q.len 0)
-          (let
-            [key : i64 (pop! (&mut q))]
-            [hint : (& lib ar.ArSymbolHint)
-              (& (array-ref lib.hints (% key count)))]
-            [state : (&mut states MemberState)
-              (&mut (array-ref states hint.target.ordinal))]
-            [name : (& input str)
-              (string.substring-view bytes hint.name-offset hint.name-size)]
-            [prior : i64 (graph.global g name)]
-            (when
-              (and
-                (not state.loaded)
-                (demand? g prior)
-                (or
-                  (= prior graph.undefined)
-                  (not state.probed)
-                  (eligible? state name)))
-              (let
-                [m : (& lib ar.ArMember)
-                  (& (array-ref lib.members hint.target.ordinal))]
-                [raw : (__tl_dyn-array u8)
-                  (byte_buf.to-array
-                    (byte_buf.from-bytes-range
-                      (byte_buf.str-as-bytes bytes)
-                      m.content-offset
-                      m.content-size))]
-                (match (elf.read-object
-                  (& raw)
-                  (& (compiler-request g.sections.len)))
-                  [(ReadFailed error)
-                    (return
-                      (read-error
-                        g
-                        (& error)
-                        path
-                        hint.target.ordinal
-                        m.content-offset))]
-                  [(ReadObject obj)
-                    (when
-                      (and (!= prior graph.undefined) (not state.probed))
-                      (probe-definitions!
-                        state
-                        (slice-view previous 0 count)
-                        (& lib)
-                        bytes
-                        m.content-offset
-                        (& obj)))
-                    (when
-                      (or (= prior graph.undefined) (eligible? state name))
-                      (let
-                        [start : i64 g.symbols.len]
-                        (match (consume! g signatures (& obj) strip-debug)
-                          [(Ok) unit]
-                          [(Err reason)
+        (with
+          ([scratch (arena.make) arena.destroy-safe!])
+          (while (> q.len 0)
+            (let
+              [key : i64 (pop! (&mut q))]
+              [hint : (& lib ar.ArSymbolHint)
+                (& (array-ref lib.hints (% key count)))]
+              [state : (&mut states MemberState)
+                (&mut (array-ref states hint.target.ordinal))]
+              [name : (& input str)
+                (string.substring-view bytes hint.name-offset hint.name-size)]
+              [prior : i64 (graph.global g name)]
+              (when
+                (and
+                  (not state.loaded)
+                  (demand? g prior)
+                  (or
+                    (= prior graph.undefined)
+                    (not state.probed)
+                    (eligible? state name)))
+                (let
+                  [m : (& lib ar.ArMember)
+                    (& (array-ref lib.members hint.target.ordinal))]
+                  ;; Each member's copy and parse end with its scratch phase.
+                  [phase (arena.phase scratch)]
+                  [raw
+                    (in-arena
+                      scratch
+                      (member-bytes bytes m.content-offset m.content-size))]
+                  [parsed
+                    (in-arena
+                      scratch
+                      (elf.read-object
+                        (& raw)
+                        (& (compiler-request g.sections.len))))]
+                  (match parsed
+                    [(ReadFailed error)
+                      (return
+                        (read-error
+                          g
+                          (& error)
+                          path
+                          hint.target.ordinal
+                          m.content-offset))]
+                    [(ReadObject obj)
+                      (when
+                        (and (!= prior graph.undefined) (not state.probed))
+                        (probe-definitions!
+                          state
+                          (slice-view previous 0 count)
+                          (& lib)
+                          bytes
+                          m.content-offset
+                          (& obj)))
+                      (when
+                        (or (= prior graph.undefined) (eligible? state name))
+                        (let
+                          [start : i64 g.symbols.len]
+                          (match (consume! g signatures (& obj) strip-debug)
+                            [(Ok) unit]
+                            [(Err reason)
+                              (return
+                                (Err
+                                  (ar.diagnostic
+                                    path
+                                    hint.target.ordinal
+                                    -1
+                                    m.content-offset
+                                    reason)))])
+                          (when
+                            (< (graph.global g name) 0)
                             (return
                               (Err
                                 (ar.diagnostic
                                   path
-                                  hint.target.ordinal
-                                  -1
-                                  m.content-offset
-                                  reason)))])
-                        (when
-                          (< (graph.global g name) 0)
-                          (return
-                            (Err
-                              (ar.diagnostic
-                                path
-                                lib.index-member
-                                (% key count)
-                                hint.name-offset
-                                (cat.str-cat
-                                  "runtime archive index names missing definition: "
-                                  (string.copy name))))))
-                        (set! state.loaded true)
-                        (schedule! (&mut q) g start key)))])))))
+                                  lib.index-member
+                                  (% key count)
+                                  hint.name-offset
+                                  (cat.str-cat
+                                    "runtime archive index names missing definition: "
+                                    (string.copy name))))))
+                          (set! state.loaded true)
+                          (schedule! (&mut q) g start key)))])
+                  (arena.rewind-safe! phase))))))
         (Ok))]))

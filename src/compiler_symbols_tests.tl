@@ -1819,9 +1819,21 @@
                           alias-id
                           point-id)))
                     1)
+                  ;; An aliased import never makes the target's types visible
+                  ;; bare (#10634); they stay under the declaring module.
+                  (=
+                    (compiler-symbols-miss-score
+                      (csym.compiler-symbols-lookup-type-id symbols point-id))
+                    1)
                   (=
                     (compiler-symbol-lookup-score
-                      (csym.compiler-symbols-lookup-type-id symbols point-id)
+                      (csym.compiler-symbols-lookup-type-in-module-id
+                        symbols
+                        (csym.compiler-symbols-owner-module-id-at-index-or
+                          symbols
+                          5
+                          -1)
+                        point-id)
                       (csym.compiler-symbol-kind-defstruct)
                       5)
                     1)
@@ -1959,9 +1971,18 @@
                   (csym.compiler-symbol-kind-function-define)
                   6)
                 1)
+              ;; `main` is a module here, so its `Expr` is keyed by `main` and
+              ;; neither module's `Expr` is bare (#10634).
+              (=
+                (compiler-symbols-miss-score
+                  (csym.compiler-symbols-lookup-type-id symbols main-expr-id))
+                1)
               (=
                 (compiler-symbol-lookup-score
-                  (csym.compiler-symbols-lookup-type-id symbols main-expr-id)
+                  (csym.compiler-symbols-lookup-type-in-module-id
+                    symbols
+                    (compiler-symbols-owner-module-id-at-index symbols 5)
+                    main-expr-id)
                   (csym.compiler-symbol-kind-defenum)
                   5)
                 1)
@@ -1972,6 +1993,76 @@
                     main-expr-bool-variant-id)
                   (csym.compiler-symbol-kind-enum-variant)
                   5
+                  0)
+                1)))]
+        [(Err _) false])]
+    [(Err _) false]))
+
+;; An unaliased import binds the target's types under the importer's key: bare
+;; for the root module, `user/Point` for a module importer (#10634).
+(define (compiler-symbols-unaliased-import-type-scope-ok?) : bool
+  (match (parser.parse-ast-source
+    "(import data.*)
+(module data)
+(defstruct Point (x i64))
+(module user)
+(import data.*)
+(define (f) : i64 0)")
+    [(Ok program)
+      (match (csym.build-compiler-symbols program)
+        [(Ok symbols)
+          (let
+            [point-id : i64
+              (csym.compiler-symbols-decl-name-id-at-index symbols 0)]
+            [user-module-id : i64
+              (compiler-symbols-owner-module-id-at-index symbols 1)]
+            (and
+              (=
+                (compiler-symbol-lookup-score
+                  (csym.compiler-symbols-lookup-type-id symbols point-id)
+                  (csym.compiler-symbol-kind-defstruct)
+                  0)
+                1)
+              (=
+                (compiler-symbol-lookup-score
+                  (csym.compiler-symbols-lookup-type-in-module-id
+                    symbols
+                    user-module-id
+                    point-id)
+                  (csym.compiler-symbol-kind-defstruct)
+                  0)
+                1)))]
+        [(Err _) false])]
+    [(Err _) false]))
+
+;; Without the root import, the module importer's alias stays in its module.
+(define (compiler-symbols-module-import-type-not-bare-ok?) : bool
+  (match (parser.parse-ast-source
+    "(module data)
+(defstruct Point (x i64))
+(module user)
+(import data.*)
+(define (f) : i64 0)")
+    [(Ok program)
+      (match (csym.build-compiler-symbols program)
+        [(Ok symbols)
+          (let
+            [point-id : i64
+              (csym.compiler-symbols-decl-name-id-at-index symbols 0)]
+            [user-module-id : i64
+              (compiler-symbols-owner-module-id-at-index symbols 1)]
+            (and
+              (=
+                (compiler-symbols-miss-score
+                  (csym.compiler-symbols-lookup-type-id symbols point-id))
+                1)
+              (=
+                (compiler-symbol-lookup-score
+                  (csym.compiler-symbols-lookup-type-in-module-id
+                    symbols
+                    user-module-id
+                    point-id)
+                  (csym.compiler-symbol-kind-defstruct)
                   0)
                 1)))]
         [(Err _) false])]
@@ -2537,6 +2628,8 @@
                     (compiler-symbols-direct-qualified-add-ok?)
                     (compiler-symbols-import-alias-ok?)
                     (compiler-symbols-comptime-root-helper-alias-ok?)
+                    (compiler-symbols-unaliased-import-type-scope-ok?)
+                    (compiler-symbols-module-import-type-not-bare-ok?)
                     (compiler-symbols-macro-namespace-ok?)
                     (compiler-symbols-duplicate-macro-ok?)
                     (compiler-symbols-value-macro-namespace-ok?)

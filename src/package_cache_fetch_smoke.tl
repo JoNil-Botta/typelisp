@@ -1,0 +1,282 @@
+;; The real fetch transaction with a local, Git-free checkout transport.
+(import build_cli_core as build)
+(import package_cache_core as cache)
+(import package_cache_inventory as inventory)
+(import package_cache_transaction as tx)
+(import stdlib.byte_buf_core as buffer)
+(import stdlib.fs)
+(import stdlib.io)
+(import stdlib.iterator)
+(import stdlib.string)
+
+(define fixture-remote : String
+  "https://github.com/example/cache-fixture.git")
+(define fixture-commit : String
+  "ec9e3aa5960f02527116ea2a97423bb1d4997cd2")
+(define fixture-manifest : String
+  "(package (name \"inventory_fixture\") (version \"1\") (kind staticlib))\n")
+(define fixture-stop : tx.Checkpoint
+  tx.Root)
+(define fixture-abrupt-exit-status : i64
+  47)
+(define fixture-sentinel-name : String
+  "abrupt-exit.sentinel")
+(define fixture-sentinel-content : String
+  "benign abrupt exit sentinel\n")
+
+(define (fixture-cancel [checkpoint : tx.Checkpoint]) : bool
+  (let
+    [actual : String (tx.cancel-message checkpoint)]
+    [wanted : String (tx.cancel-message fixture-stop)]
+    (string.eq (& actual) (& wanted))))
+
+(define (require [ok : bool] [message : (& str)]) : unit
+  (unless ok (io.panic message)))
+
+(define (expect-io [result : io.ResultIoUnit]) : unit
+  (match result
+    [(OkIoUnit) unit]
+    [(ErrIoUnit error) (io.panic (& (io.error-message error)))]))
+
+(define (fixture-populate
+  [_alias : String]
+  [dep : (& dependency build.BuildGitDependency)]
+  [stage : String]
+  [cancel : (-> tx.Checkpoint bool)]) : build.ResultBuildPackageString
+  (let
+    [source : String (fs.path-join (& stage) "src")]
+    [manifest : String
+      (if (string.eq (& dep.pin-kind) "validation-error")
+        "invalid fixture checkout"
+        (string.copy (& fixture-manifest)))]
+    (when
+      (string.eq (& dep.pin-kind) "abrupt-exit")
+      ;; The transaction has claimed `stage` before calling the populator. Exit
+      ;; the whole process without unwinding so that the claimed stage and its
+      ;; sentinel survive exactly as they would after a crash.
+      (expect-io
+        (cache.package-cache-write-file
+          (& stage)
+          (& fixture-sentinel-name)
+          (& fixture-sentinel-content)))
+      (io.platform-exit fixture-abrupt-exit-status))
+    (expect-io (fs.try-mkdir (& source)))
+    (try
+      (build.build-package-cache-checkpoint
+        cancel
+        tx.Checkout
+        "fixture"
+        (& stage)))
+    (expect-io
+      (cache.package-cache-write-file
+        (& source)
+        "lib.tl"
+        "(define (answer) : i64 42)\n"))
+    (try
+      (build.build-package-cache-checkpoint
+        cancel
+        tx.ReadRevision
+        "fixture"
+        (& stage)))
+    (when
+      (string.eq (& dep.pin-kind) "population-error")
+      (return (Err (OperationalFailure "fixture population error"))))
+    (expect-io
+      (cache.package-cache-write-file (& stage) "typelisp.pkg" (& manifest)))
+    (when
+      (string.eq (& dep.pin-kind) "metadata-error")
+      (expect-io
+        (fs.try-mkdir
+          (& (fs.path-join (& stage) (& inventory.package-cache-metadata-name))))))
+    (when
+      (string.eq (& dep.pin-kind) "marker-error")
+      (expect-io
+        (fs.try-mkdir
+          (&
+            (fs.path-join
+              (& stage)
+              (& inventory.package-cache-complete-marker-name))))))
+    (Ok (string.copy (& fixture-commit)))))
+
+(define (fixture-read-proof
+  [_alias : String]
+  [_stage : String]
+  [_key : (& key cache.PackageCacheKey)]
+  [_cancel : (-> tx.Checkpoint bool)]) : build.ResultBuildPackageCheckoutProof
+  (let
+    [listing : buffer.ByteBufBuilder (buffer.byte-buf-builder-new)]
+    (buffer.byte-buf-builder-append-string
+      (&mut listing)
+      "040000 tree 7b8e19383ed3d4844b9414c85a8029d94858f90d       -\tsrc")
+    (buffer.byte-buf-builder-push (&mut listing) (cast 0 : u8))
+    (buffer.byte-buf-builder-append-string
+      (&mut listing)
+      "100644 blob cdcdc0d0e2b99f0cc778d401fcfa636a02dfa306      27\tsrc/lib.tl")
+    (buffer.byte-buf-builder-push (&mut listing) (cast 0 : u8))
+    (buffer.byte-buf-builder-append-string
+      (&mut listing)
+      "100644 blob dc7768497192bea319b0e79bc584e02eb6841f2d      68\ttypelisp.pkg")
+    (buffer.byte-buf-builder-push (&mut listing) (cast 0 : u8))
+    (Ok
+      (build.BuildPackageCheckoutProof
+        "tree e833cba2b4c03063ff8c0a363260651868bf4fbf\nauthor Fixture <fixture@example.invalid> 100 +0000\ncommitter Fixture <fixture@example.invalid> 100 +0000\n\nfixture\n"
+        (buffer.byte-buf-builder-finish-string (& listing))))))
+
+(define (fixture-fetch
+  [root : (& str)]
+  [mode : String]
+  [cancel : (-> tx.Checkpoint bool)]) : build.ResultBuildCachedGitCheckout
+  (let
+    [sources : cache.PackageSourceInputs (cache.package-source-inputs-empty)]
+    [dep : build.BuildGitDependency
+      (build.BuildGitDependency
+        (string.copy (& fixture-remote))
+        mode
+        (string.copy (& fixture-commit)))]
+    [fetch : build.BuildPackageCacheFetch
+      (build.BuildPackageCacheFetch cancel fixture-populate fixture-read-proof)]
+    (build.build-fetch-github-dependency-cached
+      (&mut sources)
+      root
+      "fixture"
+      (& dep)
+      (& fixture-commit)
+      (& fetch))))
+
+(define (fixture-abrupt-exit [root : (& str)]) : i64
+  (match (fixture-fetch root "abrupt-exit" tx.never-cancelled)
+    [(Err failure) (io.panic (& (build.build-package-render-failure failure)))]
+    [(Ok _) (io.panic "cache fetch fixture: abrupt exit did not run")]))
+
+(define (fixture-fetch-once [root : (& str)]) : i64
+  (match (fixture-fetch root "rev" tx.never-cancelled)
+    [(Err failure) (io.panic (& (build.build-package-render-failure failure)))]
+    [(Ok checkout)
+      (unless
+        (string.eq (& checkout.commit) (& fixture-commit))
+        (io.panic "cache fetch fixture: fetch observed the wrong commit"))
+      0]))
+
+(define (fixture-subprocess [mode : String] [root : String]) : i64
+  (if (string.eq (& mode) "abrupt-exit")
+    (fixture-abrupt-exit (& root))
+    (if (string.eq (& mode) "fetch")
+      (fixture-fetch-once (& root))
+      (io.panic "cache fetch fixture: unknown mode\n"))))
+
+(define (expect-empty-stage [path : (& str)]) : unit
+  (match (fs.try-read-dir path)
+    [(OkIoStringVector names)
+      (require
+        (= (fs.string-vector-len (& names)) 0)
+        "fetch left a stage behind")]
+    [(ErrIoStringVector (IoNotFound _)) unit]
+    [(ErrIoStringVector error) (io.panic (& (io.error-message error)))]))
+
+(define (expect-fetch-failure
+  [base : (& str)]
+  [label : (& str)]
+  [mode : String]
+  [cancel : (-> tx.Checkpoint bool)]
+  [expected : (& str)]) : unit
+  (let
+    [root : String (fs.path-join base label)]
+    [cache-root : String (cache.package-cache-default-root (& root))]
+    [key : cache.PackageCacheKey
+      (cache.PackageCacheKey
+        (string.copy (& fixture-remote))
+        (string.copy (& fixture-commit)))]
+    [entry : String (cache.package-cache-entry-path (& cache-root) (& key))]
+    (expect-io (fs.try-mkdir (& root)))
+    (match (fixture-fetch (& root) mode cancel)
+      [(Err failure)
+        (let
+          [message : String (build.build-package-render-failure failure)]
+          (unless (string.contains (& message) expected) (io.panic (& message))))]
+      [(Ok _) (io.panic "interrupted fetch returned success")])
+    (expect-empty-stage (& (cache.package-cache-staging-root (& cache-root))))
+    (require
+      (not (io.file-exists? (string.copy (& entry))))
+      "interrupted fetch exposed a cache entry")
+    (match (fixture-fetch (& root) "rev" tx.never-cancelled)
+      [(Err failure)
+        (io.panic (& (build.build-package-render-failure failure)))]
+      [(Ok checkout)
+        (require
+          (string.eq (& checkout.commit) (& fixture-commit))
+          "wrong retry commit")])
+    (match (cache.package-cache-entry-state (& entry) (& key))
+      [(CompleteHit _) unit]
+      [_ (io.panic "retry failed to publish a reusable entry")])
+    (expect-empty-stage (& (cache.package-cache-staging-root (& cache-root))))))
+
+(define (fixture-suite) : i64
+  (let
+    [root : String
+      (match (fs.try-create-temp-dir "typelisp-cache-fetch")
+        [(OkIoString path) path]
+        [(ErrIoString error) (io.panic (& (io.error-message error)))])]
+    [phases : (Array tx.Checkpoint 15)
+      (array
+        tx.Root
+        tx.DestinationParent
+        tx.StagingParent
+        tx.Begin
+        tx.Populate
+        tx.Checkout
+        tx.ReadRevision
+        tx.ReadProof
+        tx.ValidateCheckout
+        tx.ValidateInventory
+        tx.Metadata
+        tx.Marker
+        tx.ValidateStage
+        tx.LockSlot
+        tx.Rename)]
+    (for [i (iterator.range 0 (array-length phases))]
+      (let
+        [phase : tx.Checkpoint (array-ref phases i)]
+        [label : String (tx.cancel-message phase)]
+        (set! fixture-stop phase)
+        (expect-fetch-failure
+          (& root)
+          (& label)
+          "rev"
+          fixture-cancel
+          (match phase
+            [(or (Metadata) (Marker)) "interrupted"]
+            [_ "cancelled"]))))
+    (expect-fetch-failure
+      (& root)
+      "population-error"
+      "population-error"
+      tx.never-cancelled
+      "fixture population error")
+    (expect-fetch-failure
+      (& root)
+      "validation-error"
+      "validation-error"
+      tx.never-cancelled
+      "checkout inventory:")
+    (expect-fetch-failure
+      (& root)
+      "metadata-error"
+      "metadata-error"
+      tx.never-cancelled
+      "write cache proof")
+    (expect-fetch-failure
+      (& root)
+      "marker-error"
+      "marker-error"
+      tx.never-cancelled
+      "write cache proof")
+    42))
+
+(define (main) : i64
+  (let
+    [argc : i64 (io.arg-count)]
+    (if (= argc 1)
+      (fixture-suite)
+      (if (= argc 3)
+        (fixture-subprocess (io.arg 1) (io.arg 2))
+        (io.panic "cache fetch fixture: expected <mode> <root>\n")))))

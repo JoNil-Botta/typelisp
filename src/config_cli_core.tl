@@ -1153,7 +1153,7 @@
           (build.build-package-cli-options)
           " "
           (build.build-link-cli-options)
-          " --format <human|json> --verbose --deps-only --lint --deprecated-string-concat --redundant-function-name --redundant-begin --name-case --check --baseline <file> --generate-baseline <file> --baseline-ratchet <report|stale>")
+          " --format <human|json> --verbose --deps-only --lint --deprecated-string-concat --redundant-function-name --redundant-begin --manual-result-propagation --name-case --check --baseline <file> --generate-baseline <file> --baseline-ratchet <report|stale>")
         (+ start 1)
         count)]
     [options : cli.CliCompileOptions (cli.cli-compile-options)]
@@ -1232,6 +1232,7 @@
           flags.deprecated-string-concat
           flags.redundant-function-name
           flags.redundant-begin
+          flags.manual-result-propagation
           flags.name-case
           flags.check
           (not (string.eq (& baseline-options.path) ""))

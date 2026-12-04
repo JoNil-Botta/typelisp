@@ -1,5 +1,6 @@
 ;; Publication target is a new private build/run path supplied by the driver.
 (import linker_elf_static_image as image)
+(import linker_elf_static_build_id as build_id)
 (import linker_elf_static_input as input)
 (import linker_ar_dialect_reader as ar)
 (import linker_static_graph as graph)
@@ -7,7 +8,8 @@
 (import native_link_manifest_profiles as profiles)
 (import native_link_manifest_builder as builder)
 (import native_link_manifest_core as manifest)
-(import stdlib.iterator)
+(import native_link_manifest_records as records)
+(import stdlib.arena)
 (import stdlib.hashmap)
 (import (hashmap.hashmap String i64) as names)
 (import stdlib.fs)
@@ -59,6 +61,17 @@
       (cast 0 : u64))
     (native.CompilerRuntimeOrigin "typelisp.hydrated-stdlib" (cast 0 : u64))))
 
+(define (append-closed-input!
+  [events : (&mut builder.NativeEventBuilder)]
+  [origin : native.NativeLinkProvenance]
+  [path : String]
+  [kind : native.NativeFileKind]) : unit
+  (builder.append!
+    events
+    origin
+    (native.FileInput
+      (native.NativePathRef "compiler" path kind (native.UnspecifiedContent)))))
+
 ;; The invocation binds the generated object and optional hydrated stdlib
 ;; archive to logical file identities. Staging and publication paths are
 ;; supplied separately by the driver.
@@ -68,32 +81,31 @@
   [origins : LinkInputOrigins]
   [limits : (& manifest.NativeLinkLimits)]) : ResultPlan
   (let
-    [output (native.FreestandingStaticExecutable)]
     [events (builder.event-builder 18)]
+    (append-closed-input!
+      (&mut events)
+      origins.object
+      "program.o"
+      (native.ObjectFile))
+    (when
+      has-archive?
+      (append-closed-input!
+        (&mut events)
+        origins.archive
+        "archive.a"
+        (native.StaticArchiveFile)))
+    (finish-closed-plan events profile limits)))
+
+(define (finish-closed-plan
+  [events : builder.NativeEventBuilder]
+  [profile : (& native.NativeToolchainProfile)]
+  [limits : (& manifest.NativeLinkLimits)]) : ResultPlan
+  (let
+    [output (native.FreestandingStaticExecutable)]
     [roots (__tl_make-array native.LogicalRoot 1)]
     (set!
       (array-ref roots 0)
       (native.LogicalRoot "compiler" (native.UnspecifiedContent)))
-    (builder.append!
-      (&mut events)
-      origins.object
-      (native.FileInput
-        (native.NativePathRef
-          "compiler"
-          "program.o"
-          (native.ObjectFile)
-          (native.UnspecifiedContent))))
-    (when
-      has-archive?
-      (builder.append!
-        (&mut events)
-        origins.archive
-        (native.FileInput
-          (native.NativePathRef
-            "compiler"
-            "archive.a"
-            (native.StaticArchiveFile)
-            (native.UnspecifiedContent)))))
     (builder.append-controls-with-section-gc!
       (&mut events)
       profile
@@ -116,65 +128,133 @@
       [(BuiltManifest value) (Ok value)]
       [(BuildRejected why) (Err why)])))
 
-(define (link-graph
+(define (read-closed-inputs!
   [g : (&mut graph.Graph)]
-  [plan : (& native.NativeLinkManifest)]
   [object : (& str)]
   [archive : (& str)]
-  [path : (& str)]
-  [strip-debug : bool]) : graph.Status
+  [strip-debug : bool]
+  [require-dwarf? : bool]) : graph.Status
   (let
     [groups : names.Map (names.with-capacity 32)]
-    [entry : String ""]
     (when
       (> (fs.file-size-status object) input.max-input)
       (return
         (Err (graph.capacity! g "static ELF input exceeds reader capacity"))))
-    (for [i (iterator.range 0 (array-length (& plan.events)))]
-      (match (array-ref plan.events i).payload
-        [(native.FileInput file)
-          (match file.kind
-            [(native.ObjectFile)
-              (match (io.try-read-file object)
-                [(ErrIoBytes e) (return (Err (io.error-message e)))]
-                [(OkIoBytes contents)
-                  (try
-                    (input.add-object!
-                      g
-                      (&mut groups)
-                      (& (byte_buf.to-array contents))
-                      strip-debug))])]
-            [(native.StaticArchiveFile)
-              (when
-                (> (fs.file-size-status archive) input.max-input)
-                (return
-                  (Err
-                    (graph.capacity!
-                      g
-                      (ar.diagnostic
-                        archive
-                        -1
-                        -1
-                        0
-                        "archive exceeds input limit")))))
-              (match (io.try-read-file archive)
-                [(ErrIoBytes e) (return (Err (io.error-message e)))]
-                [(OkIoBytes contents)
-                  (try
-                    (input.extract!
-                      g
-                      (&mut groups)
-                      archive
-                      (& (byte_buf.to-string contents))
-                      strip-debug))])]
-            [_ (return (Err "unsupported closed ELF input kind"))])]
-        [(native.Control (native.EntryControl (native.CompilerEntry name)))
-          (set! entry (string.copy (& name)))]
-        [_ unit]))
+    ;; Input bytes live in a scratch arena; the graph keeps copies only.
+    (with
+      ([scratch (arena.make) arena.destroy-safe!])
+      (match (in-arena scratch (io.try-read-file object))
+        [(ErrIoBytes _) (return (Err (input.read-failure object)))]
+        [(OkIoBytes contents)
+          (let
+            [_ (in-arena scratch (input.whole-file! (&mut contents)))]
+            (try
+              (input.add-object! g (&mut groups) (& contents.slots) strip-debug)))]))
+    (when
+      (and require-dwarf? (not (input.has-dwarf-cu? g)))
+      (return (Err "DwarfDebug requires a compiler DWARF compilation unit")))
+    (when (string.eq archive "") (return (Ok)))
+    (when
+      (> (fs.file-size-status archive) input.max-input)
+      (return
+        (Err
+          (graph.capacity!
+            g
+            (ar.diagnostic archive -1 -1 0 "archive exceeds input limit")))))
+    (with
+      ([scratch (arena.make) arena.destroy-safe!])
+      (match (in-arena scratch (io.try-read-file archive))
+        [(ErrIoBytes _) (Err (input.read-failure archive))]
+        [(OkIoBytes contents)
+          (let
+            ;; `text` aliases `contents`; both die with `scratch`.
+            [text
+              (in-arena
+                scratch
+                (unsafe
+                  (input.file-text (& contents))))]
+            (input.extract! g (&mut groups) archive (& text) strip-debug))]))))
+
+(define (closed-profile [dwarf? : bool]) : native.NativeToolchainProfile
+  (if dwarf?
+    (profiles.freestanding-elf-dwarf-profile)
+    (profiles.freestanding-profile (native.LinuxX86_64))))
+
+(defstruct BuildIdInput
+  (policy build_id.Policy)
+  (manifest byte_buf.ByteBuf)
+  (profile byte_buf.ByteBuf))
+
+(defenum ManifestFrameResult
+  (Ok byte_buf.ByteBuf)
+  (Err String))
+
+(define (encode-build-id-manifest
+  [plan : (& native.NativeLinkManifest)]
+  [limits : (& manifest.NativeLinkLimits)]) : ManifestFrameResult
+  (match (records.encode-manifest-record plan (& limits.wire))
+    [(NativeBytes data) (Ok (byte_buf.from-array data))]
+    [(NativeEncodeFailed _) (Err "cannot encode ELF build ID manifest")]))
+
+(define (build-id-input
+  [semantic : (& s native.NativeLinkSemanticInput)]
+  [manifest-frame : byte_buf.ByteBuf]
+  [profile-frame : byte_buf.ByteBuf]) : BuildIdInput
+  (let
+    [plan : (& s native.NativeLinkManifest) (& semantic.manifest)]
+    (BuildIdInput
+      (build_id.select-policy
+        (clone.deep plan.target)
+        (build_id.FinalLink (clone.deep plan.output))
+        (& semantic.profile.debug.build-id))
+      manifest-frame
+      profile-frame)))
+
+(defstruct ClosedInput
+  (entry String)
+  (id BuildIdInput))
+
+(defenum ClosedInputResult
+  (Ok ClosedInput)
+  (Err String))
+
+(define (admit-closed-input
+  [has-archive? : bool]
+  [dwarf? : bool]
+  [origins : LinkInputOrigins]
+  [limits : (& manifest.NativeLinkLimits)]) : ClosedInputResult
+  (let
+    [profile (closed-profile dwarf?)]
+    [plan (try (closed-plan (& profile) has-archive? origins limits))]
+    [semantic (native.NativeLinkSemanticInput plan profile)]
+    [frame (byte_buf.new)]
+    [decision
+      (manifest.classify-with-profile!
+        (& semantic)
+        (manifest.InternalBackend)
+        limits
+        (&mut frame))]
+    (unless
+      decision.validation.ok
+      (let
+        [diagnostic (& (array-ref decision.validation.diagnostics 0))]
+        (return
+          (Err
+            (cat.str-cat
+              (string.copy (& diagnostic.field))
+              ": "
+              (string.copy (& diagnostic.detail)))))))
     (let
-      [out : byte_buf.ByteBuf
-        (byte_buf.from-array (try (image.render! g (& entry))))]
-      (publish path (byte_buf.as-bytes (& out))))))
+      [id
+        (build-id-input
+          (& semantic)
+          (try (encode-build-id-manifest (& semantic.manifest) limits))
+          frame)]
+      [entry
+        (match (& semantic.profile.entry)
+          [(native.CompilerEntry name) (string.copy (& name))]
+          [_ (return (Err "static ELF requires a compiler entry"))])]
+      (Ok (ClosedInput entry id)))))
 
 (defenum LinkResult
   (Linked)
@@ -183,47 +263,72 @@
 
 (clone.gen-clone LinkResult)
 
+(defenum DebugSections
+  (Strip)
+  (Preserve)
+  (RequireDwarf))
+
+(define (link-with-debug-sections
+  [object : (& str)]
+  [archive : (& str)]
+  [path : (& str)]
+  [origins : LinkInputOrigins]
+  [debug : DebugSections]) : LinkResult
+  (let
+    [limits (manifest.default-limits)]
+    [require-dwarf?
+      (match (& debug)
+        [(RequireDwarf) true]
+        [_ false])]
+    [strip?
+      (match (& debug)
+        [(Strip) true]
+        [_ false])]
+    [g : graph.Graph (graph.new)]
+    (match (read-closed-inputs! (&mut g) object archive strip? require-dwarf?)
+      [(Err reason)
+        (return
+          (if g.capacity-exceeded
+            (Capacity reason)
+            (Failed reason)))]
+      [(Ok) unit])
+    (let
+      [closed
+        (match (admit-closed-input
+          (not (string.eq archive ""))
+          (or require-dwarf? (and (not strip?) (input.has-dwarf-cu? (& g))))
+          origins
+          (& limits))
+          [(Ok value) value]
+          [(Err why) (return (Failed why))])]
+      (match (image.render!
+        (&mut g)
+        (& closed.entry)
+        closed.id.policy
+        (byte_buf.as-bytes (& closed.id.manifest))
+        (byte_buf.as-bytes (& closed.id.profile)))
+        [(Ok data)
+          (let
+            [out (byte_buf.from-array data)]
+            (match (publish path (byte_buf.as-bytes (& out)))
+              [(Ok) (Linked)]
+              [(Err why) (Failed why)]))]
+        [(Err why)
+          (if g.capacity-exceeded
+            (Capacity why)
+            (Failed why))]))))
+
 (define (link
   [object : (& str)]
   [archive : (& str)]
   [path : (& str)]
   [origins : LinkInputOrigins]
   [strip-debug : bool]) : LinkResult
-  (let
-    [profile (profiles.freestanding-profile (native.LinuxX86_64))]
-    [limits (manifest.default-limits)]
-    [plan
-      (match (closed-plan
-        (& profile)
-        (not (string.eq archive ""))
-        origins
-        (& limits))
-        [(Ok value) value]
-        [(Err why) (return (Failed why))])]
-    [semantic (native.NativeLinkSemanticInput plan profile)]
-    [decision
-      (manifest.classify (& semantic) (manifest.InternalBackend) (& limits))]
-    (unless
-      decision.validation.ok
-      (let
-        [diagnostic (& (array-ref decision.validation.diagnostics 0))]
-        (return
-          (Failed
-            (cat.str-cat
-              (string.copy (& diagnostic.field))
-              ": "
-              (string.copy (& diagnostic.detail)))))))
-    (let
-      [g : graph.Graph (graph.new)]
-      (match (link-graph
-        (&mut g)
-        (& semantic.manifest)
-        object
-        archive
-        path
-        strip-debug)
-        [(Ok) (Linked)]
-        [(Err reason)
-          (if g.capacity-exceeded
-            (Capacity reason)
-            (Failed reason))]))))
+  (link-with-debug-sections
+    object
+    archive
+    path
+    origins
+    (if strip-debug
+      (Strip)
+      (Preserve))))

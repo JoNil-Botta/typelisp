@@ -48,7 +48,7 @@
     [(ThreadSpawnOk worker)
       (let
         [score : i64 (read-published)]
-        [joined : ThreadJoinResult
+        [joined : thread.ThreadJoinResult
           (unsafe
             (thread.join worker))]
         (match joined

@@ -209,13 +209,16 @@ net/idna_punycode.tl
 net/idna_rules.tl
 net/ip.tl
 net/dns_name.tl
+net/resolver.tl
 net/resolver_config/adapters_windows.tl
 net/resolver_config.tl
 net/resolver_config_linux.tl
+net/resolver_cache.tl
 net/resolver_config_windows.tl
 net/resolver_hosts_windows.tl
 net/resolver_iphelper_windows.tl
 net/resolver_policy.tl
+net/resolver_query.tl
 net/tls_transcript.tl
 net/tls_wire.tl
 tls_record.tl
@@ -230,8 +233,10 @@ net_windows_udp.tl
 net_windows_winsock.tl
 ssh_private_key_format.tl
 ssh_aes128_gcm.tl
+ssh_auth_policy.tl
 ssh_channel_bodies.tl
 ssh_codec.tl
+ssh_credentials.tl
 ssh_extensions.tl
 ssh_kex.tl
 ssh_key_blob.tl
@@ -239,6 +244,7 @@ ssh_known_hosts_parse.tl
 ssh_message_fields.tl
 ssh_proposal.tl
 ssh_session.tl
+ssh_transport.tl
 ssh_transport_policy.tl
 ssh_userauth.tl
 ssh_wire_core.tl
@@ -281,6 +287,7 @@ time.tl
 text_buf.tl
 text_buf_borrowed.tl
 text_buf_family.tl
+soa.tl
 vector.tl
 x509.tl
 x509_time.tl
@@ -374,8 +381,12 @@ stdlib/tests/ssh_private_key_format_api.tl|42|-|-|-
 stdlib/tests/ssh_private_key_format_bounds.tl|42|-|-|-
 stdlib/tests/ssh_aes128_gcm_api.tl|42|-|-|-
 stdlib/tests/ssh_aes128_gcm_profile.tl|42|-|-|-
+stdlib/tests/ssh_auth_policy_api.tl|42|-|-|-
+stdlib/tests/ssh_auth_policy_reference.tl|42|-|-|-
 stdlib/tests/ssh_codec_api.tl|42|-|-|-
+stdlib/tests/ssh_credentials_api.tl|42|-|-|-
 stdlib/tests/ssh_transport_policy_api.tl|42|-|-|-
+stdlib/tests/ssh_transport_api.tl|42|-|-|-
 stdlib/tests/ssh_known_hosts_parse_api.tl|42|-|-|-
 stdlib/tests/ssh_session_api.tl|42|-|-|-
 stdlib/tests/ssh_wire_core_api.tl|42|-|-|-
@@ -411,6 +422,7 @@ stdlib_check_manifest() {
     cat <<'EOF'
 stdlib/tests/dns_wire.tl|pass|-
 stdlib/tests/net_conformance.tl|pass|-
+stdlib/tests/ssh_credentials_backend_fixture.tl|pass|-
 stdlib/tests/arena_policy_escape_string.tl|fail|cannot escape with-arena 'inner'
 stdlib/tests/arena_policy_escape_text_buf.tl|fail|cannot escape with-arena 'inner'
 stdlib/tests/comptime_api.tl|pass|-

@@ -1,0 +1,2 @@
+ssh_auth_policy_api|all|0,1,2|stdlib/tests/ssh_auth_policy_api.tl|42|-|-|stdlib/ssh_auth_policy.tl|stage-stdlib
+ssh_auth_policy_reference|all|0,1,2|stdlib/tests/ssh_auth_policy_reference.tl|42|-|-|stdlib/ssh_auth_policy.tl stdlib/tests/ssh_auth_policy_api.tl|stage-stdlib

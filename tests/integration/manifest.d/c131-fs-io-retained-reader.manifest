@@ -1,0 +1,1 @@
+fs_io_retained_reader|linux|-|tests/integration/fs_io_retained_reader.tl|42|-|-|stdlib/fs_rooted_linux.tl stdlib/fs.tl stdlib/io.tl stdlib/byte_buf.tl|-

@@ -1,0 +1,2 @@
+format_json_audit_record|all|-|tests/integration/format_json_audit_record.tl|42|-|-|-|stage-stdlib
+format_json_audit_record_embedded|all|-|tests/integration/format_json_audit_record.tl|42|-|-|-|-

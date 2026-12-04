@@ -1,4 +1,7 @@
 # Sourced by the offline verifier. All mutations live in its private work dir.
+# Production samples have been checked and reported. Evidence mutations can
+# parse additional fixtures through the same resolver; give them a fresh tally.
+total_allocated=0
 expect_row() {
     grep -Fxq -- "$2" "$1" || die "missing expected row in $1: $2"
 }
@@ -10,7 +13,6 @@ expect_failure() {
     if ("$@") > "$w/rejected" 2>&1; then die "expected rejection: $message"; fi
     grep -Fq -- "$message" "$w/rejected" || { cat "$w/rejected" >&2; die "wrong rejection: $message"; }
 }
-
 # Exercise the same inventory and comparisons used by the production gate
 # without modifying the checkout. Include a nested source and a test path.
 test_census() (
@@ -61,6 +63,54 @@ END
 )
 test_census
 
+test_policy_snapshot() (
+    pinned=$w/pinned-join; generated=$w/generated-join; rows=$w/join-fixture
+    mkdir "$pinned" "$generated" "$rows"
+    printf 'authority-columns\tid\tsafety\n' > "$rows/linux-0.rows"
+    printf 'authority\tsurface:+\tsafe\noperation\tfunction:zero\tsurface:+\tsafe\n' >> "$rows/linux-0.rows"
+    printf 'missing-policy\toperation\tfunction:zero\tsurface:missing\n' >> "$rows/linux-0.rows"
+
+    # Precomputed from the literal LF fixture, including its final newline.
+    printf 'profile\tlinux-0\t4\t6387ead9eff3970e6e4757f92d48f9f463da19fa98b238b84b9b192bb6ae6d81\n' > "$pinned/profiles.tsv"
+    printf 'authority\tsurface:+\tsafe\nauthority-columns\tid\tsafety\nmissing-id\tsurface:missing\n' > "$pinned/authority.tsv"
+    check_join_fixture() {
+        write_policy_authority "$rows" > "$generated/authority.tsv"
+        write_policy_commitments "$rows" > "$generated/profiles.tsv"
+        check_policy_snapshot "$pinned" "$generated"
+    }
+    check_join_fixture
+    mv "$pinned/profiles.tsv" "$w/saved-commitment"
+    expect_failure 'missing or orphan policy snapshot file' check_join_fixture
+    mv "$w/saved-commitment" "$pinned/profiles.tsv"
+    cp "$pinned/profiles.tsv" "$pinned/orphan.tsv"
+    expect_failure 'missing or orphan policy snapshot file' check_join_fixture
+    rm "$pinned/orphan.tsv"
+    cp "$rows/linux-0.rows" "$w/policy-original"
+    for mutation in missing extra duplicate owner; do
+        case "$mutation" in
+            missing) sed '/^operation/d' "$w/policy-original" > "$rows/linux-0.rows" ;;
+            extra)
+                cp "$w/policy-original" "$rows/linux-0.rows"
+                printf 'operation\tfunction:extra\tsurface:+\tsafe\n' >> "$rows/linux-0.rows" ;;
+            duplicate)
+                cp "$w/policy-original" "$rows/linux-0.rows"
+                sed -n '/^operation/p' "$w/policy-original" >> "$rows/linux-0.rows" ;;
+            owner) sed 's/function:zero/function:other/' "$w/policy-original" > "$rows/linux-0.rows" ;;
+        esac
+        expect_failure 'boundary projection drift' check_join_fixture
+    done
+    sed 's/safe/conditional/g' "$w/policy-original" > "$rows/linux-0.rows"
+    expect_failure 'boundary authority drift' check_join_fixture
+    mv "$rows/linux-0.rows" "$rows/windows-0.rows"
+    cp "$w/policy-original" "$rows/windows-0.rows"
+    expect_failure 'boundary projection drift' check_join_fixture
+)
+test_policy_snapshot
+# Exercise the same charging and allocator check with a one-unit budget.
+"$COMPILER" build "$tool/fixtures/cost-boundary.tl" --stdlib-root "$tool" --stdlib-root stdlib --opt-level 0 -o "$w/cost-test$suffix" >&2
+"$w/cost-test$suffix" within
+expect_failure 'tool work cap exceeded' "$w/cost-test$suffix" work
+expect_failure 'tool allocation cap exceeded' "$w/cost-test$suffix" allocation
 fixture_graph() {
     "$w/observe$suffix" "$1" "$2" > "$w/fixture.raw"
     sort -u "$w/fixture.raw" > "$w/fixture.events"
@@ -277,6 +327,31 @@ printf '(cfg ledger-synthetic-new-feature (define answer : i64 1))\n' > "$w/new-
 
 expect_failure 'unclassified cfg ledger-synthetic-new-feature' "$w/configs$suffix" "$w/new-cfg.tl" "$tool/configuration.tsv"
 
+# A single representative may serve both targets. Exercise the wire format
+# with tiny inert facts so corrupt references and overlaps fail independently.
+mkdir "$w/layout"
+printf 'configuration\tlinux-0\tlinux\tnone\tlinux-0\nconfiguration\twindows-0\twindows\tnone\tlinux-0\n' > "$w/layout/matrix"
+printf 'decl\troot\n' > "$w/layout/linux-0.graph"
+{
+    cat "$w/layout/matrix"
+    printf 'shared\tlinux\ndecl\troot\nprofile\tlinux-0\tlinux\n'
+} > "$w/layout/good"
+check_layout() {
+    check_profiles "$1" "$w/layout/matrix" "$w/layout" "$w/layout/linux-0.graph"
+}
+check_layout "$w/layout/good"
+sed '/^profile/d' "$w/layout/good" > "$w/layout/bad"
+expect_failure 'invalid shared/profile section' check_layout "$w/layout/bad"
+sed 's/^profile.*$/profile\tlinux-0\twindows/' "$w/layout/good" > "$w/layout/bad"
+expect_failure 'invalid shared/profile section' check_layout "$w/layout/bad"
+cat "$w/layout/good" > "$w/layout/bad"
+printf 'profile\tlinux-0\tlinux\n' >> "$w/layout/bad"
+expect_failure 'invalid shared/profile section' check_layout "$w/layout/bad"
+cat "$w/layout/good" "$w/layout/linux-0.graph" > "$w/layout/bad"
+expect_failure 'profile differs for linux-0' check_layout "$w/layout/bad"
+sed 's/function:outer/function:stale/' "$w/test.rows" > "$w/stale"
+expect_failure 'unknown proof owner' run_proof "$w/stale" "$w/test.evidence" "$tool/open-gaps.txt"
+
 # Keep the owner and evidence fixed while changing only observed metadata.
 identity_fixture=$tool/fixtures/generated-identity.tl
 identity_owner=function:generated.identity_fixture/constant
@@ -323,3 +398,43 @@ expect_failure 'expected generated declaration' check_constant "$w/several" "$w/
 cat "$w/pin" "$w/pin" > "$w/duplicate"
 expect_failure 'duplicate ID' check_constant "$w/decl" "$w/duplicate"
 expect_failure 'identity without proof owner' "$w/verify$suffix" "$w/decl" "$w/empty" "$w/empty" "$tool/open-gaps.txt" "$w/pin"
+
+# 72 owners suffice for 5,121 distinct resolved edges. Cross the production
+# limit by changing one edge only, with every endpoint declared.
+awk 'BEGIN {
+    for (i=0; i<72; i++)
+        printf "decl\tf%d\tfunction\ttest.tl\t1\t1\tordinary\t-\t-\t-\n", i
+    for (i=0; i<5120; i++) printf "call\tf%d\tf%d\n", int(i/72), i%72
+}' > "$w/edge-limit"
+"$w/graph$suffix" "$w/edge-limit" >/dev/null
+printf 'call\tf71\tf8\n' >> "$w/edge-limit"
+expect_failure 'resolved edge cap exceeded' "$w/graph$suffix" "$w/edge-limit"
+awk 'BEGIN {
+    print "decl\tf\tfunction\ttest.tl\t1\t1\tordinary\t-\t-\t-"
+    for (i=0; i<10240; i++) printf "operation\tf\tsurface:op%d\n", i
+}' > "$w/op-limit"
+"$w/graph$suffix" "$w/op-limit" >/dev/null
+printf 'operation\tf\tsurface:op10240\n' >> "$w/op-limit"
+expect_failure 'operation edge cap exceeded' "$w/graph$suffix" "$w/op-limit"
+
+# The same small, valid graph must fail when the run has spent its byte budget.
+spent_budget() {
+    total_allocated=$((96 * 1024 * 1024 * 1024))
+    head -n 1 "$w/op-limit" > "$w/one-node"
+    measure graph "$w/one-node" >/dev/null
+}
+expect_failure 'production tool allocation cap exceeded after graph' spent_budget
+
+# A one-expression begin in a typed main visits six forms. Each extra integer
+# adds exactly one visit. Both files are complete programs.
+anchor_limit_program() {
+    awk -v extra="$1" 'BEGIN {
+        print "(define (main) : i64 (begin"
+        for (i=0; i<extra; i++) print "  0"
+        print "  0))"
+    }' > "$w/anchor-limit.tl"
+}
+anchor_limit_program 4090
+"$w/anchors$suffix" "$w/anchor-limit.tl" >/dev/null
+anchor_limit_program 4091
+expect_failure 'tool work cap exceeded' "$w/anchors$suffix" "$w/anchor-limit.tl"

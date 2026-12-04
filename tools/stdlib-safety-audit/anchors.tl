@@ -1,5 +1,6 @@
 ;; Map source tokens to test lines. Descendants of a single assertion keep its
 ;; start line so two operands on different lines cannot witness opposing claims.
+(import cost)
 (import compiler_intern as intern)
 (import lex)
 (import read as reader)
@@ -23,6 +24,7 @@
     span.start-line))
 
 (define (walk [form : reader.SpannedSexpr] [anchor : i64] [depth : i64]) : unit
+  (cost.charge!)
   (when (> depth 256) (io.panic "proof-ledger: evidence reader depth"))
   (let
     [line (start-line form)]
@@ -99,6 +101,7 @@
       [_ unit])))
 
 (define (main) : i64
+  (cost.start! 4096)
   (let
     [source (byte_buf.to-string (io.read-file (io.arg 1)))]
     (match (lex.spanned-result (& source))
@@ -114,4 +117,5 @@
               [(Err _) (return 1)]
               [(Ok form) (walk form 0 0)])
             (reader.sp-node-pool-truncate! mark))
+          (cost.report "anchors" (* 32 1048576))
           0)])))

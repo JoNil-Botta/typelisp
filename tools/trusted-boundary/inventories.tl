@@ -79,6 +79,72 @@
     (not (string.contains-char value '|'))
     (string.contains values (cat.str-cat "|" (string.copy value) "|"))))
 
+(define (profile-id? [id : (& str)]) : bool
+  (let
+    [first-digit : i64
+      (cond
+        [(string.is-string-prefix-at id "linux-" 0) 6]
+        [(string.is-string-prefix-at id "windows-" 0) 8]
+        [else (return false)])]
+    [length (string.string-length id)]
+    (when (<= length first-digit) (return false))
+    (for [i (iterator.range first-digit length)]
+      (let
+        [digit (string.char-at id i)]
+        (when (or (< digit '0') (> digit '9')) (return false))))
+    true))
+
+(define (ledger-lines) : strings.Vec
+  (let
+    [index (optional-lines ledger-path)]
+    [lines (strings.new)]
+    (for [i (iterator.range 0 (strings.len (& index)))]
+      (let
+        [line (col (& index) i)]
+        [fields (env.path-split-with-separator-vec (& line) "\t")]
+        [kind (col (& fields) 0)]
+        [id (col (& fields) 1)]
+        (unless
+          (or
+            (= i 0)
+            (classification?
+              (& kind)
+              "|scope|configuration|shared|profile|proofs|coverage|evidence|proof|"))
+          (invalid ledger-path (& kind) "unexpected ledger index record"))
+        (strings.push-ref! (&mut lines) (string.copy (& line)))
+        (when
+          (classification? (& kind) "|shared|profile|")
+          (unless
+            (if (string.eq (& kind) "shared")
+              (classification? (& id) "|linux|windows|")
+              (profile-id? (& id)))
+            (invalid ledger-path (& id) "invalid graph shard identity"))
+          (let
+            [path
+              (cat.str-cat
+                "tools/stdlib-safety-audit/ledger.d/"
+                kind
+                "-"
+                (string.copy (& id))
+                ".tsv")]
+            [shard (optional-lines (& path))]
+            (unless
+              (string.eq (col (& shard) 0) (& line))
+              (invalid (& path) (& id) "missing or mismatched graph shard"))
+            (for [j (iterator.range 1 (strings.len (& shard)))]
+              (let
+                [record (col (& shard) j)]
+                [separator (string.index-of-byte (& record) 0 (cast '\t' : u8))]
+                (unless
+                  (and
+                    (> separator 0)
+                    (classification?
+                      (string.slice (& record) 0 separator)
+                      "|decl|call|extern-link|operation|reaches-operation|scc|unsafe-declaration-path|unresolved-call|blocked-call-closure|"))
+                  (invalid (& path) (& id) "invalid graph shard record"))
+                (strings.push-ref! (&mut lines) record)))))))
+    lines))
+
 (define (policy-report [known : (&mut ids.Map)]) : String
   (let
     [lines (optional-lines policy-path)]
@@ -213,7 +279,10 @@
   [id : String]) : unit
   (when
     (string.eq section "")
-    (invalid ledger-path (& id) "declaration outside graph"))
+    (invalid
+      ledger-path
+      (& id)
+      "invalid shared section reference or missing profile for declaration"))
   (let
     [prior (labels.lookup-value-or (labels.get-borrowed owners (& id)) "")]
     (labels.insert-ref!
@@ -225,7 +294,7 @@
 
 (define (ledger-report [known : (& ids.Map)]) : Projection
   (let
-    [lines (optional-lines ledger-path)]
+    [lines (ledger-lines)]
     (when
       (= (strings.len (& lines)) 0)
       (return
@@ -235,7 +304,7 @@
             "The surface policy is available. The proof ledger is absent.")
           "Missing input: `tools/stdlib-safety-audit/ledger.tsv` (#7463). No wrapper disposition or owner-bound family evidence is available.")))
     (unless
-      (string.eq (col (& lines) 0) "schema\tstdlib-proof-ledger-v1")
+      (string.eq (col (& lines) 0) "schema\tstdlib-proof-ledger-v2")
       (invalid ledger-path "schema" "unsupported proof ledger"))
     (let
       [declarations (labels.new)]
@@ -248,7 +317,9 @@
       [dispositions (ids.new)]
       [configs (ids.new)]
       [profiles (ids.new)]
-      [used-profiles (strings.new)]
+      [config-names (strings.new)]
+      [shared-sections (ids.new)]
+      [used-shared (ids.new)]
       [missing (ids.new)]
       [missing-names (text_buf.empty)]
       [platforms (text_buf.empty)]
@@ -284,22 +355,31 @@
                   (= n 5)
                   (classification? (col (& fields) 2) "|linux|windows|"))
                 (invalid ledger-path (& id) "missing target applicability"))
-              (strings.push-ref! (&mut used-profiles) (col (& fields) 4))
+              (strings.push-ref! (&mut config-names) (string.copy (& id)))
               (ids.insert-ref! (&mut configured) (col (& fields) 4) i)
-              (unique! (&mut configs) (string.copy (& id)) ledger-path i)
-              (text_buf.append!
-                platforms
-                (cat.str-cat
-                  "| "
-                  id
-                  " | "
-                  (col (& fields) 2)
-                  " | "
-                  (col (& fields) 3)
-                  " | "
-                  (col (& fields) 4)
-                  " |\n"))]
+              (unique! (&mut configs) id ledger-path i)]
+            [(string.eq (& kind) "shared")
+              (unless
+                (and (= n 2) (classification? (& id) "|linux|windows|"))
+                (invalid ledger-path (& id) "invalid shared section"))
+              (set! section (cat.str-cat "shared " (string.copy (& id))))
+              (unique! (&mut shared-sections) id ledger-path i)]
             [(string.eq (& kind) "profile")
+              (let
+                [shared (col (& fields) 2)]
+                (unless
+                  (and
+                    (= n 3)
+                    (ids.contains? (& shared-sections) (string.copy (& shared)))
+                    (string.is-string-prefix-at
+                      (& id)
+                      (cat.str-cat (string.copy (& shared)) "-")
+                      0))
+                  (invalid
+                    ledger-path
+                    (& id)
+                    "invalid shared section reference"))
+                (ids.insert-ref! (&mut used-shared) shared i))
               (unless
                 (ids.contains? (& configured) (string.copy (& id)))
                 (invalid ledger-path (& id) "profile has no configuration"))
@@ -416,15 +496,43 @@
                   (witness (col (& fields) 4) (& configs) (& id))
                   ".\n"))]
             [else unit])))
-      (for [i (iterator.range 0 (strings.len (& used-profiles)))]
+      (for [i (iterator.range 0 (strings.len (& config-names)))]
         (let
-          [profile (col (& used-profiles) i)]
-          (unless
-            (ids.contains? (& profiles) (string.copy (& profile)))
+          [config (col (& config-names) i)]
+          [row
+            (ids.lookup-value-or (ids.get-borrowed (& configs) (& config)) -1)]
+          [fields (env.path-split-with-separator-vec (col (& lines) row) "\t")]
+          [profile (col (& fields) 4)]
+          [profile-row
+            (ids.lookup-value-or (ids.get-borrowed (& profiles) (& profile)) -1)]
+          (when
+            (< profile-row 0)
             (invalid
               ledger-path
               (& profile)
-              "configuration references missing profile"))))
+              "configuration references missing profile"))
+          (let
+            [profile-fields
+              (env.path-split-with-separator-vec
+                (col (& lines) profile-row)
+                "\t")]
+            (text_buf.append!
+              platforms
+              (cat.str-cat
+                "| "
+                config
+                " | "
+                (col (& fields) 2)
+                " | "
+                (col (& fields) 3)
+                " | "
+                profile
+                " | shared "
+                (col (& profile-fields) 2)
+                " |\n")))))
+      (unless
+        (= (ids.len (& used-shared)) (ids.len (& shared-sections)))
+        (invalid ledger-path "shared" "shared section has no profile"))
       (unless
         (and
           partial
@@ -477,7 +585,7 @@
           (string.int->string (ids.len (& affected)))
           ". Owners with blocked call closures: "
           (string.int->string (ids.len (& closures)))
-          ". Counts combine identical records across graph profiles.\n\n"
+          ". Counts combine identical records across graph profiles. An unresolved site key can name a location or a candidate declaration.\n\n"
           (if (= (ids.len known) 0)
             "Operation IDs cannot be joined until the surface policy is available."
             (cat.str-cat
@@ -485,12 +593,12 @@
               (string.int->string (ids.len (& missing)))
               "."
               (text_buf.render missing-names)))
-          "\n\n| Configuration | Host | Configuration flags | Graph profile |\n|---|---|---|---|\n"
+          "\n\nA proof group covers every configuration with a listed graph profile or shared section.\n\n| Configuration | Host | Configuration flags | Graph profile | Shared section |\n|---|---|---|---|---|\n"
           (text_buf.render platforms)
           (if (= (ids.len (& groups)) 0)
             ""
             (cat.str-cat
-              "\n| Proof group | Graph profiles |\n|---|---|\n"
+              "\n| Proof group | Graph profiles or shared sections |\n|---|---|\n"
               (text_buf.render group-rows)))
           (text_buf.render proofs))))))
 

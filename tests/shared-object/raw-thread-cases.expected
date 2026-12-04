@@ -5,6 +5,7 @@ arena_lifetimes_example
 atomic_intrinsics_thread_counter
 atomic_thread_spawn
 c_function_pointer_publication
+concurrency_contract_observers
 env_thread_sync
 fatal_backtrace_thread
 format_writer_capabilities

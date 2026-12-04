@@ -14,9 +14,9 @@ directories. Each file has one fragment under `census.d/` at the corresponding
 stdlib-relative path, with `.tsv` appended. The verifier requires exactly that
 file set and compares each fragment to the reader's LF records in byte sort
 order. It accepts CRLF line endings in fragments on checkout. The reader
-traverses ordinary and quoted forms to identify
-literal `cfg` predicates, including the inactive arms. An unclassified atom
-fails with its spelling and file. The compiler supplies the target aliases and
+traverses ordinary and quoted forms to identify literal `cfg` predicates,
+including the inactive arms. An unclassified atom fails with its spelling
+and file. The compiler supplies the target aliases and
 the always-enabled language predicates. The four filesystem and process test
 hooks and `test` are evidence-only. A macro can compute new syntax, so this
 census describes cfg forms present in the checked tree.
@@ -34,9 +34,18 @@ fragments for their added or changed modules when they pick up the new base.
 A green result on the older base does not cover the new census. Include the
 fragments and verify the combined tree before merging those changes.
 
-The separate semantic inventory covers the final import closure of
-`roots.tl`. Its imports exercise Arena and the concrete core i64 vector. Every
+The semantic inventory covers the final import closure of `roots.tl`.
+It includes Arena, the runtime and FFI, profiling, I/O, filesystem and OS
+helpers, and thread, synchronization and atomic APIs. Concrete imports
+exercise the i64 thread handle, channel and mutex, i64 hashmap and hash,
+core and full vectors, and a vector with cleanup-owning elements. The text
+buffer imports instantiate both owned and borrowed builders. The JSON
+record serializer import instantiates its seven serializer declarations, two
+JSON aliases and the Json and JsonMember vector families. Every
 `configuration` row represents an independent successful compiler check.
+The cleanup vector uses the entry module's `LedgerToken`. With the imported
+`fs_rooted.File` element, the observer stopped while rendering a structural
+name in the generated cleanup body. That specialization remains unmeasured.
 The scanner and matrix driver both read `configuration.tsv`. Its production
 rows assign bits in file order. The matrix crosses Linux and Windows with
 all settings of six predicates.
@@ -50,21 +59,58 @@ all settings of six predicates.
 | 4 | `embedded-stdlib-tlci` |
 | 5 | `compiler-arena-debug` |
 
-Configurations with identical complete fact sets share one profile. A record's
-availability is the set of configuration rows naming its profile. Each profile
+Configurations with identical complete fact sets share one profile. Each profile
 gets its own graph before any union, so paths cannot cross mutually exclusive
 configurations. Node IDs also join the profile's direct calls, SCCs, reachable
 operations and proof records. A source row without a checked declaration has
 no semantic coverage in this inventory.
 
+The source census and the semantic graph have different scopes. The census
+covers every production source file. The graph covers declarations and
+materialized specializations in the checked import closure. It does not
+claim coverage of declarations outside those roots or unsampled
+specializations, such as the cleanup vector over `fs_rooted.File`.
+
+The replay on `b45ecef11` covers 170 production source fragments,
+128 configurations and 32 distinct graphs. The SSH key exchange and X.509
+path modules add two census entries without cfg predicates. The replay
+preserves all 34 submitted proof closures apart from declaration spans.
+Collection growth and byte-view changes update all 32 policy commitments
+and add the two checked byte-view builtin authorities.
+The union has 3,776 owners, 5,547 distinct resolved call edges and 9,744
+direct operation edges. The graphs have 3,419–3,454 owners and 3,407–3,443
+SCCs each. Twelve generators and 105 specializations produce 390 owners.
+There are 323 Linux-only and 322 Windows-only owners. Production flags
+change the availability of 37 owners within a target.
+
+The replay retains all 16 archived submissions. The joined family shards
+record 34 submitted, 1,506 blocked and 2,236 unreviewed owners, with 4,387
+owner/risk pairs, 490 distinct evidence selectors and 356 reviewed generated
+identities. The four removed byte-view externs account for the reduction in
+blocked rows. See the [family evidence and issue
+dispositions](family-evidence-review.md) and [concurrency
+review](thread-sync-atomic-review.md) for the applicable open obligations.
+
 ## Portable records
 
-`ledger.tsv` is LF-delimited, UTF-8 TSV. Its sections start with `schema`,
-`profile` and `proofs`. It stores the configuration matrix, graph and proof
-records. The census lives in the per-source fragments. Use
-`scripts/verify-stdlib-proof-ledger.sh --emit-ledger` for the verified complete
-v1 stream. Its sorted census records follow the configuration matrix as in
-the original layout. The current owner is
+The tracked census lives in `census.d/`. Each `source` row carries its path,
+and each `predicate` row carries its path, atom and disposition.
+`scripts/verify-stdlib-proof-ledger.sh --emit-ledger` verifies the fragments and
+semantic snapshots, then emits a full v2 stream with the sorted census after
+the configuration matrix and before the first shared graph section.
+
+The LF-delimited index `ledger.tsv` holds the matrix, section headers, and
+proof dispositions. Each header identifies a file under `ledger.d/`.
+`shared-<target>.tsv` holds the sorted intersection for that target.
+`profile-<id>.tsv` holds the sorted remaining records for one representative.
+Both files start with the corresponding header from the index. To recover
+a configuration, look up its profile ID in the matrix and merge that profile
+with its shared section in C locale sort order. Identical configurations
+across targets can reference the same profile. The two sections are disjoint.
+The verifier reconstructs each configuration, validates the union, and
+checks the index and exact shard set. `--emit-ledger` writes the complete
+`stdlib-proof-ledger-v2` stream with each section inline.
+The current owner is
 `<kind>:<compiler-qualified declaration name>`. Unnamed entry-module members
 belong to the single checked root. All observers run with repository-relative
 paths. Graph IDs contain the compiler's rendered names. A specialization also
@@ -75,7 +121,6 @@ of the owner key. A fallback span can be zero or identify the expansion site.
 | Record | Fields after the record tag |
 | --- | --- |
 | `configuration` | configuration key, target, enabled user cfgs, profile |
-| `source`, `predicate` | path for source rows, path/atom/disposition for predicate rows |
 | `decl` | owner, declaration kind, defining path, line, column, checked declaration effect, generator, item, specialization key |
 | `call`, `extern-link` | caller and resolved declaration owner, or extern owner and ABI link symbol |
 | `operation`, `reaches-operation` | owner and a directly observed or transitively reachable `surface:<spelling>` |
@@ -106,10 +151,99 @@ an external symbol's ABI identity are separate facts.
 The graph uses iterative forward and reverse walks with two reusable visit
 arrays and a stack. Their intersection identifies each node's SCC. It emits
 only direct declaration edges and the closure of observed operation IDs.
-Limits are 4,096 nodes, 65,536 distinct input events, eight MiB of input per
-table and 16 million charged graph work units. The gate reserves 2,048 MiB,
-including the compiler-tool build. The local memory-bounded runner can
-measure wall time and peak resident cgroup memory for the entire command.
+
+Per profile, the graph admits 4,096 nodes, 5,120 resolved call edges, 10,240
+direct operation edges and 65,536 distinct input events. The existing per-table
+input limit is eight MiB. An excess fails the run.
+
+## Audit cost
+
+Each of the six offline tools samples `stdlib.profile` before writing its
+diagnostic. For each phase the driver reports invocation count, charged work,
+allocated payload bytes, elapsed monotonic milliseconds and the largest
+per-process work, allocation and live arena peak. The 96 GiB cumulative
+allocation cap covers the production invocations, including cached fixture
+parses (one per distinct fixture) and the repeated Linux observation.
+A work charge checks the limit immediately. A byte excess rejects the
+invocation before the driver accepts its output. Tool builds, evidence lookup,
+host utilities and drift tests contribute to the separate 2,048 MiB whole-gate
+memory budget. Allocation request counts are unavailable from the public
+runtime hooks. Samples stay on stderr.
+
+| Phase | One charged work unit | Work cap per process | Allocated MiB cap per process | CPU ms before / after |
+| --- | --- | ---: | ---: | ---: |
+| configs | Reader form visit, including predicate classification | 32,768 | 48 | 2.209 / 2.208 |
+| anchors | Visit to a fixture form in the assertion-site walker | 4,096 | 32 | 1.264 / 1.257 |
+| observe | Compiler semantic observer callback, including filtered events | 524,288 | 640 | 1,737 / 1,616 |
+| graph | Traversal edge visit, root/node scan or emitted closure observation | 16,000,000 | 32 | 426.4 / 451.7 |
+| verify | Outer-loop fact, contract, risk, pin or issue row visit, including repeat passes | 131,072 | 80 | 60.75 / 62.72 |
+| policy | Column, authority record or graph fact visited by the join | 65,536 | 96 | 282.7 / 305.1 |
+
+CPU figures are means from interleaved executions on one Linux CPU with
+byte-identical outputs written to disk. Each variant parsed the 125 sources
+and 124 fixtures twice. The other tools ran six times per variant on a
+fixed `linux-3` input or the complete union for verify. These times describe
+the calibration machine. Work units and byte counts drive the checks.
+
+The replay on `f7dab78f5` allocated 88,431,789,080 bytes across audited processes.
+The largest observed allocator live peak was 139,971,152 bytes. Linux
+regeneration took 177 seconds under the 2 GiB whole-gate cap, with a
+1,182,732,288-byte cgroup peak.
+
+### Historical calibration fixtures
+
+Reconstruct the profiles as described above, deduplicate owner and direct-edge
+identities across profiles, and count SCC representatives within each graph.
+The 128 configurations of the initial fixture (`171e20bb9`) yielded one graph
+with 198 owners, 215 resolved edges, 173 direct operation edges and 198 SCCs.
+One generator-specialization pair produced 16 owners. All owners appeared in
+every configuration. This fixture had no family rows.
+
+The reviewed V2 fixture (`b1f391f70`) yielded 32 distinct graphs with 3,324
+owners, 4,769 resolved edges and 8,539 direct operation edges in the union.
+A profile had 2,981–3,036 owners, 3,992–4,102 resolved edges and 2,972–3,027
+SCCs. Twelve generators and 95 generator-specialization pairs produced 379
+owners. Of 629 owners absent in some configuration, 310 were Linux-only and
+288 Windows-only. Within-target flag changes affected 37 owners, including
+some target-only owners. The complete fixture had 1,310 contracts and 3,842
+risk rows. Per-profile edge caps allow 25% growth above the largest resolved
+edge count and 36% above the largest operation edge count (7,528).
+
+For the 124 distinct evidence fixtures in this V2 input, `anchors` performed
+29,802 visits. One file reached 2,167 visits and 28,085,584 allocated bytes.
+The new caps allow another 1,929 visits and 5,468,848 bytes of allocation
+above those maxima. The boundary fixture visits exactly 4,096 forms, then
+adds one integer expression to exercise rejection. The parse depth limit
+and the checks that resolve opposing claims to distinct witnesses still apply.
+
+On `b1f391f70`, the unmodified and instrumented `--policy` gates produced
+the same 90,149,520 bytes as the reviewed projection. Both used the same
+stage3 binary, four-CPU affinity set and synchronized start. Each ran 443
+production audit processes (125 configs, 124 anchors, 129 observe, 32 graph,
+one verify and 32 policy). Gate-process-tree user plus system CPU increased
+from 292.797 to 296.920 s (+1.41%). Wall time on the shared host was
+1,302.97 / 1,422.85 s. The memory-limited runner measured 1,131,225,088 /
+1,118,121,984 cgroup peak bytes. The instrumented processes charged
+76,242,892,488 cumulative allocated bytes; their maximum live arena peak
+was 127,855,304 bytes. Build processes and the memory sampler are outside
+the audit allocator counters. The sampler is outside the paired CPU totals.
+
+The expanded I/O family shards add 183 contracts. The final four-import
+change adds 245 owners, seven generated identity pins and 20 blocked
+contracts. The complete input then has 1,513 contracts, 4,378 risk rows
+and 126 distinct fixture paths. Parsing those paths charged 30,662 visits
+and 3,499,915,960 cumulative bytes, with the same per-file maxima. Changes
+to roots can also increase callback, closure and union-verification work
+without increasing the number of fixture paths.
+
+A diagnostic build measured the cost of the semantic observer itself on
+`linux-3`. It used the same compiler check request, roots and runtime counters
+with the observer installed or disabled. Four interleaved executions per
+variant on one Linux CPU averaged 1.639 / 1.347 process CPU seconds.
+Installing the observer delivered 423,891 callbacks and wrote 2,186,068 TSV
+bytes. It added 9,206,088 allocated bytes and 256,512 bytes to peak live
+arena usage. This comparison includes rendering and writing the observed
+facts. The checked gate always uses the observer.
 
 ## Authority join
 
@@ -122,12 +256,25 @@ for witnessed boundary reachability and retain `conditional` and `unassessed`
 as separate outcomes. Source-call admission and compiler-private disposition
 still depend on the authority's other columns.
 
-Include `policy.snapshot.tsv` in the integration that first brings in
-`tools/public-language-surface/policy.tsv`. Run `--regenerate` with both
-trees present, inspect the profile-keyed direct, transitive, missing and
-authority rows, then run `--verify`. Standalone verification works while
-both inputs are absent. When either is present, verification requires both
-and compares the complete projection byte for byte.
+The checked files in `policy.d/` record the verbatim authorities used by
+the projection, its original column order, the distinct unmatched IDs, and
+a commitment for each profile. Each commitment contains the profile name,
+row count and SHA-256 of its full sorted, unique LF body. That body includes
+every direct and transitive owner-to-operation row, its reported safety or
+missing status, and all referenced authority metadata. The stream header
+`profile<TAB>id` identifies the body and is outside the hash.
+
+The checked policy data totals 20,666 bytes. The archived per-target shared
+rows and profile deltas total 7,031,696 bytes. The compact files retain the
+authority text for review and bind each full profile with a digest.
+
+Strict verification always compares fresh projections with the tracked
+commitments. The authority diff shows changed metadata or unmatched IDs.
+The profile diff identifies the affected profiles, including changes to
+owner associations that leave the authority rows intact. Use `--policy` to
+inspect a full projection from a checkout or to compare two versions of the
+policy. After reviewing the full graph and authority changes, run
+`--regenerate` to replace the commitments.
 
 ## Family shards
 
@@ -190,6 +337,6 @@ Use `JoNil-Botta/typelisp#N` for gap IDs. The explicit maintainer command
 required issues, checks each against GitHub and publishes the sorted snapshot
 only after all are open. Remote issue state and timestamps never enter the
 graph. The mechanics gap #7463 remains open for broader checked roots,
-complete operation and indirect-call witnesses, policy integration, per-tool
-allocation caps and family coverage. The initial ledger marks each owner
-`unreviewed`. Family proof counts are independent of node counts.
+complete operation and indirect-call witnesses, unresolved policy IDs,
+and family coverage. Owners without a family row
+remain `unreviewed`. Family proof counts are independent of node counts.

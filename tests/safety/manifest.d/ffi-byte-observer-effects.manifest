@@ -1,0 +1,3 @@
+ffi_read_u8_effect|check-fail|tests/safety/ffi_read_u8_effect.tl|-|test-read-u8 requires unsafe context
+ffi_read_const_u8_effect|check-fail|tests/safety/ffi_read_const_u8_effect.tl|-|test-read-const-u8 requires unsafe context
+ffi_write_u8_effect|check-fail|tests/safety/ffi_write_u8_effect.tl|-|test-write-u8! requires unsafe context

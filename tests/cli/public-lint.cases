@@ -1002,3 +1002,76 @@ stdout contains dotted_assignment.tl:7:
 stdout not-contains dotted_assignment.tl:8:
 stdout contains unused variable: rebound is never used
 stdout contains lint: 2 finding(s)
+
+case lint-dotted-set-parameter-is-used
+file dotted_set_param.tl
+(defstruct Cell
+  (n i64))
+
+(define (bump [c : (&mut Cell)]) : unit
+  (set! c.n 1))
+
+(define (main) : i64
+  (let
+    [x : Cell (Cell 0)]
+    (bump (&mut x))
+    x.n))
+end-file
+step lint
+run lint "{{dir}}/dotted_set_param.tl" --check
+stderr empty
+stdout not-contains unused variable
+stdout contains lint: 0 finding(s)
+
+case lint-binder-span-skips-comments-and-strings
+file binder_comment_allow.tl
+(define (f) : i64
+  (let
+    [out : (Array i64 1) (make-array i64 1)]
+    (foreach
+      ([i : i64 0 1])
+      (foreach-active
+        ;; lint-allow: local-name-case -- `T` is deliberate here
+        [T : i64]
+        (set! (array-ref out 0) T)))
+    (array-ref out 0)))
+end-file
+file binder_comment.tl
+(define (f) : i64
+  (let
+    [out : (Array i64 1) (make-array i64 1)]
+    (foreach
+      ([i : i64 0 1])
+      (foreach-active
+        ;; the lane value `T` below
+        [T : i64]
+        (set! (array-ref out 0) T)))
+    (array-ref out 0)))
+end-file
+file binder_string.tl
+(define (g) : i64
+  (let
+    [label : String "T"]
+    [T : i64 (string.string-length label)]
+    T))
+end-file
+step allow
+run lint "{{dir}}/binder_comment_allow.tl" --name-case
+stderr empty
+stdout not-contains local name case
+stdout not-contains binder_comment_allow.tl:7:
+stdout contains lint: 1 finding(s)
+step comment
+run lint "{{dir}}/binder_comment.tl" --name-case
+stderr empty
+stdout contains local name case
+stdout contains binder_comment.tl:8:10
+stdout not-contains binder_comment.tl:7:
+stdout contains lint: 2 finding(s)
+step string
+run lint "{{dir}}/binder_string.tl" --name-case
+stderr empty
+stdout contains local name case
+stdout contains binder_string.tl:4:6
+stdout not-contains binder_string.tl:3:
+stdout contains lint: 1 finding(s)

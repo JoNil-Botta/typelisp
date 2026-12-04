@@ -4,7 +4,7 @@
 ;; does not expose undocumented declarations as separate records, so this
 ;; renderer emits exactly the declarations present in the extracted model.
 (import stdlib.iterator)
-(import compiler_owned_view as owned_view)
+(import stdlib.text_buf)
 (import stdlib.str_cat_runtime as str_cat)
 (import doc_extract)
 (import stdlib.string)
@@ -20,7 +20,7 @@
   (:cold) : DocModule
   (Module "" (doc_extract.doc-extraction-empty)))
 
-(define (doc-module-list-count [modules : doc_module_vec.Vec])
+(define (doc-module-list-count [modules : (& modules doc_module_vec.Vec)])
   (:cold) : i64
   (doc_module_vec.len (& modules)))
 
@@ -51,30 +51,18 @@
       (doc-module-copy (& (array-ref view index))))
     (doc-module-fallback)))
 
-(define (doc-module-list-append-from
-  [out : (&mut out doc_module_vec.Vec)]
-  [src : doc_module_vec.Vec]
-  [index : i64]
-  [count : i64])
-  (:cold) : unit
-  (unless
-    (>= index count)
-    (doc_module_vec.push-ref! out (doc-module-list-ref (& src) index))
-    (doc-module-list-append-from out src (+ index 1) count)))
-
 (define (doc-module-list-append
-  [left : doc_module_vec.Vec]
-  [right : doc_module_vec.Vec])
+  [left : (& left doc_module_vec.Vec)]
+  [right : (& right doc_module_vec.Vec)])
   (:cold) : doc_module_vec.Vec
   (let
-    [left-count : i64
-      (doc-module-list-count (owned_view.compiler-owned-shared-view left))]
-    [right-count : i64
-      (doc-module-list-count (owned_view.compiler-owned-shared-view right))]
     [out : doc_module_vec.Vec
-      (doc_module_vec.with-capacity (+ left-count right-count))]
-    (doc-module-list-append-from (&mut out) left 0 left-count)
-    (doc-module-list-append-from (&mut out) right 0 right-count)
+      (doc_module_vec.with-capacity
+        (+ (doc_module_vec.len left) (doc_module_vec.len right)))]
+    (for [module (doc_module_vec.view left)]
+      (doc_module_vec.push-ref! (&mut out) (doc-module-copy module)))
+    (for [module (doc_module_vec.view right)]
+      (doc_module_vec.push-ref! (&mut out) (doc-module-copy module)))
     out))
 
 (define (doc-module-path [module : DocModule])
@@ -158,23 +146,21 @@
 ;; Synthetic generated imports add their form as a fourth field, because a
 ;; generated module can expose more than one import record.
 (define (doc-render-item-anchor
-  [module-path : String]
-  [item : doc_extract.DocItem])
+  [module-path : (& str)]
+  [item : (& doc_extract.DocItem)])
   (:cold) : String
-  (let
-    [kind : doc_extract.DocItemKind
-      (doc_extract.doc-item-kind (owned_view.compiler-owned-shared-view item))]
-    [base : String
-      (doc-render-identity-anchor
-        module-path
-        (doc_extract.doc-kind-name kind)
-        (doc_extract.doc-item-name (owned_view.compiler-owned-shared-view item)))]
-    (if (= (doc_extract.doc-kind-tag kind) 7)
-      (str_cat.str-cat
-        base
-        "."
-        (doc-render-anchor-field (doc_extract.doc-item-signature item)))
-      base)))
+  (match item
+    [(Item kind name _ signature _)
+      (let
+        [base : String
+          (doc-render-identity-anchor
+            module-path
+            (doc_extract.doc-kind-name kind)
+            name)]
+        (match kind
+          [(GeneratedImport)
+            (str_cat.str-cat base "." (doc-render-anchor-field signature))]
+          [_ base]))]))
 
 (define (doc-render-escape-one [text : (& text str)] [idx : i64])
   (:cold) : String
@@ -194,210 +180,122 @@
       [(= c '|') "\\|"]
       [else (string.substring text idx 1)])))
 
-(define (doc-render-escape-markdown [text : String])
+(define (doc-render-escape-markdown [text : (& str)])
   (:cold) : String
   (let
     [n : i64 (string.string-length text)]
-    [out : String ""]
+    [out : text_buf.TextBuf (text_buf.empty)]
     (for [i (iterator.range 0 n)]
-      (set! out (str_cat.str-cat out (doc-render-escape-one text i) "")))
-    out))
+      (text_buf.append! out (doc-render-escape-one text i)))
+    (text_buf.render out)))
 
 (define (doc-render-code-block [source : String])
   (:cold) : String
   (str_cat.str-cat "```typelisp\n" source "\n```\n"))
 
-(define (doc-render-module-doc [module-doc : String])
+(define (doc-render-module-doc [module-doc : (& str)])
   (:cold) : String
   (if (= (string.string-length module-doc) 0)
     "_No module docs._\n\n"
     (str_cat.str-cat (doc-render-escape-markdown module-doc) "\n\n")))
 
-(define (doc-render-item-doc [doc-text : String])
+(define (doc-render-item
+  [item : (& doc_extract.DocItem)]
+  [path : (& str)]
+  [module? : bool])
   (:cold) : String
-  (if (= (string.string-length doc-text) 0)
-    "_No item docs._\n"
-    (str_cat.str-cat (doc-render-escape-markdown doc-text) "\n")))
+  (match item
+    [(Item kind name doc-text _ _)
+      (str_cat.str-cat
+        "<a id=\""
+        (if module?
+          (doc-render-item-anchor path item)
+          (doc-render-anchor name))
+        "\"></a>\n\n### "
+        (doc-render-escape-markdown name)
+        "\n\nKind: "
+        (doc_extract.doc-kind-name kind)
+        "\n\n"
+        (doc-render-code-block (doc_extract.doc-item-public-signature item))
+        "\n"
+        (if (= (string.string-length doc-text) 0)
+          "_No item docs._\n"
+          (str_cat.str-cat (doc-render-escape-markdown doc-text) "\n"))
+        "\n")]))
 
-(define (doc-render-item-heading [item : doc_extract.DocItem])
+(define (doc-render-items
+  [items : (& items doc_item_vec.Vec)]
+  [path : (& str)]
+  [module? : bool])
   (:cold) : String
-  (let
-    [name : String
-      (doc_extract.doc-item-name (owned_view.compiler-owned-shared-view item))]
-    [anchor : String (doc-render-anchor (doc_extract.doc-item-name item))]
-    (str_cat.str-cat
-      "<a id=\""
-      anchor
-      "\"></a>\n\n### "
-      (doc-render-escape-markdown name)
-      "\n\n")))
-
-(define (doc-render-item [item : doc_extract.DocItem])
-  (:cold) : String
-  (str_cat.str-cat
-    (doc-render-item-heading (owned_view.compiler-owned-shared-view item))
-    "Kind: "
-    (doc_extract.doc-kind-name
-      (doc_extract.doc-item-kind (owned_view.compiler-owned-shared-view item)))
-    "\n\n"
-    (doc-render-code-block (doc_extract.doc-item-public-signature (& item)))
-    "\n"
-    (doc-render-item-doc (doc_extract.doc-item-doc item))
-    "\n"))
-
-(define (doc-render-module-item-heading
-  [path : String]
-  [item : doc_extract.DocItem])
-  (:cold) : String
-  (str_cat.str-cat
-    "<a id=\""
-    (doc-render-item-anchor path (owned_view.compiler-owned-shared-view item))
-    "\"></a>\n\n### "
-    (doc-render-escape-markdown (doc_extract.doc-item-name item))
-    "\n\n"))
-
-(define (doc-render-module-item [path : String] [item : doc_extract.DocItem])
-  (:cold) : String
-  (str_cat.str-cat
-    (doc-render-module-item-heading
-      path
-      (owned_view.compiler-owned-shared-view item))
-    "Kind: "
-    (doc_extract.doc-kind-name
-      (doc_extract.doc-item-kind (owned_view.compiler-owned-shared-view item)))
-    "\n\n"
-    (doc-render-code-block (doc_extract.doc-item-public-signature (& item)))
-    "\n"
-    (doc-render-item-doc (doc_extract.doc-item-doc item))
-    "\n"))
-
-(define (doc-render-module-item-list-from
-  [path : String]
-  [items : doc_item_vec.Vec]
-  [index : i64]
-  [count : i64])
-  (:cold) : String
-  (if (>= index count)
-    ""
-    (str_cat.str-cat
-      (doc-render-module-item
-        (owned_view.compiler-owned-shared-view path)
-        (doc_extract.doc-item-list-ref items index))
-      (doc-render-module-item-list-from path items (+ index 1) count))))
-
-(define (doc-render-module-items [path : String] [items : doc_item_vec.Vec])
-  (:cold) : String
-  (let
-    [count : i64 (doc_extract.doc-item-list-count items)]
-    (if (= count 0)
-      "_No documented declarations._\n"
-      (doc-render-module-item-list-from path items 0 count))))
-
-(define (doc-render-item-list-from
-  [items : doc_item_vec.Vec]
-  [index : i64]
-  [count : i64])
-  (:cold) : String
-  (if (>= index count)
-    ""
-    (str_cat.str-cat
-      (doc-render-item (doc_extract.doc-item-list-ref items index))
-      (doc-render-item-list-from items (+ index 1) count))))
-
-(define (doc-render-item-list [items : doc_item_vec.Vec])
-  (:cold) : String
-  (doc-render-item-list-from
-    (owned_view.compiler-owned-shared-view items)
-    0
-    (doc_extract.doc-item-list-count items)))
-
-(define (doc-render-items [items : doc_item_vec.Vec])
-  (:cold) : String
-  (if (= (doc_extract.doc-item-list-count items) 0)
+  (if (= (doc_item_vec.len items) 0)
     "_No documented declarations._\n"
-    (doc-render-item-list items)))
+    (let
+      [out : text_buf.TextBuf (text_buf.empty)]
+      (for [item (doc_item_vec.view items)]
+        (text_buf.append! out (doc-render-item item path module?)))
+      (text_buf.render out))))
 
 (define (doc-render-markdown [docs : doc_extract.DocExtraction])
   (:cold) : String
-  (str_cat.str-cat
-    "# TypeLisp Documentation\n\n"
-    (doc-render-module-doc
-      (doc_extract.doc-extraction-module-doc
-        (owned_view.compiler-owned-shared-view docs)))
-    "## Items\n\n"
-    (doc-render-items (doc_extract.doc-extraction-items docs))))
+  (match docs
+    [(Extraction module-doc items)
+      (str_cat.str-cat
+        "# TypeLisp Documentation\n\n"
+        (doc-render-module-doc module-doc)
+        "## Items\n\n"
+        (doc-render-items items "" false))]))
 
-(define (doc-render-module-nav-item [module : DocModule])
+(define (doc-render-module-nav [modules : (& modules doc_module_vec.Vec)])
   (:cold) : String
   (let
-    [path : String (doc-module-path module)]
-    (str_cat.str-cat
-      "- ["
-      (doc-render-escape-markdown (owned_view.compiler-owned-shared-view path))
-      "](#"
-      (doc-render-anchor path)
-      ")\n")))
+    [out : text_buf.TextBuf (text_buf.empty)]
+    (for [module (doc_module_vec.view modules)]
+      (match module
+        [(Module path _)
+          (text_buf.append!
+            out
+            (str_cat.str-cat
+              "- ["
+              (doc-render-escape-markdown path)
+              "](#"
+              (doc-render-anchor path)
+              ")\n"))]))
+    (text_buf.render out)))
 
-(define (doc-render-module-nav-from
-  [modules : doc_module_vec.Vec]
-  [index : i64]
-  [count : i64])
+(define (doc-render-module-section [module : (& DocModule)])
   (:cold) : String
-  (if (>= index count)
-    ""
-    (str_cat.str-cat
-      (doc-render-module-nav-item (doc-module-list-ref (& modules) index))
-      (doc-render-module-nav-from modules (+ index 1) count))))
+  (match module
+    [(Module path docs)
+      (match docs
+        [(Extraction module-doc items)
+          (let
+            [escaped-path : String (doc-render-escape-markdown path)]
+            (str_cat.str-cat
+              "<a id=\""
+              (doc-render-anchor path)
+              "\"></a>\n\n## "
+              (string.copy (& escaped-path))
+              "\n\nSource: "
+              (str_cat.str-cat "`" escaped-path "`")
+              "\n\n"
+              (doc-render-module-doc module-doc)
+              (doc-render-items items path true)))])]))
 
-(define (doc-render-module-nav [modules : doc_module_vec.Vec])
-  (:cold) : String
-  (doc-render-module-nav-from
-    (owned_view.compiler-owned-shared-view modules)
-    0
-    (doc-module-list-count modules)))
-
-(define (doc-render-module-section [module : DocModule])
+(define (doc-render-module-sections [modules : (& modules doc_module_vec.Vec)])
   (:cold) : String
   (let
-    [path : String
-      (doc-module-path (owned_view.compiler-owned-shared-view module))]
-    [docs : doc_extract.DocExtraction (doc-module-docs module)]
-    (str_cat.str-cat
-      "<a id=\""
-      (doc-render-anchor path)
-      "\"></a>\n\n## "
-      (doc-render-escape-markdown (owned_view.compiler-owned-shared-view path))
-      "\n\nSource: `"
-      (doc-render-escape-markdown (owned_view.compiler-owned-shared-view path))
-      "`\n\n"
-      (doc-render-module-doc
-        (doc_extract.doc-extraction-module-doc
-          (owned_view.compiler-owned-shared-view docs)))
-      (doc-render-module-items path (doc_extract.doc-extraction-items docs)))))
+    [out : text_buf.TextBuf (text_buf.empty)]
+    (for [module (doc_module_vec.view modules)]
+      (text_buf.append! out (doc-render-module-section module)))
+    (text_buf.render out)))
 
-(define (doc-render-module-sections-from
-  [modules : doc_module_vec.Vec]
-  [index : i64]
-  [count : i64])
-  (:cold) : String
-  (if (>= index count)
-    ""
-    (str_cat.str-cat
-      (doc-render-module-section (doc-module-list-ref (& modules) index))
-      (doc-render-module-sections-from modules (+ index 1) count))))
-
-(define (doc-render-module-sections [modules : doc_module_vec.Vec])
-  (:cold) : String
-  (doc-render-module-sections-from
-    (owned_view.compiler-owned-shared-view modules)
-    0
-    (doc-module-list-count modules)))
-
-(define (doc-render-module-graph-markdown [modules : doc_module_vec.Vec])
+(define (doc-render-module-graph-markdown
+  [modules : (& modules doc_module_vec.Vec)])
   (:cold) : String
   (str_cat.str-cat
     "# TypeLisp Documentation\n\n"
     "## Modules\n\n"
-    (doc-render-module-nav (owned_view.compiler-owned-shared-view modules))
+    (doc-render-module-nav modules)
     "\n"
     (doc-render-module-sections modules)))

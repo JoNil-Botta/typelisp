@@ -1,0 +1,1 @@
+ed25519_job_forge_reject|check-fail|tests/safety/ed25519_job_forge_reject.tl|-|cannot construct stdlib.crypto_ed25519/CurveJob with an opaque field

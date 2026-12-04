@@ -5,7 +5,8 @@
 ;# body through `stdlib.compress.deflate` and the Adler-32 trailer. It borrows
 ;# chunks per call, reports exact counts and never allocates. One member is
 ;# consumed; following bytes stay with the caller. `Done` follows only a
-;# matching trailer, so earlier output is tentative.
+;# matching trailer, so earlier output is tentative. `decoder-reset!` prepares
+;# a completed decoder for the next member, reusing its history.
 ;#
 ;# Usage: `(import stdlib.compress.zlib)` with `deflate.default-limits` and a
 ;# dictionary policy for decoding. `encoder-new` and `encode` take
@@ -69,6 +70,11 @@
   (ZlibNewOk Decoder)
   (ZlibNewErr ZlibError))
 
+;: Reset result; a rejected reset leaves the decoder unchanged.
+(defenum ZlibResetResult
+  (ZlibResetOk)
+  (ZlibResetErr ZlibError))
+
 ;: Outcome of an incremental call. `NeedDictionary` carries the identifier and
 ;: repeats until `set-dictionary!`. A terminal outcome is repeated unchanged.
 (defenum ZlibStatus
@@ -112,28 +118,59 @@
     [(deflate.WorkLimit) (WorkLimit)]
     [(deflate.RatioLimit) (RatioLimit)]))
 
+;: Fresh framing for `policy`; the raw decoder is prepared separately.
+(define (zlib-start!
+  [state : (&mut state Decoder)]
+  [policy : (& policy ZlibDictionaryPolicy)]) : unit
+  (set!
+    state.allow-dictionary
+    (match policy
+      [(ForbidDictionary) false]
+      [(AllowDictionary) true]))
+  (set! state.phase 0)
+  (set! state.field 0)
+  (set! state.field-read 0)
+  (set! state.framing 0)
+  (set! state.dictionary-id -1)
+  (set! state.checksum (adler32.initial))
+  (set! state.failure (ZlibError (InvalidState) 0 0)))
+
+;: The same failure at the zlib layer.
+(define (zlib-raw-error [error : (& error deflate.DeflateError)]) : ZlibError
+  (ZlibError (zlib-raw-kind (& error.kind)) error.input error.output))
+
 ;: Construct a decoder; all allocation is the raw decoder's bounded history.
 (define (decoder-new
   [limits : (& limits deflate.DeflateLimits)]
   [policy : (& policy ZlibDictionaryPolicy)]) : ZlibNewResult
   (match (deflate.decoder-new limits)
-    [(deflate.DeflateNewErr error)
-      (ZlibNewErr
-        (ZlibError (zlib-raw-kind (& error.kind)) error.input error.output))]
+    [(deflate.DeflateNewErr error) (ZlibNewErr (zlib-raw-error (& error)))]
     [(deflate.DeflateNewOk raw)
-      (ZlibNewOk
-        (Decoder
-          raw
-          (match policy
-            [(ForbidDictionary) false]
-            [(AllowDictionary) true])
-          0
-          0
-          0
-          0
-          -1
-          (adler32.initial)
-          (ZlibError (InvalidState) 0 0)))]))
+      (let
+        [state : Decoder
+          (Decoder raw false 0 0 0 0 0 0 (ZlibError (InvalidState) 0 0))]
+        (zlib-start! (&mut state) policy)
+        (ZlibNewOk state))]))
+
+;: Prepare a decoder that reported `Done` for the next member under that
+;: member's limits and policy, exactly as `decoder-new` would, but reusing its
+;: history allocation: `limits.window-bytes` must equal the current window.
+;: A rejection, including `InvalidState` for an unfinished decoder, changes
+;: nothing.
+(define (decoder-reset!
+  [state : (&mut state Decoder)]
+  [limits : (& limits deflate.DeflateLimits)]
+  [policy : (& policy ZlibDictionaryPolicy)]) : ZlibResetResult
+  (unless
+    (and (zlib-state-valid? state) (= state.phase 5))
+    (return
+      (ZlibResetErr
+        (ZlibError (InvalidState) (input-total state) state.raw.total-output))))
+  (match (deflate.decoder-reset! (&mut state.raw) limits)
+    [(deflate.DeflateResetErr error) (ZlibResetErr (zlib-raw-error (& error)))]
+    [(deflate.DeflateResetOk)
+      (zlib-start! state policy)
+      (ZlibResetOk)]))
 
 ;: Member bytes accepted so far, including framing.
 (define (input-total [state : (& state Decoder)]) : i64
@@ -361,12 +398,7 @@
                 (return (zlib-stop state (& cursor) (NeedOutput)))]
               [(deflate.Error error)
                 (set! state.phase 6)
-                (set!
-                  state.failure
-                  (ZlibError
-                    (zlib-raw-kind (& error.kind))
-                    error.input
-                    error.output))]))]
+                (set! state.failure (zlib-raw-error (& error)))]))]
         [else
           (let
             [value : i64 (zlib-field! state input (&mut cursor) 4)]

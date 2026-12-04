@@ -50,7 +50,7 @@
             unit)
           (set! buf.data bigger))))))
 
-(define (fmt-render-buf-append [buf : (&mut buf FmtRenderBuf)] [s : String])
+(define (fmt-render-buf-append [buf : (&mut buf FmtRenderBuf)] [s : (& str)])
   (:cold) : unit
   (let
     [slen : i64 (string.string-length s)]
@@ -61,7 +61,7 @@
         (fmt-render-buf-reserve buf (+ base slen))
         (unsafe
           (string.str-copy-bytes-into
-            (string-data (& s))
+            (string-data s)
             (__tl_array-data buf.data)
             base
             slen))
@@ -71,7 +71,7 @@
 ;; line. Only separators can occur between a trailing comment and its token.
 (define (render-comment-into!
   [buf : (&mut FmtRenderBuf)]
-  [text : String]
+  [text : (& str)]
   [trailing : bool]
   [indent : i64]
   [col : i64])

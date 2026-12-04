@@ -171,6 +171,25 @@
     [_closed (release-body-backend backend)]
     unit))
 
+;: Factory provenance carried by a created attempt.
+(defenum HttpBodyAttemptOrigin
+  (HttpBodyIndependentAttempt)
+  (HttpBodyFactoryAttempt HttpBodyReplayToken))
+
+;: Compare the provenance of two attempts without exposing factory generations.
+(define (body-attempt-origins-eq?
+  [a : HttpBodyAttemptOrigin]
+  [b : HttpBodyAttemptOrigin]) : bool
+  (match a
+    [(HttpBodyIndependentAttempt)
+      (match b
+        [(HttpBodyIndependentAttempt) true]
+        [_ false])]
+    [(HttpBodyFactoryAttempt token)
+      (match b
+        [(HttpBodyFactoryAttempt other) (body-replay-token-eq? token other)]
+        [_ false])]))
+
 ;: One move-only attempt. All borrows remain live through lexical cleanup.
 (defstruct HttpBodySource
   (:lifetimes input)
@@ -180,7 +199,14 @@
   (phase HttpBodyPhase (:opaque))
   (counts HttpBodySourceCounts (:opaque))
   (script-index i64 (:opaque))
-  (script-offset i64 (:opaque)))
+  (script-offset i64 (:opaque))
+  (origin HttpBodyAttemptOrigin (:opaque)))
+
+;: Inspect the provenance recorded at creation of this source.
+(define (body-source-origin [attempt : (& (HttpBodySource input))]) : HttpBodyAttemptOrigin
+  (match (& attempt.origin)
+    [(HttpBodyIndependentAttempt) (HttpBodyIndependentAttempt)]
+    [(HttpBodyFactoryAttempt token) (HttpBodyFactoryAttempt token)]))
 
 ;: Stable failures carry no body, trailer values, or provider text.
 (defenum HttpBodySourceError
@@ -217,7 +243,8 @@
         (BodyFilling)
         (HttpBodySourceCounts 0 0 0 0)
         0
-        0))
+        0
+        (HttpBodyIndependentAttempt)))
     (HttpBodySourceRejected
       (HttpBodyInvalidDescriptor)
       (release-body-backend backend))))
@@ -678,6 +705,12 @@
 (defstruct HttpBodyReplayToken
   (generation i64 (:opaque)))
 
+;: Compare opaque factory generations without exposing their numeric values.
+(define (body-replay-token-eq?
+  [a : HttpBodyReplayToken]
+  [b : HttpBodyReplayToken]) : bool
+  (= a.generation b.generation))
+
 ;: A copyable token and its factory-pinned metadata. Only a factory can pair them.
 (defstruct HttpBodyReplayPolicy
   (:lifetimes input)
@@ -872,6 +905,32 @@
 (define (body-factory-token [factory : (& (HttpBodyFactory input))]) : HttpBodyReplayToken
   (HttpBodyReplayToken factory.generation))
 
+;: Check that the capability published at construction belongs to this recipe.
+;: Trivial framing does not carry a generation.
+(define (body-factory-matches-capability?
+  [factory : (& (HttpBodyFactory input))]
+  [capability : (& (HttpBodyCapability evidence))]) : bool
+  (and
+    (> factory.generation 0)
+    (match capability
+      [(HttpBodyNoBody)
+        (match (& factory.descriptor.framing)
+          [(HttpBodyNone) true]
+          [_ false])]
+      [(HttpBodyTrivialZero)
+        (match (& factory.descriptor.framing)
+          [(HttpBodyExact 0) true]
+          [_ false])]
+      [(HttpBodyReplay replay)
+        (and
+          (body-replay-token-eq?
+            (body-replay-token replay)
+            (body-factory-token factory))
+          (let
+            [descriptor (body-replay-descriptor replay)]
+            (body-descriptors-eq? (& descriptor) (& factory.descriptor))))]
+      [_ false])))
+
 ;: Count callback attempts, including failures that produced no publishable source.
 (define (body-factory-creates [factory : (& (HttpBodyFactory input))]) : i64
   factory.creates)
@@ -1009,4 +1068,6 @@
                   (HttpBodyCreateFailed
                     factory
                     (HttpBodyFactorySourceError (HttpBodyCanceled) cleanup)))]
-              [else (HttpBodyCreated factory source)]))])]))
+              [else
+                (set! source.origin (HttpBodyFactoryAttempt token))
+                (HttpBodyCreated factory source)]))])]))

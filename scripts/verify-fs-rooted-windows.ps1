@@ -3,10 +3,84 @@
 param(
     [Parameter(Mandatory)][string]$Executable,
     [Parameter(Mandatory)][string]$Directory,
-    [ValidateSet('leaf', 'directory', 'file')][string]$Scenario = 'leaf'
+    [ValidateSet('leaf', 'directory', 'file', 'race')][string]$Scenario = 'leaf'
 )
 $ErrorActionPreference = 'Stop'
 $root = (New-Item -ItemType Directory -Path $Directory).FullName
+if ($Scenario -eq 'race') {
+    # At boundary N, move the live directory, put a reparse point to the outside
+    # sentinel at its old name, then exclusively create peer-N in the moved directory.
+    $outside = (New-Item -ItemType Directory -Path (Join-Path $root 'outside')).FullName
+    [IO.File]::WriteAllText((Join-Path $outside 'sentinel'), 'outside')
+    $null = New-Item -ItemType Directory -Path (Join-Path $root 'R')
+    $swaps = @(
+        @('R', 'R.1', 'Junction'),
+        @('R.1/C', 'R.1/C.2', 'Junction'),
+        @('R.1/C.2/D', 'R.1/C.2/D.3', 'SymbolicLink'),
+        @('R.1/C.2', 'R.1/C.4', 'Junction'),
+        @('R.1/C.4/D.3', 'R.1/C.4/D.5', 'Junction'))
+    $info = New-Object Diagnostics.ProcessStartInfo
+    $info.FileName = $Executable
+    $info.WorkingDirectory = $root
+    $info.UseShellExecute = $false
+    $info.RedirectStandardInput = $true
+    $info.RedirectStandardOutput = $true
+    $process = [Diagnostics.Process]::Start($info)
+    try {
+        $process.StandardInput.NewLine = "`n"
+        for ($n = 1; $n -le $swaps.Count; $n++) {
+            $read = $process.StandardOutput.ReadLineAsync()
+            if (-not $read.Wait(60000)) { throw "Rooted race fixture did not reach boundary $n" }
+            if ($read.Result -ne "sync $n") {
+                $null = $process.WaitForExit(60000)
+                throw "Rooted race fixture stopped before boundary $n with $($process.ExitCode): '$($read.Result)'"
+            }
+            $from, $to, $kind = $swaps[$n - 1]
+            $old = Join-Path $root $from
+            $moved = Join-Path $root $to
+            try {
+                [IO.Directory]::Move($old, $moved)
+            } catch {
+                throw "Cannot move $from to $to while the fixture holds share-delete handles at boundary $n. $_"
+            }
+            try {
+                $null = New-Item -ItemType $kind -Path $old -Target $outside
+            } catch {
+                throw "Cannot create the $kind at $old (boundary $n). Junctions need an NTFS temporary directory; directory symbolic links need an elevated runner or Developer Mode. $_"
+            }
+            [IO.File]::Open((Join-Path $moved "peer-$n"), 'CreateNew').Dispose()
+            $process.StandardInput.WriteLine('go')
+        }
+        if (-not $process.WaitForExit(60000)) { throw 'Rooted race fixture timed out' }
+        if ($process.ExitCode -ne 42) { throw "Rooted race fixture failed with $($process.ExitCode)" }
+    } finally {
+        if (-not $process.HasExited) { $process.Kill() }
+        $process.Dispose()
+    }
+    if (@(Get-ChildItem -LiteralPath $outside -Force).Count -ne 1 -or
+        [IO.File]::ReadAllText((Join-Path $outside 'sentinel')) -cne 'outside') {
+        throw 'A rooted operation reached the outside sentinel directory'
+    }
+    foreach ($link in @('R', 'R.1/C', 'R.1/C.2', 'R.1/C.4/D', 'R.1/C.4/D.3')) {
+        $item = Get-Item -LiteralPath (Join-Path $root $link) -Force
+        if (-not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw "$link is not a reparse point" }
+    }
+    $expected = @{
+        'R.1' = @('C', 'C.2', 'C.4', 'peer-1')
+        'R.1/C.4' = @('D', 'D.3', 'D.5', 'peer-2', 'peer-4')
+        'R.1/C.4/D.5' = @('peer-3', 'peer-5', ([string][char]0xe9 + ([char]::ConvertFromUtf32(0x1f600) * 127)))
+    }
+    foreach ($directory in $expected.Keys) {
+        $names = @(Get-ChildItem -LiteralPath (Join-Path $root $directory) -Force | ForEach-Object Name | Sort-Object)
+        if (($names -join '|') -cne (($expected[$directory] | Sort-Object) -join '|')) {
+            throw "Unexpected entries in ${directory}: $($names -join ', ')"
+        }
+    }
+    $file = Join-Path $root ('R.1/C.4/D.5/' + $expected['R.1/C.4/D.5'][2])
+    if ([IO.File]::ReadAllText($file) -cne 'payload') { throw 'Incorrect raced file bytes' }
+    Write-Output "Verified rooted creation across five junction and symbolic-link boundaries in $Executable"
+    return
+}
 if ($Scenario -eq 'leaf') {
     $target = (New-Item -ItemType Directory -Path (Join-Path $root 'target')).FullName
     [IO.File]::WriteAllText((Join-Path $root 'plain'), 'original')

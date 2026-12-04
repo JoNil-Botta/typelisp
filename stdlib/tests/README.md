@@ -600,6 +600,12 @@ Inline stdlib coverage:
   UTF-16 name and file bytes after renaming the retained parent. Module inline
   tests cover encoding limits and status classification. The safety corpus
   checks move-only ownership and private state access.
+- `tests/fixtures/fs_rooted_windows_race.tl` pauses at each boundary between
+  root open, child create, descendant create, write and close. Each time, the
+  verifier moves a live directory and puts a junction or directory symlink to
+  an outside sentinel at the old name. The fixture expects reparse refusal and
+  collisions at the old names, and continues through its retained handles. The
+  verifier confirms that the sentinel is unchanged.
 - `fs_api.tl` owns standalone tests for dirname/basename/extension helpers,
   path normalization, safe relative paths, temp-dir creation, recoverable
   cleanup helpers, Linux file/directory rename behavior, directory iteration

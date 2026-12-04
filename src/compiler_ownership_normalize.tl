@@ -10896,6 +10896,22 @@
         [position : i64 (array-ref state.pattern-positions index)]
         [place : i64 (array-ref places (- index first))]
         [source-place : i64 (array-ref state.pattern-sources index)]
+        ;; The owner kind of a `let` owner this binder takes whole, else -1.
+        [whole : i64
+          (let
+            [kind : i64
+              (if (>= position 0)
+                (normalize-binder-owner (& state) position)
+                0)]
+            (if (and
+              (normalize-let-owner? kind)
+              (not (array-ref state.pattern-boxed index))
+              (not
+                (normalize-copy-type?
+                  (& state)
+                  (array-ref state.body.places place).type.index)))
+              kind
+              -1))]
         [view-alias? : bool
           (and
             (< position 0)
@@ -10907,6 +10923,15 @@
                   direct
                   (normalize-local-referent-loan (& state) source-place))]
               (and (>= loan 0) (normalize-view-loan? (& state) loan))))]
+        ;; A binder that takes a `let` owner whole owns its value from here,
+        ;; as a `let` binding of it does.
+        (when
+          (>= whole 0)
+          (set!
+            (array-ref
+              state.binders
+              (- (normalize-binder-of (& state) place) 1)).owner
+            whole))
         (when
           declare?
           (try (normalize-initializer! state place))
@@ -10958,7 +10983,13 @@
                   state
                   (array-ref state.pattern-sources index)
                   place)))
-            (try (normalize-transfer! state block position place source))))
+            (begin
+              (try (normalize-transfer! state block position place source))
+              ;; It moves the owner out, as a `let` initializer naming it
+              ;; does.
+              (when
+                (>= whole 0)
+                (try (normalize-owner-moved! state block position place source))))))
         ;; A binder that takes a value carrying a cleanup obligation owns it
         ;; in the arm, as a `let` owner does (SPEC 4.7.1); a later candidate
         ;; of a binding or-pattern sets the first's marker on its own path.
@@ -14188,10 +14219,14 @@
 (define normalize-outer-node-name : i64
   -3)
 
-;; Whether root `place` of shape `shape` gets an outer node: a reference
-;; (not a view) whose outer name is a named region other than `program` and
+;; Whether root `place` of shape `shape` gets an outer node: a reference, or
+;; a view (a value read through a reference, typed with that reference's
+;; region tag), whose outer name is a named region other than `program` and
 ;; recurs in its type, outside the lender lane, and not a parameter or a
 ;; lambda's capture, whose regions the signature or the enclosing body fixes.
+;; A match's view of `om.slot` through `om : (&mut r (Outer r))` is typed
+;; `Slot r` under the tag `r`: without its own outer node its loan would sit in
+;; the node of the invariant `r` and stay live while `om` is (#10496).
 (define (normalize-outer-node?
   [state : (& state NormalizeState)]
   [shapes : (& shapes NormalizeShapes)]
@@ -14205,7 +14240,10 @@
       (or
         shapes.lender?
         (< shape 0)
-        (not (array-ref shapes.references.items shape))
+        (not
+          (or
+            (array-ref shapes.references.items shape)
+            (array-ref shapes.views.items shape)))
         (< (array-ref shapes.lens.items shape) 2)
         (and
           (> slot 0)
@@ -15451,7 +15489,55 @@
                 to-shape
                 0
                 (normalize-outer-node state nodes to)
-                false)])))
+                false)
+              ;; A view passed on to a view (a match binder of its
+              ;; scrutinee's view) aliases the same viewed memory: only its
+              ;; tag, the view's own loan, is covariant; the regions after it
+              ;; are the memory's own, the same both ways, as under `&mut`.
+              ;; A borrow stored into one of them through the binder then
+              ;; reaches the viewed reference's region, which the view's
+              ;; outer node would otherwise cut it off from (#10496). A
+              ;; reassigned binder's regions are also those of the value it
+              ;; may hold of its own (#9288), which are not the memory's:
+              ;; there the view's own loan stays in its first region, as
+              ;; without an outer node.
+              (when
+                (and
+                  (>= from-shape 0)
+                  (>= to-shape 0)
+                  (array-ref shapes.views.items from-shape)
+                  (array-ref shapes.views.items to-shape))
+                (if (normalize-i64-member? (& state.view-reassign-places) to)
+                  (normalize-region-edge!
+                    (&mut edges)
+                    (normalize-outer-node state nodes from)
+                    (normalize-node-of
+                      nodes
+                      shapes
+                      (normalize-region-root
+                        state
+                        (array-ref state.flow-from index))
+                      (normalize-shape-first shapes from-shape)))
+                  (let
+                    [skip : i64
+                      (if (and
+                        (normalize-shape-flat? shapes from-shape)
+                        (normalize-shape-flat? shapes to-shape))
+                        1
+                        0)]
+                    (normalize-relate!
+                      (&mut edges)
+                      nodes
+                      shapes
+                      (normalize-region-root
+                        state
+                        (array-ref state.flow-from index))
+                      from-shape
+                      skip
+                      (normalize-region-root state to)
+                      to-shape
+                      skip
+                      true))))])))
       (set! index (+ index 1)))
     ;; Calls: operands into the callee's formals, its formal result into the
     ;; result place. An indirect callee's own regions also reach the formals

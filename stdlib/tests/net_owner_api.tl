@@ -85,6 +85,53 @@
             "family before dispatch"))]
       [_ (test.assert-true false "v6 construction")])))
 
+(define (unopened-owner) : unit
+  (let
+    [f (fixture)]
+    [pool (net.transfer-pool)]
+    (with
+      ([socket (net.unopened-datagram f.adapter) net.cleanup-udp-socket])
+      (with
+        ([stale
+            (unsafe
+              (net.UdpSocket socket.owner))
+            net.cleanup-udp-socket])
+        (test.assert-true
+          (net.status-ok?
+            (net.bind-datagram!
+              (&mut socket)
+              (c.endpoint)
+              (net.default-limits)
+              pool))
+          "initialize unopened datagram")
+        (c.assert-kind
+          (net.bind-datagram!
+            (&mut stale)
+            (c.endpoint)
+            (net.default-limits)
+            pool)
+          (net.Closed)
+          "stale initializer")
+        (test.assert-true
+          (net.status-ok? (net.udp-close! (&mut socket)))
+          "close initialized datagram")
+        (c.assert-kind
+          (net.bind-datagram!
+            (&mut socket)
+            (c.endpoint)
+            (net.default-limits)
+            pool)
+          (net.Closed)
+          "closed generation cannot reopen")))
+    (test.assert-i64-eq
+      (fake.calls f.adapter.context (net.Create))
+      1
+      "single create")
+    (test.assert-i64-eq
+      (fake.calls f.adapter.context (net.Close))
+      1
+      "single close")))
+
 (define (stale-native-token) : unit
   (let
     [f : c.Fixture (fixture)]
@@ -172,6 +219,47 @@
         (test.assert-true
           (and (> delta 0) (= (byte_buf.len (& control)) 0))
           "allocation counter positive control")))))
+
+(define rollback-closes : i64
+  0)
+
+(define (invalid-create
+  [_ : i64]
+  [req : net.NetRequest]
+  [buffer : byte_buf.ByteBuf]) : net.NetReply
+  (match req.operation
+    [(Create) (net.NetReply (Created 41) buffer 0)]
+    [(Close)
+      (test.assert-i64-eq req.token 41 "abandoned token")
+      (+= rollback-closes 1)
+      (net.NetReply (Complete) buffer 1)]
+    [_ (net.NetReply (Failed (net.error (AdapterCorrupt))) buffer 0)]))
+
+(cfg
+  compile-profile
+  (define (rollback-allocations) : unit
+    (let
+      [adapter (net.NetAdapter 0 fake.now-ms invalid-create)]
+      [before (profile.alloc-live)]
+      (while (< rollback-closes 64)
+        (let
+          [expected (+ rollback-closes 1)]
+          (match (net.udp-bind adapter (c.endpoint) (net.default-limits))
+            [(UdpError failure)
+              (test.assert-true
+                (= failure.kind (AdapterCorrupt))
+                "invalid create reply")]
+            [(UdpOk unexpected)
+              (net.cleanup-udp-socket unexpected)
+              (test.assert-true false "corrupt token published")])
+          (test.assert-i64-eq
+            rollback-closes
+            expected
+            "one rollback close per reply")))
+      (test.assert-i64-eq
+        (profile.alloc-live)
+        before
+        "corrupt create rollback allocation"))))
 
 (define (null-owners) : unit
   (with
@@ -475,8 +563,10 @@
   (corrupt-resource-cases)
   (send-truncation-cases)
   (null-owners)
+  (cfg compile-profile (rollback-allocations))
   (cfg compile-profile (allocation-contract))
   (options)
+  (unopened-owner)
   (stale-native-token)
   (duplicate-survives-reuse)
   (let

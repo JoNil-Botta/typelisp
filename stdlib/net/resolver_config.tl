@@ -31,6 +31,7 @@
   (ConfigMalformedDirective)
   (ConfigInvalidAddress ip.IpAddrErrorKind)
   (ConfigInvalidName dns_name.DnsNameErrorKind)
+  (ConfigUnspecifiedServer)
   (ConfigInvalidPort)
   (ConfigInvalidScope)
   (ConfigInvalidTimeout)
@@ -529,6 +530,13 @@
     (set! (array-ref slots 1) (V4 (ip.ipv4 127 0 0 1)))
     (HostAddresses slots 2)))
 
+;: An unspecified bind address cannot identify a connected DNS peer.
+(define (unspecified-server? [address : (& ip.IpAddr)]) : bool
+  (let
+    [v4 : ip.IpAddr (V4 (ip.ipv4 0 0 0 0))]
+    [v6 : ip.IpAddr (V6 (ip.ipv6 0 0 0 0 0 0 0 0))]
+    (or (ip.ip-eq? address (& v4)) (ip.ip-eq? address (& v6)))))
+
 ;: Checked explicit endpoint constructor; no zone text or narrowing casts.
 (define (nameserver [address : ip.IpAddr] [port : i64] [scope-id : i64]) : NameserverResult
   (when
@@ -538,6 +546,10 @@
     (or (< scope-id 0) (> scope-id 4294967295))
     (return
       (NameserverErr (error-at (ConfigExplicit) 0 0 (ConfigInvalidScope)))))
+  (when
+    (unspecified-server? (& address))
+    (return
+      (NameserverErr (error-at (ConfigExplicit) 0 0 (ConfigUnspecifiedServer)))))
   (match address
     [(V4 _)
       (when
@@ -597,6 +609,10 @@
   (when
     (= server.port 0)
     (return (ConfigInvalid (error-at source line offset (ConfigInvalidPort)))))
+  (when
+    (unspecified-server? (& server.address))
+    (return
+      (ConfigInvalid (error-at source line offset (ConfigUnspecifiedServer)))))
   (match server.address
     [(V4 _)
       (when
@@ -619,6 +635,28 @@
   (set! builder.server-len (+ builder.server-len 1))
   (ConfigValid))
 
+;: Check caller-constructed names against the parser's canonical representation.
+(define (validate-suffix
+  [name : (& dns_name.DnsName)]
+  [source : ConfigSource]
+  [line : i64]
+  [offset : i64]) : ConfigStatus
+  (match (dns_name.parse (dns_name.text name))
+    [(DnsNameErr error)
+      (ConfigInvalid
+        (error-at
+          source
+          line
+          (+ offset error.offset)
+          (ConfigInvalidName error.kind)))]
+    [(DnsNameOk parsed)
+      (if (and
+        (not (dns_name.rooted? (& parsed)))
+        (= (dns_name.label-count name) (dns_name.label-count (& parsed)))
+        (string.eq (dns_name.text name) (dns_name.text (& parsed))))
+        (ConfigValid)
+        (ConfigInvalid (error-at source line offset (ConfigMalformedDirective))))]))
+
 ;: Checked ordered suffix insertion. Duplicate suffixes retain declared order.
 (define (add-suffix!
   [builder : (&mut builder ConfigBuilder)]
@@ -630,6 +668,9 @@
     (= builder.suffix-len 6)
     (return
       (ConfigInvalid (error-at source line offset (ConfigTooManySuffixes)))))
+  (match (with-scratch (validate-suffix (& name) source line offset))
+    [(ConfigInvalid error) (return (ConfigInvalid error))]
+    [(ConfigValid) unit])
   (let
     [wire : i64 (dns_name.wire-length (& name))]
     [index : i64 0]
@@ -645,6 +686,28 @@
   (set! (array-ref builder.suffixes builder.suffix-len) name)
   (set! builder.suffix-len (+ builder.suffix-len 1))
   (ConfigValid))
+
+(cfg test (import stdlib.test))
+
+(test
+  builder-rejects-forged-suffix
+  (match (parse-hosts (byte_buf.str-as-bytes ""))
+    [(HostsSnapshotErr _) (test.assert-true false "empty hosts")]
+    [(HostsSnapshotOk hosts)
+      (let
+        [builder : ConfigBuilder (empty-config hosts)]
+        (for [bad
+          (array
+            (dns_name.DnsName "bad..suffix" true 2)
+            (dns_name.DnsName "VALID" false 1)
+            (dns_name.DnsName "ok.test" false 1))]
+          (match (add-suffix! (&mut builder) bad (ConfigResolv) 3 12)
+            [(ConfigInvalid _) unit]
+            [(ConfigValid) (test.assert-true false "forged suffix accepted")]))
+        (test.assert-i64-eq
+          builder.suffix-len
+          0
+          "failed insertion preserves builder"))]))
 
 ;: Construct from explicit values/hosts bytes, without any ambient state.
 ;: Snapshot inputs are copied/normalized and do not alias mutable caller buffers.

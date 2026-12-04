@@ -129,6 +129,22 @@
     [(Commit) "commit"]
     [(Tag) "tag"]))
 
+;: The exact uncompressed Git preimage: kind name, decimal length, NUL and
+;: content. Callers bound the content length well below the i64 range.
+(define (git-object-preimage [kind : GitObjectKind] [content : (& content str)]) : String
+  (let
+    [prefix : String (git-object-kind-name kind)]
+    [size : String (string.int->string (string.string-length content))]
+    [terminator : byte_buf.ByteBufBuilder
+      (byte_buf.byte-buf-builder-with-capacity 1)]
+    (byte_buf.byte-buf-builder-push (&mut terminator) (cast 0 : u8))
+    (string.concat5-borrowed
+      (& prefix)
+      " "
+      (& size)
+      (& (byte_buf.byte-buf-builder-finish-string (& terminator)))
+      content)))
+
 ;: The callback receives the exact uncompressed Git preimage and returns raw
 ;: digest bytes. No hash implementation is selected by this module.
 (define (git-object-identity
@@ -136,25 +152,10 @@
   [kind : GitObjectKind]
   [content : (& content str)]
   [digest : (-> String String)]) : ResultGitObjectId
-  (let
-    [prefix : String (git-object-kind-name kind)]
-    [length : i64 (string.string-length content)]
-    [size : String (string.int->string length)]
-    [terminator : byte_buf.ByteBufBuilder
-      (byte_buf.byte-buf-builder-with-capacity 1)]
-    (when
-      (> length (- 9223372036854775807 28))
-      (return (Err "git object: object preimage size overflow")))
-    (byte_buf.byte-buf-builder-push (&mut terminator) (cast 0 : u8))
-    (git-object-id-from-binary
-      format
-      (digest
-        (string.concat5-borrowed
-          (& prefix)
-          " "
-          (& size)
-          (& (byte_buf.byte-buf-builder-finish-string (& terminator)))
-          content)))))
+  (when
+    (> (string.string-length content) (- 9223372036854775807 28))
+    (return (Err "git object: object preimage size overflow")))
+  (git-object-id-from-binary format (digest (git-object-preimage kind content))))
 
 ;: Git check-ref-format rules for full ref names. HEAD is admitted only as
 ;: the advertised pseudoref, never as a branch/tag component.

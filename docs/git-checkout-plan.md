@@ -6,8 +6,8 @@ Pass the returned `GitVerifiedCommit` to `git_checkout_plan_core.build-plan`
 with `v1-limits` or caller-tightened limits. The planner's entry point binds
 the commit and root through that value.
 
-A `Source` supplies a lookup and the digest for the commit's object format.
-Lookup takes canonical lowercase hex and a byte ceiling. It checks the ceiling
+Pass a lookup and the digest for the commit's object format as direct
+arguments. Lookup takes canonical lowercase hex and a byte ceiling. It checks the ceiling
 before allocating a record and returns `OverLimit` for larger objects. Each
 successful response carries a typed Git object and its declared decoded length.
 The planner checks kind, format, ID, length and the Git preimage digest. A
@@ -16,6 +16,9 @@ adapter is responsible for selecting the correct hash and returning its raw
 bytes. Adapters keep their object data stable for the duration of a call.
 Lookup and digest can allocate their outputs in the active traversal scope.
 Any adapter state that survives the call must live in source-owned storage.
+The planner calls both inside its scratch scopes, so the checker rejects a
+call that passes one that stores an allocation where it would outlive an
+arena scope, such as a global.
 
 ## Reading a plan
 

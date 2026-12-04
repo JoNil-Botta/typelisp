@@ -163,10 +163,7 @@
       digest)
       [(Err reason) (io.panic reason)]
       [(Ok commit)
-        (match (plan.build-plan
-          (& commit)
-          (plan.v1-limits)
-          (& (plan.Source lookup digest)))
+        (match (plan.build-plan (& commit) (plan.v1-limits) lookup digest)
           [(Err _) (io.panic "fixture preflight")]
           [(Ok checked) checked])])))
 

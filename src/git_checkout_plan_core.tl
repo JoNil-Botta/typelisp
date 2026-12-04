@@ -114,19 +114,18 @@
   (Ok Plan)
   (Err Error))
 
-;; The source honors the supplied byte ceiling before constructing a record.
+;; The lookup honors the supplied byte ceiling before constructing a record.
 ;; The planner still checks all metadata, actual length and content identity.
 ;; Lookup and digest are scoped readers. They may allocate their return value
 ;; in the active arena, and keep their mutable state in source-owned storage.
+;; The planner calls both by name inside its arena scopes, so the checker
+;; rejects a caller that passes one storing an allocation where it would
+;; outlive an arena scope.
 (defenum SourceResult
   (:must-use)
   (Object git.GitObjectRecord i64)
   (Missing)
   (OverLimit))
-
-(defstruct Source
-  (lookup (-> String i64 SourceResult))
-  (digest (-> String String)))
 
 (define (plan-domain) : String
   (string.copy (& inventory.git-inventory-domain)))
@@ -319,62 +318,60 @@
         (when (> actual ceiling) (return (Invalid limit-error)))
         (Verified record.content))]))
 
-(define (check-object
-  [id : (& git.GitObjectId)]
-  [kind : git.GitObjectKind]
-  [source : (& Source)]
-  [ceiling : i64]
-  [limit-error : ErrorClass]) : CheckedObject
-  (check-found
-    id
-    kind
-    (source.lookup (string.copy (& id.hex)) ceiling)
-    ceiling
-    limit-error))
+;; True when raw digest bytes name `id`.
+(define (digest-names? [id : (& git.GitObjectId)] [output : (& str)]) : bool
+  (match (git.git-object-id-from-binary (object-format id) output)
+    [(Ok actual) (string.eq (& actual.hex) (& id.hex))]
+    [(Err _) false]))
 
 (define (blob-length-in-scope
   [build : (&mut Builder)]
   [at : (& Location)]
-  [source : (& Source)]) : i64
-  (let
-    [remaining : i64 (- build.limits.total-blob-bytes build.usage.blob-bytes)]
-    [ceiling : i64
-      (collision.git-collision-min build.limits.blob-bytes remaining)]
-    (match (check-object
-      (& at.id)
-      (git.Blob)
-      source
-      ceiling
-      (if (< remaining build.limits.blob-bytes)
-        (AggregateBlobLimit)
-        (BlobByteLimit)))
-      [(Invalid class)
-        (record-error! build at class)
-        -1]
-      [(Verified content)
-        (unless
-          (git.git-object-record-digest-matches?
-            (object-format (& at.id))
-            (& at.id)
-            (git.Blob)
-            (& content)
-            source.digest)
-          (record-error! build at (ObjectIdentity))
-          (return -1))
-        (let
-          [size : i64 (string.string-length (& content))]
-          (+= build.usage.blob-bytes size)
-          size)])))
+  [object : CheckedObject]
+  [output : (& str)]) : i64
+  (match object
+    [(Invalid class)
+      (record-error! build at class)
+      -1]
+    [(Verified content)
+      (unless
+        (digest-names? (& at.id) output)
+        (record-error! build at (ObjectIdentity))
+        (return -1))
+      (let
+        [size : i64 (string.string-length (& content))]
+        (+= build.usage.blob-bytes size)
+        size)]))
 
 (define (scoped-blob-length!
   [build : (&mut Builder)]
   [at : (& Location)]
-  [source : (& Source)]) : i64
-  (with-arena
-    blob-scope
-    ;; The frame exports only the size and a fixed-size error, if any.
-    (unsafe
-      (blob-length-in-scope build at source))))
+  [lookup : (-> String i64 SourceResult)]
+  [digest : (-> String String)]) : i64
+  (with-scratch
+    ;; The caller's callbacks run here by name, outside `unsafe`. The frame
+    ;; exports only the size and a fixed-size error, if any.
+    (let
+      [remaining : i64 (- build.limits.total-blob-bytes build.usage.blob-bytes)]
+      [ceiling : i64
+        (collision.git-collision-min build.limits.blob-bytes remaining)]
+      [object : CheckedObject
+        (check-found
+          (& at.id)
+          (git.Blob)
+          (lookup (string.copy (& at.id.hex)) ceiling)
+          ceiling
+          (if (< remaining build.limits.blob-bytes)
+            (AggregateBlobLimit)
+            (BlobByteLimit)))]
+      [output : String
+        (match (& object)
+          [(Verified content)
+            (digest (git.git-object-preimage (git.Blob) (& content)))]
+          [(Invalid _) ""])]
+      ;; Unchecked only for the accounting stores through `build`.
+      (unsafe
+        (blob-length-in-scope build at object (& output))))))
 
 ;; The materializer looks up a fresh object inside its write scope with the
 ;; row's ID and planned length as the ceiling, and passes the result here.
@@ -557,7 +554,8 @@
   [current : (& position Position)]
   [handle : collision.GitCollisionParent]
   [active : (&mut (Array git.GitObjectId 129))]
-  [source : (& Source)]) : bool
+  [lookup : (-> String i64 SourceResult)]
+  [digest : (-> String String)]) : bool
   (let
     [at : (& position Location) (& current.location)]
     [width : i64 (git.git-object-id-bytes (object-format (& at.id)))]
@@ -572,32 +570,54 @@
       (set!
         (array-ref active at.depth)
         (git.git-object-id-copy (object-format (& at.id)) (& at.id))))
-    (with-arena
-      tree-scope
+    (with-scratch
       ;; Tree decoding has local storage. All retained rows and index
-      ;; allocations explicitly target build.arena.
-      (unsafe
-        (read-tree! build current handle active source)))))
+      ;; allocations explicitly target build.arena. The caller's callbacks
+      ;; run here by name, outside `unsafe`.
+      (let
+        [tree-room : i64 (- build.limits.tree-bytes build.usage.tree-bytes)]
+        [work-room : i64 (/ (- build.limits.work build.usage.work) 16)]
+        [ceiling : i64 (collision.git-collision-min tree-room work-room)]
+        [object : CheckedObject
+          (check-found
+            (& at.id)
+            (git.Tree)
+            (lookup (string.copy (& at.id.hex)) ceiling)
+            ceiling
+            (if (< work-room tree-room)
+              (WorkLimit)
+              (TreeByteLimit)))]
+        [output : String
+          (match (& object)
+            [(Verified content)
+              (digest (git.git-object-preimage (git.Tree) (& content)))]
+            [(Invalid _) ""])]
+        ;; Unchecked only for the row and index stores through `build`.
+        (unsafe
+          (read-tree!
+            build
+            current
+            handle
+            active
+            object
+            (& output)
+            ceiling
+            lookup
+            digest))))))
 
 (define (read-tree!
   [build : (&mut Builder)]
   [current : (& position Position)]
   [handle : collision.GitCollisionParent]
   [active : (&mut (Array git.GitObjectId 129))]
-  [source : (& Source)]) : bool
+  [object : CheckedObject]
+  [output : (& str)]
+  [ceiling : i64]
+  [lookup : (-> String i64 SourceResult)]
+  [digest : (-> String String)]) : bool
   (let
     [at : (& position Location) (& current.location)]
-    [tree-room : i64 (- build.limits.tree-bytes build.usage.tree-bytes)]
-    [work-room : i64 (/ (- build.limits.work build.usage.work) 16)]
-    [ceiling : i64 (collision.git-collision-min tree-room work-room)]
-    (match (check-object
-      (& at.id)
-      (git.Tree)
-      source
-      ceiling
-      (if (< work-room tree-room)
-        (WorkLimit)
-        (TreeByteLimit)))
+    (match object
       [(Invalid class) (fail build at class)]
       [(Verified content)
         (let
@@ -606,12 +626,7 @@
           (unless (reserve-work! build at (* 16 size)) (return false))
           (+= build.usage.tree-bytes size)
           (unless
-            (git.git-object-record-digest-matches?
-              (object-format (& at.id))
-              (& at.id)
-              (git.Tree)
-              (& content)
-              source.digest)
+            (digest-names? (& at.id) output)
             (return (fail build at (ObjectIdentity))))
           (match (git.git-object-decode-tree
             (object-format (& at.id))
@@ -636,13 +651,16 @@
                     child-scope
                     ;; The entry frame exports no references to its own
                     ;; path, admitted key, object record, or decoded subtree.
+                    ;; Unchecked only for the row and index stores through
+                    ;; `build`; the callbacks are checked where they run.
                     (unsafe
                       (visit-entry
                         build
                         current
                         handle
                         active
-                        source
+                        lookup
+                        digest
                         (& (array-ref tree.entries i)))))
                   (return false)))
               (when
@@ -664,7 +682,8 @@
   [parent : (& Position)]
   [parent-handle : collision.GitCollisionParent]
   [active : (&mut (Array git.GitObjectId 129))]
-  [source : (& Source)]
+  [lookup : (-> String i64 SourceResult)]
+  [digest : (-> String String)]
   [child : (& git.GitTreeEntry)]) : bool
   (let
     [name-size : i64 (string.string-length (& child.name))]
@@ -725,7 +744,7 @@
             [(DirectoryAdded _) 0]
             [(FileAdded)
               (if (preflight-lookup! build (& at))
-                (scoped-blob-length! build (& at) source)
+                (scoped-blob-length! build (& at) lookup digest)
                 -1)])]
         (when (< length 0) (return false))
         (in-arena
@@ -743,7 +762,7 @@
             (let
               [path : String (path-copy-at build at.index)]
               [next : Position (Position at path)]
-              (visit-tree build (& next) handle active source))]
+              (visit-tree build (& next) handle active lookup digest))]
           [_ true])))))
 
 (define (copy-kind [row : (& Entry)]) : inventory.GitInventoryKind
@@ -856,7 +875,8 @@
 (define (traverse-root!
   [build : (&mut Builder)]
   [root : (& git.GitObjectId)]
-  [source : (& Source)]) : bool
+  [lookup : (-> String i64 SourceResult)]
+  [digest : (-> String String)]) : bool
   (let
     [handle : collision.GitCollisionParent
       (collision.git-collision-root (& build.index))]
@@ -868,12 +888,13 @@
           ""))]
     [active : (Array git.GitObjectId 129) (make-array git.GitObjectId 129)]
     (in-arena build.arena (init-row-chunks! build))
-    (visit-tree build (& top) handle (&mut active) source)))
+    (visit-tree build (& top) handle (&mut active) lookup digest)))
 
 (define (build-plan
   [verified : (& binding git.GitVerifiedCommit)]
   [lim : Limits]
-  [source : (& Source)]) : ResultPlan
+  [lookup : (-> String i64 SourceResult)]
+  [digest : (-> String String)]) : ResultPlan
   (let
     [commit : (& binding git.GitObjectId) (git.git-verified-commit-id verified)]
     [root : (& binding git.GitObjectId) (git.git-verified-commit-tree verified)]
@@ -921,7 +942,7 @@
                       (__tl_make-array (__tl_dyn-array Entry) 0)
                       index
                       initial))]
-                (if (traverse-root! (&mut build) root source)
+                (if (traverse-root! (&mut build) root lookup digest)
                   (let
                     [used : collision.GitCollisionLimits
                       (collision.git-collision-usage (& build.index))]

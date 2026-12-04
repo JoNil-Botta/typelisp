@@ -1017,6 +1017,10 @@ file lint_manual_result.tl
   (Ok i64)
   (Err i64))
 
+(defenum Nested
+  (Ok ResultB)
+  (Err String))
+
 (defenum Pair
   (Ok i64 i64)
   (Err String))
@@ -1030,6 +1034,9 @@ file lint_manual_result.tl
 (define (parse-a [n : i64]) : ResultA
   (if (> n 0) (Ok n) (Err "negative")))
 
+(define (parse-nested [n : i64]) : Nested
+  (if (> n 0) (Nested.Ok (ResultB.Ok true)) (Nested.Err "negative")))
+
 (define (parse-pair [n : i64]) : Pair
   (Pair.Ok n n))
 
@@ -1038,8 +1045,8 @@ file lint_manual_result.tl
 (define (fail [_message : String]) : i64 -1)
 
 (define (tail-pass [n : i64]) : ResultB
-  (match (parse-a n)
-    [(Ok v) (Ok (> v 3))]
+  (match (parse-nested n)
+    [(Ok v) v]
     [(Err e) (Err e)]))
 
 (define (return-pass [n : i64]) : ResultB
@@ -1051,15 +1058,18 @@ file lint_manual_result.tl
     (Ok (> v 1))))
 
 (define (qualified-pass [n : i64]) : ResultB
-  (match (parse-a n)
-    [(ResultA.Ok v) (Ok (> v 3))]
-    [(ResultA.Err e) (ResultB.Err e)]))
+  (let
+    [v : i64
+      (match (parse-a n)
+        [(ResultA.Ok x) x]
+        [(ResultA.Err e) (return (ResultB.Err e))])]
+    (Ok (> v 3))))
 
 (define (lambda-pass [n : i64]) : i64
   (let
     [check (lambda ([k : i64]) : ResultB
-             (match (parse-a k)
-               [(Ok v) (Ok (> v 3))]
+             (match (parse-nested k)
+               [(Ok v) v]
                [(Err e) (Err e)]))]
     (match (check n)
       [(Ok _) 1]
@@ -1067,13 +1077,23 @@ file lint_manual_result.tl
 
 (define (macro-argument-pass [n : i64]) : ResultB
   (keep
-    (match (parse-a n)
-      [(Ok v) (Ok (> v 3))]
+    (match (parse-nested n)
+      [(Ok v) v]
       [(Err e) (Err e)])))
 
 (define (wildcard [n : i64]) : ResultB
   (match (parse-a n)
     [(Ok _) (Ok true)]
+    [(Err e) (Err e)]))
+
+(define (success-rebuilt [n : i64]) : ResultB
+  (match (parse-a n)
+    [(Ok v) (Ok (> v 3))]
+    [(Err e) (Err e)]))
+
+(define (success-constant [n : i64]) : ResultB
+  (match (parse-a n)
+    [(Ok v) (Ok true)]
     [(Err e) (Err e)]))
 
 (define (residual-mismatch [n : i64]) : ResultC
@@ -1089,8 +1109,8 @@ file lint_manual_result.tl
 (define (bound-then-finished [n : i64]) : ResultB
   (let
     [r : ResultB
-      (match (parse-a n)
-        [(Ok v) (Ok (> v 3))]
+      (match (parse-nested n)
+        [(Ok v) v]
         [(Err e) (Err e)])]
     (finish r)))
 
@@ -1106,9 +1126,12 @@ file lint_manual_result.tl
     [(Err e) (Err e)]))
 
 (define (crossed [n : i64] [other : String]) : ResultB
-  (match (parse-a n)
-    [(Ok v) (Ok (> v 3))]
-    [(Err e) (Err other)]))
+  (let
+    [v : i64
+      (match (parse-a n)
+        [(Ok x) x]
+        [(Err e) (return (Err other))])]
+    (Ok (> v 3))))
 
 (define (two-payload-success [n : i64]) : ResultB
   (match (parse-pair n)
@@ -1140,6 +1163,27 @@ file lint_manual_result_recovered.tl
 
 (define (main) : i64 0)
 end-file
+file lint_manual_result_foreach.tl
+(defenum ResultA
+  (Ok i64)
+  (Err String))
+
+(defenum ResultB
+  (Ok bool)
+  (Err String))
+
+(define (parse-a [n : i64]) : ResultA
+  (Ok n))
+
+(define (foreach-pass [n : i64]) : ResultB
+  (foreach ([i : i64 0 4])
+    (match (parse-a n)
+      [(Ok _) unit]
+      [(Err e) (return (Err e))]))
+  (Ok true))
+
+(define (main) : i64 0)
+end-file
 step lint-manual-result-propagation-off-by-default
 run lint "{{dir}}/lint_manual_result.tl" --format flat
 exit 0
@@ -1148,19 +1192,24 @@ stdout not-contains manual Result propagation
 step lint-manual-result-propagation-inventory
 run lint "{{dir}}/lint_manual_result.tl" --manual-result-propagation --format flat
 exit 0
-stdout contains lint_manual_result.tl:34:3: manual Result propagation: the match passes the residual through unchanged
-stdout contains lint_manual_result.tl:41:7: manual Result propagation: the match passes the residual through unchanged
-stdout contains lint_manual_result.tl:47:3: manual Result propagation: the match passes the residual through unchanged
-stdout contains lint_manual_result.tl:54:14: manual Result propagation: the match passes the residual through unchanged
+stdout contains lint_manual_result.tl:41:3: manual Result propagation: the match passes the residual through unchanged
+stdout contains lint_manual_result.tl:48:7: manual Result propagation: the match passes the residual through unchanged
+stdout contains lint_manual_result.tl:56:7: manual Result propagation: the match passes the residual through unchanged
+stdout contains lint_manual_result.tl:64:14: manual Result propagation: the match passes the residual through unchanged
 stdout count = 4 manual Result propagation
-stderr contains manual-result-propagation: files 1 candidates 14 findings 4 extra-arms 1 missing-fact 0 macro-generated 0 unreliable 0 early-exit-forbidden 0 incompatible 3 option-carrier 1 variant-mismatch 0 transformed-residual 1 wildcard-payload 1 success-shape 0 residual-constructor 0 binder-mismatch 1 not-returned 2
+stderr contains manual-result-propagation: files 1 candidates 16 findings 4 extra-arms 1 missing-fact 0 macro-generated 0 unreliable 0 early-exit-forbidden 0 incompatible 3 option-carrier 1 variant-mismatch 0 transformed-residual 1 wildcard-payload 1 success-shape 2 residual-constructor 0 binder-mismatch 1 not-returned 2
 stderr count = 1 ^manual-result-propagation: 
 step lint-manual-result-propagation-check
 run lint "{{dir}}/lint_manual_result.tl" --manual-result-propagation --format flat --check
 exit nonzero
-stdout contains lint_manual_result.tl:34:3: manual Result propagation
+stdout contains lint_manual_result.tl:41:3: manual Result propagation
 step lint-manual-result-propagation-recovered
 run lint "{{dir}}/lint_manual_result_recovered.tl" --manual-result-propagation --format flat
 exit 0
 stdout not-contains manual Result propagation
 stderr contains manual-result-propagation: files 1 candidates 1 findings 0 extra-arms 0 missing-fact 1
+step lint-manual-result-propagation-foreach
+run lint "{{dir}}/lint_manual_result_foreach.tl" --manual-result-propagation --format flat
+exit 0
+stdout not-contains manual Result propagation
+stderr contains manual-result-propagation: files 1 candidates 1 findings 0 extra-arms 0 missing-fact 0 macro-generated 0 unreliable 0 early-exit-forbidden 1 

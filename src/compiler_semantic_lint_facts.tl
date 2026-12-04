@@ -35,12 +35,13 @@
   (Result)
   (Option))
 
-;; One side of a compatible `tc-try-query`: the carrier kind and the resolved
-;; success and residual variant spellings of its enum.
+;; One side of a compatible `tc-try-query`: the carrier kind and the intern ids
+;; of its enum's resolved success and residual variant spellings. The ids are
+;; valid only while the snapshot consumer runs; read them with `intern-str`.
 (defstruct CompilerSemanticTryCarrier
   (kind CompilerSemanticTryCarrierKind)
-  (success-variant String)
-  (residual-variant String))
+  (success-variant i64)
+  (residual-variant i64))
 
 ;; `Compatible` carries the operand carrier, then the enclosing carrier.
 (defenum CompilerSemanticTryFact
@@ -118,22 +119,11 @@
   (must-use CompilerSemanticMustUse)
   (must-use-type String))
 
-(define (clone-compiler-semantic-try-carrier
-  [carrier : (& CompilerSemanticTryCarrier)]) : CompilerSemanticTryCarrier
-  (CompilerSemanticTryCarrier
-    (match (& carrier.kind)
-      [(Result) CompilerSemanticTryCarrierKind.Result]
-      [(Option) CompilerSemanticTryCarrierKind.Option])
-    (string.copy (& carrier.success-variant))
-    (string.copy (& carrier.residual-variant))))
-
 (define (clone-compiler-semantic-try-fact [fact : (& CompilerSemanticTryFact)]) : CompilerSemanticTryFact
   (match fact
     [(CompilerSemanticTryFact.NotTry) CompilerSemanticTryFact.NotTry]
     [(CompilerSemanticTryFact.Compatible operand enclosing)
-      (CompilerSemanticTryFact.Compatible
-        (clone-compiler-semantic-try-carrier operand)
-        (clone-compiler-semantic-try-carrier enclosing))]
+      (CompilerSemanticTryFact.Compatible operand enclosing)]
     [(CompilerSemanticTryFact.Incompatible text)
       (CompilerSemanticTryFact.Incompatible (string.copy text))]
     [(CompilerSemanticTryFact.Missing) CompilerSemanticTryFact.Missing]))
@@ -1212,8 +1202,8 @@
         (match kind
           [(tc.TcTryKind.TcTryResult) CompilerSemanticTryCarrierKind.Result]
           [(tc.TcTryKind.TcTryOption) CompilerSemanticTryCarrierKind.Option])
-        (string.copy (ci.intern-str success))
-        (string.copy (ci.intern-str residual)))]))
+        success
+        residual)]))
 
 ;; The shared `tc-try-query` for `operand` against the enclosing return type.
 (define (compiler-semantic-fact-operand-try-query
@@ -1919,10 +1909,12 @@
                 (and
                   (not dependent)
                   (compiler-semantic-fact-marked-type? ctx (& result)))
-                (compiler-semantic-fact-in-propagation-range?
-                  (& data.propagation-ranges)
-                  ctx
-                  expression))
+                (and
+                  data.propagation-facts
+                  (compiler-semantic-fact-in-propagation-range?
+                    (& data.propagation-ranges)
+                    ctx
+                    expression)))
                 (compiler-semantic-fact-recorder-expression!
                   recorder
                   ctx

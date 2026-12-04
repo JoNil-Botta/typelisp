@@ -24,14 +24,13 @@
   (Wildcard)
   (Other))
 
-;; One arm. `pattern` covers the source between the previous sibling and the
-;; body, which is where the arm's pattern binder is declared. A pass-through
-;; arm's body is `(W x)` or `(return (W x))` with `x` a variable; `own-binder`
-;; holds when `x` is spelled as the arm's own single binder.
+;; One arm. A pass-through arm's body is `(W x)` or `(return (W x))` with `x` a
+;; variable; `own-binder` holds when `x` is spelled as the arm's own single
+;; binder. `bare-binder` holds when the body is exactly that binder.
 (defstruct ManualResultArm
   (variant String)
   (binder ManualResultBinder)
-  (pattern ast.AstSourceSpan)
+  (bare-binder bool)
   (pass-through bool)
   (own-binder bool)
   (constructor String)
@@ -52,10 +51,46 @@
 
 (defstruct ManualResultScan
   (enabled bool)
-  (candidates (__tl_dyn-array ManualResultCandidate))
-  (count i64))
+  (candidates (__tl_dyn-array ManualResultCandidate)))
 
-;; Rejection categories, in the fixed order of the summary line.
+;; A candidate's verdict: accepted, or one rejection category.
+(defenum ManualResultVerdict
+  (Accepted)
+  (ExtraArms)
+  (MissingFact)
+  (MacroGenerated)
+  (Unreliable)
+  (EarlyExitForbidden)
+  (Incompatible)
+  (OptionCarrier)
+  (VariantMismatch)
+  (TransformedResidual)
+  (WildcardPayload)
+  (SuccessShape)
+  (ResidualConstructor)
+  (BinderMismatch)
+  (NotReturned))
+
+;; The summary position of a rejection category, or -1 when accepted.
+(define (manual-result-category-index [verdict : (& ManualResultVerdict)]) : i64
+  (match verdict
+    [(Accepted) -1]
+    [(ExtraArms) 0]
+    [(MissingFact) 1]
+    [(MacroGenerated) 2]
+    [(Unreliable) 3]
+    [(EarlyExitForbidden) 4]
+    [(Incompatible) 5]
+    [(OptionCarrier) 6]
+    [(VariantMismatch) 7]
+    [(TransformedResidual) 8]
+    [(WildcardPayload) 9]
+    [(SuccessShape) 10]
+    [(ResidualConstructor) 11]
+    [(BinderMismatch) 12]
+    [(NotReturned) 13]))
+
+;; Rejection category names, in the fixed order of the summary line.
 (define manual-result-category-names : (__tl_dyn-array String)
   (__tl_make-array
     "extra-arms"
@@ -74,8 +109,6 @@
     "not-returned"))
 (define manual-result-category-count : i64
   14)
-(define manual-result-accepted : i64
-  -1)
 (define manual-result-rejections : (__tl_dyn-array i64)
   (__tl_make-array i64 14))
 (define manual-result-candidate-total : i64
@@ -124,7 +157,7 @@
   (manual-result-reset-summary!))
 
 (define (manual-result-scan-disabled) : ManualResultScan
-  (ManualResultScan false (__tl_make-array ManualResultCandidate 0) 0))
+  (ManualResultScan false (__tl_make-array ManualResultCandidate 0)))
 
 (define (manual-result-no-span) : ast.AstSourceSpan
   (ast.ast-source-span 0 0 0 0))
@@ -207,24 +240,15 @@
         [_ false])]
     [_ false]))
 
-(define (manual-result-arm
-  [arms : (& ast.AstMatchArmList)]
-  [index : i64]
-  [previous : i64]) : ManualResultArm
+(define (manual-result-arm [arms : (& ast.AstMatchArmList)] [index : i64]) : ManualResultArm
   (match (ast.ast-match-arm-list-get arms index (ast.ast-match-arm-fallback))
     [(Arm pattern body)
       (let
-        [before : ast.AstSourceSpan (manual-result-span previous)]
-        [body-span : ast.AstSourceSpan (manual-result-span body)]
         [arm : ManualResultArm
           (ManualResultArm
             (manual-result-variant (& pattern))
             (manual-result-binder (& pattern))
-            (ast.AstSourceSpan
-              before.end-line
-              before.end-col
-              body-span.start-line
-              body-span.start-col)
+            false
             false
             false
             ""
@@ -238,6 +262,12 @@
             [_ ""])]
         (when
           (not (string.eq (& binder) ""))
+          (set!
+            arm.bare-binder
+            (match (manual-result-unspan body)
+              [(ast.AstExpr.Var name)
+                (string.eq (ci.intern-str name) (& binder))]
+              [_ false]))
           (let
             [direct : bool
               (manual-result-reconstruction body (& binder) false (&mut arm))]
@@ -255,55 +285,10 @@
             unit))
         arm)]))
 
-(define (manual-result-arm-body [arms : (& ast.AstMatchArmList)] [index : i64]) : i64
-  (match (ast.ast-match-arm-list-get arms index (ast.ast-match-arm-fallback))
-    [(Arm _ body) body]))
-
 (define (manual-result-scan-add!
   [scan : (&mut ManualResultScan)]
   [candidate : ManualResultCandidate]) : unit
-  (when
-    (>= scan.count (array-length scan.candidates))
-    (let
-      [next : (__tl_dyn-array ManualResultCandidate)
-        (__tl_make-array
-          ManualResultCandidate
-          (+ 8 (* 2 (array-length scan.candidates))))]
-      (for [index (iterator.range 0 scan.count)]
-        (set!
-          (array-ref next index)
-          (replace!
-            (array-ref scan.candidates index)
-            (ManualResultCandidate
-              (manual-result-no-span)
-              (manual-result-no-span)
-              0
-              false
-              (ManualResultArm
-                ""
-                ManualResultBinder.Other
-                (manual-result-no-span)
-                false
-                false
-                ""
-                (manual-result-no-span)
-                (manual-result-no-span)
-                (manual-result-no-span)
-                false)
-              (ManualResultArm
-                ""
-                ManualResultBinder.Other
-                (manual-result-no-span)
-                false
-                false
-                ""
-                (manual-result-no-span)
-                (manual-result-no-span)
-                (manual-result-no-span)
-                false)))))
-      (set! scan.candidates next)))
-  (set! (array-ref scan.candidates scan.count) candidate)
-  (+= scan.count 1))
+  (__tl_array-push! scan.candidates candidate))
 
 ;; A candidate is any match with at least two arms and a pass-through arm.
 (define (manual-result-scan-match!
@@ -315,16 +300,12 @@
   (when
     (>= arms.len 2)
     (let
-      [first : ManualResultArm (manual-result-arm arms 0 scrutinee)]
-      [second : ManualResultArm
-        (manual-result-arm arms 1 (manual-result-arm-body arms 0))]
+      [first : ManualResultArm (manual-result-arm arms 0)]
+      [second : ManualResultArm (manual-result-arm arms 1)]
       [pass-through : bool (or first.pass-through second.pass-through)]
       (for [index (iterator.range 2 arms.len)]
         (when
-          (manual-result-arm
-            arms
-            index
-            (manual-result-arm-body arms (- index 1))).pass-through
+          (manual-result-arm arms index).pass-through
           (set! pass-through true)))
       (when
         pass-through
@@ -413,7 +394,7 @@
   (let
     [_active : unit (set! manual-result-summary-active true)]
     [scan : ManualResultScan
-      (ManualResultScan true (__tl_make-array ManualResultCandidate 0) 0)]
+      (ManualResultScan true (__tl_make-array ManualResultCandidate 0))]
     (match program
       [(Program decls-box)
         (manual-result-scan-decls! (&mut scan) (& (deref decls-box)))])
@@ -422,50 +403,33 @@
 ;; The candidate matches as sorted, disjoint packed source ranges `[start end
 ;; ...]`. The semantic recorder records every expression starting inside one,
 ;; so the snapshot describes the candidates without recording the whole file.
+;; The scan adds candidates in preorder over source-ordered children, so their
+;; starts are already sorted and a nested match lies inside its parent's range.
+;; An out-of-order start could only lose facts (the candidate is then rejected
+;; as missing-fact); it never adds a finding.
 (define (manual-result-ranges [scan : (& ManualResultScan)]) : (__tl_dyn-array
     i64)
   (let
-    [starts : (__tl_dyn-array i64) (__tl_make-array i64 scan.count)]
-    [ends : (__tl_dyn-array i64) (__tl_make-array i64 scan.count)]
-    [count : i64 0]
-    (for [candidate (iterator.range 0 scan.count)]
+    [ranges : (__tl_dyn-array i64) (__tl_make-array i64 0)]
+    (for [candidate (iterator.range 0 (array-length scan.candidates))]
       (let
         [span : ast.AstSourceSpan
           (manual-result-slot-span (& (array-ref scan.candidates candidate)) 0)]
         [start : i64 (manual-result-pack span.start-line span.start-col)]
         [end : i64 (manual-result-pack span.end-line span.end-col)]
-        [at : i64 count]
+        [previous-end : i64 (- (array-length ranges) 1)]
         (when
           (> span.start-line 0)
-          ;; Insertion sort by start: candidates are few and mostly ordered.
-          (while (and (> at 0) (> (array-ref starts (- at 1)) start))
-            (set! (array-ref starts at) (array-ref starts (- at 1)))
-            (set! (array-ref ends at) (array-ref ends (- at 1)))
-            (-= at 1))
-          (set! (array-ref starts at) start)
-          (set! (array-ref ends at) end)
-          (+= count 1))))
-    (let
-      [ranges : (__tl_dyn-array i64) (__tl_make-array i64 (* 2 count))]
-      [merged : i64 0]
-      (for [index (iterator.range 0 count)]
-        (if (and
-          (> merged 0)
-          (<= (array-ref starts index) (array-ref ranges (- (* 2 merged) 1))))
-          (when
-            (> (array-ref ends index) (array-ref ranges (- (* 2 merged) 1)))
-            (set! (array-ref ranges (- (* 2 merged) 1)) (array-ref ends index)))
-          (begin
-            (set! (array-ref ranges (* 2 merged)) (array-ref starts index))
-            (set! (array-ref ranges (+ (* 2 merged) 1)) (array-ref ends index))
-            (+= merged 1))))
-      (if (= merged count)
-        ranges
-        (let
-          [compact : (__tl_dyn-array i64) (__tl_make-array i64 (* 2 merged))]
-          (for [index (iterator.range 0 (* 2 merged))]
-            (set! (array-ref compact index) (array-ref ranges index)))
-          compact)))))
+          (if (and
+            (>= previous-end 0)
+            (<= start (array-ref ranges previous-end)))
+            (when
+              (> end (array-ref ranges previous-end))
+              (set! (array-ref ranges previous-end) end))
+            (begin
+              (__tl_array-push! ranges start)
+              (__tl_array-push! ranges end))))))
+    ranges))
 
 ;; Span join keys: each candidate needs eight facts.
 (define manual-result-slots : i64
@@ -514,7 +478,7 @@
   [scan : (& ManualResultScan)]) : (__tl_dyn-array i64)
   (with-scratch
     (let
-      [slot-count : i64 (* manual-result-slots scan.count)]
+      [slot-count : i64 (* manual-result-slots (array-length scan.candidates))]
       [best : (__tl_dyn-array i64) (__tl_make-array i64 slot-count)]
       [scores : (__tl_dyn-array i64) (__tl_make-array i64 slot-count)]
       [chain : (__tl_dyn-array i64) (__tl_make-array i64 slot-count)]
@@ -589,30 +553,6 @@
     [(or (Source) (MacroArgument)) true]
     [_ false]))
 
-(define (manual-result-span-before-or-at?
-  [line : i32]
-  [col : i32]
-  [end-line : i32]
-  [end-col : i32]) : bool
-  (<= (manual-result-pack line col) (manual-result-pack end-line end-col)))
-
-;; The binder's declaring token lies in the arm's pattern region.
-(define (manual-result-declared-in?
-  [identity : (& facts.CompilerSemanticFactIdentity)]
-  [region : (& ast.AstSourceSpan)]) : bool
-  (and
-    (> identity.span.start-line 0)
-    (manual-result-span-before-or-at?
-      region.start-line
-      region.start-col
-      identity.span.start-line
-      identity.span.start-col)
-    (manual-result-span-before-or-at?
-      identity.span.end-line
-      identity.span.end-col
-      region.end-line
-      region.end-col)))
-
 (define (manual-result-identity-local?
   [identity : (& facts.CompilerSemanticFactIdentity)]) : bool
   (match (& identity.kind)
@@ -632,7 +572,7 @@
   [match-fact : (& facts.CompilerSemanticExpressionFact)]
   [residual : (& ManualResultArm)]
   [call-slot : i64]
-  [enclosing : (& facts.CompilerSemanticTryCarrier)]) : i64
+  [enclosing : (& facts.CompilerSemanticTryCarrier)]) : ManualResultVerdict
   (let
     [return-declaration : i64
       (match (facts.compiler-semantic-facts-function-at
@@ -642,17 +582,17 @@
           function.return-type.nominal.declaration]
         [(facts.CompilerSemanticFunctionLookup.Missing) -1])]
     (match (manual-result-fact snapshot indices candidate call-slot)
-      [(Missing) 1]
+      [(Missing) ManualResultVerdict.MissingFact]
       [(Found call)
         (match (manual-result-fact snapshot indices candidate (+ call-slot 1))
-          [(Missing) 1]
+          [(Missing) ManualResultVerdict.MissingFact]
           [(Found argument)
             (match (manual-result-fact
               snapshot
               indices
               candidate
               (+ call-slot 2))
-              [(Missing) 1]
+              [(Missing) ManualResultVerdict.MissingFact]
               [(Found callee)
                 (cond
                   [(not
@@ -660,7 +600,7 @@
                         (manual-result-reliable? (& call))
                         (manual-result-reliable? (& argument))
                         (manual-result-reliable? (& callee))))
-                    3]
+                    ManualResultVerdict.Unreliable]
                   [(not
                       (and
                         (>= return-declaration 0)
@@ -674,30 +614,12 @@
                             (& callee.resolved-value)))
                         (string.eq
                           (& residual.constructor)
-                          (& enclosing.residual-variant))))
-                    11]
+                          (ci.intern-str enclosing.residual-variant))))
+                    ManualResultVerdict.ResidualConstructor]
                   ;; The argument is lexically the arm's own binder: a
                   ;; variable pattern always binds, and the body is the bare
                   ;; constructor call, so nothing can shadow it in between.
-                  ;; Any resolved identity must still be that binding.
-                  [(not
-                      (and
-                        residual.own-binder
-                        (match (& argument.resolved-value.kind)
-                          [(None) true]
-                          [(Local)
-                            (and
-                              (match (& residual.binder)
-                                [(Plain binder)
-                                  (string.eq
-                                    (& argument.resolved-value.name)
-                                    binder)]
-                                [_ false])
-                              (manual-result-declared-in?
-                                (& argument.resolved-value)
-                                (& residual.pattern)))]
-                          [_ false])))
-                    12]
+                  [(not residual.own-binder) ManualResultVerdict.BinderMismatch]
                   [(not
                       (or
                         residual.explicit-return
@@ -705,8 +627,8 @@
                         (match (& match-fact.value-use)
                           [(Returned) true]
                           [_ false])))
-                    13]
-                  [else manual-result-accepted])])])])))
+                    ManualResultVerdict.NotReturned]
+                  [else ManualResultVerdict.Accepted])])])])))
 
 (define (manual-result-classify-arms
   [snapshot : (& facts.CompilerSemanticFacts)]
@@ -718,26 +640,28 @@
   [enclosing : (& facts.CompilerSemanticTryCarrier)]
   [residual : (& ManualResultArm)]
   [success : (& ManualResultArm)]
-  [call-slot : i64]) : i64
+  [call-slot : i64]) : ManualResultVerdict
   (cond
     [(match (& operand.kind)
         [(Option) true]
         [(Result) false])
-      6]
+      ManualResultVerdict.OptionCarrier]
     [(not
         (and
-          (string.eq (& residual.variant) (& operand.residual-variant))
-          (string.eq (& success.variant) (& operand.success-variant))))
-      7]
-    [(not residual.pass-through) 8]
+          (string.eq
+            (& residual.variant)
+            (ci.intern-str operand.residual-variant))
+          (string.eq
+            (& success.variant)
+            (ci.intern-str operand.success-variant))))
+      ManualResultVerdict.VariantMismatch]
+    [(not residual.pass-through) ManualResultVerdict.TransformedResidual]
     [(match (& success.binder)
         [(Wildcard) true]
         [_ false])
-      9]
-    [(match (& success.binder)
-        [(Plain _) false]
-        [_ true])
-      10]
+      ManualResultVerdict.WildcardPayload]
+    ;; The success arm continues with exactly its binder's value.
+    [(not success.bare-binder) ManualResultVerdict.SuccessShape]
     [else
       (manual-result-classify-residual
         snapshot
@@ -749,36 +673,38 @@
         call-slot
         enclosing)]))
 
-;; The rejection category of one candidate, or `manual-result-accepted`.
+;; The verdict for one candidate.
 (define (manual-result-classify
   [snapshot : (& facts.CompilerSemanticFacts)]
   [indices : (& (__tl_dyn-array i64))]
   [candidate-index : i64]
-  [candidate : (& ManualResultCandidate)]) : i64
+  [candidate : (& ManualResultCandidate)]) : ManualResultVerdict
   (if (> candidate.arm-count 2)
-    0
+    ManualResultVerdict.ExtraArms
     (match (manual-result-fact snapshot indices candidate-index 0)
-      [(Missing) 1]
+      [(Missing) ManualResultVerdict.MissingFact]
       [(Found match-fact)
         (match (manual-result-fact snapshot indices candidate-index 1)
-          [(Missing) 1]
+          [(Missing) ManualResultVerdict.MissingFact]
           [(Found scrutinee)
             (cond
-              [(not (manual-result-editable? (& match-fact))) 2]
+              [(not (manual-result-editable? (& match-fact)))
+                ManualResultVerdict.MacroGenerated]
               [(not
                   (and
                     (manual-result-reliable? (& match-fact))
                     (manual-result-reliable? (& scrutinee))))
-                3]
-              [(not match-fact.early-exit-allowed) 4]
+                ManualResultVerdict.Unreliable]
+              [(not match-fact.early-exit-allowed)
+                ManualResultVerdict.EarlyExitForbidden]
               [else
                 (match (& match-fact.try-fact)
-                  [(Incompatible _) 5]
-                  [(or (NotTry) (Missing)) 1]
+                  [(Incompatible _) ManualResultVerdict.Incompatible]
+                  [(or (NotTry) (Missing)) ManualResultVerdict.MissingFact]
                   [(Compatible operand enclosing)
                     (if (string.eq
                       (& candidate.first.variant)
-                      (& operand.residual-variant))
+                      (ci.intern-str operand.residual-variant))
                       (manual-result-classify-arms
                         snapshot
                         indices
@@ -825,23 +751,25 @@
   [scan : (& ManualResultScan)]
   [findings : lint_core.LintFindings]) : lint_core.LintFindings
   (+= manual-result-file-total 1)
-  (+= manual-result-candidate-total scan.count)
-  (if (= scan.count 0)
+  (+= manual-result-candidate-total (array-length scan.candidates))
+  (if (= (array-length scan.candidates) 0)
     findings
     (let
       [indices : (__tl_dyn-array i64)
         (manual-result-fact-indices snapshot path scan)]
       [out : lint_core.LintFindings findings]
-      (for [index (iterator.range 0 scan.count)]
+      (for [index (iterator.range 0 (array-length scan.candidates))]
         (let
           [category : i64
-            (with-scratch
-              (manual-result-classify
-                snapshot
-                (& indices)
-                index
-                (& (array-ref scan.candidates index))))]
-          (if (= category manual-result-accepted)
+            (manual-result-category-index
+              (&
+                (with-scratch
+                  (manual-result-classify
+                    snapshot
+                    (& indices)
+                    index
+                    (& (array-ref scan.candidates index))))))]
+          (if (< category 0)
             (begin
               (+= manual-result-finding-total 1)
               (set!

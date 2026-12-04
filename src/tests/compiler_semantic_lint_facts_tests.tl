@@ -8,6 +8,7 @@
 (import (vector.vector String) as roots)
 (import compiler_check_core as check)
 (import compiler_semantic_lint_facts as facts)
+(import compiler_intern as ci)
 (import compiler_typecheck_core as tc)
 (import compiler_typecheck_api as tc_api)
 (import compiler_load as load)
@@ -641,9 +642,9 @@
                 (match (& operand.kind)
                   [(Result) true]
                   [(Option) false])
-                (string.eq (& operand.success-variant) "Ok")
-                (string.eq (& operand.residual-variant) "Err")
-                (string.eq (& enclosing.residual-variant) "Err"))
+                (string.eq (ci.intern-str operand.success-variant) "Ok")
+                (string.eq (ci.intern-str operand.residual-variant) "Err")
+                (string.eq (ci.intern-str enclosing.residual-variant) "Err"))
               (+= semantic-facts-test-result-carriers 1))]
           [_ unit])]
       [(facts.CompilerSemanticFactLookup.Missing) unit])))

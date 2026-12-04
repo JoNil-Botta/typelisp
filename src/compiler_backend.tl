@@ -2354,7 +2354,7 @@
     [else (compiler-backend-emit-instr-with-bound ctx fallthrough instr)]))
 
 (define (compiler-backend-emit-instr-with-shift-bound
-  [ctx : (& ctx be_state.CompilerBackendEmissionContext)]
+  [ctx : be_state.CompilerBackendEmissionContext]
   [fallthrough : be_state.CompilerBackendMaybeLabel]
   [instr : compiler_ir_types.CompilerIrInstr]) : be_state.ResultCompilerBackend
   (match ctx
@@ -2371,10 +2371,7 @@
               function-state
               (& instr)))]
         [result : be_state.ResultCompilerBackend
-          (compiler-backend-emit-instr-with-bound
-            (owned_view.compiler-owned-reference-shared-view ctx)
-            fallthrough
-            instr)]
+          (compiler-backend-emit-instr-with-bound ctx fallthrough instr)]
         (compiler-backend-set-shift-count-bound! function-state saved)
         result)]))
 
@@ -4035,7 +4032,7 @@
       (let
         [location : String
           (be_scalar.compiler-backend-debug-instr-location
-            (owned_view.compiler-owned-reference-shared-view ctx)
+            ctx
             (be_state.compiler-backend-global-shared-view instr))]
         (if (> (string.string-length location) 0)
           (be_state.compiler-backend-asm-append out location)
@@ -4055,7 +4052,7 @@
             index)])]))
 
 (define (compiler-backend-emit-instrs-normal
-  [ctx : (& ctx be_state.CompilerBackendEmissionContext)]
+  [ctx : be_state.CompilerBackendEmissionContext]
   [fallthrough : be_state.CompilerBackendMaybeLabel]
   [instr : compiler_ir_types.CompilerIrInstr]
   [instrs : (& instrs compiler_ir_types.CompilerIrInstrSeq)]
@@ -4065,7 +4062,7 @@
     [head
       (try
         (compiler-backend-emit-instr
-          (owned_view.compiler-owned-reference-shared-view ctx)
+          (be_state.compiler-backend-global-shared-view ctx)
           (if (< index instrs.len)
             (No)
             fallthrough)
@@ -8317,7 +8314,7 @@
                 (Normal)
                 index))))))
     (compiler-backend-emit-instrs-normal
-      (& (be_state.compiler-backend-global-shared-view ctx))
+      (be_state.compiler-backend-global-shared-view ctx)
       fallthrough
       instr
       instrs
@@ -13230,9 +13227,7 @@
               (begin
                 (let
                   [location : String
-                    (be_scalar.compiler-backend-debug-instr-location
-                      (be_state.compiler-backend-global-shared-view ctx)
-                      instr)]
+                    (be_scalar.compiler-backend-debug-instr-location ctx instr)]
                   (if (> (string.string-length location) 0)
                     (be_state.compiler-backend-asm-append out location)
                     unit))
@@ -13755,7 +13750,7 @@
     (be_state.compiler-backend-mode-sse2? backend-mode)))
 
 (define (compiler-backend-emit-instrs-loop
-  [ctx : (& ctx be_state.CompilerBackendEmissionContext)]
+  [ctx : be_state.CompilerBackendEmissionContext]
   [fallthrough : be_state.CompilerBackendMaybeLabel]
   [instrs : compiler_ir_types.CompilerIrInstrSeq]
   [index : i64]
@@ -13818,7 +13813,7 @@
                           instrs
                           current-index)]
                       (be_scalar.compiler-backend-runtime-abort-site-install!
-                        (owned_view.compiler-owned-reference-shared-view ctx)
+                        (be_state.compiler-backend-global-shared-view ctx)
                         instr)
                       (match instr
                         [(BinOp _ op _ _ _)
@@ -13834,14 +13829,14 @@
                     current-mode)
                     [(Normal)
                       (compiler-backend-emit-instrs-divmod-polish-step
-                        (owned_view.compiler-owned-reference-shared-view ctx)
+                        (be_state.compiler-backend-global-shared-view ctx)
                         fallthrough
                         (be_state.compiler-backend-global-shared-view instrs)
                         current-index
                         out)]
                     [(Rax rax-var rax-ty)
                       (compiler-backend-emit-instrs-with-rax-step
-                        (owned_view.compiler-owned-reference-shared-view ctx)
+                        (be_state.compiler-backend-global-shared-view ctx)
                         rax-var
                         rax-ty
                         (& instrs)
@@ -13849,7 +13844,7 @@
                         out)]
                     [(CallRax rax-var rax-ty)
                       (compiler-backend-emit-instrs-with-call-rax-step
-                        ctx
+                        (& ctx)
                         fallthrough
                         rax-var
                         rax-ty
@@ -13900,12 +13895,12 @@
   [instrs : compiler_ir_types.CompilerIrInstrSeq]
   [index : i64]
   [out : (&mut out be_state.CompilerBackendAsmBuf)]) : be_state.ResultCompilerBackend
-  (compiler-backend-emit-instrs-loop (& ctx) fallthrough instrs index out))
+  (compiler-backend-emit-instrs-loop ctx fallthrough instrs index out))
 
 (define (compiler-backend-emit-block
-  [ctx : (&mut ctx be_state.CompilerBackendEmissionContext)]
+  [ctx : be_state.CompilerBackendEmissionContext]
   [function-state : be_state.CompilerBackendFunctionState]
-  [symbol : String]
+  [symbol : (& symbol str)]
   [block : compiler_ir_types.CompilerIrBlock]
   [predcount : (& predcount backend_label_i64_map.Map)]
   [fallthrough : be_state.CompilerBackendMaybeLabel]
@@ -13954,13 +13949,10 @@
             (> (string.string-length pre-injection) 0)
             (> (string.string-length post-injection) 0)))
         (be_state.compiler-backend-asm-append out pre-injection)
-        (be_state.compiler-backend-asm-append5
+        (be_state.compiler-backend-asm-append-block-label!
           out
-          ".L"
           symbol
-          "_"
-          (compiler_ir_types.compiler-ir-label-text label)
-          ":\n")
+          (compiler_ir_types.compiler-ir-label-text label))
         (be_state.compiler-backend-asm-append out post-injection)
         (compiler-backend-emit-instrs-loop ctx fallthrough instrs 0 out))]))
 
@@ -14007,6 +13999,10 @@
         blocks
         0
         (backend_label_i64_map.with-capacity 64))]
+    ;; Every block label of this function shares one assembly-safe spelling.
+    [symbol : String
+      (be_operand.compiler-backend-asm-safe-symbol
+        (be_state.compiler-backend-global-shared-view ctx.function))]
     (for [index
       (iterator.range 0 (compiler_ir_types.compiler-ir-block-seq-count blocks))]
       (let
@@ -14040,10 +14036,9 @@
             [_
               (try
                 (compiler-backend-emit-block
-                  (&mut ctx)
+                  (be_state.compiler-backend-global-shared-view ctx)
                   function-state
-                  (be_operand.compiler-backend-asm-safe-symbol
-                    (be_state.compiler-backend-global-shared-view ctx.function))
+                  symbol
                   block
                   (& predcount)
                   (compiler-backend-next-block-label-seq blocks (+ index 1))

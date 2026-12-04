@@ -90724,11 +90724,16 @@ inl.entry.0.cont:
 ;;
 ;; A two-lane u32 array is reserved in the entry block, written there, updated
 ;; in a counted loop at literal lanes, and read back after the loop at a
-;; computed lane -- the read that keeps aggregate_split off it. `shape`:
+;; computed lane -- the read that keeps aggregate_split off it. The loop has a
+;; second exit, the `yes` arm of the body's branch to `early`, and `exit` joins
+;; the two exit paths with a phi. `shape`:
 ;;   0  POSITIVE: the loop is promoted
 ;;   1  NEGATIVE: the loop calls out
 ;;   2  NEGATIVE: the array's address is passed to a call (escapes)
 ;;   3  NEGATIVE: the loop reads the array at a computed lane
+;;   4  NEGATIVE: the loop reads and writes a u8 at the u32 lane's offset
+;;   5  NEGATIVE: the loop reads and writes a u8 inside the u32 lane
+;;   6  NEGATIVE: the closure runs through a reassigned parameter
 (define (opt-promote-phi
   [a : ir.CompilerIrValue]
   [la : String]
@@ -90744,7 +90749,15 @@ inl.entry.0.cont:
         (& (ir.compiler-ir-phi-input-seq-empty))))))
 
 (define (opt-promote-fixture [shape : i64]) : ir.CompilerIrFunction
-  (opt-agsplit-function
+  (Function
+    (opt-test-symbol "main")
+    (if (= shape 6)
+      (ir.compiler-ir-param-seq-prepend
+        (Param "p" (I64) 28)
+        (ir.compiler-ir-param-seq-empty))
+      (ir.compiler-ir-param-seq-empty))
+    (I64)
+    31
     (ir.compiler-ir-blocks
       (opt-agsplit-block
         "entry"
@@ -90764,6 +90777,9 @@ inl.entry.0.cont:
               (One (Var 3))
               (I64))
             (ir.CompilerIrInstr.Mov 17 (I64 0) (I64)))
+          (if (= shape 6)
+            (ir.CompilerIrInstr.Mov 28 (Var 3) (I64))
+            (ir.CompilerIrInstr.Mov 28 (I64 0) (I64)))
           (ir.CompilerIrInstr.Jump (ir.compiler-ir-label "pre"))))
       (opt-agsplit-block
         "pre"
@@ -90784,8 +90800,29 @@ inl.entry.0.cont:
       (opt-agsplit-block
         "body"
         (opt-test-instrs
-          (ir.CompilerIrInstr.Gep 8 (Var 3) (I64 0) (U32))
+          (ir.CompilerIrInstr.Gep
+            8
+            (if (= shape 6)
+              (Var 28)
+              (Var 3))
+            (I64 0)
+            (U32))
           (ir.CompilerIrInstr.Load 9 (Var 8) (U32))
+          (if (or (= shape 4) (= shape 5))
+            (ir.CompilerIrInstr.Gep
+              24
+              (Var 3)
+              (if (= shape 4)
+                (I64 0)
+                (I64 1))
+              (U8))
+            (ir.CompilerIrInstr.Mov 24 (I64 0) (I64)))
+          (if (or (= shape 4) (= shape 5))
+            (ir.CompilerIrInstr.Load 25 (Var 24) (U8))
+            (ir.CompilerIrInstr.Mov 25 (I64 0) (I64)))
+          (if (or (= shape 4) (= shape 5))
+            (ir.CompilerIrInstr.StorePtr (Var 24) (Var 25) (U8))
+            (ir.CompilerIrInstr.Mov 25 (Var 25) (I64)))
           (ir.CompilerIrInstr.BinOp 16 BitAnd (Var 6) (I64 1) (I64))
           (ir.CompilerIrInstr.Gep
             10
@@ -90806,10 +90843,22 @@ inl.entry.0.cont:
               (I64))
             (ir.CompilerIrInstr.Mov 18 (I64 0) (I64)))
           (ir.CompilerIrInstr.BinOp 13 Add (Var 6) (I64 1) (I64))
-          (ir.CompilerIrInstr.Jump (ir.compiler-ir-label "head"))))
+          (ir.CompilerIrInstr.BinOp 26 Lt (I64 2) (Var 13) (I64))
+          (ir.CompilerIrInstr.Branch
+            (Var 26)
+            (ir.compiler-ir-label "early")
+            (ir.compiler-ir-label "head"))))
+      (opt-agsplit-block
+        "early"
+        (opt-test-instrs
+          (ir.CompilerIrInstr.Jump (ir.compiler-ir-label "exit"))))
       (opt-agsplit-block
         "exit"
         (opt-test-instrs
+          (ir.CompilerIrInstr.Phi
+            27
+            (opt-promote-phi (Var 6) "head" (I64 7) "early")
+            (I64))
           (ir.CompilerIrInstr.BinOp 14 BitAnd (Var 0) (I64 1) (I64))
           (ir.CompilerIrInstr.Gep 15 (Var 3) (Var 14) (U32))
           (ir.CompilerIrInstr.Load 19 (Var 15) (U32))
@@ -90817,8 +90866,11 @@ inl.entry.0.cont:
           (ir.CompilerIrInstr.Load 21 (Var 20) (U32))
           (ir.CompilerIrInstr.BinOp 22 Mul (Var 19) (I64 1000) (I64))
           (ir.CompilerIrInstr.BinOp 23 Add (Var 22) (Var 21) (I64))
-          (ir.CompilerIrInstr.Return (Some (Var 23))))))
-    24))
+          (ir.CompilerIrInstr.BinOp 29 Mul (Var 27) (I64 1000000) (I64))
+          (ir.CompilerIrInstr.BinOp 30 Add (Var 23) (Var 29) (I64))
+          (ir.CompilerIrInstr.Return (Some (Var 30))))))
+    Ordinary
+    false))
 
 ;; A small interpreter for the fixture's instruction set: one 64-byte frame
 ;; object at address 4096, u32 lanes kept whole at their byte offset.
@@ -90965,7 +91017,7 @@ inl.entry.0.cont:
   (cbi.compiler-builtin-initialize-for-parse!)
   (let
     [status : i64 42]
-    (for [shape (iterator.range 0 4)]
+    (for [shape (iterator.range 0 7)]
       (let
         [before : ir.CompilerIrFunction (opt-promote-fixture shape)]
         [after : ir.CompilerIrFunction
@@ -90993,21 +91045,25 @@ inl.entry.0.cont:
                       (ir.compiler-ir-function-seq-ref funcs 0)])))))
           (set! status (+ 100 shape)))
         ;; the body's 2 loads and 2 stores become 2 preheader loads and
-        ;; 2 exit stores (the counts match), and the frame grows by 2 lane
-        ;; vars and 2 + 2 lane addresses; the 2 entry stores and 2 exit loads
-        ;; stay
+        ;; 2 stores on each of the 2 exit edges, and the frame grows by 2 lane
+        ;; vars and 2 + 2 * 2 lane addresses; the 2 entry stores and 2 exit
+        ;; loads stay
         (if (= shape 0)
           (when
             (or
               (!= loads 4)
-              (!= stores 4)
-              (!= (opt.opt-function-frame (& after)) 30))
+              (!= stores 6)
+              (!= (opt.opt-function-frame (& after)) 39))
             (set! status (+ 200 (* 10 loads) stores)))
           (when
             (or
-              (!= (opt.opt-function-frame (& after)) 24)
-              (!= loads 4)
-              (!= stores 4))
+              (!=
+                (opt.opt-function-frame (& after))
+                (opt.opt-function-frame (& before)))
+              (!= loads (opt-promote-count (& before) (opt-agsplit-kind-load)))
+              (!=
+                stores
+                (opt-promote-count (& before) (opt-agsplit-kind-store-ptr))))
             (set! status (+ 300 shape))))
         ;; the same result for zero, one and several trips
         (when

@@ -18358,7 +18358,7 @@
                 [(Alloc slot _)
                   (when
                     (or
-                      (and (= back 1) (not (= slot src)))
+                      (not (= slot (- src (- back 1))))
                       (and
                         (< slot (array-length uses))
                         (!=
@@ -18467,15 +18467,20 @@
     (+= (array-ref recognized (opt-loop-promote-value-var value)) 1)))
 
 ;; ESCAPE: refuse a candidate one of whose members has a use outside the
-;; rewritten forms, or more than one definition.
+;; rewritten forms, or more than one definition (a parameter counts as one).
 (define (opt-loop-promote-check-escape!
   [scan : (&mut scan OptLoopPromoteScan)]
   [uses : (& uses (__tl_dyn-array i64))]
+  [params : (& params ir.CompilerIrParamSeq)]
   [blocks : (& blocks ir.CompilerIrBlockList)]
   [frame : i64]) : unit
   (let
     [recognized : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
     [defs : (__tl_dyn-array i64) (__tl_make-array i64 frame)]
+    (for [index (iterator.range 0 params.len)]
+      (match (ir.compiler-ir-param-seq-borrow params index)
+        [(Param _ _ var)
+          (when (and (>= var 0) (< var frame)) (+= (array-ref defs var) 1))]))
     (match blocks
       [(Array seq)
         (for [b (iterator.range 0 seq.len)]
@@ -18759,10 +18764,8 @@
                               (if (or
                                 (< id 0)
                                 (>=
-                                  plan.edge-count
-                                  (*
-                                    (opt-loop-promote-max-promotions)
-                                    (opt-loop-promote-max-exits))))
+                                  (- plan.edge-count first-edge)
+                                  (opt-loop-promote-max-exits)))
                                 (set! ok false)
                                 (let
                                   [fresh : i64
@@ -19092,6 +19095,7 @@
               (opt-loop-promote-check-escape!
                 (&mut scan)
                 (& uses)
+                (& params)
                 (& blocks)
                 frame)
               (let

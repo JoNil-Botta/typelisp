@@ -1,0 +1,22 @@
+# Safety corpus cases: a match arm that binds a `let`, temporary or parameter cleanup owner whole owns it as a `let` binding does, so cleaning it discharges the owner and not cleaning it, cleaning twice, cleaning the owner again, cleaning on some paths or in a loop is rejected (#10517). A match view's own loan gets an outer region of its own, so a dead `&mut` of a binder's field no longer keeps it live to the next match, loop trip or write; a `&mut` kept live, or a borrow of a reassigned binder that may still view, still conflicts (#10496).
+# Format: id|mode|source|expected-code-or-diagnostic-location-or--|stderr-contains-or--
+
+c156_loop_view_field_mut_kept_reject|check-fail|tests/safety/c156_loop_view_field_mut_kept_reject.tl|tests/safety/c156_loop_view_field_mut_kept_reject.tl:47:7|error[E0207]: typecheck: cannot mutably borrow borrowed place `om.slot`
+c156_loop_view_field_mut_ok|run-exit|tests/safety/c156_loop_view_field_mut_ok.tl|31|-
+c156_loop_view_field_mut_om_read_reject|check-fail|tests/safety/c156_loop_view_field_mut_om_read_reject.tl|tests/safety/c156_loop_view_field_mut_om_read_reject.tl:50:42|error[E0207]: typecheck: cannot mutably borrow borrowed place `om`
+c156_loop_view_field_mut_om_write_reject|check-fail|tests/safety/c156_loop_view_field_mut_om_write_reject.tl|tests/safety/c156_loop_view_field_mut_om_write_reject.tl:50:19|error[E0207]: typecheck: cannot assign to borrowed place `om.slot`
+c156_loop_view_write_after_dead_ok|run-exit|tests/safety/c156_loop_view_write_after_dead_ok.tl|210|-
+c156_match_view_then_mut_borrow_ok|run-exit|tests/safety/c156_match_view_then_mut_borrow_ok.tl|140|-
+c156_match_whole_cleanup_let_ok|run-exit|tests/safety/c156_match_whole_cleanup_let_ok.tl|5|-
+c156_match_whole_cleanup_loop_ok|run-exit|tests/safety/c156_match_whole_cleanup_loop_ok.tl|123|-
+c156_match_whole_cleanup_param_ok|run-exit|tests/safety/c156_match_whole_cleanup_param_ok.tl|34|-
+c156_match_whole_cleanup_temp_ok|run-exit|tests/safety/c156_match_whole_cleanup_temp_ok.tl|7|-
+c156_match_whole_double_cleanup_reject|check-fail|tests/safety/c156_match_whole_double_cleanup_reject.tl|tests/safety/c156_match_whole_double_cleanup_reject.tl:18:24|error[E0208]: typecheck: use of moved value `t`
+c156_match_whole_loop_carried_reject|check-fail|tests/safety/c156_match_whole_loop_carried_reject.tl|tests/safety/c156_match_whole_loop_carried_reject.tl:17:7|error[E0211]: typecheck: cannot move loop-carried owner value `m`
+c156_match_whole_moved_on_reject|check-fail|tests/safety/c156_match_whole_moved_on_reject.tl|tests/safety/c156_match_whole_moved_on_reject.tl:17:9|error[E0211]: typecheck: cleanup obligation of `u` is not discharged at the end of its let scope
+c156_match_whole_no_cleanup_reject|check-fail|tests/safety/c156_match_whole_no_cleanup_reject.tl|tests/safety/c156_match_whole_no_cleanup_reject.tl:15:5|error[E0211]: typecheck: cleanup obligation of `t` is not discharged at the end of its let scope
+c156_match_whole_owner_cleanup_after_reject|check-fail|tests/safety/c156_match_whole_owner_cleanup_after_reject.tl|tests/safety/c156_match_whole_owner_cleanup_after_reject.tl:17:20|error[E0208]: typecheck: use of moved value `m`
+c156_match_whole_param_no_cleanup_reject|check-fail|tests/safety/c156_match_whole_param_no_cleanup_reject.tl|tests/safety/c156_match_whole_param_no_cleanup_reject.tl:13:3|error[E0211]: typecheck: cleanup obligation of `t` is not discharged at the end of its let scope
+c156_match_whole_some_paths_reject|check-fail|tests/safety/c156_match_whole_some_paths_reject.tl|tests/safety/c156_match_whole_some_paths_reject.tl:18:7|error[E0211]: typecheck: cleanup obligation of `m` is discharged on only some paths through this branch
+c156_match_whole_temp_no_cleanup_reject|check-fail|tests/safety/c156_match_whole_temp_no_cleanup_reject.tl|tests/safety/c156_match_whole_temp_no_cleanup_reject.tl:13:3|error[E0211]: typecheck: cleanup obligation of `t` is not discharged at the end of its let scope
+c156_view_reassign_both_mut_whole_om_read_reject|check-fail|tests/safety/c156_view_reassign_both_mut_whole_om_read_reject.tl|tests/safety/c156_view_reassign_both_mut_whole_om_read_reject.tl:52:21|error[E0207]: typecheck: cannot mutably borrow borrowed place `om`

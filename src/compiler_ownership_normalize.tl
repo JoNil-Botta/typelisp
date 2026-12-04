@@ -1838,6 +1838,10 @@
   ;; go through and the reference binder they use, or -1 for an owned place.
   (formed-loan i64)
   (formed-binder i64)
+  ;; A reassigned view binder whose own place the last formed place is, or is
+  ;; in, where its binding may still reach (`normalize-view-own!`), or -1: a
+  ;; borrow of that place reborrows through the view too.
+  (formed-view i64)
   ;; Whether the last formed place is a part the checker cannot name, and
   ;; whether that part is box contents alone.
   (formed-indexed bool)
@@ -7245,6 +7249,7 @@
     (let
       [_form : unit (set! state.form-block active)]
       [_fixed : unit (set! state.walk-fixed false)]
+      [_view : unit (set! state.formed-view -1)]
       [route : NormalizePlaceRoute
         (try (normalize-place! state store lease place (& node.source) 0))]
       (set! state.form-block -1)
@@ -8383,8 +8388,15 @@
           borrowed.place))
       ;; A borrow through a reference keeps that reference's own loans live
       ;; (Rust's `'r: 'c`): the original owner stays borrowed while the
-      ;; reborrow is live, even after the reference's last use.
+      ;; reborrow is live, even after the reference's last use. So does a
+      ;; borrow of a reassigned view binder's own place where the binder may
+      ;; still view its referent: there it is a reborrow through the view.
       (when (>= via 0) (try (normalize-note-outlives! state via result)))
+      (when
+        (and
+          (>= state.formed-view 0)
+          (= (normalize-place-root (& state) borrowed.place) state.formed-view))
+        (try (normalize-note-outlives! state state.formed-view result)))
       (NormalizeValueResult.Ok (NormalizeValue node.type result borrowed.block)))))
 
 ;; Whether `route` is a view binder's own place (`normalize-view-binder!`),
@@ -8484,6 +8496,7 @@
           ;; binder's loans are used there.
           (when
             (!= (bit-and paths 1) 0)
+            (set! state.formed-view route.place)
             (let
               [viewed : NormalizePlaceRoute
                 (try (normalize-opaque-referent! state route type false))]
@@ -10631,6 +10644,22 @@
         [position : i64 (array-ref state.pattern-positions index)]
         [place : i64 (array-ref places (- index first))]
         [source-place : i64 (array-ref state.pattern-sources index)]
+        ;; The owner kind of a `let` owner this binder takes whole, else -1.
+        [whole : i64
+          (let
+            [kind : i64
+              (if (>= position 0)
+                (normalize-binder-owner (& state) position)
+                0)]
+            (if (and
+              (normalize-let-owner? kind)
+              (not (array-ref state.pattern-boxed index))
+              (not
+                (normalize-copy-type?
+                  (& state)
+                  (array-ref state.body.places place).type.index)))
+              kind
+              -1))]
         [view-alias? : bool
           (and
             (< position 0)
@@ -10642,6 +10671,15 @@
                   direct
                   (normalize-local-referent-loan (& state) source-place))]
               (and (>= loan 0) (normalize-view-loan? (& state) loan))))]
+        ;; A binder that takes a `let` owner whole owns its value from here,
+        ;; as a `let` binding of it does.
+        (when
+          (>= whole 0)
+          (set!
+            (array-ref
+              state.binders
+              (- (normalize-binder-of (& state) place) 1)).owner
+            whole))
         (when
           declare?
           (try (normalize-initializer! state place))
@@ -10686,7 +10724,13 @@
                   state
                   (array-ref state.pattern-sources index)
                   place)))
-            (try (normalize-transfer! state block position place source))))
+            (begin
+              (try (normalize-transfer! state block position place source))
+              ;; It moves the owner out, as a `let` initializer naming it
+              ;; does.
+              (when
+                (>= whole 0)
+                (try (normalize-owner-moved! state block position place source))))))
         ;; A binder that takes a value carrying a cleanup obligation owns it
         ;; in the arm, as a `let` owner does (SPEC 4.7.1); a later candidate
         ;; of a binding or-pattern sets the first's marker on its own path.
@@ -13916,10 +13960,14 @@
 (define normalize-outer-node-name : i64
   -3)
 
-;; Whether root `place` of shape `shape` gets an outer node: a reference
-;; (not a view) whose outer name is a named region other than `program` and
+;; Whether root `place` of shape `shape` gets an outer node: a reference, or
+;; a view (a value read through a reference, typed with that reference's
+;; region tag), whose outer name is a named region other than `program` and
 ;; recurs in its type, outside the lender lane, and not a parameter or a
 ;; lambda's capture, whose regions the signature or the enclosing body fixes.
+;; A match's view of `om.slot` through `om : (&mut r (Outer r))` is typed
+;; `Slot r` under the tag `r`: without its own outer node its loan would sit in
+;; the node of the invariant `r` and stay live while `om` is (#10496).
 (define (normalize-outer-node?
   [state : (& state NormalizeState)]
   [shapes : (& shapes NormalizeShapes)]
@@ -13933,7 +13981,10 @@
       (or
         shapes.lender?
         (< shape 0)
-        (not (array-ref shapes.references.items shape))
+        (not
+          (or
+            (array-ref shapes.references.items shape)
+            (array-ref shapes.views.items shape)))
         (< (array-ref shapes.lens.items shape) 2)
         (and
           (> slot 0)
@@ -20394,6 +20445,7 @@
           (normalize-no-bools)
           keys
           (normalize-no-i64s)
+          -1
           -1
           -1
           false

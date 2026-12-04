@@ -81,7 +81,7 @@ surface:MatchArm	builtin/fixed	-	-	stdlib	unassessed	unassessed	stdlib/comptime.
 surface:MatchArmList	builtin/fixed	-	-	stdlib	unassessed	unassessed	stdlib/comptime.tl	-	-	-	-	-	comptime-api	comptime	stdlib/comptime.tl
 surface:Maybe	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
 surface:Module	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
-surface:MutPtr	builtin/ctfe,lsp/type,parser/dispatch,parser/type	-	-	public	unassessed	conditional	SPEC.md#3	-	-	-	-	-	type	parse	src/compiler_parse_core.tl
+surface:MutPtr	builtin/ctfe,lsp/type,parser/dispatch,parser/type	-	-	public	unassessed	conditional	SPEC.md#3.4	-	-	-	-	-	type	parse	src/compiler_parse_core.tl
 surface:Nil	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
 surface:None	builtin/ctfe	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
 surface:Opaque	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
@@ -89,7 +89,7 @@ surface:Packet	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/comp
 surface:Pattern	builtin/fixed	-	-	stdlib	unassessed	unassessed	stdlib/comptime.tl	-	-	-	-	-	comptime-api	comptime	stdlib/comptime.tl
 surface:PatternList	builtin/fixed	-	-	stdlib	unassessed	unassessed	stdlib/comptime.tl	-	-	-	-	-	comptime-api	comptime	stdlib/comptime.tl
 surface:Point	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
-surface:Ptr	builtin/ctfe,lsp/type,parser/dispatch,parser/type	-	-	public	unassessed	conditional	SPEC.md#3	-	-	-	-	-	type	parse	src/compiler_parse_core.tl
+surface:Ptr	builtin/ctfe,lsp/type,parser/dispatch,parser/type	-	-	public	unassessed	conditional	SPEC.md#3.4	-	-	-	-	-	type	parse	src/compiler_parse_core.tl
 surface:Quasiquote	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
 surface:Quote	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
 surface:Ready	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
@@ -147,9 +147,9 @@ surface:__tl_decl_origin_alias_repeat	builtin/ctfe	-	-	compiler-private	unassess
 surface:__tl_decl_origin_start	builtin/ctfe	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
 surface:__tl_default_boundary	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
 surface:__tl_dyn-array	builtin/ctfe,parser/dispatch,parser/type	-	-	compiler-private	unassessed	unassessed	src/compiler_parse_core.tl	-	-	-	-	-	type	parse	src/compiler_parse_core.tl
-surface:__tl_float_from_bits	builtin/fixed	-	private-fallback	compiler-private	unassessed	reachable	src/compiler_builtin_ids.tl	-	-	-	#7069	-	private-fallback	unshadowed-call,foreach:reachable	src/compiler_builtin_ids.tl
-surface:__tl_float_sqrt	builtin/fixed	-	private-fallback	compiler-private	unassessed	reachable	src/compiler_builtin_ids.tl	-	-	-	#7069	-	private-fallback	unshadowed-call,foreach:reachable	src/compiler_builtin_ids.tl
-surface:__tl_float_to_bits	builtin/fixed	-	private-fallback	compiler-private	unassessed	reachable	src/compiler_builtin_ids.tl	-	-	-	#7069	-	private-fallback	unshadowed-call,foreach:reachable	src/compiler_builtin_ids.tl
+surface:__tl_float_from_bits	builtin/fixed	-	private-fallback	compiler-private	unassessed	reachable	stdlib/math.tl	E0201 (qualified); E0304 (selected import)	-	-	#7069	-	private-fallback	unshadowed-call,foreach:reachable	src/compiler_builtin_ids.tl
+surface:__tl_float_sqrt	builtin/fixed	-	private-fallback	compiler-private	unassessed	reachable	stdlib/math.tl	E0201 (qualified); E0304 (selected import)	-	-	#7069	-	private-fallback	unshadowed-call,foreach:reachable	src/compiler_builtin_ids.tl
+surface:__tl_float_to_bits	builtin/fixed	-	private-fallback	compiler-private	unassessed	reachable	stdlib/math.tl	E0201 (qualified); E0304 (selected import)	-	-	#7069	-	private-fallback	unshadowed-call,foreach:reachable	src/compiler_builtin_ids.tl
 surface:__tl_for-owned-state	parser/dispatch,parser/expression	-	-	compiler-private	unassessed	unassessed	src/compiler_parse_core.tl	-	-	-	-	-	expression	parse	src/compiler_parse_core.tl
 surface:__tl_for-owned-step	parser/dispatch,parser/expression	-	-	compiler-private	unassessed	unassessed	src/compiler_parse_core.tl	-	-	-	-	-	expression	parse	src/compiler_parse_core.tl
 surface:__tl_for-owned-step-typed	parser/dispatch,parser/expression	-	-	compiler-private	unassessed	unassessed	src/compiler_parse_core.tl	-	-	-	-	-	expression	parse	src/compiler_parse_core.tl
@@ -173,10 +173,10 @@ surface:__tl_semantic_origin_type_definition	builtin/ctfe	-	-	compiler-private	u
 surface:__tl_semantic_origin_type_name	builtin/ctfe	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
 surface:__tl_semantic_origin_value_name	builtin/ctfe	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
 surface:__tl_semantic_origin_value_qualifier	builtin/ctfe	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
-surface:__tl_string_eq	builtin/ctfe,builtin/fixed	-	private-fallback	compiler-private	unassessed	reachable	src/compiler_builtin_ids.tl	E0201 (foreach)	-	-	#7069	-	private-fallback	unshadowed-call,foreach:unavailable	src/compiler_builtin_ids.tl
-surface:__tl_string_length	builtin/ctfe,builtin/fixed	-	private-fallback	compiler-private	unassessed	reachable	src/compiler_builtin_ids.tl	E0201 (foreach)	-	-	#7069	-	private-fallback	unshadowed-call,foreach:unavailable	src/compiler_builtin_ids.tl
-surface:__tl_string_ref	builtin/ctfe,builtin/fixed	-	private-fallback	compiler-private	unassessed	reachable	src/compiler_builtin_ids.tl	E0201 (foreach)	-	-	#7069	-	private-fallback	unshadowed-call,foreach:unavailable	src/compiler_builtin_ids.tl
-surface:__tl_string_to_int	builtin/ctfe,builtin/fixed	-	private-fallback	compiler-private	unassessed	reachable	src/compiler_builtin_ids.tl	E0201 (foreach)	-	-	#7069	-	private-fallback	unshadowed-call,foreach:unavailable	src/compiler_builtin_ids.tl
+surface:__tl_string_eq	builtin/ctfe,builtin/fixed	-	private-fallback	compiler-private	unassessed	reachable	SPEC.md#6.1	E0201 (qualified); E0304 (selected import); E0201 (foreach)	-	-	#7069	-	private-fallback	unshadowed-call,foreach:unavailable	src/compiler_builtin_ids.tl
+surface:__tl_string_length	builtin/ctfe,builtin/fixed	-	private-fallback	compiler-private	unassessed	reachable	SPEC.md#6.1	E0201 (qualified); E0304 (selected import); E0201 (foreach)	-	-	#7069	-	private-fallback	unshadowed-call,foreach:unavailable	src/compiler_builtin_ids.tl
+surface:__tl_string_ref	builtin/ctfe,builtin/fixed	-	private-fallback	compiler-private	unassessed	reachable	SPEC.md#6.1	E0201 (qualified); E0304 (selected import); E0201 (foreach)	-	-	#7069	-	private-fallback	unshadowed-call,foreach:unavailable	src/compiler_builtin_ids.tl
+surface:__tl_string_to_int	builtin/ctfe,builtin/fixed	-	private-fallback	compiler-private	unassessed	reachable	SPEC.md#6.1	E0201 (qualified); E0304 (selected import); E0201 (foreach)	-	-	#7069	-	private-fallback	unshadowed-call,foreach:unavailable	src/compiler_builtin_ids.tl
 surface:__tl_struct-get	parser/dispatch,parser/expression	-	-	compiler-private	unassessed	unassessed	src/compiler_parse_core.tl	-	-	-	-	-	expression	parse	src/compiler_parse_core.tl
 surface:__tl_unquote_set_target	builtin/fixed	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl
 surface:__typelisp internal binary data	builtin/ctfe	-	-	compiler-private	unassessed	unassessed	src/compiler_builtin_ids.tl	-	-	-	-	-	interned-name	unassessed	src/compiler_builtin_ids.tl

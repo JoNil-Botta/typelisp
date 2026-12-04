@@ -20,6 +20,7 @@
 (import stdlib.io)
 (import stdlib.process)
 (import stdlib.process_harness as harness)
+(import stdlib.process_harness_record as harness_record)
 (import stdlib.random)
 (import stdlib.hashmap)
 (import (hashmap.hashmap i64 i64) as tltest_name_map)
@@ -49,6 +50,7 @@
 (import compiler_typecheck_core as tc_core)
 (import stdlib.string)
 (import stdlib.time)
+(import stdlib.thread)
 (import source_text_core as source_text)
 (import stdlib.str_cat_runtime as str_cat)
 (import sym_i64_env)
@@ -170,12 +172,39 @@
   (output-policy-set bool)
   (output-policy TestOutputPolicy)
   (fail-fast bool)
-  (halted bool))
+  (halted bool)
+  ;; Zero is omitted, -1 is auto, positive values are explicit.
+  (jobs i64)
+  (jobs-verbose bool))
+
+(defstruct TlTestStageLimits
+  (executables i64)
+  (bytes i64)
+  (auto-jobs i64))
+
+(defstruct TlTestStagedGroup
+  (artifact i64)
+  (source String)
+  (file-token i64)
+  (integration bool)
+  (tests (__tl_dyn-array InlineTest)))
+
+(defstruct TlTestStaging
+  (active bool)
+  (discovering bool)
+  (discovered i64)
+  (owner arena.Arena)
+  (limits TlTestStageLimits)
+  (bytes i64)
+  (target be_state.CompilerBackendTarget)
+  (files (__tl_dyn-array build_run_core.SourceToolTempFiles))
+  (groups (__tl_dyn-array TlTestStagedGroup)))
 
 (defstruct TestInvocation
   (tool TestToolSettings)
   (compiler TestCompilerInputs)
-  (execution TestExecutionSettings))
+  (execution TestExecutionSettings)
+  (staging TlTestStaging))
 
 (define (tltest-invocation-with-paths
   [paths : cli_option.CompilerInvocationPaths]) : TestInvocation
@@ -200,7 +229,17 @@
       (cli_svec.new)
       false
       paths)
-    (TestExecutionSettings false false 0 0 0 false Failures false false)))
+    (TestExecutionSettings false false 0 0 0 false Failures false false 0 false)
+    (TlTestStaging
+      false
+      false
+      0
+      (arena.current)
+      (TlTestStageLimits 0 0 1)
+      0
+      (Linux)
+      (__tl_make-array build_run_core.SourceToolTempFiles 0)
+      (__tl_make-array TlTestStagedGroup 0))))
 
 (define (tltest-invocation) : TestInvocation
   (tltest-invocation-with-paths (cli_option.compiler-invocation-paths)))
@@ -235,6 +274,18 @@
     (if ok
       (Ok value)
       (Err "test: --seed expects an unsigned 64-bit decimal integer"))))
+
+(define tltest-max-jobs : i64
+  64)
+
+(define (tltest-parse-jobs [value : (& str)]) : i64
+  (if (string.eq value "auto")
+    -1
+    (let
+      [jobs : i64 (parser.parse-positive-test-timeout-ms value)]
+      (if (<= jobs tltest-max-jobs)
+        jobs
+        0))))
 
 (define (tltest-execution-option!
   [settings : (&mut TestExecutionSettings)]
@@ -294,6 +345,21 @@
       (if settings.fail-fast
         (cli_option.cli-args-fail! args "test: duplicate --fail-fast")
         (set! settings.fail-fast true))
+      true]
+    [(string.eq args.name "--jobs")
+      (let
+        [jobs : i64 (tltest-parse-jobs (cli_option.cli-args-value args))]
+        (cond
+          [(!= settings.jobs 0)
+            (cli_option.cli-args-fail! args "test: duplicate --jobs")]
+          [(= jobs 0)
+            (cli_option.cli-args-fail!
+              args
+              "test: --jobs expects auto or an integer from 1 to 64")]
+          [else (set! settings.jobs jobs)]))
+      true]
+    [(string.eq args.name "--verbose")
+      (set! settings.jobs-verbose true)
       true]
     [else false]))
 
@@ -643,7 +709,7 @@
            --check --list --filter <substring> --exact <name> --include-ignored
            --include-slow --shuffle --seed <u64> --backend-mode <mode>
            --manifest-path <file> --batch <file> --combined --prefix-cache-stats
-           --isolation <mode> --timeout-ms <ms> --suite-timeout-ms <ms> --show-output <policy> --fail-fast "
+           --isolation <mode> --timeout-ms <ms> --suite-timeout-ms <ms> --show-output <policy> --fail-fast --jobs <auto|N> --verbose "
           (cli_option.cli-package-profile-options)
           (tli_cli.tli-sysroot-cli-options))
         start
@@ -782,6 +848,13 @@
       (cli_option.cli-args-fail!
         (&mut args)
         "test: --timeout-ms requires process isolation"))
+    (when
+      (and
+        (!= invocation.execution.jobs 0)
+        (or invocation.tool.list-only (tltest-check-mode? test-mode)))
+      (cli_option.cli-args-fail!
+        (&mut args)
+        "test: --jobs cannot be combined with --check or --list"))
     (if args.failed
       (Err args.error)
       (tltest-config-finish
@@ -3243,9 +3316,11 @@
     [CompilerDiagnosticNoString
       (cdiag.compiler-diagnostic-tool (TestHarness) diag)]))
 
-(define (tltest-report-child-status [status : i64] [stderr : String])
+(define (tltest-report-child-status-with-newline
+  [status : i64]
+  [ends-with-newline? : bool])
   (:cold) : unit
-  (if (tltest-stderr-ends-with-newline? stderr)
+  (if ends-with-newline?
     unit
     (io.print-error "\n"))
   (io.print-error
@@ -3255,6 +3330,12 @@
         "typelisp test: test executable exited with exit status: "
         (string.int->string status)
         "\n"))))
+
+(define (tltest-report-child-status [status : i64] [stderr : String])
+  (:cold) : unit
+  (tltest-report-child-status-with-newline
+    status
+    (tltest-stderr-ends-with-newline? stderr)))
 
 (define (tltest-diagnostic-with-source-fallback
   [source : String]
@@ -3454,7 +3535,10 @@
     (when
       (< start 0)
       (return (InfrastructureFailed "monotonic clock unavailable")))
-    (match (process.capture-limits 1048576 1048576 (process.FailAndTerminate))
+    (match (process.capture-limits
+      tltest-stream-limit
+      tltest-stream-limit
+      (process.FailAndTerminate))
       [(ErrProcessCaptureLimits error)
         (InfrastructureFailed (process.error-message error))]
       [(OkProcessCaptureLimits limits)
@@ -3534,11 +3618,22 @@
     [(None) false]))
 
 (define (tltest-forward-case-streams
-  [output : (& process.ProcessCapturedOutput)])
+  [output : (& process.ProcessCapturedOutput)]
+  [write-status : (&mut i64)])
   (:cold) : unit
-  (cli_option.cli-tool-check-stdout
-    (events.write-bytes-guarded 1 (byte_buf.as-bytes (& output.stdout.bytes))))
+  (when
+    (= (deref write-status) 0)
+    (set!
+      (deref write-status)
+      (events.write-bytes-guarded 1 (byte_buf.as-bytes (& output.stdout.bytes)))))
   (io.stderr-write (byte_buf.as-bytes (& output.stderr.bytes))))
+
+(define (tltest-write-staged-report [text : String] [write-status : (&mut i64)]) : unit
+  (if (events.machine?)
+    (events.write-progress (& text))
+    (when
+      (= (deref write-status) 0)
+      (set! (deref write-status) (events.write-guarded 1 (& text))))))
 
 (define (tltest-output-limit-message
   [output : (& process.ProcessCapturedOutput)])
@@ -3620,24 +3715,15 @@
         (io.print-error (tltest-ok-line test))
         (Passed)])))
 
-(define (tltest-run-selected-case
+(define (tltest-render-selected-case
   [test : (& InlineTest)]
-  [files : (& build_run_core.SourceToolTempFiles)]
-  [target : be_state.CompilerBackendTarget]
-  [source : (& str)]
-  [file : i64]
-  [ordinal : i64]
+  [outcome : TlTestChildOutcome]
   [milliseconds : i64]
-  [settings : (& TestExecutionSettings)])
+  [settings : (& TestExecutionSettings)]
+  [write-status : (&mut i64)])
   (:cold) : TlTestCaseResult
   (tltest-report-case-start test)
-  (match (tltest-run-harness-child
-    (tltest-run-command files target source)
-    file
-    ordinal
-    0
-    false
-    milliseconds)
+  (match outcome
     [(Exited output completion)
       (let
         [status : i64 output.status]
@@ -3649,12 +3735,12 @@
                 (or
                   exceeded?
                   (!= (= status 1) (tltest-case-expects-failure? test))))
-              (tltest-forward-case-streams (& output)))
+              (tltest-forward-case-streams (& output) write-status))
             (tltest-report-completed-case test status (& message) exceeded?)]
           [_
             (when
               (tltest-show-case-output? settings true)
-              (tltest-forward-case-streams (& output)))
+              (tltest-forward-case-streams (& output) write-status))
             (tltest-print-case-failure
               test
               (str_cat.str-cat
@@ -3666,7 +3752,7 @@
     [(TimedOut output _)
       (when
         (tltest-show-case-output? settings true)
-        (tltest-forward-case-streams (& output)))
+        (tltest-forward-case-streams (& output) write-status))
       (tltest-print-case-failure
         test
         (str_cat.str-cat
@@ -3677,12 +3763,40 @@
     [(OutputLimited output _)
       (when
         (tltest-show-case-output? settings true)
-        (tltest-forward-case-streams (& output)))
+        (tltest-forward-case-streams (& output) write-status))
       (tltest-print-case-failure test (tltest-output-limit-message (& output)))
       (Failed)]
     [(InfrastructureFailed message)
       (tltest-print-case-failure test message)
       (Failed)]))
+
+(define (tltest-run-selected-case
+  [test : (& InlineTest)]
+  [files : (& build_run_core.SourceToolTempFiles)]
+  [target : be_state.CompilerBackendTarget]
+  [source : (& str)]
+  [file : i64]
+  [ordinal : i64]
+  [milliseconds : i64]
+  [settings : (& TestExecutionSettings)])
+  (:cold) : TlTestCaseResult
+  (let
+    [write-status : i64 0]
+    [result : TlTestCaseResult
+      (tltest-render-selected-case
+        test
+        (tltest-run-harness-child
+          (tltest-run-command files target source)
+          file
+          ordinal
+          0
+          false
+          milliseconds)
+        milliseconds
+        settings
+        (&mut write-status))]
+    (cli_option.cli-tool-check-stdout write-status)
+    result))
 
 (defstruct TlTestCaseTotals
   (passed i64)
@@ -3892,7 +4006,8 @@
   [target : be_state.CompilerBackendTarget]
   [source : (& str)]
   [file : i64]
-  [settings : (& TestExecutionSettings)])
+  [settings : (& TestExecutionSettings)]
+  [write-status : (&mut i64)])
   (:cold) : i64
   (for [ordinal (iterator.range 0 (array-length tests))]
     (match (& (array-ref tests ordinal))
@@ -3932,7 +4047,7 @@
             (tltest-show-case-output?
               settings
               (or (not completed?) (!= status 0)))
-            (tltest-forward-case-streams (& output)))
+            (tltest-forward-case-streams (& output) write-status))
           (if completed?
             (tltest-finish-legacy-file tests completion "" false)
             (let
@@ -3947,7 +4062,7 @@
       [(TimedOut output completion)
         (when
           (tltest-show-case-output? settings true)
-          (tltest-forward-case-streams (& output)))
+          (tltest-forward-case-streams (& output) write-status))
         (tltest-finish-legacy-file
           tests
           completion
@@ -3956,7 +4071,7 @@
       [(OutputLimited output completion)
         (when
           (tltest-show-case-output? settings true)
-          (tltest-forward-case-streams (& output)))
+          (tltest-forward-case-streams (& output) write-status))
         (let
           [message : String (tltest-output-limit-message (& output))]
           (tltest-finish-legacy-file tests completion (& message) false))]
@@ -3993,6 +4108,7 @@
   (if invocation.execution.halted
     (tltest-summarize-not-run tests)
     (let
+      [write-status : i64 0]
       [status : i64
         (if invocation.execution.in-process
           (tltest-run-legacy-file
@@ -4001,7 +4117,8 @@
             target
             source
             file
-            (& invocation.execution))
+            (& invocation.execution)
+            (&mut write-status))
           (tltest-run-selected-file
             tests
             files
@@ -4009,6 +4126,7 @@
             source
             file
             (& invocation.execution)))]
+      (cli_option.cli-tool-check-stdout write-status)
       (when
         (and invocation.execution.fail-fast (!= status 0))
         (set! invocation.execution.halted true))
@@ -4021,6 +4139,537 @@
   [backend-mode : be_state.CompilerBackendMode])
   (:cold) : lower.CompilerLowerMode
   (driver.compiler-driver-lower-mode-for-target target backend-mode))
+
+;; Version 1 limits. Retained executables are charged after the linker closes
+;; them. The linker can transiently exceed the byte cap by one executable.
+(define (tltest-stage-limits-v1 [target : be_state.CompilerBackendTarget]) : TlTestStageLimits
+  (match target
+    [(Linux) (TlTestStageLimits 2048 2147483648 4)]
+    [(Windows) (TlTestStageLimits 2048 1073741824 1)]))
+
+(define (tltest-effective-jobs
+  [requested : i64]
+  [runnable : i64]
+  [workers : i64]
+  [ceiling : i64]) : i64
+  (let
+    [limit : i64
+      (cond
+        [(= requested -1)
+          (if (< workers ceiling)
+            workers
+            ceiling)]
+        [(= requested 0) 1]
+        [else requested])]
+    (if (< runnable limit)
+      runnable
+      limit)))
+
+(define (tltest-count-runnable [tests : (& (__tl_dyn-array InlineTest))]) : i64
+  (let
+    [count : i64 0]
+    (for [ordinal (iterator.range 0 (array-length tests))]
+      (match (& (array-ref tests ordinal))
+        [(Case _ _ _ _ _ _ _ _ _ (Run) _ _) (+= count 1)]
+        [_ unit]))
+    count))
+
+(define (tltest-stage-fits?
+  [limits : (& TlTestStageLimits)]
+  [count : i64]
+  [used : i64]
+  [size : i64]) : bool
+  (and
+    (>= count 0)
+    (< count limits.executables)
+    (>= used 0)
+    (<= used limits.bytes)
+    (>= size 0)
+    (<= size (- limits.bytes used))))
+
+(define (tltest-stage-remove-file [path : (& str)]) : bool
+  (match (fs.try-remove-file-if-exists path)
+    [(OkIoUnit) true]
+    [(ErrIoUnit error)
+      (io.print-error
+        (str_cat.str-cat
+          "test: cleanup failed: "
+          (string.copy path)
+          ": "
+          (io.error-message error)
+          "\n"))
+      false]))
+
+(define (tltest-stage-clean-files
+  [files : (& build_run_core.SourceToolTempFiles)]) : bool
+  (let
+    [asm-removed? : bool (tltest-stage-remove-file (& files.asm))]
+    [obj-removed? : bool (tltest-stage-remove-file (& files.obj))]
+    [bin-removed? : bool (tltest-stage-remove-file (& files.bin))]
+    (match (fs.try-remove-dir-if-exists (& files.dir))
+      [(OkIoUnit) (and asm-removed? obj-removed? bin-removed?)]
+      [(ErrIoUnit error)
+        (io.print-error
+          (str_cat.str-cat
+            "test: cleanup failed: "
+            (string.copy (& files.dir))
+            ": "
+            (io.error-message error)
+            "\n"))
+        false])))
+
+(define (tltest-stage-clean! [stage : (& stage TlTestStaging)]) : bool
+  (let
+    [clean? : bool true]
+    (for [index (iterator.range 0 (array-length stage.files))]
+      (unless
+        (tltest-stage-clean-files (& (array-ref stage.files index)))
+        (set! clean? false)))
+    clean?))
+
+(define (tltest-stage-executable
+  [stage : (&mut TlTestStaging)]
+  [files : (& build_run_core.SourceToolTempFiles)]
+  [target : be_state.CompilerBackendTarget]) : i64
+  (let
+    [metadata : fs.FsFileMetadataProbe (fs.file-metadata-probe (& files.bin))]
+    [size : i64
+      (if (and
+        (= metadata.status io.io-status-ok)
+        (= metadata.kind fs.fs-file-kind-regular-code))
+        metadata.size
+        -1)]
+    [index : i64 (array-length stage.files)]
+    [asm-removed? : bool (tltest-stage-remove-file (& files.asm))]
+    [obj-removed? : bool (tltest-stage-remove-file (& files.obj))]
+    (unless
+      (and
+        asm-removed?
+        obj-removed?
+        (tltest-stage-fits? (& stage.limits) index stage.bytes size))
+      (io.print-error
+        (str_cat.str-cat
+          "test: could not retain staged executable "
+          (string.copy (& files.bin))
+          (if (< size 0)
+            " (size query failed)\n"
+            " (staging limit or cleanup failure)\n")))
+      (let
+        [_cleaned? : bool (tltest-stage-clean-files files)]
+        (return -1)))
+    (in-arena
+      stage.owner
+      (__tl_array-push!
+        stage.files
+        (build_run_core.SourceToolTempFiles
+          (string.copy (& files.dir))
+          (string.copy (& files.asm))
+          (string.copy (& files.obj))
+          (string.copy (& files.bin)))))
+    (+= stage.bytes size)
+    (set! stage.target target)
+    index))
+
+(define (tltest-stage-add-group!
+  [stage : (&mut TlTestStaging)]
+  [artifact : i64]
+  [source : (& str)]
+  [file-token : i64]
+  [integration? : bool]
+  [tests : (& (__tl_dyn-array InlineTest))]) : unit
+  (in-arena
+    stage.owner
+    (let
+      [copied : (__tl_dyn-array InlineTest) (__tl_make-array InlineTest 0)]
+      (for [index (iterator.range 0 (array-length tests))]
+        (__tl_array-push!
+          copied
+          (clone-inline-test (& (array-ref tests index)))))
+      (__tl_array-push!
+        stage.groups
+        (TlTestStagedGroup
+          artifact
+          (string.copy source)
+          file-token
+          integration?
+          copied)))))
+
+(define tltest-stream-limit : i64
+  1048576)
+
+(defenum TlTestResultChannel
+  (:cleanup tltest-close-result-channel)
+  (NoChannel)
+  (Channel harness.ParentChannel (:owned)))
+
+(defenum TlTestSlotState
+  (:cleanup tltest-clean-slot-state)
+  (Empty)
+  (Running process.ProcessChild (:owned) TlTestResultChannel (:owned))
+  (Ready TlTestChildOutcome))
+
+(defstruct TlTestSlot
+  (owner i64)
+  (started-ms i64)
+  (budget-ms i64)
+  (ready bool)
+  (state (MutPtr TlTestSlotState) (:opaque)))
+
+(defstruct TlTestOrdinal
+  (group i64)
+  (local i64))
+
+(defstruct TlTestScheduler
+  (selected (__tl_dyn-array TlTestOrdinal))
+  (slots (__tl_dyn-array TlTestSlot))
+  (jobs i64)
+  (launched i64)
+  (rendered i64)
+  (wave-end i64)
+  (failed-wave bool)
+  (stop-launch bool)
+  (exhausted bool)
+  (write-status i64))
+
+(define (tltest-slot-launch
+  [group : (& TlTestStagedGroup)]
+  [artifact : (& build_run_core.SourceToolTempFiles)]
+  [target : be_state.CompilerBackendTarget]
+  [ordinal : i64]
+  [limits : (& process.ProcessCaptureLimits)]) : TlTestSlotState
+  (let
+    [command : process.ProcessCommand
+      (tltest-run-command artifact target (& group.source))]
+    (if group.integration
+      (match (process.start-bounded command limits)
+        [(OkProcessChild child) (Running child (NoChannel))]
+        [(ErrProcessChild error)
+          (Ready (InfrastructureFailed (process.error-message error)))])
+      (let
+        [parent : harness.ParentChannel
+          (harness.open-parent-channel group.file-token ordinal 0 false)]
+        (match (unsafe
+          (process.start-test-harness command (&mut parent) limits))
+          [(OkProcessChild child) (Running child (Channel parent))]
+          [(ErrProcessChild error)
+            (harness.cleanup-parent-channel parent)
+            (Ready (InfrastructureFailed (process.error-message error)))])))))
+
+(define (tltest-slot-start
+  [group : (& TlTestStagedGroup)]
+  [artifact : (& build_run_core.SourceToolTempFiles)]
+  [target : be_state.CompilerBackendTarget]
+  [ordinal : i64]
+  [budget : i64]
+  [limits : (& process.ProcessCaptureLimits)]) : TlTestSlot
+  (let
+    [handle : i64 (arena.raw-handle (arena.make))]
+    [owner : arena.Arena
+      (unsafe
+        (arena.from-raw-handle handle))]
+    [started : i64 (time.ms-or (time.monotonic-ms) -1)]
+    (in-arena
+      owner
+      (let
+        [state : TlTestSlotState
+          (if (< started 0)
+            (Ready (InfrastructureFailed "monotonic clock unavailable"))
+            (tltest-slot-launch group artifact target ordinal limits))]
+        [ready? : bool
+          (match (& state)
+            [(Ready _) true]
+            [_ false])]
+        [storage : (__tl_dyn-array i64)
+          (__tl_make-array
+            i64
+            (/ (+ (comptime (size-of (type TlTestSlotState))) 7) 8))]
+        (unsafe
+          (let
+            [address : (MutPtr TlTestSlotState)
+              (ptr-cast (__tl_array-data storage) : (MutPtr TlTestSlotState))]
+            (ptr-write! address (deref (box state)))
+            (TlTestSlot handle started budget ready? address)))))))
+
+(define (tltest-slot-remaining [slot : (& TlTestSlot)]) : i64
+  (tltest-time-remaining slot.started-ms slot.budget-ms))
+
+(define (tltest-slot-completion
+  [channel : (& TlTestResultChannel)]
+  [status : i64]) : harness.Completion
+  (match channel
+    [(NoChannel) (Missing)]
+    [(Channel parent) (harness.parent-completion parent status)]))
+
+;; The arena owns this single state cell, and the scheduler is its sole
+;; reader and writer. Taking it transfers both native owners to the caller.
+(unsafe
+  (define (tltest-take-slot-state [cell : (MutPtr TlTestSlotState)]) : TlTestSlotState
+    (unsafe
+      (let
+        [state : TlTestSlotState (ptr-read cell)]
+        (ptr-write! cell (TlTestSlotState.Empty))
+        state))))
+
+(define (tltest-slot-timeout
+  [running : process.ProcessChild]
+  [channel : (& TlTestResultChannel)]
+  [clock-valid? : bool]) : TlTestChildOutcome
+  (with
+    ([child running process.cleanup-process-child])
+    (match (process.terminate-and-wait-capture (&mut child))
+      [(ProcessCaptureReady output)
+        (if clock-valid?
+          (let
+            [completion : harness.Completion
+              (tltest-slot-completion channel output.status)]
+            (TimedOut output completion))
+          (InfrastructureFailed "monotonic clock unavailable"))]
+      [(ProcessCaptureOutputLimit output) (OutputLimited output (Missing))]
+      [(ProcessCaptureWaitErr failure)
+        (InfrastructureFailed (tltest-capture-failure failure))]
+      [(ProcessCaptureTimeout pending)
+        (process.cleanup-process-child pending)
+        (InfrastructureFailed
+          "process: termination did not settle the test child")])))
+
+;; Polling transfers the original child authority and replaces its box.
+;; A pending poll leaves no allocations behind in the slot's result arena.
+(define (tltest-slot-observe! [slot : (&mut TlTestSlot)] [wait-ms : i64]) : unit
+  (in-arena
+    (unsafe
+      (arena.from-raw-handle slot.owner))
+    (let
+      [remaining : i64 (tltest-slot-remaining slot)]
+      [mark : arena.ArenaMark (arena.mark)]
+      (match (unsafe
+        (tltest-take-slot-state slot.state))
+        [(Running child channel)
+          (let
+            [observed : process.ProcessCaptureWaitResult
+              (process.wait-for-capture
+                (&mut child)
+                (cond
+                  [(<= remaining 0) 0]
+                  [(< remaining wait-ms) remaining]
+                  [else wait-ms]))]
+            (set! slot.ready true)
+            (match observed
+              [(ProcessCaptureTimeout running)
+                (process.cleanup-process-child child)
+                (if (<= remaining 0)
+                  (let
+                    [outcome : TlTestChildOutcome
+                      (tltest-slot-timeout running (& channel) (= remaining 0))]
+                    (tltest-close-result-channel channel)
+                    (unsafe
+                      (ptr-write! slot.state (TlTestSlotState.Ready outcome))))
+                  (begin
+                    (set! slot.ready false)
+                    (unsafe
+                      (ptr-write!
+                        slot.state
+                        (TlTestSlotState.Running running channel))
+                      (arena.rewind mark))))]
+              [(ProcessCaptureReady output)
+                (let
+                  [completion : harness.Completion
+                    (tltest-slot-completion (& channel) output.status)]
+                  (process.cleanup-process-child child)
+                  (tltest-close-result-channel channel)
+                  (unsafe
+                    (ptr-write!
+                      slot.state
+                      (TlTestSlotState.Ready (Exited output completion)))))]
+              [(ProcessCaptureOutputLimit output)
+                (process.cleanup-process-child child)
+                (tltest-close-result-channel channel)
+                (unsafe
+                  (ptr-write!
+                    slot.state
+                    (TlTestSlotState.Ready (OutputLimited output (Missing)))))]
+              [(ProcessCaptureWaitErr failure)
+                (process.cleanup-process-capture-wait-result
+                  (process.terminate-and-wait-capture (&mut child)))
+                (process.cleanup-process-child child)
+                (tltest-close-result-channel channel)
+                (unsafe
+                  (ptr-write!
+                    slot.state
+                    (TlTestSlotState.Ready
+                      (InfrastructureFailed (tltest-capture-failure failure)))))]))]
+        [(Ready outcome)
+          (unsafe
+            (ptr-write! slot.state (TlTestSlotState.Ready outcome)))]
+        [(Empty) unit]))))
+
+(define (tltest-scheduler-fill!
+  [queue : (&mut queue TlTestScheduler)]
+  [stage : (& stage TlTestStaging)]
+  [settings : (& TestExecutionSettings)]
+  [limits : (& process.ProcessCaptureLimits)]) : unit
+  (let
+    [end : i64
+      (if settings.fail-fast
+        (begin
+          (when
+            (= queue.rendered queue.wave-end)
+            (when queue.failed-wave (set! queue.stop-launch true))
+            (set! queue.wave-end (+ queue.rendered queue.jobs)))
+          queue.wave-end)
+        (+ queue.rendered queue.jobs))]
+    (while (and
+      (not queue.stop-launch)
+      (= queue.write-status 0)
+      (< queue.launched end)
+      (< queue.launched (array-length queue.selected)))
+      (let
+        [remaining : i64 (tltest-suite-remaining settings)]
+        (when
+          (<= remaining 0)
+          (set! queue.exhausted true)
+          (set! queue.stop-launch true)
+          (return unit))
+        (let
+          [item : TlTestOrdinal (array-ref queue.selected queue.launched)]
+          [group : (& stage TlTestStagedGroup)
+            (& (array-ref stage.groups item.group))]
+          [override : i64
+            (if group.integration
+              0
+              (match (& (array-ref group.tests item.local))
+                [(Case _ _ _ _ _ _ _ _ _ _ milliseconds _) milliseconds]))]
+          [slot : TlTestSlot
+            (tltest-slot-start
+              group
+              (& (array-ref stage.files group.artifact))
+              (be_state.clone-compiler-backend-target (& stage.target))
+              item.local
+              (tltest-case-milliseconds settings override remaining)
+              limits)]
+          (when
+            (and settings.fail-fast slot.ready)
+            (set! queue.stop-launch true))
+          (set! (array-ref queue.slots (% queue.launched queue.jobs)) slot)
+          (+= queue.launched 1))))))
+
+;; There is no portable wait-any API. Poll each occupied slot in ordinal
+;; order, then wait on one live child for at most 10 ms or the nearest deadline.
+(define (tltest-scheduler-await! [queue : (&mut queue TlTestScheduler)]) : unit
+  (let
+    [head : i64 (% queue.rendered queue.jobs)]
+    (while (not (array-ref queue.slots head).ready)
+      (let
+        [wait-ms : i64 10]
+        (for [ordinal (iterator.range queue.rendered queue.launched)]
+          (let
+            [slot : (&mut queue TlTestSlot)
+              (&mut (array-ref queue.slots (% ordinal queue.jobs)))]
+            (unless slot.ready (tltest-slot-observe! slot 0))
+            (unless
+              slot.ready
+              (let
+                [remaining : i64 (tltest-slot-remaining slot)]
+                (when (< remaining wait-ms) (set! wait-ms remaining))))))
+        (when
+          (and (> wait-ms 0) (not (array-ref queue.slots head).ready))
+          (tltest-slot-observe! (&mut (array-ref queue.slots head)) wait-ms))))))
+
+(define (tltest-render-integration
+  [outcome : TlTestChildOutcome]
+  [milliseconds : i64]
+  [settings : (& TestExecutionSettings)]
+  [write-status : (&mut i64)]) : TlTestCaseResult
+  (match outcome
+    [(Exited output _)
+      (when
+        (or
+          (not settings.output-policy-set)
+          (tltest-show-case-output? settings (!= output.status 0)))
+        (tltest-forward-case-streams (& output) write-status))
+      (if (= output.status 0)
+        (Passed)
+        (begin
+          (tltest-report-child-status-with-newline
+            output.status
+            (=
+              (byte_buf.get
+                (& output.stderr.bytes)
+                (- (byte_buf.len (& output.stderr.bytes)) 1)
+                (cast 0 : u8))
+              (cast 10 : u8)))
+          (Failed)))]
+    [(TimedOut output _)
+      (when
+        (tltest-show-case-output? settings true)
+        (tltest-forward-case-streams (& output) write-status))
+      (io.print-error
+        (str_cat.str-cat
+          "test: integration timed out after "
+          (string.int->string milliseconds)
+          " ms\n"))
+      (Timeout)]
+    [(OutputLimited output _)
+      (when
+        (tltest-show-case-output? settings true)
+        (tltest-forward-case-streams (& output) write-status))
+      (io.print-error
+        (str_cat.str-cat "test: " (tltest-output-limit-message (& output)) "\n"))
+      (Failed)]
+    [(InfrastructureFailed message)
+      (io.print-error (str_cat.str-cat "test: " message "\n"))
+      (Failed)]))
+
+(define (tltest-scheduler-render!
+  [queue : (&mut queue TlTestScheduler)]
+  [stage : (& stage TlTestStaging)]
+  [settings : (& TestExecutionSettings)]
+  [limits : (& process.ProcessCaptureLimits)]
+  [totals : (&mut TlTestCaseTotals)]) : unit
+  (tltest-scheduler-fill! queue stage settings limits)
+  (if (= queue.rendered queue.launched)
+    (+= totals.not-run 1)
+    (begin
+      (tltest-scheduler-await! queue)
+      (let
+        [item : TlTestOrdinal (array-ref queue.selected queue.rendered)]
+        [group : (& stage TlTestStagedGroup)
+          (& (array-ref stage.groups item.group))]
+        [slot : (&mut queue TlTestSlot)
+          (&mut (array-ref queue.slots (% queue.rendered queue.jobs)))]
+        [owner : arena.Arena
+          (unsafe
+            (arena.from-raw-handle slot.owner))]
+        (in-arena
+          owner
+          (match (unsafe
+            (tltest-take-slot-state slot.state))
+            [(Ready outcome)
+              (let
+                [result : TlTestCaseResult
+                  (if group.integration
+                    (tltest-render-integration
+                      outcome
+                      slot.budget-ms
+                      settings
+                      (&mut queue.write-status))
+                    (tltest-render-selected-case
+                      (& (array-ref group.tests item.local))
+                      outcome
+                      slot.budget-ms
+                      settings
+                      (&mut queue.write-status)))]
+                (match result
+                  [(or (Failed) (Timeout)) (set! queue.failed-wave true)]
+                  [_ unit])
+                (tltest-count-case! totals result))]
+            [(Running child channel)
+              (process.cleanup-process-child child)
+              (tltest-close-result-channel channel)
+              (+= totals.failed 1)]
+            [(Empty) (+= totals.failed 1)]))
+        (unsafe
+          (arena.destroy owner))
+        (+= queue.rendered 1)))))
 
 (define (tltest-run-harness-in-temp
   [source : String]
@@ -4092,39 +4741,59 @@
                 failed]
               [(Ok)
                 (driver.compiler-driver-reset-analysis-state!)
-                (if inline-harness
-                  (let
-                    [status : i64
-                      (tltest-run-linked-file
-                        tests
-                        (& files)
-                        target
-                        (& source)
-                        0
-                        invocation)]
-                    (build_run_core.source-tool-clean-temp-files files true)
-                    status)
-                  (match (process.output
-                    (tltest-run-command (& files) target (& source)))
-                    [(OkProcessOutput output)
-                      (build_run_core.source-tool-forward-output output)
-                      (build_run_core.source-tool-clean-temp-files files true)
-                      (if (process.success? (& output))
-                        0
+                (cond
+                  [invocation.staging.active
+                    (let
+                      [artifact : i64
+                        (tltest-stage-executable
+                          (&mut invocation.staging)
+                          (& files)
+                          target)]
+                      (if (< artifact 0)
+                        2
                         (begin
-                          (tltest-report-child-status
-                            (process.output-status (& output))
-                            (process.output-stderr (& output)))
-                          1))]
-                    [(ErrProcessOutput error)
-                      (io.print-error
-                        (cdiag.compiler-diagnostic-tool-message
-                          (TestHarness)
-                          (tltest-run-executable-error-message
-                            files.bin
-                            files.dir
-                            error)))
-                      failed]))]))]
+                          (tltest-stage-add-group!
+                            (&mut invocation.staging)
+                            artifact
+                            (& source)
+                            0
+                            (not inline-harness)
+                            tests)
+                          0)))]
+                  [inline-harness
+                    (let
+                      [status : i64
+                        (tltest-run-linked-file
+                          tests
+                          (& files)
+                          target
+                          (& source)
+                          0
+                          invocation)]
+                      (build_run_core.source-tool-clean-temp-files files true)
+                      status)]
+                  [else
+                    (match (process.output
+                      (tltest-run-command (& files) target (& source)))
+                      [(OkProcessOutput output)
+                        (build_run_core.source-tool-forward-output output)
+                        (build_run_core.source-tool-clean-temp-files files true)
+                        (if (process.success? (& output))
+                          0
+                          (begin
+                            (tltest-report-child-status
+                              (process.output-status (& output))
+                              (process.output-stderr (& output)))
+                            1))]
+                      [(ErrProcessOutput error)
+                        (io.print-error
+                          (cdiag.compiler-diagnostic-tool-message
+                            (TestHarness)
+                            (tltest-run-executable-error-message
+                              files.bin
+                              files.dir
+                              error)))
+                        failed])])]))]
         [(Err diag)
           (compiler_load.compiler-load-tli-release!)
           (io.print-error
@@ -4155,6 +4824,22 @@
   [tests : (& (__tl_dyn-array InlineTest))]
   [invocation : (&mut TestInvocation)])
   (:cold) : i64
+  (when
+    invocation.staging.discovering
+    (+=
+      invocation.staging.discovered
+      (if inline-harness
+        (tltest-count-runnable tests)
+        1))
+    (return 0))
+  (when
+    (and
+      invocation.staging.active
+      (>=
+        (array-length invocation.staging.files)
+        invocation.staging.limits.executables))
+    (io.print-error "test: staged executable count limit exceeded\n")
+    (return 2))
   (when
     (and inline-harness invocation.execution.halted)
     (return (tltest-summarize-not-run tests)))
@@ -4443,9 +5128,9 @@
   [mode : TestMode]
   [file-count : i64]
   [test-count : i64]
-  [invocation : (& TestInvocation)])
+  [list-only : bool])
   (:cold) : String
-  (if invocation.tool.list-only
+  (if list-only
     (str_cat.str-cat
       "TypeLisp package tests listed: "
       (string.int->string test-count)
@@ -4511,8 +5196,10 @@
               (Ok 0 0)
               (Err 1)))
           (begin
-            (cli_option.cli-tool-write-report
-              (tltest-package-source-line (& source) count))
+            (unless
+              invocation.staging.active
+              (cli_option.cli-tool-write-report
+                (tltest-package-source-line (& source) count)))
             (let
               [status : i64
                 (match test-mode
@@ -4583,8 +5270,13 @@
   [target : be_state.CompilerBackendTarget]
   [invocation : (&mut TestInvocation)])
   (:cold) : ResultTestPackageTotals
-  (cli_option.cli-tool-write-report
-    (string.concat3-borrowed "TypeLisp integration test file: " (& source) "\n"))
+  (unless
+    invocation.staging.active
+    (cli_option.cli-tool-write-report
+      (string.concat3-borrowed
+        "TypeLisp integration test file: "
+        (& source)
+        "\n")))
   (unless
     (tltest-decls-have-main? (& decls))
     (io.print-error
@@ -4900,7 +5592,11 @@
   (if (= failed-file-count 0)
     (begin
       (cli_option.cli-tool-write-report
-        (tltest-package-summary-line test-mode file-count test-count invocation))
+        (tltest-package-summary-line
+          test-mode
+          file-count
+          test-count
+          invocation.tool.list-only))
       0)
     (begin
       (cli_option.cli-tool-write-report
@@ -5035,6 +5731,10 @@
         test-mode
         invocation)
       (return 1))
+    (when
+      invocation.staging.active
+      (set! invocation.staging.target backend-target)
+      (set! invocation.staging.limits (tltest-stage-limits-v1 backend-target)))
     (set! invocation.compiler.debug effective.debug)
     (set! invocation.compiler.cfgs effective.cfgs)
     (set!
@@ -5048,7 +5748,9 @@
       (compiler_load.compiler-load-serial-test-session-state)
       profile)
     (unless
-      invocation.tool.list-only
+      (or
+        invocation.tool.list-only
+        (and invocation.staging.active (not invocation.staging.discovering)))
       (match (build_run_core.source-tool-build-package-deps-only!
         (& source-set.manifest-path)
         (target_cfg.clone-compiler-target-cfg (& effective.target))
@@ -5060,7 +5762,7 @@
             (build_run_core.source-tool-report-dependency-worker-failure
               failure))]))
     (unless
-      invocation.tool.list-only
+      (or invocation.tool.list-only invocation.staging.discovering)
       (let
         [status : i64
           (tltest-package-check-entry
@@ -5126,6 +5828,7 @@
                 true
                 invocation)
                 [(Ok count test-count)
+                  (when invocation.staging.active (return 0))
                   (tltest-package-finish
                     test-mode
                     (+ files count)
@@ -5165,7 +5868,7 @@
     (not checking?))
     [(Harness program harness-paths count tests)
       (when
-        batch?
+        (and batch? (not invocation.staging.active))
         (cli_option.cli-tool-write-report
           (tltest-package-source-line (& source) count)))
       (when
@@ -5407,10 +6110,12 @@
               (+= cursor 1))))))
     (if (= fatal-status 0)
       (begin
-        (cli_option.cli-tool-write-report
-          (if checking?
-            (tltest-batch-summary-line files tests invocation)
-            (tltest-batch-run-summary-line files tests failed-files)))
+        (unless
+          invocation.staging.active
+          (cli_option.cli-tool-write-report
+            (if checking?
+              (tltest-batch-summary-line files tests invocation)
+              (tltest-batch-run-summary-line files tests failed-files))))
         (if (= failed-files 0)
           0
           1))
@@ -6401,40 +7106,70 @@
                           (set! (array-ref outer-per-file-tests f) dst-tests)))))
                   compiled))]
             [compile-status : i64 (tltest-entry-finish entry entry-result)]
-            [result : i64
-              (if (= compile-status 0)
-                (-
+            [staged? : bool
+              (and invocation.staging.active (= compile-status 0))]
+            [artifact : i64
+              (if staged?
+                (tltest-stage-executable
+                  (&mut invocation.staging)
+                  (& files)
+                  backend-target)
+                -1)]
+            (when
+              staged?
+              (when
+                (>= artifact 0)
+                (for [file (iterator.range 0 count)]
+                  (let
+                    [source : String (cli_svec.get (& paths) file "")]
+                    (tltest-stage-add-group!
+                      (&mut invocation.staging)
+                      artifact
+                      (& source)
+                      file
+                      false
+                      (& (array-ref outer-per-file-tests file))))))
+              (unsafe
+                (arena.destroy run-arena))
+              (return
+                (if (>= artifact 0)
                   0
-                  (+
-                    1
-                    (tltest-run-combined-files
-                      (& paths)
-                      (& outer-per-file-tests)
-                      (& files)
-                      backend-target
-                      invocation)))
-                compile-status)]
-            (unsafe
-              (arena.destroy run-arena))
-            (build_run_core.source-tool-clean-temp-files files true)
-            (cond
-              [(< result 0) (- (- 0 result) 1)]
-              [(= result 4) 1]
-              [else
-                (io.print-error
-                  (str_cat.str-cat
-                    "test: --combined fallback to single-file mode ("
-                    (tltest-combined-failure-label result)
-                    ")\n"))
-                (tltest-run-batch-run-paths
-                  paths
-                  target
-                  roots
-                  opt-level
-                  backend-mode
-                  backend-target
-                  false
-                  invocation)]))]))))
+                  2)))
+            (let
+              [result : i64
+                (if (= compile-status 0)
+                  (-
+                    0
+                    (+
+                      1
+                      (tltest-run-combined-files
+                        (& paths)
+                        (& outer-per-file-tests)
+                        (& files)
+                        backend-target
+                        invocation)))
+                  compile-status)]
+              (unsafe
+                (arena.destroy run-arena))
+              (build_run_core.source-tool-clean-temp-files files true)
+              (cond
+                [(< result 0) (- (- 0 result) 1)]
+                [(= result 4) 1]
+                [else
+                  (io.print-error
+                    (str_cat.str-cat
+                      "test: --combined fallback to single-file mode ("
+                      (tltest-combined-failure-label result)
+                      ")\n"))
+                  (tltest-run-batch-run-paths
+                    paths
+                    target
+                    roots
+                    opt-level
+                    backend-mode
+                    backend-target
+                    false
+                    invocation)])))]))))
 
 (define (tltest-run-batch-run
   [paths : cli_svec.Vec]
@@ -6454,12 +7189,21 @@
         (cdiag.compiler-diagnostic-tool-message (ToolUsage) message))
       1]
     [(Ok backend-target)
-      (if invocation.tool.prefix-cache-stats
+      (when
+        invocation.staging.active
+        (set! invocation.staging.target backend-target)
+        (set! invocation.staging.limits (tltest-stage-limits-v1 backend-target)))
+      (if (and
+        invocation.tool.prefix-cache-stats
+        (not invocation.staging.discovering))
         (tc_core.tc-prefix-snapshot-cache-clear!)
         unit)
       (let
         [status : i64
-          (if (and (not checking?) invocation.tool.combined)
+          (if (and
+            (not checking?)
+            invocation.tool.combined
+            (not invocation.staging.discovering))
             (tltest-run-batch-run-paths-combined
               paths
               target
@@ -6477,7 +7221,9 @@
               backend-target
               checking?
               invocation))]
-        (if invocation.tool.prefix-cache-stats
+        (if (and
+          invocation.tool.prefix-cache-stats
+          (not invocation.staging.discovering))
           (tc_core.tc-prefix-snapshot-cache-print-stats
             (if checking?
               "test-check-batch"
@@ -6525,6 +7271,31 @@
             (cdiag.compiler-diagnostic-tool-message (ToolUsage) message))
           1]
         [(Ok backend-target)
+          (when
+            invocation.staging.active
+            (set! invocation.staging.target backend-target)
+            (set!
+              invocation.staging.limits
+              (tltest-stage-limits-v1 backend-target))
+            (let
+              [entry : TlTestEntry (tltest-entry-new)]
+              [status : i64
+                (in-arena
+                  entry.owner
+                  (match (tltest-run-file-source
+                    source
+                    (& target)
+                    (& roots)
+                    opt-level
+                    backend-mode
+                    backend-target
+                    false
+                    false
+                    invocation)
+                    [(Ok _) (cast 0 : i64)]
+                    [(Failed _) (cast 1 : i64)]
+                    [(Err code) code]))]
+              (return (tltest-entry-finish entry status))))
           (match (tltest-run-file-source
             source
             (& target)
@@ -6634,6 +7405,332 @@
       (tltest-host-isa-permits? backend-mode test-mode invocation)]
     [(Package _ _ _ _) true]))
 
+(define (tltest-clone-config [config : (& TestConfig)]) : TestConfig
+  (match config
+    [(File source target mode roots opt-level test-mode)
+      (File
+        (string.copy source)
+        (string.copy target)
+        (be_state.clone-compiler-backend-mode (& mode))
+        (cli_svec.clone-vec roots)
+        opt-level
+        test-mode)]
+    [(Batch paths target mode roots opt-level test-mode)
+      (Batch
+        (cli_svec.clone-vec paths)
+        (string.copy target)
+        (be_state.clone-compiler-backend-mode (& mode))
+        (cli_svec.clone-vec roots)
+        opt-level
+        test-mode)]
+    [(Package manifest explicit options test-mode)
+      (Package
+        (string.copy manifest)
+        explicit
+        (cli_option.clone-cli-compile-options options)
+        test-mode)]))
+
+(defenum TlTestSuiteMode
+  (SingleFile)
+  (BatchFiles)
+  (PackageFiles))
+
+(define (tltest-suite-mode [config : (& TestConfig)]) : TlTestSuiteMode
+  (match config
+    [(File _ _ _ _ _ _) (SingleFile)]
+    [(Batch _ _ _ _ _ _) (BatchFiles)]
+    [(Package _ _ _ _) (PackageFiles)]))
+
+(define (tltest-config-runs? [config : (& TestConfig)]) : bool
+  (match config
+    [(or (File _ _ _ _ _ mode) (Batch _ _ _ _ _ mode) (Package _ _ _ mode))
+      (not (tltest-check-mode? mode))]))
+
+(define (tltest-scheduler-ordinals
+  [stage : (& stage TlTestStaging)]
+  [legacy? : bool]) : (__tl_dyn-array TlTestOrdinal)
+  (let
+    [selected : (__tl_dyn-array TlTestOrdinal)
+      (__tl_make-array TlTestOrdinal 0)]
+    (for [file (iterator.range 0 (array-length stage.groups))]
+      (let
+        [group : (& stage TlTestStagedGroup) (& (array-ref stage.groups file))]
+        (cond
+          [group.integration (__tl_array-push! selected (TlTestOrdinal file 0))]
+          [(not legacy?)
+            (for [local (iterator.range 0 (array-length group.tests))]
+              (match (& (array-ref group.tests local))
+                [(Case _ _ _ _ _ _ _ _ _ (Run) _ _)
+                  (__tl_array-push! selected (TlTestOrdinal file local))]
+                [_ unit]))]
+          [else unit])))
+    selected))
+
+(define (tltest-render-staged-group
+  [group : (& TlTestStagedGroup)]
+  [suite-mode : TlTestSuiteMode]
+  [queue : (&mut queue TlTestScheduler)]
+  [stage : (& stage TlTestStaging)]
+  [settings : (&mut TestExecutionSettings)]
+  [limits : (& process.ProcessCaptureLimits)]) : i64
+  (when
+    group.integration
+    (let
+      [totals : TlTestCaseTotals (TlTestCaseTotals 0 0 0 0 0 0 0)]
+      [previous-exhausted : bool queue.exhausted]
+      (tltest-write-staged-report
+        (string.concat3-borrowed
+          "TypeLisp integration test file: "
+          (& group.source)
+          "\n")
+        (&mut queue.write-status))
+      (tltest-scheduler-render! queue stage settings limits (&mut totals))
+      (when
+        (and queue.exhausted (not previous-exhausted))
+        (io.print-error "test: suite budget exhausted or clock unavailable\n"))
+      (when
+        (> totals.not-run 0)
+        (io.print-error
+          (string.concat3-borrowed
+            "test: integration not-run: "
+            (& group.source)
+            "\n")))
+      (return
+        (if (> (+ totals.failed totals.timed-out totals.not-run) 0)
+          1
+          0))))
+  (let
+    [count : i64 (array-length group.tests)]
+    [totals : TlTestCaseTotals (TlTestCaseTotals 0 0 0 0 0 0 0)]
+    (match suite-mode
+      [(SingleFile) unit]
+      [_
+        (tltest-write-staged-report
+          (tltest-package-source-line (& group.source) count)
+          (&mut queue.write-status))])
+    (when
+      (and settings.in-process (> (tltest-count-runnable (& group.tests)) 0))
+      (let
+        [status : i64
+          (if (or settings.halted (!= queue.write-status 0))
+            (tltest-summarize-not-run (& group.tests))
+            (tltest-run-legacy-file
+              (& group.tests)
+              (& (array-ref stage.files group.artifact))
+              (be_state.clone-compiler-backend-target (& stage.target))
+              (& group.source)
+              group.file-token
+              settings
+              (&mut queue.write-status)))]
+        (when
+          (and settings.fail-fast (!= status 0))
+          (set! settings.halted true)
+          (set! queue.stop-launch true))
+        (return status)))
+    (let
+      [previous-exhausted : bool queue.exhausted]
+      (for [ordinal (iterator.range 0 count)]
+        (match (& (array-ref group.tests ordinal))
+          [(Case _ _ _ _ _ _ _ _ _ selection _ _)
+            (match selection
+              [(Ignored _) (+= totals.ignored 1)]
+              [(SlowSkipped) (+= totals.slow-skipped 1)]
+              [(Run)
+                (tltest-scheduler-render!
+                  queue
+                  stage
+                  settings
+                  limits
+                  (&mut totals))])]))
+      (when
+        (and queue.exhausted (not previous-exhausted))
+        (io.print-error "test: suite budget exhausted or clock unavailable\n"))
+      (tltest-case-summary (& totals) count)
+      (if (> (+ totals.failed totals.timed-out totals.not-run) 0)
+        1
+        0))))
+
+(define (tltest-run-staged
+  [stage : (& stage TlTestStaging)]
+  [suite-mode : TlTestSuiteMode]
+  [jobs : i64]
+  [settings : (&mut TestExecutionSettings)]) : i64
+  (let
+    [slot-bytes : i64
+      (+
+        (* 2 tltest-stream-limit)
+        harness_record.channel-bytes
+        harness_record.case-message-cap
+        65536)]
+    ;; Division checks the product before any result channel or capture exists.
+    [coordinator-limit : i64 167772160]
+    (when
+      (or (< jobs 0) (> jobs (/ coordinator-limit slot-bytes)))
+      (io.print-error "test: jobs exceed the coordinator result budget\n")
+      (return 1))
+    (let
+      [runnable : i64 0]
+      (for [file (iterator.range 0 (array-length stage.groups))]
+        (let
+          [group : (& stage TlTestStagedGroup)
+            (& (array-ref stage.groups file))]
+          (+=
+            runnable
+            (if group.integration
+              1
+              (tltest-count-runnable (& group.tests))))))
+      (unless
+        (= runnable stage.discovered)
+        (io.print-error "test: runnable selection changed during staging\n")
+        (return 1)))
+    (match (process.capture-limits
+      tltest-stream-limit
+      tltest-stream-limit
+      (process.FailAndTerminate))
+      [(ErrProcessCaptureLimits error)
+        (io.print-error (process.error-message error))
+        1]
+      [(OkProcessCaptureLimits limits)
+        (let
+          [queue : TlTestScheduler
+            (TlTestScheduler
+              (tltest-scheduler-ordinals stage settings.in-process)
+              (__tl_make-array TlTestSlot jobs)
+              jobs
+              0
+              0
+              0
+              false
+              false
+              false
+              0)]
+          [files : i64 (array-length stage.groups)]
+          [tests : i64 0]
+          [failed : i64 0]
+          [integration-failed : bool false]
+          [status : i64 0]
+          (for [file (iterator.range 0 files)]
+            (let
+              [group : (& stage TlTestStagedGroup)
+                (& (array-ref stage.groups file))]
+              [result : i64
+                (tltest-render-staged-group
+                  group
+                  suite-mode
+                  (&mut queue)
+                  stage
+                  settings
+                  (& limits))]
+              (+=
+                tests
+                (if group.integration
+                  1
+                  (array-length group.tests)))
+              (when
+                (!= result 0)
+                (+= failed 1)
+                (when group.integration (set! integration-failed true))
+                (when (> result status) (set! status result)))))
+          (match suite-mode
+            [(SingleFile) unit]
+            [(BatchFiles)
+              (tltest-write-staged-report
+                (tltest-batch-run-summary-line files tests failed)
+                (&mut queue.write-status))]
+            [(PackageFiles)
+              (unless
+                integration-failed
+                (tltest-write-staged-report
+                  (if (= failed 0)
+                    (tltest-package-summary-line (Run) files tests false)
+                    (tltest-package-failed-summary-line files tests failed))
+                  (&mut queue.write-status)))])
+          (when
+            (!= queue.write-status 0)
+            (io.print-error
+              (str_cat.str-cat
+                "test: failed to write stdout: "
+                (string.int->string queue.write-status)
+                "\n"))
+            (return 1))
+          (match suite-mode
+            [(SingleFile) status]
+            [_
+              (if (> failed 0)
+                1
+                0)]))])))
+
+(define (tltest-stage-run-config
+  [config : TestConfig]
+  [invocation : (&mut invocation TestInvocation)]) : i64
+  (let
+    [suite-mode : TlTestSuiteMode (tltest-suite-mode (& config))]
+    (set! invocation.staging.owner (arena.current))
+    (set! invocation.staging.active true)
+    (set! invocation.staging.discovering true)
+    (let
+      [discovery-status : i64
+        (tltest-run-config-ready (tltest-clone-config (& config)) invocation)]
+      (unless (= discovery-status 0) (return discovery-status)))
+    (set! invocation.staging.discovering false)
+    (let
+      [workers : i64
+        (if (or
+          (= invocation.execution.jobs -1)
+          invocation.execution.jobs-verbose)
+          (thread.default-worker-count)
+          1)]
+      [jobs : i64
+        (tltest-effective-jobs
+          invocation.execution.jobs
+          invocation.staging.discovered
+          workers
+          invocation.staging.limits.auto-jobs)]
+      (when
+        (and invocation.execution.in-process (> jobs 1))
+        (io.print-error
+          "test: --jobs greater than 1 requires process isolation\n")
+        (return 1))
+      (let
+        [staged : i64 (tltest-run-config-ready config invocation)]
+        (when
+          invocation.execution.jobs-verbose
+          (let
+            [limits : (& invocation TlTestStageLimits)
+              (& invocation.staging.limits)]
+            (io.print-error
+              (str_cat.str-cat
+                "test: effective jobs "
+                (string.int->string jobs)
+                "; runnable "
+                (string.int->string invocation.staging.discovered)
+                "; workers "
+                (string.int->string workers)
+                "; v1 auto ceiling "
+                (string.int->string limits.auto-jobs)
+                "; staged "
+                (string.int->string (array-length invocation.staging.files))
+                "/"
+                (string.int->string limits.executables)
+                " executables, "
+                (string.int->string invocation.staging.bytes)
+                "/"
+                (string.int->string limits.bytes)
+                " bytes\n"))))
+        (let
+          [status : i64
+            (if (= staged 0)
+              (tltest-run-staged
+                (& invocation.staging)
+                suite-mode
+                jobs
+                (&mut invocation.execution))
+              staged)]
+          (unless
+            (tltest-stage-clean! (& invocation.staging))
+            (when (= status 0) (set! status 1)))
+          status)))))
+
 (define (tltest-run-config
   [config : TestConfig]
   [invocation : (&mut TestInvocation)])
@@ -6650,7 +7747,11 @@
             (< invocation.execution.suite-start-ms 0)
             (io.print-error "test: monotonic clock unavailable\n")
             (return 1)))
-        (tltest-run-config-ready config invocation))
+        (if (and
+          (tltest-config-runs? (& config))
+          (not invocation.tool.list-only))
+          (tltest-stage-run-config config invocation)
+          (tltest-run-config-ready config invocation)))
       1)
     1))
 

@@ -455,6 +455,24 @@ for symbol in CreateFileW GetFileType GetHandleInformation; do
 done
 execute "$RUN/resolver-handles.exe"
 
+# Exercise each unsupported neighbor separately so an earlier unresolved
+# symbol cannot hide a new static import.
+for symbol in GetSystemDirectoryA GetFileSize GetFileTypeEx ReadFileEx GetAdaptersAddresses; do
+    cat > "$RUN/neighbor.tl" <<SRC
+(extern (neighbor) : i64 (:symbol "$symbol"))
+(define (main) : i64 (neighbor))
+SRC
+    if PATH="$ROOT/$RUN/no-tools" TYPELISP_WINDOWS_LINK=__typelisp_denied_linker__.exe "$TL" build \
+        "$RUN/neighbor.tl" --target windows-x86_64 --no-prebuilt-stdlib --message-format json \
+        -o "$RUN/neighbor.exe" > "$RUN/neighbor.events" 2>&1; then
+        echo "Unexpected built-in resolver import: $symbol" >&2
+        exit 1
+    fi
+    grep -F "\"external_reason\":\"unresolved external: $symbol\"" "$RUN/neighbor.events" >/dev/null ||
+        { cat "$RUN/neighbor.events" >&2; exit 1; }
+    test ! -e "$RUN/neighbor.exe"
+done
+
 # A failed public link must preserve the last published bytes.
 cat > "$RUN/missing.tl" <<'SRC'
 (extern (missing-native) : i64 (:symbol "intentionally_missing_pe_symbol"))

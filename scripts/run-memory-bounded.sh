@@ -142,7 +142,7 @@ schema_version=1
 host=$host
 backend=$_failure_backend
 reason=wrapper-failure
-exit_code=2
+exit_code=${2:-2}
 limit_bytes=$limit_bytes
 peak_memory_bytes=0
 wall_ms=0
@@ -265,6 +265,10 @@ cd "$working_directory" || {
 status=0
 linux_memory_limit_run_sampled "$limit_bytes" "$@" || status=$?
 reason=$LINUX_MEMORY_LIMIT_REASON
+if [ "$reason" = wrapper-failure ]; then
+    write_wrapper_failure_report "$backend" "$status"
+    exit "$status"
+fi
 
 end_wall_ms=$(linux_wall_now_ms) || {
     echo "bounded-run Linux wall-time measurement disappeared" >&2
